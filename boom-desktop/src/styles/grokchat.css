@@ -281,7 +281,7 @@
 
 .gc-composer-wrap { padding: 10px 20px 28px; }
 
-.gc-composer-inner { max-width: 800px; margin: 0 auto; }
+.gc-composer-inner { max-width: 680px; margin: 0 auto; }
 
 .gc-composer {
   display: flex;
