@@ -152,7 +152,8 @@
     "disconnect": "断开连接",
     "oauthHint": "使用您的订阅账号登录，无需 API 密钥。",
     "waitingForBrowser": "等待浏览器确认…",
-    "cancel": "取消"
+    "cancel": "取消",
+    "keySaved": "已保存密钥"
   },
   "settings": {
     "language": "语言",

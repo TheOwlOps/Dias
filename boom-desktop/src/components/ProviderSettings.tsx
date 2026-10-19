@@ -217,7 +217,10 @@ function ProviderRow({
     }
   }
 
-  const connected = meta.has_key || row.conn === "ok";
+  // "Connected" only after a real test passes (row.conn === "ok").
+  // has_key alone just means a key is saved — show "Key saved" instead.
+  const connected = row.conn === "ok";
+  const keySaved = meta.has_key;
 
   const inputCls =
     "w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none";
@@ -252,11 +255,19 @@ function ProviderRow({
           <span
             aria-hidden="true"
             className={`h-1.5 w-1.5 rounded-full ${
-              connected ? "bg-emerald-500" : "bg-[var(--border)]"
+              connected
+                ? "bg-emerald-500"
+                : keySaved
+                  ? "bg-amber-500"
+                  : "bg-[var(--border)]"
             }`}
           />
           <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">
-            {connected ? t("providers.connected") : t("providers.notConfigured")}
+            {connected
+              ? t("providers.connected")
+              : keySaved
+                ? t("providers.keySaved")
+                : t("providers.notConfigured")}
           </span>
         </span>
         <ChevronDown

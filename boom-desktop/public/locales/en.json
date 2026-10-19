@@ -152,7 +152,8 @@
     "disconnect": "Disconnect",
     "oauthHint": "Sign in with your subscription account, no API key needed.",
     "waitingForBrowser": "Waiting for browser confirmation…",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "keySaved": "Key saved"
   },
   "settings": {
     "language": "Language",

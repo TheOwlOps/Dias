@@ -152,7 +152,8 @@
     "disconnect": "Ngắt kết nối",
     "oauthHint": "Đăng nhập bằng tài khoản subscription của bạn, không cần API key.",
     "waitingForBrowser": "Đang chờ xác nhận trên trình duyệt…",
-    "cancel": "Hủy"
+    "cancel": "Hủy",
+    "keySaved": "Đã lưu key"
   },
   "settings": {
     "language": "Ngôn ngữ",
