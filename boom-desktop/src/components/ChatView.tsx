@@ -650,28 +650,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       {/* Team-chat header: avatar + bot name + Online status.
           No bot-picker dropdown (sidebar owns selection via onBotApi),
           no panel toggle button. */}
-      <header className="tc-header">
-        {activeBot ? (
-          <BotAvatar
-            botId={activeBot.id} avatarVariant={activeBot.avatar_variant}
-            name={activeBot.name}
-            emoji={activeBot.avatar_emoji}
-            size={32}
-            status={sending ? avatarMood : "online"}
-          />
-        ) : (
-          <BoomiAvatar size={32} alt={t("chat.boomiAvatarAlt")} />
-        )}
-        <div className="tc-header-meta">
-          <div className="tc-header-name">{activeBot ? activeBot.name : "Boomi"}</div>
-          {botError && (
-            <span className="tc-header-note" role="alert" title={botError}>
-              · {t("chat.botsUnavailable")}
-            </span>
-          )}
-        </div>
-      </header>
-
       <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
       <div className="gc-column">
         {/* History loading: bubble-shaped skeletons. */}
