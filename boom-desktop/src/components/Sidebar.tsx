@@ -496,7 +496,6 @@ export default function Sidebar({
   return (
     <aside className="sidebar" role="navigation" aria-label={t("sidebar.teammates")}>
       <div className="sidebar-header">
-        <Logo collapsed={collapsed} />
         <div className="sidebar-header-actions">
           <div className="relative" ref={menuRef}>
             <button className="icon-btn accent" onClick={() => setMenuOpen((v) => !v)} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
