@@ -95,10 +95,10 @@
 /* -- Bubbles -------------------------------------------------------- */
 
 .gc-bubble {
-  padding: 12px 18px;
-  border-radius: 20px;
+  padding: 14px 20px;
+  border-radius: 24px;
   font-size: 15px;
-  line-height: 1.6;
+  line-height: 1.65;
   overflow-wrap: break-word;
   word-break: break-word;
   min-width: 0;
@@ -107,26 +107,26 @@
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-/* Bot: refined surface bubble with subtle depth. */
+/* Bot: clean flat bubble. */
 .gc-bubble-bot {
-  background: linear-gradient(135deg, var(--surface-2), color-mix(in srgb, var(--surface-2) 92%, var(--text)));
+  background: var(--surface-2);
   color: var(--text);
-  border-top-left-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.08);
+  border-top-left-radius: 8px;
+  border: none;
+  box-shadow: none;
 }
 
 .gc-bubble-bot:hover {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16), 0 6px 16px rgba(0, 0, 0, 0.1);
+  box-shadow: none;
 }
 
-/* User: vibrant bubble with depth. */
+/* User: clean pill like the reference. */
 .gc-bubble-user {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--text) 16%, var(--surface-2)), color-mix(in srgb, var(--text) 10%, var(--surface-2)));
+  background: color-mix(in srgb, var(--text) 12%, var(--surface));
   color: var(--text);
-  border-top-right-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 4px 10px rgba(0, 0, 0, 0.06);
+  border-top-right-radius: 8px;
+  border: none;
+  box-shadow: none;
 }
 
 /* Plain-text user content keeps newlines. */
@@ -296,18 +296,18 @@
 
 .gc-composer {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 26px;
-  padding: 10px 10px 10px 20px;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-2);
+  border: none;
+  border-radius: 28px;
+  padding: 8px 8px 8px 16px;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .gc-composer:focus-within {
-  border-color: color-mix(in srgb, var(--muted) 55%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--muted) 12%, transparent);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* Input wrapper: plain CSS (not Tailwind) so the composer layout never
