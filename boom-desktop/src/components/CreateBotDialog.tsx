@@ -3,15 +3,18 @@ import { X } from "lucide-react";
 import { createBot } from "../lib/api";
 import type { Bot, BotDraft } from "../lib/types";
 import { useLanguage } from "../lib/language";
-import { AvatarPicker } from "./AvatarPicker";
+import { BotAvatar, BOT_AVATAR_VARIANTS, type BotAvatarVariant } from "./BotAvatar";
 
 /**
- * CreateBotDialog — Grok-style "new bot" dialog.
- *
- * Name input + avatar picker (8 blob variants). The chosen variant is
- * stored as `bot.avatar_variant`; leaving it unpicked keeps the
- * hash-derived face.
+ * CreateBotDialog — redesigned like the reference:
+ * large avatar preview on top, name input, variant grid, color picker.
  */
+
+const AVATAR_COLORS = [
+  "#ffffff", "#8b5a2b", "#ef4444", "#f97316", "#eab308", "#22c55e",
+  "#14b8a6", "#3b82f6", "#a855f7", "#ec4899", "#6b7280",
+];
+
 export function CreateBotDialog({
   onCreated,
   onCancel,
@@ -20,7 +23,8 @@ export function CreateBotDialog({
   onCancel(): void;
 }) {
   const [name, setName] = useState("");
-  const [avatarVariant, setAvatarVariant] = useState<string | null>(null);
+  const [avatarVariant, setAvatarVariant] = useState<BotAvatarVariant | null>(null);
+  const [avatarColor, setAvatarColor] = useState("#22c55e");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { t } = useLanguage();
@@ -54,6 +58,8 @@ export function CreateBotDialog({
     }
   };
 
+  const previewVariant = avatarVariant ?? BOT_AVATAR_VARIANTS[0];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -61,14 +67,14 @@ export function CreateBotDialog({
       role="presentation"
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
+        className="w-full max-w-[320px] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={t("sidebar.createBot")}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-[var(--text)]">
+          <h2 className="text-[15px] font-semibold text-[var(--text)]">
             {t("sidebar.createBot")}
           </h2>
           <button
@@ -81,14 +87,21 @@ export function CreateBotDialog({
           </button>
         </div>
 
-        <label
-          className="mb-1 block text-[13px] font-medium text-[var(--muted)]"
-          htmlFor="new-bot-name"
-        >
-          {t("bot.nameLabel")}
-        </label>
+        {/* Large avatar preview */}
+        <div className="mb-4 flex justify-center">
+          <div style={{ color: avatarColor }}>
+            <BotAvatar
+              botId="new-preview"
+              avatarVariant={previewVariant}
+              name={name || "?"}
+              size={88}
+              status="online"
+            />
+          </div>
+        </div>
+
+        {/* Name input */}
         <input
-          id="new-bot-name"
           ref={inputRef}
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -103,25 +116,47 @@ export function CreateBotDialog({
           }}
           placeholder={t("sidebar.botNamePlaceholder")}
           disabled={saving}
-          className="mb-4 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          className="mb-5 w-full rounded-xl border border-[var(--accent)] bg-[var(--bg)] px-3 py-2.5 text-center text-[15px] text-[var(--text)] outline-none"
         />
 
-        <p className="mb-2 text-[13px] font-medium text-[var(--muted)]">
-          {t("avatarPicker.label")}
-        </p>
-        <AvatarPicker
-          botId="new"
-          value={avatarVariant}
-          onChange={setAvatarVariant}
-          size={46}
-        />
-        <p className="mt-1.5 text-xs text-[var(--muted)]">
-          {t("avatarPicker.autoHint")}
-        </p>
+        {/* Variant grid */}
+        <div className="mb-4 grid grid-cols-6 gap-2 justify-items-center">
+          {BOT_AVATAR_VARIANTS.map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setAvatarVariant(v)}
+              className={`rounded-xl p-1 transition-transform hover:scale-110 ${
+                avatarVariant === v ? "ring-2 ring-[var(--accent)]" : ""
+              }`}
+              aria-label={v}
+            >
+              <div style={{ color: avatarColor }}>
+                <BotAvatar botId={`new-${v}`} avatarVariant={v} name={v} size={36} status="online" />
+              </div>
+            </button>
+          ))}
+        </div>
 
-        {error && <p className="mt-3 text-[13px] text-red-400">{error}</p>}
+        {/* Color picker */}
+        <div className="mb-6 flex flex-wrap justify-center gap-2.5">
+          {AVATAR_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setAvatarColor(c)}
+              className={`h-6 w-6 rounded-full transition-transform hover:scale-110 ${
+                avatarColor === c ? "ring-2 ring-white ring-offset-2 ring-offset-[var(--surface)]" : ""
+              }`}
+              style={{ backgroundColor: c }}
+              aria-label={c}
+            />
+          ))}
+        </div>
 
-        <div className="mt-5 flex justify-end gap-2">
+        {error && <p className="mb-3 text-center text-[13px] text-red-400">{error}</p>}
+
+        <div className="flex justify-end gap-2">
           <button
             type="button"
             onClick={onCancel}
@@ -134,9 +169,9 @@ export function CreateBotDialog({
             type="button"
             onClick={() => void submit()}
             disabled={!name.trim() || saving}
-            className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--bg)] disabled:opacity-50"
+            className="rounded-xl bg-white px-5 py-2 text-sm font-semibold text-black disabled:opacity-50"
           >
-            {saving ? t("common.creating") : t("sidebar.createBot")}
+            {saving ? t("common.creating") : t("common.create")}
           </button>
         </div>
       </div>
