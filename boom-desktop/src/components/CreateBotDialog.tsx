@@ -89,15 +89,14 @@ export function CreateBotDialog({
 
         {/* Large avatar preview */}
         <div className="mb-4 flex justify-center">
-          <div style={{ color: avatarColor }}>
-            <BotAvatar
-              botId="new-preview"
-              avatarVariant={previewVariant}
-              name={name || "?"}
-              size={88}
-              status="online"
-            />
-          </div>
+          <BotAvatar
+            botId="new-preview"
+            avatarVariant={previewVariant}
+            name={name || "?"}
+            size={88}
+            status="online"
+            color={avatarColor}
+          />
         </div>
 
         {/* Name input */}
@@ -131,9 +130,7 @@ export function CreateBotDialog({
               }`}
               aria-label={v}
             >
-              <div style={{ color: avatarColor }}>
-                <BotAvatar botId={`new-${v}`} avatarVariant={v} name={v} size={36} status="online" />
-              </div>
+              <BotAvatar botId={`new-${v}`} avatarVariant={v} name={v} size={36} status="online" color={avatarColor} />
             </button>
           ))}
         </div>

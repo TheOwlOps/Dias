@@ -85,6 +85,8 @@ interface BotAvatarProps {
   /** When false, render statically (no CSS animation). Defaults to true. */
   animated?: boolean;
   className?: string;
+  /** Custom body color — overrides the variant palette. */
+  color?: string;
 }
 
 /** djb2 hash → hue 0..359. Deterministic per bot id. Kept for compat. */
@@ -264,6 +266,7 @@ export function BotAvatar({
   status = "idle",
   animated = true,
   className = "",
+  color,
 }: BotAvatarProps) {
   void _emoji;
   const variant = resolveAvatarVariant(botId, avatarVariant);
@@ -307,7 +310,7 @@ export function BotAvatar({
     <span
       ref={ref}
       className={cls}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, ...(color ? { "--blob-bg": color } as React.CSSProperties : {}) }}
       role="img"
       aria-label={`${name} avatar`}
       onMouseMove={trackCursor}
