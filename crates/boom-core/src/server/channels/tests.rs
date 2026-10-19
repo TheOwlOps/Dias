@@ -1,0 +1,767 @@
+use super::*;
+use mock::{mock_server, mock_server_n, GOOD_TOKEN};
+
+#[test]
+fn stored_channel_debug_redacts_token() {
+    let ch = StoredChannel {
+        token: "shh-bot-token".to_string(),
+        bot_username: Some("testbot".to_string()),
+        connected_at: "2026-10-18T00:00:00".to_string(),
+    };
+    let dbg = format!("{ch:?}");
+    assert!(!dbg.contains("shh-bot-token"), "token leaked: {dbg}");
+    assert!(dbg.contains("testbot"), "non-secret field should print: {dbg}");
+    assert!(dbg.contains("<redacted>"));
+}
+
+#[test]
+fn oauth_state_is_csprng_hex() {
+    let a = mint_oauth_state().expect("mint");
+    let b = mint_oauth_state().expect("mint");
+    // 256 bits → 64 lowercase hex chars.
+    for s in [&a, &b] {
+        assert_eq!(s.len(), 64, "state={s}");
+        assert!(s.chars().all(|c| c.is_ascii_hexdigit()), "hex only: {s}");
+    }
+    // Unpredictable: two consecutive mints must differ (the old
+    // DefaultHasher scheme mixed in wall-clock nanos + pid, making
+    // states guessable).
+    assert_ne!(a, b, "consecutive states must differ");
+}
+
+fn test_registry(api_base: &str) -> (tempfile::TempDir, FileChannelRegistry) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reg = FileChannelRegistry::with_base_dir_and_api(
+        dir.path().to_path_buf(),
+        api_base.to_string(),
+    );
+    (dir, reg)
+}
+
+fn test_registry_all(base: &str) -> (tempfile::TempDir, FileChannelRegistry) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reg = FileChannelRegistry::with_base_dir_and_apis(
+        dir.path().to_path_buf(),
+        base.to_string(),
+        base.to_string(),
+        base.to_string(),
+        base.to_string(),
+        base.to_string(),
+        base.to_string(),
+        base.to_string(),
+    );
+    (dir, reg)
+}
+
+#[test]
+fn supported_channels_are_real() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    for id in [
+        "telegram",
+        "discord",
+        "messenger",
+        "slack",
+        "whatsapp",
+        "line",
+        "zalo",
+    ] {
+        let info = reg.info(id);
+        assert!(info.supported, "id: {id}");
+        assert_eq!(info.status, "not-configured", "id: {id}");
+        assert!(info.detail.is_some(), "id: {id}");
+    }
+}
+
+#[test]
+fn remaining_channels_are_honest() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    for id in ["feishu"] {
+        let info = reg.info(id);
+        assert_eq!(info.status, "unsupported", "id: {id}");
+        assert!(!info.supported, "id: {id}");
+        let detail = info.detail.expect("detail");
+        assert!(detail.contains("chưa hỗ trợ trong bản này"), "detail: {detail}");
+    }
+    let unknown = reg.info("tiktok");
+    assert_eq!(unknown.status, "unsupported");
+    assert_eq!(unknown.detail.as_deref(), Some("unknown channel"));
+}
+
+#[tokio::test]
+async fn connect_rejects_bad_format_without_network() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg.connect("telegram", "not-a-token").await.unwrap_err();
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("invalid bot token format"), "msg: {}", err.message);
+    assert_eq!(reg.info("telegram").status, "not-configured");
+}
+
+#[tokio::test]
+async fn connect_rejects_empty_token() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg.connect("telegram", "   ").await.unwrap_err();
+    assert_eq!(err.status, 400);
+}
+
+#[tokio::test]
+async fn connect_rejects_unsupported_channel() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    // feishu remains unimplemented.
+    let err = reg.connect("feishu", GOOD_TOKEN).await.unwrap_err();
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("chưa hỗ trợ"), "msg: {}", err.message);
+}
+
+#[tokio::test]
+async fn connect_rejects_unknown_channel() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg.connect("tiktok", GOOD_TOKEN).await.unwrap_err();
+    assert_eq!(err.status, 404);
+}
+
+#[tokio::test]
+async fn connect_verifies_then_persists_per_channel_file() {
+    let (base, _handle) = mock_server(
+        200,
+        r#"{"ok":true,"result":{"id":1,"first_name":"T","username":"testbot"}}"#,
+    )
+    .await;
+    let (dir, reg) = test_registry(&base);
+    let info = reg.connect("telegram", GOOD_TOKEN).await.expect("connect");
+    assert_eq!(info.bot_username.as_deref(), Some("testbot"));
+
+    let status = reg.info("telegram");
+    assert_eq!(status.status, "connected");
+    assert_eq!(status.detail.as_deref(), Some("@testbot"));
+
+    // Per-channel file layout: $BOOM_HOME/channels/telegram.json.
+    let path = dir.path().join("channels").join("telegram.json");
+    assert!(path.exists(), "per-channel file must exist");
+    let raw = fs::read_to_string(&path).expect("read telegram.json");
+    let v: Value = serde_json::from_str(&raw).expect("valid JSON");
+    assert_eq!(v["token"], Value::String(GOOD_TOKEN.to_string()));
+
+    // Persisted: a fresh registry on the same dir sees it.
+    let reg2 = FileChannelRegistry::with_base_dir_and_api(
+        dir.path().to_path_buf(),
+        base.clone(),
+    );
+    assert_eq!(reg2.info("telegram").status, "connected");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn channel_file_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (base, _handle) = mock_server(
+        200,
+        r#"{"ok":true,"result":{"id":1,"first_name":"T"}}"#,
+    )
+    .await;
+    let (dir, reg) = test_registry(&base);
+    reg.connect("telegram", GOOD_TOKEN).await.expect("connect");
+    let mode = fs::metadata(dir.path().join("channels").join("telegram.json"))
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "channel file must be 0600");
+}
+
+#[tokio::test]
+async fn legacy_single_file_is_migrated_on_read() {
+    // Pre-0.6 layout: $BOOM_HOME/channels.json.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let legacy = serde_json::json!({
+        "channels": {
+            "telegram": {"token": GOOD_TOKEN, "bot_username": "oldbot", "connected_at": "2026-01-01T00:00:00"}
+        }
+    });
+    fs::write(
+        dir.path().join("channels.json"),
+        serde_json::to_string_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+    let reg = FileChannelRegistry::with_base_dir_and_api(
+        dir.path().to_path_buf(),
+        "http://127.0.0.1:1".to_string(),
+    );
+    // Legacy entry is visible without any new file.
+    assert_eq!(reg.info("telegram").status, "connected");
+    assert_eq!(reg.info("telegram").detail.as_deref(), Some("@oldbot"));
+    // Disconnect scrubs the legacy entry too.
+    reg.disconnect("telegram").expect("disconnect");
+    assert_eq!(reg.info("telegram").status, "not-configured");
+    let raw = fs::read_to_string(dir.path().join("channels.json")).unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert!(v["channels"].get("telegram").is_none());
+}
+
+#[tokio::test]
+async fn connect_does_not_persist_rejected_token() {
+    let (base, _handle) = mock_server(
+        401,
+        r#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#,
+    )
+    .await;
+    let (dir, reg) = test_registry(&base);
+    let err = reg.connect("telegram", GOOD_TOKEN).await.unwrap_err();
+    assert_eq!(err.status, 502, "msg: {}", err.message);
+    assert!(!err.message.contains("TESTTOKEN"), "msg: {}", err.message);
+    assert_eq!(reg.info("telegram").status, "not-configured");
+    assert!(
+        !dir.path().join("channels").join("telegram.json").exists(),
+        "rejected token must not be saved"
+    );
+}
+
+#[tokio::test]
+async fn disconnect_removes_token_and_is_idempotent() {
+    let (base, _handle) = mock_server(
+        200,
+        r#"{"ok":true,"result":{"id":1,"first_name":"T","username":"testbot"}}"#,
+    )
+    .await;
+    let (dir, reg) = test_registry(&base);
+    reg.connect("telegram", GOOD_TOKEN).await.expect("connect");
+    reg.disconnect("telegram").expect("disconnect");
+    assert_eq!(reg.info("telegram").status, "not-configured");
+    assert!(!dir.path().join("channels").join("telegram.json").exists());
+    // Second disconnect still succeeds.
+    reg.disconnect("telegram").expect("idempotent disconnect");
+    // Disconnecting an unconnected but supported channel still succeeds.
+    reg.disconnect("slack").expect("idempotent disconnect");
+    assert!(reg.disconnect("feishu").is_err());
+}
+
+#[tokio::test]
+async fn test_without_token_fails_clearly() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg
+        .test("telegram", Some("123"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("chưa được kết nối"), "msg: {}", err.message);
+}
+
+#[tokio::test]
+async fn test_verifies_token_when_no_chat_id() {
+    // connect() and test() each make one request → two connections.
+    let (base, _handle) = mock_server_n(
+        200,
+        r#"{"ok":true,"result":{"id":1,"first_name":"T","username":"testbot"}}"#,
+        2,
+    )
+    .await;
+    let (_dir, reg) = test_registry(&base);
+    reg.connect("telegram", GOOD_TOKEN).await.expect("connect");
+    let msg = reg.test("telegram", None, None).await.expect("test");
+    assert!(msg.contains("@testbot"), "msg: {msg}");
+}
+
+#[tokio::test]
+async fn test_sends_message_when_chat_id_given() {
+    // One mock server handles getMe (connect) then sendMessage (test).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut bodies = Vec::new();
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req: Vec<u8> = Vec::new();
+            let mut buf = vec![0u8; 8192];
+            let header_end = loop {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break None;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if let Some(pos) = mock::find_header_end(&req) {
+                    break Some(pos);
+                }
+            };
+            let body = if let Some(end) = header_end {
+                let headers = String::from_utf8_lossy(&req[..end]).into_owned();
+                let len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        (k.trim().eq_ignore_ascii_case("content-length"))
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req.len() < end + len {
+                    let n = sock.read(&mut buf).await.expect("read body");
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                }
+                String::from_utf8_lossy(&req[end..]).into_owned()
+            } else {
+                String::new()
+            };
+            bodies.push(body);
+            let payload = if bodies.len() == 1 {
+                r#"{"ok":true,"result":{"id":1,"first_name":"T","username":"testbot"}}"#
+            } else {
+                r#"{"ok":true,"result":{"message_id":7}}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write");
+        }
+        bodies
+    });
+    let base = format!("http://{addr}");
+    let (_dir, reg) = test_registry(&base);
+    reg.connect("telegram", GOOD_TOKEN).await.expect("connect");
+    let msg = reg
+        .test("telegram", Some("12345"), Some("ping"))
+        .await
+        .expect("test send");
+    assert!(msg.contains("12345"), "msg: {msg}");
+    let bodies = server.await.expect("server task");
+    assert_eq!(bodies.len(), 2);
+    let send_body: Value = serde_json::from_str(&bodies[1]).expect("send body JSON");
+    assert_eq!(send_body["chat_id"], Value::String("12345".to_string()));
+    assert_eq!(send_body["text"], Value::String("ping".to_string()));
+}
+
+// -- discord registry flow -------------------------------------------
+
+#[tokio::test]
+async fn discord_connect_verify_send_poll() {
+    // verify(connect) → verify(test) → send(test) → poll.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut paths = Vec::new();
+        for _ in 0..4 {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req: Vec<u8> = Vec::new();
+            let mut buf = vec![0u8; 8192];
+            loop {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if mock::find_header_end(&req).is_some() {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&req).into_owned();
+            paths.push(text.lines().next().unwrap_or("").to_string());
+            let payload = match paths.len() {
+                1 | 2 => r#"{"id":"111","username":"boomi","global_name":"Boomi"}"#,
+                3 => r#"{"id":"222","content":"hi"}"#,
+                _ => r#"[{"id":"222","channel_id":"9","author":{"username":"boomi"},"content":"hi","timestamp":"2026-10-17T07:00:00+00:00"}]"#,
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write");
+        }
+        paths
+    });
+    let base = format!("http://{addr}");
+    let (_dir, reg) = test_registry_all(&base);
+    let info = reg.connect("discord", "DISCORDTOKEN").await.expect("connect");
+    assert_eq!(info.bot_username.as_deref(), Some("boomi"));
+    assert!(reg.info("discord").detail.as_deref() == Some("@boomi"));
+    let msg = reg.test("discord", None, None).await.expect("verify");
+    assert!(msg.contains("@boomi"), "msg: {msg}");
+    let sent = reg
+        .test("discord", Some("9"), Some("hi"))
+        .await
+        .expect("send");
+    assert!(sent.contains("222"), "sent: {sent}");
+    let updates = reg
+        .poll_updates("discord", Some("9"), None)
+        .await
+        .expect("poll");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].id, "222");
+    assert_eq!(updates[0].chat_id, "9");
+    let paths = server.await.expect("server task");
+    assert!(paths[0].starts_with("GET /users/@me "), "p: {}", paths[0]);
+    assert!(paths[2].starts_with("POST /channels/9/messages "), "p: {}", paths[2]);
+    assert!(
+        paths[3].starts_with("GET /channels/9/messages?limit=50 "),
+        "p: {}",
+        paths[3]
+    );
+}
+
+#[tokio::test]
+async fn discord_poll_requires_channel_id() {
+    let (base, _handle) = mock_server(
+        200,
+        r#"{"id":"111","username":"boomi"}"#,
+    )
+    .await;
+    let (_dir, reg) = test_registry_all(&base);
+    reg.connect("discord", "DISCORDTOKEN").await.expect("connect");
+    let err = reg.poll_updates("discord", None, None).await.unwrap_err();
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("channel id"), "msg: {}", err.message);
+}
+
+#[tokio::test]
+async fn discord_connect_rejected_token_not_saved() {
+    let (base, _handle) = mock_server(
+        401,
+        r#"{"message":"401: Unauthorized","code":0}"#,
+    )
+    .await;
+    let (dir, reg) = test_registry_all(&base);
+    let err = reg.connect("discord", "BADTOKEN").await.unwrap_err();
+    assert_eq!(err.status, 502);
+    assert!(!err.message.contains("BADTOKEN"), "msg: {}", err.message);
+    assert!(!dir.path().join("channels").join("discord.json").exists());
+}
+
+// -- messenger registry flow ------------------------------------------
+
+#[tokio::test]
+async fn messenger_connect_verify_send() {
+    // verify(connect) → verify(test) → send(test).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut paths = Vec::new();
+        for _ in 0..3 {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req: Vec<u8> = Vec::new();
+            let mut buf = vec![0u8; 8192];
+            loop {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if mock::find_header_end(&req).is_some() {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&req).into_owned();
+            paths.push(text.lines().next().unwrap_or("").to_string());
+            let payload = match paths.len() {
+                1 | 2 => r#"{"id":"987","name":"Boom Page"}"#,
+                _ => r#"{"recipient_id":"111","message_id":"mid.1"}"#,
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write");
+        }
+        paths
+    });
+    let base = format!("http://{addr}");
+    let (_dir, reg) = test_registry_all(&base);
+    let info = reg.connect("messenger", "PAGETOKEN").await.expect("connect");
+    assert!(info.message.contains("Boom Page"), "msg: {}", info.message);
+    let msg = reg.test("messenger", None, None).await.expect("verify");
+    assert!(msg.contains("Boom Page"), "msg: {msg}");
+    let sent = reg
+        .test("messenger", Some("111"), Some("hi"))
+        .await
+        .expect("send");
+    assert!(sent.contains("mid.1"), "sent: {sent}");
+    let paths = server.await.expect("server task");
+    assert!(paths[0].starts_with("GET /me?fields=id,name&access_token="), "p: {}", paths[0]);
+    assert!(paths[2].starts_with("POST /me/messages?access_token="), "p: {}", paths[2]);
+}
+
+#[tokio::test]
+async fn messenger_poll_drains_webhook_queue() {
+    let (base, _handle) = mock_server(
+        200,
+        r#"{"id":"987","name":"P"}"#,
+    )
+    .await;
+    let (_dir, reg) = test_registry_all(&base);
+    reg.connect("messenger", "PAGETOKEN").await.expect("connect");
+    // Empty queue → empty result (no more fake 501).
+    let msgs = reg.poll_updates("messenger", None, None).await.expect("poll");
+    assert!(msgs.is_empty());
+    // Push via webhook → poll drains.
+    reg.push_webhook_messages(
+        "messenger",
+        vec![InboundMessage {
+            id: "mid.1".to_string(),
+            chat_id: "PAGE1:USER1".to_string(),
+            sender: Some("USER1".to_string()),
+            text: "hello".to_string(),
+            ts: None,
+            language_code: None,
+        }],
+    );
+    let msgs = reg.poll_updates("messenger", None, None).await.expect("poll");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].text, "hello");
+    // Queue drained — second poll is empty.
+    let msgs = reg.poll_updates("messenger", None, None).await.expect("poll");
+    assert!(msgs.is_empty());
+}
+
+#[tokio::test]
+async fn slack_poll_is_honest_501_not_unsupported() {
+    let (base, _handle) = mock_server(
+        200,
+        r#"{"ok":true,"user_id":"U1","team":"T"}"#,
+    )
+    .await;
+    let (_dir, reg) = test_registry_all(&base);
+    reg.connect("slack", "xoxb-test").await.expect("connect");
+    let err = reg.poll_updates("slack", None, None).await.unwrap_err();
+    // 501 with webhook guidance — NOT a fake "unsupported".
+    assert_eq!(err.status, 501);
+    assert!(err.message.contains("Socket Mode"), "msg: {}", err.message);
+    assert!(!err.message.contains("chưa hỗ trợ"), "msg: {}", err.message);
+}
+
+#[tokio::test]
+async fn telegram_poll_returns_updates() {
+    // Pre-seed the credential file so poll() never calls getMe; the
+    // single canned response is getUpdates-shaped.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stored = serde_json::json!({"token": GOOD_TOKEN, "connected_at": "t"});
+    let chdir = dir.path().join("channels");
+    fs::create_dir_all(&chdir).unwrap();
+    fs::write(
+        chdir.join("telegram.json"),
+        serde_json::to_string_pretty(&stored).unwrap(),
+    )
+    .unwrap();
+    let (base, handle) = mock_server(
+        200,
+        r#"{"ok":true,"result":[{"update_id":5,"message":{"message_id":1,"from":{"id":2,"first_name":"A"},"chat":{"id":9},"date":1,"text":"yo"}}]}"#,
+    )
+    .await;
+    let reg = FileChannelRegistry::with_base_dir_and_api(
+        dir.path().to_path_buf(),
+        base.clone(),
+    );
+    let msgs = reg
+        .poll_updates("telegram", None, Some("4"))
+        .await
+        .expect("poll");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].id, "5");
+    assert_eq!(msgs[0].chat_id, "9");
+    assert_eq!(msgs[0].text, "yo");
+    let reqs = handle.await.expect("server task");
+    assert!(
+        reqs[0].contains("getUpdates?timeout=0&offset=4"),
+        "req: {}",
+        reqs[0]
+    );
+}
+
+#[test]
+fn channel_ids_mirror_known_channels() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let ids = reg.channel_ids();
+    assert_eq!(
+        ids,
+        vec![
+            "telegram", "discord", "slack", "whatsapp", "line", "feishu", "zalo", "messenger"
+        ]
+    );
+}
+
+#[test]
+fn safe_filename_rejects_traversal() {
+    assert_eq!(safe_filename("telegram"), Some("telegram.json".to_string()));
+    assert!(safe_filename("../evil").is_none());
+    assert!(safe_filename("a/b").is_none());
+    assert!(safe_filename("").is_none());
+}
+
+// ---------------- Messenger OAuth login flow ----------------
+
+/// Path-routing mock for the OAuth flow:
+/// - `GET /oauth/access_token` → user token
+/// - `GET /me/accounts` → one page with a page token
+/// - `GET /me?` → page identity (the connect-time verify)
+async fn oauth_mock_server() -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock server");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for _ in 0..3 {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req: Vec<u8> = Vec::new();
+            let mut buf = vec![0u8; 8192];
+            loop {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if mock::find_header_end(&req).is_some() {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&req).into_owned();
+            requests.push(text.clone());
+            let body = if text.contains("GET /oauth/access_token") {
+                r#"{"access_token":"USERTOKEN","token_type":"bearer"}"#
+            } else if text.contains("GET /me/accounts") {
+                r#"{"data":[{"id":"987","name":"Boom Page","access_token":"PAGETOKEN"}]}"#
+            } else {
+                r#"{"id":"987","name":"Boom Page"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write");
+        }
+        requests
+    });
+    (format!("http://{addr}"), handle)
+}
+
+fn oauth_test_registry(base: &str) -> (tempfile::TempDir, FileChannelRegistry) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reg = FileChannelRegistry::with_base_dir_and_apis(
+        dir.path().to_path_buf(),
+        "http://127.0.0.1:1".to_string(),
+        "http://127.0.0.1:1".to_string(),
+        base.to_string(),
+        "http://127.0.0.1:1".to_string(),
+        "http://127.0.0.1:1".to_string(),
+        "http://127.0.0.1:1".to_string(),
+        "http://127.0.0.1:1".to_string(),
+    );
+    (dir, reg)
+}
+
+#[test]
+fn oauth_config_roundtrip() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    assert!(reg.messenger_oauth_config().is_none());
+    reg.save_messenger_oauth_config("123456", "s3cr3t")
+        .expect("save");
+    let cfg = reg.messenger_oauth_config().expect("load");
+    assert_eq!(cfg.app_id, "123456");
+    assert_eq!(cfg.app_secret, "s3cr3t");
+    assert!(dir.path().join("channels").join("messenger_oauth.json").exists());
+    // Reload from disk on a fresh registry.
+    let reg2 = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    assert_eq!(
+        reg2.messenger_oauth_config().expect("reload").app_id,
+        "123456"
+    );
+}
+
+#[test]
+fn oauth_config_rejects_empty() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    assert!(reg.save_messenger_oauth_config("", "x").is_err());
+    assert!(reg.save_messenger_oauth_config("123", "").is_err());
+    assert!(reg.messenger_oauth_config().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn oauth_config_file_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    reg.save_messenger_oauth_config("123", "s3cr3t").expect("save");
+    let mode = fs::metadata(dir.path().join("channels").join("messenger_oauth.json"))
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "oauth config must be 0600");
+}
+
+#[test]
+fn oauth_start_requires_config() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg
+        .messenger_oauth_start("http://localhost:18080/api/channels/messenger/oauth/callback")
+        .unwrap_err();
+    assert_eq!(err.status, 400);
+}
+
+#[test]
+fn oauth_start_returns_login_url_with_single_use_state() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    reg.save_messenger_oauth_config("123456", "s3cr3t").expect("save");
+    let redirect = "http://localhost:18080/api/channels/messenger/oauth/callback";
+    let url = reg.messenger_oauth_start(redirect).expect("start");
+    assert!(url.contains("https://www.facebook.com/"), "url: {url}");
+    assert!(url.contains("client_id=123456"), "url: {url}");
+    assert!(url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A18080"), "url: {url}");
+    // A state was minted and stored.
+    let states = reg.oauth_states.lock().expect("lock");
+    assert_eq!(states.len(), 1);
+}
+
+#[tokio::test]
+async fn oauth_callback_rejects_unknown_state_without_network() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    reg.save_messenger_oauth_config("123", "s3cr3t").expect("save");
+    let err = reg
+        .messenger_oauth_callback("code", "nope", "http://localhost:1/cb")
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 400);
+}
+
+#[tokio::test]
+async fn oauth_callback_full_flow_connects_page() {
+    let (base, handle) = oauth_mock_server().await;
+    let (_dir, reg) = oauth_test_registry(&base);
+    reg.save_messenger_oauth_config("123456", "s3cr3t").expect("save");
+    let redirect = "http://localhost:18080/api/channels/messenger/oauth/callback";
+    let url = reg.messenger_oauth_start(redirect).expect("start");
+    // Pull the minted state out of the URL.
+    let state = url
+        .split("state=")
+        .nth(1)
+        .expect("state in url")
+        .split('&')
+        .next()
+        .expect("state value")
+        .to_string();
+    let page_name = reg
+        .messenger_oauth_callback("thecode", &state, redirect)
+        .await
+        .expect("callback");
+    assert_eq!(page_name, "Boom Page");
+    assert_eq!(reg.info("messenger").status, "connected");
+    // State is single-use: replaying fails.
+    let replay = reg
+        .messenger_oauth_callback("thecode", &state, redirect)
+        .await
+        .unwrap_err();
+    assert_eq!(replay.status, 400);
+    let reqs = handle.await.expect("server task");
+    assert_eq!(reqs.len(), 3, "exchange + accounts + verify");
+    assert!(reqs[0].contains("GET /oauth/access_token"), "req: {}", reqs[0]);
+    assert!(reqs[1].contains("GET /me/accounts"), "req: {}", reqs[1]);
+}

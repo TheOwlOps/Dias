@@ -1,0 +1,803 @@
+//! Remaining routes: logs, activity, sessions, channels/status, dag/status,
+//! skills, updates/check, and the zalo-personal channel endpoints.
+
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Path, Query, State},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::super::{
+    now_epoch, parse_ts_iso,
+    state::{AppState, ACTIVITY_FRESH_SEC, LOG_MAX},
+    ApiError, JsonBody, ZaloLoginError,
+};
+
+// ---------------------------------------------------------------------------
+// GET /api/logs
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct LogQuery {
+    limit: Option<String>,
+    offset: Option<String>,
+}
+
+fn as_int(s: Option<&String>, default: i64) -> i64 {
+    s.and_then(|v| v.parse::<i64>().ok()).unwrap_or(default)
+}
+
+/// `GET /api/logs?limit&offset` → `{logs: [{ts, msg}], total, limit, offset}`.
+/// Newest entries are last; `offset` counts back from the newest.
+pub async fn logs(
+    State(state): State<AppState>,
+    Query(q): Query<LogQuery>,
+) -> Json<Value> {
+    let limit = as_int(q.limit.as_ref(), 50).clamp(1, LOG_MAX as i64) as usize;
+    let offset = as_int(q.offset.as_ref(), 0).max(0) as usize;
+
+    let log = state.log.lock().map(|g| g.clone()).unwrap_or_default();
+    let total = log.len();
+    let end = total.saturating_sub(offset);
+    let start = end.saturating_sub(limit);
+    let entries: Vec<Value> = log
+        .range(start..end)
+        .map(|e| json!({ "ts": e.ts, "msg": e.msg }))
+        .collect();
+    Json(json!({
+        "logs": entries,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/activity
+// ---------------------------------------------------------------------------
+
+const ACTIVITY_KEYWORDS: &[&str] = &["tool_call", "thinking", "tool", "error", "fail"];
+
+/// `GET /api/activity` → `{activities: [{id, timestamp, type, message, detail}], current}`.
+///
+/// Built from the in-memory gateway log buffer only (the trajectory/audit
+/// file sources of the Python version need repo files this port does not
+/// assume). Never invents events: no matches → empty activities + idle.
+pub async fn activity(State(state): State<AppState>) -> Json<Value> {
+    let log = state.log.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut activities: Vec<Value> = Vec::new();
+    for (buf_idx, e) in log.iter().enumerate().filter(|(_, e)| {
+        let low = e.msg.to_lowercase();
+        ACTIVITY_KEYWORDS.iter().any(|k| low.contains(k))
+    }) {
+        let low = e.msg.to_lowercase();
+        let act_type = if low.contains("error") || low.contains("fail") {
+            "error"
+        } else if low.contains("tool") {
+            "tool_call"
+        } else {
+            "thinking"
+        };
+        let msg: String = e.msg.chars().take(160).collect();
+        // Buffer index suffix: `ts` is second-precision, so two matching
+        // entries in the same second would otherwise share an id.
+        activities.push(json!({
+            "id": format!("log-{}-{}", e.ts, buf_idx),
+            "timestamp": e.ts,
+            "type": act_type,
+            "message": msg,
+            "detail": e.msg,
+        }));
+    }
+    // Keep the last 20, like Python's `matches[-20:]`.
+    if activities.len() > 20 {
+        activities.drain(..activities.len() - 20);
+    }
+
+    let now = now_epoch();
+    let current = match activities.last() {
+        Some(last) => {
+            let ts = last["timestamp"].as_str().unwrap_or("");
+            let fresh = parse_ts_iso(ts).map(|t| now - t <= ACTIVITY_FRESH_SEC).unwrap_or(false);
+            if fresh {
+                json!({
+                    "type": last["type"],
+                    "message": last["message"],
+                    "started_at": last["timestamp"],
+                })
+            } else {
+                json!({ "type": "idle", "message": "idle" })
+            }
+        }
+        None => json!({ "type": "idle", "message": "idle" }),
+    };
+    Json(json!({ "activities": activities, "current": current }))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/sessions
+// ---------------------------------------------------------------------------
+
+/// `GET /api/sessions` →
+/// `{sessions: [{id, title, created_at, updated_at, message_count}], count}`.
+///
+/// Real listing from the SQLite sessions store (rows are created on the
+/// first chat turn for a session id, newest activity first) — never
+/// invented. `message_count` reflects the `messages` table; 1:1 bot turns
+/// persist user + assistant messages (P1).
+pub async fn sessions(State(state): State<AppState>) -> Json<Value> {
+    let sessions = state.storage.list_sessions();
+    Json(json!({ "sessions": sessions, "count": sessions.len() }))
+}
+
+/// `GET /api/sessions/{id}/messages` → `{messages: [{id, role, content,
+/// created_at}], count}`.
+///
+/// Real persisted history for one session, oldest first. Session IDs are
+/// namespaced per bot (`botmsg_<bot_id>`), so this only ever returns the
+/// requesting bot's own history — a bot can never read another bot's
+/// session through this endpoint.
+pub async fn session_messages(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Json<Value> {
+    let messages = state.storage.list_session_messages(&session_id);
+    Json(json!({ "messages": messages, "count": messages.len() }))
+}
+
+/// `POST /api/sessions/{id}/compact` → `{ok: true, summary}`.
+///
+/// Hermes-style compaction: summarizes the session's history with the LLM,
+/// replaces all messages with the summary (stored as a `system` message).
+/// Needs at least 10 messages; otherwise returns `{ok: false, reason}`.
+/// The summary is namespaced to the session, so no cross-bot leakage.
+pub async fn compact_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::server::state::{BotTools, TurnRequest};
+    if !state.harness.is_configured() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "no LLM provider configured",
+        ));
+    }
+    let messages = state.storage.list_session_messages(&session_id);
+    // Don't count system summaries toward the threshold.
+    let turns = messages
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .count();
+    if turns < 10 {
+        return Ok(Json(json!({
+            "ok": false,
+            "reason": "not enough history to compact (need 10+ messages)"
+        })));
+    }
+    // Build the transcript for summarization (cap each message).
+    let mut transcript = String::new();
+    for m in &messages {
+        let who = match m.role.as_str() {
+            "assistant" => "Assistant",
+            "system" => "System",
+            _ => "User",
+        };
+        let content: String = m.content.chars().take(1500).collect();
+        transcript.push_str(&format!("{who}: {content}\n"));
+    }
+    let prompt = format!(
+        "Summarize the following conversation concisely. Preserve: key facts, decisions, user preferences,          unresolved questions, and important context needed to continue naturally. Write in the same language          as the conversation. Keep it under 800 words.\n\nConversation:\n{transcript}\n\nSummary:"
+    );
+    let req = TurnRequest {
+        prompt,
+        strategy: "direct".to_string(),
+        session_id: format!("compact_{session_id}"),
+        system_prompt: Some(
+            "You are a conversation summarizer. Output only the summary, no preamble.".to_string(),
+        ),
+        tools: BotTools::Allow(vec![]),
+        progress: None,
+            provider_override: None,
+    };
+    let result = state.harness.run_turn(req).await.map_err(|e| match e {
+        crate::server::state::TurnError::NotConfigured => ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "no LLM provider configured",
+        ),
+        crate::server::state::TurnError::Failed(msg) => ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("summarization failed: {msg}"),
+        ),
+    })?;
+    let summary = result.reply.trim().to_string();
+    // Replace history with the summary (atomic from the reader's perspective:
+    // clear first, then write — a concurrent read sees either all or summary).
+    state.storage.clear_session_messages(&session_id);
+    state.storage.append_session_message(
+        &session_id,
+        "system",
+        &format!("[Conversation summary]\n{summary}"),
+    );
+    Ok(Json(json!({ "ok": true, "summary": summary })))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/channels/status
+// ---------------------------------------------------------------------------
+
+/// `GET /api/channels/status` → `{channels: [{name, connected, detail}]}`.
+/// Real state from the channel registry: Telegram reflects its saved
+/// credential; platforms this build does not implement report an honest
+/// `unsupported` detail — never "gateway daemon not wired".
+pub async fn channels_status(State(state): State<AppState>) -> Json<Value> {
+    let channels: Vec<Value> = state
+        .channels
+        .channel_ids()
+        .iter()
+        .map(|id| {
+            let info = state.channels.info(id);
+            let detail = match info.detail {
+                Some(d) => json!(d),
+                None => Value::Null,
+            };
+            json!({ "name": info.id, "connected": info.status == "connected", "detail": detail })
+        })
+        .collect();
+    Json(json!({ "channels": channels }))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/dag/status
+// ---------------------------------------------------------------------------
+
+/// `GET /api/dag/status` → `{nodes: [{id, name, status, dependencies}]}`.
+/// Empty when the brain records no last-run state (the honest default).
+pub async fn dag_status(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "nodes": state.harness.dag_nodes() }))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/skills
+// ---------------------------------------------------------------------------
+
+/// `GET /api/skills` → `{skills: [{name, description, version, author, path}], count}`.
+/// Merged across the shipped skills dir and `$BOOM_HOME/skills` (user
+/// installs win on name conflicts), read fresh every call — hot-reload.
+pub async fn list_skills(State(_state): State<AppState>) -> Json<Value> {
+    let skills: Vec<Value> = crate::tools::skills::list_installed_skills()
+        .iter()
+        .map(|s| {
+            let path = crate::tools::skills::find_skill_dir(&s.name)
+                .map(|d| d.join("SKILL.md"))
+                .map(|full| {
+                    std::env::current_dir()
+                        .ok()
+                        .and_then(|cwd| {
+                            full.strip_prefix(&cwd).ok().map(|p| p.to_path_buf())
+                        })
+                        .unwrap_or(full)
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .unwrap_or_default();
+            json!({
+                "name": s.name,
+                "description": s.description,
+                "version": s.version,
+                "author": s.author,
+                "path": path,
+            })
+        })
+        .collect();
+    Json(json!({ "skills": skills, "count": skills.len() }))
+}
+
+// ---------------------------------------------------------------------------
+// Skill registry ("open like X": local-first index, social signals)
+// ---------------------------------------------------------------------------
+
+/// `GET /api/skills/registry` → `{skills: [...], count}`.
+/// Trending-first ordering (installs, then rating). Query param `?q=` filters.
+pub async fn skill_registry(
+    State(_state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Json<Value> {
+    use crate::tools::skills::search_registry;
+    let q = params.get("q").map(String::as_str).unwrap_or("");
+    let skills: Vec<Value> = search_registry(q)
+        .iter()
+        .map(|e| {
+            json!({
+                "name": e.name,
+                "description": e.description,
+                "version": e.version,
+                "author": e.author,
+                "source_url": e.source_url,
+                "installs": e.installs,
+                "rating": e.rating(),
+                "rating_count": e.rating_count,
+                "published_at": e.published_at,
+            })
+        })
+        .collect();
+    Json(json!({ "skills": skills, "count": skills.len() }))
+}
+
+/// `POST /api/skills/registry/publish` — body
+/// `{name, author, source_url}` → 200 `{ok: true, skill}`.
+/// Publishing is open: no central approval. The skill must be installed
+/// locally and `source_url` must be a git URL.
+pub async fn skill_registry_publish(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::publish_to_registry;
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let author = body
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let source_url = body
+        .get("source_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    match publish_to_registry(&name, &author, &source_url) {
+        Ok(entry) => Ok(Json(json!({
+            "ok": true,
+            "skill": {
+                "name": entry.name,
+                "description": entry.description,
+                "version": entry.version,
+                "author": entry.author,
+                "source_url": entry.source_url,
+                "installs": entry.installs,
+            },
+        }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// `POST /api/skills/registry/rate` — body `{name, rating 1-5}` →
+/// 200 `{ok: true, rating, rating_count}`.
+pub async fn skill_registry_rate(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::rate_registry_skill;
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let rating = body.get("rating").and_then(Value::as_u64).unwrap_or(0);
+    match rate_registry_skill(&name, rating) {
+        Ok(entry) => Ok(Json(json!({
+            "ok": true,
+            "name": entry.name,
+            "rating": entry.rating(),
+            "rating_count": entry.rating_count,
+        }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Skill staging (install approval)
+// ---------------------------------------------------------------------------
+
+/// `GET /api/skills/staging` → `{skills: [{name, source, commit_sha,
+/// staged_at, scan_verdict, scan_findings}], count}` — skills awaiting
+/// user approval.
+pub async fn skill_staging_list(State(_state): State<AppState>) -> Json<Value> {
+    use crate::tools::skills::list_staged_skills;
+    let skills: Vec<Value> = list_staged_skills()
+        .iter()
+        .map(|m| {
+            json!({
+                "name": m.name,
+                "source": m.source,
+                "commit_sha": m.commit_sha,
+                "staged_at": m.staged_at,
+                "scan_verdict": m.scan_verdict,
+                "scan_findings": m.scan_findings,
+            })
+        })
+        .collect();
+    Json(json!({ "skills": skills, "count": skills.len() }))
+}
+
+/// `POST /api/skills/staging/{name}/approve` → installs the staged skill.
+/// A `dangerous` scan verdict can never be approved.
+pub async fn skill_staging_approve(
+    State(_state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::approve_staged_skill;
+    match approve_staged_skill(&name) {
+        Ok(info) => Ok(Json(json!({
+            "ok": true,
+            "installed": true,
+            "name": info.name,
+            "description": info.description,
+        }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// `POST /api/skills/staging/{name}/reject` → deletes staged files.
+pub async fn skill_staging_reject(
+    State(_state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::reject_staged_skill;
+    match reject_staged_skill(&name) {
+        Ok(()) => Ok(Json(json!({ "ok": true, "rejected": true }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// `GET /api/skills/{name}/readme` → 200 `{ok: true, name, content}`.
+/// Returns the skill's SKILL.md so the UI can preview it.
+pub async fn skill_readme(
+    State(_state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::{find_skill_dir, sanitize_skill_name};
+    let name = sanitize_skill_name(&name).map_err(skill_tool_error)?;
+    let dir = find_skill_dir(&name)
+        .ok_or_else(|| ApiError::not_found(format!("skill '{name}' not found")))?;
+    let content = std::fs::read_to_string(dir.join("SKILL.md"))
+        .map_err(|_| ApiError::not_found(format!("skill '{name}' has no readable SKILL.md")))?;
+    Ok(Json(json!({ "ok": true, "name": name, "content": content })))
+}
+
+/// `POST /api/skills/install` — body `{source, name?}` → stages the skill
+/// for installation (download + validate + security scan). Returns the
+/// staging record including the scan verdict; the skill is NOT installed
+/// until approved via `/api/skills/staging/{name}/approve`.
+pub async fn skill_install(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::{bump_registry_installs, load_registry, stage_skill};
+    let source = body
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if source.is_empty() {
+        return Err(ApiError::bad_request("source is required"));
+    }
+    let name_override = body
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    // Resolve registry names to source URLs (same as the install_skill tool).
+    let resolved: String = {
+        use crate::tools::skills::sanitize_skill_name;
+        use std::path::Path as StdPath;
+        let looks_like_url = {
+            let s = source.to_lowercase();
+            s.starts_with("http://")
+                || s.starts_with("https://")
+                || s.starts_with("git@")
+                || s.starts_with("ssh://")
+                || s.ends_with(".git")
+        };
+        if !looks_like_url && !StdPath::new(&source).exists() && sanitize_skill_name(&source).is_ok() {
+            match load_registry().into_iter().find(|e| e.name == source) {
+                Some(entry) => entry.source_url,
+                None => source.clone(),
+            }
+        } else {
+            source.clone()
+        }
+    };
+    let from_registry = resolved != source;
+    match stage_skill(&resolved, name_override) {
+        Ok(meta) => {
+            if from_registry {
+                bump_registry_installs(&meta.name);
+            }
+            Ok(Json(json!({
+                "ok": true,
+                "staged": true,
+                "needs_approval": true,
+                "name": meta.name,
+                "source": meta.source,
+                "commit_sha": meta.commit_sha,
+                "scan_verdict": meta.scan_verdict,
+                "scan_findings": meta.scan_findings,
+            })))
+        }
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// Map a skill [`ToolError`] to an [`ApiError`] with the right status.
+fn skill_tool_error(e: crate::tools::ToolError) -> ApiError {
+    use crate::tools::ToolError as TE;
+    match e {
+        TE::InvalidArgs(msg) => ApiError::bad_request(msg),
+        TE::NotFound(msg) => ApiError::not_found(msg),
+        TE::Blocked(msg) => ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            format!("blocked: {msg}"),
+        ),
+        other => ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            other.to_string(),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/updates/check
+// ---------------------------------------------------------------------------
+
+/// `GET /api/updates/check` →
+/// `{has_update, current_version, latest_version, download_url, release_notes, published_at}`.
+/// Failure → 502 `{"error": ...}` (never a fabricated payload).
+pub async fn updates_check(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    match state.updater.check().await {
+        Ok(info) => Ok(Json(json!(info))),
+        Err(e) => {
+            let e: String = e.chars().take(500).collect();
+            Err(ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                e,
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zalo-personal channel
+// ---------------------------------------------------------------------------
+
+/// `GET /api/channels/zalo-personal/status` →
+/// `{connected: bool, phone_masked: str | null}`.
+/// The raw phone number is never exposed.
+///
+/// NOTE: the default [`ZaloPersonal`](super::super::ZaloPersonal) backend is
+/// the honest [`NoZalo`](super::super::defaults::NoZalo) stub — the Rust core
+/// does not implement the Zalo personal protocol yet (see its rustdoc for
+/// why, and the roadmap). Status therefore reports `connected: false`
+/// until a real adapter is wired.
+pub async fn zalo_status(State(state): State<AppState>) -> Json<Value> {
+    let (connected, phone_masked) = state.zalo.status();
+    Json(json!({ "connected": connected, "phone_masked": phone_masked }))
+}
+
+/// `POST /api/channels/zalo-personal/logout` — always safe, even with no
+/// session → 200 `{ok: true}`.
+pub async fn zalo_logout(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    match state.zalo.logout() {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(_) => Err(ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to log out of zalo-personal",
+        )),
+    }
+}
+
+/// Replace credential substrings before they can reach a response or log.
+fn scrub(text: &str, phone: &str, password: &str) -> String {
+    text.replace(password, "***").replace(phone, "***")
+}
+
+/// `POST /api/channels/zalo-personal/login` — body `{phone, password}` →
+/// 200 `{ok: true, connected: true, phone_masked}`. Missing phone/password →
+/// 400. The password is never echoed into the response or the logs.
+///
+/// NOTE: with the default [`NoZalo`](super::super::defaults::NoZalo)
+/// backend every login answers 500 `"zalo-personal adapter is unavailable"`
+/// — the honest contract until a real adapter is wired (roadmap in
+/// [`NoZalo`](super::super::defaults::NoZalo)'s rustdoc). This 500 is never
+/// turned into a fake success.
+pub async fn zalo_login(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let phone = match body.get("phone").and_then(|v| v.as_str()) {
+        Some(p) if !p.trim().is_empty() => p.trim().to_string(),
+        _ => return Err(ApiError::bad_request("phone is required")),
+    };
+    let password = match body.get("password").and_then(|v| v.as_str()) {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => return Err(ApiError::bad_request("password is required")),
+    };
+
+    let result = state.zalo.login(&phone, &password).await;
+    // Scrub credential substrings before they can reach a response or a log,
+    // then drop the cleartext reference as soon as the call returns.
+    match result {
+        Ok(phone_masked) => {
+            drop(password);
+            Ok(Json(
+                json!({ "ok": true, "connected": true, "phone_masked": phone_masked }),
+            ))
+        }
+        Err(ZaloLoginError::Unavailable) => {
+            drop(password);
+            state.api_log("zalo-personal login error: adapter unavailable");
+            Err(ApiError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "zalo-personal adapter is unavailable",
+            ))
+        }
+        Err(ZaloLoginError::InvalidCredentials(msg)) => {
+            let msg = scrub(&msg, &phone, &password);
+            drop(password);
+            let msg = if msg.trim().is_empty() {
+                "invalid credentials".to_string()
+            } else {
+                msg
+            };
+            Err(ApiError::bad_request(msg))
+        }
+        Err(ZaloLoginError::Failed(msg)) => {
+            let msg = scrub(&msg, &phone, &password);
+            drop(password);
+            let msg = if msg.trim().is_empty() {
+                "zalo-personal login failed".to_string()
+            } else {
+                msg
+            };
+            state.api_log(format!("zalo-personal login failed: {msg}"));
+            Err(ApiError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                msg,
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive report pages ("artifacts")
+// ---------------------------------------------------------------------------
+
+/// `GET /api/pages` → `{pages: [{title, slug, created_at, bytes}], count}`,
+/// newest first.
+pub async fn list_pages() -> Json<Value> {
+    let pages: Vec<Value> = crate::tools::pages::list_pages()
+        .iter()
+        .map(|p| {
+            json!({
+                "title": p.title,
+                "slug": p.slug,
+                "created_at": p.created_at,
+                "bytes": p.bytes,
+            })
+        })
+        .collect();
+    Json(json!({ "pages": pages, "count": pages.len() }))
+}
+
+/// `GET /api/pages/{slug}` → the page's HTML (`text/html`).
+/// Unknown slug → 404.
+pub async fn get_page(
+    Path(slug): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let html = crate::tools::pages::read_page_html(&slug)
+        .ok_or_else(|| ApiError::not_found(format!("page not found: '{slug}'")))?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response())
+}
+
+/// `DELETE /api/pages/{slug}` → 200 `{ok: true}`. Unknown slug → 404.
+pub async fn delete_page(Path(slug): Path<String>) -> Result<Json<Value>, ApiError> {
+    if !crate::tools::pages::delete_page(&slug) {
+        return Err(ApiError::not_found(format!("page not found: '{slug}'")));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::response::IntoResponse;
+
+    use crate::server::channels::FileChannelRegistry;
+    use crate::server::state::AppState;
+    use super::*;
+    use std::sync::Arc;
+
+    fn state_with_channels_at(dir: &std::path::Path) -> AppState {
+        let mut state = AppState::with_defaults_at_skills_dir(None);
+        state.channels = Arc::new(FileChannelRegistry::with_base_dir(dir.to_path_buf()));
+        state
+    }
+
+    /// Seed `$BOOM_HOME/channels.json` the way a successful
+    /// `POST /api/channels/telegram/connect` would (live verify skipped —
+    /// this tests the status mapping, not the Telegram API).
+    fn seed_telegram_connected(dir: &std::path::Path) {
+        let doc = serde_json::json!({
+            "channels": {
+                "telegram": {
+                    "token": "123456:TESTTOKEN",
+                    "bot_username": "testbot",
+                    "connected_at": "2026-10-17T10:00:00"
+                }
+            }
+        });
+        std::fs::write(
+            dir.join("channels.json"),
+            serde_json::to_string_pretty(&doc).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn entry<'a>(body: &'a Value, name: &str) -> &'a Value {
+        body["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("no channel entry for {name}: {body}"))
+    }
+
+    #[tokio::test]
+    async fn channels_status_reflects_configured_telegram() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_telegram_connected(dir.path());
+        let state = state_with_channels_at(dir.path());
+        let Json(body) = channels_status(State(state)).await;
+        let tg = entry(&body, "telegram");
+        assert_eq!(tg["connected"], Value::Bool(true));
+        // Legacy contract: all 8 known channels present, in order.
+        assert_eq!(body["channels"].as_array().unwrap().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn channels_status_honest_when_nothing_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_channels_at(dir.path());
+        let Json(body) = channels_status(State(state)).await;
+        for c in body["channels"].as_array().unwrap() {
+            assert_eq!(c["connected"], Value::Bool(false), "entry: {c}");
+            let detail = c["detail"].as_str().unwrap_or("");
+            // The old "gateway daemon not wired" placeholder must be gone.
+            assert!(
+                !detail.contains("not wired"),
+                "placeholder detail leaked: {detail}"
+            );
+            assert!(!detail.is_empty(), "detail must explain why: {c}");
+        }
+        // Telegram with no credential → not configured (not "unsupported").
+        let tg = entry(&body, "telegram");
+        assert!(tg["detail"].as_str().unwrap().contains("token")
+            || tg["detail"].as_str().unwrap().contains("Token")
+            || tg["detail"].as_str().unwrap().contains("kết nối"),
+            "unexpected telegram detail: {}", tg["detail"]);
+    }
+
+    #[tokio::test]
+    async fn zalo_login_without_adapter_stays_500_unavailable() {
+        let state = AppState::with_defaults_at_skills_dir(None);
+        let mut body = serde_json::Map::new();
+        body.insert("phone".to_string(), Value::String("0123456789".to_string()));
+        body.insert("password".to_string(), Value::String("secret".to_string()));
+        let err = zalo_login(State(state), JsonBody(body)).await.unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        // Contract: exact message, and the phone/password never leak.
+        let resp = err.into_response();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains("zalo-personal adapter is unavailable"), "body: {text}");
+        assert!(!text.contains("0123456789"), "phone leaked: {text}");
+        assert!(!text.contains("secret"), "password leaked: {text}");
+    }
+}

@@ -1,0 +1,713 @@
+/* ------------------------------------------------------------------
+ * teamchat.css — team-chat skin for Boom desktop ChatView.
+ *
+ * Slack/Discord-style rows: avatar left, sender name + timestamp on one
+ * line, message content below. No bubbles, no tails — clean and minimal.
+ *
+ * Scope: every selector is prefixed `tc-` to avoid clashing with other
+ * stylesheets. Imported by components/ChatView.tsx.
+ *
+ * Palette: STRICTLY monochrome — grays only, via the existing theme vars.
+ * Light theme works through [data-theme="light"] on <html>.
+ * ------------------------------------------------------------------ */
+
+/* ChatView root: full width, flex column. */
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+}
+
+/* ------------------------------------------------------------------
+ * Header: slim channel bar — avatar + name + status.
+ * ------------------------------------------------------------------ */
+
+.tc-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* Flush with the top edge: avatar aligns with the window's top line. */
+  padding: 0 16px 8px;
+  flex-shrink: 0;
+  min-height: 48px;
+}
+
+.tc-header-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tc-header-name {
+  font-family: var(--font-display, "Outfit", system-ui, sans-serif);
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tc-header-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tc-online-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.tc-header-note {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+/* ------------------------------------------------------------------
+ * Message list
+ * ------------------------------------------------------------------ */
+
+.tc-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 8px 0 16px;
+}
+
+/* One message row: avatar (top-aligned) + main column. */
+.tc-msg {
+  display: flex;
+  width: 100%;
+  gap: 12px;
+  padding: 6px 20px;
+  transition: background-color 120ms ease;
+  box-sizing: border-box;
+}
+
+.tc-msg:hover {
+  background: var(--surface);
+}
+
+.tc-msg-avatar {
+  flex-shrink: 0;
+  margin-top: 2px;
+  line-height: 0;
+}
+
+/* User rows get a simple monochrome initial chip instead of a bot avatar. */
+.tc-user-chip {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.tc-msg-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Sender name + timestamp on one line. */
+.tc-msg-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tc-msg-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tc-msg-time {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+/* Message content: full-width, comfortable reading. */
+.tc-msg-body {
+  font-family: var(--font-body, "Work Sans", system-ui, sans-serif);
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.tc-user-text {
+  white-space: pre-wrap;
+}
+
+/* Markdown inside team-chat rows. */
+.tc-md > p:first-child,
+.tc-md > *:first-child { margin-top: 0; }
+.tc-md > p:last-child,
+.tc-md > *:last-child { margin-bottom: 0; }
+.tc-md p { margin: 6px 0; }
+.tc-md ul,
+.tc-md ol { margin: 6px 0; padding-left: 22px; }
+.tc-md blockquote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--muted);
+  color: var(--muted);
+}
+.tc-md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Code blocks resolve through --im-code-bg for compat with MessageParts. */
+.tc-md pre { max-width: 100%; }
+.tc-md pre code {
+  overflow-wrap: normal;
+  white-space: pre;
+}
+.tc-md :not(pre) > code { overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------
+ * Day / NEW divider — thin rule with centered label.
+ * ------------------------------------------------------------------ */
+
+.tc-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px 4px;
+  user-select: none;
+}
+
+.tc-divider::before,
+.tc-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.tc-divider-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------------
+ * Thinking indicator: avatar + name row + dots, no bubble.
+ * ------------------------------------------------------------------ */
+
+.tc-thinking {
+  display: flex;
+  gap: 12px;
+  padding: 6px 20px;
+}
+
+.tc-thinking-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Compact sending line above the composer. */
+.tc-sending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 20px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* ------------------------------------------------------------------
+ * Composer: pill input + circular send button.
+ * ------------------------------------------------------------------ */
+
+.tc-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tc-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 10px 18px;
+  font-family: var(--font-body, "Work Sans", system-ui, sans-serif);
+  font-size: 15px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.tc-input::placeholder { color: var(--muted); }
+
+.tc-input:focus { border-color: var(--muted); }
+
+.tc-input:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.tc-send {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.1s ease;
+}
+
+.tc-send:hover:not(:disabled) { opacity: 0.85; }
+.tc-send:active:not(:disabled) { transform: scale(0.94); }
+
+.tc-send:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.tc-send:focus-visible {
+  outline: 2px solid var(--muted);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------
+ * Hover actions on message rows (base show/hide in effects.css).
+ * ------------------------------------------------------------------ */
+
+.tc-msg .msg-actions {
+  top: 2px;
+  right: 12px;
+}
+
+.tc-msg .msg-action-btn {
+  background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 11px;
+}
+
+.tc-msg .msg-action-btn:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+/* ------------------------------------------------------------------
+ * Entrance animation for new rows.
+ * ------------------------------------------------------------------ */
+
+@keyframes tc-msg-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.tc-msg {
+  animation: tc-msg-in 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tc-msg { animation: none; }
+}
+
+/* ------------------------------------------------------------------
+ * @mention autocomplete dropdown (Grok/Discord style).
+ * ------------------------------------------------------------------ */
+
+.tc-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.tc-input-wrap .tc-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.tc-mention-dropdown {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 260px;
+  max-width: 340px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  z-index: 30;
+  animation: tc-mention-in 140ms ease-out both;
+}
+
+@keyframes tc-mention-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
+}
+
+.tc-mention-dropdown-title {
+  padding: 8px 14px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tc-mention-dropdown-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px 6px;
+}
+
+.tc-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+
+.tc-mention-item:hover,
+.tc-mention-item.active {
+  background: var(--surface-2);
+}
+
+.tc-mention-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tc-mention-item-chief {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.tc-mention-item-check {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.tc-mention-dropdown-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tc-mention-dropdown-hint kbd {
+  font-family: inherit;
+  font-size: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+/* ------------------------------------------------------------------
+ * Inline @mention pill + quote block in message bodies.
+ * ------------------------------------------------------------------ */
+
+.tc-mention {
+  display: inline-block;
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 6px;
+  padding: 0 5px;
+  margin: 0 1px;
+  white-space: nowrap;
+}
+
+.tc-quote {
+  margin: 2px 0 8px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--muted);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tc-quote > div + div {
+  margin-top: 2px;
+}
+
+/* ------------------------------------------------------------------
+ * Reply quote bar above the composer.
+ * ------------------------------------------------------------------ */
+
+.tc-composer-wrap {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+}
+
+.tc-composer-wrap .tc-composer {
+  border-top: none;
+}
+
+.tc-quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--muted);
+  border-radius: 10px;
+  animation: tc-mention-in 140ms ease-out both;
+}
+
+.tc-quote-bar-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tc-quote-bar-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tc-quote-bar-text {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tc-quote-bar-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tc-quote-bar-close:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------------
+ * Reaction chips under messages.
+ * ------------------------------------------------------------------ */
+
+.tc-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tc-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease;
+}
+
+.tc-reaction-chip:hover {
+  border-color: var(--muted);
+}
+
+.tc-reaction-chip:active {
+  transform: scale(0.94);
+}
+
+.tc-reaction-chip.reacted {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.tc-reaction-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tc-reaction-chip.reacted .tc-reaction-count {
+  color: var(--text);
+}
+
+.tc-emoji-btn {
+  font-size: 14px;
+  line-height: 1;
+  padding: 4px 8px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tc-mention-dropdown,
+  .tc-quote-bar { animation: none; }
+}
+
+/* ---- Bot-to-bot DM handoff card (collapsed by default) ---- */
+.dm-handoff-card {
+  margin: 6px 0;
+  border: 1px dashed var(--border, #3a3a3a);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface, #222) 80%, transparent);
+  overflow: hidden;
+}
+
+.dm-handoff-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--muted, #999);
+  font-size: 13px;
+}
+
+.dm-handoff-toggle:hover {
+  color: var(--text, #eee);
+}
+
+.dm-handoff-title {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dm-handoff-detail {
+  padding: 4px 12px 12px 34px;
+  font-size: 13px;
+  color: var(--text, #eee);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dm-handoff-row {
+  display: flex;
+  gap: 8px;
+}
+
+.dm-handoff-label {
+  flex-shrink: 0;
+  min-width: 64px;
+  color: var(--muted, #999);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dm-handoff-reply {
+  white-space: pre-wrap;
+}
+
+.dm-handoff-preview {
+  color: var(--muted, #999);
+  font-style: italic;
+}
+
+.dm-handoff-loading {
+  color: var(--muted, #999);
+}
+
+.dm-handoff-meta {
+  color: var(--muted, #999);
+  font-size: 12px;
+}
+
+.dm-status {
+  font-weight: 600;
+}
+
+.dm-status-replied { color: #4ade80; }
+.dm-status-pending { color: #fbbf24; }
+.dm-status-timeout,
+.dm-status-failed { color: #f87171; }

@@ -1,0 +1,228 @@
+/**
+ * GroupMessageParts — rich rendering + mention autocomplete for group chat.
+ *
+ * - `getMentionQuery`: detect an `@query` being typed before the caret.
+ * - `MentionDropdown`: Grok/Discord-style autocomplete popup listing group
+ *   members filtered by the query. Keyboard navigable.
+ * - `GroupMessageBody`: renders message text with `@name` mention pills and
+ *   `> ` blockquote lines (reply quotes) styled.
+ */
+import { useEffect, useRef } from "react";
+import { Check } from "lucide-react";
+import type { BotRef } from "../lib/botGroups";
+import { BotAvatar } from "./BotAvatar";
+import { PageLinkCards } from "./PageCard";
+import { useLanguage } from "../lib/language";
+
+/** Quick-pick emojis for message reactions (Grok/Discord style). */
+export const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🎉"] as const;
+
+/**
+ * If the user is typing `@query` right before `caret` in `value`, return
+ * the query and the index where the `@` starts. Otherwise null.
+ * The `@` must sit at the start or after whitespace / opening punctuation
+ * (so `bob@mail.com` never triggers).
+ */
+export function getMentionQuery(
+  value: string,
+  caret: number,
+): { query: string; start: number } | null {
+  const before = value.slice(0, caret);
+  const m = /(?:^|[\s(\["'])@([\p{L}\p{N}_-][\p{L}\p{N}\s_-]*)$/u.exec(before);
+  if (!m) return null;
+  const atStart = before.length - m[1].length - 1;
+  return { query: m[1], start: atStart };
+}
+
+/** Escape regex metacharacters in a bot name. */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Build a mention-matching regex for the given members, longest name
+ * first so "@ala list" wins over "@ala".
+ */
+function mentionRegex(members: BotRef[]): RegExp | null {
+  if (members.length === 0) return null;
+  const sorted = [...members].sort((a, b) => b.name.length - a.name.length);
+  const alt = sorted.map((m) => escapeRegExp(m.name)).join("|");
+  if (!alt) return null;
+  // Boundary: start/whitespace/open-punct before; whitespace, punctuation
+  // or end after. No lookbehind (Safari-safe); the prefix char is captured.
+  return new RegExp(`(^|[\\s(\\["'@])@(${alt})(?=[\\s.,!?;:)"'\\]}]|$)`, "giu");
+}
+
+export interface MentionToken {
+  type: "text" | "mention";
+  text: string;
+  member?: BotRef;
+}
+
+/** Split text into plain / @mention tokens. */
+export function tokenizeMentions(text: string, members: BotRef[]): MentionToken[] {
+  const re = mentionRegex(members);
+  if (!re) return [{ type: "text", text }];
+  const byName = new Map(members.map((m) => [m.name.toLowerCase(), m]));
+  const tokens: MentionToken[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const full = m[0];
+    const prefix = m[1];
+    const name = m[2];
+    const idx = m.index ?? 0;
+    if (idx > last) tokens.push({ type: "text", text: text.slice(last, idx) });
+    if (prefix) tokens.push({ type: "text", text: prefix });
+    const member = byName.get(name.toLowerCase());
+    if (member) {
+      tokens.push({ type: "mention", text: `@${member.name}`, member });
+    } else {
+      tokens.push({ type: "text", text: `@${name}` });
+    }
+    last = idx + full.length;
+  }
+  if (last < text.length) tokens.push({ type: "text", text: text.slice(last) });
+  return tokens.filter((t) => t.text.length > 0);
+}
+
+/** Render text with @mention pills highlighted. */
+export function RichText({ text, members }: { text: string; members: BotRef[] }) {
+  const tokens = tokenizeMentions(text, members);
+  return (
+    <>
+      {tokens.map((t, i) =>
+        t.type === "mention" && t.member ? (
+          <span key={i} className="tc-mention" title={t.member.name}>
+            @{t.member.name}
+          </span>
+        ) : (
+          <span key={i}>{t.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * Message body: `> ` quote lines render as a quote block, everything else
+ * as rich text with mention pills.
+ */
+export function GroupMessageBody({ text, members }: { text: string; members: BotRef[] }) {
+  const lines = text.split("\n");
+  const blocks: Array<{ type: "quote" | "text"; lines: string[] }> = [];
+  for (const line of lines) {
+    if (/^>\s?/.test(line)) {
+      const content = line.replace(/^>\s?/, "");
+      const lastBlock = blocks[blocks.length - 1];
+      if (lastBlock && lastBlock.type === "quote") lastBlock.lines.push(content);
+      else blocks.push({ type: "quote", lines: [content] });
+    } else {
+      const lastBlock = blocks[blocks.length - 1];
+      if (lastBlock && lastBlock.type === "text") lastBlock.lines.push(line);
+      else blocks.push({ type: "text", lines: [line] });
+    }
+  }
+  return (
+    <>
+      {blocks.map((b, i) =>
+        b.type === "quote" ? (
+          <blockquote key={i} className="tc-quote">
+            {b.lines.map((l, j) => (
+              <div key={j}>
+                <RichText text={l} members={members} />
+              </div>
+            ))}
+          </blockquote>
+        ) : (
+          <div key={i}>
+            {b.lines.map((l, j) => (
+              <span key={j}>
+                {j > 0 && <br />}
+                <RichText text={l} members={members} />
+              </span>
+            ))}
+          </div>
+        ),
+      )}
+      <PageLinkCards text={text} />
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Mention autocomplete dropdown                                       */
+/* ------------------------------------------------------------------ */
+
+export interface MentionDropdownProps {
+  members: BotRef[];
+  query: string;
+  selectedIndex: number;
+  chiefId?: string | null;
+  onSelect(member: BotRef): void;
+  onHover(index: number): void;
+}
+
+export function MentionDropdown({
+  members,
+  query,
+  selectedIndex,
+  chiefId,
+  onSelect,
+  onHover,
+}: MentionDropdownProps) {
+  const { t } = useLanguage();
+  const listRef = useRef<HTMLDivElement>(null);
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? members.filter((m) => m.name.toLowerCase().includes(q))
+    : members;
+
+  useEffect(() => {
+    // Keep the highlighted row visible.
+    listRef.current
+      ?.querySelector(`[data-idx="${selectedIndex}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex]);
+
+  if (filtered.length === 0) return null;
+
+  return (
+    <div
+      ref={listRef}
+      role="listbox"
+      aria-label={t("group.mentionABot")}
+      className="tc-mention-dropdown"
+    >
+      <div className="tc-mention-dropdown-title">{t("group.mentionABot")}</div>
+      <div className="tc-mention-dropdown-list">
+        {filtered.map((m, i) => (
+          <button
+            key={m.id}
+            type="button"
+            role="option"
+            aria-selected={i === selectedIndex}
+            data-idx={i}
+            className={`tc-mention-item${i === selectedIndex ? " active" : ""}`}
+            onMouseDown={(e) => {
+              // Select on mousedown so the textarea doesn't lose focus first.
+              e.preventDefault();
+              onSelect(m);
+            }}
+            onMouseEnter={() => onHover(i)}
+          >
+            <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+            <span className="tc-mention-item-name">{m.name}</span>
+            {chiefId === m.id && <span className="tc-mention-item-chief">{t("group.chief")}</span>}
+            {i === selectedIndex && (
+              <Check size={14} className="tc-mention-item-check" aria-hidden="true" />
+            )}
+          </button>
+        ))}
+      </div>
+      <div className="tc-mention-dropdown-hint">
+        <kbd>↑</kbd>
+        <kbd>↓</kbd> {t("group.navigate")} · <kbd>↵</kbd> {t("group.select")} · <kbd>esc</kbd> {t("group.close")}
+      </div>
+    </div>
+  );
+}

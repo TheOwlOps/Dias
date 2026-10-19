@@ -1,0 +1,730 @@
+//! ReAct execution loop: think → act → observe.
+//!
+//! Ports:
+//! - `agent/src/loop/react.py` — `ReActLoop` (tool-call loop, token budget,
+//!   parallel tool execution, session transcript)
+//! - `agent/src/loop/tool_selector.py` — keyword-based tool pruning so the
+//!   model only sees a relevant subset of schemas each turn
+//! - `agent/src/loop/smart_turns.py` — [`TurnController`] smart early exit
+//!
+//! Deliberately *not* ported (environment integrations, not loop logic):
+//! streaming callbacks, `StateDB` transcript persistence, `prompt_builder`,
+//! the compressor, checkpoint snapshots and the approval Telegram bridge.
+//! Those belong to the app layer that wires the harness up.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio::task::JoinSet;
+
+use super::subagent;
+use super::trajectory::{TokenLedger, Trajectory};
+use super::types::{
+    AgentError, LlmClient, LlmResponse, Message, ParsedToolCall, ReactStep, ToolCall,
+    ToolExecutor, ToolSchema, TurnPhase, TurnResult,
+};
+use super::HarnessConfig;
+
+// ---------------------------------------------------------------------------
+// Turn progress phases (Thoughts timeline)
+// ---------------------------------------------------------------------------
+
+/// Tool names whose execution reads as `searching` in the UI rather than a
+/// generic `tool_call` — they are all web-research tools.
+const SEARCH_TOOLS: &[&str] = &["web_search", "web_fetch", "web_extract", "web_extract_many"];
+
+mod policy;
+pub use policy::{AllowAllPolicy, ToolGroup, ToolSelector, select_or_all};
+use policy::{call_signature, is_blank};
+fn is_search_tool(name: &str) -> bool {
+    SEARCH_TOOLS.contains(&name)
+}
+
+/// Best-effort progress report for the Thoughts timeline: a closed or
+/// disconnected receiver just drops the phase — the turn itself is
+/// unaffected.
+fn emit_phase(
+    progress: &Option<tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    phase: TurnPhase,
+) {
+    if let Some(tx) = progress {
+        let _ = tx.send(phase);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tool policy (guardrail + approval gate seam)
+// ---------------------------------------------------------------------------
+
+/// Pre-execution verdict for a tool call. Mirrors `ReActLoop._refusal`:
+/// the Python version screens shell-bound tools through a guardrail and
+/// everything outside `SAFE_TOOLS` through an approval gate. `Ok(())`
+/// means "may proceed"; `Err(reason)` becomes an error observation.
+#[async_trait]
+pub trait ToolPolicy: Send + Sync {
+    async fn check(&self, call: &ToolCall) -> Result<(), String>;
+}
+
+/// Default policy: allow everything (the app layer installs the real one).
+pub struct TurnController {
+    pub max_turns: usize,
+    patience: u32,
+    signatures: Vec<Vec<(String, String)>>,
+    observations: Vec<String>,
+    error_tool: String,
+    error_streak: u32,
+}
+
+impl TurnController {
+    pub fn new(max_turns: usize) -> Self {
+        Self {
+            max_turns,
+            patience: 2,
+            signatures: Vec::new(),
+            observations: Vec::new(),
+            error_tool: String::new(),
+            error_streak: 0,
+        }
+    }
+
+    /// How many turns have been recorded so far.
+    pub fn turns_used(&self) -> usize {
+        self.signatures.len()
+    }
+
+    /// Forget all history; reuse the controller for a fresh prompt.
+    pub fn reset(&mut self) {
+        self.signatures.clear();
+        self.observations.clear();
+        self.error_tool.clear();
+        self.error_streak = 0;
+    }
+
+    /// Store this turn's calls and observations for future comparisons.
+    pub fn record_turn(&mut self, tool_calls: &[(String, Value)], observations: &[String]) {
+        self.signatures.push(call_signature(tool_calls));
+        self.observations.extend(observations.iter().cloned());
+    }
+
+    /// Return `(continue?, reason)` with reason one of
+    /// `"repeated_tool_calls"`, `"empty_observations"`, `"repeated_errors"`
+    /// or `"ok"`.
+    ///
+    /// The caller records the turn first, so the current turn is already the
+    /// last history entry. The turn bound itself is enforced by the loop's
+    /// own `max_turns`, not here.
+    pub fn should_continue(
+        &mut self,
+        tool_calls: &[(String, Value)],
+        observations: &[String],
+    ) -> (bool, &'static str) {
+        let sig = call_signature(tool_calls);
+
+        // 1) The model issued the exact same calls (names + arguments) as the
+        //    previous turn: stuck in a loop, more turns will not help.
+        if !sig.is_empty()
+            && self.signatures.len() >= 2
+            && self.signatures[self.signatures.len() - 1]
+                == self.signatures[self.signatures.len() - 2]
+        {
+            return (false, "repeated_tool_calls");
+        }
+
+        // 2) Two observations in a row carry no information: the tools are
+        //    returning nothing, the model has nothing new to work with.
+        if self.observations.len() >= 2 {
+            let n = self.observations.len();
+            if is_blank(&self.observations[n - 1]) && is_blank(&self.observations[n - 2]) {
+                return (false, "empty_observations");
+            }
+        }
+
+        // 3) The same single tool errored `patience + 1` turns in a row.
+        //    Also catches several erroring observations for one tool inside
+        //    the current turn.
+        let single_tool = if sig.len() == 1 { Some(sig[0].0.as_str()) } else { None };
+        if let Some(tool) = single_tool {
+            if !observations.is_empty() && observations.iter().all(|o| o.contains("Error")) {
+                if tool == self.error_tool {
+                    self.error_streak += 1;
+                } else {
+                    self.error_tool = tool.to_string();
+                    self.error_streak = 1;
+                }
+            } else {
+                self.error_tool.clear();
+                self.error_streak = 0;
+            }
+        } else {
+            self.error_tool.clear();
+            self.error_streak = 0;
+        }
+        if self.error_streak > self.patience {
+            return (false, "repeated_errors");
+        }
+
+        (true, "ok")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ReActLoop
+// ---------------------------------------------------------------------------
+
+/// Parts of the loop shared across concurrently-executed tool calls
+/// (cloned `Arc`s, so `tokio::spawn` gets `'static` futures).
+#[derive(Clone)]
+struct Shared {
+    llm: Arc<dyn LlmClient>,
+    tools: Arc<dyn ToolExecutor>,
+    config: HarnessConfig,
+    selector: Option<ToolSelector>,
+    policy: Option<Arc<dyn ToolPolicy>>,
+    tool_schemas: Vec<ToolSchema>,
+    /// Subagent nesting depth of this turn: 0 = normal turn, 1 = subagent,
+    /// 2 = sub-subagent. Caps how deep `spawn_subagent` may recurse.
+    subagent_depth: u8,
+}
+
+/// The ReAct loop: drives model → tool → observation turns until the model
+/// answers without requesting a tool, the turn budget is hit, the smart
+/// controller bails out, or `max_turns` is exhausted.
+///
+/// `run_turn` borrows `&mut self` because the live context (messages,
+/// trajectory, token ledger) is per-turn mutable state — exactly like the
+/// Python loop's `self.messages` / `self.history`.
+pub struct ReActLoop {
+    shared: Shared,
+    messages: Vec<Message>,
+    trajectory: Trajectory,
+    controller: TurnController,
+    ledger: TokenLedger,
+    budget_exceeded: bool,
+}
+
+impl ReActLoop {
+    pub fn new(
+        llm: Arc<dyn LlmClient>,
+        tools: Arc<dyn ToolExecutor>,
+        config: HarnessConfig,
+        tool_schemas: Vec<ToolSchema>,
+    ) -> Self {
+        let controller = TurnController::new(config.max_turns);
+        let session_id = config.session_id.clone();
+        Self {
+            shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0 },
+            messages: Vec::new(),
+            trajectory: Trajectory::new(session_id),
+            controller,
+            ledger: TokenLedger::default(),
+            budget_exceeded: false,
+        }
+    }
+
+    /// Set the subagent nesting depth (crate-internal: used when a parent
+    /// turn spawns this loop as a subagent).
+    pub(crate) fn with_subagent_depth(mut self, depth: u8) -> Self {
+        self.shared.subagent_depth = depth;
+        self
+    }
+
+    pub fn with_selector(mut self, selector: ToolSelector) -> Self {
+        self.shared.selector = Some(selector);
+        self
+    }
+
+    pub fn with_policy(mut self, policy: Arc<dyn ToolPolicy>) -> Self {
+        self.shared.policy = Some(policy);
+        self
+    }
+
+    pub fn trajectory(&self) -> &Trajectory {
+        &self.trajectory
+    }
+
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    pub fn budget_exceeded(&self) -> bool {
+        self.budget_exceeded
+    }
+
+    /// Start a fresh conversation without rebuilding the loop.
+    pub fn reset(&mut self) {
+        self.messages.clear();
+        self.trajectory = Trajectory::new(self.shared.config.session_id.clone());
+        self.controller.reset();
+        self.ledger = TokenLedger::default();
+        self.budget_exceeded = false;
+    }
+
+    /// Token totals accumulated during the last [`ReActLoop::run_turn`].
+    /// The wiring layer reads this after the turn to persist usage/cost.
+    pub fn token_ledger(&self) -> &TokenLedger {
+        &self.ledger
+    }
+
+    /// Drive the model/tool loop until the model answers without requesting
+    /// a tool. Mirrors `ReActLoop._run_live_turn`.
+    pub async fn run_turn(&mut self, prompt: &str) -> Result<TurnResult, AgentError> {
+        if let Some(system) = &self.shared.config.system_prompt {
+            if !system.trim().is_empty() {
+                self.messages.push(Message::system(system.clone()));
+            }
+        }
+        self.messages.push(Message::user(prompt));
+
+        self.controller.reset();
+        self.controller.max_turns = self.shared.config.max_turns;
+        self.ledger = TokenLedger::default();
+        self.budget_exceeded = false;
+
+        let max_turns = self.shared.config.max_turns;
+        let mut trace: Vec<ReactStep> = Vec::new();
+        let mut final_text = String::new();
+        let mut error: Option<String> = None;
+        let mut stop_reason = "ok".to_string();
+        let mut broke = false;
+
+        for _ in 0..max_turns {
+            // Spend ceiling: stop spending, keep the last observation.
+            if let Some(budget) = self.shared.config.token_budget {
+                if self.ledger.budget_exceeded(budget) {
+                    error = Some(format!(
+                        "Token budget of {budget} exhausted after {} tokens.",
+                        self.ledger.total()
+                    ));
+                    self.budget_exceeded = true;
+                    final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+                    stop_reason = "budget_exhausted".to_string();
+                    broke = true;
+                    break;
+                }
+            }
+
+            let schemas = select_or_all(self.shared.selector.as_ref(), prompt, &self.shared.tool_schemas);
+            // Microcompaction: stale tool outputs are truncated before the
+            // model sees them again, so long turns don't drown in old logs.
+            compact_stale_tool_outputs(&mut self.messages);
+            // Real phase: the model is now reasoning / deciding the next step.
+            emit_phase(&self.shared.config.progress, TurnPhase::new("reasoning"));
+            let resp: LlmResponse = self
+                .shared
+                .llm
+                .complete_with_tools(&self.messages, &schemas)
+                .await
+                .map_err(|e| AgentError::Llm(e.to_string()))?;
+
+            if let Some(usage) = &resp.usage {
+                self.ledger.record(usage.input_tokens, usage.output_tokens);
+            }
+
+            if resp.tool_calls.is_empty() {
+                // Real phase: no more tools — the model is writing the final answer.
+                emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
+                final_text = resp.content.clone();
+                self.messages.push(Message::assistant(&final_text));
+                broke = true;
+                break;
+            }
+
+            // Record the assistant turn (with its tool calls) before executing.
+            self.messages.push(Message {
+                role: "assistant".to_string(),
+                content: resp.content.clone(),
+                tool_calls: Some(
+                    resp.tool_calls
+                        .iter()
+                        .map(|tc| ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() })
+                        .collect(),
+                ),
+                tool_call_id: None,
+            });
+
+            let thought = resp.thought.clone().unwrap_or_default();
+            // Real phases: one per tool the model actually requested, emitted
+            // just before execution. Web-research tools read as `searching`.
+            for tc in &resp.tool_calls {
+                let phase = if is_search_tool(&tc.name) { "searching" } else { "tool_call" };
+                emit_phase(
+                    &self.shared.config.progress,
+                    TurnPhase::with_detail(phase, &tc.name),
+                );
+            }
+            let outcomes = execute_calls(&self.shared, &resp.tool_calls).await;
+            // Real phase: each tool's result just landed (success or failure).
+            for (call, _observation, is_error) in &outcomes {
+                let detail = if *is_error {
+                    format!("{}:error", call.name)
+                } else {
+                    call.name.clone()
+                };
+                emit_phase(
+                    &self.shared.config.progress,
+                    TurnPhase::with_detail("tool_result", &detail),
+                );
+            }
+
+            let sig: Vec<(String, Value)> = resp
+                .tool_calls
+                .iter()
+                .map(|tc| (tc.name.clone(), tc.arguments.clone()))
+                .collect();
+            let mut turn_observations: Vec<String> = Vec::with_capacity(outcomes.len());
+
+            // Recording stays strictly sequential in the original
+            // tool_calls order, however the calls were executed.
+            for (call, observation, _is_error) in outcomes {
+                turn_observations.push(observation.clone());
+                trace.push(ReactStep {
+                    thought: thought.clone(),
+                    action: Some(call.clone()),
+                    observation: Some(observation.clone()),
+                });
+                self.trajectory.record_step(
+                    thought.clone(),
+                    Some(call.name.clone()),
+                    Some(call.arguments.clone()),
+                    Some(observation.clone()),
+                );
+                self.messages.push(Message::tool(&call.id, &observation));
+            }
+
+            // --- smart early exit -------------------------------------
+            if self.shared.config.smart_exit {
+                self.controller.record_turn(&sig, &turn_observations);
+                let (keep_going, reason) = self.controller.should_continue(&sig, &turn_observations);
+                if !keep_going {
+                    // Deliberate early stop, not a failure: keep the last
+                    // observation as the answer without flagging an error.
+                    final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+                    stop_reason = format!("early_exit:{reason}");
+                    broke = true;
+                    break;
+                }
+            }
+            // ----------------------------------------------------------
+        }
+
+        if !broke {
+            error = Some(format!("Reached max_turns={max_turns} without a final answer."));
+            final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+            stop_reason = "max_turns".to_string();
+        }
+
+        // The Python loop appends a per-prompt summary to self.history; the
+        // trajectory already carries every step, so nothing extra is needed.
+        // Real phase: the turn is complete (the route's `done` SSE event follows).
+        emit_phase(&self.shared.config.progress, TurnPhase::new("done"));
+        Ok(TurnResult {
+            success: error.is_none(),
+            final_answer: if final_text.is_empty() { "No response.".to_string() } else { final_text },
+            steps: trace,
+            input_tokens: self.ledger.input_tokens,
+            output_tokens: self.ledger.output_tokens,
+            stop_reason,
+            error,
+        })
+    }
+
+    /// Execute a single tool programmatically (no model involved).
+    /// Mirrors `ReActLoop.step(action=...)`.
+    pub async fn run_single_tool(&mut self, thought: &str, call: ToolCall) -> ReactStep {
+        let parsed = ParsedToolCall {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            args_error: None,
+        };
+        let (call, observation, _is_error) = execute_one(&self.shared, &parsed).await;
+        let step = ReactStep {
+            thought: thought.to_string(),
+            action: Some(call.clone()),
+            observation: Some(observation.clone()),
+        };
+        self.trajectory.record_step(
+            thought,
+            Some(call.name.clone()),
+            Some(call.arguments.clone()),
+            Some(observation),
+        );
+        step
+    }
+}
+
+/// Execute one parsed call: malformed-args and unknown-tool cases never reach
+/// a tool; the policy verdict maps to the Python `_refusal` error strings.
+async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
+    let call = ToolCall {
+        id: parsed.id.clone(),
+        name: parsed.name.clone(),
+        arguments: parsed.arguments.clone(),
+    };
+    if let Some(args_error) = &parsed.args_error {
+        return (
+            call,
+            format!(
+                "Error: tool '{}' was called with malformed JSON arguments ({}). Retry with valid JSON.",
+                parsed.name, args_error
+            ),
+            true,
+        );
+    }
+    // `spawn_subagent` is intercepted here — not dispatched to the registry —
+    // because running a sub-turn needs the harness pieces (LLM client, tool
+    // executor, schemas) that a plain `Tool` never gets. The registry copy
+    // exists only for schema discovery and refuses direct dispatch honestly.
+    if parsed.name == subagent::TOOL_NAME {
+        return execute_subagent(shared, parsed).await;
+    }
+    if !shared.tool_schemas.iter().any(|s| s.name == parsed.name) {
+        return (call, format!("Error: Tool '{}' not found", parsed.name), true);
+    }
+    if let Some(policy) = &shared.policy {
+        if let Err(reason) = policy.check(&call).await {
+            return (call, format!("Error: {reason}"), true);
+        }
+    }
+    match shared.tools.execute(&call).await {
+        Ok(result) => (call, result.output, result.is_error),
+        Err(e) => (call, format!("Error executing '{}': {e}", parsed.name), true),
+    }
+}
+
+/// Run a `spawn_subagent` call: validate, then drive a fresh ReAct turn with
+/// isolated context.
+///
+/// The subagent sees ONLY `task` + `context` — a brand-new message list, its
+/// own system prompt, and an isolated session id. The parent's history,
+/// tool results, and system prompt never cross over. Only a short summary
+/// returns; every intermediate step stays inside the subagent's context.
+/// Boxed future: breaks the async-recursion type cycle
+/// (`execute_one` → `execute_subagent` → `ReActLoop::run_turn` →
+/// `execute_calls` → `execute_one`). The `dyn` indirection means the
+/// compiler never has to fully expand the recursive opaque type.
+fn execute_subagent<'a>(
+    shared: &'a Shared,
+    parsed: &'a ParsedToolCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ToolCall, String, bool)> + Send + 'a>> {
+    Box::pin(async move {
+        use std::time::Duration;
+
+        let call = ToolCall {
+            id: parsed.id.clone(),
+            name: parsed.name.clone(),
+            arguments: parsed.arguments.clone(),
+        };
+        let fail = |msg: String| (call.clone(), format!("Error: {msg}"), true);
+
+        let task = match parsed.arguments.get("task").and_then(Value::as_str) {
+            Some(t) => t.to_string(),
+            None => {
+                return fail(
+                    "spawn_subagent requires a 'task' string argument describing the subtask.".to_string(),
+                )
+            }
+        };
+        let context_raw = parsed
+            .arguments
+            .get("context")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let context = match subagent::validate_subagent_request(shared.subagent_depth, &task, context_raw) {
+            Ok(c) => c,
+            Err(reason) => return fail(reason),
+        };
+
+        // Fresh, isolated turn: new session id, small turn budget, the subagent
+        // system prompt (NOT the parent's), and no progress sink — the
+        // subagent runs silently, the parent only gets the summary.
+        let mut sub_config = shared.config.clone();
+        sub_config.session_id = subagent::subagent_session_id(&shared.config.session_id);
+        sub_config.max_turns = subagent::SUBAGENT_MAX_TURNS;
+        sub_config.system_prompt = Some(subagent::subagent_system_prompt());
+        sub_config.progress = None;
+        // Never let token-budget state leak across: the subagent gets its own.
+        sub_config.token_budget = None;
+
+        // Hide the tool from the subagent's own schemas at max depth (defense
+        // in depth — the validator above already refuses, this keeps the model
+        // from even trying).
+        let mut sub_schemas = shared.tool_schemas.clone();
+        if shared.subagent_depth + 1 >= subagent::MAX_SUBAGENT_DEPTH {
+            sub_schemas.retain(|s| s.name != subagent::TOOL_NAME);
+        }
+
+        let mut sub_loop = ReActLoop::new(
+            shared.llm.clone(),
+            shared.tools.clone(),
+            sub_config,
+            sub_schemas,
+        )
+        .with_subagent_depth(shared.subagent_depth + 1);
+        if let Some(selector) = &shared.selector {
+            sub_loop = sub_loop.with_selector(selector.clone());
+        }
+        if let Some(policy) = &shared.policy {
+            sub_loop = sub_loop.with_policy(policy.clone());
+        }
+
+        let context_block = if context.trim().is_empty() {
+            String::new()
+        } else {
+            format!("\n\nBackground context:\n{context}")
+        };
+        let prompt = format!("Task:\n{task}{context_block}");
+
+        // Real phase for the Thoughts timeline: the parent is delegating.
+        emit_phase(
+            &shared.config.progress,
+            TurnPhase::with_detail("subagent", &format!("depth {}", shared.subagent_depth + 1)),
+        );
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(subagent::SUBAGENT_TIMEOUT_SECS),
+            sub_loop.run_turn(&prompt),
+        )
+        .await;
+
+        match outcome {
+            Err(_) => {
+                let summary = subagent::summarize_subagent_result("", true, true);
+                (call, summary, true)
+            }
+            Ok(Err(e)) => {
+                let summary =
+                    subagent::summarize_subagent_result(&format!("turn error: {e}"), false, false);
+                (call, summary, true)
+            }
+            Ok(Ok(turn)) => {
+                let summary = subagent::summarize_subagent_result(&turn.final_answer, turn.success, false);
+                (call, summary, !turn.success)
+            }
+        }
+
+    })
+}
+
+/// Execute one assistant turn's tool calls, returning
+/// `(call, observation, is_error)` in the original call order.
+///
+/// Parallel mode fans out via `tokio::spawn` (one slow or failing tool
+/// cannot block the rest); a panicking task becomes an error observation,
+/// never a broken turn.
+
+// ---------------------------------------------------------------------------
+// Microcompaction: keep old tool outputs from flooding the context
+// ---------------------------------------------------------------------------
+
+/// Budget (chars) for tool-role messages in the live context. Past this,
+/// the oldest tool outputs are truncated to a head snippet — the model
+/// keeps the gist (what tool ran) without paying for stale megabytes.
+/// Mirrors Claude's "clear stale tool results" context editing.
+const MAX_TOOL_HISTORY_CHARS: usize = 50_000;
+/// How much of a truncated tool output survives.
+const TRUNCATED_TOOL_HEAD_CHARS: usize = 500;
+/// The newest tool messages are never touched (the model is still working
+/// with them).
+const PROTECTED_RECENT_TOOL_MSGS: usize = 2;
+
+/// Truncate stale tool outputs in `messages` when they exceed
+/// [`MAX_TOOL_HISTORY_CHARS`]. Oldest first, newest
+/// [`PROTECTED_RECENT_TOOL_MSGS`] untouched. Each truncated message keeps
+/// a head snippet plus an omission notice so the model knows data was cut.
+///
+/// This mutates only the live context the model sees; the trajectory keeps
+/// full records separately.
+fn compact_stale_tool_outputs(messages: &mut [Message]) {
+    let total: usize = messages
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.content.chars().count())
+        .sum();
+    if total <= MAX_TOOL_HISTORY_CHARS {
+        return;
+    }
+    // Indices of tool messages, oldest first; skip the protected tail.
+    let mut tool_idx: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == "tool")
+        .map(|(i, _)| i)
+        .collect();
+    if tool_idx.len() <= PROTECTED_RECENT_TOOL_MSGS {
+        return;
+    }
+    tool_idx.truncate(tool_idx.len() - PROTECTED_RECENT_TOOL_MSGS);
+
+    let mut over = total.saturating_sub(MAX_TOOL_HISTORY_CHARS);
+    for i in tool_idx {
+        if over == 0 {
+            break;
+        }
+        let len = messages[i].content.chars().count();
+        if len <= TRUNCATED_TOOL_HEAD_CHARS {
+            continue;
+        }
+        let head: String = messages[i]
+            .content
+            .chars()
+            .take(TRUNCATED_TOOL_HEAD_CHARS)
+            .collect();
+        let omitted = len - TRUNCATED_TOOL_HEAD_CHARS;
+        messages[i].content = format!(
+            "{head}\n…[older tool output truncated: {omitted} chars omitted to save context]"
+        );
+        over = over.saturating_sub(omitted);
+    }
+}
+
+async fn execute_calls(
+    shared: &Shared,
+    parsed_calls: &[ParsedToolCall],
+) -> Vec<(ToolCall, String, bool)> {
+    if !shared.config.parallel_tools || parsed_calls.len() < 2 {
+        let mut out = Vec::with_capacity(parsed_calls.len());
+        for pc in parsed_calls {
+            out.push(execute_one(shared, pc).await);
+        }
+        return out;
+    }
+
+    let mut set: JoinSet<(usize, (ToolCall, String, bool))> = JoinSet::new();
+    for (i, pc) in parsed_calls.iter().enumerate() {
+        let shared = shared.clone();
+        let pc = pc.clone();
+        set.spawn(async move { (i, execute_one(&shared, &pc).await) });
+    }
+    let mut ordered: Vec<Option<(ToolCall, String, bool)>> =
+        (0..parsed_calls.len()).map(|_| None).collect();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((i, outcome)) => ordered[i] = Some(outcome),
+            Err(e) => {
+                // A task that failed to join at all (panic/cancel) still
+                // yields an error observation in its original slot.
+                let idx = ordered.iter().position(|o| o.is_none()).unwrap_or(0);
+                let pc = &parsed_calls[idx.min(parsed_calls.len().saturating_sub(1))];
+                ordered[idx] = Some((
+                    ToolCall { id: pc.id.clone(), name: pc.name.clone(), arguments: pc.arguments.clone() },
+                    format!("Error: tool task failed to complete: {e}"),
+                    true,
+                ));
+            }
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|o| o.expect("every spawned tool call fills its slot"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+
+#[cfg(test)]
+mod tests;

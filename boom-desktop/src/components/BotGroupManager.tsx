@@ -1,0 +1,866 @@
+/**
+ * BotGroupManager — create and manage groups of bots, and message them.
+ *
+ * A bot group is a named set of bots that can be addressed together:
+ * sending a message to a group fans out to every member, and replies
+ * are shown per bot. Groups are conversation spaces where multiple
+ * bot personas can weigh in on the same thread.
+ *
+ * Endpoints (backed by the gateway bot-groups routes):
+ *   POST   /api/bot-groups               {name, bot_ids[]} -> 201 {ok, group}
+ *   GET    /api/bot-groups               -> {groups: [...], count}
+ *   GET    /api/bot-groups/:id           -> {ok, group, messages: [...]}
+ *   DELETE /api/bot-groups/:id           -> {ok: true}
+ *   POST   /api/bot-groups/:id/bots      {bot_id} -> {ok, group}
+ *   DELETE /api/bot-groups/:id/bots/:bot -> {ok, group}
+ *   POST   /api/bot-groups/:id/message   {text, from_bot_id?} -> {ok, replies: [...]}
+ *
+ * All responses are validated at runtime (unknown + narrowing, same pattern
+ * as BotManager / lib/api.ts); malformed shapes throw instead of rendering
+ * garbage.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Send,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import { formatFullTime, formatSmartTime } from "../lib/formatTime";
+import {
+  type BotGroup,
+  type BotRef,
+  type GroupMessage,
+  type GroupReply,
+  getGroups,
+  getBotsRef,
+  apiCreateGroup,
+  apiGetGroupDetail,
+  apiDeleteGroup,
+  apiAddBotToGroup,
+  apiRemoveBotFromGroup,
+  apiMessageGroup,
+} from "../lib/botGroups";
+import { BoomiEmptyState } from "./BoomiEmptyState";
+import { BotAvatar } from "./BotAvatar";
+import { useLanguage } from "../lib/language";
+
+/* ------------------------------------------------------------ shared modal */
+
+const inputCls =
+  "w-full rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none";
+
+function ModalShell({
+  label,
+  maxWidth,
+  onClose,
+  children,
+}: {
+  label: string;
+  maxWidth: string;
+  onClose(): void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+    >
+      <div
+        className={`max-h-[90vh] w-full overflow-y-auto rounded-lg bg-[var(--surface)] p-5 ${maxWidth}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------- new group modal */
+
+export function NewGroupModal({
+  bots,
+  onClose,
+  onCreated,
+}: {
+  bots: BotRef[];
+  onClose(): void;
+  onCreated(group: BotGroup): void;
+}) {
+  const { t } = useLanguage();
+  const [name, setName] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const toggle = (botId: string) => {
+    setSelected((prev) =>
+      prev.includes(botId) ? prev.filter((b) => b !== botId) : [...prev, botId],
+    );
+  };
+
+  const create = async () => {
+    setFormError(null);
+    if (!name.trim()) {
+      setFormError(t("group.nameRequired"));
+      return;
+    }
+    setSaving(true);
+    try {
+      const group = await apiCreateGroup(name.trim(), selected);
+      onCreated(group);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : t("group.createFailed"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell label={t("group.newBotGroup")} maxWidth="max-w-md" onClose={onClose}>
+      <div className="mb-4 flex items-center justify-between">
+        <h3 className="font-semibold text-[var(--text)]">{t("group.newBotGroup")}</h3>
+        <button onClick={onClose} aria-label={t("group.close")} className="text-[var(--muted)] hover:text-[var(--text)]">
+          <X size={18} />
+        </button>
+      </div>
+
+      {formError && (
+        <p className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
+          {formError}
+        </p>
+      )}
+
+      <div className="mb-3">
+        <label className="mb-1 block text-xs text-[var(--muted)]">{t("group.groupName")}</label>
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={t("group.groupNamePlaceholder")}
+          autoFocus
+          className={inputCls}
+        />
+      </div>
+
+      <div className="mb-4">
+        <label className="mb-1 block text-xs text-[var(--muted)]">
+          {t("group.members")} <span className="text-[var(--muted)]">({selected.length} {t("group.selected")})</span>
+        </label>
+        {bots.length === 0 ? (
+          <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
+            {t("group.noBotsYet")}
+          </p>
+        ) : (
+          <div className="max-h-56 overflow-y-auto rounded border border-[var(--border)]">
+            <ul className="divide-y divide-[var(--border)]">
+              {bots.map((b) => (
+                <li key={b.id}>
+                  <label className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-[color-mix(in_srgb,var(--surface-2)_50%,transparent)]">
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(b.id)}
+                      onChange={() => toggle(b.id)}
+                      className="h-4 w-4 accent-[var(--muted)]"
+                    />
+                    <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} name={b.name} emoji={b.avatar_emoji} size={24} status="idle" />
+                    <span className="text-sm text-[var(--text)]">{b.name}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      <div className="flex justify-end gap-2">
+        <button
+          onClick={onClose}
+          disabled={saving}
+          className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+        >
+          {t("group.cancel")}
+        </button>
+        <button
+          onClick={() => void create()}
+          disabled={saving}
+          className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+        >
+          {saving ? t("group.creating") : t("group.createGroup")}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+/* -------------------------------------------------------- delete group modal */
+
+export function DeleteGroupModal({
+  group,
+  onClose,
+  onDeleted,
+}: {
+  group: BotGroup;
+  onClose(): void;
+  onDeleted(id: string): void;
+}) {
+  const { t } = useLanguage();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const confirm = async () => {
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await apiDeleteGroup(group.id);
+      onDeleted(group.id);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : t("group.deleteFailed"));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <ModalShell label={`${t("group.deleteGroupTitle")} ${group.name}`} maxWidth="max-w-sm" onClose={onClose}>
+      <h3 className="mb-2 font-semibold text-[var(--text)]">{t("group.deleteGroupQuestion")}</h3>
+      <p className="mb-3 text-sm text-[var(--muted)]">
+        {t("group.deleteGroupPrefix")} <span className="font-medium text-[var(--text)]">{group.name}</span>{" "}
+        {t("group.deleteGroupSuffix")}
+      </p>
+      {deleteError && (
+        <p className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
+          {deleteError}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <button
+          onClick={onClose}
+          disabled={deleting}
+          className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+        >
+          {t("group.cancel")}
+        </button>
+        <button
+          onClick={() => void confirm()}
+          disabled={deleting}
+          className="rounded bg-[var(--muted)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[color-mix(in_srgb,var(--muted)_70%,var(--text))] disabled:opacity-50"
+        >
+          {deleting ? t("group.deleting") : t("group.delete")}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+/* ------------------------------------------------------------------ avatar */
+
+export function MemberAvatarStack({ bots, size = 28 }: { bots: BotRef[]; size?: number }) {
+  const shown = bots.slice(0, 5);
+  const extra = bots.length - shown.length;
+  return (
+    <div className="flex items-center">
+      {shown.map((b, i) => (
+        <span key={b.id} className="rounded-full ring-2 ring-[var(--surface)]" style={{ marginLeft: i === 0 ? 0 : -8 }}>
+          <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} name={b.name} emoji={b.avatar_emoji} size={size} status="idle" />
+        </span>
+      ))}
+      {extra > 0 && (
+        <span
+          className="flex items-center justify-center rounded-full bg-[var(--surface-2)] text-xs text-[var(--text)] ring-2 ring-[var(--surface)]"
+          style={{ width: size, height: size, marginLeft: -8 }}
+        >
+          +{extra}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/* --------------------------------------------------------------- group list */
+
+function GroupListView({
+  groups,
+  bots,
+  loading,
+  error,
+  onReload,
+  onOpen,
+  onNew,
+  onDeleted,
+}: {
+  groups: BotGroup[];
+  bots: BotRef[];
+  loading: boolean;
+  error: string | null;
+  onReload(): void;
+  onOpen(id: string): void;
+  onNew(): void;
+  onDeleted(id: string): void;
+}) {
+  const { t } = useLanguage();
+  const [confirmDelete, setConfirmDelete] = useState<BotGroup | null>(null);
+  const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+
+  const header = (
+    <div className="mb-4 flex items-center gap-2">
+      <div className="flex flex-1 items-center gap-2 text-[var(--muted)]">
+        <Users size={16} />
+        <span className="text-sm">
+          {groups.length === 0
+            ? t("group.noGroups")
+            : `${groups.length} ${groups.length === 1 ? t("group.groupOne") : t("group.groupMany")}`}
+        </span>
+      </div>
+      <button
+        onClick={onReload}
+        aria-label={t("group.reloadGroups")}
+        className="rounded border border-[var(--border)] px-2.5 py-2 text-[var(--text)] hover:bg-[var(--surface-2)]"
+      >
+        <RefreshCw size={14} />
+      </button>
+      <button
+        onClick={onNew}
+        className="flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)]"
+      >
+        <Plus size={14} /> {t("group.newGroup")}
+      </button>
+    </div>
+  );
+
+  if (loading) {
+    return (
+      <div>
+        {header}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="animate-pulse rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="mb-2 h-4 w-1/2 rounded bg-[var(--surface-2)]" />
+              <div className="h-7 w-24 rounded bg-[var(--surface-2)]" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {header}
+
+      {error && (
+        <div className="mb-4 flex items-center justify-between rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2">
+          <p className="text-sm text-[var(--text)]">{error}</p>
+          <button
+            onClick={onReload}
+            className="rounded border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]"
+          >
+            {t("group.retry")}
+          </button>
+        </div>
+      )}
+
+      {groups.length === 0 ? (
+        <BoomiEmptyState
+          animation="sleeping"
+          title={t("group.noBotGroupsYet")}
+          description={t("group.noBotGroupsDesc")}
+          actionLabel={`＋ ${t("group.newGroup")}`}
+          onAction={onNew}
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {groups.map((g) => {
+            const members = g.bot_ids
+              .map((id) => botById.get(id))
+              .filter((b): b is BotRef => b !== undefined);
+            return (
+              <article
+                key={g.id}
+                className="cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 hover:bg-[color-mix(in_srgb,var(--surface-2)_40%,transparent)]"
+                onClick={() => onOpen(g.id)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") onOpen(g.id);
+                }}
+                aria-label={`${t("group.openGroup")} ${g.name}`}
+              >
+                <div className="mb-2 flex items-start justify-between gap-2">
+                  <h3 className="font-semibold text-[var(--text)]">{g.name}</h3>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDelete(g);
+                    }}
+                    aria-label={`${t("group.deleteGroupTitle")} ${g.name}`}
+                    title={t("group.deleteGroup")}
+                    className="rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                <div className="mb-3 flex items-center gap-3">
+                  <MemberAvatarStack bots={members} />
+                  <span className="text-xs text-[var(--muted)]">
+                    {g.bot_ids.length} {g.bot_ids.length === 1 ? t("group.member") : t("group.members")}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--muted)]" title={formatFullTime(g.created_at)}>
+                  {t("group.created")} {formatSmartTime(g.created_at) || "—"}
+                </p>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {confirmDelete && (
+        <DeleteGroupModal
+          group={confirmDelete}
+          onClose={() => setConfirmDelete(null)}
+          onDeleted={(id) => {
+            setConfirmDelete(null);
+            onDeleted(id);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------- group detail */
+
+function GroupDetailView({
+  groupId,
+  bots,
+  onBack,
+  onGroupDeleted,
+}: {
+  groupId: string;
+  bots: BotRef[];
+  onBack(): void;
+  onGroupDeleted(id: string): void;
+}) {
+  const { t } = useLanguage();
+  const [group, setGroup] = useState<BotGroup | null>(null);
+  const [messages, setMessages] = useState<GroupMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [input, setInput] = useState("");
+  const [fromBotId, setFromBotId] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [addBotId, setAddBotId] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const firstRender = useRef(true);
+
+  const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const detail = await apiGetGroupDetail(groupId);
+      setGroup(detail.group);
+      setMessages(detail.messages);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, t]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Scroll to bottom on new messages (skip the initial load scroll jump).
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const send = async () => {
+    setSendError(null);
+    const text = input.trim();
+    if (!text || sending) return;
+    setSending(true);
+    try {
+      const replies = await apiMessageGroup(groupId, text, fromBotId || undefined);
+      const now = new Date().toISOString();
+      const userEntry: GroupMessage = {
+        id: `local-${Date.now()}`,
+        bot_id: fromBotId,
+        bot_name: fromBotId ? (botById.get(fromBotId)?.name ?? "You") : "You",
+        text,
+        created_at: now,
+        reactions: [],
+      };
+      const replyEntries: GroupMessage[] = replies.map((r, i) => ({
+        id: `reply-${Date.now()}-${i}`,
+        bot_id: r.bot_id,
+        bot_name: r.bot_name,
+        text: r.reply,
+        created_at: now,
+        reactions: [],
+      }));
+      setMessages((prev) => [...prev, userEntry, ...replyEntries]);
+      setInput("");
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : t("group.sendFailed"));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const addBot = async () => {
+    if (!addBotId || adding) return;
+    setAdding(true);
+    try {
+      const updated = await apiAddBotToGroup(groupId, addBotId);
+      setGroup(updated);
+      setAddBotId("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.addBotFailed"));
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const removeBot = async (botId: string) => {
+    if (removingId) return;
+    setRemovingId(botId);
+    try {
+      const updated = await apiRemoveBotFromGroup(groupId, botId);
+      setGroup(updated);
+      if (fromBotId === botId) setFromBotId("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.removeBotFailed"));
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="animate-pulse">
+        <div className="mb-4 h-5 w-40 rounded bg-[var(--surface-2)]" />
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-12 w-3/4 rounded-lg bg-[var(--surface-2)]" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !group) {
+    return (
+      <div>
+        <button
+          onClick={onBack}
+          className="mb-4 flex items-center gap-1 text-sm text-[var(--muted)] hover:text-[var(--text)]"
+        >
+          <ChevronLeft size={16} /> {t("group.backToGroups")}
+        </button>
+        <div className="rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-4 text-center">
+          <p className="mb-2 text-sm text-[var(--text)]">{error ?? t("group.notFound")}</p>
+          <button
+            onClick={() => void load()}
+            className="rounded border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]"
+          >
+            {t("group.retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const members = group.bot_ids
+    .map((id) => botById.get(id))
+    .filter((b): b is BotRef => b !== undefined);
+  const addableBots = bots.filter((b) => !group.bot_ids.includes(b.id));
+
+  return (
+    <div>
+      {/* Header */}
+      <div className="mb-4 flex items-center gap-2">
+        <button
+          onClick={onBack}
+          aria-label={t("group.backToGroups")}
+          className="rounded border border-[var(--border)] p-1.5 text-[var(--text)] hover:bg-[var(--surface-2)]"
+        >
+          <ChevronLeft size={16} />
+        </button>
+        <div className="flex-1">
+          <h3 className="font-semibold text-[var(--text)]">{group.name}</h3>
+          <p className="text-xs text-[var(--muted)]">
+            {group.bot_ids.length} {group.bot_ids.length === 1 ? t("group.member") : t("group.members")}
+            {group.created_at && (
+              <span title={formatFullTime(group.created_at)}>
+                {" "}· {t("group.created")} {formatSmartTime(group.created_at) || "—"}
+              </span>
+            )}
+          </p>
+        </div>
+        <button
+          onClick={() => setConfirmDelete(true)}
+          aria-label={`${t("group.deleteGroupTitle")} ${group.name}`}
+          title={t("group.deleteGroup")}
+          className="rounded border border-[var(--border)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
+
+      {/* Members */}
+      <div className="mb-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-xs font-medium text-[var(--muted)]">{t("group.members").toUpperCase()}</span>
+        </div>
+        {members.length === 0 ? (
+          <p className="mb-2 text-sm italic text-[var(--muted)]">{t("group.noMembersYet")}</p>
+        ) : (
+          <ul className="mb-2 space-y-1">
+            {members.map((m) => (
+              <li key={m.id} className="flex items-center gap-2">
+                <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+                <span className="flex-1 text-sm text-[var(--text)]">{m.name}</span>
+                <button
+                  onClick={() => void removeBot(m.id)}
+                  disabled={removingId !== null}
+                  aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
+                  title={`${t("group.removePrefix")} ${m.name}`}
+                  className="rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] disabled:opacity-50"
+                >
+                  {removingId === m.id ? (
+                    <RefreshCw size={14} className="animate-spin" />
+                  ) : (
+                    <UserMinus size={14} />
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {addableBots.length > 0 && (
+          <div className="flex gap-2">
+            <select
+              value={addBotId}
+              onChange={(e) => setAddBotId(e.target.value)}
+              aria-label={t("group.botToAdd")}
+              className="flex-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-sm text-[var(--text)]"
+            >
+              <option value="">{t("group.addABot")}</option>
+              {addableBots.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => void addBot()}
+              disabled={!addBotId || adding}
+              className="flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {adding ? t("group.adding") : (
+                <>
+                  <UserPlus size={14} /> {t("group.add")}
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Messages */}
+      <div className="mb-4 max-h-[40vh] min-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+        {messages.length === 0 ? (
+          <div className="flex h-40 flex-col items-center justify-center text-center">
+            <MessageSquare size={24} className="mb-2 text-[var(--muted)]" />
+            <p className="text-sm text-[var(--muted)]">{t("group.noMessagesYet")}</p>
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              {t("group.sayHelloHint")}
+            </p>
+          </div>
+        ) : (
+          <ul className="space-y-3">
+            {messages.map((m) => {
+              const isYou = m.bot_id === "" || m.bot_name === "You";
+              const ref = botById.get(m.bot_id);
+              return (
+                <li key={m.id} className={`flex gap-2 ${isYou ? "flex-row-reverse" : ""}`}>                  {!isYou && (
+                    <BotAvatar
+                      botId={m.bot_id} avatarVariant={ref?.avatar_variant}
+                      name={m.bot_name}
+                      emoji={ref?.avatar_emoji}
+                      size={28}
+                      status="idle"
+                    />
+                  )}
+                  <div className={`max-w-[80%] ${isYou ? "text-right" : ""}`}>
+                    <div className="mb-0.5 text-xs text-[var(--muted)]" title={formatFullTime(m.created_at)}>
+                      {isYou ? t("group.you") : m.bot_name}
+                      {formatSmartTime(m.created_at) && ` · ${formatSmartTime(m.created_at)}`}
+                    </div>
+                    <div
+                      className={`inline-block rounded-lg px-3 py-2 text-sm ${
+                        isYou
+                          ? "bg-[var(--accent)] text-[var(--bg)]"
+                          : "bg-[var(--surface-2)] text-[var(--text)]"
+                      }`}
+                    >
+                      <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+            <div ref={bottomRef} />
+          </ul>
+        )}
+      </div>
+
+      {/* Composer */}
+      {sendError && (
+        <p className="mb-2 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
+          {sendError}
+        </p>
+      )}
+      <div className="flex gap-2">
+        {members.length > 0 && (
+          <select
+            value={fromBotId}
+            onChange={(e) => setFromBotId(e.target.value)}
+            aria-label={t("group.sendAs")}
+            title={t("group.sendAsTitle")}
+            className="max-w-36 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-sm text-[var(--text)]"
+          >
+            <option value="">{t("group.everyone")}</option>
+            {members.map((m) => (
+              <option key={m.id} value={m.id}>
+                {t("group.sendAsOption")} {m.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void send();
+          }}
+          placeholder={`${t("group.messageTo")} ${group.name}…`}
+          aria-label={t("group.messageTheGroup")}
+          className="flex-1 rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
+        />
+        <button
+          onClick={() => void send()}
+          disabled={sending || !input.trim()}
+          aria-label={t("group.sendMessage")}
+          className="rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+        >
+          {sending ? <RefreshCw size={16} className="animate-spin" /> : <Send size={16} />}
+        </button>
+      </div>
+
+      {confirmDelete && (
+        <DeleteGroupModal
+          group={group}
+          onClose={() => setConfirmDelete(false)}
+          onDeleted={(id) => {
+            setConfirmDelete(false);
+            onGroupDeleted(id);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/* --------------------------------------------------------------- root manager */
+
+/** Bot group manager: list of groups + per-group detail view. */
+export default function BotGroupManager() {
+  const [groups, setGroups] = useState<BotGroup[]>([]);
+  const [bots, setBots] = useState<BotRef[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [g, b] = await Promise.all([getGroups(), getBotsRef()]);
+      setGroups(g);
+      setBots(b);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load bot groups");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleCreated = (group: BotGroup) => {
+    setGroups((prev) => [...prev, group]);
+    setCreating(false);
+    setOpenId(group.id);
+  };
+
+  const handleDeleted = (id: string) => {
+    setGroups((prev) => prev.filter((g) => g.id !== id));
+    setOpenId((prev) => (prev === id ? null : prev));
+  };
+
+  return (
+    <div>
+      {openId ? (
+        <GroupDetailView
+          groupId={openId}
+          bots={bots}
+          onBack={() => {
+            setOpenId(null);
+            void load();
+          }}
+          onGroupDeleted={handleDeleted}
+        />
+      ) : (
+        <GroupListView
+          groups={groups}
+          bots={bots}
+          loading={loading}
+          error={error}
+          onReload={() => void load()}
+          onOpen={setOpenId}
+          onNew={() => setCreating(true)}
+          onDeleted={handleDeleted}
+        />
+      )}
+
+      {creating && (
+        <NewGroupModal bots={bots} onClose={() => setCreating(false)} onCreated={handleCreated} />
+      )}
+    </div>
+  );
+}

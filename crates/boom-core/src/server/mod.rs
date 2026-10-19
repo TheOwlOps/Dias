@@ -1,0 +1,958 @@
+//! Axum HTTP server: router construction, CORS, and `serve()`.
+//!
+//! Route inventory (ported from `gateway/api.py`):
+//!
+//! ```text
+//! GET    /api/health  /api/version  /api/updates/check  /api/logs
+//!        /api/activity  /api/sessions  /api/channels  /api/channels/status
+//!        /api/channels/zalo-personal/status  /api/dag/status
+//!        /api/tools  /api/skills  /api/groups  /api/bots
+//!        /api/bot-groups  /api/bot-groups/{id}
+//!        /api/providers  /api/providers/ollama/status
+//!        /api/marketplace  /api/marketplace/installed
+//! POST   /api/chat  /api/tools/run  /api/groups/mute  /api/groups/policy
+//!        /api/bots  /api/bots/active  /api/bots/{id}/message
+//!        /api/bot-groups  /api/bot-groups/{id}/bots
+//!        /api/bot-groups/{id}/message  /api/providers/config
+//!        /api/providers/test  /api/marketplace/install
+//!        /api/marketplace/uninstall
+//!        /api/channels/{id}/connect  /api/channels/{id}/disconnect
+//!        /api/channels/{id}/test
+//!        /api/channels/zalo-personal/login  /api/channels/zalo-personal/logout
+//! PUT    /api/bots/{id}
+//! DELETE /api/bots/{id}  /api/bot-groups/{id}
+//!        /api/bot-groups/{id}/bots/{bot_id}
+//! ```
+
+pub mod auth;
+
+/// Port for OAuth callbacks (must match the redirect URIs registered).
+pub const OAUTH_CALLBACK_PORT: u16 = 18081;
+pub mod channels;
+pub mod defaults;
+pub mod provider_defs;
+pub mod file_providers;
+pub mod landing_page;
+pub mod language;
+pub mod oauth_state;
+pub mod plugin_registry;
+pub mod routes;
+pub mod state;
+pub mod usage;
+
+pub use channels::FileChannelRegistry;
+pub use file_providers::FileProviderRegistry;
+pub use state::{
+    channel_credential_hint, epoch_to_iso, normalize_str_list, now_epoch, now_iso, parse_ts_iso,
+    split_marketplace_id, AppState, Bot, BotGroup, BotGroupMessage, BotTools, BoxFuture, ChannelConnectInfo,
+    ChannelError, ChannelInfo, ChannelRegistry, DagNode, Group, Harness, LogEntry,
+    MarketplaceError, NewBot, OllamaStatus, PluginMeta, ProviderConfig, ProviderConfigError,
+    ProviderMeta, ProviderRegistry, SessionSummary, Storage, StorageError, ToolInfo, ToolRegistry, TurnError,
+    TurnRequest, TurnResult, UpdateInfo, Updater, ZaloLoginError, ZaloPersonal,
+    ACTIVITY_FRESH_SEC, CHAT_STRATEGIES, KNOWN_CHANNELS, LOG_MAX, MAX_BODY_BYTES,
+};
+
+use std::{
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use axum::{
+    body::Bytes,
+    extract::FromRequest,
+    http::{header, request::Parts, HeaderMap, HeaderValue, Method, Request, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+    Json, Router,
+};
+use serde_json::{Map, Value};
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+// ---------------------------------------------------------------------------
+// ApiError: every error answers {"error": "..."} with the right status code.
+// ---------------------------------------------------------------------------
+
+/// API error: always serializes as `{"error": message}` — the contract shape
+/// Python's `_error` / `send_error` produce for every failure.
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self { status, message: message.into() }
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
+    }
+
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = serde_json::json!({ "error": self.message });
+        (self.status, Json(body)).into_response()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JsonBody: strict JSON-object extractor with the Python error shapes.
+// ---------------------------------------------------------------------------
+
+/// Extracts the request body as a JSON object, enforcing Python's
+/// `_read_json_body` contract:
+/// - body > 1 MiB → 400 `"request body too large"`
+/// - empty/whitespace body → `{}`
+/// - invalid JSON → 400 `"request body is not valid JSON"`
+/// - valid JSON that is not an object → 400 `"request body must be a JSON object"`
+///
+/// plus a Content-Type gate (CSRF hardening): a present `Content-Type` must
+/// start with `application/json` (parameters like `; charset=utf-8` are
+/// allowed), and a non-empty body without any `Content-Type` is rejected —
+/// both answer `415`. Rationale: a hostile page's `fetch(mode: "no-cors")`
+/// cannot set `Content-Type: application/json` (the browser downgrades it to
+/// `text/plain`, a CORS-safelisted value), so this closes the simple-request
+/// hole for every JSON endpoint, including the auth-exempt webhooks.
+pub struct JsonBody(pub Map<String, Value>);
+
+/// Rejection used when the Content-Type gate trips.
+fn unsupported_media_type() -> ApiError {
+    ApiError::new(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "unsupported media type: Content-Type must be application/json",
+    )
+}
+
+/// Parse raw request bytes as a JSON object, enforcing the [`JsonBody`]
+/// contract (size cap, empty → `{}`, invalid JSON → 400, non-object → 400).
+/// Split out so routes that need the raw bytes first (webhook HMAC
+/// verification must run on the exact bytes the platform signed) share the
+/// identical parsing rules.
+pub(crate) fn parse_json_object_body(bytes: &[u8]) -> Result<Map<String, Value>, ApiError> {
+    if bytes.len() > MAX_BODY_BYTES {
+        return Err(ApiError::bad_request("request body too large"));
+    }
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Map::new());
+    }
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|_| ApiError::bad_request("request body is not valid JSON"))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(ApiError::bad_request("request body must be a JSON object")),
+    }
+}
+
+/// The [`JsonBody`] Content-Type gate (CSRF hardening) as a standalone step:
+/// a present `Content-Type` must start with `application/json`, and a
+/// non-empty body without any `Content-Type` is rejected — both answer 415.
+/// Routes that must see the raw bytes before parsing (webhook signature
+/// verification) call this to enforce the identical contract.
+pub(crate) fn check_json_content_type(
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase());
+    let body_empty = bytes.iter().all(|b| b.is_ascii_whitespace());
+    match content_type.as_deref() {
+        Some(ct) if !ct.trim_start().starts_with("application/json") => {
+            Err(unsupported_media_type())
+        }
+        // A body that claims no type is not JSON we can trust.
+        None if !body_empty => Err(unsupported_media_type()),
+        _ => Ok(()),
+    }
+}
+
+impl<S> FromRequest<S> for JsonBody
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request<axum::body::Body>, _state: &S) -> Result<Self, Self::Rejection> {
+        let headers = req.headers().clone();
+        let bytes = Bytes::from_request(req, _state)
+            .await
+            .map_err(|_| ApiError::bad_request("failed to read request body"))?;
+        check_json_content_type(&headers, &bytes)?;
+        parse_json_object_body(&bytes).map(JsonBody)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CORS: the Boom desktop shell + local dev servers only.
+//
+// Previously this predicate also accepted ANY `https://` / `http://` origin,
+// which let every website on the internet call the loopback API from the
+// user's browser. Origins are now matched strictly by [`auth::is_trusted_origin`]
+// (bare-host comparison — `https://tauri.localhost.evil.com` does NOT match).
+// ---------------------------------------------------------------------------
+
+fn cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(
+            |origin: &HeaderValue, _parts: &Parts| auth::is_trusted_origin(origin),
+        ))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        // `X-Boom-Token` is the non-standard auth header the API accepts as an
+        // alternative to `Authorization: Bearer`; it must be listed or the
+        // browser strips it from cross-origin requests during preflight.
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-boom-token"),
+        ])
+        .max_age(Duration::from_secs(600))
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+/// Unknown routes answer 404 `{"error": "not found"}` (Python's else branch).
+async fn not_found() -> ApiError {
+    ApiError::not_found("not found")
+}
+
+/// Build the full v1 router. Exported so tests and embedders can drive it
+/// in-process with a mock [`AppState`].
+///
+/// The per-install API token is loaded (or generated on first run) from
+/// `$BOOM_HOME/.api_token` and enforced on every `/api/*` route by
+/// [`auth::api_auth_middleware`], except the browser-driven OAuth callbacks
+/// and platform webhook ingress (see [`auth`] for the threat model).
+pub fn router(state: AppState) -> Router {
+    let token = match auth::load_or_create_api_token() {
+        Ok(token) => token,
+        Err(e) => {
+            // Fail closed: an ephemeral random token nobody knows. The token
+            // check still runs (the desktop shell passes via trusted Origin),
+            // we just cannot persist the secret this run. A second getrandom
+            // failure means the machine has no entropy at all — refuse to
+            // start rather than serve with a weak token.
+            eprintln!("[boom-core] WARNING: {e}; using an ephemeral API token for this boot only");
+            auth::generate_token().expect("getrandom failed twice: no entropy source")
+        }
+    };
+    router_with_token(state, token)
+}
+
+/// [`router`] with an explicit API token. Tests use this to drive the full
+/// stack (auth middleware included) without touching `$BOOM_HOME`.
+pub fn router_with_token(state: AppState, token: String) -> Router {
+    use routes::*;
+
+    // Layer order (axum applies `.layer()` inside-out: the LAST call is the
+    // outermost): CORS answers preflight OPTIONS before the auth middleware
+    // ever sees them, so browser preflights never need the token.
+    let auth_layer =
+        axum::middleware::from_fn_with_state(Arc::new(token), auth::api_auth_middleware);
+
+    Router::new()
+        // health / version
+        .route("/api/health", get(health::health))
+        .route("/api/version", get(health::version))
+        .route("/api/updates/check", get(misc::updates_check))
+        // chat
+        .route("/api/chat", post(chat::chat))
+        // tools
+        .route("/api/tools", get(tools::list_tools))
+        .route("/api/tools/run", post(tools::run_tool))
+        // skills
+        .route("/api/skills", get(misc::list_skills))
+        .route("/api/skills/install", post(misc::skill_install))
+        .route("/api/skills/{name}/readme", get(misc::skill_readme))
+        .route("/api/skills/registry", get(misc::skill_registry))
+        .route("/api/skills/registry/publish", post(misc::skill_registry_publish))
+        .route("/api/skills/registry/rate", post(misc::skill_registry_rate))
+        .route("/api/skills/staging", get(misc::skill_staging_list))
+        .route(
+            "/api/skills/staging/{name}/approve",
+            post(misc::skill_staging_approve),
+        )
+        .route(
+            "/api/skills/staging/{name}/reject",
+            post(misc::skill_staging_reject),
+        )
+        // interactive report pages (bot-created HTML artifacts)
+        .route("/api/pages", get(misc::list_pages))
+        .route("/api/pages/{slug}", get(misc::get_page).delete(misc::delete_page))
+        // channels (fully qualified: `channels` also names the sibling
+        // `server::channels` module)
+        .route("/api/channels", get(routes::channels::list_channels))
+        .route(
+            "/api/channels/{id}/connect",
+            post(routes::channels::connect_channel),
+        )
+        .route(
+            "/api/channels/{id}/disconnect",
+            post(routes::channels::disconnect_channel),
+        )
+        .route(
+            "/api/channels/{id}/test",
+            post(routes::channels::test_channel),
+        )
+        .route(
+            "/api/channels/{id}/updates",
+            get(routes::channels::poll_updates),
+        )
+        // Messenger Facebook OAuth login flow (browser-based, no token paste).
+        .route(
+            "/api/channels/messenger/oauth/config",
+            get(routes::channels::messenger_oauth_config_status)
+                .post(routes::channels::save_messenger_oauth_config),
+        )
+        .route(
+            "/api/channels/messenger/oauth/start",
+            get(routes::channels::messenger_oauth_start),
+        )
+        .route(
+            "/api/channels/messenger/oauth/callback",
+            get(routes::channels::messenger_oauth_callback),
+        )
+        // Webhook ingress for platforms without a polling API.
+        .route(
+            "/api/channels/messenger/webhook",
+            get(routes::channels::messenger_webhook_verify)
+                .post(routes::channels::messenger_webhook_receive),
+        )
+        .route(
+            "/api/channels/whatsapp/webhook",
+            get(routes::channels::whatsapp_webhook_verify)
+                .post(routes::channels::whatsapp_webhook_receive),
+        )
+        .route(
+            "/api/channels/line/webhook",
+            post(routes::channels::line_webhook_receive),
+        )
+        .route(
+            "/api/channels/zalo/webhook",
+            post(routes::channels::zalo_webhook_receive),
+        )
+        .route(
+            "/api/channels/{id}/webhook/verify-token",
+            post(routes::channels::set_webhook_verify_token),
+        )
+        // Generic channel operations: POST /api/channels/{id}/ops/{operation}.
+        .route(
+            "/api/channels/{id}/ops/{operation}",
+            post(routes::channels::channel_operation),
+        )
+        .route("/api/channels/status", get(misc::channels_status))
+        .route(
+            "/api/channels/zalo-personal/status",
+            get(misc::zalo_status),
+        )
+        .route(
+            "/api/channels/zalo-personal/login",
+            post(misc::zalo_login),
+        )
+        .route(
+            "/api/channels/zalo-personal/logout",
+            post(misc::zalo_logout),
+        )
+        // dag
+        .route("/api/dag/status", get(misc::dag_status))
+        // logs / activity / sessions
+        .route("/api/logs", get(misc::logs))
+        .route("/api/activity", get(misc::activity))
+        .route("/api/sessions", get(misc::sessions))
+        .route(
+            "/api/sessions/{id}/messages",
+            get(misc::session_messages),
+        )
+        .route(
+            "/api/sessions/{id}/compact",
+            post(misc::compact_session),
+        )
+        // groups
+        .route("/api/groups", get(groups::list_groups))
+        .route("/api/groups/mute", post(groups::mute))
+        .route("/api/groups/policy", post(groups::policy))
+        // bots
+        .route("/api/bots", get(bots::list_bots).post(bots::create_bot))
+        .route(
+            "/api/bots/active",
+            post(bots::set_active)
+                .get(bots::active_not_a_bot_id)
+                .put(bots::active_not_a_bot_id)
+                .delete(bots::active_not_a_bot_id),
+        )
+        .route(
+            "/api/bots/{id}",
+            get(bots::get_bot)
+                .put(bots::update_bot)
+                .delete(bots::delete_bot),
+        )
+        .route("/api/bots/{id}/message", post(bots::message_bot))
+        .route(
+            "/api/bot-templates",
+            get(bot_templates::list_bot_templates),
+        )
+        // MCP servers
+        .route(
+            "/api/mcp/servers",
+            get(mcp::list_mcp_servers).put(mcp::put_mcp_servers),
+        )
+        .route(
+            "/api/mcp/servers/{name}",
+            axum::routing::delete(mcp::delete_mcp_server),
+        )
+        .route(
+            "/api/mcp/servers/{name}/refresh",
+            post(mcp::refresh_mcp_server),
+        )
+        .route("/api/mcp/node", get(mcp::node_status))
+        .route("/api/mcp/node/install", post(mcp::install_node))
+        // bot groups (multi-bot chat rooms)
+        .route(
+            "/api/bot-groups",
+            get(bot_groups::list_bot_groups).post(bot_groups::create_bot_group),
+        )
+        .route(
+            "/api/bot-groups/{id}",
+            get(bot_groups::get_bot_group).delete(bot_groups::delete_bot_group),
+        )
+        .route(
+            "/api/bot-groups/{id}/bots",
+            post(bot_groups::add_bot_to_group),
+        )
+        .route(
+            "/api/bot-groups/{id}/bots/{bot_id}",
+            delete(bot_groups::remove_bot_from_group),
+        )
+        .route(
+            "/api/bot-groups/{id}/message",
+            post(bot_groups::post_group_message),
+        )
+        .route(
+            "/api/bot-groups/{id}/chief",
+            put(bot_groups::set_group_chief),
+        )
+        .route(
+            "/api/bot-groups/{id}/messages/{msg_id}/reactions",
+            post(bot_groups::toggle_message_reaction),
+        )
+        .route("/api/bot-groups/{id}/dms", get(bot_groups::list_group_dms))
+        .route("/api/bot-dms", get(bot_groups::list_global_dms))
+        .route(
+            "/api/settings/messaging-between-bots",
+            get(bot_groups::get_messaging_between_bots).put(bot_groups::set_messaging_between_bots),
+        )
+        // providers
+        .route("/api/providers", get(providers::list_providers))
+        .route("/api/providers/config", post(providers::save_config))
+        .route("/api/providers/test", post(providers::test_connection))
+        .route("/api/usage/summary", get(routes::usage::get_summary))
+        .route(
+            "/api/providers/ollama/status",
+            get(providers::ollama_status),
+        )
+        // Antigravity OAuth (Google account)
+        .route(
+            "/api/providers/antigravity/auth-url",
+            get(providers::antigravity_auth_url),
+        )
+        .route(
+            "/api/providers/antigravity/callback",
+            get(providers::antigravity_callback),
+        )
+        .route(
+            "/api/providers/antigravity/status",
+            get(providers::antigravity_status),
+        )
+        .route(
+            "/api/providers/antigravity/disconnect",
+            post(providers::antigravity_disconnect),
+        )
+        // Generic OAuth (claude-oauth, codex-oauth, gemini-oauth)
+        .route(
+            "/api/oauth/{provider}/auth-url",
+            get(routes::oauth::auth_url),
+        )
+        .route(
+            "/api/oauth/{provider}/callback",
+            get(routes::oauth::callback),
+        )
+        .route("/api/oauth/{provider}/status", get(routes::oauth::status))
+        .route(
+            "/api/oauth/{provider}/disconnect",
+            post(routes::oauth::disconnect),
+        )
+        // boom_proxy observability
+        .route("/api/proxy/stats", get(proxy::stats))
+        .route("/api/proxy/logs", get(proxy::logs))
+        // connectors (external service integrations)
+        .route("/api/connectors", get(connectors::list))
+        .route("/api/connectors/{id}/connect", post(connectors::connect))
+        .route("/api/connectors/{id}/token", post(connectors::token))
+        .route(
+            "/api/connectors/{id}/disconnect",
+            post(connectors::disconnect),
+        )
+        // password login (IMAP/SMTP email) — static segment wins over {id}
+        .route("/api/connectors/email/connect", post(connectors::email_connect))
+        // one-click OAuth (browser) flow
+        .route(
+            "/api/connectors/{id}/oauth/config",
+            get(connectors::oauth_config_status).post(connectors::save_oauth_config),
+        )
+        .route("/api/connectors/{id}/oauth/url", get(connectors::oauth_url))
+        .route(
+            "/api/connectors/{id}/oauth/callback",
+            get(connectors::oauth_callback),
+        )
+        // marketplace
+        .route("/api/marketplace", get(marketplace::catalog))
+        .route(
+            "/api/marketplace/installed",
+            get(marketplace::installed),
+        )
+        .route("/api/marketplace/install", post(marketplace::install))
+        .route(
+            "/api/marketplace/uninstall",
+            post(marketplace::uninstall),
+        )
+        .fallback(not_found)
+        // The default 2 MiB body limit is disabled: JsonBody enforces the
+        // Python-compatible 1 MiB cap with the exact {"error"} shape.
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(auth_layer)
+        .layer(cors_layer())
+        .with_state(state)
+}
+
+/// Serve the API on 127.0.0.1 (localhost-only, like Python).
+///
+/// Every `/api/*` route requires the per-install token
+/// (`Authorization: Bearer <token>` / `X-Boom-Token: <token>`, from
+/// `$BOOM_HOME/.api_token`), except browser OAuth callbacks, platform
+/// webhooks, and requests from the trusted desktop-shell origins.
+///
+/// Port comes from the `BOOM_API_PORT` env var (default 18080); use
+/// [`serve_on_port`] when the port is already known.
+pub async fn serve(port: u16, state: AppState) {
+    serve_on_port(port, state).await
+}
+
+/// Serve on an explicit port.
+pub async fn serve_on_port(port: u16, state: AppState) {
+    // The real bound port, so routes building OAuth redirect URIs use the
+    // server's own address instead of the request's Host header.
+    let mut state = state;
+    state.api_port = port;
+    let app = router(state);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[boom-core] failed to bind {addr}: {e}");
+            return;
+        }
+    };
+    eprintln!("[boom-core] Boom core API listening on http://127.0.0.1:{port}");
+    if let Err(e) = axum::serve(listener, app).await {
+        eprintln!("[boom-core] server error: {e}");
+    }
+}
+
+/// Resolve the listen port: `BOOM_API_PORT` env var, default 18080
+/// (mirrors Python's `DEFAULT_PORT`).
+pub fn resolve_port() -> u16 {
+    std::env::var("BOOM_API_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(18080)
+}
+
+// ---------------------------------------------------------------------------
+// In-process embedding (Tauri desktop)
+//
+// The desktop shell embeds boom-core directly instead of spawning a
+// `boom-backend` sidecar binary or a `python3 gateway/api.py` process.
+// ---------------------------------------------------------------------------
+
+/// Handle to a boom-core server running as a background tokio task inside the
+/// host process.
+///
+/// Dropping the handle signals graceful shutdown and aborts the task, so the
+/// port is released even if [`ServerHandle::shutdown`] was never called
+/// (e.g. the host exited through an unusual path).
+pub struct ServerHandle {
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+    alive: Arc<AtomicBool>,
+}
+
+impl ServerHandle {
+    /// True while the background serving task has not exited.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Ask the server to stop gracefully and release the port.
+    /// Fire-and-forget: returns immediately; the task winds down in the
+    /// background. The `Drop` impl aborts the task if it lingers.
+    pub fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        self.task.abort();
+    }
+}
+
+/// Bind `127.0.0.1:port` and serve the v1 API in a background tokio task.
+///
+/// Unlike [`serve`], the bind happens *before* returning: `Ok` means the port
+/// is held and the server is accepting connections; `Err` carries the bind
+/// failure (e.g. "address already in use") so the embedder can report it.
+///
+/// Must be called from within a Tokio runtime (e.g. via
+/// `tauri::async_runtime::block_on` from a sync context).
+pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, String> {
+    // The real bound port, so routes building OAuth redirect URIs use the
+    // server's own address instead of the request's Host header.
+    let mut state = state;
+    state.api_port = port;
+    // Publish this boot's identity for port adoption: the embedder only
+    // adopts a port listener whose /api/health `instance_id` matches this
+    // file. Written before the socket binds so a concurrent adopter never
+    // sees a half-started server as "ours" without the matching id.
+    // Best-effort: a failed write only weakens adoption checks, it must not
+    // stop the server.
+    let instance_id = state.instance_id.clone();
+    let app = router(state);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("failed to bind {addr}: {e}"))?;
+    if let Err(e) = state::atomic_write_secret(&state::boom_home_dir(), ".backend_id", &instance_id)
+    {
+        eprintln!("[boom-core] warning: could not write .backend_id: {e}");
+    }
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_task = Arc::clone(&alive);
+    let task = tokio::spawn(async move {
+        eprintln!("[boom-core] Boom core API listening on http://127.0.0.1:{port}");
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+        if let Err(e) = result {
+            eprintln!("[boom-core] server error: {e}");
+        }
+        eprintln!("[boom-core] server on port {port} stopped");
+        alive_task.store(false, Ordering::SeqCst);
+    });
+    Ok(ServerHandle {
+        shutdown_tx: Some(shutdown_tx),
+        task,
+        alive,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tests: API auth, CORS, Content-Type enforcement.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use tower::ServiceExt;
+
+    const TEST_TOKEN: &str = "test-token-for-auth-middleware";
+
+    fn test_router() -> Router {
+        router_with_token(AppState::with_defaults(), TEST_TOKEN.to_string())
+    }
+
+    async fn call(
+        router: Router,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, Vec<u8>) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder.body(Body::from(body.to_string())).unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec();
+        (status, bytes)
+    }
+
+    fn evil() -> (&'static str, &'static str) {
+        ("origin", "https://evil.com")
+    }
+
+    #[tokio::test]
+    async fn evil_origin_without_token_gets_401() {
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[evil(), ("content-type", "application/json")],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, serde_json::json!({"error": "unauthorized"}));
+    }
+
+    #[tokio::test]
+    async fn bearer_token_is_accepted() {
+        let (status, _) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[
+                evil(),
+                ("content-type", "application/json"),
+                ("authorization", &format!("Bearer {TEST_TOKEN}")),
+            ],
+            "{}",
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "valid Bearer token must pass auth");
+        assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    #[tokio::test]
+    async fn x_boom_token_header_is_accepted() {
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            "/api/health",
+            &[evil(), ("x-boom-token", TEST_TOKEN)],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn wrong_token_gets_401() {
+        for bad in ["Bearer wrong-token", "Bearer ", "Basic abc123"] {
+            let (status, _) = call(
+                test_router(),
+                "GET",
+                "/api/chat",
+                &[evil(), ("authorization", bad)],
+                "",
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "header {bad:?} must be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn trusted_origin_bypasses_token() {
+        for origin in [
+            "https://tauri.localhost",
+            "tauri://localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:18080",
+        ] {
+            let (status, _) = call(
+                test_router(),
+                "GET",
+                "/api/health",
+                &[("origin", origin)],
+                "",
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "origin {origin} must bypass auth");
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_origin_bypasses_token_for_local_clients() {
+        // No Origin: curl / local scripts — code already on this machine.
+        let (status, _) = call(test_router(), "GET", "/api/health", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_stays_open() {
+        // The user's browser is redirected here by Google; it cannot send a token.
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            "/api/connectors/gmail/oauth/callback?code=abc",
+            &[evil()],
+            "",
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "OAuth callback must stay open");
+    }
+
+    #[tokio::test]
+    async fn webhook_ingress_stays_open() {
+        let (status, _) = call(
+            test_router(),
+            "POST",
+            "/api/channels/messenger/webhook",
+            &[evil(), ("content-type", "application/json")],
+            "{}",
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "webhook ingress must stay open");
+    }
+
+    #[tokio::test]
+    async fn guarded_routes_still_require_token_with_evil_origin() {
+        // Spot-check that the exemption list did not accidentally open real routes.
+        for (method, uri) in [
+            ("GET", "/api/connectors/gmail/oauth/url"),
+            ("GET", "/api/channels/messenger/oauth/start"),
+            ("POST", "/api/channels/messenger/oauth/config"),
+            ("POST", "/api/chat"),
+        ] {
+            let (status, _) = call(test_router(), method, uri, &[evil()], "").await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} must require auth"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_rejects_evil_origin() {
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/tools/run")
+            .header("origin", "https://evil.com")
+            .header("access-control-request-method", "POST")
+            .body(Body::empty())
+            .unwrap();
+        let res = test_router().oneshot(req).await.unwrap();
+        assert!(
+            res.headers().get("access-control-allow-origin").is_none(),
+            "evil origin must not get ACAO"
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_allows_tauri_origin() {
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/tools/run")
+            .header("origin", "https://tauri.localhost")
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type,x-boom-token")
+            .body(Body::empty())
+            .unwrap();
+        let res = test_router().oneshot(req).await.unwrap();
+        assert_eq!(
+            res.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()),
+            Some("https://tauri.localhost"),
+        );
+        // x-boom-token must survive preflight so browser clients can send it.
+        let allow_headers = res
+            .headers()
+            .get("access-control-allow-headers")
+            .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+            .unwrap_or_default();
+        assert!(
+            allow_headers.contains("x-boom-token"),
+            "preflight must allow x-boom-token, got: {allow_headers}"
+        );
+    }
+
+    // --- JsonBody Content-Type enforcement ---------------------------------
+
+    async fn extract_json(
+        content_type: Option<&str>,
+        body: &str,
+    ) -> Result<Map<String, Value>, ApiError> {
+        let mut builder = Request::builder().method("POST").uri("/api/x");
+        if let Some(ct) = content_type {
+            builder = builder.header("content-type", ct);
+        }
+        let req: axum::extract::Request = builder.body(Body::from(body.to_string())).unwrap();
+        JsonBody::from_request(req, &()).await.map(|j| j.0)
+    }
+
+    #[tokio::test]
+    async fn json_body_rejects_non_json_content_type() {
+        let err = extract_json(Some("text/plain"), r#"{"a":1}"#).await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    #[tokio::test]
+    async fn json_body_rejects_missing_content_type_with_body() {
+        // fetch(mode:"no-cors") downgrades application/json to text/plain or
+        // drops it — a typeless non-empty body must not be parsed as JSON.
+        let err = extract_json(None, r#"{"a":1}"#).await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    #[tokio::test]
+    async fn json_body_allows_typeless_empty_body() {
+        // Existing clients POST with no body and no Content-Type (e.g.
+        // channel disconnect); that must keep returning {}.
+        let map = extract_json(None, "").await.unwrap();
+        assert!(map.is_empty());
+        let map = extract_json(None, "  \n ").await.unwrap();
+        assert!(map.is_empty());
+    }
+
+    #[tokio::test]
+    async fn json_body_allows_json_with_parameters() {
+        let map = extract_json(Some("application/json; charset=utf-8"), r#"{"a":1}"#)
+            .await
+            .unwrap();
+        assert_eq!(map["a"], serde_json::json!(1));
+        let map = extract_json(Some("Application/JSON"), r#"{"b":2}"#).await.unwrap();
+        assert_eq!(map["b"], serde_json::json!(2));
+    }
+
+    #[tokio::test]
+    async fn json_body_keeps_python_error_shapes() {
+        let err = extract_json(Some("application/json"), "not json").await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        let err = extract_json(Some("application/json"), "[1,2]").await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    }
+}

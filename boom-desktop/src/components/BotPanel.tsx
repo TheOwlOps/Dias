@@ -1,0 +1,274 @@
+/**
+ * BotPanel — right-side info panel shown when chatting with a bot.
+ *
+ * Shows the bot's large avatar, name, description, allowed tools/skills
+ * as chips, channel bindings. Inline editing directly in the panel —
+ * no Settings modal trip needed.
+ */
+import { useEffect, useState } from "react";
+import { X, Settings2, Wrench, Radio, Check } from "lucide-react";
+import type { Bot } from "../lib/types";
+import { updateBot, API_BASE } from "../lib/api";
+import { useLanguage } from "../lib/language";
+import { BotAvatar } from "./BotAvatar";
+import { AvatarPicker } from "./AvatarPicker";
+import "./BotPanel.css";
+
+export interface BotPanelProps {
+  bot: Bot;
+  onClose(): void;
+  /** Called after the bot is updated — parent refreshes the roster. */
+  onBotUpdated(bot: Bot): void;
+}
+
+function Chip({ label }: { label: string }) {
+  return <span className="botpanel-chip">{label}</span>;
+}
+
+export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) {
+  const { t } = useLanguage();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(bot.name);
+  const [description, setDescription] = useState(bot.description ?? "");
+  const [systemPrompt, setSystemPrompt] = useState(bot.system_prompt ?? "");
+  const [avatarVariant, setAvatarVariant] = useState<string | null>(bot.avatar_variant ?? null);
+  const [providerId, setProviderId] = useState<string>(bot.provider_id ?? "");
+  const [model, setModel] = useState<string>(bot.model ?? "");
+  const [providers, setProviders] = useState<Array<{ id: string; name: string; models: string[]; saved_model?: string | null }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/api/providers`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => { if (b?.providers) setProviders(b.providers); })
+      .catch(() => {});
+  }, []);
+
+  const tools = bot.allowed_tools ?? [];
+  const channels = bot.channel_bindings ?? [];
+
+  const startEdit = () => {
+    setName(bot.name);
+    setDescription(bot.description ?? "");
+    setSystemPrompt(bot.system_prompt ?? "");
+    setAvatarVariant(bot.avatar_variant ?? null);
+    setProviderId(bot.provider_id ?? "");
+    setModel(bot.model ?? "");
+    setError(null);
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    if (!name.trim()) {
+      setError(t("bot.nameEmpty"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await updateBot(bot.id, {
+        name: name.trim(),
+        description: description.trim(),
+        system_prompt: systemPrompt,
+        avatar_emoji: bot.avatar_emoji ?? "",
+        avatar_variant: avatarVariant,
+        allowed_tools: bot.allowed_tools ?? [],
+        denied_tools: bot.denied_tools ?? [],
+        channel_bindings: bot.channel_bindings ?? [],
+        provider_id: providerId || "",
+        model: model.trim() || "",
+      });
+      setEditing(false);
+      onBotUpdated(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("bot.saveFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <aside className="botpanel" aria-label={`${t("bot.panelAria")} ${bot.name}`}>
+      <div className="botpanel-header">
+        <span className="botpanel-title">{t("bot.title")}</span>
+        <button
+          type="button"
+          className="botpanel-close"
+          onClick={onClose}
+          aria-label={t("bot.closePanel")}
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      <div className="botpanel-hero">
+        <BotAvatar
+          botId={bot.id} avatarVariant={editing ? avatarVariant : bot.avatar_variant}
+          name={bot.name}
+          emoji={bot.avatar_emoji}
+          size={76}
+          status="online"
+        />
+        {editing && (
+          <div className="mt-3 w-full space-y-2">
+            <div className="flex gap-2">
+              <select
+                value={providerId}
+                onChange={(e) => { setProviderId(e.target.value); setModel(""); }}
+                className="botpanel-input flex-1"
+                disabled={busy}
+                aria-label={t("bot.providerLabel")}
+              >
+                <option value="">{t("bot.useGlobalProvider")}</option>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="botpanel-input flex-1 font-mono"
+                placeholder={t("bot.modelPlaceholder")}
+                disabled={busy || !providerId}
+                aria-label={t("bot.modelLabel")}
+                list={`bot-model-${bot.id}`}
+              />
+              <datalist id={`bot-model-${bot.id}`}>
+                {(providers.find((p) => p.id === providerId)?.models ?? []).map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+            <AvatarPicker
+              botId={bot.id}
+              value={avatarVariant}
+              onChange={setAvatarVariant}
+              size={40}
+            />
+          </div>
+        )}
+        {editing ? (
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="botpanel-input"
+            placeholder={t("bot.nameLabel")}
+            disabled={busy}
+            aria-label={t("bot.nameLabel")}
+          />
+        ) : (
+          <h2 className="botpanel-name">{bot.name}</h2>
+        )}
+        {editing ? (
+          <textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="botpanel-textarea"
+            placeholder={t("bot.descriptionPlaceholder")}
+            rows={2}
+            disabled={busy}
+            aria-label={t("bot.descriptionLabel")}
+          />
+        ) : (
+          bot.description?.trim() && (
+            <p className="botpanel-desc">{bot.description}</p>
+          )
+        )}
+      </div>
+
+      {editing ? (
+        <div className="botpanel-section">
+          <h3 className="botpanel-section-title">{t("bot.systemPrompt")}</h3>
+          <textarea
+            value={systemPrompt}
+            onChange={(e) => setSystemPrompt(e.target.value)}
+            className="botpanel-textarea"
+            placeholder={t("bot.systemPromptPlaceholder")}
+            rows={6}
+            disabled={busy}
+            aria-label={t("bot.systemPrompt")}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="botpanel-section">
+            <h3 className="botpanel-section-title">
+              <Wrench size={14} aria-hidden="true" />
+              {t("bot.allowedTools")}
+            </h3>
+            {tools.length === 0 ? (
+              <p className="botpanel-note">{t("bot.allToolsAllowed")}</p>
+            ) : (
+              <div className="botpanel-chips" role="list" aria-label={t("bot.allowedTools")}>
+                {tools.map((t) => (
+                  <Chip key={t} label={t} />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {channels.length > 0 && (
+            <div className="botpanel-section">
+              <h3 className="botpanel-section-title">
+                <Radio size={14} aria-hidden="true" />
+                {t("bot.connectedChannels")}
+              </h3>
+              <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
+                {channels.map((c) => (
+                  <Chip key={c} label={c} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {bot.system_prompt?.trim() && (
+            <div className="botpanel-section">
+              <h3 className="botpanel-section-title">{t("bot.systemPrompt")}</h3>
+              <p className="botpanel-prompt">{bot.system_prompt}</p>
+            </div>
+          )}
+        </>
+      )}
+
+      {error && (
+        <p className="botpanel-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      <div className="botpanel-footer">
+        {editing ? (
+          <>
+            <button
+              type="button"
+              className="botpanel-edit-btn botpanel-save-btn"
+              onClick={saveEdit}
+              disabled={busy}
+            >
+              <Check size={15} aria-hidden="true" />
+              {busy ? t("bot.saving") : t("providers.save")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-edit-btn"
+              onClick={() => setEditing(false)}
+              disabled={busy}
+            >
+              {t("common.cancel")}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="botpanel-edit-btn"
+            onClick={startEdit}
+          >
+            <Settings2 size={15} aria-hidden="true" />
+            {t("bot.edit")}
+          </button>
+        )}
+      </div>
+    </aside>
+  );
+}

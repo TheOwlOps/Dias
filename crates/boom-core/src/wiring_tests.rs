@@ -1,0 +1,488 @@
+use super::is_chitchat;
+
+fn wrapped(text: &str) -> String {
+    format!("user says:\n\n{text}\n\nReply as yourself, naturally and in character.")
+}
+
+#[test]
+fn chitchat_detects_greetings() {
+    assert!(is_chitchat(&wrapped("chào em nha")));
+    assert!(is_chitchat(&wrapped("hello")));
+    assert!(is_chitchat(&wrapped("khỏe không em?")));
+    assert!(is_chitchat(&wrapped("cảm ơn em nhiều")));
+}
+
+#[test]
+fn chitchat_rejects_tasks() {
+    assert!(!is_chitchat(&wrapped("sửa file main.rs giúp anh")));
+    assert!(!is_chitchat(&wrapped("đọc file README đi em")));
+    assert!(!is_chitchat(&wrapped("```python\nprint('hi')\n```")));
+    assert!(!is_chitchat(&wrapped("https://example.com là gì?")));
+    assert!(!is_chitchat(&wrapped("/compact")));
+    // Too long.
+    assert!(!is_chitchat(&wrapped(&"x".repeat(200))));
+}
+use super::*;
+use crate::harness::types::LlmClient as _;
+use crate::harness::types::ToolExecutor as _;
+use crate::server::state::Harness as _;
+use crate::server::state::ToolRegistry as _;
+use futures_util::stream;
+
+#[test]
+fn invalid_tool_schemas_are_rejected() {
+    // Valid schema passes.
+    assert!(is_valid_tool_schema(&serde_json::json!({
+        "type": "object",
+        "properties": {
+            "q": {"type": "string", "description": "query"},
+            "n": {"type": "integer", "description": "count"},
+        },
+        "required": ["q"],
+        "additionalProperties": false,
+    })));
+    // Rust-flavored types like "u64" are NOT valid JSON Schema.
+    assert!(!is_valid_tool_schema(&serde_json::json!({
+        "type": "object",
+        "properties": {
+            "limit": {"type": "u64", "description": "max"},
+        },
+        "required": [],
+    })));
+    // Missing type.
+    assert!(!is_valid_tool_schema(&serde_json::json!({
+        "properties": {"a": {"type": "string"}},
+    })));
+    // Properties not an object.
+    assert!(!is_valid_tool_schema(&serde_json::json!({
+        "type": "object",
+        "properties": [],
+    })));
+    // Not an object at all.
+    assert!(!is_valid_tool_schema(&serde_json::json!([])));
+}
+
+#[test]
+fn all_registered_tool_schemas_are_valid() {
+    // Regression test: every tool in the real registry (builtins +
+    // connectors) must produce a schema that LLM providers accept.
+    // Previously `shared_read` used `"type": "u64"` which caused
+    // HTTP 400 "Invalid value at 'request.tools[66].parameters'".
+    let mut reg = tools::ToolRegistry::with_builtins();
+    crate::connectors::ConnectorRegistry::new().register_all_tools(&mut reg);
+    let mut bad = Vec::new();
+    for name in reg.tool_names() {
+        let schema = reg.get(&name).unwrap().schema();
+        if !is_valid_tool_schema(&schema) {
+            bad.push(name);
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "tools with invalid schemas: {bad:?}"
+    );
+}
+
+// -- Fake provider client (providers::LlmClient) -----------------------
+
+struct ScriptProvider {
+    content: String,
+    tool_calls: Vec<providers::ToolCall>,
+    fail: Option<String>,
+}
+
+#[async_trait]
+impl providers::LlmClient for ScriptProvider {
+    async fn complete(
+        &self,
+        _req: &providers::ChatRequest,
+    ) -> Result<providers::ChatResponse, providers::ProviderError> {
+        if let Some(msg) = &self.fail {
+            return Err(providers::ProviderError::Api {
+                status: 500,
+                message: msg.clone(),
+            });
+        }
+        Ok(providers::ChatResponse {
+            content: self.content.clone(),
+            thought: None,
+            tool_calls: self.tool_calls.clone(),
+            usage: Some(providers::Usage {
+                input_tokens: 3,
+                output_tokens: 7,
+                ..providers::Usage::default()
+            }),
+            finish_reason: None,
+        })
+    }
+
+    async fn stream(
+        &self,
+        _req: &providers::ChatRequest,
+    ) -> Result<providers::EventStream, providers::ProviderError> {
+        Ok(Box::pin(stream::empty()))
+    }
+
+    fn provider_id(&self) -> &'static str {
+        "test"
+    }
+
+    fn default_model(&self) -> &str {
+        "test-model"
+    }
+}
+
+fn harness_messages() -> Vec<htypes::Message> {
+    vec![
+        htypes::Message::system("be helpful"),
+        htypes::Message::user("hi"),
+        htypes::Message::tool("call_1", "{\"ok\":true}"),
+    ]
+}
+
+// -- 1. ProviderLlmAdapter --------------------------------------------
+
+#[tokio::test]
+async fn adapter_complete_returns_text() {
+    let adapter = ProviderLlmAdapter::new(
+        Box::new(ScriptProvider {
+            content: "hello there".into(),
+            tool_calls: vec![],
+            fail: None,
+        }),
+        "test-model",
+    );
+    let out = adapter.complete(&harness_messages()).await.unwrap();
+    assert_eq!(out, "hello there");
+}
+
+#[tokio::test]
+async fn adapter_complete_with_tools_uses_native_calls() {
+    let adapter = ProviderLlmAdapter::new(
+        Box::new(ScriptProvider {
+            content: "running tool".into(),
+            tool_calls: vec![providers::ToolCall {
+                id: "call_9".into(),
+                name: "date_now".into(),
+                arguments: serde_json::json!({}),
+                args_error: None,
+            }],
+            fail: None,
+        }),
+        "test-model",
+    );
+    let schemas = vec![htypes::ToolSchema {
+        name: "date_now".into(),
+        description: "current time".into(),
+        parameters: serde_json::json!({"type": "object"}),
+    }];
+    let resp = adapter
+        .complete_with_tools(&harness_messages(), &schemas)
+        .await
+        .unwrap();
+    assert_eq!(resp.content, "running tool");
+    assert_eq!(resp.finish_reason, "tool_calls");
+    assert_eq!(resp.tool_calls.len(), 1);
+    assert_eq!(resp.tool_calls[0].id, "call_9");
+    assert_eq!(resp.tool_calls[0].name, "date_now");
+    assert!(resp.tool_calls[0].args_error.is_none());
+    let usage = resp.usage.unwrap();
+    assert_eq!((usage.input_tokens, usage.output_tokens), (3, 7));
+}
+
+#[tokio::test]
+async fn adapter_maps_provider_errors_to_agent_error() {
+    let adapter = ProviderLlmAdapter::new(
+        Box::new(ScriptProvider {
+            content: String::new(),
+            tool_calls: vec![],
+            fail: Some("boom".into()),
+        }),
+        "test-model",
+    );
+    let err = adapter.complete(&harness_messages()).await.unwrap_err();
+    assert!(matches!(err, htypes::AgentError::Llm(_)));
+    assert!(err.to_string().contains("boom"));
+}
+
+#[test]
+fn role_mapping_covers_all_harness_roles() {
+    let cases = [
+        ("system", providers::Role::System),
+        ("user", providers::Role::User),
+        ("assistant", providers::Role::Assistant),
+        ("tool", providers::Role::Tool),
+        ("weird", providers::Role::User), // unknown degrades, keeps content
+    ];
+    for (role, expect) in cases {
+        let m = htypes::Message {
+            role: role.into(),
+            content: "c".into(),
+            tool_calls: None,
+            tool_call_id: None,
+        };
+        let pm = to_provider_message(&m);
+        assert_eq!(pm.role, expect, "role {role}");
+        assert_eq!(pm.content, "c");
+    }
+}
+
+// -- 2. RegistryToolExecutor ------------------------------------------
+
+#[tokio::test]
+async fn executor_runs_real_tool() {
+    let reg = Arc::new(tools::ToolRegistry::with_builtins());
+    let exec = RegistryToolExecutor::new(reg);
+    let call = htypes::ToolCall {
+        id: "c1".into(),
+        name: "uuid_new".into(),
+        arguments: serde_json::json!({}),
+    };
+    let result = exec.execute(&call).await.unwrap();
+    assert_eq!(result.tool_call_id, "c1");
+    assert_eq!(result.name, "uuid_new");
+    assert!(!result.is_error);
+    // uuid_new returns {"uuid": "<36-char v4>"} as compact JSON.
+    let parsed: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(
+        parsed["uuid"].as_str().map(str::len),
+        Some(36),
+        "output: {}",
+        result.output
+    );
+}
+
+#[tokio::test]
+async fn executor_unknown_tool_is_error_observation() {
+    let reg = Arc::new(tools::ToolRegistry::with_builtins());
+    let exec = RegistryToolExecutor::new(reg);
+    let call = htypes::ToolCall {
+        id: "c2".into(),
+        name: "nope".into(),
+        arguments: serde_json::json!({}),
+    };
+    let result = exec.execute(&call).await.unwrap();
+    assert!(result.is_error);
+    assert!(result.output.contains("not found"));
+}
+
+#[tokio::test]
+async fn executor_tool_failure_is_error_observation() {
+    let reg = Arc::new(tools::ToolRegistry::with_builtins());
+    let exec = RegistryToolExecutor::new(reg);
+    // file_read on a missing path -> ToolError -> error envelope.
+    let call = htypes::ToolCall {
+        id: "c3".into(),
+        name: "file_read".into(),
+        arguments: serde_json::json!({"path": "/definitely/not/here/xyz.txt"}),
+    };
+    let result = exec.execute(&call).await.unwrap();
+    assert!(result.is_error);
+}
+
+// -- 3. ServerToolRegistry --------------------------------------------
+
+#[test]
+fn server_registry_lists_real_tools_with_groups() {
+    let reg = Arc::new(tools::ToolRegistry::with_builtins());
+    let srv = ServerToolRegistry::new(reg);
+    let infos = srv.list_tools();
+    assert_eq!(infos.len(), 68);
+    let by_name: std::collections::HashMap<_, _> =
+        infos.iter().map(|i| (i.name.as_str(), i)).collect();
+    // Every tool registered via with_builtins() must resolve to its
+    // toolset group; spot-check the known mappings.
+    for i in &infos {
+        assert!(!i.name.is_empty());
+        assert!(!i.description.is_empty(), "description empty for {}", i.name);
+        assert!(!i.group.is_empty(), "group unresolved for {}", i.name);
+    }
+    assert_eq!(by_name["file_read"].group, "file");
+    assert_eq!(by_name["shell_run"].group, "terminal");
+    assert_eq!(by_name["http_get"].group, "web");
+    assert_eq!(by_name["web_search"].group, "web");
+    assert_eq!(by_name["json_parse"].group, "data");
+    assert_eq!(by_name["date_now"].group, "system");
+}
+
+#[tokio::test]
+async fn server_registry_run_tool_roundtrip() {
+    let reg = Arc::new(tools::ToolRegistry::with_builtins());
+    let srv = ServerToolRegistry::new(reg);
+    let ok = srv.run_tool("uuid_new", &Map::new()).await.unwrap();
+    let parsed: Value = serde_json::from_str(&ok).unwrap();
+    assert_eq!(parsed["uuid"].as_str().map(str::len), Some(36));
+    let err = srv.run_tool("nope", &Map::new()).await.unwrap_err();
+    assert!(err.contains("not found"));
+}
+
+// -- 4. WiredHarness ---------------------------------------------------
+
+fn script_factory(
+    content: &str,
+) -> Arc<
+    dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+> {
+    let content = content.to_string();
+    Arc::new(move || {
+        Ok(ActiveClient {
+            client: Box::new(ScriptProvider {
+                content: content.clone(),
+                tool_calls: vec![],
+                fail: None,
+            }) as Box<dyn providers::LlmClient>,
+            provider_id: "test".to_string(),
+            model: String::new(),
+            effort: None,
+        })
+    })
+}
+
+fn turn_request() -> sstate::TurnRequest {
+    sstate::TurnRequest {
+        // A task prompt (not chitchat) so the ReAct path is exercised.
+        prompt: "run the test suite and fix any failures".into(),
+        strategy: "auto".into(),
+        session_id: "s1".into(),
+        system_prompt: None,
+        tools: sstate::BotTools::All,
+        progress: None,
+        provider_override: None,
+
+    }
+}
+
+#[tokio::test]
+async fn wired_harness_runs_react_turn() {
+    let harness = WiredHarness::new(
+        script_factory("final answer here"),
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    assert!(harness.is_configured());
+    assert_eq!(harness.model_name().as_deref(), Some("test-model"));
+    let result = harness.run_turn(turn_request()).await.unwrap();
+    assert_eq!(result.reply, "final answer here");
+    assert_eq!(result.strategy, "react");
+}
+
+#[tokio::test]
+async fn wired_harness_honors_bot_tool_filter() {
+    // The model asks for a tool that is denied: the loop must not offer
+    // it, so the turn ends without the tool ever running.
+    let harness = WiredHarness::new(
+        script_factory("no tools for you"),
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    )
+    .with_max_turns(2);
+    let mut req = turn_request();
+    req.tools = sstate::BotTools::Allow(vec!["date_now".into()]);
+    let schemas = schemas_for_registry(
+        &tools::ToolRegistry::with_builtins(),
+        &req.tools,
+    );
+    assert_eq!(schemas.len(), 1);
+    assert_eq!(schemas[0].name, "date_now");
+    let result = harness.run_turn(req).await.unwrap();
+    assert_eq!(result.reply, "no tools for you");
+
+    let mut req = turn_request();
+    req.tools = sstate::BotTools::DenyOnly(vec!["date_now".into()]);
+    let schemas = schemas_for_registry(
+        &tools::ToolRegistry::with_builtins(),
+        &req.tools,
+    );
+    assert_eq!(schemas.len(), 67);
+    assert!(!schemas.iter().any(|s| s.name == "date_now"));
+}
+
+#[tokio::test]
+async fn wired_harness_factory_failure_is_turn_failed() {
+    let factory: Arc<
+        dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+    > = Arc::new(|| {
+        Err(providers::ProviderError::MissingKey(
+            "no key configured".into(),
+        ))
+    });
+    let harness = WiredHarness::new(
+        factory,
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let err = harness.run_turn(turn_request()).await.unwrap_err();
+    assert!(matches!(err, sstate::TurnError::Failed(_)));
+}
+
+#[tokio::test]
+async fn wired_harness_end_to_end_tool_loop() {
+    // The fake model emits ONE tool call on the first pass and a final
+    // answer on the second, driving the real tool through the loop.
+    struct TwoStep {
+        step: std::sync::Mutex<u32>,
+    }
+    #[async_trait]
+    impl providers::LlmClient for TwoStep {
+        async fn complete(
+            &self,
+            _req: &providers::ChatRequest,
+        ) -> Result<providers::ChatResponse, providers::ProviderError> {
+            let mut step = self.step.lock().unwrap();
+            *step += 1;
+            if *step == 1 {
+                Ok(providers::ChatResponse {
+                    content: String::new(),
+                    thought: None,
+                    tool_calls: vec![providers::ToolCall {
+                        id: "call_1".into(),
+                        name: "date_now".into(),
+                        arguments: serde_json::json!({}),
+                        args_error: None,
+                    }],
+                    usage: None,
+                    finish_reason: Some("tool_calls".into()),
+                })
+            } else {
+                Ok(providers::ChatResponse {
+                    content: "the date tool ran".into(),
+                    thought: None,
+                    tool_calls: vec![],
+                    usage: None,
+                    finish_reason: Some("stop".into()),
+                })
+            }
+        }
+        async fn stream(
+            &self,
+            _req: &providers::ChatRequest,
+        ) -> Result<providers::EventStream, providers::ProviderError> {
+            Ok(Box::pin(stream::empty()))
+        }
+        fn provider_id(&self) -> &'static str {
+            "test"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+    }
+    let factory: Arc<
+        dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+    > = Arc::new(|| {
+        Ok(ActiveClient {
+            client: Box::new(TwoStep {
+                step: std::sync::Mutex::new(0),
+            }) as Box<dyn providers::LlmClient>,
+            provider_id: "test".to_string(),
+            model: String::new(),
+            effort: None,
+        })
+    });
+    let harness = WiredHarness::new(
+        factory,
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let result = harness.run_turn(turn_request()).await.unwrap();
+    assert_eq!(result.reply, "the date tool ran");
+}

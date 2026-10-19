@@ -1,0 +1,219 @@
+/**
+ * SettingsModal — consolidated settings and management hub.
+ *
+ * Replaces the old top-bar tab navigation (Groups, Activity, Bots,
+ * Tools, Skills, Settings). Opens as a full-screen modal
+ * (same pattern as Marketplace) with a left sidebar for section navigation
+ * and the main content area rendering the corresponding component.
+ *
+ * Sections:
+ *   - General: theme, font size, backend, notifications, about (SettingsPage)
+ *   - Groups: GroupManager
+ *   - Activity: ActivityFeed
+ *   - Bots: BotManager
+ *   - Bot Groups: BotGroupManager
+ *   - Tools: ToolManager (includes the Channels subsection at the top)
+ *   - Skills: SkillList
+ */
+
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Bell,
+  Coins,
+  Info,
+  Palette,
+  Plug,
+  Radio,
+
+  Search,
+  Sparkles,
+  Users,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { ActivityFeed } from "./ActivityFeed";
+import { UsageCost } from "./UsageCost";
+import { ShortcutHint } from "./ShortcutHint";
+import GroupManager from "./GroupManager";
+import SettingsPage from "./SettingsPage";
+import SkillList from "./SkillList";
+import ToolManager from "./ToolManager";
+import { useLanguage } from "../lib/language";
+
+export type SettingsSection =
+  | "providers"
+  | "appearance"
+  | "notifications"
+  | "about"
+  | "activity"
+  | "tools"
+  | "skills"
+  | "usage";
+
+const SECTIONS: Array<{
+  id: SettingsSection;
+  icon: LucideIcon;
+  keywords: string[];
+}> = [
+  { id: "providers", icon: Plug, keywords: ["provider", "api key", "model", "llm", "openai", "anthropic"] },
+  { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
+  { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
+  { id: "about", icon: Info, keywords: ["about", "version", "update"] },
+  { id: "activity", icon: Activity, keywords: ["activity", "event", "history"] },
+  { id: "tools", icon: Wrench, keywords: ["tool", "function", "channel", "telegram", "discord", "zalo"] },
+  { id: "skills", icon: Sparkles, keywords: ["skill", "capability"] },
+  { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
+];
+
+/** Localized display label for a section (labels live in `settings.sections`). */
+function sectionLabel(t: (key: string) => string, id: SettingsSection): string {
+  return t(`settings.sections.${id}`);
+}
+
+interface SettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  /** Section to open on; defaults to "general". */
+  initialSection?: SettingsSection;
+}
+
+export function SettingsModal({ open, onClose, initialSection = "providers" }: SettingsModalProps) {
+  const { t } = useLanguage();
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [search, setSearch] = useState("");
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  // Reset to initial section each time the modal opens.
+  useEffect(() => {
+    if (open) {
+      setSection(initialSection);
+      setSearch("");
+    }
+  }, [open, initialSection]);
+
+  // ESC closes; focus close button on open.
+  useEffect(() => {
+    if (!open) return;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const query = search.trim().toLowerCase();
+  const filtered = query
+    ? SECTIONS.filter(
+        (s) =>
+          sectionLabel(t, s.id).toLowerCase().includes(query) ||
+          s.keywords.some((k) => k.includes(query)),
+      )
+    : SECTIONS;
+
+  const activeLabel = sectionLabel(t, section);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("settings.title")}
+    >
+      <div
+        className="flex h-[85vh] w-full max-w-5xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Left sidebar: search + section nav */}
+        <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
+          <div className="border-b border-[var(--border)] p-4">
+            <h2 className="text-base font-semibold text-[var(--text)]">{t("settings.title")}</h2>
+            <div className="relative mt-3">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("settings.search")}
+                aria-label={t("settings.search")}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] py-1.5 pl-8 pr-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+          </div>
+          <nav aria-label={t("settings.title")} className="flex-1 overflow-y-auto p-2">
+            {filtered.map(({ id, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSection(id)}
+                aria-current={section === id ? "page" : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                  section === id
+                    ? "bg-[var(--surface-2)] text-[var(--text)]"
+                    : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {sectionLabel(t, id)}
+              </button>
+            ))}
+            {filtered.length === 0 && (
+              <p className="px-3 py-4 text-sm text-[var(--muted)]">
+                {t("settings.noSectionsMatch")} “{search}”.
+              </p>
+            )}
+          </nav>
+          {/* Keyboard shortcut hints — subtle, bottom of sidebar. */}
+          <div className="border-t border-[var(--border)] p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-[var(--muted)]">
+                {t("command.title")}
+              </span>
+              <ShortcutHint keys={["⌘", "K"]} />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between">
+              <span className="text-[11px] text-[var(--muted)]">{t("settings.title")}</span>
+              <ShortcutHint keys={["⌘", ","]} />
+            </div>
+          </div>
+        </aside>
+
+        {/* Main content */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex items-center justify-between border-b border-[var(--border)] px-6 py-4">
+            <h3 className="text-lg font-semibold text-[var(--text)]">{activeLabel}</h3>
+            <button
+              ref={closeRef}
+              type="button"
+              onClick={onClose}
+              aria-label={t("settings.closeSettings")}
+              className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto p-6">
+            {(section === "providers" || section === "appearance" || section === "notifications" || section === "about") && (
+              <SettingsPage section={section} />
+            )}
+            {section === "activity" && <ActivityFeed />}
+            {section === "tools" && <ToolManager />}
+            {section === "skills" && <SkillList />}
+            {section === "usage" && <UsageCost />}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Re-export for the notification icon used in SettingsPage section nav.
+export { Bell };

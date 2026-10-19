@@ -1,0 +1,777 @@
+/**
+ * GroupChatView — full-page chat for a bot group.
+ *
+ * Renders in the main view (like ChatView) when a group is selected in the
+ * sidebar. Team-chat style: stacked-avatar header, tc-msg rows with the
+ * speaking bot's avatar + name, pill composer with a "Send as" selector.
+ *
+ * Sending fans out to every member via POST /api/bot-groups/:id/message.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  Crown,
+  MessageSquareReply,
+  RefreshCw,
+  SendHorizonal,
+  Trash2,
+  User,
+  UserMinus,
+  UserPlus,
+  X,
+} from "lucide-react";
+import { formatFullTime, formatSmartTime } from "../lib/formatTime";
+import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
+import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
+import { useLanguage } from "../lib/language";
+import {
+  type BotGroup,
+  type BotRef,
+  type GroupMessage,
+  type MessageReaction,
+  apiGetGroupDetail,
+  apiDeleteGroup,
+  apiAddBotToGroup,
+  apiRemoveBotFromGroup,
+  apiSetGroupChief,
+  apiMessageGroup,
+  apiToggleReaction,
+  findMentions,
+  getBotsRef,
+} from "../lib/botGroups";
+import { BotAvatar } from "./BotAvatar";
+import { BoomiEmptyState } from "./BoomiEmptyState";
+import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
+import { DmHandoffCard } from "./DmHandoffCard";
+import { ThinkingDots } from "./ThinkingDots";
+import { useDraft } from "../lib/drafts";
+import {
+  QUICK_EMOJIS,
+  MentionDropdown,
+  GroupMessageBody,
+  getMentionQuery,
+} from "./GroupMessageParts";
+import "../styles/effects.css";
+import "../styles/teamchat.css";
+
+type Props = {
+  groupId: string;
+  /** Deselect the group (back to the 1:1 chat view). */
+  onClose(): void;
+  /** Called after the group is deleted. */
+  onDeleted(id: string): void;
+  /** Refresh the sidebar group list (member changes, renames…). */
+  onChanged?(): void;
+};
+
+const NEAR_BOTTOM_PX = 80;
+const MAX_INPUT_PX = 200;
+
+function uid(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }: Props) {
+  const { t } = useLanguage();
+  const [group, setGroup] = useState<BotGroup | null>(null);
+  const [bots, setBots] = useState<BotRef[]>([]);
+  const [messages, setMessages] = useState<GroupMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  // Grok-style per-conversation draft, keyed by group.
+  const { draft: input, setDraft: setInput, clearDraft } = useDraft(`group:${groupId}`);
+  const [fromBotId, setFromBotId] = useState("");
+  const [sending, setSending] = useState(false);
+  /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
+  const [sentPulse, setSentPulse] = useState(false);
+  const placeholderIdeas = [
+    t("group.ph1"),
+    t("group.ph2"),
+    t("group.ph3"),
+    t("group.ph4"),
+  ];
+  const rotatingPh = useRotatingPlaceholder(
+    placeholderIdeas,
+    !sending && input.trim() === "",
+  );
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [addBotId, setAddBotId] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  // @mention autocomplete: null when closed.
+  const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
+  // Names of bots currently replying (for the typing indicator).
+  const [replyingNames, setReplyingNames] = useState<string[]>([]);
+  // Reply/quote target.
+  const [replyTo, setReplyTo] = useState<{ botName: string; text: string } | null>(null);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [detail, refs] = await Promise.all([apiGetGroupDetail(groupId), getBotsRef()]);
+      setGroup(detail.group);
+      setMessages(detail.messages);
+      setBots(refs);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, t]);
+
+  useEffect(() => {
+    setMessages([]);
+    setGroup(null);
+    setError(null);
+    setInput("");
+    setFromBotId("");
+    setMembersOpen(false);
+    void load();
+  }, [groupId, load]);
+
+  const handleScroll = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    nearBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+  }, []);
+
+  // Follow new messages only when already near the bottom.
+  useEffect(() => {
+    if (nearBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages.length, sending]);
+
+  const autoresize = useCallback((el: HTMLTextAreaElement) => {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+  }, []);
+
+  const members = useMemo(
+    () =>
+      (group?.bot_ids ?? [])
+        .map((id) => botById.get(id))
+        .filter((b): b is BotRef => b !== undefined),
+    [group, botById],
+  );
+  const addableBots = useMemo(
+    () => bots.filter((b) => !(group?.bot_ids ?? []).includes(b.id)),
+    [bots, group],
+  );
+
+  const send = useCallback(async () => {
+    const text = input.trim();
+    if (!text || sending) return;
+    setSendError(null);
+
+    // Slash commands are handled locally, never sent to the bots.
+    const cmd = parseSlashCommand(text);
+    if (cmd) {
+      setInput("");
+      const sysEntry = (text: string): GroupMessage => ({
+        id: `sys-${Date.now()}`,
+        bot_id: "system",
+        bot_name: "System",
+        text,
+        created_at: new Date().toISOString(),
+        reactions: [],
+      });
+      if (cmd.name === "help") {
+        const lines = SLASH_COMMANDS.map(
+          (c) => "`" + t(c.usageKey) + "` \u2014 " + t(c.descKey),
+        );
+        setMessages((prev) => [
+          ...prev,
+          sysEntry(t("slash.helpTitle") + "\n" + lines.join("\n")),
+        ]);
+      } else if (cmd.name === "new" || cmd.name === "clear") {
+        setMessages([]);
+      } else {
+        setMessages((prev) => [...prev, sysEntry(t("slash.unknown"))]);
+      }
+      return;
+    }
+    setSending(true);
+    setSentPulse(true);
+    window.setTimeout(() => setSentPulse(false), 320);
+    setMention(null);
+    // Who was @mentioned? Shown in the typing indicator; the backend
+    // routes the turn straight to them.
+    const mentioned = findMentions(text, members);
+    setReplyingNames(mentioned.map((m) => m.name));
+    // Reply/quote: prefix the quoted message as a markdown blockquote so
+    // it persists in the log and the bots see the context.
+    const fullText = replyTo
+      ? `> ${replyTo.botName}: ${replyTo.text.replace(/\n/g, " ").slice(0, 200)}\n${text}`
+      : text;
+    const nowIso = new Date().toISOString();
+    const userEntry: GroupMessage = {
+      id: uid(),
+      bot_id: fromBotId,
+      bot_name: fromBotId ? (botById.get(fromBotId)?.name ?? "You") : "You",
+      text: fullText,
+      created_at: nowIso,
+      reactions: [],
+    };
+    setMessages((prev) => [...prev, userEntry]);
+    clearDraft();
+    setReplyTo(null);
+    if (inputRef.current) autoresize(inputRef.current);
+    try {
+      const replies = await apiMessageGroup(groupId, fullText, fromBotId || undefined);
+      const replyEntries: GroupMessage[] = replies.map((r) => ({
+        id: uid(),
+        bot_id: r.bot_id,
+        bot_name: r.bot_name,
+        text: r.reply,
+        created_at: new Date().toISOString(),
+        reactions: [],
+      }));
+      setMessages((prev) => [...prev, ...replyEntries]);
+      onChanged?.();
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : t("group.sendFailed"));
+    } finally {
+      setSending(false);
+      setReplyingNames([]);
+    }
+  }, [input, sending, groupId, fromBotId, botById, members, replyTo, autoresize, onChanged, t, clearDraft]);
+
+  // `/` global shortcut → focus the composer (via boom:focus-composer).
+  useEffect(() => {
+    const focus = () => inputRef.current?.focus();
+    window.addEventListener("boom:focus-composer", focus);
+    return () => window.removeEventListener("boom:focus-composer", focus);
+  }, []);
+
+  // When the draft is restored (group switch), resize the textarea to fit.
+  useEffect(() => {
+    if (inputRef.current) autoresize(inputRef.current);
+  }, [groupId, autoresize]);
+
+  /** Insert the chosen member's @name at the mention position. */
+  const insertMention = useCallback(
+    (member: BotRef) => {
+      setMention((prev) => {
+        if (!prev) return prev;
+        const el = inputRef.current;
+        const caret = el?.selectionStart ?? input.length;
+        const before = input.slice(0, prev.start);
+        const after = input.slice(caret);
+        const next = `${before}@${member.name} ${after}`;
+        setInput(next);
+        // Restore caret right after the inserted mention.
+        requestAnimationFrame(() => {
+          if (inputRef.current) {
+            const pos = before.length + member.name.length + 2;
+            inputRef.current.setSelectionRange(pos, pos);
+            inputRef.current.focus();
+            autoresize(inputRef.current);
+          }
+        });
+        return null;
+      });
+    },
+    [input, autoresize],
+  );
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Mention dropdown navigation takes over Enter/Tab/Escape/Arrows.
+    if (mention) {
+      const q = mention.query.trim().toLowerCase();
+      const filtered = q
+        ? members.filter((m) => m.name.toLowerCase().includes(q))
+        : members;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMention({ ...mention, index: (mention.index + 1) % Math.max(filtered.length, 1) });
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMention({
+          ...mention,
+          index:
+            (mention.index - 1 + Math.max(filtered.length, 1)) % Math.max(filtered.length, 1),
+        });
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        const pick = filtered[mention.index];
+        if (pick) {
+          e.preventDefault();
+          insertMention(pick);
+          return;
+        }
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const next = e.target.value;
+    setInput(next);
+    autoresize(e.target);
+    // Detect @query before the caret.
+    const caret = e.target.selectionStart ?? next.length;
+    const found = getMentionQuery(next, caret);
+    if (found && members.length > 0) {
+      setMention((prev) => ({
+        query: found.query,
+        start: found.start,
+        // Reset highlight when the query text changes.
+        index: prev && prev.query === found.query ? prev.index : 0,
+      }));
+    } else {
+      setMention(null);
+    }
+  };
+
+  const addBot = async () => {
+    if (!addBotId || adding) return;
+    setAdding(true);
+    try {
+      const updated = await apiAddBotToGroup(groupId, addBotId);
+      setGroup(updated);
+      setAddBotId("");
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.addBotFailed"));
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const removeBot = async (botId: string) => {
+    if (removingId) return;
+    setRemovingId(botId);
+    try {
+      const updated = await apiRemoveBotFromGroup(groupId, botId);
+      setGroup(updated);
+      if (fromBotId === botId) setFromBotId("");
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.removeBotFailed"));
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const setChief = async (botId: string) => {
+    try {
+      const updated = await apiSetGroupChief(groupId, botId);
+      setGroup(updated);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("group.setChiefFailed"));
+    }
+  };
+
+  const toggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      try {
+        const reactions = await apiToggleReaction(groupId, messageId, emoji);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)),
+        );
+      } catch {
+        // Reaction failure is non-fatal; the message stays as-is.
+      }
+    },
+    [groupId],
+  );
+
+  const startReply = useCallback((botName: string, text: string) => {
+    setReplyTo({ botName, text });
+    inputRef.current?.focus();
+  }, []);
+
+  const canSend = !sending && input.trim().length > 0;
+
+  return (
+    <section className="chat-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
+      {/* Header: stacked member avatars + group name + member count. */}
+      <header className="tc-header">
+        <MemberAvatarStack bots={members} size={36} />
+        <div className="tc-header-meta">
+          <div className="tc-header-name">{group?.name ?? "Group"}</div>
+          <div className="tc-header-status">
+            <span className="tc-online-dot" aria-hidden="true" />
+            <span>
+              {members.length} {members.length === 1 ? t("group.member") : t("group.members")}
+            </span>
+          </div>
+        </div>
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setMembersOpen((v) => !v)}
+            aria-expanded={membersOpen}
+            aria-label={t("group.toggleMembersPanel")}
+            className="flex h-9 items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text)]"
+          >
+            {t("group.members")}
+            <ChevronDown size={14} className={`transition-transform ${membersOpen ? "rotate-180" : ""}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(true)}
+            aria-label={t("group.deleteGroup")}
+            title={t("group.deleteGroup")}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text)]"
+          >
+            <Trash2 size={16} />
+          </button>
+        </div>
+      </header>
+
+      {/* Collapsible members panel. */}
+      {membersOpen && group && (
+        <div className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-5 py-3">
+          {members.length === 0 ? (
+            <p className="text-sm italic text-[var(--muted)]">{t("group.noMembersYet")}</p>
+          ) : (
+            <ul className="mb-2 space-y-1">
+              {members.map((m) => (
+                <li key={m.id} className="flex items-center gap-2">
+                  <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+                  <span className="flex-1 text-sm text-[var(--text)]">
+                    {m.name}
+                    {group?.chief_bot_id === m.id && (
+                      <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-[var(--surface-2)] px-1.5 py-px text-[10px] font-medium text-[var(--muted)]" title={t("group.chiefTitle")}>
+                        <Crown size={10} /> {t("group.chief")}
+                      </span>
+                    )}
+                  </span>
+                  {group?.chief_bot_id !== m.id && (
+                    <button
+                      onClick={() => void setChief(m.id)}
+                      aria-label={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
+                      title={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
+                      className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)]"
+                    >
+                      <Crown size={14} />
+                    </button>
+                  )}
+                  <button
+                    onClick={() => void removeBot(m.id)}
+                    disabled={removingId !== null}
+                    aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
+                    title={`${t("group.removePrefix")} ${m.name}`}
+                    className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
+                  >
+                    {removingId === m.id ? (
+                      <RefreshCw size={14} className="animate-spin" />
+                    ) : (
+                      <UserMinus size={14} />
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {addableBots.length > 0 && (
+            <div className="flex gap-2">
+              <select
+                value={addBotId}
+                onChange={(e) => setAddBotId(e.target.value)}
+                aria-label={t("group.botToAdd")}
+                className="flex-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-sm text-[var(--text)]"
+              >
+                <option value="">{t("group.addABot")}</option>
+                {addableBots.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => void addBot()}
+                disabled={!addBotId || adding}
+                className="flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                {adding ? t("group.adding") : (
+                  <>
+                    <UserPlus size={14} /> {t("group.add")}
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Messages. */}
+      <div className="chat-messages tc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")}>
+        {loading && (
+          <div role="status" aria-busy="true" aria-label={t("group.loadingMessages")}>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="tc-msg" aria-hidden="true">
+                <div className="h-9 w-9 animate-pulse rounded-full bg-[var(--surface-2)]" />
+                <div className="tc-msg-main" style={{ gap: 8 }}>
+                  <div className="h-3 w-24 animate-pulse rounded bg-[var(--surface-2)]" />
+                  <div className="h-10 w-3/4 animate-pulse rounded bg-[var(--surface-2)]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="error-card" role="alert">
+            <p className="error-text">{error}</p>
+            <button type="button" className="retry-button" onClick={() => void load()}>
+              <RefreshCw size={14} /> {t("group.retry")}
+            </button>
+          </div>
+        )}
+
+        {!loading && !error && messages.length === 0 && (
+          <BoomiEmptyState
+            animation="waving"
+            size={112}
+            title={group ? `${t("group.welcomeTo")} ${group.name}` : t("group.chat")}
+            description={t("group.emptyChatDesc")}
+          />
+        )}
+
+        {!loading && !error && messages.map((m) => {
+          // DM handoff events render as a collapsed card, not a chat bubble.
+          if (m.bot_id === "__dm__") {
+            return (
+              <div key={m.id} className="msg-row">
+                <DmHandoffCard groupId={groupId} message={m} />
+              </div>
+            );
+          }
+          const isYou = m.bot_id === "" || m.bot_name === "You";
+          const ref = botById.get(m.bot_id);
+          const ts = formatSmartTime(m.created_at);
+          const fullTs = formatFullTime(m.created_at);
+          const targetName = isYou ? t("group.you") : m.bot_name;
+          return (
+            <div key={m.id} className="msg-row">
+              {/* Hover actions: reply + quick reactions (Grok style). */}
+              <div className="msg-actions" role="toolbar" aria-label={t("group.messageActions")}>
+                <button
+                  type="button"
+                  className="msg-action-btn"
+                  title={`${t("group.replyTo")} ${targetName}`}
+                  aria-label={`${t("group.replyTo")} ${targetName}`}
+                  onClick={() => startReply(isYou ? "You" : m.bot_name, m.text)}
+                >
+                  <MessageSquareReply size={13} />
+                </button>
+                {QUICK_EMOJIS.slice(0, 3).map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className="msg-action-btn tc-emoji-btn"
+                    title={`${t("group.reactWith")} ${emoji}`}
+                    aria-label={`${t("group.reactWith")} ${emoji}`}
+                    onClick={() => void toggleReaction(m.id, emoji)}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              <div className="msg-appear tc-msg">
+                <div className="tc-msg-avatar">
+                  {isYou ? (
+                    <span className="tc-user-chip" aria-hidden="true">
+                      <User size={18} />
+                    </span>
+                  ) : (
+                    <BotAvatar
+                      botId={m.bot_id} avatarVariant={ref?.avatar_variant}
+                      name={m.bot_name}
+                      emoji={ref?.avatar_emoji}
+                      size={36}
+                      status="online"
+                    />
+                  )}
+                </div>
+                <div className="tc-msg-main">
+                  <div className="tc-msg-head">
+                    <span className="tc-msg-name">{isYou ? t("group.you") : m.bot_name}</span>
+                    {ts && (
+                      <span className="tc-msg-time" title={fullTs} aria-label={`${t("group.sentAt")} ${fullTs}`}>
+                        {ts}
+                      </span>
+                    )}
+                  </div>
+                  <div className="tc-msg-body">
+                    <GroupMessageBody text={m.text} members={members} />
+                  </div>
+                  {m.reactions.length > 0 && (
+                    <div className="tc-reactions" aria-label={t("group.reactions")}>
+                      {m.reactions.map((r) => (
+                        <button
+                          key={r.emoji}
+                          type="button"
+                          className={`tc-reaction-chip${r.reacted ? " reacted" : ""}`}
+                          title={r.reacted ? t("group.removeReaction") : t("group.addReaction")}
+                          onClick={() => void toggleReaction(m.id, r.emoji)}
+                        >
+                          <span aria-hidden="true">{r.emoji}</span>
+                          <span className="tc-reaction-count">{r.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {sending && (
+          <div className="tc-thinking">
+            {/* Avatar-as-status: hover reveals who is replying. */}
+            <div
+              className="tc-msg-avatar gc-avatar-working"
+              title={
+                replyingNames.length > 0
+                  ? `${replyingNames.map((n) => `@${n}`).join(", ")} ${
+                      replyingNames.length === 1 ? t("group.typingOne") : t("group.typingMany")
+                    }`
+                  : t("group.typingDefault")
+              }
+            >
+              <MemberAvatarStack bots={members} size={36} />
+            </div>
+            <div className="tc-thinking-main">
+              <div className="tc-msg-head">
+                <span className="tc-msg-name">{group?.name ?? "Group"}</span>
+              </div>
+              <ThinkingDots
+                label={
+                  replyingNames.length > 0
+                    ? `${replyingNames.map((n) => `@${n}`).join(", ")} ${
+                        replyingNames.length === 1 ? t("group.typingOne") : t("group.typingMany")
+                      }`
+                    : t("group.typingDefault")
+                }
+              />
+            </div>
+          </div>
+        )}
+
+        <div ref={bottomRef} aria-hidden="true" />
+      </div>
+
+      {sendError && (
+        <div className="mx-4 mb-2 rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]" role="alert">
+          {sendError}
+        </div>
+      )}
+
+      {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
+      <div className="tc-composer-wrap">
+        {replyTo && (
+          <div className="tc-quote-bar" role="note" aria-label={t("group.replyingToLabel")}>
+            <div className="tc-quote-bar-main">
+              <span className="tc-quote-bar-label">{t("group.replyingTo")} {replyTo.botName}</span>
+              <span className="tc-quote-bar-text">
+                {replyTo.text.replace(/\n/g, " ").slice(0, 120)}
+                {replyTo.text.length > 120 ? "…" : ""}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="tc-quote-bar-close"
+              aria-label={t("group.cancelReply")}
+              onClick={() => setReplyTo(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+      <form
+        className={`tc-composer${sentPulse ? " gc-sent" : ""}`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        {members.length > 0 && (
+          <select
+            value={fromBotId}
+            onChange={(e) => setFromBotId(e.target.value)}
+            aria-label={t("group.sendAs")}
+            title={t("group.sendAsTitle")}
+            className="max-w-32 shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
+          >
+            <option value="">{t("group.everyone")}</option>
+            {members.map((m) => (
+              <option key={m.id} value={m.id}>
+                {t("group.sendAsOption")} {m.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <div className="tc-input-wrap">
+          <textarea
+            ref={inputRef}
+            className={`tc-input${rotatingPh.fading ? " ph-fade" : ""}`}
+            rows={1}
+            value={input}
+            onChange={handleInput}
+            onKeyDown={handleKeyDown}
+            placeholder={sending ? t("group.composerSending") : rotatingPh.text || `${t("group.messageTo")} ${group?.name ?? t("group.groupWord")}…`}
+            disabled={sending}
+            aria-label={t("group.messageInput")}
+            aria-expanded={mention !== null}
+            aria-autocomplete="list"
+          />
+          {mention && (
+            <MentionDropdown
+              members={members}
+              query={mention.query}
+              selectedIndex={mention.index}
+              chiefId={group?.chief_bot_id}
+              onSelect={insertMention}
+              onHover={(i) => setMention({ ...mention, index: i })}
+            />
+          )}
+        </div>
+        <button type="submit" className="tc-send" disabled={!canSend} aria-label={t("group.sendMessage")}>
+          <SendHorizonal size={18} />
+        </button>
+      </form>
+      </div>
+
+      {confirmDelete && group && (
+        <DeleteGroupModal
+          group={group}
+          onClose={() => setConfirmDelete(false)}
+          onDeleted={(id) => {
+            setConfirmDelete(false);
+            onDeleted(id);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+export type { Props as GroupChatViewProps };

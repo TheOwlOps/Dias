@@ -1,0 +1,1242 @@
+//! Channel routes: real Telegram/Discord/Messenger connect/disconnect/test
+//! plus ingress polling, and an honest inventory. Platforms this build
+//! does not implement answer `unsupported` — never "not wired".
+
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse},
+    Json,
+};
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+/// Build the Messenger OAuth redirect URI from the server's own bound
+/// address (`http://127.0.0.1:{api_port}/...`).
+///
+/// Never derived from the request's `Host` header: `Host` is
+/// attacker-controlled, and a poisoned value (`Host: localhost:<attacker
+/// port>`) would make Facebook send the authorization code to the
+/// attacker's listener. The server only ever binds 127.0.0.1, so the
+/// bound address is always the right callback target.
+fn messenger_redirect_uri(state: &AppState) -> String {
+    format!(
+        "http://127.0.0.1:{}/api/channels/messenger/oauth/callback",
+        state.api_port
+    )
+}
+
+use super::super::{
+    landing_page::oauth_landing_html,
+    state::{AppState, ChannelError},
+    check_json_content_type, parse_json_object_body, ApiError, JsonBody,
+};
+
+fn channel_error(e: ChannelError) -> ApiError {
+    let status = axum::http::StatusCode::from_u16(e.status)
+        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    ApiError::new(status, e.message)
+}
+
+/// `GET /api/channels` →
+/// `{channels: [{id, name, status, supported, detail}], count}`.
+///
+/// `status` is one of `connected`, `not-configured`, `unsupported`
+/// (Telegram additionally reports its bot username in `detail` when
+/// connected).
+pub async fn list_channels(State(state): State<AppState>) -> Json<Value> {
+    let channels: Vec<Value> = state
+        .channels
+        .channel_ids()
+        .iter()
+        .map(|id| {
+            let info = state.channels.info(id);
+            json!({
+                "id": info.id,
+                "name": info.name,
+                "status": info.status,
+                "supported": info.supported,
+                "detail": info.detail,
+            })
+        })
+        .collect();
+    Json(json!({ "channels": channels, "count": channels.len() }))
+}
+
+/// `POST /api/channels/{id}/connect` — body `{token}` →
+/// 200 `{ok: true, id, bot_username, message}`.
+///
+/// The token is verified live against the platform API *before* it is
+/// persisted; a rejected token is never saved. Missing token → 400,
+/// unknown channel → 404, unsupported channel → 400, rejected token →
+/// 502. The token never appears in the response.
+pub async fn connect_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let token = match body.get("token").and_then(|v| v.as_str()) {
+        Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => return Err(ApiError::bad_request("token is required")),
+    };
+    // Drop the cleartext as soon as the registry call returns; the
+    // registry itself never echoes it back.
+    let result = state.channels.connect(&id, &token).await;
+    drop(token);
+    match result {
+        Ok(info) => Ok(Json(json!({
+            "ok": true,
+            "id": id,
+            "bot_username": info.bot_username,
+            "message": info.message,
+        }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+/// `POST /api/channels/{id}/disconnect` → 200 `{ok: true, id}`.
+/// Idempotent: disconnecting an unconfigured channel still succeeds.
+/// Unknown channel → 404, unsupported → 400.
+pub async fn disconnect_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    match state.channels.disconnect(&id) {
+        Ok(()) => Ok(Json(json!({ "ok": true, "id": id }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+/// `POST /api/channels/{id}/test` — body `{chat_id?, message?}` →
+/// 200 `{ok: true, id, message}`.
+///
+/// With `chat_id` the channel sends a real test message through the
+/// platform API; without it the stored credential is re-verified.
+/// Unconnected channel → 400, rejected credential → 502.
+pub async fn test_channel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let chat_id = body
+        .get("chat_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string());
+    let message = body
+        .get("message")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    match state
+        .channels
+        .test(&id, chat_id.as_deref(), message.as_deref())
+        .await
+    {
+        Ok(msg) => Ok(Json(json!({ "ok": true, "id": id, "message": msg }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+/// Query params for `GET /api/channels/{id}/updates`.
+#[derive(Debug, Deserialize)]
+pub struct UpdatesQuery {    /// Optional chat filter: Telegram chat id, Discord channel id,
+    /// Messenger PSID.
+    pub chat_id: Option<String>,
+    /// Cursor: last seen update/message id (exclusive).
+    pub after: Option<String>,
+}
+
+/// `GET /api/channels/{id}/updates?chat_id&after` → 200
+/// `{ok: true, id, messages: [{id, chat_id, sender, text, ts}], count}`.
+///
+/// Polls the platform for inbound messages (ingress):
+/// - Telegram: `getUpdates` (short poll, `after` = last `update_id`).
+/// - Discord: recent channel messages (`chat_id` = channel id required,
+///   `after` = last message id).
+/// - Messenger: 501 — no polling API exists; ingress needs a webhook
+///   (see `docs/channels.md`).
+///
+/// Unconnected channel → 400, unknown → 404, unsupported → 400.
+pub async fn poll_updates(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<UpdatesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    match state
+        .channels
+        .poll_updates(&id, q.chat_id.as_deref(), q.after.as_deref())
+        .await
+    {
+        Ok(messages) => Ok(Json(json!({
+            "ok": true,
+            "id": id,
+            "messages": messages,
+            "count": messages.len(),
+        }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Messenger Facebook OAuth login flow
+//
+// The user clicks "Connect with Facebook" in the UI: the backend mints a
+// login URL, the system browser opens Facebook, and Facebook redirects
+// back to this server's own callback URL (localhost). The callback
+// exchanges the code, picks the first managed Page, and persists its Page
+// token — the user never pastes a token by hand.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/channels/messenger/oauth/config` →
+/// `{ok: true, configured: bool, app_id: string|null}`.
+///
+/// `app_id` is a public identifier (not a secret); the app secret is
+/// never returned.
+pub async fn messenger_oauth_config_status(State(state): State<AppState>) -> Json<Value> {
+    match state.channels.messenger_oauth_config() {
+        Some(cfg) => Json(json!({ "ok": true, "configured": true, "app_id": cfg.app_id })),
+        None => Json(json!({ "ok": true, "configured": false, "app_id": Value::Null })),
+    }
+}
+
+/// Body for `POST /api/channels/messenger/oauth/config`.
+#[derive(Deserialize)]
+pub struct MessengerOAuthConfigBody {
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub app_secret: String,
+}
+
+impl std::fmt::Debug for MessengerOAuthConfigBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessengerOAuthConfigBody")
+            .field("app_id", &self.app_id)
+            .field("app_secret", &"<redacted>")
+            .finish()
+    }
+}
+
+/// `POST /api/channels/messenger/oauth/config` — body
+/// `{app_id, app_secret}` → `{ok: true}`.
+///
+/// Stores the Facebook App credentials (0600). Get them at
+/// https://developers.facebook.com → create an app → add the
+/// "Facebook Login" product. Empty values → 400.
+pub async fn save_messenger_oauth_config(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let req: MessengerOAuthConfigBody = serde_json::from_value(Value::Object(body))
+        .map_err(|_| ApiError::bad_request("body must be {app_id, app_secret}"))?;
+    match state
+        .channels
+        .save_messenger_oauth_config(req.app_id.trim(), req.app_secret.trim())
+    {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+/// `GET /api/channels/messenger/oauth/start` →
+/// `{ok: true, url}`.
+///
+/// Builds the Facebook Login URL with this server as the redirect target
+/// (from the server's bound address, never the request Host — see
+/// [`messenger_redirect_uri`]).
+/// Unconfigured app → 400 with setup guidance.
+pub async fn messenger_oauth_start(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let redirect_uri = messenger_redirect_uri(&state);
+    match state.channels.messenger_oauth_start(&redirect_uri) {
+        Ok(url) => Ok(Json(json!({ "ok": true, "url": url }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+/// Query params for the Facebook redirect.
+#[derive(Debug, Deserialize)]
+pub struct MessengerOAuthCallbackQuery {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
+}
+
+/// `GET /api/channels/messenger/oauth/callback` — Facebook redirects here.
+///
+/// Always answers with a small HTML page (this URL loads in the user's
+/// browser, not in the app): success → 200, user denied → 400, bad
+/// state/code or upstream failure → 4xx/5xx. Nothing secret is rendered;
+/// every interpolated value is HTML-escaped (reflected-XSS safe).
+pub async fn messenger_oauth_callback(
+    State(state): State<AppState>,
+    Query(q): Query<MessengerOAuthCallbackQuery>,
+) -> impl IntoResponse {
+    // The user denied the login on Facebook's side.
+    if let Some(err) = q.error.as_deref().filter(|s| !s.is_empty()) {
+        let detail = q
+            .error_description
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("bạn đã từ chối cấp quyền");
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(oauth_landing_html(
+                false,
+                "Đăng nhập bị hủy",
+                &format!("Facebook báo lỗi: {err} — {detail}"),
+            )),
+        );
+    }
+    let (Some(code), Some(cb_state)) = (q.code.as_deref(), q.state.as_deref()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(oauth_landing_html(
+                false,
+                "Thiếu thông tin",
+                "Facebook không trả về mã xác thực — hãy bấm Connect lại trong Boom.",
+            )),
+        );
+    };
+    let redirect_uri = messenger_redirect_uri(&state);
+    match state
+        .channels
+        .messenger_oauth_callback(code, cb_state, &redirect_uri)
+        .await
+    {
+        Ok(page_name) => (
+            StatusCode::OK,
+            Html(oauth_landing_html(
+                true,
+                "Đã kết nối Messenger",
+                &format!("Page “{page_name}” đã được liên kết với Boom."),
+            )),
+        ),
+        Err(e) => {
+            let status =
+                StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            (
+                status,
+                Html(oauth_landing_html(false, "Kết nối thất bại", &e.message)),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Webhook ingress: Messenger / WhatsApp / LINE / Zalo
+//
+// Platforms without a polling API deliver inbound messages to a webhook
+// URL the user registers on their developer console. Boom exposes one
+// endpoint per platform; verified events are parsed into InboundMessage
+// and pushed to the registry's webhook queue, which
+// `GET /api/channels/{id}/updates` drains.
+// ---------------------------------------------------------------------------
+
+/// Query params for Meta webhook verification (`hub.mode`,
+/// `hub.verify_token`, `hub.challenge`).
+#[derive(Debug, Deserialize)]
+pub struct WebhookVerifyQuery {
+    #[serde(default, rename = "hub.mode")]
+    pub hub_mode: Option<String>,
+    #[serde(default, rename = "hub.verify_token")]
+    pub hub_verify_token: Option<String>,
+    #[serde(default, rename = "hub.challenge")]
+    pub hub_challenge: Option<String>,
+}
+
+/// Shared Meta (Messenger/WhatsApp) webhook verification: Facebook sends
+/// `GET ?hub.mode=subscribe&hub.verify_token=...&hub.challenge=...`.
+/// We echo the challenge only when the verify token matches the one the
+/// user configured (via `POST /api/channels/{id}/webhook/verify-token`).
+fn verify_meta_webhook(
+    registry: &dyn super::super::state::ChannelRegistry,
+    id: &str,
+    q: &WebhookVerifyQuery,
+) -> Result<String, ApiError> {
+    let mode_ok = q.hub_mode.as_deref() == Some("subscribe");
+    let challenge = q.hub_challenge.as_deref().filter(|s| !s.is_empty());
+    let provided = q.hub_verify_token.as_deref().unwrap_or("");
+    let expected = registry.webhook_verify_token(id);
+    match (mode_ok, challenge, expected) {
+        (true, Some(c), Some(exp)) if provided == exp => Ok(c.to_string()),
+        (true, Some(_), Some(_)) => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "webhook verify_token mismatch",
+        )),
+        (true, Some(_), None) => Err(ApiError::bad_request(
+            "webhook verify token chưa được cấu hình — POST /api/channels/{id}/webhook/verify-token trước",
+        )),
+        _ => Err(ApiError::bad_request("invalid webhook verification request")),
+    }
+}
+
+/// `GET /api/channels/messenger/webhook` — Meta verification handshake.
+pub async fn messenger_webhook_verify(
+    State(state): State<AppState>,
+    Query(q): Query<WebhookVerifyQuery>,
+) -> Result<String, ApiError> {
+    verify_meta_webhook(state.channels.as_ref(), "messenger", &q)
+}
+
+// ---------------------------------------------------------------------------
+// Inbound webhook signature verification
+// ---------------------------------------------------------------------------
+
+/// Which platform signature scheme guards an inbound webhook route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebhookScheme {
+    /// Meta (Messenger/WhatsApp):
+    /// `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(raw body, app secret)>`.
+    Meta,
+    /// LINE:
+    /// `X-Line-Signature: <base64 HMAC-SHA256(raw body, channel secret)>`.
+    Line,
+    /// Zalo OA:
+    /// `X-ZEvent-Signature: mac=<hex SHA256(app_id + raw body + timestamp +
+    /// app secret)>` (per Zalo's OA webhook documentation; `app_id` and
+    /// `timestamp` are read from the JSON body).
+    Zalo,
+}
+
+/// Decode hex (either case); `None` on odd length or bad digits.
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        out.push(u8::from_str_radix(&s[i..i + 2], 16).ok()?);
+    }
+    Some(out)
+}
+
+/// Constant-time equality for digests (lengths are not secret here).
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// HMAC-SHA256 of `body` under `key`, compared in constant time
+/// (`hmac::Mac::verify_slice`) against `expected`.
+fn hmac_sha256_verify(key: &[u8], body: &[u8], expected: &[u8]) -> bool {
+    match Hmac::<Sha256>::new_from_slice(key) {
+        Ok(mut mac) => {
+            mac.update(body);
+            mac.verify_slice(expected).is_ok()
+        }
+        // Unreachable: HMAC accepts any key length.
+        Err(_) => false,
+    }
+}
+
+/// Verify the raw webhook body against the platform's signature header.
+///
+/// Runs on the *raw* bytes, before JSON parsing — a parsed-then-reserialized
+/// body would not match the platform's signature. Returns `Ok(())` when the
+/// signature is present and valid; `Err(reason)` otherwise, in which case the
+/// caller must answer 401 and never trust the payload.
+fn verify_webhook_signature(
+    scheme: WebhookScheme,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+    secret: &str,
+    body_json: &Value,
+) -> Result<(), String> {
+    let header_value = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    match scheme {
+        WebhookScheme::Meta => {
+            let sig = header_value("x-hub-signature-256");
+            let hex = sig
+                .strip_prefix("sha256=")
+                .filter(|h| !h.is_empty())
+                .ok_or("missing or malformed X-Hub-Signature-256 header")?;
+            let expected =
+                hex_decode(hex).ok_or("X-Hub-Signature-256 is not valid hex")?;
+            if hmac_sha256_verify(secret.as_bytes(), raw_body, &expected) {
+                Ok(())
+            } else {
+                Err("invalid X-Hub-Signature-256".to_string())
+            }
+        }
+        WebhookScheme::Line => {
+            let sig = header_value("x-line-signature");
+            if sig.is_empty() {
+                return Err("missing X-Line-Signature header".to_string());
+            }
+            let expected = base64::engine::general_purpose::STANDARD
+                .decode(sig.as_bytes())
+                .map_err(|_| "X-Line-Signature is not valid base64".to_string())?;
+            if hmac_sha256_verify(secret.as_bytes(), raw_body, &expected) {
+                Ok(())
+            } else {
+                Err("invalid X-Line-Signature".to_string())
+            }
+        }
+        WebhookScheme::Zalo => {
+            let sig = header_value("x-zevent-signature");
+            let hex = sig
+                .strip_prefix("mac=")
+                .filter(|h| !h.is_empty())
+                .ok_or("missing or malformed X-ZEvent-Signature header")?;
+            let expected =
+                hex_decode(hex).ok_or("X-ZEvent-Signature is not valid hex")?;
+            // Zalo signs app_id + raw JSON + timestamp + secret with plain
+            // SHA256 (not HMAC) — per Zalo's OA webhook documentation.
+            let app_id = body_json
+                .get("app_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let timestamp = body_json
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mut hasher = Sha256::new();
+            hasher.update(app_id.as_bytes());
+            hasher.update(raw_body);
+            hasher.update(timestamp.as_bytes());
+            hasher.update(secret.as_bytes());
+            let digest = hasher.finalize();
+            if ct_eq(&digest, &expected) {
+                Ok(())
+            } else {
+                Err("invalid X-ZEvent-Signature".to_string())
+            }
+        }
+    }
+}
+
+/// Shared ingress guard for the four webhook POST routes.
+///
+/// 1. When the channel has a stored app secret, the platform's signature
+///    header MUST verify against the raw body — otherwise 401 and the body
+///    is never trusted. (A forged webhook is a prompt-injection vector:
+///    fake sender → fake instructions fed to the agent.)
+/// 2. When no secret is stored, log a warning and accept the payload —
+///    backward compatible with setups that never configured one; rejecting
+///    outright would break existing working webhooks. The warning tells the
+///    operator exactly how to close the gap.
+/// 3. The `JsonBody` Content-Type gate and JSON-object parsing apply
+///    unchanged (identical contract to every other JSON route).
+fn verified_webhook_body(
+    channel_id: &str,
+    scheme: WebhookScheme,
+    registry: &dyn super::super::state::ChannelRegistry,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Map<String, Value>, ApiError> {
+    // Content-Type gate first (cheap; same contract as JsonBody).
+    check_json_content_type(headers, raw_body)?;
+    // Parse before verifying: Zalo's scheme needs fields out of the JSON,
+    // and parsing alone trusts nothing — messages are only queued when the
+    // signature check below (or the explicit no-secret path) allows it.
+    let map = parse_json_object_body(raw_body)?;
+    match registry.webhook_app_secret(channel_id) {
+        Some(secret) => {
+            let json = Value::Object(map.clone());
+            verify_webhook_signature(scheme, headers, raw_body, &secret, &json).map_err(
+                |reason| {
+                    // Never log the secret or the received signature.
+                    ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        format!("webhook signature rejected: {reason}"),
+                    )
+                },
+            )?;
+        }
+        None => {
+            eprintln!(
+                "[boom-core] WARNING: webhook for '{channel_id}' accepted WITHOUT signature \
+                 verification — no app secret stored. Configure the channel's app secret to \
+                 enable HMAC verification (X-Hub-Signature-256 / X-Line-Signature / \
+                 X-ZEvent-Signature); until then anyone who can reach this port can forge events."
+            );
+        }
+    }
+    Ok(map)
+}
+
+/// `POST /api/channels/messenger/webhook` — receive Messenger events.
+///
+/// The raw body is HMAC-verified (`X-Hub-Signature-256`) against the stored
+/// Meta app secret before anything is parsed or queued.
+pub async fn messenger_webhook_receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    // Only accept events for a connected channel.
+    if state.channels.info("messenger").status != "connected" {
+        return Err(ApiError::bad_request("messenger chưa được kết nối"));
+    }
+    let body = verified_webhook_body(
+        "messenger",
+        WebhookScheme::Meta,
+        state.channels.as_ref(),
+        &headers,
+        &body,
+    )?;
+    let msgs = super::super::channels::messenger::parse_webhook(&Value::Object(body));
+    let count = msgs.len();
+    state.channels.push_webhook_messages("messenger", msgs);
+    Ok(Json(json!({ "ok": true, "received": count })))
+}
+
+/// `GET /api/channels/whatsapp/webhook` — Meta verification handshake
+/// (same scheme as Messenger).
+pub async fn whatsapp_webhook_verify(
+    State(state): State<AppState>,
+    Query(q): Query<WebhookVerifyQuery>,
+) -> Result<String, ApiError> {
+    verify_meta_webhook(state.channels.as_ref(), "whatsapp", &q)
+}
+
+/// `POST /api/channels/whatsapp/webhook` — receive WhatsApp events.
+///
+/// Same Meta signature scheme as Messenger (`X-Hub-Signature-256`, same app
+/// secret): the raw body is HMAC-verified before parsing.
+pub async fn whatsapp_webhook_receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    if state.channels.info("whatsapp").status != "connected" {
+        return Err(ApiError::bad_request("whatsapp chưa được kết nối"));
+    }
+    let body = verified_webhook_body(
+        "whatsapp",
+        WebhookScheme::Meta,
+        state.channels.as_ref(),
+        &headers,
+        &body,
+    )?;
+    let msgs = super::super::channels::whatsapp::parse_webhook(&Value::Object(body));
+    let count = msgs.len();
+    state.channels.push_webhook_messages("whatsapp", msgs);
+    Ok(Json(json!({ "ok": true, "received": count })))
+}
+
+/// `POST /api/channels/line/webhook` — receive LINE events.
+///
+/// The raw body is HMAC-verified (`X-Line-Signature`) against the stored
+/// LINE channel secret before parsing. When no channel secret is stored
+/// the request is accepted with a warning (backward compatible).
+pub async fn line_webhook_receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    if state.channels.info("line").status != "connected" {
+        return Err(ApiError::bad_request("line chưa được kết nối"));
+    }
+    let body = verified_webhook_body(
+        "line",
+        WebhookScheme::Line,
+        state.channels.as_ref(),
+        &headers,
+        &body,
+    )?;
+    let msgs = super::super::channels::line::parse_webhook(&Value::Object(body));
+    let count = msgs.len();
+    state.channels.push_webhook_messages("line", msgs);
+    // LINE expects a fast 200; the body is ignored.
+    Ok(Json(json!({ "ok": true, "received": count })))
+}
+
+/// `POST /api/channels/zalo/webhook` — receive Zalo OA events.
+///
+/// The raw body is verified (`X-ZEvent-Signature`) against the stored Zalo
+/// app secret before parsing. When no app secret is stored the request is
+/// accepted with a warning (backward compatible).
+pub async fn zalo_webhook_receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    if state.channels.info("zalo").status != "connected" {
+        return Err(ApiError::bad_request("zalo chưa được kết nối"));
+    }
+    let body = verified_webhook_body(
+        "zalo",
+        WebhookScheme::Zalo,
+        state.channels.as_ref(),
+        &headers,
+        &body,
+    )?;
+    let msgs = super::super::channels::zalo::parse_webhook(&Value::Object(body));
+    let count = msgs.len();
+    state.channels.push_webhook_messages("zalo", msgs);
+    Ok(Json(json!({ "ok": true, "received": count })))
+}
+
+/// `POST /api/channels/{id}/webhook/verify-token` — body `{token}` →
+/// `{ok: true}`. Stores the verify token used to validate the Meta
+/// webhook handshake (in-memory only, never persisted).
+pub async fn set_webhook_verify_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let token = body
+        .get("token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !["messenger", "whatsapp"].contains(&id.as_str()) {
+        return Err(ApiError::bad_request(
+            "verify token chỉ dùng cho messenger/whatsapp",
+        ));
+    }
+    state.channels.set_webhook_verify_token(&id, &token);
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+// ---------------------------------------------------------------------------
+// Generic channel operations: POST /api/channels/{id}/{operation}
+//
+// Each operation maps to a real platform API call. Body carries the
+// operation's parameters as JSON. The channel must be connected.
+// ---------------------------------------------------------------------------
+
+/// `POST /api/channels/{id}/{operation}` — body varies per operation →
+/// 200 `{ok: true, ...result}`.
+///
+/// Supported operations:
+/// - telegram: send_photo, send_document, send_sticker, edit_message,
+///   delete_message, get_chat_info, get_chat_members, pin_message,
+///   unpin_message
+/// - discord: send_embed, edit_message, delete_message, add_reaction,
+///   remove_reaction, get_channel_info, get_guild_info, list_members
+/// - messenger: send_image, send_quick_replies, send_buttons,
+///   get_user_profile, set_typing
+/// - slack: send_blocks, update_message, delete_message, list_channels,
+///   get_user_info
+/// - whatsapp: send_text
+/// - line: send_text
+/// - zalo: send_text
+pub async fn channel_operation(
+    State(state): State<AppState>,
+    Path((id, operation)): Path<(String, String)>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    use super::super::channels as ch;
+
+    let token = state
+        .channels
+        .channel_token(&id)
+        .map_err(channel_error)?;
+    let api = |channel: &str| state.channels.channel_api_base(channel);
+    let req_str = |key: &str| {
+        body.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+    };
+    let req_i64 = |key: &str| body.get(key).and_then(Value::as_i64);
+    let op_err = |e: String| channel_error(ChannelError::upstream(e));
+
+    let result: Value = match (id.as_str(), operation.as_str()) {
+        // ---------------- Telegram ----------------
+        ("telegram", "send_photo") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let photo = req_str("photo").ok_or_else(|| ApiError::bad_request("photo is required"))?;
+            let caption = req_str("caption");
+            let mid = ch::telegram::send_photo(&api("telegram"), &token, &chat, &photo, caption.as_deref())
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("telegram", "send_document") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let doc = req_str("document").ok_or_else(|| ApiError::bad_request("document is required"))?;
+            let caption = req_str("caption");
+            let mid = ch::telegram::send_document(&api("telegram"), &token, &chat, &doc, caption.as_deref())
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("telegram", "send_sticker") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let sticker = req_str("sticker").ok_or_else(|| ApiError::bad_request("sticker is required"))?;
+            let mid = ch::telegram::send_sticker(&api("telegram"), &token, &chat, &sticker)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("telegram", "edit_message") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let mid = req_i64("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            let new_mid = ch::telegram::edit_message(&api("telegram"), &token, &chat, mid, &text)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": new_mid })
+        }
+        ("telegram", "delete_message") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let mid = req_i64("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            ch::telegram::delete_message(&api("telegram"), &token, &chat, mid)
+                .await
+                .map_err(op_err)?;
+            json!({ "deleted": true })
+        }
+        ("telegram", "get_chat_info") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let info = ch::telegram::get_chat_info(&api("telegram"), &token, &chat)
+                .await
+                .map_err(op_err)?;
+            json!({ "id": info.id, "title": info.title, "type": info.kind })
+        }
+        ("telegram", "get_chat_members") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let members = ch::telegram::get_chat_members(&api("telegram"), &token, &chat)
+                .await
+                .map_err(op_err)?;
+            json!({ "members": members.iter().map(|m| json!({
+                "user_id": m.user_id, "username": m.username,
+                "first_name": m.first_name, "status": m.status,
+            })).collect::<Vec<_>>() })
+        }
+        ("telegram", "pin_message") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let mid = req_i64("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            ch::telegram::pin_message(&api("telegram"), &token, &chat, mid)
+                .await
+                .map_err(op_err)?;
+            json!({ "pinned": true })
+        }
+        ("telegram", "unpin_message") => {
+            let chat = req_str("chat_id").ok_or_else(|| ApiError::bad_request("chat_id is required"))?;
+            let mid = req_i64("message_id");
+            ch::telegram::unpin_message(&api("telegram"), &token, &chat, mid)
+                .await
+                .map_err(op_err)?;
+            json!({ "unpinned": true })
+        }
+        // ---------------- Discord ----------------
+        ("discord", "send_embed") => {
+            let channel = req_str("channel_id").ok_or_else(|| ApiError::bad_request("channel_id is required"))?;
+            let title = req_str("title").unwrap_or_default();
+            let desc = req_str("description").unwrap_or_default();
+            let color = req_i64("color");
+            let mid = ch::discord::send_embed(&api("discord"), &token, &channel, &title, &desc, color)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("discord", "edit_message") => {
+            let channel = req_str("channel_id").ok_or_else(|| ApiError::bad_request("channel_id is required"))?;
+            let mid = req_str("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            let new_mid = ch::discord::edit_message(&api("discord"), &token, &channel, &mid, &text)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": new_mid })
+        }
+        ("discord", "delete_message") => {
+            let channel = req_str("channel_id").ok_or_else(|| ApiError::bad_request("channel_id is required"))?;
+            let mid = req_str("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            ch::discord::delete_message(&api("discord"), &token, &channel, &mid)
+                .await
+                .map_err(op_err)?;
+            json!({ "deleted": true })
+        }
+        ("discord", "add_reaction") => {
+            let channel = req_str("channel_id").ok_or_else(|| ApiError::bad_request("channel_id is required"))?;
+            let mid = req_str("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            let emoji = req_str("emoji").ok_or_else(|| ApiError::bad_request("emoji is required"))?;
+            ch::discord::add_reaction(&api("discord"), &token, &channel, &mid, &emoji)
+                .await
+                .map_err(op_err)?;
+            json!({ "reacted": true })
+        }
+        ("discord", "remove_reaction") => {
+            let channel = req_str("channel_id").ok_or_else(|| ApiError::bad_request("channel_id is required"))?;
+            let mid = req_str("message_id").ok_or_else(|| ApiError::bad_request("message_id is required"))?;
+            let emoji = req_str("emoji").ok_or_else(|| ApiError::bad_request("emoji is required"))?;
+            ch::discord::remove_reaction(&api("discord"), &token, &channel, &mid, &emoji)
+                .await
+                .map_err(op_err)?;
+            json!({ "removed": true })
+        }
+        ("discord", "get_channel_info") => {
+            let channel = req_str("channel_id").ok_or_else(|| ApiError::bad_request("channel_id is required"))?;
+            let info = ch::discord::get_channel_info(&api("discord"), &token, &channel)
+                .await
+                .map_err(op_err)?;
+            json!({ "id": info.id, "name": info.name, "type": info.kind, "guild_id": info.guild_id })
+        }
+        ("discord", "get_guild_info") => {
+            let guild = req_str("guild_id").ok_or_else(|| ApiError::bad_request("guild_id is required"))?;
+            let info = ch::discord::get_guild_info(&api("discord"), &token, &guild)
+                .await
+                .map_err(op_err)?;
+            json!({ "id": info.id, "name": info.name, "member_count": info.member_count })
+        }
+        ("discord", "list_members") => {
+            let guild = req_str("guild_id").ok_or_else(|| ApiError::bad_request("guild_id is required"))?;
+            let members = ch::discord::list_members(&api("discord"), &token, &guild)
+                .await
+                .map_err(op_err)?;
+            json!({ "members": members.iter().map(|m| json!({
+                "user_id": m.user_id, "username": m.username, "nick": m.nick,
+            })).collect::<Vec<_>>() })
+        }
+        // ---------------- Messenger ----------------
+        ("messenger", "send_image") => {
+            let psid = req_str("psid").ok_or_else(|| ApiError::bad_request("psid is required"))?;
+            let url = req_str("image_url").ok_or_else(|| ApiError::bad_request("image_url is required"))?;
+            let mid = ch::messenger::send_image(&api("messenger"), &token, &psid, &url)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("messenger", "send_quick_replies") => {
+            let psid = req_str("psid").ok_or_else(|| ApiError::bad_request("psid is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            let buttons: Vec<(String, String)> = body
+                .get("buttons")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            let t = b.get("title")?.as_str()?.to_string();
+                            let p = b.get("payload")?.as_str()?.to_string();
+                            Some((t, p))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if buttons.is_empty() {
+                return Err(ApiError::bad_request("buttons (array of {title, payload}) is required"));
+            }
+            let mid = ch::messenger::send_quick_replies(&api("messenger"), &token, &psid, &text, &buttons)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("messenger", "send_buttons") => {
+            let psid = req_str("psid").ok_or_else(|| ApiError::bad_request("psid is required"))?;
+            let title = req_str("title").ok_or_else(|| ApiError::bad_request("title is required"))?;
+            let buttons: Vec<(String, String)> = body
+                .get("buttons")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            let t = b.get("title")?.as_str()?.to_string();
+                            let p = b.get("payload")?.as_str()?.to_string();
+                            Some((t, p))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if buttons.is_empty() {
+                return Err(ApiError::bad_request("buttons (array of {title, payload}) is required"));
+            }
+            let mid = ch::messenger::send_buttons(&api("messenger"), &token, &psid, &title, &buttons)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("messenger", "get_user_profile") => {
+            let psid = req_str("psid").ok_or_else(|| ApiError::bad_request("psid is required"))?;
+            let p = ch::messenger::get_user_profile(&api("messenger"), &token, &psid)
+                .await
+                .map_err(op_err)?;
+            json!({ "psid": p.psid, "first_name": p.first_name, "last_name": p.last_name, "profile_pic": p.profile_pic })
+        }
+        ("messenger", "set_typing") => {
+            let psid = req_str("psid").ok_or_else(|| ApiError::bad_request("psid is required"))?;
+            let action = req_str("action").unwrap_or_else(|| "typing_on".to_string());
+            ch::messenger::set_typing(&api("messenger"), &token, &psid, &action)
+                .await
+                .map_err(op_err)?;
+            json!({ "ok": true })
+        }
+        // ---------------- Slack ----------------
+        ("slack", "send_blocks") => {
+            let channel = req_str("channel").ok_or_else(|| ApiError::bad_request("channel is required"))?;
+            let text = req_str("text").unwrap_or_else(|| " ".to_string());
+            let blocks = body.get("blocks").cloned();
+            let ts = ch::slack::send_blocks(&api("slack"), &token, &channel, &text, blocks.as_ref())
+                .await
+                .map_err(op_err)?;
+            json!({ "ts": ts })
+        }
+        ("slack", "update_message") => {
+            let channel = req_str("channel").ok_or_else(|| ApiError::bad_request("channel is required"))?;
+            let ts = req_str("ts").ok_or_else(|| ApiError::bad_request("ts is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            let new_ts = ch::slack::update_message(&api("slack"), &token, &channel, &ts, &text)
+                .await
+                .map_err(op_err)?;
+            json!({ "ts": new_ts })
+        }
+        ("slack", "delete_message") => {
+            let channel = req_str("channel").ok_or_else(|| ApiError::bad_request("channel is required"))?;
+            let ts = req_str("ts").ok_or_else(|| ApiError::bad_request("ts is required"))?;
+            ch::slack::delete_message(&api("slack"), &token, &channel, &ts)
+                .await
+                .map_err(op_err)?;
+            json!({ "deleted": true })
+        }
+        ("slack", "list_channels") => {
+            let channels = ch::slack::list_channels(&api("slack"), &token)
+                .await
+                .map_err(op_err)?;
+            json!({ "channels": channels.iter().map(|c| json!({
+                "id": c.id, "name": c.name, "is_private": c.is_private,
+            })).collect::<Vec<_>>() })
+        }
+        ("slack", "get_user_info") => {
+            let user = req_str("user_id").ok_or_else(|| ApiError::bad_request("user_id is required"))?;
+            let u = ch::slack::get_user_info(&api("slack"), &token, &user)
+                .await
+                .map_err(op_err)?;
+            json!({ "id": u.id, "name": u.name, "real_name": u.real_name })
+        }
+        // ---------------- WhatsApp / LINE / Zalo (send_text) ----------------
+        ("whatsapp", "send_text") => {
+            let to = req_str("to").ok_or_else(|| ApiError::bad_request("to is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            let mid = ch::whatsapp::send_text(&api("whatsapp"), &token, &to, &text)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        ("line", "send_text") => {
+            let to = req_str("to").ok_or_else(|| ApiError::bad_request("to is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            ch::line::send_text(&api("line"), &token, &to, &text)
+                .await
+                .map_err(op_err)?;
+            json!({ "sent": true })
+        }
+        ("zalo", "send_text") => {
+            let user = req_str("user_id").ok_or_else(|| ApiError::bad_request("user_id is required"))?;
+            let text = req_str("text").ok_or_else(|| ApiError::bad_request("text is required"))?;
+            let mid = ch::zalo::send_text(&api("zalo"), &token, &user, &text)
+                .await
+                .map_err(op_err)?;
+            json!({ "message_id": mid })
+        }
+        _ => {
+            return Err(ApiError::bad_request(format!(
+                "unknown operation '{operation}' for channel '{id}'"
+            )))
+        }
+    };
+
+    Ok(Json(json!({ "ok": true, "id": id, "operation": operation, "result": result })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::state::ChannelRegistry;
+    use axum::http::HeaderValue;
+
+    fn headers_with(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        // Webhook deliveries always carry a JSON content type.
+        h.insert(
+            axum::http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        h
+    }
+
+    fn meta_sig_header(secret: &str, body: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body);
+        let hex: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256={hex}")
+    }
+
+    fn line_sig_header(secret: &str, body: &[u8]) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body);
+        base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    }
+
+    #[test]
+    fn meta_signature_verifies_and_rejects() {
+        let secret = "test-meta-app-secret";
+        let body = br#"{"object":"page","entry":[]}"#;
+        let json: Value = serde_json::from_slice(body).unwrap();
+        let good = headers_with(&[("x-hub-signature-256", &meta_sig_header(secret, body))]);
+        assert!(verify_webhook_signature(WebhookScheme::Meta, &good, body, secret, &json).is_ok());
+        // Wrong secret.
+        assert!(verify_webhook_signature(WebhookScheme::Meta, &good, body, "wrong", &json).is_err());
+        // Tampered body.
+        assert!(verify_webhook_signature(
+            WebhookScheme::Meta,
+            &good,
+            b"tampered",
+            secret,
+            &json
+        )
+        .is_err());
+        // Missing header.
+        assert!(verify_webhook_signature(
+            WebhookScheme::Meta,
+            &headers_with(&[]),
+            body,
+            secret,
+            &json
+        )
+        .is_err());
+        // Malformed prefix.
+        let bad = headers_with(&[("x-hub-signature-256", "deadbeef")]);
+        assert!(verify_webhook_signature(WebhookScheme::Meta, &bad, body, secret, &json).is_err());
+    }
+
+    #[test]
+    fn line_signature_verifies_and_rejects() {
+        let secret = "test-line-channel-secret";
+        let body = br#"{"events":[]}"#;
+        let json: Value = serde_json::from_slice(body).unwrap();
+        let good = headers_with(&[("x-line-signature", &line_sig_header(secret, body))]);
+        assert!(verify_webhook_signature(WebhookScheme::Line, &good, body, secret, &json).is_ok());
+        assert!(verify_webhook_signature(WebhookScheme::Line, &good, body, "wrong", &json).is_err());
+        assert!(verify_webhook_signature(
+            WebhookScheme::Line,
+            &good,
+            b"tampered",
+            secret,
+            &json
+        )
+        .is_err());
+        assert!(verify_webhook_signature(
+            WebhookScheme::Line,
+            &headers_with(&[]),
+            body,
+            secret,
+            &json
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn zalo_signature_verifies_and_rejects() {
+        let secret = "test-zalo-app-secret";
+        let body = br#"{"app_id":"12345","event_name":"user_send_text","timestamp":"1700000000000"}"#;
+        let json: Value = serde_json::from_slice(body).unwrap();
+        let input = format!(
+            "12345{}1700000000000{secret}",
+            String::from_utf8_lossy(body)
+        );
+        let digest = Sha256::digest(input.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let good = headers_with(&[("x-zevent-signature", &format!("mac={hex}"))]);
+        assert!(verify_webhook_signature(WebhookScheme::Zalo, &good, body, secret, &json).is_ok());
+        assert!(verify_webhook_signature(WebhookScheme::Zalo, &good, body, "wrong", &json).is_err());
+        assert!(verify_webhook_signature(
+            WebhookScheme::Zalo,
+            &good,
+            b"tampered",
+            secret,
+            &json
+        )
+        .is_err());
+        assert!(verify_webhook_signature(
+            WebhookScheme::Zalo,
+            &headers_with(&[]),
+            body,
+            secret,
+            &json
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn webhook_without_secret_warns_and_accepts() {
+        use crate::server::channels::FileChannelRegistry;
+        let dir = tempfile::tempdir().unwrap();
+        let reg = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+        // No app secret stored for messenger → warn + accept path.
+        assert!(reg.webhook_app_secret("messenger").is_none());
+        let body = br#"{"object":"page"}"#;
+        let map =
+            verified_webhook_body("messenger", WebhookScheme::Meta, &reg, &headers_with(&[]), body)
+                .expect("no-secret webhooks stay accepted (backward compat)");
+        assert_eq!(map.get("object").and_then(Value::as_str), Some("page"));
+    }
+
+    #[test]
+    fn webhook_with_secret_enforces_signature() {
+        use crate::server::channels::FileChannelRegistry;
+        let dir = tempfile::tempdir().unwrap();
+        let reg = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+        reg.save_messenger_oauth_config("app-id-1", "s3cr3t").unwrap();
+        assert_eq!(
+            reg.webhook_app_secret("messenger").as_deref(),
+            Some("s3cr3t")
+        );
+        let body = br#"{"object":"page"}"#;
+        // Missing signature → 401.
+        let err =
+            verified_webhook_body("messenger", WebhookScheme::Meta, &reg, &headers_with(&[]), body)
+                .unwrap_err();
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+        // Valid signature → accepted.
+        let good = headers_with(&[("x-hub-signature-256", &meta_sig_header("s3cr3t", body))]);
+        let map = verified_webhook_body("messenger", WebhookScheme::Meta, &reg, &good, body)
+            .expect("valid signature must be accepted");
+        assert_eq!(map.get("object").and_then(Value::as_str), Some("page"));
+        // WhatsApp shares the Meta app secret.
+        assert_eq!(
+            reg.webhook_app_secret("whatsapp").as_deref(),
+            Some("s3cr3t")
+        );
+    }
+
+    #[test]
+    fn messenger_oauth_config_body_debug_redacts_secret() {
+        let body = MessengerOAuthConfigBody {
+            app_id: "app-1".to_string(),
+            app_secret: "shh-fb-app-secret".to_string(),
+        };
+        let dbg = format!("{body:?}");
+        assert!(!dbg.contains("shh-fb-app-secret"), "secret leaked: {dbg}");
+        assert!(dbg.contains("app-1"), "non-secret field should print: {dbg}");
+        assert!(dbg.contains("<redacted>"));
+    }
+}

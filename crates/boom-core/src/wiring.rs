@@ -1,0 +1,775 @@
+//! Adapter layer: wires the three independently-built subsystems together.
+//!
+//! The crate's `harness`, `providers`, `tools` and `server` modules were
+//! written against *different* seams, so they cannot be plugged into each
+//! other directly:
+//!
+//! | seam | consumer | producer |
+//! |---|---|---|
+//! | LLM calls | [`harness::types::LlmClient`][harness_llm] (`&[Message] -> String` / native tool calls) | [`providers::LlmClient`][prov_llm] (`ChatRequest -> ChatResponse`) |
+//! | tool execution | [`harness::types::ToolExecutor`][exec] (`ToolCall -> ToolResult`) | [`tools::ToolRegistry`][core_reg] (dispatch by name) |
+//! | HTTP tools API | [`server::state::ToolRegistry`][srv_reg] (`list_tools` / `run_tool`) | [`tools::ToolRegistry`][core_reg] |
+//!
+//! This module provides the adapters that close those gaps, plus
+//! [`WiredHarness`] — a [`server::state::Harness`] implementation that runs
+//! the real [`harness::react::ReActLoop`] over a real provider client and the
+//! real tool registry, so the server can replace its no-op harness default
+//! ([`server::defaults::NoHarness`]) with a working backend. (The tool
+//! registry already ships the real built-in tools by default via
+//! [`ServerToolRegistry`]; [`server::defaults::EmptyToolRegistry`] remains
+//! as an opt-in no-op for tests that need the honest-empty state.)
+//!
+//! [harness_llm]: crate::harness::types::LlmClient
+//! [prov_llm]: crate::providers::LlmClient
+//! [exec]: crate::harness::types::ToolExecutor
+//! [core_reg]: crate::tools::ToolRegistry
+//! [srv_reg]: crate::server::state::ToolRegistry
+//!
+//! ## Usage
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use boom_core::{
+//!     providers::{self, ProviderConfig},
+//!     server::AppState,
+//!     tools::ToolRegistry,
+//!     wiring::{ProviderLlmAdapter, ServerToolRegistry, WiredHarness},
+//! };
+//!
+//! let tools = Arc::new(ToolRegistry::with_builtins());
+//! let mut state = AppState::with_defaults();
+//! state.tools = Arc::new(ServerToolRegistry::new(tools.clone()));
+//! // WiredHarness needs a factory that builds a provider client per turn:
+//! state.harness = Arc::new(WiredHarness::new(
+//!     Arc::new(|| {
+//!         providers::from_config(
+//!             &ProviderConfig::new("openai", "gpt-4o").with_api_key("sk-..."),
+//!         )
+//!     }),
+//!     "gpt-4o",
+//!     tools,
+//! ));
+//! ```
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Map, Value};
+
+use crate::harness::react::ReActLoop;
+use crate::harness::types as htypes;
+use crate::harness::HarnessConfig;
+use crate::providers;
+use crate::server::state as sstate;
+use crate::tools;
+
+// ---------------------------------------------------------------------------
+// Shared conversion helpers
+// ---------------------------------------------------------------------------
+
+/// Map a harness message onto the provider wire format.
+///
+/// The harness stores roles as plain strings (`"system"`, `"user"`,
+/// `"assistant"`, `"tool"`). Unknown strings degrade to `user` rather than
+/// failing the whole turn — the model still sees the content.
+fn to_provider_message(m: &htypes::Message) -> providers::Message {
+    let role = match m.role.as_str() {
+        "system" => providers::Role::System,
+        "user" => providers::Role::User,
+        "assistant" => providers::Role::Assistant,
+        "tool" => providers::Role::Tool,
+        _ => providers::Role::User,
+    };
+    providers::Message {
+        role,
+        content: m.content.clone(),
+        tool_call_id: m.tool_call_id.clone(),
+        tool_calls: m
+            .tool_calls
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|tc| providers::ToolCall {
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                arguments: tc.arguments.clone(),
+                args_error: None,
+            })
+            .collect(),
+    }
+}
+
+/// Map a harness tool schema onto a provider tool spec (native function
+/// calling). `parameters` is passed through opaquely.
+fn to_tool_spec(schema: &htypes::ToolSchema) -> providers::ToolSpec {
+    providers::ToolSpec {
+        name: schema.name.clone(),
+        description: Some(schema.description.clone()),
+        parameters: schema.parameters.clone(),
+    }
+}
+
+/// Map a provider completion onto the harness's structured response.
+fn to_llm_response(resp: providers::ChatResponse) -> htypes::LlmResponse {
+    let tool_calls = resp
+        .tool_calls
+        .into_iter()
+        .map(|tc| htypes::ParsedToolCall {
+            id: tc.id,
+            name: tc.name,
+            arguments: tc.arguments,
+            args_error: tc.args_error,
+        })
+        .collect::<Vec<_>>();
+    let finish_reason = resp.finish_reason.unwrap_or_else(|| {
+        if tool_calls.is_empty() {
+            "stop".to_string()
+        } else {
+            "tool_calls".to_string()
+        }
+    });
+    htypes::LlmResponse {
+        content: resp.content,
+        thought: resp.thought,
+        tool_calls,
+        usage: resp.usage.map(|u| htypes::Usage {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+        }),
+        finish_reason,
+    }
+}
+
+/// Turn a registry dispatch result into model-facing text. String results
+/// are used verbatim; anything else is compact JSON. `null` becomes empty.
+fn stringify_output(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        _ => serde_json::to_string(v).unwrap_or_default(),
+    }
+}
+
+/// True when the dispatch result is the registry's error envelope
+/// (`{"error": ...}`) — i.e. an unknown tool or a tool-level failure.
+fn is_error_envelope(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Object(map) if map.get("error").is_some_and(|e| !e.is_null())
+    )
+}
+
+/// Extract the message from an error envelope, for `Err` paths.
+fn envelope_message(v: &Value) -> String {
+    match v {
+        Value::Object(map) => map
+            .get("error")
+            .map(stringify_output)
+            .unwrap_or_else(|| "tool failed".to_string()),
+        _ => stringify_output(v),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. providers::LlmClient -> harness::types::LlmClient
+// ---------------------------------------------------------------------------
+
+/// Adapts any provider client ([`providers::LlmClient`]) to the harness's
+/// [`htypes::LlmClient`] seam.
+///
+/// The required `complete` is a plain text round-trip; `complete_with_tools`
+/// is overridden to use the provider's **native** function calling, so the
+/// ReAct loop gets real tool calls instead of the fenced-` ```toolcall `
+/// text protocol. Provider errors become [`htypes::AgentError::Llm`]; API
+/// keys are never included (provider error types already scrub them).
+pub struct ProviderLlmAdapter {
+    client: Box<dyn providers::LlmClient>,
+    /// Model id placed on every [`providers::ChatRequest`].
+    model: String,
+    /// Per-provider reasoning effort (Settings → Providers). `None` means
+    /// the provider default — nothing is sent.
+    effort: Option<providers::EffortLevel>,
+}
+
+impl ProviderLlmAdapter {
+    pub fn new(client: Box<dyn providers::LlmClient>, model: impl Into<String>) -> Self {
+        Self {
+            client,
+            model: model.into(),
+            effort: None,
+        }
+    }
+
+    /// Streaming completion: sends text tokens to `tx` as they arrive.
+    /// Used by the chitchat fast path for true token streaming.
+    /// Returns the full assembled text.
+    pub async fn stream_complete(
+        &self,
+        messages: &[htypes::Message],
+        tx: &tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<String, String> {
+        use futures_util::StreamExt;
+        let req = {
+            let mut r = self.request(messages, &[]);
+            r.model = self.model.clone();
+            r.effort = self.effort.clone();
+            r
+        };
+        let mut stream = self
+            .client
+            .stream(&req)
+            .await
+            .map_err(|e| format!("stream failed: {e}"))?;
+        let mut full = String::new();
+        while let Some(event) = stream.next().await {
+            if let Ok(json_str) = event {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                    if let Some(token) = v.get("token").and_then(|t| t.as_str()) {
+                        full.push_str(token);
+                        let _ = tx.send(token.to_string());
+                    }
+                }
+            }
+        }
+        Ok(full)
+    }
+
+    pub fn with_effort(mut self, effort: Option<providers::EffortLevel>) -> Self {
+        self.effort = effort;
+        self
+    }
+
+    /// The wrapped provider client (e.g. for `provider_id` / `stream`).
+    pub fn inner(&self) -> &dyn providers::LlmClient {
+        &*self.client
+    }
+
+    fn request(
+        &self,
+        messages: &[htypes::Message],
+        schemas: &[htypes::ToolSchema],
+    ) -> providers::ChatRequest {
+        providers::ChatRequest {
+            model: self.model.clone(),
+            messages: messages.iter().map(to_provider_message).collect(),
+            max_tokens: None,
+            temperature: None,
+            tools: if schemas.is_empty() {
+                None
+            } else {
+                Some(schemas.iter().map(to_tool_spec).collect())
+            },
+            effort: self.effort,
+        }
+    }
+}
+
+#[async_trait]
+impl htypes::LlmClient for ProviderLlmAdapter {
+    async fn complete(&self, messages: &[htypes::Message]) -> Result<String, htypes::AgentError> {
+        let req = self.request(messages, &[]);
+        let resp = self
+            .client
+            .complete(&req)
+            .await
+            .map_err(|e| htypes::AgentError::Llm(e.to_string()))?;
+        Ok(resp.content)
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[htypes::Message],
+        tools: &[htypes::ToolSchema],
+    ) -> Result<htypes::LlmResponse, htypes::AgentError> {
+        let req = self.request(messages, tools);
+        let resp = self
+            .client
+            .complete(&req)
+            .await
+            .map_err(|e| htypes::AgentError::Llm(e.to_string()))?;
+        Ok(to_llm_response(resp))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. tools::ToolRegistry -> harness::types::ToolExecutor
+// ---------------------------------------------------------------------------
+
+/// Adapts the core [`tools::ToolRegistry`] to the harness's
+/// [`htypes::ToolExecutor`] seam, so [`ReActLoop`][crate::harness::react::ReActLoop]
+/// can drive the real built-in tools.
+///
+/// Tool-level failures (including unknown tools) are returned as
+/// [`htypes::ToolResult`] with `is_error: true` — the harness contract
+/// reserves `Err` for the executor itself breaking, which a pure in-memory
+/// dispatch cannot do.
+#[derive(Clone)]
+pub struct RegistryToolExecutor {
+    registry: Arc<tools::ToolRegistry>,
+}
+
+impl RegistryToolExecutor {
+    pub fn new(registry: Arc<tools::ToolRegistry>) -> Self {
+        Self { registry }
+    }
+}
+
+#[async_trait]
+impl htypes::ToolExecutor for RegistryToolExecutor {
+    async fn execute(&self, call: &htypes::ToolCall) -> Result<htypes::ToolResult, htypes::AgentError> {
+        let out = self
+            .registry
+            .dispatch(&call.name, call.arguments.clone())
+            .await;
+        Ok(htypes::ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output: stringify_output(&out),
+            is_error: is_error_envelope(&out),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. tools::ToolRegistry -> server::state::ToolRegistry
+// ---------------------------------------------------------------------------
+
+/// Adapts the core [`tools::ToolRegistry`] to the server's
+/// [`sstate::ToolRegistry`] trait, so `/api/tools` and `/api/tools/run`
+/// expose the real built-in tools instead of the empty default.
+///
+/// The `group` in [`sstate::ToolInfo`] is the toolset name the tool was
+/// registered under (`"file"`, `"terminal"`, `"web"`, `"data"`, `"system"`,
+/// or `""` for ad-hoc registrations).
+#[derive(Clone)]
+pub struct ServerToolRegistry {
+    registry: Arc<tools::ToolRegistry>,
+    /// tool name -> toolset name, resolved once at construction.
+    groups: Arc<std::collections::HashMap<String, String>>,
+}
+
+impl ServerToolRegistry {
+    pub fn new(registry: Arc<tools::ToolRegistry>) -> Self {
+        let mut groups = std::collections::HashMap::new();
+        for toolset in registry.toolset_names() {
+            for name in registry.tools_in_toolset(&toolset) {
+                groups.entry(name).or_insert(toolset.clone());
+            }
+        }
+        Self {
+            registry,
+            groups: Arc::new(groups),
+        }
+    }
+
+    /// The underlying core registry.
+    pub fn inner(&self) -> &tools::ToolRegistry {
+        &self.registry
+    }
+}
+
+impl sstate::ToolRegistry for ServerToolRegistry {
+    fn list_tools(&self) -> Vec<sstate::ToolInfo> {
+        self.registry
+            .tool_names()
+            .into_iter()
+            .filter_map(|name| {
+                let tool = self.registry.get(&name)?;
+                Some(sstate::ToolInfo {
+                    group: self.groups.get(&name).cloned().unwrap_or_default(),
+                    name,
+                    description: tool.description().to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn run_tool(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> sstate::BoxFuture<'_, Result<String, String>> {
+        let registry = self.registry.clone();
+        let name = name.to_string();
+        let args = Value::Object(args.clone());
+        Box::pin(async move {
+            let out = registry.dispatch(&name, args).await;
+            if is_error_envelope(&out) {
+                Err(envelope_message(&out))
+            } else {
+                Ok(stringify_output(&out))
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. WiredHarness: server::state::Harness over the real loop + tools
+// ---------------------------------------------------------------------------
+
+/// Build the tool schemas for one turn, honoring the bot's tool filter
+/// ([`sstate::BotTools`]) — the server-side equivalent of Python's
+/// `_resolve_bot_context` tool pruning.
+/// Check that a tool's parameters schema is valid JSON Schema for LLM APIs.
+/// Returns `true` when the schema has `"type": "object"` and all properties
+/// use valid JSON Schema types. Invalid schemas cause 400 errors from
+/// providers (e.g. "Invalid value at 'request.tools[N].parameters'").
+fn is_valid_tool_schema(schema: &serde_json::Value) -> bool {
+    const VALID_TYPES: &[&str] = &[
+        "string", "number", "integer", "boolean", "array", "object", "null",
+    ];
+    let obj = match schema.as_object() {
+        Some(o) => o,
+        None => return false,
+    };
+    if obj.get("type").and_then(|v| v.as_str()) != Some("object") {
+        return false;
+    }
+    let props = match obj.get("properties") {
+        Some(p) => match p.as_object() {
+            Some(m) => m,
+            None => return false,
+        },
+        None => return false,
+    };
+    for (_pname, pspec) in props {
+        let pobj = match pspec.as_object() {
+            Some(o) => o,
+            None => return false,
+        };
+        match pobj.get("type").and_then(|v| v.as_str()) {
+            Some(t) if VALID_TYPES.contains(&t) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn schemas_for_registry(
+    registry: &tools::ToolRegistry,
+    filter: &sstate::BotTools,
+) -> Vec<htypes::ToolSchema> {
+    registry
+        .tool_names()
+        .into_iter()
+        .filter_map(|name| {
+            let tool = registry.get(&name)?;
+            let allowed = match filter {
+                sstate::BotTools::All => true,
+                sstate::BotTools::Allow(list) => list.iter().any(|t| t == &name),
+                sstate::BotTools::DenyOnly(list) => !list.iter().any(|t| t == &name),
+            };
+            if !allowed {
+                return None;
+            }
+            let parameters = tool.schema();
+            // Defense in depth: never send an invalid schema to the LLM —
+            // one bad tool breaks the entire request (HTTP 400).
+            if !is_valid_tool_schema(&parameters) {
+                eprintln!(
+                    "[boom-core] WARNING: tool '{name}' has an invalid parameters schema, skipping it for this turn"
+                );
+                return None;
+            }
+            Some(htypes::ToolSchema {
+                name,
+                description: tool.description().to_string(),
+                parameters,
+            })
+        })
+        .collect()
+}
+
+/// A [`sstate::Harness`] that runs the real [`ReActLoop`] over a real
+/// provider client and the real tool registry.
+///
+/// The provider client is built per turn by `make_client`, so API keys and
+/// model selection stay the app layer's business (e.g. read from the
+/// server's [`sstate::ProviderRegistry`]); this module never touches
+/// config files or environment variables.
+///
+/// Notes / deliberate limits:
+/// - Every strategy (`auto`, `react`, `dag`, `mass`) currently runs the
+///   ReAct loop; the result is labelled `"react"` honestly. DAG/MASS wiring
+///   is future work (see [`crate::harness::dag`]).
+/// - Turns are stateless across calls: a fresh [`ReActLoop`] is built per
+///   turn (the server already serializes turns with its turn lock, and
+///   session restore is the storage worker's job).
+/// - A missing/broken client factory maps to [`sstate::TurnError::Failed`];
+///   the route answers 500 `"chat turn failed"` exactly like Python's
+///   brain-error branch.
+/// A freshly-built provider client plus the per-turn metadata the harness
+/// needs: the provider id (for usage/cost records) and the provider's
+/// configured reasoning effort (Settings → Providers, never a global).
+pub struct ActiveClient {
+    pub client: Box<dyn providers::LlmClient>,
+    pub provider_id: String,
+    pub model: String,
+    pub effort: Option<providers::EffortLevel>,
+}
+
+pub struct WiredHarness {
+    make_client: Arc<
+        dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+    >,
+    /// Optional factory for per-bot provider overrides:
+    /// `(provider_id, model_override) -> client`.
+    make_client_for: Option<
+        Arc<
+            dyn Fn(&str, Option<&str>) -> Result<ActiveClient, providers::ProviderError>
+                + Send
+                + Sync,
+        >,
+    >,
+    model: String,
+    registry: Arc<tools::ToolRegistry>,
+    max_turns: usize,
+}
+
+impl WiredHarness {
+    pub fn new(
+        make_client: Arc<
+            dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+        >,
+        model: impl Into<String>,
+        registry: Arc<tools::ToolRegistry>,
+    ) -> Self {
+        Self {
+            make_client,
+            make_client_for: None,
+            model: model.into(),
+            registry,
+            max_turns: 6,
+        }
+    }
+
+    /// Override the ReAct turn cap (default 6, mirroring the Python loop).
+    pub fn with_max_turns(mut self, max_turns: usize) -> Self {
+        self.max_turns = max_turns.max(1);
+        self
+    }
+
+    /// Run one turn and map the harness result onto the server's contract.
+    /// Fast path for simple chitchat: a single direct LLM call, no ReAct
+    /// loop, no tools. This is what makes "chào em" reply in ~1s instead
+    /// of 5s+ through the full agent loop.
+    async fn run_chitchat_turn(
+        &self,
+        adapter: &ProviderLlmAdapter,
+        req: &sstate::TurnRequest,
+    ) -> Result<sstate::TurnResult, sstate::TurnError> {
+        use htypes::Message;
+        let mut messages = Vec::new();
+        if let Some(sys) = &req.system_prompt {
+            messages.push(Message::system(sys.clone()));
+        }
+        // The prompt already contains recent history (history_block).
+        messages.push(Message::user(req.prompt.clone()));
+        // True token streaming: forward tokens via the progress channel so
+        // the UI renders them live instead of waiting for the full reply.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let progress = req.progress.clone();
+        let forwarder = tokio::spawn(async move {
+            while let Some(token) = rx.recv().await {
+                if let Some(p) = &progress {
+                    let _ = p.send(htypes::TurnPhase::with_detail("token", &token));
+                }
+            }
+        });
+        let reply = adapter
+            .stream_complete(&messages, &tx)
+            .await
+            .map_err(|e| sstate::TurnError::Failed(format!("chitchat turn failed: {e}")))?;
+        let _ = forwarder.await;
+        Ok(sstate::TurnResult {
+            reply: reply.trim().to_string(),
+            strategy: "chitchat".to_string(),
+            errors: Map::new(),
+        })
+    }
+
+    /// Set the per-bot provider factory. Called once at startup.
+    pub fn with_client_for(
+        mut self,
+        f: Arc<
+            dyn Fn(&str, Option<&str>) -> Result<ActiveClient, providers::ProviderError>
+                + Send
+                + Sync,
+        >,
+    ) -> Self {
+        self.make_client_for = Some(f);
+        self
+    }
+
+    async fn run_react_turn(
+        &self,
+        req: sstate::TurnRequest,
+    ) -> Result<sstate::TurnResult, sstate::TurnError> {
+        // Per-bot provider/model override: this bot calls its own provider.
+        let active = match (&req.provider_override, &self.make_client_for) {
+            (Some(ov), Some(factory)) => factory(&ov.provider_id, ov.model.as_deref())
+                .map_err(|e| {
+                    sstate::TurnError::Failed(format!(
+                        "bot provider '{}' unavailable: {e}",
+                        ov.provider_id
+                    ))
+                })?,
+            _ => (self.make_client)().map_err(|e| {
+                sstate::TurnError::Failed(format!("LLM provider unavailable: {e}"))
+            })?,
+        };
+        // Model resolution:
+        // - Per-bot override: use the bot's provider model (stored in
+        //   ActiveClient by client_from_provider_entry).
+        // - Global: `model` was read from the provider config at
+        //   construction; when empty fall back to the client's default.
+        let has_override = req.provider_override.is_some();
+        let model = if has_override {
+            if active.model.trim().is_empty() {
+                active.client.default_model().to_string()
+            } else {
+                active.model.clone()
+            }
+        } else if self.model.is_empty() {
+            active.client.default_model().to_string()
+        } else {
+            self.model.clone()
+        };
+        let provider_id = active.provider_id.clone();
+        let adapter =
+            ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
+        // Fast path: simple chitchat skips the ReAct loop entirely.
+        if is_chitchat(&req.prompt) {
+            let result = self.run_chitchat_turn(&adapter, &req).await;
+            // Record usage even for the fast path (best-effort).
+            // Note: the chitchat path doesn't track tokens via TokenLedger;
+            // the provider adapter reports usage through its own channel.
+            return result;
+        }
+        let llm: Arc<dyn htypes::LlmClient> = Arc::new(adapter);
+        let executor: Arc<dyn htypes::ToolExecutor> =
+            Arc::new(RegistryToolExecutor::new(self.registry.clone()));
+
+        let config = HarnessConfig {
+            max_turns: self.max_turns,
+            session_id: req.session_id.clone(),
+            system_prompt: req.system_prompt.clone(),
+            progress: req.progress.clone(),
+            ..HarnessConfig::default()
+        };
+
+        let schemas = schemas_for_registry(&self.registry, &req.tools);
+        let mut react_loop = ReActLoop::new(llm, executor, config, schemas);
+        let outcome = react_loop.run_turn(&req.prompt).await;
+        // Persistent usage/cost ledger: one record per turn, even on
+        // failure (partial turns still spent tokens). Best-effort — a
+        // failed write never fails the turn.
+        let ledger = react_loop.token_ledger();
+        crate::server::usage::record_usage(
+            &provider_id,
+            &model,
+            ledger.input_tokens,
+            ledger.output_tokens,
+        );
+        match outcome {
+            Ok(turn) => Ok(sstate::TurnResult {
+                reply: turn.final_answer,
+                strategy: "react".to_string(),
+                errors: Map::new(),
+            }),
+            Err(e) => Err(sstate::TurnError::Failed(e.to_string())),
+        }
+    }
+}
+
+impl sstate::Harness for WiredHarness {
+    /// Dynamic: the factory re-reads the provider config (file, env, or
+    /// wherever the app layer keeps it) on every turn, so a provider
+    /// saved after startup flips this to `true` without a restart.
+    /// `false` when no provider is configured or the saved config cannot
+    /// build a client — the route answers 503 before taking the turn lock.
+    fn is_configured(&self) -> bool {
+        (self.make_client)().is_ok()
+    }
+
+    fn model_name(&self) -> Option<String> {
+        if !self.model.is_empty() {
+            return Some(self.model.clone());
+        }
+        // No model was configured at startup, but one may have been saved
+        // since (the factory re-reads the config on every call): ask the
+        // freshly-built client for its default model, mirroring the
+        // `run_react_turn` fallback so `GET /api/health` reports the model
+        // turns actually use. Still `None` (→ "unconfigured") when no
+        // provider is configured at all.
+        (self.make_client)()
+            .ok()
+            .map(|a| a.client.default_model().to_string())
+            .filter(|m| !m.is_empty())
+    }
+
+    fn run_turn(&self, req: sstate::TurnRequest) -> sstate::BoxFuture<'_, Result<sstate::TurnResult, sstate::TurnError>> {
+        Box::pin(async move { self.run_react_turn(req).await })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+/// Heuristic: is this a simple conversational message that doesn't need
+/// tools? Conservative — false negatives just take the slow ReAct path.
+/// False positives would skip tools the user needed, so task indicators
+/// always force the full loop.
+fn is_chitchat(prompt: &str) -> bool {
+    // The prompt is wrapped ("{history}{from} says:\n\n{text}\n\n..."),
+    // so extract the user's actual text for classification.
+    let text = extract_user_text(prompt);
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // Too long → probably a real task.
+    if t.chars().count() > 180 {
+        return false;
+    }
+    let lower = t.to_lowercase();
+    // Task/code indicators → full ReAct loop.
+    const TASK_MARKERS: &[&str] = &[
+        "```", "http://", "https://", ".rs", ".py", ".js", ".ts", ".tsx",
+        ".json", ".md", ".txt", "file", "code", "lỗi", "loi", "bug",
+        "sửa", "sua", "viết", "viet", "tạo", "tao", "xóa", "xoa",
+        "đọc", "doc", "mở", "mo", "tìm", "tim", "chạy", "chay",
+        "run", "install", "cài", "cai", "deploy", "git", "docker",
+        "test", "debug", "fix", "tool", "skill", "mcp",
+    ];
+    for marker in TASK_MARKERS {
+        if lower.contains(marker) {
+            return false;
+        }
+    }
+    // Slash commands are handled by the frontend; if one slips through,
+    // don't fast-path it.
+    if t.starts_with('/') {
+        return false;
+    }
+    true
+}
+
+/// Extract the user's raw text from the wrapped prompt format
+/// `"{history}{from_name} says:\n\n{text}\n\nReply as yourself..."`.
+fn extract_user_text(prompt: &str) -> &str {
+    if let Some(says_pos) = prompt.find(" says:\n\n") {
+        let after = &prompt[says_pos + " says:\n\n".len()..];
+        if let Some(reply_pos) = after.find("\n\nReply as yourself") {
+            return after[..reply_pos].trim();
+        }
+        return after.trim();
+    }
+    prompt.trim()
+}
+
+
+#[cfg(test)]
+#[path = "wiring_tests.rs"]
+mod tests;

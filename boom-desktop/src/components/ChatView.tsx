@@ -1,0 +1,853 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, X } from "lucide-react";
+import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, compactSession, listSessions, API_BASE } from "../lib/api";
+import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
+import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
+import type { Bot as BotInfo, ChatMessage, ChatRequest, Strategy, ThoughtStep } from "../lib/types";
+import { formatSmartTime, formatFullTime } from "../lib/formatTime";
+import { MessageBubble } from "./MessageParts";
+import { BoomiAvatar } from "./BoomiAvatar";
+import { BotAvatar } from "./BotAvatar";
+import { BoomiEmptyState } from "./BoomiEmptyState";
+import { Thoughts } from "./Thoughts";
+import { notifyTaskComplete } from "../lib/notifications";
+import { useLanguage } from "../lib/language";
+import { useDraft } from "../lib/drafts";
+import { ComposerMenuWithPill } from "./ComposerMenu";
+import { Skeleton } from "./Skeleton";
+import "../styles/effects.css";
+import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
+import "../styles/grokchat.css";
+import { uid, splitWords, TypingText } from "./chatHelpers";
+
+// CLIENT-SIDE ANIMATION (NOT live token streaming): the backend returns the
+// full reply at once (see API_CONTRACT.md `POST /api/chat`), and this reveals
+// it word-by-word as a typewriter visual effect. The newest word gets the
+// `.typing-word` CSS class (fade/slide in, see ../styles/effects.css) and a
+// blinking `.typing-caret` trails the end until the reveal finishes.
+// True token streaming is a v2 backend item.
+const TYPEWRITER_MS_PER_WORD = 60;
+const NEAR_BOTTOM_PX = 80;
+const MAX_INPUT_PX = 200; // composer auto-resize cap
+const COPY_FEEDBACK_MS = 1500;
+
+/**
+ * Skeleton bubble widths for the history-loading state: alternating
+ * bot/user rows with varied widths so the placeholder reads like a
+ * real conversation.
+ */
+const HISTORY_SKELETON_WIDTHS = ["52%", "34%", "61%", "28%", "47%"];
+
+/** Bot-switching surface exposed to parents (e.g. the sidebar) via onBotApi. */
+export interface BotApi {
+  bots: BotInfo[];
+  activeBotId: string | null;
+  switchBot: (id: string) => Promise<void>;
+}
+
+type Props = {
+  sessionId: string | null;
+  /**
+   * Kept for API compatibility with older callers (App.tsx passes it).
+   * The team-chat header no longer renders a panel toggle button; the prop
+   * is accepted and ignored.
+   */
+  onTogglePanel(): void;
+  /**
+   * Opens the Settings view (defaults to the Providers section, which holds
+   * the full provider configuration). Optional so older callers keep
+   * compiling — when absent, the provider prompt still renders, just
+   * without the shortcut button.
+   */
+  onOpenSettings?: () => void;
+  /**
+   * Optional hook for parents that own bot selection (e.g. a sidebar):
+   * receives { bots, activeBotId, switchBot } whenever it changes, so the
+   * parent can render its own picker and switch bots without the in-header
+   * dropdown this component used to have.
+   */
+  onBotApi?: (api: BotApi) => void;
+  /**
+   * True while the session's message history is loading — renders
+   * skeleton message bubbles instead of the empty state. Defaults to
+   * false; no history fetch exists yet (see the sessionId effect).
+   */
+  loadingHistory?: boolean;
+  /**
+   * The bot roster, owned by the parent (App). Single source of truth —
+   * ChatView must NOT keep its own copy: a stale private roster used to
+   * overwrite the parent's fresh list via onBotApi, resurrecting deleted
+   * bots and hiding newly created ones.
+   */
+  bots: BotInfo[];
+};
+
+export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, loadingHistory = false, bots }: Props) {
+  const { t } = useLanguage();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Grok-style per-conversation draft: typing is preserved when switching
+  // conversations and restored on return (localStorage `boom.draft.*`).
+  const { draft: input, setDraft: setInput, clearDraft } = useDraft(sessionId);
+  const [sending, setSending] = useState(false);
+  /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
+  const [sentPulse, setSentPulse] = useState(false);
+  const placeholderIdeas = [
+    t("chat.ph1"),
+    t("chat.ph2"),
+    t("chat.ph3"),
+    t("chat.ph4"),
+  ];
+  const rotatingPh = useRotatingPlaceholder(
+    placeholderIdeas,
+    !sending && input.trim() === "",
+  );
+  const [phase, setPhase] = useState<string | null>(null);
+  // Live "Thoughts" timeline for the in-flight turn: collected from SSE
+  // status events, rendered by <Thoughts live> under the thinking bubble.
+  const [liveSteps, setLiveSteps] = useState<ThoughtStep[]>([]);
+  const [lastStrategy, setLastStrategy] = useState<Strategy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Gentle, non-blocking prompt shown when the user sends a message before
+  // any AI provider is configured (see the catch in `send`). It never blocks
+  // sending — the message still goes through once a key is added in Settings.
+  const [noProvider, setNoProvider] = useState(false);
+
+  // Typewriter reveal state: id of the assistant message being revealed and
+  // how many word chunks are currently visible.
+  const [typingId, setTypingId] = useState<string | null>(null);
+  const [revealedWords, setRevealedWords] = useState(0);
+
+  // Copy-to-clipboard feedback: id of the message showing "Copied".
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  // Custom bots (Grok-style): roster + active bot. The in-header dropdown
+  // picker is gone (the sidebar owns selection now) but the roster logic
+  // is unchanged, and switchBot is exposed to parents via onBotApi.
+  // bots comes from props (parent-owned single source of truth).
+  const [activeBotId, setActiveBotId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("boom.activeBotId");
+    } catch {
+      return null;
+    }
+  });
+  const [botMenuOpen, setBotMenuOpen] = useState(false);
+  const [botError, setBotError] = useState<string | null>(null);
+  // Session variant for /new and /resume. Empty = default `botmsg_<bot_id>`.
+  const [sessionSuffix, setSessionSuffix] = useState<string>("");
+  // Tracks the in-progress streaming assistant message for live tokens.
+  const streamingId = useRef<string | null>(null);
+  // Grokbot-style avatar mood: speaking (streaming), working (tools),
+  // happy (turn just finished), thinking, online.
+  const [avatarMood, setAvatarMood] = useState<"online" | "thinking" | "speaking" | "working" | "happy">("online");
+  const sessionIdForBot = activeBotId
+    ? `botmsg_${activeBotId}${sessionSuffix ? `_${sessionSuffix}` : ""}`
+    : "";
+
+  // Load persisted chat history for the active bot (P1). Session IDs are
+  // namespaced per bot (`botmsg_<bot_id>`), so this only ever loads the
+  // current bot's own history.
+  useEffect(() => {
+    if (!sessionIdForBot) return;
+    let cancelled = false;
+    getSessionMessages(sessionIdForBot)
+      .then((history) => {
+        if (cancelled) return;
+        setMessages(
+          history.map((m) => ({
+            id: `h-${m.id}`,
+            role: m.role === "assistant" ? "assistant" : "user",
+            text: m.content,
+            ts: m.created_at * 1000,
+          })),
+        );
+      })
+      .catch(() => {
+        // History is a progressive enhancement; chat works without it.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionIdForBot]);
+
+  // Reset to the default session when switching bots.
+  useEffect(() => {
+    setSessionSuffix("");
+  }, [activeBotId]);
+
+  // The roster comes from the parent prop (single source of truth). Here we
+  // only restore the selected bot: localStorage hint wins, else first bot.
+  // Runs when the roster arrives/changes so a fresh list can repair a stale
+  // activeBotId (e.g. the selected bot was deleted elsewhere).
+  useEffect(() => {
+    if (bots.length === 0) return;
+    let restored: string | null = null;
+    try {
+      restored = localStorage.getItem("boom.activeBotId");
+    } catch {
+      /* storage unavailable — state still works in memory */
+    }
+    const pick =
+      (restored && bots.find((b) => b.id === restored)) ?? bots[0] ?? null;
+    if (pick && pick.id !== activeBotId) {
+      setActiveBotId(pick.id);
+      try {
+        localStorage.setItem("boom.activeBotId", pick.id);
+      } catch {
+        /* storage unavailable — state still works in memory */
+      }
+    } else if (!pick) {
+      setBotError("Failed to load bots");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bots]);
+
+  const activeBot: BotInfo | null = bots.find((b) => b.id === activeBotId) ?? null;
+
+  const switchBot = useCallback(
+    async (id: string) => {
+      if (id === activeBotId) {
+        setBotMenuOpen(false);
+        return;
+      }
+      setBotError(null);
+      try {
+        await setActiveBot(id);
+        setActiveBotId(id);
+        try {
+          localStorage.setItem("boom.activeBotId", id);
+        } catch {
+          /* storage unavailable — state still works in memory */
+        }
+      } catch (err) {
+        setBotError(err instanceof Error ? err.message : "Failed to switch bot");
+      } finally {
+        setBotMenuOpen(false);
+      }
+    },
+    [activeBotId]
+  );
+
+  // Expose bot control to the parent (sidebar picker). onBotApi is optional;
+  // when absent, everything above still works exactly as before.
+  useEffect(() => {
+    onBotApi?.({ bots, activeBotId, switchBot });
+  }, [onBotApi, bots, activeBotId, switchBot]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const autoresize = useCallback((el: HTMLTextAreaElement) => {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+  }, []);
+
+  // When the draft is restored (session switch), resize the textarea to fit.
+  useEffect(() => {
+    if (inputRef.current) autoresize(inputRef.current);
+  }, [sessionId, autoresize]);
+
+  // `/` global shortcut → focus the composer (via boom:focus-composer).
+  useEffect(() => {
+    const focus = () => inputRef.current?.focus();
+    window.addEventListener("boom:focus-composer", focus);
+    return () => window.removeEventListener("boom:focus-composer", focus);
+  }, []);
+
+  // Load this session's messages whenever the session changes.
+  useEffect(() => {
+    setMessages([]);
+    setError(null);
+    setNoProvider(false);
+    setLastStrategy(null);
+    setTypingId(null);
+  }, [sessionId]);
+
+  const handleScroll = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    nearBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+  }, []);
+
+  const scrollToBottomSmooth = useCallback(() => {
+    // Smooth-scroll the sentinel into view; respects the user's scroll
+    // position because callers check nearBottomRef first.
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, []);
+
+  const followInstant = useCallback(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+
+  // Auto-scroll on new messages / phase changes: smooth, and only when the
+  // user is already near the bottom — reading old messages never gets yanked.
+  useEffect(() => {
+    if (nearBottomRef.current) scrollToBottomSmooth();
+  }, [messages.length, phase, scrollToBottomSmooth]);
+
+  // While the typewriter reveals words, follow instantly instead of smooth:
+  // a smooth animation per word would queue up and lag behind the reveal.
+  useEffect(() => {
+    if (typingId && nearBottomRef.current) followInstant();
+  }, [revealedWords, typingId, followInstant]);
+
+  // CLIENT-SIDE word-by-word reveal: see the comment block at the top of file.
+  // This is NOT live token streaming — the full reply already arrived.
+  useEffect(() => {
+    if (!typingId) return;
+    const typingMsg = messages.find((m) => m.id === typingId);
+    if (!typingMsg) {
+      setTypingId(null);
+      return;
+    }
+    const totalWords = splitWords(typingMsg.text).length;
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setRevealedWords(totalWords); // motion off → show instantly
+      setTypingId(null);
+      return;
+    }
+    setRevealedWords(0);
+    const timer = window.setInterval(() => {
+      setRevealedWords((n) => Math.min(n + 1, totalWords));
+    }, TYPEWRITER_MS_PER_WORD);
+    return () => window.clearInterval(timer);
+  }, [typingId, messages]);
+
+  useEffect(() => {
+    if (!typingId) return;
+    const typingMsg = messages.find((m) => m.id === typingId);
+    if (typingMsg && revealedWords >= splitWords(typingMsg.text).length) {
+      setTypingId(null);
+    }
+  }, [typingId, messages, revealedWords]);
+
+  const send = useCallback(
+    async (promptText?: string) => {
+      const prompt = (promptText ?? input).trim();
+      if (!prompt || sending) return;
+      setError(null);
+
+      // Slash commands (/help, /new, /clear, /compact, /resume, ...) are
+      // handled locally and never reach the LLM.
+      const cmd = parseSlashCommand(prompt);
+      if (cmd) {
+        setInput("");
+        clearDraft();
+        if (inputRef.current) autoresize(inputRef.current);
+        const sysMsg = (text: string): ChatMessage => ({
+          id: uid(),
+          role: "assistant",
+          text,
+          ts: Date.now(),
+        });
+        const pushSys = (text: string) =>
+          setMessages((prev) => [...prev, sysMsg(text)]);
+        if (cmd.name === "help") {
+          const lines = SLASH_COMMANDS.map(
+            (c) => "`" + t(c.usageKey) + "` \u2014 " + t(c.descKey),
+          );
+          pushSys(`${t("slash.helpTitle")}\n${lines.join("\n")}`);
+        } else if (cmd.name === "new") {
+          // Fresh session variant for this bot.
+          setSessionSuffix(String(Date.now()));
+          setMessages([sysMsg(t("slash.newDone"))]);
+        } else if (cmd.name === "clear") {
+          setMessages([]);
+        } else if (cmd.name === "compact") {
+          void (async () => {
+            if (!sessionIdForBot) return;
+            pushSys(t("slash.compacting"));
+            try {
+              const r = await compactSession(sessionIdForBot);
+              if (r.ok) {
+                const history = await getSessionMessages(sessionIdForBot);
+                setMessages(
+                  history.map((m) => ({
+                    id: `h-${m.id}`,
+                    role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
+                    text: m.content,
+                    ts: m.created_at * 1000,
+                  })),
+                );
+                pushSys(t("slash.compactDone"));
+              } else {
+                pushSys(r.reason || t("slash.compactShort"));
+              }
+            } catch {
+              pushSys(t("slash.compactFailed"));
+            }
+          })();
+        } else if (cmd.name === "resume") {
+          void (async () => {
+            if (!activeBotId) return;
+            const prefix = `botmsg_${activeBotId}`;
+            if (cmd.args) {
+              // /resume <session_id> — must belong to this bot.
+              const sid = cmd.args.trim();
+              if (sid === prefix || sid.startsWith(prefix + "_")) {
+                pushSys(t("slash.resuming"));
+                const suffix = sid.slice(prefix.length);
+                setSessionSuffix(suffix.startsWith("_") ? suffix.slice(1) : suffix);
+              } else {
+                pushSys(t("slash.unknown"));
+              }
+              return;
+            }
+            try {
+              const all = await listSessions();
+              const mine = all
+                .filter((x) => x.id === prefix || x.id.startsWith(prefix + "_"))
+                .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
+              if (mine.length === 0) {
+                pushSys(t("slash.resumeEmpty"));
+                return;
+              }
+              const lines = mine.map(
+                (x) =>
+                  "`" + x.id + "` — " + x.message_count + " msgs",
+              );
+              pushSys(
+                t("slash.resumeTitle") + "\n" + lines.join("\n") + "\n" + t("slash.resumeHint"),
+              );
+            } catch {
+              pushSys(t("slash.compactFailed"));
+            }
+          })();
+        } else {
+          pushSys(t("slash.unknown"));
+        }
+        return;
+      }
+
+      const userMsg: ChatMessage = { id: uid(), role: "user", text: prompt, ts: Date.now() };
+      setMessages((prev) => [...prev, userMsg]);
+      setSentPulse(true);
+      window.setTimeout(() => setSentPulse(false), 320);
+      clearDraft();
+      if (inputRef.current) autoresize(inputRef.current);
+      // Pre-flight: don't show the thinking avatar if no provider is
+      // actually configured — that was showing a fake "working" state.
+      // A bot with its own provider_id counts as configured when that
+      // provider has a key.
+      try {
+        const h = await fetch(`${API_BASE}/api/health`).then((r) => (r.ok ? r.json() : null));
+        const botPid = activeBot?.provider_id ?? null;
+        let ok = h?.configured === true;
+        if (!ok && botPid) {
+          const p = await fetch(`${API_BASE}/api/providers`).then((r) => (r.ok ? r.json() : null));
+          const prov = (p?.providers ?? []).find((x: { id: string }) => x.id === botPid);
+          ok = !!prov?.has_key;
+        }
+        if (!ok) {
+          setNoProvider(true);
+          setError(t("chat.noProvider"));
+          return;
+        }
+      } catch { /* fall through — backend will report the real error */ }
+      setSending(true);
+      streamingId.current = null;
+      // Create the empty assistant message immediately so its avatar is
+      // visible — spinning gently with eyes on the (soon to stream) text.
+      // No separate "thinking" bubble (Grok style).
+      const streamId = uid();
+      streamingId.current = streamId;
+      setMessages((prev) => [...prev, { id: streamId, role: "assistant", text: "", ts: Date.now() }]);
+      setPhase("thinking");
+      // Thoughts timeline: record each distinct backend phase with its
+      // offset from turn start. Attached to the reply when it lands.
+      // Dedupe key includes the detail (e.g. tool name) so two different
+      // tool calls show as two steps instead of collapsing into one.
+      const turnStart = Date.now();
+      const steps: ThoughtStep[] = [];
+      const seenPhases = new Set<string>();
+      const onStatus = (st: { phase: string; detail?: string }) => {
+        // Avatar mood follows the turn phase.
+        if (st.phase === "token") setAvatarMood("speaking");
+        else if (st.phase === "tool_call" || st.phase === "searching") setAvatarMood("working");
+        else if (st.phase === "thinking" || st.phase === "reasoning") setAvatarMood("thinking");
+        else if (st.phase === "done") {
+          setAvatarMood("happy");
+          window.setTimeout(() => setAvatarMood("online"), 1200);
+        }
+        if (st.phase === "token" && st.detail) {
+          // Append the token to the pre-created streaming message.
+          const sid = streamingId.current;
+          if (!sid) return;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === sid && m.role === "assistant"
+                ? { ...m, text: m.text + (st.detail ?? "") }
+                : m
+            )
+          );
+          return;
+        }
+        setPhase(st.phase);
+        const key = `${st.phase} ${st.detail ?? ""}`;
+        if (!seenPhases.has(key)) {
+          seenPhases.add(key);
+          const step: ThoughtStep = {
+            phase: st.phase,
+            atMs: Date.now() - turnStart,
+            detail: st.detail,
+          };
+          steps.push(step);
+          setLiveSteps((prev) => [...prev, step]);
+        }
+      };
+      // Seed with the initial thinking phase so the timeline is never empty.
+      onStatus({ phase: "thinking" });
+
+      try {
+        const req: ChatRequest = { prompt };
+        // Send the active session variant (for /new and /resume) so the
+        // backend persists history to the right session.
+        if (sessionIdForBot) req.session_id = sessionIdForBot;
+        if (activeBot) req.bot_id = activeBot.id;
+        const res = await postChat(req, onStatus);
+
+        // If tokens were streamed live, the message already exists —
+        // just attach the thoughts metadata instead of duplicating.
+        const wasStreaming = streamingId.current !== null;
+        if (wasStreaming) {
+          const sid = streamingId.current;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === sid
+                ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart }
+                : m,
+            ),
+          );
+          setTypingId(sid);
+        } else {
+          const reply: ChatMessage = {
+            id: uid(),
+            role: "assistant",
+            text: res.reply,
+            ts: Date.now(),
+            thoughts: steps,
+            turnMs: Date.now() - turnStart,
+          };
+          setMessages((prev) => [...prev, reply]);
+          setTypingId(reply.id); // start the typewriter reveal animation
+        }
+        setLastStrategy(
+          (["auto", "react", "dag", "mass"] as const).includes(res.strategy as Strategy)
+            ? (res.strategy as Strategy)
+            : null,
+        );
+        setNoProvider(false); // a reply proves a provider is configured
+        // Notify (sound + browser notification) when the bot finishes.
+        notifyTaskComplete(activeBot ? activeBot.name : "Boom", t("chat.replyDoneNotify"));
+      } catch (err) {
+        // Remove the pre-created empty streaming message on failure.
+        const sid = streamingId.current;
+        if (sid) {
+          setMessages((prev) => prev.filter((m) => m.id !== sid));
+          streamingId.current = null;
+        }
+        if (isProviderNotConfiguredError(err)) {
+          // The backend is up but no AI provider key is configured (HTTP 503
+          // "agent brain not configured"). Show the gentle inline prompt
+          // instead of the scary backend-unreachable error card.
+          setNoProvider(true);
+        } else {
+          setError(err instanceof Error ? err.message : "Request failed");
+        }
+      } finally {
+        setSending(false);
+        setPhase(null);
+        setLiveSteps([]);
+      }
+    },
+    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t]
+  );
+
+  const retryLast = useCallback(() => {
+    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+    if (lastUser) void send(lastUser.text);
+  }, [messages, send]);
+
+  /**
+   * Regenerate the latest assistant reply: drop it (and anything after the
+   * last user message), then re-send the same prompt.
+   */
+  const regenerate = useCallback(() => {
+    if (sending) return;
+    const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
+    if (lastUserIdx < 0) return;
+    const prompt = messages[lastUserIdx].text;
+    setMessages((prev) => {
+      const idx = prev.map((m) => m.role).lastIndexOf("user");
+      return idx < 0 ? prev : prev.slice(0, idx + 1);
+    });
+    void send(prompt);
+  }, [messages, sending, send]);
+
+  const copyText = useCallback(async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback for non-secure contexts (same approach as MessageParts).
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiedId(id);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedId(null), COPY_FEEDBACK_MS);
+  }, []);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInput(e.target.value);
+    autoresize(e.target);
+  };
+
+  // `lastStrategy` is still tracked (set in `send`) but the team-chat
+  // header is minimal — no strategy badge rendered. Read here to keep the
+  // state intentionally alive for future use / debugging.
+  void lastStrategy;
+  // `onTogglePanel` kept for prop compatibility only (no toggle button in
+  // the team-chat header); `botMenuOpen` state is driven by switchBot only.
+  void onTogglePanel;
+
+  const canSend = !sending && input.trim().length > 0;
+
+  // Id of the newest assistant message — the only one that gets Regenerate.
+  const lastAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") return messages[i].id;
+    }
+    return null;
+  }, [messages]);
+
+  return (
+    <section className="chat-view" aria-label={t("chat.chatLabel")}>
+      {/* Team-chat header: avatar + bot name + Online status.
+          No bot-picker dropdown (sidebar owns selection via onBotApi),
+          no panel toggle button. */}
+      <header className="tc-header">
+        {activeBot ? (
+          <BotAvatar
+            botId={activeBot.id} avatarVariant={activeBot.avatar_variant}
+            name={activeBot.name}
+            emoji={activeBot.avatar_emoji}
+            size={32}
+            status={sending ? avatarMood : "online"}
+          />
+        ) : (
+          <BoomiAvatar size={32} alt={t("chat.boomiAvatarAlt")} />
+        )}
+        <div className="tc-header-meta">
+          <div className="tc-header-name">{activeBot ? activeBot.name : "Boomi"}</div>
+          {botError && (
+            <span className="tc-header-note" role="alert" title={botError}>
+              · {t("chat.botsUnavailable")}
+            </span>
+          )}
+        </div>
+      </header>
+
+      <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
+      <div className="gc-column">
+        {/* History loading: bubble-shaped skeletons. */}
+        { loadingHistory && messages.length === 0 && (
+          <div role="status" aria-busy="true" aria-label={t("chat.loadingHistory")}>
+            {HISTORY_SKELETON_WIDTHS.map((w, i) => (
+              <div key={i} className={`gc-skel-row ${i % 2 ? "gc-skel-row-user" : "gc-skel-row-bot"}`} aria-hidden="true" style={{ marginBottom: 20 }}>
+                <Skeleton width={w} height={i % 3 === 2 ? 72 : 48} style={{ borderRadius: 22 }} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {messages.length === 0 && !sending && !loadingHistory && (
+          <div className="flex-1" />
+        )}
+
+        {messages.map((msg) => {
+          const isTyping = msg.id === typingId;
+          const copied = copiedId === msg.id;
+          const isUser = msg.role === "user";
+          const ts = formatSmartTime(msg.ts);
+          const fullTs = formatFullTime(msg.ts);
+          return (
+            <div key={msg.id} className={`gc-row ${isUser ? "gc-row-user" : "gc-row-bot"}`}>
+              {/* Bot avatar on the left (iMessage/Grok style). */}
+              {!isUser && (
+                <div className="gc-avatar" aria-hidden="true">
+                  {isTyping ? (
+                    <BoomiAvatar size={34} status="thinking" alt={t("chat.boomiTypingAlt")} />
+                  ) : activeBot ? (
+                    <BotAvatar
+                      botId={activeBot.id} avatarVariant={activeBot.avatar_variant}
+                      name={activeBot.name}
+                      emoji={activeBot.avatar_emoji}
+                      size={34}
+                      status={isTyping ? (avatarMood === "speaking" ? "streaming" : avatarMood) : "online"}
+                    />
+                  ) : (
+                    <BoomiAvatar size={34} alt={t("chat.boomiAvatarAlt")} />
+                  )}
+                </div>
+              )}
+              <div className="gc-main">
+                {/* Grok-style Thoughts: collapsible reasoning timeline. */}
+                {!isUser && msg.thoughts && msg.thoughts.length > 0 && !isTyping && (
+                  <Thoughts steps={msg.thoughts} turnMs={msg.turnMs} />
+                )}
+                <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
+                  {isTyping ? (
+                    <TypingText text={msg.text} wordsShown={revealedWords} />
+                  ) : (
+                    <MessageBubble message={msg} />
+                  )}
+                </div>
+                <div className="gc-meta">
+                  {ts && (
+                    <span className="gc-time" title={fullTs}>
+                      {ts}
+                    </span>
+                  )}
+                  <div className="gc-actions" role="toolbar" aria-label={t("chat.messageActions")}>
+                    <button
+                      type="button"
+                      className={`gc-action-btn${copied ? " is-copied" : ""}`}
+                      onClick={() => void copyText(msg.id, msg.text)}
+                      aria-label={copied ? t("chat.copiedMessage") : t("chat.copyMessage")}
+                      title={copied ? t("chat.copied") : t("chat.copy")}
+                    >
+                      {copied ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                    {msg.role === "assistant" && msg.id === lastAssistantId && !isTyping && (
+                      <button
+                        type="button"
+                        className="gc-action-btn"
+                        onClick={regenerate}
+                        disabled={sending}
+                        aria-label={t("chat.regenerateReply")}
+                        title={t("chat.regenerate")}
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {/* No separate thinking row — the streaming message's own avatar
+            spins gently and its eyes track the text (Grok style). */}
+
+        {noProvider && (
+          <div className="gc-card" role="status">
+            <KeyRound size={16} aria-hidden="true" style={{ color: "var(--muted)", flexShrink: 0 }} />
+            <p className="gc-card-text">
+              {t("chat.noProviderDesc")}
+            </p>
+            {onOpenSettings && (
+              <button
+                type="button"
+                className="gc-card-btn"
+                onClick={onOpenSettings}
+              >
+                {t("chat.openSettings")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="gc-card-dismiss"
+              onClick={() => setNoProvider(false)}
+              aria-label={t("chat.dismissNotification")}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="gc-card gc-card-error" role="alert">
+            <p className="gc-card-text">{error}</p>
+            <button type="button" className="gc-card-btn" onClick={retryLast} disabled={sending}>
+              <RotateCcw size={14} /> {t("chat.retry")}
+            </button>
+          </div>
+        )}
+
+        {/* Scroll sentinel: smooth auto-scroll target (see scrollToBottomSmooth). */}
+        <div ref={bottomRef} aria-hidden="true" />
+      </div>
+      </div>
+
+      {/* Slim "replying…" strip above the composer while waiting. Hidden once
+          the live phase indicator (BotThinking + Thoughts timeline) is showing,
+          otherwise the same "reasoning…" status appears three times at once. */}
+      {sending && !phase && (
+        <div className="gc-sending" role="status" aria-live="polite">
+          <span className="gc-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span>{phase ? `${phase}…` : t("chat.replying")}</span>
+        </div>
+      )}
+
+      <div className="gc-composer-wrap">
+        <div className="gc-composer-inner">
+          <form
+            className={`gc-composer${sentPulse ? " gc-sent" : ""}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            <ComposerMenuWithPill />
+            <div className="gc-input-wrap">
+              <textarea
+              ref={inputRef}
+              className={`gc-input${rotatingPh.fading ? " ph-fade" : ""}`}
+              rows={1}
+              value={input}
+              onChange={handleInput}
+              onKeyDown={handleKeyDown}
+              placeholder={sending ? t("chat.replying") : rotatingPh.text || t("chat.placeholder")}
+              disabled={sending}
+              aria-label={t("chat.messageInput")}
+            />
+            </div>
+            <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
+              <SendHorizonal size={17} />
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  );
+}

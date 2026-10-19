@@ -1,0 +1,965 @@
+//! Bot-group routes (multi-bot chat rooms):
+//! `GET`/`POST /api/bot-groups`, `GET`/`DELETE /api/bot-groups/{id}`,
+//! `POST /api/bot-groups/{id}/bots`, `DELETE /api/bot-groups/{id}/bots/{bot_id}`,
+//! `POST /api/bot-groups/{id}/message`.
+//!
+//! The message endpoint fans a message out to every bot in the group (except
+//! the sender): each bot generates its reply through the real harness turn,
+//! in group order, and every message — the incoming one and each reply — is
+//! persisted to the group's log. Replies are never faked: an unconfigured
+//! harness answers 503, a busy agent 429, a failed turn 500.
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde_json::{json, Value};
+
+use super::super::{
+    normalize_str_list,
+    state::{AppState, Bot, BotGroup, TurnRequest},
+    ApiError, JsonBody, StorageError,
+};
+use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
+use crate::groups::{
+    chief_system_prompt, parse_handoffs, resolve_handoff_target, roster_line,
+    specialist_group_prompt, strip_handoff_lines,
+};
+use crate::groups::dm::{
+    dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
+    DM_CONTEXT,
+};
+use crate::server::TurnError;
+use std::sync::Arc;
+
+fn storage_error(e: StorageError) -> ApiError {
+    match e {
+        StorageError::NotFound(msg) => ApiError::not_found(msg),
+        StorageError::Invalid(msg) => ApiError::bad_request(msg),
+        StorageError::Internal(_) => {
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "bot group storage failed")
+        }
+    }
+}
+
+fn turn_error(e: TurnError) -> ApiError {
+    match e {
+        TurnError::NotConfigured => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            NOT_CONFIGURED_MESSAGE,
+        ),
+        TurnError::Failed(msg) => {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                friendly_turn_error(&msg),
+            )
+        }
+    }
+}
+
+/// `POST /api/bot-groups` — body `{name, bot_ids?}` → 201 `{ok: true, group}`.
+/// Blank name → 400 `"name is required"`; unknown bot id → 404
+/// `"unknown bot_id: '...'"`.
+pub async fn create_bot_group(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let name = match body.get("name").and_then(|v| v.as_str()) {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => return Err(ApiError::bad_request("name is required")),
+    };
+    let bot_ids = match body.get("bot_ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => normalize_str_list(v, "bot_ids").map_err(ApiError::bad_request)?,
+    };
+    match state.storage.create_bot_group(&name, bot_ids) {
+        Ok(group) => Ok((StatusCode::CREATED, Json(json!({ "ok": true, "group": group })))),
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
+/// `GET /api/bot-groups` → `{groups, count}`.
+pub async fn list_bot_groups(State(state): State<AppState>) -> Json<Value> {
+    let groups = state.storage.list_bot_groups();
+    Json(json!({ "groups": groups, "count": groups.len() }))
+}
+
+/// `GET /api/bot-groups/{id}` → 200 `{ok: true, group, messages}`;
+/// missing → 404.
+pub async fn get_bot_group(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let group = state
+        .storage
+        .get_bot_group(&group_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot group not found: '{group_id}'")))?;
+    let messages = state.storage.list_bot_group_messages(&group_id);
+    Ok(Json(json!({ "ok": true, "group": group, "messages": messages })))
+}
+
+/// `DELETE /api/bot-groups/{id}` → 200 `{ok: true}` (also deletes the
+/// group's messages); missing → 404.
+pub async fn delete_bot_group(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !state.storage.delete_bot_group(&group_id) {
+        return Err(ApiError::not_found(format!(
+            "bot group not found: '{group_id}'"
+        )));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `POST /api/bot-groups/{id}/bots` — body `{bot_id}` → 200
+/// `{ok: true, group}`. Missing group → 404, unknown bot → 404,
+/// missing `bot_id` → 400. Adding a bot that is already a member is a
+/// no-op success.
+pub async fn add_bot_to_group(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let bot_id = match body.get("bot_id").and_then(|v| v.as_str()) {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => return Err(ApiError::bad_request("bot_id is required")),
+    };
+    match state.storage.add_bot_to_group(&group_id, &bot_id) {
+        Ok(group) => Ok(Json(json!({ "ok": true, "group": group }))),
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
+/// `DELETE /api/bot-groups/{id}/bots/{bot_id}` → 200 `{ok: true, group}`.
+/// Missing group → 404; bot not a member → 404.
+pub async fn remove_bot_from_group(
+    State(state): State<AppState>,
+    Path((group_id, bot_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    match state.storage.remove_bot_from_group(&group_id, &bot_id) {
+        Ok(group) => Ok(Json(json!({ "ok": true, "group": group }))),
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
+/// Run one harness turn as `bot` inside `group_id`, with an (already
+/// augmented) system prompt. Uses the per-bot-per-group session
+/// `botmsg_<group>_<bot>` so each bot keeps isolated memory.
+async fn run_group_bot_turn(
+    state: &AppState,
+    group_id: &str,
+    bot: &Bot,
+    prompt: String,
+    system_prompt: Option<String>,
+) -> Result<String, ApiError> {
+    let (_, tools) = resolve_bot_context(state, Some(&bot.id))?;
+    let session_id = format!("botmsg_{group_id}_{}", bot.id);
+    state.storage.touch_session(&session_id);
+    let req = TurnRequest {
+        prompt,
+        strategy: "auto".to_string(),
+        session_id,
+        system_prompt,
+        tools,
+        progress: None,
+            provider_override: None,
+    };
+    state
+        .harness
+        .run_turn(req)
+        .await
+        .map(|r| r.reply)
+        .map_err(turn_error)
+}
+
+/// Build the member roster text for prompts: one line per bot with its
+/// role description, marking the chief.
+fn build_roster(state: &AppState, group: &BotGroup, chief_id: &str) -> String {
+    group
+        .bot_ids
+        .iter()
+        .filter_map(|id| state.storage.get_bot(id))
+        .map(|b| roster_line(&b.id, &b.name, &b.description, b.id == chief_id))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Persist a bot reply to the group's log and return its JSON shape.
+fn persist_reply(
+    state: &AppState,
+    group_id: &str,
+    bot: &Bot,
+    text: &str,
+) -> Result<Value, ApiError> {
+    state
+        .storage
+        .add_bot_group_message(group_id, &bot.id, &bot.name, text)
+        .map_err(storage_error)?;
+    Ok(json!({
+        "bot_id": bot.id,
+        "bot_name": bot.name,
+        "reply": text,
+    }))
+}
+
+/// Run one harness turn as `bot` with an explicit session id, with an
+/// (already augmented) system prompt. Used for DM recipient turns where the
+/// session is `botmsg_<group>_<bot>` (group DM) or `botmsg_dm_<bot>`
+/// (global DM) — each bot keeps isolated memory per conversation.
+async fn run_dm_bot_turn(
+    state: &AppState,
+    session_id: &str,
+    bot: &Bot,
+    prompt: String,
+    system_prompt: Option<String>,
+) -> Result<String, ApiError> {
+    let (_, tools) = resolve_bot_context(state, Some(&bot.id))?;
+    state.storage.touch_session(session_id);
+    let req = TurnRequest {
+        prompt,
+        strategy: "auto".to_string(),
+        session_id: session_id.to_string(),
+        system_prompt,
+        tools,
+        progress: None,
+            provider_override: None,
+    };
+    state
+        .harness
+        .run_turn(req)
+        .await
+        .map(|r| r.reply)
+        .map_err(turn_error)
+}
+
+/// `DmExecutor` implementation: resolves the target, validates the DM
+/// (depth / ping-pong / specificity), persists the DM row, runs the
+/// recipient's turn with the strict DM prompt, and stores the outcome.
+///
+/// Multi-group scoping (xAI Grok Bot parity):
+/// - The target is resolved against ALL bots (DMs are bot-to-bot, not
+///   group-bound).
+/// - When the recipient shares the initiating group, the DM is a *group
+///   DM*: `group_id` is set, the handoff is logged to that group's
+///   transcript (visible by design), and the recipient gets group context.
+/// - Otherwise it's a *global DM*: `group_id` is `None`, no transcript
+///   logging — it surfaces in the DM inbox only.
+///
+/// The recipient's turn runs inside a nested `DM_CONTEXT` (depth+1,
+/// extended chain) so chained DMs keep working — until the depth cap.
+struct GroupDmExecutor {
+    state: AppState,
+}
+
+/// Marker `bot_id` for DM handoff events in the group transcript.
+/// The frontend renders these collapsed ("🤖 A ↔ B đang phối hợp...").
+pub const DM_TRANSCRIPT_MARKER: &str = "__dm__";
+
+#[async_trait::async_trait]
+impl DmExecutor for GroupDmExecutor {
+    async fn send_dm(
+        &self,
+        ctx: &DmContext,
+        to_bot_name: &str,
+        task: &str,
+        context: &str,
+    ) -> Result<String, String> {
+        // 0. Admin kill switch: "Messaging Between Bots" (default ON).
+        if !self.state.storage.messaging_between_bots() {
+            return Err(
+                "Bot-to-bot messaging is disabled by the admin \
+                 (\"Messaging Between Bots\" is OFF). Do the task yourself."
+                    .to_string(),
+            );
+        }
+
+        // 1. Resolve the target against ALL bots (DMs are not group-bound).
+        let all_bots = self.state.storage.list_bots();
+        let global_roster: Vec<(String, String)> = all_bots
+            .iter()
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect();
+        let to_bot_id = resolve_handoff_target(to_bot_name, &global_roster).ok_or_else(|| {
+            format!(
+                "Unknown bot '@{to_bot_name}'. Available bots: {}",
+                global_roster
+                    .iter()
+                    .map(|(_, n)| format!("@{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        let to_bot = self
+            .state
+            .storage
+            .get_bot(&to_bot_id)
+            .ok_or_else(|| format!("bot '{to_bot_id}' does not exist"))?;
+        let to_bot_name_real = to_bot.name.clone();
+
+        // 2. Validate (depth, ping-pong, self-DM, specificity, context cap).
+        let context_capped =
+            validate_dm_request(ctx, &to_bot_id, task, context).map_err(|e| e.to_string())?;
+
+        // 3. Multi-group scoping: does the recipient share the initiating group?
+        //    - Yes → group DM: log the handoff to that transcript.
+        //    - No  → global DM: group_id = None, inbox only.
+        let dm_group_id: Option<String> = match &ctx.group_id {
+            Some(gid) => {
+                let group = self.state.storage.get_bot_group(gid);
+                match group {
+                    Some(g) if g.bot_ids.iter().any(|id| id == &to_bot_id) => Some(gid.clone()),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        // 4. Persist the DM as pending BEFORE running the turn, so even a
+        //    crash leaves a trace.
+        let dm_depth = ctx.depth + 1;
+        let dm = self
+            .state
+            .storage
+            .create_bot_dm(
+                dm_group_id.as_deref(),
+                &ctx.from_bot_id,
+                &ctx.from_bot_name,
+                &to_bot_id,
+                &to_bot_name_real,
+                task.trim(),
+                &context_capped,
+                dm_depth,
+                ctx.reply_to_msg_id.as_deref(),
+            )
+            .map_err(|e| format!("failed to persist DM: {e:?}"))?;
+
+        // 5. Visible handoff (xAI: "You can see the handoff in the conversation").
+        //    Group DMs get a collapsed marker in the transcript; global DMs don't.
+        if let Some(gid) = &dm_group_id {
+            let task_preview: String = task.trim().chars().take(120).collect();
+            // The `[dm:<id>]` prefix lets the frontend fetch the full DM
+            // record (task / reply / status) when the user expands the card.
+            let _ = self.state.storage.add_bot_group_message(
+                gid,
+                DM_TRANSCRIPT_MARKER,
+                &format!("🤖 {} → {}", ctx.from_bot_name, to_bot_name_real),
+                &format!("[dm:{}] 💬 Private DM (depth {dm_depth}): {task_preview}", dm.id),
+            );
+        }
+
+        // 6. Build the recipient's turn.
+        //    Group DM → group roster + group session; global → all-bots roster.
+        let roster_text = if let Some(gid) = &dm_group_id {
+            let g = self.state.storage.get_bot_group(gid);
+            match g {
+                Some(group) => {
+                    let chief = crate::storage::BotGroupStore::effective_chief(&group)
+                        .unwrap_or_default();
+                    group
+                        .bot_ids
+                        .iter()
+                        .filter_map(|id| self.state.storage.get_bot(id))
+                        .map(|b| roster_line(&b.id, &b.name, &b.description, b.id == chief))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+                None => String::new(),
+            }
+        } else {
+            all_bots
+                .iter()
+                .map(|b| roster_line(&b.id, &b.name, &b.description, false))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id))
+            .map_err(|e| format!("cannot resolve bot context: {e:?}"))?;
+        let dm_system = format!(
+            "{}\n\n---\nTEAM ROSTER (for dm_bot, if you must delegate further):\n{}\n\n{}",
+            base_prompt.as_deref().unwrap_or(""),
+            roster_text,
+            crate::groups::dm::dm_tool_instructions(),
+        );
+        // Multilingual: reply in the task's language.
+        let lang = crate::server::language::resolve_language(task, None);
+        let lang_rule = crate::server::language::language_directive(lang.as_deref());
+        let prompt = format!(
+            "{}\n\n{}",
+            dm_recipient_prompt(
+                &ctx.from_bot_name,
+                task.trim(),
+                &context_capped,
+                dm_depth
+            ),
+            lang_rule,
+        );
+
+        // 7. Run the recipient's turn inside a nested DM context.
+        //    Session: per-group for group DMs, per-bot DM session for global.
+        let session_id = match &dm_group_id {
+            Some(gid) => format!("botmsg_{gid}_{to_bot_id}"),
+            None => format!("botmsg_dm_{to_bot_id}"),
+        };
+        let mut chain = ctx.chain.clone();
+        chain.push(to_bot_id.clone());
+        let nested_ctx = DmContext {
+            group_id: dm_group_id.clone(),
+            from_bot_id: to_bot_id.clone(),
+            from_bot_name: to_bot_name_real.clone(),
+            depth: dm_depth,
+            chain,
+            reply_to_msg_id: ctx.reply_to_msg_id.clone(),
+            executor: ctx.executor.clone(),
+        };
+        let turn_result = DM_CONTEXT
+            .scope(
+                nested_ctx,
+                run_dm_bot_turn(
+                    &self.state,
+                    &session_id,
+                    &to_bot,
+                    prompt,
+                    Some(dm_system),
+                ),
+            )
+            .await;
+
+        // 8. Persist the outcome and return.
+        match turn_result {
+            Ok(reply) => {
+                let visible = strip_handoff_lines(&reply);
+                let _ = self.state.storage.resolve_bot_dm(
+                    &dm.id,
+                    Some(&visible),
+                    DmStatus::Replied,
+                );
+                Ok(visible)
+            }
+            Err(e) => {
+                let reason = format!("{e:?}");
+                let _ = self.state.storage.resolve_bot_dm(
+                    &dm.id,
+                    Some(&reason),
+                    DmStatus::Failed,
+                );
+                Err(format!(
+                    "@{to_bot_name_real} failed to reply: {reason}. \
+                     Continue without their help or try a different approach."
+                ))
+            }
+        }
+    }
+}
+
+/// Build the `DmContext` + executor for a group turn, then run `f` inside
+/// its scope. Every group turn (chief triage, specialist, mention, fan-out)
+/// goes through here so `dm_bot` is always available with correct guards.
+async fn with_dm_scope<F, T>(
+    state: &AppState,
+    group: &BotGroup,
+    from_bot_id: &str,
+    from_bot_name: &str,
+    reply_to_msg_id: Option<String>,
+    f: F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let executor = Arc::new(GroupDmExecutor {
+        state: state.clone(),
+    });
+    // The chain starts with the sender: ping-pong detection needs it.
+    let ctx = DmContext {
+        group_id: Some(group.id.clone()),
+        from_bot_id: from_bot_id.to_string(),
+        from_bot_name: from_bot_name.to_string(),
+        depth: 0,
+        chain: vec![from_bot_id.to_string()],
+        reply_to_msg_id,
+        executor,
+    };
+    DM_CONTEXT.scope(ctx, f).await
+}
+
+/// Invoke a handoff target: run the specialist's turn on `task`, persist
+/// the stripped reply, and return `(reply_json, nested_handoffs)`.
+/// Nested handoffs are parsed but NOT auto-executed (one level only —
+/// prevents infinite delegation loops).
+async fn invoke_handoff(
+    state: &AppState,
+    group: &BotGroup,
+    chief_id: &str,
+    target_bot_id: &str,
+    task: &str,
+    sender_name: &str,
+) -> Result<(Value, Vec<crate::groups::Handoff>), ApiError> {
+    let bot = state
+        .storage
+        .get_bot(target_bot_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_bot_id}'")))?;
+    let roster = build_roster(state, group, chief_id);
+    let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id))?;
+    let system_prompt = Some(specialist_group_prompt(
+        &bot.name,
+        &group.name,
+        &roster,
+        base_prompt.as_deref().unwrap_or(""),
+    ));
+    let prompt = format!(
+        "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
+    );
+    let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt).await
+    })
+    .await?;
+    let nested = parse_handoffs(&raw);
+    let visible = strip_handoff_lines(&raw);
+    let reply_json = persist_reply(state, &group.id, &bot, &visible)?;
+    Ok((reply_json, nested))
+}
+
+/// `POST /api/bot-groups/{id}/message` — body `{text, from_bot_id?}`.
+///
+/// **Mention flow** (user message containing `@botname`): each tagged bot
+/// replies directly to the user, in mention order — no chief triage
+/// (Grok Bot / Discord style).
+///
+/// **Chief-of-Staff flow** (user message, no `from_bot_id`, no mentions):
+/// 1. The chief triages the request with the full team roster.
+/// 2. The chief either answers directly or delegates via
+///    `[HANDOFF:@name] task` directives.
+/// 3. Each delegated specialist runs a real harness turn; its reply is
+///    persisted and returned.
+/// 4. When specialists were involved, the chief synthesizes one final
+///    answer from their results.
+///
+/// **Fan-out flow** (a bot sent the message): every other member replies
+/// in group order (legacy behavior), each with the team roster in context
+/// so they can hand off via `[HANDOFF:@name]` (one level deep).
+///
+/// Body `{text, from_bot_id?}` → 200 `{ok: true, replies: [...],
+/// chief_reply?}`. Blank `text` → 400, unknown group/sender → 404, no LLM
+/// provider → 503, agent busy → 429, failed turn → 500. Replies are never
+/// faked.
+pub async fn post_group_message(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let text = match body.get("text").and_then(|v| v.as_str()) {
+        Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => return Err(ApiError::bad_request("text is required")),
+    };
+    let group = state
+        .storage
+        .get_bot_group(&group_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot group not found: '{group_id}'")))?;
+    let from_bot_id: Option<String> = match body.get("from_bot_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err(ApiError::bad_request("from_bot_id must be a string")),
+    };
+    // Validate the sender up front; an unknown bot id is a 404 even when
+    // it is not a group member (the sender may be an external bot).
+    let (sender_id, sender_name) = match &from_bot_id {
+        Some(id) => {
+            let bot = state
+                .storage
+                .get_bot(id)
+                .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{id}'")))?;
+            (id.clone(), bot.name.clone())
+        }
+        None => (String::new(), "user".to_string()),
+    };
+
+    if !state.harness.is_configured() {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            NOT_CONFIGURED_MESSAGE,
+        ));
+    }
+    // Serialize against other turns: a second concurrent request gets 429.
+    let _guard = state
+        .turn
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
+
+    // Persist the incoming message now that the turn is actually running.
+    state
+        .storage
+        .add_bot_group_message(&group.id, &sender_id, &sender_name, &text)
+        .map_err(storage_error)?;
+
+    if from_bot_id.is_none() {
+        // Direct @mentions bypass chief triage: the tagged bots reply
+        // straight to the user (Grok Bot / Discord style). Unknown @names
+        // are ignored — the chief handles the message normally instead.
+        let roster_pairs: Vec<(String, String)> = group
+            .bot_ids
+            .iter()
+            .filter_map(|id| state.storage.get_bot(id))
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect();
+        let mentioned = crate::groups::parse_mentions(&text, &roster_pairs);
+        if !mentioned.is_empty() {
+            let resp = mentioned_flow(&state, &group, &text, &mentioned).await?;
+            drop(_guard);
+            return Ok(Json(resp));
+        }
+        let resp = chief_triage_flow(&state, &group, &text).await?;
+        drop(_guard);
+        return Ok(Json(resp));
+    }
+
+    // Legacy fan-out: a member bot spoke; every other member replies in
+    // group order, each seeing the roster so it can hand off.
+    let chief_id = crate::storage::BotGroupStore::effective_chief(&group).unwrap_or_default();
+    let roster = build_roster(&state, &group, &chief_id);
+    let mut replies = Vec::new();
+    for bot_id in group.bot_ids.iter().filter(|id| Some(*id) != from_bot_id.as_ref()) {
+        let bot = state
+            .storage
+            .get_bot(bot_id)
+            .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{bot_id}'")))?;
+        let (base_prompt, _) = resolve_bot_context(&state, Some(bot_id))?;
+        let system_prompt = Some(specialist_group_prompt(
+            &bot.name,
+            &group.name,
+            &roster,
+            base_prompt.as_deref().unwrap_or(""),
+        ));
+        // Multilingual: resolve reply language (text detection; no metadata for group)
+        let lang = crate::server::language::resolve_language(&text, None);
+        let lang_rule = crate::server::language::language_directive(lang.as_deref());
+        let prompt = format!(
+            "You are chatting in the group \"{}\". {} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{}\n\n{}",
+            group.name, sender_name, text, PERSONALITY_RULE, lang_rule
+        );
+        let raw = with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
+            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt).await
+        })
+        .await?;
+        // One level of handoff: a replier may delegate to a teammate.
+        let handoffs = parse_handoffs(&raw);
+        let visible = strip_handoff_lines(&raw);
+        replies.push(persist_reply(&state, &group.id, &bot, &visible)?);
+        let roster_pairs: Vec<(String, String)> = group
+            .bot_ids
+            .iter()
+            .filter_map(|id| state.storage.get_bot(id))
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect();
+        for h in handoffs {
+            if let Some(target_id) =
+                resolve_handoff_target(&h.target_name, &roster_pairs)
+            {
+                if target_id == bot.id {
+                    continue; // never hand off to yourself
+                }
+                let (rj, _) =
+                    invoke_handoff(&state, &group, &chief_id, &target_id, &h.task, &bot.name)
+                        .await?;
+                replies.push(rj);
+            }
+        }
+    }
+    drop(_guard);
+    Ok(Json(json!({ "ok": true, "replies": replies })))
+}
+
+/// Direct-mention flow: the user tagged one or more bots with `@name`.
+/// Each mentioned bot replies straight to the user (no chief triage —
+/// Grok Bot / Discord style: "@ one Bot when that teammate owns the
+/// request"). Replies come back in mention order.
+async fn mentioned_flow(
+    state: &AppState,
+    group: &BotGroup,
+    text: &str,
+    mentioned_ids: &[String],
+) -> Result<Value, ApiError> {
+    use crate::storage::BotGroupStore;
+
+    let chief_id = BotGroupStore::effective_chief(group).unwrap_or_default();
+    let roster = build_roster(state, group, &chief_id);
+    let mut replies = Vec::new();
+    for target_id in mentioned_ids {
+        let bot = state
+            .storage
+            .get_bot(target_id)
+            .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_id}'")))?;
+        let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id))?;
+        let system_prompt = Some(crate::groups::specialist_group_prompt(
+            &bot.name,
+            &group.name,
+            &roster,
+            base_prompt.as_deref().unwrap_or(""),
+        ));
+        // Multilingual: resolve reply language (text detection; no metadata for group)
+        let lang = crate::server::language::resolve_language(&text, None);
+        let lang_rule = crate::server::language::language_directive(lang.as_deref());
+        let prompt = format!(
+            "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
+            group.name, bot.name, text, PERSONALITY_RULE, lang_rule
+        );
+        let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt).await
+        })
+        .await?;
+        // A mentioned bot may still hand off to a teammate (one level).
+        let handoffs = crate::groups::parse_handoffs(&raw);
+        let visible = crate::groups::strip_handoff_lines(&raw);
+        replies.push(persist_reply(state, &group.id, &bot, &visible)?);
+        let roster_pairs: Vec<(String, String)> = group
+            .bot_ids
+            .iter()
+            .filter_map(|id| state.storage.get_bot(id))
+            .map(|b| (b.id.clone(), b.name.clone()))
+            .collect();
+        for h in handoffs {
+            if let Some(handoff_id) =
+                crate::groups::resolve_handoff_target(&h.target_name, &roster_pairs)
+            {
+                if handoff_id == bot.id || mentioned_ids.contains(&handoff_id) {
+                    continue; // never hand off to yourself or an already-replying bot
+                }
+                let (rj, _) =
+                    invoke_handoff(state, group, &chief_id, &handoff_id, &h.task, &bot.name)
+                        .await?;
+                replies.push(rj);
+            }
+        }
+    }
+    Ok(json!({ "ok": true, "replies": replies, "mentioned": mentioned_ids }))
+}
+
+/// Chief-of-Staff triage for a user message:
+/// chief analyzes → delegates via handoffs → specialists run →
+/// chief synthesizes the final answer.
+async fn chief_triage_flow(
+    state: &AppState,
+    group: &BotGroup,
+    text: &str,
+) -> Result<Value, ApiError> {
+    use crate::storage::BotGroupStore;
+
+    let chief_id = BotGroupStore::effective_chief(group)
+        .ok_or_else(|| ApiError::bad_request("group has no bots to answer"))?;
+    let chief = state
+        .storage
+        .get_bot(&chief_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{chief_id}'")))?;
+    let roster = build_roster(state, group, &chief_id);
+    let roster_pairs: Vec<(String, String)> = group
+        .bot_ids
+        .iter()
+        .filter_map(|id| state.storage.get_bot(id))
+        .map(|b| (b.id.clone(), b.name.clone()))
+        .collect();
+
+    // 1. Chief triage turn.
+    let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id))?;
+    let chief_prompt = chief_system_prompt(
+        &chief.name,
+        &group.name,
+        &roster,
+        base_prompt.as_deref().unwrap_or(""),
+    );
+    let triage_raw = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+        run_group_bot_turn(
+            state,
+            &group.id,
+            &chief,
+            format!("The user says in group \"{}\":\n\n{}\n\nTriage this now.", group.name, text),
+            Some(chief_prompt),
+        )
+        .await
+    })
+    .await?;
+    let handoffs = parse_handoffs(&triage_raw);
+    let chief_visible = strip_handoff_lines(&triage_raw);
+
+    // 2. Delegate to specialists (dedupe targets, skip self-handoff).
+    let mut seen_targets = std::collections::HashSet::new();
+    let mut replies = Vec::new();
+    let mut specialist_results: Vec<(String, String)> = Vec::new();
+    for h in &handoffs {
+        let Some(target_id) = resolve_handoff_target(&h.target_name, &roster_pairs) else {
+            continue; // unknown @name — ignore rather than fail the turn
+        };
+        if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
+            continue;
+        }
+        let (rj, _nested) =
+            invoke_handoff(state, group, &chief_id, &target_id, &h.task, "user").await?;
+        if let (Some(name), Some(reply)) = (
+            rj.get("bot_name").and_then(|v| v.as_str()),
+            rj.get("reply").and_then(|v| v.as_str()),
+        ) {
+            specialist_results.push((name.to_string(), reply.to_string()));
+        }
+        replies.push(rj);
+    }
+
+    // 3. Final answer: synthesize when specialists ran, else the chief's
+    //    own (stripped) reply.
+    let final_answer = if specialist_results.is_empty() {
+        chief_visible.clone()
+    } else {
+        let results_text = specialist_results
+            .iter()
+            .map(|(name, reply)| format!("--- {name} ---\n{reply}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id))?;
+        let synth_prompt = format!(
+            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user: merge the results, resolve conflicts, keep it concise and in character. Do not mention handoffs or internal routing.",
+            group.name, text, results_text
+        );
+        with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+            run_group_bot_turn(
+                state,
+                &group.id,
+                &chief,
+                synth_prompt,
+                base_prompt,
+            )
+            .await
+        })
+        .await?
+    };
+    let _chief_json = persist_reply(state, &group.id, &chief, &final_answer)?;
+
+    Ok(json!({
+        "ok": true,
+        "chief_id": chief.id,
+        "chief_name": chief.name,
+        "chief_reply": final_answer,
+        "replies": replies,
+        "delegated": !specialist_results.is_empty(),
+    }))
+}
+
+/// `PUT /api/bot-groups/{id}/chief` — body `{bot_id}` → 200
+/// `{ok: true, group}`. Designates the Chief-of-Staff bot. Missing group →
+/// 404, unknown bot or non-member → 404, missing `bot_id` → 400.
+pub async fn set_group_chief(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let bot_id = match body.get("bot_id").and_then(|v| v.as_str()) {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => return Err(ApiError::bad_request("bot_id is required")),
+    };
+    match state.storage.set_group_chief(&group_id, &bot_id) {
+        Ok(group) => Ok(Json(json!({ "ok": true, "group": group }))),
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
+/// `POST /api/bot-groups/{id}/messages/{msg_id}/reactions` —
+/// body `{emoji}` → toggles the emoji reaction on the message and returns
+/// 200 `{ok: true, reactions: [...]}`. The message must belong to the
+/// group; unknown message → 404, blank emoji → 400. Single-user semantics:
+/// toggling an existing reaction removes it.
+pub async fn toggle_message_reaction(
+    State(state): State<AppState>,
+    Path((group_id, msg_id)): Path<(String, String)>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let emoji = match body.get("emoji").and_then(|v| v.as_str()) {
+        Some(e) if !e.trim().is_empty() => e.trim().to_string(),
+        _ => return Err(ApiError::bad_request("emoji is required")),
+    };
+    // Keep reactions small and safe: one grapheme-ish token, no control chars.
+    if emoji.chars().count() > 8 || emoji.chars().any(|c| c.is_control()) {
+        return Err(ApiError::bad_request("invalid emoji"));
+    }
+    // Verify the group exists first (unknown group → 404, not silent ok).
+    state
+        .storage
+        .get_bot_group(&group_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot group not found: '{group_id}'")))?;
+    // And that the message belongs to this group (no cross-group poking).
+    let messages = state.storage.list_bot_group_messages(&group_id);
+    if !messages.iter().any(|m| m.id == msg_id) {
+        return Err(ApiError::not_found(format!(
+            "message '{msg_id}' not found in group '{group_id}'"
+        )));
+    }
+    match state.storage.toggle_group_message_reaction(&msg_id, &emoji) {
+        Ok(reactions) => Ok(Json(json!({ "ok": true, "reactions": reactions }))),
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
+/// `GET /api/bot-groups/{id}/dms` → 200 `{ok: true, dms: [...]}`.
+/// Group DMs, oldest first. Missing group → 404.
+pub async fn list_group_dms(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .storage
+        .get_bot_group(&group_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot group not found: '{group_id}'")))?;
+    let dms = state.storage.list_bot_dms(&group_id);
+    Ok(Json(json!({ "ok": true, "dms": dms })))
+}
+
+/// `GET /api/bot-dms` → 200 `{ok: true, dms: [...]}`.
+/// Global DM inbox (DMs where the bots share no group), oldest first.
+pub async fn list_global_dms(State(state): State<AppState>) -> Json<Value> {
+    let dms = state.storage.list_global_dms();
+    Json(json!({ "ok": true, "dms": dms }))
+}
+
+/// `GET /api/settings/messaging-between-bots` →
+/// 200 `{ok: true, enabled: bool}`. Admin kill switch for bot-to-bot DMs
+/// (xAI Grok Bot parity). Default ON.
+pub async fn get_messaging_between_bots(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "enabled": state.storage.messaging_between_bots(),
+    }))
+}
+
+/// `PUT /api/settings/messaging-between-bots` — body `{enabled: bool}` →
+/// 200 `{ok: true, enabled}`. Toggles the admin kill switch. When OFF,
+/// the `dm_bot` tool is disabled.
+pub async fn set_messaging_between_bots(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let enabled = match body.get("enabled") {
+        Some(Value::Bool(b)) => *b,
+        _ => return Err(ApiError::bad_request("enabled must be a boolean")),
+    };
+    // Persist via kv. SqliteStorage reads `settings.messaging_between_bots`.
+    // For the trait object we go through a dedicated path: the storage
+    // backends expose this via their own APIs; here we use the kv store
+    // through a downcast-free approach — write via a settings helper.
+    set_messaging_between_bots_kv(&state, enabled)?;
+    Ok(Json(json!({ "ok": true, "enabled": enabled })))
+}
+
+/// Write the kill-switch value via the Storage trait.
+fn set_messaging_between_bots_kv(state: &AppState, enabled: bool) -> Result<(), ApiError> {
+    state
+        .storage
+        .set_messaging_between_bots(enabled)
+        .map_err(|e| match e {
+            StorageError::NotFound(msg) => ApiError::not_found(msg),
+            StorageError::Invalid(msg) => ApiError::bad_request(msg),
+            StorageError::Internal(_) => {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "storage failed")
+            }
+        })
+}
+
+
+#[cfg(test)]
+#[path = "bot_groups_tests.rs"]
+mod tests;

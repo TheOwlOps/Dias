@@ -1,0 +1,819 @@
+use super::*;
+use super::policy::normalize;
+use crate::harness::types::ToolResult;
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::Duration;
+
+// -- fakes ----------------------------------------------------------
+
+struct ScriptLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+}
+
+impl ScriptLlm {
+    fn new(responses: Vec<LlmResponse>) -> Arc<Self> {
+        Arc::new(Self { script: Mutex::new(responses.into()) })
+    }
+}
+
+#[async_trait]
+impl LlmClient for ScriptLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))
+    }
+}
+
+struct MapTools {
+    outputs: HashMap<String, String>,
+    delay_ms: u64,
+}
+
+#[async_trait]
+impl ToolExecutor for MapTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        if self.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+        }
+        let output = self
+            .outputs
+            .get(&call.name)
+            .cloned()
+            .unwrap_or_else(|| format!("ran {}", call.name));
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output,
+            is_error: false,
+        })
+    }
+}
+
+fn resp(content: &str, calls: Vec<ParsedToolCall>) -> LlmResponse {
+    let finish_reason = if calls.is_empty() { "stop" } else { "tool_calls" }.to_string();
+    LlmResponse {
+        content: content.into(),
+        thought: Some("thinking".into()),
+        tool_calls: calls,
+        usage: Some(super::super::types::Usage { input_tokens: 10, output_tokens: 5 }),
+        finish_reason,
+    }
+}
+
+fn tc(id: &str, name: &str, args: Value) -> ParsedToolCall {
+    ParsedToolCall { id: id.into(), name: name.into(), arguments: args, args_error: None }
+}
+
+fn schema(name: &str) -> ToolSchema {
+    ToolSchema { name: name.into(), description: format!("{name} tool"), parameters: json!({}) }
+}
+
+fn harness(script: Vec<LlmResponse>, tools: HashMap<String, String>) -> ReActLoop {
+    ReActLoop::new(
+        ScriptLlm::new(script),
+        Arc::new(MapTools { outputs: tools, delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("read_file"), schema("shell_run")],
+    )
+}
+
+fn tools_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+// -- loop behaviour ---------------------------------------------------
+
+#[tokio::test]
+async fn turn_without_tool_calls_returns_answer() {
+    let mut h = harness(vec![resp("hello there", vec![])], tools_map(&[]));
+    let r = h.run_turn("hi").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.final_answer, "hello there");
+    assert_eq!(r.stop_reason, "ok");
+    assert!(r.steps.is_empty());
+    assert_eq!(r.input_tokens, 10);
+    assert_eq!(r.output_tokens, 5);
+    // user + assistant messages recorded
+    assert_eq!(h.messages().len(), 2);
+}
+
+#[tokio::test]
+async fn tool_call_loop_feeds_observation_back() {
+    let mut h = harness(
+        vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))]),
+            resp("the file says hello", vec![]),
+        ],
+        tools_map(&[("read_file", "hello")]),
+    );
+    let r = h.run_turn("read a.txt").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.final_answer, "the file says hello");
+    assert_eq!(r.steps.len(), 1);
+    assert_eq!(r.steps[0].action.as_ref().unwrap().name, "read_file");
+    assert_eq!(r.steps[0].observation.as_deref(), Some("hello"));
+    assert_eq!(r.steps[0].thought, "thinking");
+    // trajectory recorded the step
+    assert_eq!(h.trajectory().len(), 1);
+    // a tool message followed the assistant's tool-call message
+    assert!(h.messages().iter().any(|m| m.role == "tool" && m.content == "hello"));
+}
+
+// -- turn progress phases (Thoughts timeline) -------------------------
+
+fn harness_with_progress(
+    script: Vec<LlmResponse>,
+    tools: HashMap<String, String>,
+) -> (
+    ReActLoop,
+    tokio::sync::mpsc::UnboundedReceiver<TurnPhase>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = HarnessConfig {
+        progress: Some(tx),
+        ..HarnessConfig::default()
+    };
+    let h = ReActLoop::new(
+        ScriptLlm::new(script),
+        Arc::new(MapTools {
+            outputs: tools,
+            delay_ms: 0,
+        }),
+        config,
+        vec![
+            schema("read_file"),
+            schema("shell_run"),
+            schema("web_search"),
+        ],
+    );
+    (h, rx)
+}
+
+fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<TurnPhase>) -> Vec<TurnPhase> {
+    let mut out = Vec::new();
+    while let Ok(ph) = rx.try_recv() {
+        out.push(ph);
+    }
+    out
+}
+
+fn phase_names(phases: &[TurnPhase]) -> Vec<&str> {
+    phases.iter().map(|p| p.phase.as_str()).collect()
+}
+
+#[tokio::test]
+async fn phases_cover_tool_call_with_tool_name() {
+    let (mut h, mut rx) = harness_with_progress(
+        vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))]),
+            resp("the file says hello", vec![]),
+        ],
+        tools_map(&[("read_file", "hello")]),
+    );
+    let r = h.run_turn("read a.txt").await.unwrap();
+    assert!(r.success);
+    let phases = drain(&mut rx);
+    // reasoning → tool_call(read_file) → tool_result(read_file) →
+    // reasoning → writing → done. Every phase corresponds to a step
+    // that really ran — nothing is faked.
+    assert_eq!(
+        phase_names(&phases),
+        vec![
+            "reasoning",
+            "tool_call",
+            "tool_result",
+            "reasoning",
+            "writing",
+            "done"
+        ]
+    );
+    let tool_call = phases.iter().find(|p| p.phase == "tool_call").unwrap();
+    assert_eq!(tool_call.detail.as_deref(), Some("read_file"));
+    let tool_result = phases.iter().find(|p| p.phase == "tool_result").unwrap();
+    assert_eq!(tool_result.detail.as_deref(), Some("read_file"));
+}
+
+#[tokio::test]
+async fn phases_skip_tool_phases_when_no_tools_run() {
+    let (mut h, mut rx) =
+        harness_with_progress(vec![resp("hello there", vec![])], tools_map(&[]));
+    let r = h.run_turn("hi").await.unwrap();
+    assert!(r.success);
+    let phases = drain(&mut rx);
+    // No tool ran, so no tool_call / tool_result / searching phases.
+    assert_eq!(phase_names(&phases), vec!["reasoning", "writing", "done"]);
+}
+
+#[tokio::test]
+async fn search_tool_emits_searching_phase() {
+    let (mut h, mut rx) = harness_with_progress(
+        vec![
+            resp("", vec![tc("c1", "web_search", json!({"q": "rust"}))]),
+            resp("found it", vec![]),
+        ],
+        tools_map(&[("web_search", "results")]),
+    );
+    let r = h.run_turn("search rust").await.unwrap();
+    assert!(r.success);
+    let phases = drain(&mut rx);
+    let searching = phases.iter().find(|p| p.phase == "searching").unwrap();
+    assert_eq!(searching.detail.as_deref(), Some("web_search"));
+    // A search tool never emits the generic tool_call phase.
+    assert!(phases.iter().all(|p| p.phase != "tool_call"));
+}
+
+#[tokio::test]
+async fn failed_tool_result_marks_error_in_detail() {
+    struct FailTools;
+    #[async_trait]
+    impl ToolExecutor for FailTools {
+        async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+            Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: "boom".into(),
+                is_error: true,
+            })
+        }
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = HarnessConfig {
+        progress: Some(tx),
+        ..HarnessConfig::default()
+    };
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![tc("c1", "shell_run", json!({}))]),
+            resp("it failed", vec![]),
+        ]),
+        Arc::new(FailTools),
+        config,
+        vec![schema("shell_run")],
+    );
+    h.run_turn("run it").await.unwrap();
+    let phases = drain(&mut rx);
+    let tool_result = phases.iter().find(|p| p.phase == "tool_result").unwrap();
+    assert_eq!(tool_result.detail.as_deref(), Some("shell_run:error"));
+}
+
+#[tokio::test]
+async fn turn_without_progress_sink_still_works() {
+    // progress: None must not change turn behaviour.
+    let mut h = harness(vec![resp("hello there", vec![])], tools_map(&[]));
+    let r = h.run_turn("hi").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.final_answer, "hello there");
+}
+
+#[tokio::test]
+async fn unknown_tool_becomes_error_observation() {
+    let mut h = harness(
+        vec![
+            resp("", vec![tc("c1", "nope_tool", json!({}))]),
+            resp("got it", vec![]),
+        ],
+        tools_map(&[]),
+    );
+    let r = h.run_turn("do it").await.unwrap();
+    assert!(r.success);
+    assert!(r.steps[0].observation.as_deref().unwrap().contains("not found"));
+}
+
+#[tokio::test]
+async fn malformed_args_become_retry_observation_without_calling_tool() {
+    let bad = ParsedToolCall {
+        id: "c1".into(),
+        name: "read_file".into(),
+        arguments: json!({}),
+        args_error: Some("unexpected token".into()),
+    };
+    let mut h = harness(vec![resp("", vec![bad]), resp("ok", vec![])], tools_map(&[("read_file", "SHOULD NOT RUN")]));
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success);
+    let obs = r.steps[0].observation.as_deref().unwrap();
+    assert!(obs.contains("malformed JSON"));
+    assert!(!obs.contains("SHOULD NOT RUN"));
+}
+
+#[tokio::test]
+async fn max_turns_exhaustion_reports_error() {
+    // Model always wants another tool call; loop must give up at 6.
+    // smart_exit is off here to isolate the max_turns path (with it on,
+    // the identical repeated calls would — correctly — early-exit first).
+    let script: Vec<LlmResponse> = (0..10)
+        .map(|i| resp("", vec![tc(&format!("c{i}"), "shell_run", json!({"cmd": format!("cmd{i}")}))]))
+        .collect();
+    let mut h = harness(script, tools_map(&[("shell_run", "ok")]));
+    h.shared.config.smart_exit = false;
+    let r = h.run_turn("loop forever").await.unwrap();
+    assert!(!r.success);
+    assert!(r.error.as_deref().unwrap().contains("max_turns=6"));
+    assert_eq!(r.stop_reason, "max_turns");
+    assert_eq!(r.steps.len(), 6);
+}
+
+#[tokio::test]
+async fn token_budget_stops_the_turn() {
+    let mut h = harness(
+        vec![
+            resp("", vec![tc("c1", "shell_run", json!({}))]),
+            resp("never reached", vec![]),
+        ],
+        tools_map(&[("shell_run", "out")]),
+    );
+    h.shared.config.token_budget = Some(12); // one turn costs 15
+    let r = h.run_turn("x").await.unwrap();
+    assert!(!r.success);
+    assert!(r.error.as_deref().unwrap().contains("Token budget of 12 exhausted"));
+    assert_eq!(r.stop_reason, "budget_exhausted");
+    assert!(h.budget_exceeded());
+    // keeps the last observation as the answer
+    assert_eq!(r.final_answer, "out");
+}
+
+#[tokio::test]
+async fn smart_exit_stops_repeated_tool_calls() {
+    let same = || tc("c1", "shell_run", json!({"cmd": "true"}));
+    let mut h = harness(
+        vec![resp("", vec![same()]), resp("", vec![same()]), resp("never", vec![])],
+        tools_map(&[("shell_run", "ok")]),
+    );
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success); // deliberate early stop, not a failure
+    assert_eq!(r.stop_reason, "early_exit:repeated_tool_calls");
+    assert_eq!(r.steps.len(), 2);
+}
+
+#[tokio::test]
+async fn smart_exit_stops_on_empty_observations() {
+    let mk = |id: &str| tc(id, "shell_run", json!({"cmd": id}));
+    let mut h = harness(
+        vec![
+            resp("", vec![mk("c1")]),
+            resp("", vec![mk("c2")]),
+            resp("never", vec![]),
+        ],
+        tools_map(&[("shell_run", "   ")]), // blank observations
+    );
+    let r = h.run_turn("x").await.unwrap();
+    assert_eq!(r.stop_reason, "early_exit:empty_observations");
+}
+
+#[tokio::test]
+async fn parallel_execution_preserves_call_order() {
+    struct SlowFirst;
+    #[async_trait]
+    impl ToolExecutor for SlowFirst {
+        async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+            // reverse completion order: first call is slowest
+            let delay = if call.id == "c1" { 60 } else { 5 };
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            Ok(ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: format!("out-{}", call.id),
+                is_error: false,
+            })
+        }
+    }
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![tc("c1", "read_file", json!({})), tc("c2", "shell_run", json!({}))]),
+            resp("done", vec![]),
+        ]),
+        Arc::new(SlowFirst),
+        HarnessConfig::default(),
+        vec![schema("read_file"), schema("shell_run")],
+    );
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success);
+    // recorded strictly in the original call order despite c2 finishing first
+    assert_eq!(r.steps[0].action.as_ref().unwrap().id, "c1");
+    assert_eq!(r.steps[1].action.as_ref().unwrap().id, "c2");
+    assert_eq!(r.steps[0].observation.as_deref(), Some("out-c1"));
+}
+
+#[tokio::test]
+async fn policy_refusal_becomes_error_observation() {
+    struct DenyAll;
+    #[async_trait]
+    impl ToolPolicy for DenyAll {
+        async fn check(&self, call: &ToolCall) -> Result<(), String> {
+            Err(format!("'{}' was denied at the approval prompt.", call.name))
+        }
+    }
+    let mut h = harness(
+        vec![resp("", vec![tc("c1", "shell_run", json!({}))]), resp("ok", vec![])],
+        tools_map(&[("shell_run", "SHOULD NOT RUN")]),
+    )
+    .with_policy(Arc::new(DenyAll));
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success);
+    let obs = r.steps[0].observation.as_deref().unwrap();
+    assert!(obs.contains("denied at the approval prompt"));
+    assert!(!obs.contains("SHOULD NOT RUN"));
+}
+
+#[tokio::test]
+async fn run_single_tool_executes_without_model() {
+    let mut h = harness(vec![], tools_map(&[("read_file", "content")]));
+    let step = h
+        .run_single_tool(
+            "manual read",
+            ToolCall { id: "m1".into(), name: "read_file".into(), arguments: json!({"path": "x"}) },
+        )
+        .await;
+    assert_eq!(step.observation.as_deref(), Some("content"));
+    assert_eq!(step.thought, "manual read");
+    assert_eq!(h.trajectory().len(), 1);
+}
+
+#[tokio::test]
+async fn tool_selector_prunes_schemas_before_llm_call() {
+    struct CaptureSchemas {
+        seen: Mutex<Vec<usize>>,
+    }
+    #[async_trait]
+    impl LlmClient for CaptureSchemas {
+        async fn complete(&self, _m: &[Message]) -> Result<String, AgentError> {
+            Ok(String::new())
+        }
+        async fn complete_with_tools(
+            &self,
+            _m: &[Message],
+            tools: &[ToolSchema],
+        ) -> Result<LlmResponse, AgentError> {
+            self.seen.lock().unwrap().push(tools.len());
+            Ok(resp("done", vec![]))
+        }
+    }
+    let llm = Arc::new(CaptureSchemas { seen: Mutex::new(vec![]) });
+    let mut h = ReActLoop::new(
+        llm.clone(),
+        Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("read_file"), schema("gmail_search"), schema("search_tools")],
+    )
+    .with_selector(ToolSelector::new());
+    h.run_turn("đọc file báo cáo").await.unwrap();
+    let seen = llm.seen.lock().unwrap();
+    // filesystem group matched ("doc file" ~ "đọc file"): read_file + core search_tools kept
+    assert!(seen[0] >= 2);
+    assert!(seen[0] < 40);
+}
+
+// -- ToolSelector -----------------------------------------------------
+
+fn catalog() -> Vec<ToolSchema> {
+    ["search_tools", "read_file", "write_file", "shell_run", "gmail_search", "cron_add", "db_query"]
+        .iter()
+        .map(|n| schema(n))
+        .collect()
+}
+
+#[test]
+fn selector_always_keeps_core_tools() {
+    let sel = ToolSelector::new();
+    let picked = sel.select("completely unrelated zzz", &catalog());
+    let names: Vec<&str> = picked.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"search_tools"));
+}
+
+#[test]
+fn selector_matches_vietnamese_keywords_accent_insensitively() {
+    let sel = ToolSelector::new();
+    let picked = sel.select("đọc file này giúp anh", &catalog());
+    let names: Vec<&str> = picked.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"read_file"));
+    assert!(names.contains(&"write_file"));
+    assert!(!names.contains(&"gmail_search"));
+}
+
+#[test]
+fn selector_matches_english_keywords() {
+    let sel = ToolSelector::new();
+    let picked = sel.select("check my gmail inbox", &catalog());
+    let names: Vec<&str> = picked.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"gmail_search"));
+}
+
+#[test]
+fn selector_respects_max_tools_cap() {
+    let sel = ToolSelector::new().with_max_tools(4);
+    let picked = sel.select("read the file please", &catalog());
+    assert!(picked.len() < 4);
+}
+
+#[test]
+fn select_or_all_without_selector_returns_everything() {
+    let all = catalog();
+    let picked = select_or_all(None, "anything", &all);
+    assert_eq!(picked.len(), all.len());
+}
+
+#[test]
+fn estimate_tokens_scales_with_schema_size() {
+    let small = vec![schema("a")];
+    let big: Vec<ToolSchema> = (0..20).map(|i| schema(&format!("tool_{i}_with_a_long_name"))).collect();
+    assert!(ToolSelector::estimate_tokens(&big) > ToolSelector::estimate_tokens(&small));
+}
+
+#[test]
+fn normalize_strips_vietnamese_diacritics() {
+    assert_eq!(normalize("Đọc File"), "doc file");
+    assert_eq!(normalize("ỮNG DỤNG"), "ung dung");
+}
+
+// -- TurnController -----------------------------------------------------
+
+#[test]
+fn controller_detects_repeated_tool_calls() {
+    let mut c = TurnController::new(6);
+    let calls = vec![("shell_run".to_string(), json!({"cmd": "true"}))];
+    let obs = vec!["ok".to_string()];
+    c.record_turn(&calls, &obs);
+    c.record_turn(&calls, &obs);
+    let (keep, reason) = c.should_continue(&calls, &obs);
+    assert!(!keep);
+    assert_eq!(reason, "repeated_tool_calls");
+    assert_eq!(c.turns_used(), 2);
+}
+
+#[test]
+fn controller_detects_empty_observations() {
+    let mut c = TurnController::new(6);
+    c.record_turn(&[("a".to_string(), json!({}))], &["  ".to_string()]);
+    c.record_turn(&[("b".to_string(), json!({}))], &["".to_string()]);
+    let (keep, reason) = c.should_continue(&[("b".to_string(), json!({}))], &["".to_string()]);
+    assert!(!keep);
+    assert_eq!(reason, "empty_observations");
+}
+
+#[test]
+fn controller_detects_repeated_errors() {
+    // Same tool erroring with *different* args each turn: the repeated
+    // call signature check must not fire first (it only matches identical
+    // name+arguments), so the error streak is what stops the loop.
+    let mut c = TurnController::new(6);
+    for i in 0..3 {
+        let calls = vec![("shell_run".to_string(), json!({"cmd": format!("x{i}")}))];
+        c.record_turn(&calls, &["Error: boom".to_string()]);
+        let _ = c.should_continue(&calls, &["Error: boom".to_string()]);
+    }
+    let calls = vec![("shell_run".to_string(), json!({"cmd": "x3"}))];
+    let (keep, reason) = c.should_continue(&calls, &["Error: boom".to_string()]);
+    assert!(!keep);
+    assert_eq!(reason, "repeated_errors");
+}
+
+#[test]
+fn controller_stays_ok_on_healthy_turns() {
+    let mut c = TurnController::new(6);
+    for i in 0..3 {
+        let calls = vec![("tool".to_string(), json!({"i": i}))];
+        let obs = vec![format!("result {i}")];
+        c.record_turn(&calls, &obs);
+        let (keep, reason) = c.should_continue(&calls, &obs);
+        assert!(keep);
+        assert_eq!(reason, "ok");
+    }
+}
+
+// -- subagent delegation ----------------------------------------------
+
+/// LLM fake that records every message list it receives, so tests can
+/// verify context isolation between parent and subagent turns.
+struct RecordingLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+    seen: Mutex<Vec<Vec<Message>>>,
+}
+
+impl RecordingLlm {
+    fn new(responses: Vec<LlmResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(responses.into()),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn all_text_seen(&self) -> String {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|msgs| msgs.iter().map(|m| m.content.clone()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[async_trait]
+impl LlmClient for RecordingLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.seen.lock().unwrap().push(messages.to_vec());
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))
+    }
+}
+
+fn harness_with_schemas(
+    llm: Arc<RecordingLlm>,
+    tools: HashMap<String, String>,
+    schemas: Vec<ToolSchema>,
+) -> ReActLoop {
+    ReActLoop::new(
+        llm as Arc<dyn LlmClient>,
+        Arc::new(MapTools { outputs: tools, delay_ms: 0 }),
+        HarnessConfig::default(),
+        schemas,
+    )
+}
+
+#[tokio::test]
+async fn subagent_context_isolated_from_parent() {
+    let llm = RecordingLlm::new(vec![
+        // Parent turn 1: delegate a subtask.
+        resp(
+            "",
+            vec![tc(
+                "c1",
+                "spawn_subagent",
+                json!({"task": "Count the files in src", "context": "project root"}),
+            )],
+        ),
+        // Subagent turn: answer directly, no tools.
+        resp("subagent found 42 files", vec![]),
+        // Parent turn 2: synthesize.
+        resp("There are 42 files.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[]),
+        vec![schema("spawn_subagent")],
+    );
+    let r = h
+        .run_turn("SECRET_PARENT_PROMPT_XYZ please do the complex thing")
+        .await
+        .unwrap();
+    assert!(r.success);
+    // The subagent's summary reaches the parent.
+    assert!(r.steps.iter().any(|s| s
+        .observation
+        .as_deref()
+        .map(|o| o.contains("42 files"))
+        .unwrap_or(false)));
+    // Isolation: the subagent turn's messages contain the task but NOT
+    // the parent's secret prompt.
+    let seen = llm.all_text_seen();
+    // The task text appears (subagent saw it)…
+    assert!(seen.contains("Count the files in src"));
+    // …but count how many message-lists contain the parent secret: only
+    // the parent's own turns (2 of the 3 LLM calls), never the subagent's.
+    let lists_with_secret = llm
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|msgs| {
+            msgs.iter()
+                .any(|m| m.content.contains("SECRET_PARENT_PROMPT_XYZ"))
+        })
+        .count();
+    assert_eq!(
+        lists_with_secret, 2,
+        "parent secret must appear in exactly the 2 parent turns, not the subagent turn"
+    );
+}
+
+#[tokio::test]
+async fn subagent_vague_task_refused() {
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc("c1", "spawn_subagent", json!({"task": "help me"}))],
+        ),
+        resp("I'll do it myself then.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm,
+        tools_map(&[]),
+        vec![schema("spawn_subagent")],
+    );
+    let r = h.run_turn("do something").await.unwrap();
+    assert!(r.success);
+    let obs = &r.steps[0].observation.as_deref().unwrap_or("");
+    assert!(
+        obs.contains("too vague"),
+        "vague task should be refused, got: {obs}"
+    );
+}
+
+#[tokio::test]
+async fn subagent_depth_limit_enforced() {
+    // A turn already at max depth must refuse to spawn further.
+    let llm = RecordingLlm::new(vec![resp("done", vec![])]);
+    let shared = Shared {
+        llm: llm as Arc<dyn LlmClient>,
+        tools: Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 })
+            as Arc<dyn ToolExecutor>,
+        config: HarnessConfig::default(),
+        selector: None,
+        policy: None,
+        tool_schemas: vec![schema("spawn_subagent")],
+        subagent_depth: subagent::MAX_SUBAGENT_DEPTH,
+    };
+    let parsed = ParsedToolCall {
+        id: "c1".into(),
+        name: "spawn_subagent".into(),
+        arguments: json!({"task": "A very concrete subtask description here"}),
+        args_error: None,
+    };
+    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    assert!(is_error);
+    assert!(obs.contains("depth limit"), "got: {obs}");
+}
+
+#[tokio::test]
+async fn subagent_summary_truncated() {
+    let long_answer = "z".repeat(subagent::MAX_SUMMARY_CHARS + 500);
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc(
+                "c1",
+                "spawn_subagent",
+                json!({"task": "Write a very long report about things"}),
+            )],
+        ),
+        resp(&long_answer, vec![]),
+        resp("summarized", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm,
+        tools_map(&[]),
+        vec![schema("spawn_subagent")],
+    );
+    let r = h.run_turn("go").await.unwrap();
+    assert!(r.success);
+    let obs = r.steps[0].observation.as_deref().unwrap_or("");
+    assert!(obs.contains("truncated"), "long summary should be truncated");
+    assert!(obs.chars().count() <= subagent::MAX_SUMMARY_CHARS + 120);
+}
+
+// -- microcompaction ---------------------------------------------------
+
+#[test]
+fn microcompaction_truncates_stale_tool_outputs() {
+    let big = "x".repeat(30_000);
+    let mut messages = vec![
+        Message::system("sys"),
+        Message::user("do it"),
+        Message::tool("c1", big.clone()),
+        Message::tool("c2", big.clone()),
+        Message::tool("c3", "recent small output"),
+        Message::tool("c4", "most recent output"),
+    ];
+    compact_stale_tool_outputs(&mut messages);
+    // Oldest tool outputs truncated…
+    assert!(messages[2].content.contains("truncated"));
+    assert!(messages[2].content.chars().count() < 2000);
+    // …newest two untouched.
+    assert_eq!(messages[4].content, "recent small output");
+    assert_eq!(messages[5].content, "most recent output");
+    // Non-tool messages untouched.
+    assert_eq!(messages[0].content, "sys");
+}
+
+#[test]
+fn microcompaction_leaves_small_histories_alone() {
+    let mut messages = vec![
+        Message::user("hi"),
+        Message::tool("c1", "small"),
+    ];
+    compact_stale_tool_outputs(&mut messages);
+    assert_eq!(messages[1].content, "small");
+}

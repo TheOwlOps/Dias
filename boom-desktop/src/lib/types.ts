@@ -1,0 +1,170 @@
+/**
+ * Shared contract types for the Boom desktop UI.
+ * Shapes mirror `crates/boom-core (Rust)` responses (see API_CONTRACT.md).
+ * Do not add fields — every property must exist on the wire.
+ */
+
+export interface Health {
+  status: string;
+  version: string;
+  model: string;
+}
+
+export type Strategy = 'auto' | 'react' | 'dag' | 'mass';
+
+export interface ChatRequest {
+  prompt: string;
+  session_id?: string;
+  strategy?: Strategy;
+  bot_id?: string;
+}
+
+/** One custom bot (Grok-style). `allowed_tools: []` means "all tools". */
+export interface Bot {
+  id: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  avatar_emoji: string;
+  /** Chosen blob variant; null/undefined = derived from the id hash. */
+  avatar_variant?: string | null;
+  allowed_tools: string[];
+  denied_tools: string[];
+  channel_bindings: string[];
+  skill_names?: string[];
+  /** Provider this bot calls; null/undefined = global active provider. */
+  provider_id?: string | null;
+  /** Model this bot uses; null/undefined = provider default. */
+  model?: string | null;
+  is_active: boolean;
+}
+
+/** Writable fields for create/update (id is server-assigned). */
+export interface BotDraft {
+  name: string;
+  description: string;
+  system_prompt: string;
+  avatar_emoji: string;
+  avatar_variant?: string | null;
+  allowed_tools: string[];
+  denied_tools: string[];
+  channel_bindings: string[];
+  skill_names?: string[];
+  provider_id?: string | null;
+  model?: string | null;
+}
+
+/** One starter bot template from `GET /api/bot-templates`. */
+export interface BotTemplate {
+  key: string;
+  name: string;
+  description: string;
+  system_prompt: string;
+  avatar_variant: string;
+  allowed_tools: string[];
+  skill_names: string[];
+}
+
+/** MCP server status from `GET /api/mcp/servers` (env values never included). */
+export interface McpServerStatus {
+  name: string;
+  command: string;
+  args: string[];
+  env_keys: string[];
+  disabled: boolean;
+  running: boolean;
+  tool_count: number;
+  error: string | null;
+}
+
+/** Writable MCP server config for `PUT /api/mcp/servers`. */
+export interface McpServerConfig {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  disabled: boolean;
+}
+
+/** Portable Node.js runtime status from `GET /api/mcp/node`. */
+export interface NodeStatus {
+  installed: boolean;
+  installing: boolean;
+  progress_pct: number | null;
+  error: string | null;
+  version: string;
+}
+
+export interface ChatReply {
+  reply: string;
+  session_id: string;
+  strategy: string;
+  errors: Record<string, string>;
+}
+
+export interface Session {
+  id: string;
+  title: string | null;
+  updated_at: string | null;
+  message_count: number;
+}
+
+/**
+ * Channel connection state from the backend (`GET /api/channels`).
+ * - connected:     the channel adapter is authenticated and live
+ * - disconnected:  adapter exists but is not connected right now
+ * - not-configured: adapter exists but has no credentials configured
+ * - unsupported:   the channel is known but not implemented in this build
+ * - unknown:       backend did not report a state (defensive fallback)
+ */
+export type ChannelState =
+  | 'connected'
+  | 'disconnected'
+  | 'not-configured'
+  | 'unsupported'
+  | 'unknown';
+
+export interface ChannelStatus {
+  /** Stable identifier, used in /api/channels/:id/* URLs. Falls back to `name` when the backend omits it. */
+  id: string;
+  name: string;
+  /** New contract state; derived from the legacy `connected` boolean when absent. */
+  state: ChannelState;
+  detail: string | null;
+  /** Legacy field from the old /api/channels/status contract — kept for compatibility. */
+  connected: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  strategy?: string;
+  ts: number;
+  /**
+   * Grok-style "Thoughts": phase timeline collected from SSE `status`
+   * events during this message's turn. Rendered as a collapsible panel
+   * above the assistant bubble. Empty/absent = no panel.
+   */
+  thoughts?: ThoughtStep[];
+  /** Wall-clock ms the turn took (for the thoughts summary line). */
+  turnMs?: number;
+}
+
+/**
+ * One step in a turn's "Thoughts" timeline — a backend phase observed
+ * via SSE `status` events (e.g. thinking, tool_call, searching).
+ */
+export interface ThoughtStep {
+  phase: string;
+  /** ms since the turn started when this phase was first seen. */
+  atMs: number;
+  /** Extra detail from the backend, e.g. the tool name for tool_call. */
+  detail?: string;
+}
+
+/** Payload of the SSE `event: status` emitted by POST /api/chat. */
+export interface ChatStatus {
+  phase: string;
+  /** Extra detail, e.g. the tool name for tool_call/tool_result. */
+  detail?: string;
+}
