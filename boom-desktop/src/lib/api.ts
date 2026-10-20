@@ -485,6 +485,21 @@ function parseMcpServers(v: unknown): McpServerStatus[] {
   return v.servers.map(parseMcpServerStatus);
 }
 
+export async function getSidebarOrder(): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/api/sidebar/order`);
+  if (!res.ok) return [];
+  const body = (await res.json()) as { order?: string[] };
+  return Array.isArray(body.order) ? body.order : [];
+}
+
+export async function setSidebarOrder(order: string[]): Promise<void> {
+  await fetch(`${API_BASE}/api/sidebar/order`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ order }),
+  });
+}
+
 export interface BoomMcpServerInfo {
   available: boolean;
   command: string | null;

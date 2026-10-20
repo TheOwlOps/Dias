@@ -331,3 +331,11 @@
   opacity: 0.6;
   cursor: default;
 }
+
+/* Drag-to-reorder feedback for the unified sidebar list. */
+.teammate-list [data-sidebar-key] {
+  border-radius: var(--radius-control);
+}
+.teammate-list .sidebar-dragging {
+  opacity: 0.55;
+}

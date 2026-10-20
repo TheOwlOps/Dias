@@ -704,6 +704,53 @@ pub async fn delete_page(Path(slug): Path<String>) -> Result<Json<Value>, ApiErr
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------------------------------------------------------------------------
+// Sidebar order — one unified ordering for bots + groups in the sidebar
+// ---------------------------------------------------------------------------
+
+/// `GET /api/sidebar/order` → `{order: ["bot:<id>", "group:<id>", ...]}`.
+/// Empty when the user has never reordered (UI falls back to its
+/// default: groups first, then bots).
+pub async fn sidebar_order(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "order": state.storage.sidebar_order() }))
+}
+
+/// `PUT /api/sidebar/order` `{order: [...]}` → `{ok: true, order}`.
+/// Entries must be strings prefixed `bot:` or `group:` with a
+/// non-empty id; invalid entries are dropped, duplicates removed
+/// (first occurrence wins), and the list is capped at 500 entries so
+/// a bad client cannot grow the kv store without bound.
+pub async fn set_sidebar_order(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let raw = body
+        .get("order")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiError::bad_request("order must be an array"))?;
+    let mut order: Vec<String> = Vec::new();
+    for item in raw {
+        let Some(entry) = item.as_str() else { continue };
+        let valid = (entry.starts_with("bot:") && entry.len() > 4)
+            || (entry.starts_with("group:") && entry.len() > 6);
+        if valid && !order.contains(&entry.to_string()) {
+            order.push(entry.to_string());
+        }
+        if order.len() >= 500 {
+            break;
+        }
+    }
+    state.storage.set_sidebar_order(order.clone()).map_err(|e| {
+        let msg = match e {
+            super::super::state::StorageError::NotFound(m)
+            | super::super::state::StorageError::Invalid(m)
+            | super::super::state::StorageError::Internal(m) => m,
+        };
+        ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, msg)
+    })?;
+    Ok(Json(json!({ "ok": true, "order": order })))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::response::IntoResponse;

@@ -1,7 +1,7 @@
 import { useMemo, useState, useRef, useEffect } from "react";
 import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Bot as BotIcon, Users, X, Pencil, Sparkles } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, deleteBot } from "../lib/api";
+import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
 import { BotTemplatePicker } from "./BotTemplatePicker";
 import { type BotGroup, type GroupPreview } from "../lib/botGroups";
@@ -14,6 +14,10 @@ import { Skeleton, SkeletonAvatar } from "./Skeleton";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import "./Sidebar.css";
 import { useLanguage } from "../lib/language";
+
+type SidebarEntry =
+  | { key: string; kind: "group"; group: BotGroup }
+  | { key: string; kind: "bot"; bot: Bot };
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -415,6 +419,97 @@ export default function Sidebar({
     return groups.filter((g) => g.name.toLowerCase().includes(q));
   }, [groups, query]);
 
+  // Unified sidebar ordering: ONE list for groups + bots (like Grok).
+  // Dragging a row reorders it; the order persists server-side
+  // (GET/PUT /api/sidebar/order). Disabled while searching.
+  const [savedOrder, setSavedOrder] = useState<string[]>([]);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const dragOrderRef = useRef<string[] | null>(null);
+  const dragInfoRef = useRef<{ key: string; startY: number; moved: boolean } | null>(null);
+  const suppressClickRef = useRef(0);
+  const dragEnabled = query.trim() === "";
+
+  useEffect(() => {
+    let cancelled = false;
+    void getSidebarOrder().then((order) => {
+      if (!cancelled) setSavedOrder(order);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const baseEntries = useMemo<SidebarEntry[]>(
+    () => [
+      ...filteredGroups.map((g): SidebarEntry => ({ key: `group:${g.id}`, kind: "group", group: g })),
+      ...filtered.map((b): SidebarEntry => ({ key: `bot:${b.id}`, kind: "bot", bot: b })),
+    ],
+    [filteredGroups, filtered],
+  );
+
+  const orderedEntries = useMemo(() => {
+    const order = dragOrder ?? savedOrder;
+    if (order.length === 0) return baseEntries;
+    const pos = new Map(order.map((k, i) => [k, i] as const));
+    return [...baseEntries].sort(
+      (a, b) => (pos.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (pos.get(b.key) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }, [baseEntries, savedOrder, dragOrder]);
+
+  const beginDrag = (e: React.PointerEvent, key: string) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+    dragInfoRef.current = { key, startY: e.clientY, moved: false };
+    const move = (ev: PointerEvent) => {
+      const info = dragInfoRef.current;
+      if (!info) return;
+      if (!info.moved && Math.abs(ev.clientY - info.startY) < 4) return;
+      info.moved = true;
+      setDragKey(info.key);
+      const el = document
+        .elementFromPoint(ev.clientX, ev.clientY)
+        ?.closest?.("[data-sidebar-key]") as HTMLElement | null;
+      const overKey = el?.dataset.sidebarKey;
+      if (!overKey || overKey === info.key) return;
+      const cur = dragOrderRef.current ?? orderedEntries.map((x) => x.key);
+      const from = cur.indexOf(info.key);
+      const to = cur.indexOf(overKey);
+      if (from < 0 || to < 0) return;
+      const next = [...cur];
+      next.splice(from, 1);
+      next.splice(to, 0, info.key);
+      dragOrderRef.current = next;
+      setDragOrder(next);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const info = dragInfoRef.current;
+      dragInfoRef.current = null;
+      if (info?.moved) {
+        suppressClickRef.current = Date.now();
+        const finalOrder = dragOrderRef.current;
+        if (finalOrder) {
+          setSavedOrder(finalOrder);
+          void setSidebarOrder(finalOrder);
+        }
+      }
+      dragOrderRef.current = null;
+      setDragOrder(null);
+      setDragKey(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const onRowClickCapture = (e: React.MouseEvent) => {
+    if (Date.now() - suppressClickRef.current < 250) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   if (collapsed) {
     return (
       <aside className="sidebar sidebar-collapsed" role="navigation" aria-label={t("sidebar.collapsedLabel")}>
@@ -549,15 +644,32 @@ export default function Sidebar({
           ))}
 
         {!loadingGroups &&
-          filteredGroups.map((g) => (
-            <GroupRow
-              key={g.id}
-              group={g}
-              bots={bots}
-              preview={groupPreviews[g.id]}
-              active={g.id === activeGroupId}
-              onSelect={onSelectGroup}
-            />
+          !loadingBots &&
+          orderedEntries.map((e) => (
+            <div
+              key={e.key}
+              data-sidebar-key={e.key}
+              className={dragKey === e.key ? "sidebar-dragging" : undefined}
+              onPointerDown={dragEnabled ? (ev) => beginDrag(ev, e.key) : undefined}
+              onClickCapture={onRowClickCapture}
+            >
+              {e.kind === "group" ? (
+                <GroupRow
+                  group={e.group}
+                  bots={bots}
+                  preview={groupPreviews[e.group.id]}
+                  active={e.group.id === activeGroupId}
+                  onSelect={onSelectGroup}
+                />
+              ) : (
+                <TeammateRow
+                  bot={e.bot}
+                  active={e.bot.id === activeBotId}
+                  onSelect={onSelectBot}
+                  onBotsChanged={onBotsChanged}
+                />
+              )}
+            </div>
           ))}
         {loadingBots && (
           <div
@@ -627,16 +739,6 @@ export default function Sidebar({
           />
         )}
 
-        {!loadingBots &&
-          filtered.map((b) => (
-            <TeammateRow
-              key={b.id}
-              bot={b}
-              active={b.id === activeBotId}
-              onSelect={onSelectBot}
-              onBotsChanged={onBotsChanged}
-            />
-          ))}
       </nav>
 
 

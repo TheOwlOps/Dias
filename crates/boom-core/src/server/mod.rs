@@ -284,6 +284,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/tools", get(tools::list_tools))
         .route("/api/tools/run", post(tools::run_tool))
         // skills
+        .route(
+            "/api/sidebar/order",
+            get(misc::sidebar_order).put(misc::set_sidebar_order),
+        )
         .route("/api/skills", get(misc::list_skills))
         .route("/api/skills/install", post(misc::skill_install))
         .route("/api/skills/{name}/readme", get(misc::skill_readme))
