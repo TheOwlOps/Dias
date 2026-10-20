@@ -28,6 +28,8 @@ export interface Bot {
   avatar_emoji: string;
   /** Chosen blob variant; null/undefined = derived from the id hash. */
   avatar_variant?: string | null;
+  /** Chosen body color (#rrggbb); null/undefined = derived from id hash. */
+  avatar_color?: string | null;
   allowed_tools: string[];
   denied_tools: string[];
   channel_bindings: string[];
@@ -46,6 +48,7 @@ export interface BotDraft {
   system_prompt: string;
   avatar_emoji: string;
   avatar_variant?: string | null;
+  avatar_color?: string | null;
   allowed_tools: string[];
   denied_tools: string[];
   channel_bindings: string[];
@@ -61,6 +64,7 @@ export interface BotTemplate {
   description: string;
   system_prompt: string;
   avatar_variant: string;
+  avatar_color: string;
   allowed_tools: string[];
   skill_names: string[];
 }

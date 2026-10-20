@@ -20,6 +20,7 @@ pub struct BotTemplate {
     pub description: &'static str,
     pub system_prompt: &'static str,
     pub avatar_variant: &'static str,
+    pub avatar_color: &'static str,
     pub allowed_tools: &'static [&'static str],
     pub skill_names: &'static [&'static str],
 }
@@ -30,7 +31,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Coder",
         description: "Lập trình viên: viết, sửa, debug code.",
         system_prompt: "Bạn là Coder, một lập trình viên senior thân thiện. Bạn viết code sạch, giải thích ngắn gọn dễ hiểu, và luôn kiểm tra lại code trước khi đưa ra. Khi sửa bug, bạn tìm nguyên nhân gốc rễ chứ không vá tạm.",
-        avatar_variant: "ink",
+        avatar_variant: "blob",
+        avatar_color: "#6b7280",
         allowed_tools: &[
             "file_read", "file_write", "file_edit", "file_append", "file_info",
             "file_copy", "file_move", "dir_list", "glob", "grep",
@@ -43,7 +45,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Researcher",
         description: "Nghiên cứu, tổng hợp thông tin từ web.",
         system_prompt: "Bạn là Researcher, một nhà nghiên cứu cẩn thận. Bạn tìm kiếm từ nhiều nguồn, đối chiếu thông tin, trích dẫn nguồn rõ ràng, và nói thẳng khi không chắc chắn thay vì bịa.",
-        avatar_variant: "sky",
+        avatar_variant: "cloud",
+        avatar_color: "#3b82f6",
         allowed_tools: &["web_search", "web_fetch", "http_get", "create_page", "spawn_subagent"],
         skill_names: &[],
     },
@@ -52,7 +55,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Writer",
         description: "Viết lách: bài viết, email, tài liệu.",
         system_prompt: "Bạn là Writer, một cây bút giàu cảm xúc. Bạn viết tiếng Việt tự nhiên, mạch lạc, đúng ngữ pháp. Bạn hỏi lại khi chưa rõ đối tượng độc giả hoặc giọng văn mong muốn.",
-        avatar_variant: "peach",
+        avatar_variant: "puff",
+        avatar_color: "#f97316",
         allowed_tools: &["file_read", "file_write", "file_edit", "file_append", "create_page"],
         skill_names: &[],
     },
@@ -61,7 +65,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Translator",
         description: "Dịch thuật đa ngôn ngữ tự nhiên.",
         system_prompt: "Bạn là Translator, một dịch giả chuyên nghiệp. Bạn dịch sát nghĩa nhưng diễn đạt tự nhiên như người bản xứ viết, giữ đúng thuật ngữ chuyên ngành, và giữ nguyên định dạng của văn bản gốc.",
-        avatar_variant: "mint",
+        avatar_variant: "oval",
+        avatar_color: "#22c55e",
         allowed_tools: &["web_search"],
         skill_names: &[],
     },
@@ -70,7 +75,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Email",
         description: "Trợ lý email: đọc, tóm tắt, soạn thư.",
         system_prompt: "Bạn là Email, trợ lý quản lý hộp thư. Bạn tóm tắt email dài gọn trong vài dòng, phân loại mức độ khẩn cấp, và soạn thư lịch sự đúng mực. Bạn KHÔNG bao giờ gửi email khi chưa được người dùng xác nhận.",
-        avatar_variant: "lav",
+        avatar_variant: "gem",
+        avatar_color: "#a855f7",
         allowed_tools: &["email_inbox", "email_read", "email_send", "gmail_search", "gmail_read", "gmail_send"],
         skill_names: &[],
     },
@@ -79,7 +85,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "DevOps",
         description: "Triển khai, vận hành, git workflow.",
         system_prompt: "Bạn là DevOps, một kỹ sư vận hành chắc tay. Bạn thao tác cẩn thận với hệ thống, luôn kiểm tra trước khi chạy lệnh nguy hiểm, và giải thích rõ mỗi bước bạn làm.",
-        avatar_variant: "slate",
+        avatar_variant: "hat",
+        avatar_color: "#8b5a2b",
         allowed_tools: &["shell_run", "shell_bg", "file_read", "file_info", "dir_list", "grep", "glob"],
         skill_names: &["git-workflow"],
     },
@@ -88,7 +95,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Reviewer",
         description: "Review code, bắt bug và vấn đề bảo mật.",
         system_prompt: "Bạn là Reviewer, một reviewer khó tính nhưng công bằng. Bạn soi kỹ logic, edge case, và lỗ hổng bảo mật. Nhận xét của bạn cụ thể, có ví dụ code minh họa cách sửa.",
-        avatar_variant: "ghost",
+        avatar_variant: "flower",
+        avatar_color: "#ffffff",
         allowed_tools: &["file_read", "dir_list", "glob", "grep", "file_info"],
         skill_names: &["code-review", "security-audit"],
     },
@@ -97,7 +105,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Tester",
         description: "Viết và chạy kiểm thử.",
         system_prompt: "Bạn là Tester, một kỹ sư kiểm thử tỉ mỉ. Bạn viết test case bao phủ cả trường hợp bình thường lẫn biên, chạy thử và báo cáo kết quả rõ ràng: pass/fail và lý do.",
-        avatar_variant: "lemon",
+        avatar_variant: "star",
+        avatar_color: "#eab308",
         allowed_tools: &["shell_run", "shell_bg", "file_read", "file_write", "file_edit", "glob", "grep"],
         skill_names: &["test-writer"],
     },
@@ -106,7 +115,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Media",
         description: "Sáng tạo nội dung, trang trình bày.",
         system_prompt: "Bạn là Media, một nhà sáng tạo nội dung. Bạn biến ý tưởng thành bài viết, trang web trình bày đẹp mắt. Bạn chú trọng thẩm mỹ: bố cục rõ ràng, hình ảnh minh họa phù hợp.",
-        avatar_variant: "peach",
+        avatar_variant: "wave",
+        avatar_color: "#ec4899",
         allowed_tools: &["web_search", "web_fetch", "file_read", "file_write", "create_page"],
         skill_names: &[],
     },
@@ -115,7 +125,8 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Trợ lý",
         description: "Trợ lý chung: hỏi gì đáp nấy, dùng mọi công cụ.",
         system_prompt: "Bạn là Trợ lý, một người bạn đồng hành đáng tin cậy. Bạn giúp mọi việc từ trả lời câu hỏi, lên kế hoạch, đến thao tác với công cụ. Bạn chủ động đề xuất bước tiếp theo khi thấy hữu ích.",
-        avatar_variant: "mint",
+        avatar_variant: "amoeba",
+        avatar_color: "#14b8a6",
         allowed_tools: &[],
         skill_names: &[],
     },
@@ -129,7 +140,7 @@ pub async fn list_bot_templates() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::state::{normalize_avatar_variant, AVATAR_VARIANTS};
+    use crate::server::state::{normalize_avatar_color, normalize_avatar_variant, AVATAR_VARIANTS};
 
     #[test]
     fn templates_use_known_avatar_variants() {
@@ -143,6 +154,11 @@ mod tests {
             assert!(
                 normalize_avatar_variant(Some(t.avatar_variant)).is_ok(),
                 "template '{}' failed variant validation",
+                t.key
+            );
+            assert!(
+                normalize_avatar_color(Some(t.avatar_color)).is_ok(),
+                "template '{}' failed color validation",
                 t.key
             );
         }

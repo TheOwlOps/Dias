@@ -111,7 +111,7 @@ function RenameRow({
     >
       <span className="teammate-avatar-wrap">
         <BotAvatar
-          botId={bot.id} avatarVariant={bot.avatar_variant}
+          botId={bot.id} avatarVariant={bot.avatar_variant} color={bot.avatar_color ?? undefined}
           name={bot.name}
           emoji={bot.avatar_emoji}
           size={40}
@@ -256,7 +256,7 @@ function TeammateRow({
     >
       <span className="teammate-avatar-wrap">
         <BotAvatar
-          botId={bot.id} avatarVariant={bot.avatar_variant}
+          botId={bot.id} avatarVariant={bot.avatar_variant} color={bot.avatar_color ?? undefined}
           name={bot.name}
           emoji={bot.avatar_emoji}
           size={40}
@@ -457,7 +457,7 @@ export default function Sidebar({
               aria-label={b.name}
             >
               <BotAvatar
-                botId={b.id} avatarVariant={b.avatar_variant}
+                botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined}
                 name={b.name}
                 emoji={b.avatar_emoji}
                 size={36}

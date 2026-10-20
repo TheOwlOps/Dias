@@ -281,10 +281,15 @@ pub struct Bot {
     pub description: String,
     pub system_prompt: String,
     pub avatar_emoji: String,
-    /// Chosen blob avatar variant (`ghost`/`ink`/`slate`/`peach`/`mint`/
-    /// `sky`/`lav`/`lemon`). `None` = derive from the id hash (legacy).
+    /// Chosen blob avatar shape (`flower`/`blob`/`hat`/`amoeba`/`squircle`/
+    /// `drop`/`gem`/`star`/`cloud`/`oval`/`wave`/`puff`).
+    /// `None` = derive from the id hash.
     #[serde(default)]
     pub avatar_variant: Option<String>,
+    /// Chosen avatar body color (`#rrggbb`). `None` = derive from the
+    /// id hash (palette color).
+    #[serde(default)]
+    pub avatar_color: Option<String>,
     pub allowed_tools: Vec<String>,
     pub denied_tools: Vec<String>,
     pub channel_bindings: Vec<String>,
@@ -304,10 +309,34 @@ pub struct Bot {
     pub is_active: bool,
 }
 
-/// The 8 blob avatar variants, in the same order the frontend uses.
+/// The 12 blob avatar shapes, in the same order the frontend uses.
 pub const AVATAR_VARIANTS: &[&str] = &[
-    "ghost", "ink", "slate", "peach", "mint", "sky", "lav", "lemon",
+    "flower", "blob", "hat", "amoeba", "squircle", "drop", "gem", "star",
+    "cloud", "oval", "wave", "puff",
 ];
+
+/// Normalize a user-supplied avatar color: `None`/empty → `None`;
+/// accepts `#rgb` / `#rrggbb` hex (case-insensitive), returns lowercase
+/// `#rrggbb`; anything else → `Err`.
+pub fn normalize_avatar_color(raw: Option<&str>) -> Result<Option<String>, String> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => {
+            let hex = v.strip_prefix('#').unwrap_or(v);
+            let valid = (hex.len() == 3 || hex.len() == 6)
+                && hex.chars().all(|c| c.is_ascii_hexdigit());
+            if !valid {
+                return Err(format!("invalid avatar_color '{v}'; expected #rrggbb"));
+            }
+            let full = if hex.len() == 3 {
+                hex.chars().flat_map(|c| [c, c]).collect::<String>()
+            } else {
+                hex.to_string()
+            };
+            Ok(Some(format!("#{full}").to_lowercase()))
+        }
+    }
+}
 
 /// Normalize a user-supplied avatar variant: `None`/empty → `None`
 /// (hash-derived); unknown → `Err`.
@@ -330,6 +359,7 @@ pub struct NewBot {
     pub system_prompt: String,
     pub avatar_emoji: String,
     pub avatar_variant: Option<String>,
+    pub avatar_color: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
     pub denied_tools: Option<Vec<String>>,
     pub channel_bindings: Option<Vec<String>>,

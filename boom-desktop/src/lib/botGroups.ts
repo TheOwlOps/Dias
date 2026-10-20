@@ -59,6 +59,7 @@ export interface BotRef {
   name: string;
   avatar_emoji: string;
   avatar_variant?: string | null;
+  avatar_color?: string | null;
 }
 
 /** Last-message preview for a sidebar group row. */
@@ -137,6 +138,8 @@ function parseBotRef(v: unknown): BotRef {
     avatar_emoji: optString(v.avatar_emoji),
     avatar_variant:
       typeof v.avatar_variant === "string" ? v.avatar_variant : null,
+    avatar_color:
+      typeof v.avatar_color === "string" ? v.avatar_color : null,
   };
 }
 

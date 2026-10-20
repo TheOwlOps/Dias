@@ -16,11 +16,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,46 +34,32 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 /**
- * BotAvatar — per-bot blob avatar, Grok-style. Matches the desktop
- * `BotAvatar.tsx` design: a soft blob with two tilted oval eyes, drawn with
- * Canvas — no image assets.
+ * BotAvatar — per-bot avatar, Grok-style (matches the desktop reference
+ * design: 12 organic SHAPES + plain oval eyes + a freely chosen body
+ * COLOR, drawn with Canvas — no image assets).
  *
- * Each bot is deterministically assigned one of 8 variants (body color +
- * expressive face + signature idle motion) from a djb2 hash of its id —
- * the same hash the desktop uses, so a bot looks the same on desktop and
- * mobile. Faces follow xAI's Grokbot philosophy: consistent construction,
- * expressive eyes, one distinguishing accessory each:
+ *   FLOWER  6-petal flower   — breathe
+ *   BLOB    asymmetric blob  — jelly
+ *   HAT     top-heavy blob   — nod
+ *   AMOEBA  wavy blob        — wiggle
+ *   SQUIRCLE rounded square  — sway
+ *   DROP    teardrop         — bob
+ *   GEM     faceted diamond  — rock
+ *   STAR    rounded 8-star   — puff
+ *   CLOUD   cloud puffs      — sway
+ *   OVAL    vertical oval    — breathe
+ *   WAVE    side-wavy blob   — wiggle
+ *   PUFF    wide puff        — jelly
  *
- *   GHOST  white blob        curious round eyes + sprout    — breathe
- *   INK    black blob        sleepy lidded eyes + antenna   — rock
- *   SLATE  gray blob         happy closed eyes + blush      — wiggle
- *   PEACH  pastel peach      sparkle eyes + tiny bow        — jelly
- *   MINT   pastel mint       classic oval eyes + leaf       — bob
- *   SKY    pastel blue       round eyes + glasses           — sway
- *   LAV    pastel purple     wink + star                    — puff
- *   LEMON  pastel yellow     wide oval eyes + tuft          — nod
- *
- * Liveliness (like Grokbot): eyes blink every ~4s; [BotAvatarStatus.THINKING]
- * makes the body rock and the eyes dart side to side.
- *
- * This is the *bot* avatar. The brand mascot (owl image) is [BoomiAvatar],
- * used on the setup welcome screen.
+ * Liveliness: eyes blink every ~4s; [BotAvatarStatus.THINKING] rocks
+ * the body and darts the eyes side to side. Eye color auto-contrasts
+ * against the body color. Shape and color derive from the bot id hash
+ * unless explicitly given (`variantName` / `colorHex`).
  */
-enum class BotAvatarVariant(
-    /** Body color. */
-    val body: Color,
-    /** Eye color. */
-    val eye: Color,
-) {
-    GHOST(Color(0xFFF4F4F5), Color(0xFF18181B)),
-    INK(Color(0xFF26262B), Color(0xFFFAFAFA)),
-    SLATE(Color(0xFFA1A1AA), Color(0xFF27272A)),
-    PEACH(Color(0xFFFFD9C4), Color(0xFF432818)),
-    MINT(Color(0xFFC8EED9), Color(0xFF14342A)),
-    SKY(Color(0xFFCDE7FF), Color(0xFF1D3557)),
-    LAV(Color(0xFFE2D3FB), Color(0xFF3B2A5E)),
-    LEMON(Color(0xFFFFEDBE), Color(0xFF57430F)),
+enum class BotAvatarVariant {
+    FLOWER, BLOB, HAT, AMOEBA, SQUIRCLE, DROP, GEM, STAR, CLOUD, OVAL, WAVE, PUFF,
 }
+
 
 /** Motion/state layer on top of the variant idle motion. */
 enum class BotAvatarStatus {
@@ -83,13 +71,46 @@ enum class BotAvatarStatus {
  * Deterministic blob variant for a bot id. djb2, identical to the desktop
  * `botVariant` so the same bot gets the same face everywhere.
  */
-fun botAvatarVariant(botId: String): BotAvatarVariant {
+/** Body colors the picker offers; also the hash palette. */
+val BOT_AVATAR_COLORS = listOf(
+    0xFFFFFFFF, 0xFF8B5A2B, 0xFFEF4444, 0xFFF97316, 0xFFEAB308, 0xFF22C55E,
+    0xFF14B8A6, 0xFF3B82F6, 0xFFA855F7, 0xFFEC4899, 0xFF6B7280,
+)
+
+private fun djb2(botId: String): Int {
     var h = 5381
     for (c in botId) {
         h = (h shl 5) + h + c.code
     }
+    return h
+}
+
+/**
+ * Deterministic avatar shape for a bot id. djb2, identical to the desktop
+ * `botVariant` so the same bot gets the same shape everywhere. An explicit
+ * `variantName` (backend `avatar_variant`) wins when valid.
+ */
+fun botAvatarVariant(botId: String, variantName: String? = null): BotAvatarVariant {
+    if (!variantName.isNullOrBlank()) {
+        val match = BotAvatarVariant.entries.firstOrNull { it.name == variantName.uppercase() }
+        if (match != null) return match
+    }
     val variants = BotAvatarVariant.entries
-    return variants[abs(h) % variants.size]
+    return variants[abs(djb2(botId)) % variants.size]
+}
+
+/** Body color: explicit `#rrggbb` wins, else hash into the palette. */
+fun botAvatarBodyColor(botId: String, colorHex: String? = null): Color {
+    if (!colorHex.isNullOrBlank() && Regex("^#[0-9a-fA-F]{6}$").matches(colorHex)) {
+        return Color(colorHex.removePrefix("#").toLong(16) or 0xFF000000)
+    }
+    return Color(BOT_AVATAR_COLORS[abs(djb2(botId)) % BOT_AVATAR_COLORS.size])
+}
+
+/** Eye color with readable contrast against a body color. */
+fun eyeColorForBody(body: Color): Color {
+    val lum = 0.2126f * body.red + 0.7152f * body.green + 0.0722f * body.blue
+    return if (lum > 0.55f) Color(0xFF18181B) else Color(0xFFFAFAFA)
 }
 
 @Composable
@@ -100,9 +121,15 @@ fun BotAvatar(
     status: BotAvatarStatus = BotAvatarStatus.IDLE,
     /** When false, renders statically (no animation). Defaults to true. */
     animated: Boolean = true,
+    /** Backend `avatar_variant` name, when the bot picked one. */
+    variantName: String? = null,
+    /** Backend `avatar_color` (`#rrggbb`), when the bot picked one. */
+    colorHex: String? = null,
     modifier: Modifier = Modifier,
 ) {
-    val variant = botAvatarVariant(botId)
+    val variant = botAvatarVariant(botId, variantName)
+    val bodyColor = botAvatarBodyColor(botId, colorHex)
+    val eyeColor = eyeColorForBody(bodyColor)
     val density = LocalDensity.current
     val transition = rememberInfiniteTransition(label = "bot-avatar")
 
@@ -159,14 +186,18 @@ fun BotAvatar(
             rotation = rock
         } else {
             when (variant) {
-                BotAvatarVariant.GHOST -> { scaleX = breathe; scaleY = breathe }
-                BotAvatarVariant.INK -> rotation = rock
-                BotAvatarVariant.SLATE -> rotation = wiggle
-                BotAvatarVariant.PEACH -> { scaleX = jellyX; scaleY = jellyY }
-                BotAvatarVariant.MINT -> transYDp = -3f * bob
-                BotAvatarVariant.SKY -> transXDp = 2.5f * sway
-                BotAvatarVariant.LAV -> { scaleX = puff; scaleY = puff }
-                BotAvatarVariant.LEMON -> { rotation = nodRot; transYDp = 2f * nodDip }
+                BotAvatarVariant.FLOWER -> { scaleX = breathe; scaleY = breathe }
+                BotAvatarVariant.BLOB -> { scaleX = jellyX; scaleY = jellyY }
+                BotAvatarVariant.HAT -> { rotation = nodRot; transYDp = 2f * nodDip }
+                BotAvatarVariant.AMOEBA -> rotation = wiggle
+                BotAvatarVariant.SQUIRCLE -> transXDp = 2.5f * sway
+                BotAvatarVariant.DROP -> transYDp = -3f * bob
+                BotAvatarVariant.GEM -> rotation = rock
+                BotAvatarVariant.STAR -> { scaleX = puff; scaleY = puff }
+                BotAvatarVariant.CLOUD -> transXDp = 2.5f * sway
+                BotAvatarVariant.OVAL -> { scaleX = breathe; scaleY = breathe }
+                BotAvatarVariant.WAVE -> rotation = wiggle
+                BotAvatarVariant.PUFF -> { scaleX = jellyX; scaleY = jellyY }
             }
         }
     }
@@ -198,173 +229,133 @@ fun BotAvatar(
             // Soft glow while thinking.
             if (status == BotAvatarStatus.THINKING) {
                 drawCircle(
-                    color = variant.eye.copy(alpha = 0.18f),
+                    color = eyeColor.copy(alpha = 0.18f),
                     radius = r * 1.12f,
                     center = c,
                 )
             }
 
-            // Blob body.
-            drawCircle(color = variant.body, radius = r, center = c)
-
-            // Faces mirror the desktop VariantFace (64 viewBox → unit = r/32):
-            // expressive eyes + one accessory per variant (Grokbot style).
-            val eye = variant.eye
-            val body = variant.body
-            // Happy-closed-eye ∪ arc, centered on (cx, cy), half-width hw.
-            fun happyArc(cx: Float, cy: Float, hw: Float) {
-                val path = Path().apply {
-                    moveTo(c + Offset(cx - hw, cy))
-                    quadraticTo(
-                        c.x + cx, c.y + cy + hw * 0.94f,
-                        c.x + cx + hw, c.y + cy,
-                    )
-                }
-                withTransform({ scale(sx = 1f, sy = eyeBlink, pivot = c + Offset(cx, cy)) }) {
-                    drawPath(
-                        path = path,
-                        color = eye,
-                        style = Stroke(width = r * 0.11f, cap = StrokeCap.Round),
-                    )
-                }
-            }
-            // Four-point sparkle centered on (cx, cy) with radius s.
-            fun sparkle(cx: Float, cy: Float, s: Float) {
-                val o = c + Offset(cx, cy)
-                val path = Path().apply {
-                    moveTo(o.x, o.y - s)
-                    cubicTo(o.x + s * 0.14f, o.y - s * 0.28f, o.x + s * 0.28f, o.y - s * 0.14f, o.x + s, o.y)
-                    cubicTo(o.x + s * 0.28f, o.y + s * 0.14f, o.x + s * 0.14f, o.y + s * 0.28f, o.x, o.y + s)
-                    cubicTo(o.x - s * 0.14f, o.y + s * 0.28f, o.x - s * 0.28f, o.y + s * 0.14f, o.x - s, o.y)
-                    cubicTo(o.x - s * 0.28f, o.y - s * 0.14f, o.x - s * 0.14f, o.y - s * 0.28f, o.x, o.y - s)
-                    close()
-                }
-                withTransform({ scale(sx = 1f, sy = eyeBlink, pivot = o) }) {
-                    drawPath(path = path, color = eye)
-                }
-            }
-            fun ovalEye(cx: Float, cy: Float, rx: Float, ry: Float, tilt: Float) {
-                val o = c + Offset(cx + eyeDartPx, cy)
-                withTransform({
-                    rotate(degrees = tilt, pivot = o)
-                    scale(sx = 1f, sy = eyeBlink, pivot = o)
-                }) {
-                    drawOval(
-                        color = eye,
-                        topLeft = o - Offset(rx, ry),
-                        size = Size(rx * 2f, ry * 2f),
-                    )
-                }
-            }
-            fun roundEye(cx: Float, cy: Float, rad: Float) {
-                val o = c + Offset(cx + eyeDartPx, cy)
-                withTransform({ scale(sx = 1f, sy = eyeBlink, pivot = o) }) {
-                    drawCircle(color = eye, radius = rad, center = o)
-                }
-            }
-
+            // Unit: viewBox 64 -> r/32 px per unit; v = (x, y) in viewBox coords.
+            val u = r / 32f
+            fun px(x: Float) = c.x + (x - 32f) * u
+            fun py(y: Float) = c.y + (y - 32f) * u
+            fun bodyCircle(cx: Float, cy: Float, rad: Float) =
+                drawCircle(color = bodyColor, radius = rad * u, center = Offset(px(cx), py(cy)))
+            fun bodyOval(cx: Float, cy: Float, rx: Float, ry: Float) =
+                drawOval(color = bodyColor, topLeft = Offset(px(cx) - rx * u, py(cy) - ry * u),
+                    size = Size(rx * 2f * u, ry * 2f * u))
+            fun bodyRoundRect(x: Float, y: Float, w: Float, h: Float, rad: Float) =
+                drawRoundRect(color = bodyColor, topLeft = Offset(px(x), py(y)),
+                    size = Size(w * u, h * u), cornerRadius = CornerRadius(rad * u))
+            // Body silhouettes (64x64 viewBox), mirroring desktop SHAPES.
             when (variant) {
-                BotAvatarVariant.GHOST -> {
-                    // Sprout.
-                    drawLine(eye, c + Offset(0f, -0.75f * r), c + Offset(0f, -0.94f * r),
-                        strokeWidth = r * 0.08f, cap = StrokeCap.Round)
-                    withTransform({ rotate(-28f, c + Offset(-0.14f * r, -0.89f * r)) }) {
-                        drawOval(eye, c + Offset(-0.14f * r, -0.89f * r) - Offset(0.11f * r, 0.07f * r),
-                            Size(0.22f * r, 0.14f * r))
+                BotAvatarVariant.FLOWER -> {
+                    val petals = listOf(32f to 19.5f, 42.8f to 25.8f, 42.8f to 38.2f,
+                        32f to 44.5f, 21.2f to 38.2f, 21.2f to 25.8f)
+                    for ((x, y) in petals) bodyCircle(x, y, 10.5f)
+                    bodyCircle(32f, 32f, 12.5f)
+                }
+                BotAvatarVariant.BLOB -> {
+                    bodyOval(32f, 34f, 19f, 17f)
+                    bodyCircle(20f, 24f, 9f)
+                    bodyCircle(44f, 25f, 8f)
+                }
+                BotAvatarVariant.HAT -> {
+                    bodyRoundRect(15f, 9f, 34f, 24f, 11f)
+                    bodyOval(32f, 43f, 17f, 13f)
+                }
+                BotAvatarVariant.AMOEBA -> {
+                    bodyCircle(24f, 28f, 13f)
+                    bodyCircle(38f, 25f, 11f)
+                    bodyCircle(31f, 42f, 12f)
+                    bodyCircle(43f, 40f, 9f)
+                    bodyCircle(19f, 41f, 8f)
+                }
+                BotAvatarVariant.SQUIRCLE -> bodyRoundRect(10f, 10f, 44f, 44f, 15f)
+                BotAvatarVariant.DROP -> {
+                    val p = Path().apply {
+                        moveTo(px(32f), py(5f))
+                        cubicTo(px(40f), py(16f), px(52f), py(30f), px(52f), py(41f))
+                        cubicTo(px(52f), py(52f), px(43f), py(59f), px(32f), py(59f))
+                        cubicTo(px(21f), py(59f), px(12f), py(52f), px(12f), py(41f))
+                        cubicTo(px(12f), py(30f), px(24f), py(16f), px(32f), py(5f))
+                        close()
                     }
-                    withTransform({ rotate(28f, c + Offset(0.14f * r, -0.89f * r)) }) {
-                        drawOval(eye, c + Offset(0.14f * r, -0.89f * r) - Offset(0.11f * r, 0.07f * r),
-                            Size(0.22f * r, 0.14f * r))
+                    drawPath(path = p, color = bodyColor)
+                }
+                BotAvatarVariant.GEM -> {
+                    val p = Path().apply {
+                        moveTo(px(32f), py(8f))
+                        lineTo(px(49f), py(24f))
+                        lineTo(px(41f), py(54f))
+                        lineTo(px(23f), py(54f))
+                        lineTo(px(15f), py(24f))
+                        close()
                     }
-                    // Curious round eyes.
-                    roundEye(-0.25f * r, -0.125f * r, 0.22f * r)
-                    roundEye(0.25f * r, -0.125f * r, 0.22f * r)
+                    drawPath(path = p, color = bodyColor,
+                        style = Stroke(width = 7f * u, join = StrokeJoin.Round))
+                    drawPath(path = p, color = bodyColor)
                 }
-                BotAvatarVariant.INK -> {
-                    // Antenna.
-                    drawLine(eye, c + Offset(0.34f * r, -0.72f * r), c + Offset(0.53f * r, -0.91f * r),
-                        strokeWidth = r * 0.08f, cap = StrokeCap.Round)
-                    drawCircle(eye, r * 0.08f, c + Offset(0.53f * r, -0.91f * r))
-                    // Sleepy lidded ovals.
-                    ovalEye(-0.25f * r, -0.125f * r, 0.19f * r, 0.25f * r, 0f)
-                    ovalEye(0.25f * r, -0.125f * r, 0.19f * r, 0.25f * r, 0f)
-                    // Lids in body color.
-                    drawLine(body, c + Offset(-0.45f * r + eyeDartPx, -0.23f * r), c + Offset(-0.05f * r + eyeDartPx, -0.23f * r),
-                        strokeWidth = r * 0.10f, cap = StrokeCap.Round)
-                    drawLine(body, c + Offset(0.05f * r + eyeDartPx, -0.23f * r), c + Offset(0.45f * r + eyeDartPx, -0.23f * r),
-                        strokeWidth = r * 0.10f, cap = StrokeCap.Round)
-                }
-                BotAvatarVariant.SLATE -> {
-                    // Blush.
-                    drawOval(eye.copy(alpha = 0.28f),
-                        c + Offset(-0.56f * r, 0.09f * r) - Offset(0.13f * r, 0.08f * r),
-                        Size(0.26f * r, 0.16f * r))
-                    drawOval(eye.copy(alpha = 0.28f),
-                        c + Offset(0.56f * r, 0.09f * r) - Offset(0.13f * r, 0.08f * r),
-                        Size(0.26f * r, 0.16f * r))
-                    // Happy closed eyes.
-                    happyArc(-0.25f * r + eyeDartPx, -0.125f * r, 0.22f * r)
-                    happyArc(0.25f * r + eyeDartPx, -0.125f * r, 0.22f * r)
-                }
-                BotAvatarVariant.PEACH -> {
-                    // Bow.
-                    val knot = c + Offset(0.53f * r, -0.72f * r)
-                    drawPath(Path().apply {
-                        moveTo(knot.x, knot.y); lineTo(knot.x - 0.19f * r, knot.y - 0.08f * r)
-                        lineTo(knot.x - 0.19f * r, knot.y + 0.08f * r); close()
-                    }, eye)
-                    drawPath(Path().apply {
-                        moveTo(knot.x, knot.y); lineTo(knot.x + 0.19f * r, knot.y - 0.08f * r)
-                        lineTo(knot.x + 0.19f * r, knot.y + 0.08f * r); close()
-                    }, eye)
-                    drawCircle(eye, r * 0.07f, knot)
-                    // Sparkle eyes.
-                    sparkle(-0.25f * r + eyeDartPx, -0.125f * r, 0.22f * r)
-                    sparkle(0.25f * r + eyeDartPx, -0.125f * r, 0.22f * r)
-                }
-                BotAvatarVariant.MINT -> {
-                    // Leaf.
-                    drawLine(eye, c + Offset(0f, -0.78f * r), c + Offset(0f, -0.92f * r),
-                        strokeWidth = r * 0.07f, cap = StrokeCap.Round)
-                    withTransform({ rotate(24f, c + Offset(0.11f * r, -0.89f * r)) }) {
-                        drawOval(eye, c + Offset(0.11f * r, -0.89f * r) - Offset(0.10f * r, 0.06f * r),
-                            Size(0.20f * r, 0.12f * r))
+                BotAvatarVariant.STAR -> {
+                    val p = Path().apply {
+                        moveTo(px(32f), py(7f))
+                        lineTo(px(39f), py(20f)); lineTo(px(53f), py(13f))
+                        lineTo(px(46.5f), py(27f)); lineTo(px(60f), py(32f))
+                        lineTo(px(46.5f), py(37f)); lineTo(px(53f), py(51f))
+                        lineTo(px(39f), py(44f)); lineTo(px(32f), py(57f))
+                        lineTo(px(25f), py(44f)); lineTo(px(11f), py(51f))
+                        lineTo(px(17.5f), py(37f)); lineTo(px(4f), py(32f))
+                        lineTo(px(17.5f), py(27f)); lineTo(px(11f), py(13f))
+                        lineTo(px(25f), py(20f)); close()
                     }
-                    // Classic tilted ovals.
-                    ovalEye(-0.25f * r, -0.16f * r, 0.20f * r, 0.30f * r, -8f)
-                    ovalEye(0.28f * r, -0.19f * r, 0.20f * r, 0.30f * r, 8f)
+                    drawPath(path = p, color = bodyColor,
+                        style = Stroke(width = 6f * u, join = StrokeJoin.Round))
+                    drawPath(path = p, color = bodyColor)
                 }
-                BotAvatarVariant.SKY -> {
-                    // Glasses ride with the eyes (same dart offset).
-                    val gl = c + Offset(eyeDartPx, 0f)
-                    drawCircle(eye, r * 0.27f, gl + Offset(-0.31f * r, -0.125f * r),
-                        style = Stroke(width = r * 0.08f))
-                    drawCircle(eye, r * 0.27f, gl + Offset(0.31f * r, -0.125f * r),
-                        style = Stroke(width = r * 0.08f))
-                    drawLine(eye, gl + Offset(-0.05f * r, -0.16f * r), gl + Offset(0.05f * r, -0.16f * r),
-                        strokeWidth = r * 0.08f, cap = StrokeCap.Round)
-                    roundEye(-0.31f * r, -0.125f * r, 0.17f * r)
-                    roundEye(0.31f * r, -0.125f * r, 0.17f * r)
+                BotAvatarVariant.CLOUD -> {
+                    bodyCircle(22f, 37f, 10f)
+                    bodyCircle(34f, 28f, 13f)
+                    bodyCircle(46f, 37f, 9f)
+                    bodyRoundRect(13f, 34f, 40f, 13f, 6f)
                 }
-                BotAvatarVariant.LAV -> {
-                    // Star.
-                    sparkle(0f, -0.81f * r, 0.14f * r)
-                    // Wink: round left, happy right.
-                    roundEye(-0.25f * r, -0.125f * r, 0.22f * r)
-                    happyArc(0.28f * r + eyeDartPx, -0.125f * r, 0.22f * r)
+                BotAvatarVariant.OVAL -> bodyOval(32f, 32f, 16f, 23f)
+                BotAvatarVariant.WAVE -> {
+                    bodyOval(32f, 34f, 20f, 16f)
+                    bodyCircle(14f, 29f, 7f)
+                    bodyCircle(50f, 39f, 7f)
                 }
-                BotAvatarVariant.LEMON -> {
-                    // Tuft.
-                    val base = c + Offset(0f, -0.80f * r)
-                    drawLine(eye, base, c + Offset(-0.11f * r, -0.95f * r),
-                        strokeWidth = r * 0.075f, cap = StrokeCap.Round)
-                    drawLine(eye, base, c + Offset(0f, -0.97f * r),
-                        strokeWidth = r * 0.075f, cap = StrokeCap.Round)
-                    drawLine(eye, base, c + Offset(0.11f * r, -0.95f * r),
-                        strokeWidth = r * 0.075f, cap = StrokeCap.Round)
-                    // Wide curious ovals.
-                    ovalEye(-0.25f * r, -0.16f * r, 0.22f * r, 0.31f * r, -11f)
-                    ovalEye(0.25f * r, -0.16f * r, 0.22f * r, 0.31f * r, 11f)
+                BotAvatarVariant.PUFF -> {
+                    bodyOval(32f, 37f, 23f, 15f)
+                    bodyCircle(20f, 27f, 8f)
+                    bodyCircle(32f, 23f, 9f)
+                    bodyCircle(44f, 27f, 8f)
+                }
+            }
+
+            // Plain oval eyes (64 viewBox -> u-scaled), blink + dart. Eye
+            // placement mirrors the desktop SHAPES eye configs.
+            val eyes = when (variant) {
+                BotAvatarVariant.FLOWER -> floatArrayOf(26.5f, 37.5f, 32f, 4f, 6.5f)
+                BotAvatarVariant.BLOB -> floatArrayOf(26f, 38f, 33f, 4.2f, 6.8f)
+                BotAvatarVariant.HAT -> floatArrayOf(26f, 38f, 38f, 4f, 6.5f)
+                BotAvatarVariant.AMOEBA -> floatArrayOf(27f, 39f, 32f, 4f, 6.5f)
+                BotAvatarVariant.SQUIRCLE -> floatArrayOf(25.5f, 38.5f, 32f, 4.2f, 6.8f)
+                BotAvatarVariant.DROP -> floatArrayOf(26f, 38f, 42f, 4f, 6.2f)
+                BotAvatarVariant.GEM -> floatArrayOf(26f, 38f, 34f, 4f, 6.5f)
+                BotAvatarVariant.STAR -> floatArrayOf(26f, 38f, 33f, 4f, 6f)
+                BotAvatarVariant.CLOUD -> floatArrayOf(27f, 39f, 37f, 4f, 6.2f)
+                BotAvatarVariant.OVAL -> floatArrayOf(25.5f, 38.5f, 32f, 4f, 6.8f)
+                BotAvatarVariant.WAVE -> floatArrayOf(26f, 38f, 33f, 4.2f, 6.8f)
+                BotAvatarVariant.PUFF -> floatArrayOf(26f, 38f, 35f, 4f, 6.2f)
+            }
+            for (i in 0..1) {
+                val o = Offset(px(eyes[i * 4]) + eyeDartPx, py(eyes[i * 4 + 2]))
+                withTransform({ scale(sx = 1f, sy = eyeBlink, pivot = o) }) {
+                    drawOval(
+                        color = eyeColor,
+                        topLeft = o - Offset(eyes[i * 4 + 3] * u, eyes[i * 4 + 4] * u),
+                        size = Size(eyes[i * 4 + 3] * 2f * u, eyes[i * 4 + 4] * 2f * u),
+                    )
                 }
             }
         }

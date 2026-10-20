@@ -11,7 +11,10 @@ use serde_json::{json, Value};
 
 use super::super::{
     normalize_str_list,
-    state::{normalize_avatar_variant, AppState, NewBot, ProviderOverride, TurnRequest},
+    state::{
+        normalize_avatar_color, normalize_avatar_variant, AppState, NewBot, ProviderOverride,
+        TurnRequest,
+    },
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
@@ -71,6 +74,13 @@ pub async fn create_bot(
         }
         Some(_) => return Err(ApiError::bad_request("avatar_variant must be a string")),
     };
+    let avatar_color = match body.get("avatar_color") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            normalize_avatar_color(Some(s)).map_err(ApiError::bad_request)?
+        }
+        Some(_) => return Err(ApiError::bad_request("avatar_color must be a string")),
+    };
     let input = NewBot {
         name,
         description: opt_string(&body, "description")?,
@@ -80,6 +90,7 @@ pub async fn create_bot(
             if e.is_empty() { "🤖".to_string() } else { e }
         },
         avatar_variant,
+        avatar_color,
         allowed_tools: opt_str_list(&body, "allowed_tools")?,
         denied_tools: opt_str_list(&body, "denied_tools")?,
         channel_bindings: opt_str_list(&body, "channel_bindings")?,

@@ -3,17 +3,14 @@ import { X } from "lucide-react";
 import { createBot } from "../lib/api";
 import type { Bot, BotDraft } from "../lib/types";
 import { useLanguage } from "../lib/language";
-import { BotAvatar, BOT_AVATAR_VARIANTS, type BotAvatarVariant } from "./BotAvatar";
+import { BotAvatar, BOT_AVATAR_VARIANTS, BOT_AVATAR_COLORS, type BotAvatarVariant } from "./BotAvatar";
 
 /**
  * CreateBotDialog — redesigned like the reference:
  * large avatar preview on top, name input, variant grid, color picker.
  */
 
-const AVATAR_COLORS = [
-  "#ffffff", "#8b5a2b", "#ef4444", "#f97316", "#eab308", "#22c55e",
-  "#14b8a6", "#3b82f6", "#a855f7", "#ec4899", "#6b7280",
-];
+const AVATAR_COLORS = BOT_AVATAR_COLORS;
 
 export function CreateBotDialog({
   onCreated,
@@ -46,6 +43,7 @@ export function CreateBotDialog({
         system_prompt: "",
         avatar_emoji: "🤖",
         avatar_variant: avatarVariant,
+        avatar_color: avatarColor,
         allowed_tools: [],
         denied_tools: [],
         channel_bindings: [],

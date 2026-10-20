@@ -12,6 +12,7 @@ import { updateBot, API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import { BotAvatar } from "./BotAvatar";
 import { AvatarPicker } from "./AvatarPicker";
+import { BOT_AVATAR_COLORS, botColor } from "./BotAvatar";
 import "./BotPanel.css";
 
 export interface BotPanelProps {
@@ -32,6 +33,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
   const [description, setDescription] = useState(bot.description ?? "");
   const [systemPrompt, setSystemPrompt] = useState(bot.system_prompt ?? "");
   const [avatarVariant, setAvatarVariant] = useState<string | null>(bot.avatar_variant ?? null);
+  const [avatarColor, setAvatarColor] = useState<string | null>(bot.avatar_color ?? null);
   const [providerId, setProviderId] = useState<string>(bot.provider_id ?? "");
   const [model, setModel] = useState<string>(bot.model ?? "");
   const [providers, setProviders] = useState<Array<{ id: string; name: string; models: string[]; saved_model?: string | null }>>([]);
@@ -53,6 +55,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
     setDescription(bot.description ?? "");
     setSystemPrompt(bot.system_prompt ?? "");
     setAvatarVariant(bot.avatar_variant ?? null);
+    setAvatarColor(bot.avatar_color ?? null);
     setProviderId(bot.provider_id ?? "");
     setModel(bot.model ?? "");
     setError(null);
@@ -73,6 +76,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
         system_prompt: systemPrompt,
         avatar_emoji: bot.avatar_emoji ?? "",
         avatar_variant: avatarVariant,
+        avatar_color: avatarColor,
         allowed_tools: bot.allowed_tools ?? [],
         denied_tools: bot.denied_tools ?? [],
         channel_bindings: bot.channel_bindings ?? [],
@@ -109,6 +113,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
           emoji={bot.avatar_emoji}
           size={76}
           status="online"
+          color={editing ? (avatarColor ?? undefined) : (bot.avatar_color ?? undefined)}
         />
         {editing && (
           <div className="mt-3 w-full space-y-2">
@@ -145,7 +150,22 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
               value={avatarVariant}
               onChange={setAvatarVariant}
               size={40}
+              color={botColor(bot.id, avatarColor)}
             />
+            <div className="flex flex-wrap gap-2 pt-1">
+              {BOT_AVATAR_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setAvatarColor(c)}
+                  className={`h-6 w-6 rounded-full transition-transform hover:scale-110 ${
+                    botColor(bot.id, avatarColor) === c ? "ring-2 ring-white ring-offset-2 ring-offset-[var(--surface)]" : ""
+                  }`}
+                  style={{ backgroundColor: c }}
+                  aria-label={c}
+                />
+              ))}
+            </div>
           </div>
         )}
         {editing ? (

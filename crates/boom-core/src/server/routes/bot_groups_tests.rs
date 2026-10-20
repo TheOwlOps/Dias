@@ -65,6 +65,7 @@ fn new_bot(name: &str) -> NewBot {
         system_prompt: format!("You are {name}."),
         avatar_emoji: "🤖".to_string(),
         avatar_variant: None,
+        avatar_color: None,
         allowed_tools: None,
         denied_tools: None,
         channel_bindings: None,

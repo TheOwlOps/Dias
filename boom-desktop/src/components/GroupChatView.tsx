@@ -453,7 +453,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <ul className="mb-2 space-y-1">
               {members.map((m) => (
                 <li key={m.id} className="flex items-center gap-2">
-                  <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+                  <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
                   <span className="flex-1 text-sm text-[var(--text)]">
                     {m.name}
                     {group?.chief_bot_id === m.id && (
@@ -602,7 +602,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     </span>
                   ) : (
                     <BotAvatar
-                      botId={m.bot_id} avatarVariant={ref?.avatar_variant}
+                      botId={m.bot_id} avatarVariant={ref?.avatar_variant} color={ref?.avatar_color ?? undefined}
                       name={m.bot_name}
                       emoji={ref?.avatar_emoji}
                       size={36}

@@ -1,30 +1,17 @@
 /**
- * BotAvatar — per-bot blob avatar, Grok-style.
+ * BotAvatar — per-bot avatar, Grok-style (like the reference design).
  *
- * Design (following xAI's "Designing Grok Bot" philosophy): consistent
- * simple-shape construction + *expressive* eyes + one distinguishing
- * accessory per variant, drawn as inline SVG — no image assets, no
- * dependencies. Each bot is deterministically assigned one of 8 variants
- * (color + face + signature motion) from its id hash:
+ * 12 organic blob SHAPES (flower, blob, hat, amoeba, squircle, drop,
+ * gem, star, cloud, oval, wave, puff) drawn as inline SVG, a plain pair
+ * of dark oval eyes, and a freely chosen body COLOR. Shape + color are
+ * stored per bot (`avatar_variant` / `avatar_color`); when unset they
+ * derive deterministically from the bot id hash.
  *
- *   ghost  white blob        curious round eyes + sprout      — breathe
- *   ink    black blob        sleepy lidded eyes + antenna     — rock
- *   slate  gray blob         happy closed eyes + blush        — wiggle
- *   peach  pastel peach      sparkle eyes + tiny bow          — jelly
- *   mint   pastel mint       classic oval eyes + leaf         — bob
- *   sky    pastel blue       round eyes + glasses             — sway
- *   lav    pastel purple     wink + star                      — puff
- *   lemon  pastel yellow     wide oval eyes + tuft            — nod
- *
- * Status layers on top of the variant motion:
- *   online:   variant motion + soft tinted glow
- *   thinking: body rocks + eyes dart side to side
- *   offline:  desaturated, no motion
- *   idle:     variant motion, no glow
- *
- * Interaction: hovering the avatar makes it hop, widens the eyes, and the
- * eyes follow the cursor within a few px. All motion is transform/opacity
- * only and disabled under `prefers-reduced-motion`.
+ * Eyes auto-contrast against the body color (dark eyes on light bodies,
+ * light eyes on dark bodies). Status layers: online glow, thinking
+ * (rock + eye dart), speaking, working, waiting, blocked, happy,
+ * streaming, offline. Eyes blink and follow the cursor; all motion is
+ * transform/opacity only, disabled under prefers-reduced-motion.
  */
 import { useRef } from "react";
 import "./BotAvatar.css";
@@ -41,21 +28,32 @@ export type BotAvatarStatus =
   | "happy"
   | "streaming";
 
-/** The 8 blob variants, in hash order. */
+/** The 12 avatar shapes, in hash order. */
 export const BOT_AVATAR_VARIANTS = [
-  "ghost",
-  "ink",
-  "slate",
-  "peach",
-  "mint",
-  "sky",
-  "lav",
-  "lemon",
+  "flower",
+  "blob",
+  "hat",
+  "amoeba",
+  "squircle",
+  "drop",
+  "gem",
+  "star",
+  "cloud",
+  "oval",
+  "wave",
+  "puff",
 ] as const;
+
+/** Body colors the picker offers; also the hash palette for bots
+ *  without a stored color. */
+export const BOT_AVATAR_COLORS = [
+  "#ffffff", "#8b5a2b", "#ef4444", "#f97316", "#eab308", "#22c55e",
+  "#14b8a6", "#3b82f6", "#a855f7", "#ec4899", "#6b7280",
+];
 
 export type BotAvatarVariant = (typeof BOT_AVATAR_VARIANTS)[number];
 
-/** True when the string names one of the 8 blob variants. */
+/** True when the string names one of the 12 avatar shapes. */
 export function isAvatarVariant(v: unknown): v is BotAvatarVariant {
   return typeof v === "string" && (BOT_AVATAR_VARIANTS as readonly string[]).includes(v);
 }
@@ -116,145 +114,172 @@ export function botAccent(botId: string): { from: string; to: string; glow: stri
 /** Max px the eyes travel toward the cursor. */
 const EYE_TRAVEL = 5;
 
-const EYE = "var(--blob-eye)";
 const BG = "var(--blob-bg)";
 
-/** Four-point sparkle path centered on the origin (translate to place). */
-const SPARKLE = "M0 -7 C1 -2 2 -1 7 0 C2 1 1 2 0 7 C-1 2 -2 1 -7 0 C-2 -1 -1 -2 0 -7 Z";
+/** Resolve a bot's body color: explicit color wins, else hash the id
+ *  into the picker palette. */
+export function botColor(botId: string, override?: string | null): string {
+  if (override && /^#[0-9a-fA-F]{6}$/.test(override)) return override;
+  return BOT_AVATAR_COLORS[botHue(botId) % BOT_AVATAR_COLORS.length];
+}
+
+/** Eye color with readable contrast against a body color. */
+export function eyeColorFor(bodyHex: string): string {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(bodyHex);
+  if (!m) return "#18181b";
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return lum > 0.55 ? "#18181b" : "#fafafa";
+}
+
+/** `${hex}` + alpha → rgba() string, for the online glow. */
+function hexGlow(hex: string): string {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
+  if (!m) return "rgba(0,0,0,0.3)";
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, 0.45)`;
+}
+
+interface ShapeDef {
+  /** Body silhouette primitives (all filled with the body color). */
+  body: React.ReactNode;
+  /** Eye placement: left/right centers + vertical center + radii. */
+  eyes: { lx: number; rx: number; cy: number; erx: number; ery: number };
+}
 
 /**
- * Per-variant face: expressive eyes + one distinguishing accessory.
- * Eyes live in the dart/follow groups (they track the cursor and dart
- * while thinking); accessories sit in a static group on the head.
+ * The 12 Grok-style shapes. Silhouettes are composed from overlapping
+ * primitives (one fill) or a single path — like the reference design:
+ * organic blobs, plain oval eyes, nothing else.
  */
+const SHAPES: Record<BotAvatarVariant, ShapeDef> = {
+  flower: {
+    body: (
+      <>
+        <circle cx="32" cy="19.5" r="10.5" />
+        <circle cx="42.8" cy="25.8" r="10.5" />
+        <circle cx="42.8" cy="38.2" r="10.5" />
+        <circle cx="32" cy="44.5" r="10.5" />
+        <circle cx="21.2" cy="38.2" r="10.5" />
+        <circle cx="21.2" cy="25.8" r="10.5" />
+        <circle cx="32" cy="32" r="12.5" />
+      </>
+    ),
+    eyes: { lx: 26.5, rx: 37.5, cy: 32, erx: 4, ery: 6.5 },
+  },
+  blob: {
+    body: (
+      <>
+        <ellipse cx="32" cy="34" rx="19" ry="17" />
+        <circle cx="20" cy="24" r="9" />
+        <circle cx="44" cy="25" r="8" />
+      </>
+    ),
+    eyes: { lx: 26, rx: 38, cy: 33, erx: 4.2, ery: 6.8 },
+  },
+  hat: {
+    body: (
+      <>
+        <rect x="15" y="9" width="34" height="24" rx="11" />
+        <ellipse cx="32" cy="43" rx="17" ry="13" />
+      </>
+    ),
+    eyes: { lx: 26, rx: 38, cy: 38, erx: 4, ery: 6.5 },
+  },
+  amoeba: {
+    body: (
+      <>
+        <circle cx="24" cy="28" r="13" />
+        <circle cx="38" cy="25" r="11" />
+        <circle cx="31" cy="42" r="12" />
+        <circle cx="43" cy="40" r="9" />
+        <circle cx="19" cy="41" r="8" />
+      </>
+    ),
+    eyes: { lx: 27, rx: 39, cy: 32, erx: 4, ery: 6.5 },
+  },
+  squircle: {
+    body: <rect x="10" y="10" width="44" height="44" rx="15" />,
+    eyes: { lx: 25.5, rx: 38.5, cy: 32, erx: 4.2, ery: 6.8 },
+  },
+  drop: {
+    body: (
+      <path d="M32 5 C40 16 52 30 52 41 C52 52 43 59 32 59 C21 59 12 52 12 41 C12 30 24 16 32 5 Z" />
+    ),
+    eyes: { lx: 26, rx: 38, cy: 42, erx: 4, ery: 6.2 },
+  },
+  gem: {
+    body: (
+      <path
+        d="M32 8 L49 24 L41 54 L23 54 L15 24 Z"
+        stroke={BG}
+        strokeWidth="7"
+        strokeLinejoin="round"
+      />
+    ),
+    eyes: { lx: 26, rx: 38, cy: 34, erx: 4, ery: 6.5 },
+  },
+  star: {
+    body: (
+      <path
+        d="M32 7 L39 20 L53 13 L46.5 27 L60 32 L46.5 37 L53 51 L39 44 L32 57 L25 44 L11 51 L17.5 37 L4 32 L17.5 27 L11 13 L25 20 Z"
+        stroke={BG}
+        strokeWidth="6"
+        strokeLinejoin="round"
+      />
+    ),
+    eyes: { lx: 26, rx: 38, cy: 33, erx: 4, ery: 6 },
+  },
+  cloud: {
+    body: (
+      <>
+        <circle cx="22" cy="37" r="10" />
+        <circle cx="34" cy="28" r="13" />
+        <circle cx="46" cy="37" r="9" />
+        <rect x="13" y="34" width="40" height="13" rx="6" />
+      </>
+    ),
+    eyes: { lx: 27, rx: 39, cy: 37, erx: 4, ery: 6.2 },
+  },
+  oval: {
+    body: <ellipse cx="32" cy="32" rx="16" ry="23" />,
+    eyes: { lx: 25.5, rx: 38.5, cy: 32, erx: 4, ery: 6.8 },
+  },
+  wave: {
+    body: (
+      <>
+        <ellipse cx="32" cy="34" rx="20" ry="16" />
+        <circle cx="14" cy="29" r="7" />
+        <circle cx="50" cy="39" r="7" />
+      </>
+    ),
+    eyes: { lx: 26, rx: 38, cy: 33, erx: 4.2, ery: 6.8 },
+  },
+  puff: {
+    body: (
+      <>
+        <ellipse cx="32" cy="37" rx="23" ry="15" />
+        <circle cx="20" cy="27" r="8" />
+        <circle cx="32" cy="23" r="9" />
+        <circle cx="44" cy="27" r="8" />
+      </>
+    ),
+    eyes: { lx: 26, rx: 38, cy: 35, erx: 4, ery: 6.2 },
+  },
+};
+
+/** Plain two-oval eyes — the reference design has nothing else. */
 function VariantFace({ variant }: { variant: BotAvatarVariant }) {
-  switch (variant) {
-    case "ghost":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <path d="M32 8 Q32 4 32 2" stroke={EYE} strokeWidth="2.5" fill="none" strokeLinecap="round" />
-            <ellipse cx="27.5" cy="3.5" rx="3.6" ry="2.1" fill={EYE} transform="rotate(-28 27.5 3.5)" />
-            <ellipse cx="36.5" cy="3.5" rx="3.6" ry="2.1" fill={EYE} transform="rotate(28 36.5 3.5)" />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <circle className="blob-eye" cx="24" cy="28" r="7" />
-              <circle className="blob-eye" cx="40" cy="28" r="7" />
-            </g>
-          </g>
-        </>
-      );
-    case "ink":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <line x1="43" y1="9" x2="49" y2="3" stroke={EYE} strokeWidth="2.5" strokeLinecap="round" />
-            <circle cx="49" cy="3" r="2.6" fill={EYE} />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <ellipse className="blob-eye" cx="24" cy="28" rx="6" ry="8" />
-              <ellipse className="blob-eye" cx="40" cy="28" rx="6" ry="8" />
-              <line x1="17.5" y1="24.5" x2="30.5" y2="24.5" stroke={BG} strokeWidth="3.2" strokeLinecap="round" />
-              <line x1="33.5" y1="24.5" x2="46.5" y2="24.5" stroke={BG} strokeWidth="3.2" strokeLinecap="round" />
-            </g>
-          </g>
-        </>
-      );
-    case "slate":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <ellipse cx="14" cy="35" rx="4.2" ry="2.6" fill={EYE} opacity="0.28" />
-            <ellipse cx="50" cy="35" rx="4.2" ry="2.6" fill={EYE} opacity="0.28" />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <path className="blob-eye" d="M17 28 Q24 35.5 31 28" fill="none" stroke={EYE} strokeWidth="3.5" strokeLinecap="round" />
-              <path className="blob-eye" d="M33 28 Q40 35.5 47 28" fill="none" stroke={EYE} strokeWidth="3.5" strokeLinecap="round" />
-            </g>
-          </g>
-        </>
-      );
-    case "peach":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <path d="M49 9 L43 5 L43 13 Z" fill={EYE} />
-            <path d="M49 9 L55 5 L55 13 Z" fill={EYE} />
-            <circle cx="49" cy="9" r="2.1" fill={EYE} />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <path className="blob-eye" d={SPARKLE} transform="translate(24 28)" fill={EYE} />
-              <path className="blob-eye" d={SPARKLE} transform="translate(40 28)" fill={EYE} />
-            </g>
-          </g>
-        </>
-      );
-    case "mint":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <line x1="32" y1="7" x2="32" y2="2.5" stroke={EYE} strokeWidth="2.2" strokeLinecap="round" />
-            <ellipse cx="35.5" cy="3.5" rx="3.4" ry="2" fill={EYE} transform="rotate(24 35.5 3.5)" />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <ellipse className="blob-eye blob-eye--left" cx="24" cy="27" rx="6.5" ry="9.5" />
-              <ellipse className="blob-eye blob-eye--right" cx="41" cy="26" rx="6.5" ry="9.5" />
-            </g>
-          </g>
-        </>
-      );
-    case "sky":
-      // Glasses ride in the dart group so the eyes never slide out of
-      // the frames while thinking; rims don't blink (no blob-eye class).
-      return (
-        <>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <circle cx="22" cy="28" r="8.5" fill="none" stroke={EYE} strokeWidth="2.5" />
-              <circle cx="42" cy="28" r="8.5" fill="none" stroke={EYE} strokeWidth="2.5" />
-              <line x1="30.5" y1="27" x2="33.5" y2="27" stroke={EYE} strokeWidth="2.5" strokeLinecap="round" />
-              <circle className="blob-eye" cx="22" cy="28" r="5.5" />
-              <circle className="blob-eye" cx="42" cy="28" r="5.5" />
-            </g>
-          </g>
-        </>
-      );
-    case "lav":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <path d={SPARKLE} transform="translate(32 6) scale(0.62)" fill={EYE} />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <circle className="blob-eye" cx="24" cy="28" r="7" />
-              <path className="blob-eye" d="M34 28 Q41 34.5 48 28" fill="none" stroke={EYE} strokeWidth="3.5" strokeLinecap="round" />
-            </g>
-          </g>
-        </>
-      );
-    case "lemon":
-      return (
-        <>
-          <g className="blob-accessory" aria-hidden="true">
-            <line x1="32" y1="6.5" x2="28.5" y2="1.5" stroke={EYE} strokeWidth="2.4" strokeLinecap="round" />
-            <line x1="32" y1="6.5" x2="32" y2="1" stroke={EYE} strokeWidth="2.4" strokeLinecap="round" />
-            <line x1="32" y1="6.5" x2="35.5" y2="1.5" stroke={EYE} strokeWidth="2.4" strokeLinecap="round" />
-          </g>
-          <g className="blob-eyes-follow">
-            <g className="blob-eyes-dart">
-              <ellipse className="blob-eye blob-eye--left" cx="24" cy="27" rx="7" ry="10" />
-              <ellipse className="blob-eye blob-eye--right" cx="40" cy="27" rx="7" ry="10" />
-            </g>
-          </g>
-        </>
-      );
-  }
+  const { lx, rx, cy, erx, ery } = SHAPES[variant].eyes;
+  return (
+    <g className="blob-eyes-follow">
+      <g className="blob-eyes-dart">
+        <ellipse className="blob-eye" cx={lx} cy={cy} rx={erx} ry={ery} />
+        <ellipse className="blob-eye" cx={rx} cy={cy} rx={erx} ry={ery} />
+      </g>
+    </g>
+  );
 }
 
 export function BotAvatar({
@@ -270,6 +295,7 @@ export function BotAvatar({
 }: BotAvatarProps) {
   void _emoji;
   const variant = resolveAvatarVariant(botId, avatarVariant);
+  const bodyColor = botColor(botId, color);
   const ref = useRef<HTMLSpanElement>(null);
 
   const motion =
@@ -310,17 +336,25 @@ export function BotAvatar({
     <span
       ref={ref}
       className={cls}
-      style={{ width: size, height: size, ...(color ? { "--blob-bg": color } as React.CSSProperties : {}) }}
+      style={{
+        width: size,
+        height: size,
+        "--blob-bg": bodyColor,
+        "--blob-eye": eyeColorFor(bodyColor),
+        "--blob-glow": hexGlow(bodyColor),
+      } as React.CSSProperties}
       role="img"
       aria-label={`${name} avatar`}
       onMouseMove={trackCursor}
       onMouseLeave={resetEyes}
     >
-      <span className="blob-avatar-body" aria-hidden="true">
-        <svg className="blob-avatar-face" viewBox="0 0 64 64" aria-hidden="true">
-          <VariantFace variant={variant} />
-        </svg>
-      </span>
+      <svg className="blob-avatar-svg" viewBox="0 0 64 64" aria-hidden="true">
+        <g className="blob-avatar-body" fill="var(--blob-bg)">
+          {SHAPES[variant].body}
+        </g>
+        <VariantFace variant={variant} />
+      </svg>
     </span>
   );
 }
+

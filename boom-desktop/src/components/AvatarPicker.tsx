@@ -4,7 +4,7 @@ import { useLanguage } from "../lib/language";
 /**
  * AvatarPicker — Grok-style avatar chooser for bots.
  *
- * A grid of the 8 blob variants; the selected one gets a ring highlight.
+ * A grid of the 12 avatar shapes; the selected one gets a ring highlight.
  * Used when creating a bot and when editing a bot in BotPanel.
  */
 export function AvatarPicker({
@@ -12,6 +12,7 @@ export function AvatarPicker({
   value,
   onChange,
   size = 44,
+  color,
 }: {
   /** Bot id (only used to seed the hash fallback; pass "new" when creating). */
   botId: string;
@@ -19,6 +20,8 @@ export function AvatarPicker({
   value: string | null;
   onChange(v: string | null): void;
   size?: number;
+  /** Body color for the previews; undefined = per-bot hash color. */
+  color?: string;
 }) {
   const { t } = useLanguage();
   return (
@@ -51,6 +54,7 @@ export function AvatarPicker({
               size={size}
               status="idle"
               animated={false}
+              color={color}
             />
           </button>
         );

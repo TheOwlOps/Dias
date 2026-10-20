@@ -171,7 +171,7 @@ export function NewGroupModal({
                       onChange={() => toggle(b.id)}
                       className="h-4 w-4 accent-[var(--muted)]"
                     />
-                    <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} name={b.name} emoji={b.avatar_emoji} size={24} status="idle" />
+                    <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={24} status="idle" />
                     <span className="text-sm text-[var(--text)]">{b.name}</span>
                   </label>
                 </li>
@@ -270,7 +270,7 @@ export function MemberAvatarStack({ bots, size = 28 }: { bots: BotRef[]; size?: 
     <div className="flex items-center">
       {shown.map((b, i) => (
         <span key={b.id} className="rounded-full ring-2 ring-[var(--surface)]" style={{ marginLeft: i === 0 ? 0 : -8 }}>
-          <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} name={b.name} emoji={b.avatar_emoji} size={size} status="idle" />
+          <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={size} status="idle" />
         </span>
       ))}
       {extra > 0 && (
@@ -639,7 +639,7 @@ function GroupDetailView({
           <ul className="mb-2 space-y-1">
             {members.map((m) => (
               <li key={m.id} className="flex items-center gap-2">
-                <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+                <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
                 <span className="flex-1 text-sm text-[var(--text)]">{m.name}</span>
                 <button
                   onClick={() => void removeBot(m.id)}
@@ -706,7 +706,7 @@ function GroupDetailView({
               return (
                 <li key={m.id} className={`flex gap-2 ${isYou ? "flex-row-reverse" : ""}`}>                  {!isYou && (
                     <BotAvatar
-                      botId={m.bot_id} avatarVariant={ref?.avatar_variant}
+                      botId={m.bot_id} avatarVariant={ref?.avatar_variant} color={ref?.avatar_color ?? undefined}
                       name={m.bot_name}
                       emoji={ref?.avatar_emoji}
                       size={28}

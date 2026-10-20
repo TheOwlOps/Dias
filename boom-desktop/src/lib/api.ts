@@ -343,6 +343,7 @@ function parseBot(v: unknown): Bot {
     system_prompt: typeof v.system_prompt === 'string' ? v.system_prompt : '',
     avatar_emoji: typeof v.avatar_emoji === 'string' ? v.avatar_emoji : '',
     avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : null,
+    avatar_color: typeof v.avatar_color === 'string' ? v.avatar_color : null,
     allowed_tools: isStringArray(v.allowed_tools) ? v.allowed_tools : [],
     denied_tools: isStringArray(v.denied_tools) ? v.denied_tools : [],
     channel_bindings: isStringArray(v.channel_bindings) ? v.channel_bindings : [],
@@ -358,7 +359,8 @@ function parseBotTemplate(v: unknown): BotTemplate {
     name: reqString(v.name, 'template.name'),
     description: typeof v.description === 'string' ? v.description : '',
     system_prompt: typeof v.system_prompt === 'string' ? v.system_prompt : '',
-    avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : 'ghost',
+    avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : 'blob',
+    avatar_color: typeof v.avatar_color === 'string' ? v.avatar_color : '#6b7280',
     allowed_tools: isStringArray(v.allowed_tools) ? v.allowed_tools : [],
     skill_names: isStringArray(v.skill_names) ? v.skill_names : [],
   };

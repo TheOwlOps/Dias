@@ -210,7 +210,7 @@ export function MentionDropdown({
             }}
             onMouseEnter={() => onHover(i)}
           >
-            <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+            <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
             <span className="tc-mention-item-name">{m.name}</span>
             {chiefId === m.id && <span className="tc-mention-item-chief">{t("group.chief")}</span>}
             {i === selectedIndex && (

@@ -1,10 +1,10 @@
-/* BotAvatar.css — blob bot avatars, Grok-style.
+/* BotAvatar.css — Grok-style bot avatars (like the reference design).
  *
- * A soft circular blob with expressive eyes + one accessory per variant
- * (inline SVG, see BotAvatar.tsx VariantFace). 8 deterministic variants
- * (color + face + signature idle motion). Eyes blink and follow the cursor;
- * hovering makes the blob hop. All motion is transform-only and disabled
- * under `prefers-reduced-motion`.
+ * 12 organic SHAPES drawn as inline SVG (see BotAvatar.tsx SHAPES) +
+ * plain oval eyes + a freely chosen body COLOR (inline --blob-bg).
+ * Eye color auto-contrasts. Eyes blink and follow the cursor; hovering
+ * makes the blob hop. All motion is transform-only and disabled under
+ * `prefers-reduced-motion`.
  */
 
 .blob-avatar {
@@ -23,45 +23,38 @@
   cursor: default;
 }
 
-/* The blob body — variant color + idle motion live here. */
+/* The blob body — an SVG group; idle/status motion lives here.
+ * transform-box makes rotate/scale pivot on the shape, and drop-shadow
+ * follows the silhouette (not a box). */
 .blob-avatar-body {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: var(--blob-bg);
-  box-shadow:
-    inset 0 -3px 6px rgba(0, 0, 0, 0.08),
-    inset 0 2px 3px rgba(255, 255, 255, 0.5),
-    0 2px 5px rgba(0, 0, 0, 0.18);
+  transform-box: fill-box;
+  transform-origin: center;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
 }
 
-.blob-avatar-face {
+.blob-avatar-svg {
   display: block;
   width: 100%;
   height: 100%;
+  overflow: visible;
 }
 
-/* --- variant palettes -------------------------------------------- */
+/* Colors come inline from BotAvatar (--blob-bg/--blob-eye/--blob-glow). */
 
-.blob-avatar--ghost { --blob-bg: #f4f4f5; --blob-eye: #18181b; --blob-glow: rgba(0, 0, 0, 0.22); }
-.blob-avatar--ink   { --blob-bg: #26262b; --blob-eye: #fafafa; --blob-glow: rgba(0, 0, 0, 0.55); }
-.blob-avatar--slate { --blob-bg: #a1a1aa; --blob-eye: #27272a; --blob-glow: rgba(120, 120, 130, 0.4); }
-.blob-avatar--peach { --blob-bg: #ffd9c4; --blob-eye: #432818; --blob-glow: rgba(255, 170, 120, 0.5); }
-.blob-avatar--mint  { --blob-bg: #c8eed9; --blob-eye: #14342a; --blob-glow: rgba(110, 220, 160, 0.5); }
-.blob-avatar--sky   { --blob-bg: #cde7ff; --blob-eye: #1d3557; --blob-glow: rgba(120, 180, 255, 0.55); }
-.blob-avatar--lav   { --blob-bg: #e2d3fb; --blob-eye: #3b2a5e; --blob-glow: rgba(170, 130, 250, 0.5); }
-.blob-avatar--lemon { --blob-bg: #ffedbe; --blob-eye: #57430f; --blob-glow: rgba(250, 210, 90, 0.55); }
+/* --- idle signature motions (one per shape) ---------------------- */
 
-/* --- idle signature motions (one per variant) -------------------- */
-
-.blob-avatar--ghost .blob-avatar-body  { animation: blob-breathe 3.2s ease-in-out infinite; }
-.blob-avatar--ink .blob-avatar-body    { animation: blob-rock 3.8s ease-in-out infinite; }
-.blob-avatar--slate .blob-avatar-body  { animation: blob-wiggle 2.6s ease-in-out infinite; }
-.blob-avatar--peach .blob-avatar-body  { animation: blob-jelly 2.8s ease-in-out infinite; }
-.blob-avatar--mint .blob-avatar-body   { animation: blob-bob 3s ease-in-out infinite; }
-.blob-avatar--sky .blob-avatar-body    { animation: blob-sway 3.4s ease-in-out infinite; }
-.blob-avatar--lav .blob-avatar-body    { animation: blob-puff 4.2s ease-in-out infinite; }
-.blob-avatar--lemon .blob-avatar-body  { animation: blob-nod 3s ease-in-out infinite; }
+.blob-avatar--flower .blob-avatar-body  { animation: blob-breathe 3.2s ease-in-out infinite; }
+.blob-avatar--blob .blob-avatar-body    { animation: blob-jelly 2.8s ease-in-out infinite; }
+.blob-avatar--hat .blob-avatar-body     { animation: blob-nod 3s ease-in-out infinite; }
+.blob-avatar--amoeba .blob-avatar-body  { animation: blob-wiggle 2.6s ease-in-out infinite; }
+.blob-avatar--squircle .blob-avatar-body { animation: blob-sway 3.4s ease-in-out infinite; }
+.blob-avatar--drop .blob-avatar-body    { animation: blob-bob 3s ease-in-out infinite; }
+.blob-avatar--gem .blob-avatar-body      { animation: blob-rock 3.8s ease-in-out infinite; }
+.blob-avatar--star .blob-avatar-body     { animation: blob-puff 4.2s ease-in-out infinite; }
+.blob-avatar--cloud .blob-avatar-body   { animation: blob-sway 3s ease-in-out infinite; }
+.blob-avatar--oval .blob-avatar-body     { animation: blob-breathe 3.6s ease-in-out infinite; }
+.blob-avatar--wave .blob-avatar-body     { animation: blob-wiggle 3.1s ease-in-out infinite; }
+.blob-avatar--puff .blob-avatar-body     { animation: blob-jelly 3.3s ease-in-out infinite; }
 
 @keyframes blob-breathe {
   0%, 100% { transform: scale(1); }
@@ -102,11 +95,7 @@
 
 /* Online: soft tinted glow on top of the variant motion. */
 .blob-avatar--glow .blob-avatar-body {
-  box-shadow:
-    inset 0 -3px 6px rgba(0, 0, 0, 0.08),
-    inset 0 2px 3px rgba(255, 255, 255, 0.5),
-    0 0 10px var(--blob-glow),
-    0 2px 5px rgba(0, 0, 0, 0.18);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28)) drop-shadow(0 0 7px var(--blob-glow));
 }
 
 /* Thinking: body rocks, eyes dart side to side. */
@@ -228,8 +217,7 @@
   transform-origin: center;
   animation: blob-blink 4.8s ease-in-out infinite;
 }
-.blob-eye--left  { rotate: -11deg; }
-.blob-eye--right { rotate: 11deg; animation-delay: 0.06s; }
+.blob-eye:nth-of-type(2) { animation-delay: 0.06s; }
 
 @keyframes blob-blink {
   0%, 91%, 100% { transform: scaleY(1); }

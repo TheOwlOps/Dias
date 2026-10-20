@@ -279,6 +279,7 @@ impl Storage for MemoryStorage {
             system_prompt: input.system_prompt,
             avatar_emoji: if input.avatar_emoji.is_empty() { "🤖".to_string() } else { input.avatar_emoji },
             avatar_variant: input.avatar_variant,
+            avatar_color: input.avatar_color,
             allowed_tools: input.allowed_tools.unwrap_or_default(),
             denied_tools: input.denied_tools.unwrap_or_default(),
             channel_bindings: input.channel_bindings.unwrap_or_default(),
@@ -343,11 +344,27 @@ impl Storage for MemoryStorage {
                     touched = true;
                 }
                 "avatar_variant" => {
-                    let s = value.as_str().ok_or_else(|| {
-                        StorageError::Invalid("avatar_variant must be a string".to_string())
-                    })?;
-                    bot.avatar_variant =
-                        normalize_avatar_variant(Some(s)).map_err(StorageError::Invalid)?;
+                    if value.is_null() {
+                        bot.avatar_variant = None;
+                    } else {
+                        let s = value.as_str().ok_or_else(|| {
+                            StorageError::Invalid("avatar_variant must be a string".to_string())
+                        })?;
+                        bot.avatar_variant =
+                            normalize_avatar_variant(Some(s)).map_err(StorageError::Invalid)?;
+                    }
+                    touched = true;
+                }
+                "avatar_color" => {
+                    if value.is_null() {
+                        bot.avatar_color = None;
+                    } else {
+                        let s = value.as_str().ok_or_else(|| {
+                            StorageError::Invalid("avatar_color must be a string".to_string())
+                        })?;
+                        bot.avatar_color =
+                            normalize_avatar_color(Some(s)).map_err(StorageError::Invalid)?;
+                    }
                     touched = true;
                 }
                 "allowed_tools" | "denied_tools" | "channel_bindings" | "skill_names" => {

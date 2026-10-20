@@ -653,7 +653,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       <header className="tc-header">
         {activeBot ? (
           <BotAvatar
-            botId={activeBot.id} avatarVariant={activeBot.avatar_variant}
+            botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
             name={activeBot.name}
             emoji={activeBot.avatar_emoji}
             size={32}
@@ -704,7 +704,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                     <BoomiAvatar size={34} status="thinking" alt={t("chat.boomiTypingAlt")} />
                   ) : activeBot ? (
                     <BotAvatar
-                      botId={activeBot.id} avatarVariant={activeBot.avatar_variant}
+                      botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
                       name={activeBot.name}
                       emoji={activeBot.avatar_emoji}
                       size={34}

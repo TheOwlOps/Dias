@@ -31,7 +31,8 @@ use serde_json::{Map, Value};
 
 use super::{Result as StoreResult, Storage as DbStorage, StorageError as DbError};
 use crate::server::state::{
-    epoch_to_iso, normalize_avatar_variant, normalize_str_list, now_epoch, now_iso, Bot as ApiBot,
+    epoch_to_iso, normalize_avatar_color, normalize_avatar_variant, normalize_str_list, now_epoch, now_iso,
+    Bot as ApiBot,
     BotGroup as ApiBotGroup, BotGroupMessage as ApiBotGroupMessage, Group as ApiGroup,
     MessageReaction as ApiMessageReaction, NewBot as ApiNewBot, PluginMeta as ApiPluginMeta,
     SessionMessage as ApiSessionMessage, SessionSummary as ApiSessionSummary, Storage as ApiStorage, StorageError as ApiError,
@@ -57,6 +58,8 @@ struct BotMeta {
     avatar_emoji: String,
     #[serde(default)]
     avatar_variant: Option<String>,
+    #[serde(default)]
+    avatar_color: Option<String>,
     #[serde(default)]
     allowed_tools: Vec<String>,
     #[serde(default)]
@@ -162,6 +165,7 @@ impl SqliteStorage {
             system_prompt: row.system_prompt,
             avatar_emoji: meta.avatar_emoji,
             avatar_variant: meta.avatar_variant,
+            avatar_color: meta.avatar_color,
             allowed_tools: meta.allowed_tools,
             denied_tools: meta.denied_tools,
             channel_bindings: meta.channel_bindings,
@@ -233,6 +237,7 @@ impl ApiStorage for SqliteStorage {
                 input.avatar_emoji
             },
             avatar_variant: input.avatar_variant,
+            avatar_color: input.avatar_color,
             allowed_tools: input.allowed_tools.unwrap_or_default(),
             denied_tools: input.denied_tools.unwrap_or_default(),
             channel_bindings: input.channel_bindings.unwrap_or_default(),
@@ -320,11 +325,28 @@ impl ApiStorage for SqliteStorage {
                     touched = true;
                 }
                 "avatar_variant" => {
-                    let s = value.as_str().ok_or_else(|| {
-                        ApiError::Invalid("avatar_variant must be a string".to_string())
-                    })?;
-                    meta.avatar_variant =
-                        normalize_avatar_variant(Some(s)).map_err(ApiError::Invalid)?;
+                    // JSON null clears the choice (back to hash-derived).
+                    if value.is_null() {
+                        meta.avatar_variant = None;
+                    } else {
+                        let s = value.as_str().ok_or_else(|| {
+                            ApiError::Invalid("avatar_variant must be a string".to_string())
+                        })?;
+                        meta.avatar_variant =
+                            normalize_avatar_variant(Some(s)).map_err(ApiError::Invalid)?;
+                    }
+                    touched = true;
+                }
+                "avatar_color" => {
+                    if value.is_null() {
+                        meta.avatar_color = None;
+                    } else {
+                        let s = value.as_str().ok_or_else(|| {
+                            ApiError::Invalid("avatar_color must be a string".to_string())
+                        })?;
+                        meta.avatar_color =
+                            normalize_avatar_color(Some(s)).map_err(ApiError::Invalid)?;
+                    }
                     touched = true;
                 }
                 "allowed_tools" | "denied_tools" | "channel_bindings" | "skill_names" => {

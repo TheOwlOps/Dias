@@ -74,6 +74,7 @@ export function BotTemplatePicker({
           system_prompt: tpl.system_prompt,
           avatar_emoji: "🤖",
           avatar_variant: tpl.avatar_variant,
+          avatar_color: tpl.avatar_color,
           allowed_tools: tpl.allowed_tools,
           denied_tools: [],
           channel_bindings: [],
@@ -156,7 +157,7 @@ export function BotTemplatePicker({
                 </span>
                 <BotAvatar
                   botId={`template-${tpl.key}`}
-                  avatarVariant={tpl.avatar_variant}
+                  avatarVariant={tpl.avatar_variant} color={tpl.avatar_color}
                   name={tpl.name}
                   size={40}
                   status="idle"
