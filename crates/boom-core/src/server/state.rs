@@ -83,6 +83,10 @@ pub struct TurnRequest {
     /// (and model) instead of the global active provider — each bot can have
     /// its own provider/model. `None` = use the global active provider.
     pub provider_override: Option<ProviderOverride>,
+    /// Composer mode chosen by the user: "chat" forces the fast path
+    /// (single LLM call, no tools), "cowork" forces the full agent
+    /// (ReAct) loop even for greetings. `None`/`"auto"` = heuristic.
+    pub mode: Option<String>,
 }
 
 /// Which provider/model a single turn should use instead of the global default.

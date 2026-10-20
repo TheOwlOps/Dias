@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, FileUp, FolderUp, Plus } from "lucide-react";
+import { Check, ChevronDown, FileUp, FolderUp, Mic, Plus } from "lucide-react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
@@ -186,6 +186,69 @@ export function ComposerMenuWithPill() {
 
         </div>
       )}
+    </div>
+  );
+}
+
+export type ComposerMode = "chat" | "cowork";
+
+/**
+ * Mode switch inside the composer (Claude-Code style chips):
+ * Chat = fast reply, no tools. Cowork = full agent loop with tools.
+ * The mode is sent with every turn and enforced by the backend.
+ */
+export function ComposerModeChips({
+  mode,
+  onChange,
+}: {
+  mode: ComposerMode;
+  onChange: (m: ComposerMode) => void;
+}) {
+  const { t } = useLanguage();
+  const chip = (m: ComposerMode, label: string) => (
+    <button
+      key={m}
+      type="button"
+      className={`gc-mode-chip${mode === m ? " gc-mode-chip-active" : ""}`}
+      onClick={() => onChange(m)}
+      aria-pressed={mode === m}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="gc-mode-chips" role="group" aria-label="Mode">
+      {chip("chat", t("composer.modeChat"))}
+      {chip("cowork", t("composer.modeCowork"))}
+    </div>
+  );
+}
+
+/**
+ * Voice button — reserved slot for a future voice model (Son will wire
+ * one later). Honest placeholder: clicking explains it's not connected
+ * yet instead of pretending to record.
+ */
+export function ComposerVoiceButton() {
+  const [showHint, setShowHint] = useState(false);
+  const { t } = useLanguage();
+  useEffect(() => {
+    if (!showHint) return;
+    const id = setTimeout(() => setShowHint(false), 2600);
+    return () => clearTimeout(id);
+  }, [showHint]);
+  return (
+    <div className="relative flex shrink-0 items-center">
+      <button
+        type="button"
+        className="gc-voice-btn"
+        onClick={() => setShowHint((v) => !v)}
+        aria-label={t("composer.voice")}
+        title={t("composer.voice")}
+      >
+        <Mic size={16} aria-hidden="true" />
+      </button>
+      {showHint && <div className="gc-voice-hint">{t("composer.voiceSoon")}</div>}
     </div>
   );
 }

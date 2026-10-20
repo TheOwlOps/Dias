@@ -200,6 +200,13 @@ pub async fn chat(
         Some(s) if !s.is_empty() => s.to_string(),
         _ => format!("session_{}", now_epoch()),
     };
+    // Composer mode: "chat" (fast, no tools) | "cowork" (full agent).
+    let mode: Option<String> = match body.get("mode") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(m)) if m == "chat" || m == "cowork" => Some(m.clone()),
+        Some(Value::String(_)) => None,
+        Some(_) => return Err(ApiError::bad_request("mode must be a string")),
+    };
     let bot_id: Option<String> = match body.get("bot_id") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
@@ -243,6 +250,7 @@ pub async fn chat(
         tools: bot_tools,
         progress: None,
             provider_override: None,
+        mode,
     };
 
     let wants_sse = headers

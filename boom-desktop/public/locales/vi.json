@@ -354,7 +354,11 @@
     "effortLowDesc": "Nhanh, ít suy luận",
     "effortMediumDesc": "Cân bằng",
     "effortHighDesc": "Suy luận sâu, chậm hơn",
-    "notConfigured": "Chưa cấu hình — vào Cài đặt"
+    "notConfigured": "Chưa cấu hình — vào Cài đặt",
+    "voice": "Voice",
+    "voiceSoon": "Chưa có model giọng nói — sẽ kết nối sau",
+    "modeChat": "Chat",
+    "modeCowork": "Cowork"
   },
   "bot": {
     "panelAria": "Thông tin bot",

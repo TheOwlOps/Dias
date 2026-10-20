@@ -348,6 +348,7 @@ fn turn_request() -> sstate::TurnRequest {
         tools: sstate::BotTools::All,
         progress: None,
         provider_override: None,
+        mode: None,
 
     }
 }

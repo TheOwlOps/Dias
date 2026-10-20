@@ -201,6 +201,7 @@ pub async fn compact_session(
         tools: BotTools::Allow(vec![]),
         progress: None,
             provider_override: None,
+        mode: None,
     };
     let result = state.harness.run_turn(req).await.map_err(|e| match e {
         crate::server::state::TurnError::NotConfigured => ApiError::new(

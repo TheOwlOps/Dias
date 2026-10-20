@@ -165,6 +165,7 @@ async fn run_group_bot_turn(
         tools,
         progress: None,
             provider_override: None,
+        mode: None,
     };
     state
         .harness
@@ -225,6 +226,7 @@ async fn run_dm_bot_turn(
         tools,
         progress: None,
             provider_override: None,
+        mode: None,
     };
     state
         .harness

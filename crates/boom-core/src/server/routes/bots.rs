@@ -268,6 +268,10 @@ pub async fn message_bot(
         tools,
         progress: None,
         provider_override,
+        mode: match body.get("mode").and_then(|v| v.as_str()) {
+            Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
+            _ => None,
+        },
     };
     let result = state.harness.run_turn(req).await.map_err(|e| match e {
         TurnError::NotConfigured => ApiError::new(

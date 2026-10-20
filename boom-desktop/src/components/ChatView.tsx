@@ -14,7 +14,7 @@ import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerProviderChip } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerProviderChip, ComposerModeChips, ComposerVoiceButton, type ComposerMode } from "./ComposerMenu";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -143,6 +143,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [botError, setBotError] = useState<string | null>(null);
   // Session variant for /new and /resume. Empty = default `botmsg_<bot_id>`.
   const [sessionSuffix, setSessionSuffix] = useState<string>("");
+  // Composer mode: "chat" (fast, no tools) | "cowork" (agent + tools).
+  // Persisted so the choice sticks between sessions.
+  const [composerMode, setComposerModeState] = useState<ComposerMode>(() => {
+    try {
+      return localStorage.getItem("boom.composerMode") === "cowork" ? "cowork" : "chat";
+    } catch {
+      return "chat";
+    }
+  });
+  const setComposerMode = (m: ComposerMode) => {
+    setComposerModeState(m);
+    try {
+      localStorage.setItem("boom.composerMode", m);
+    } catch { /* ignore */ }
+  };
   // Tracks the in-progress streaming assistant message for live tokens.
   const streamingId = useRef<string | null>(null);
   // Grokbot-style avatar mood: speaking (streaming), working (tools),
@@ -519,6 +534,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // backend persists history to the right session.
         if (sessionIdForBot) req.session_id = sessionIdForBot;
         if (activeBot) req.bot_id = activeBot.id;
+        req.mode = composerMode;
         const res = await postChat(req, onStatus);
 
         // If tokens were streamed live, the message already exists —
@@ -575,7 +591,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         setLiveSteps([]);
       }
     },
-    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t]
+    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, composerMode]
   );
 
   const retryLast = useCallback(() => {
@@ -833,6 +849,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             }}
           >
             <ComposerMenuWithPill />
+            <ComposerModeChips mode={composerMode} onChange={setComposerMode} />
             <div className="gc-input-wrap">
               <textarea
               ref={inputRef}
@@ -847,6 +864,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             />
             </div>
             <ComposerProviderChip />
+            <ComposerVoiceButton />
             <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
               <SendHorizonal size={16} />
             </button>

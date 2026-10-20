@@ -639,7 +639,11 @@ impl WiredHarness {
         let adapter =
             ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
         // Fast path: simple chitchat skips the ReAct loop entirely.
-        if is_chitchat(&req.prompt) {
+        // The composer's mode toggle overrides the heuristic: "chat"
+        // forces the fast path, "cowork" forces the agent loop.
+        let force_fast = req.mode.as_deref() == Some("chat");
+        let force_agent = req.mode.as_deref() == Some("cowork");
+        if force_fast || (!force_agent && is_chitchat(&req.prompt)) {
             let result = self.run_chitchat_turn(&adapter, &req).await;
             // Record usage even for the fast path (best-effort).
             // Note: the chitchat path doesn't track tokens via TokenLedger;

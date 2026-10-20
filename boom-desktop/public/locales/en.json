@@ -354,7 +354,11 @@
     "effortLowDesc": "Fast, light reasoning",
     "effortMediumDesc": "Balanced",
     "effortHighDesc": "Deep reasoning, slower",
-    "notConfigured": "Not configured — go to Settings"
+    "notConfigured": "Not configured — go to Settings",
+    "voice": "Voice",
+    "voiceSoon": "No voice model connected yet — coming later",
+    "modeChat": "Chat",
+    "modeCowork": "Cowork"
   },
   "bot": {
     "panelAria": "Bot information",
