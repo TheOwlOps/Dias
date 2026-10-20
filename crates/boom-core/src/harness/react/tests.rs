@@ -74,7 +74,7 @@ fn resp(content: &str, calls: Vec<ParsedToolCall>) -> LlmResponse {
 }
 
 fn tc(id: &str, name: &str, args: Value) -> ParsedToolCall {
-    ParsedToolCall { id: id.into(), name: name.into(), arguments: args, args_error: None }
+    ParsedToolCall { id: id.into(), name: name.into(), arguments: args, args_error: None, thought_signature: None }
 }
 
 fn schema(name: &str) -> ToolSchema {
@@ -299,6 +299,7 @@ async fn malformed_args_become_retry_observation_without_calling_tool() {
         name: "read_file".into(),
         arguments: json!({}),
         args_error: Some("unexpected token".into()),
+        thought_signature: None,
     };
     let mut h = harness(vec![resp("", vec![bad]), resp("ok", vec![])], tools_map(&[("read_file", "SHOULD NOT RUN")]));
     let r = h.run_turn("x").await.unwrap();
@@ -433,7 +434,7 @@ async fn run_single_tool_executes_without_model() {
     let step = h
         .run_single_tool(
             "manual read",
-            ToolCall { id: "m1".into(), name: "read_file".into(), arguments: json!({"path": "x"}) },
+            ToolCall { id: "m1".into(), name: "read_file".into(), arguments: json!({"path": "x"}), thought_signature: None },
         )
         .await;
     assert_eq!(step.observation.as_deref(), Some("content"));
@@ -751,6 +752,7 @@ async fn subagent_depth_limit_enforced() {
         name: "spawn_subagent".into(),
         arguments: json!({"task": "A very concrete subtask description here"}),
         args_error: None,
+        thought_signature: None,
     };
     let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
     assert!(is_error);

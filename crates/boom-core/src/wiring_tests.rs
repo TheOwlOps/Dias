@@ -166,6 +166,7 @@ async fn adapter_complete_with_tools_uses_native_calls() {
                 name: "date_now".into(),
                 arguments: serde_json::json!({}),
                 args_error: None,
+                thought_signature: None,
             }],
             fail: None,
         }),
@@ -237,6 +238,7 @@ async fn executor_runs_real_tool() {
         id: "c1".into(),
         name: "uuid_new".into(),
         arguments: serde_json::json!({}),
+        thought_signature: None,
     };
     let result = exec.execute(&call).await.unwrap();
     assert_eq!(result.tool_call_id, "c1");
@@ -260,6 +262,7 @@ async fn executor_unknown_tool_is_error_observation() {
         id: "c2".into(),
         name: "nope".into(),
         arguments: serde_json::json!({}),
+        thought_signature: None,
     };
     let result = exec.execute(&call).await.unwrap();
     assert!(result.is_error);
@@ -275,6 +278,7 @@ async fn executor_tool_failure_is_error_observation() {
         id: "c3".into(),
         name: "file_read".into(),
         arguments: serde_json::json!({"path": "/definitely/not/here/xyz.txt"}),
+        thought_signature: None,
     };
     let result = exec.execute(&call).await.unwrap();
     assert!(result.is_error);
@@ -440,6 +444,7 @@ async fn wired_harness_end_to_end_tool_loop() {
                         name: "date_now".into(),
                         arguments: serde_json::json!({}),
                         args_error: None,
+                        thought_signature: None,
                     }],
                     usage: None,
                     finish_reason: Some("tool_calls".into()),

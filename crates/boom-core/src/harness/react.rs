@@ -337,7 +337,7 @@ impl ReActLoop {
                 tool_calls: Some(
                     resp.tool_calls
                         .iter()
-                        .map(|tc| ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() })
+                        .map(|tc| ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone(), thought_signature: tc.thought_signature.clone() })
                         .collect(),
                 ),
                 tool_call_id: None,
@@ -437,6 +437,7 @@ impl ReActLoop {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
             args_error: None,
+            thought_signature: call.thought_signature.clone(),
         };
         let (call, observation, _is_error) = execute_one(&self.shared, &parsed).await;
         let step = ReactStep {
@@ -461,6 +462,7 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
         id: parsed.id.clone(),
         name: parsed.name.clone(),
         arguments: parsed.arguments.clone(),
+        thought_signature: parsed.thought_signature.clone(),
     };
     if let Some(args_error) = &parsed.args_error {
         return (
@@ -515,6 +517,7 @@ fn execute_subagent<'a>(
             id: parsed.id.clone(),
             name: parsed.name.clone(),
             arguments: parsed.arguments.clone(),
+            thought_signature: parsed.thought_signature.clone(),
         };
         let fail = |msg: String| (call.clone(), format!("Error: {msg}"), true);
 
@@ -708,7 +711,7 @@ async fn execute_calls(
                 let idx = ordered.iter().position(|o| o.is_none()).unwrap_or(0);
                 let pc = &parsed_calls[idx.min(parsed_calls.len().saturating_sub(1))];
                 ordered[idx] = Some((
-                    ToolCall { id: pc.id.clone(), name: pc.name.clone(), arguments: pc.arguments.clone() },
+                    ToolCall { id: pc.id.clone(), name: pc.name.clone(), arguments: pc.arguments.clone(), thought_signature: pc.thought_signature.clone() },
                     format!("Error: tool task failed to complete: {e}"),
                     true,
                 ));

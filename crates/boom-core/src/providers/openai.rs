@@ -157,6 +157,7 @@ impl OpenAiClient {
                         .to_string(),
                     arguments,
                     args_error,
+                    thought_signature: None,
                 });
             }
         }
@@ -376,6 +377,7 @@ impl StreamAccumulator for OpenAiStreamAccum {
                 name: slot.name,
                 arguments,
                 args_error,
+                thought_signature: None,
             });
         }
         if !calls.is_empty() {

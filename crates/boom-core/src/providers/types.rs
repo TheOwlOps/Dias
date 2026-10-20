@@ -91,6 +91,13 @@ pub struct ToolCall {
     /// Set when the arguments JSON could not be parsed; `arguments` is `{}` then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args_error: Option<String>,
+    /// Gemini 3 thinking models attach a `thoughtSignature` to every
+    /// functionCall part and REJECT (HTTP 400) any later request whose
+    /// history repeats the call without it. Captured at parse time and
+    /// re-emitted verbatim by the Gemini body builder; other providers
+    /// leave it `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 /// Token usage for one turn. Mirrors `LLMUsage` in `llm.py`.

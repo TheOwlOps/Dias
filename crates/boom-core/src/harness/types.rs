@@ -92,6 +92,9 @@ pub struct ToolCall {
     pub name: String,
     /// JSON object of arguments (Python: `Dict[str, Any]`).
     pub arguments: Value,
+    /// Gemini 3 `thoughtSignature` belonging to this call; must be
+    /// echoed back in history or Google rejects the next request.
+    pub thought_signature: Option<String>,
 }
 
 /// The observation produced by executing a [`ToolCall`].
@@ -118,6 +121,8 @@ pub struct ParsedToolCall {
     pub name: String,
     pub arguments: Value,
     pub args_error: Option<String>,
+    /// Gemini 3 `thoughtSignature` for this call (see providers::ToolCall).
+    pub thought_signature: Option<String>,
 }
 
 /// A tool's schema as handed to the model.
@@ -318,9 +323,10 @@ pub fn parse_toolcall_fences(text: &str) -> (String, Vec<ParsedToolCall>) {
                         name,
                         arguments: Value::Object(Default::default()),
                         args_error: Some(format!("malformed toolcall payload: {payload}")),
+                        thought_signature: None,
                     });
                 } else {
-                    calls.push(ParsedToolCall { id: format!("call_{n}"), name, arguments, args_error: None });
+                    calls.push(ParsedToolCall { id: format!("call_{n}"), name, arguments, args_error: None, thought_signature: None });
                 }
             }
             _ => calls.push(ParsedToolCall {
@@ -328,6 +334,7 @@ pub fn parse_toolcall_fences(text: &str) -> (String, Vec<ParsedToolCall>) {
                 name: String::new(),
                 arguments: Value::Object(Default::default()),
                 args_error: Some(format!("malformed toolcall payload: {payload}")),
+                thought_signature: None,
             }),
         }
         rest = tail;

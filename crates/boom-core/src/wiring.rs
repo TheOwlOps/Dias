@@ -94,6 +94,7 @@ fn to_provider_message(m: &htypes::Message) -> providers::Message {
                 name: tc.name.clone(),
                 arguments: tc.arguments.clone(),
                 args_error: None,
+                thought_signature: tc.thought_signature.clone(),
             })
             .collect(),
     }
@@ -119,6 +120,7 @@ fn to_llm_response(resp: providers::ChatResponse) -> htypes::LlmResponse {
             name: tc.name,
             arguments: tc.arguments,
             args_error: tc.args_error,
+            thought_signature: tc.thought_signature,
         })
         .collect::<Vec<_>>();
     let finish_reason = resp.finish_reason.unwrap_or_else(|| {

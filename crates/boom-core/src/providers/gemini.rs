@@ -90,10 +90,13 @@ impl GeminiClient {
                         push("model", serde_json::json!({"text": m.content}));
                     }
                     for tc in &m.tool_calls {
-                        push(
-                            "model",
-                            serde_json::json!({"functionCall": {"name": tc.name, "args": tc.arguments}}),
-                        );
+                        // Gemini 3 requires the original thoughtSignature
+                        // to be echoed with every historical functionCall.
+                        let mut part = serde_json::json!({"functionCall": {"name": tc.name, "args": tc.arguments}});
+                        if let Some(sig) = &tc.thought_signature {
+                            part["thoughtSignature"] = serde_json::json!(sig);
+                        }
+                        push("model", part);
                     }
                 }
                 Role::Tool => {
@@ -203,7 +206,14 @@ impl GeminiClient {
             .and_then(|c| c.get("parts"))
             .and_then(|p| p.as_array())
         {
+            // Gemini 3 may attach the thoughtSignature to a neighbouring
+            // part rather than the functionCall part itself; remember the
+            // most recent one in this candidate and attach it to the call.
+            let mut last_signature: Option<String> = None;
             for part in parts {
+                if let Some(sig) = part.get("thoughtSignature").and_then(|s| s.as_str()) {
+                    last_signature = Some(sig.to_string());
+                }
                 if let Some(t) = part.get("text").and_then(|t| t.as_str()) {
                     content.push_str(t);
                 }
@@ -220,6 +230,11 @@ impl GeminiClient {
                             .cloned()
                             .unwrap_or_else(|| Value::Object(Default::default())),
                         args_error: None,
+                        thought_signature: part
+                            .get("thoughtSignature")
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                            .or_else(|| last_signature.clone()),
                     });
                 }
             }
@@ -314,6 +329,9 @@ pub(crate) struct GeminiStreamAccum {
     queue: EventQueue,
     calls: Vec<ToolCall>,
     usage: Option<Usage>,
+    /// Most recent Gemini 3 thoughtSignature seen in the stream; the
+    /// functionCall it belongs to may arrive in a later chunk.
+    last_signature: Option<String>,
 }
 
 impl GeminiStreamAccum {
@@ -359,6 +377,9 @@ impl StreamAccumulator for GeminiStreamAccum {
                 .and_then(|p| p.as_array())
             {
                 for part in parts {
+                    if let Some(sig) = part.get("thoughtSignature").and_then(|s| s.as_str()) {
+                        self.last_signature = Some(sig.to_string());
+                    }
                     if let Some(t) = part.get("text").and_then(|t| t.as_str()) {
                         if !t.is_empty() {
                             self.queue.push_event(StreamEvent::Token {
@@ -379,6 +400,11 @@ impl StreamAccumulator for GeminiStreamAccum {
                                 .cloned()
                                 .unwrap_or_else(|| Value::Object(Default::default())),
                             args_error: None,
+                            thought_signature: part
+                                .get("thoughtSignature")
+                                .and_then(|s| s.as_str())
+                                .map(str::to_string)
+                                .or_else(|| self.last_signature.clone()),
                         });
                     }
                 }
@@ -511,6 +537,49 @@ mod tests {
             decl["parameters"],
             serde_json::json!({"type": "object"})
         );
+    }
+
+    #[test]
+    fn parse_response_captures_thought_signature_for_function_call() {
+        // Gemini 3 shape: signature rides on its own part right before
+        // the functionCall part.
+        let data = serde_json::json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"thought": true, "text": ""},
+                        {"thoughtSignature": "SIG123", "text": ""},
+                        {"functionCall": {"name": "dm_bot", "args": {"to_bot_name": "Beta"}}}
+                    ],
+                    "role": "model"
+                },
+                "finishReason": "STOP"
+            }]
+        });
+        let resp = GeminiClient::parse_response(&data).unwrap();
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(
+            resp.tool_calls[0].thought_signature.as_deref(),
+            Some("SIG123")
+        );
+    }
+
+    #[test]
+    fn convert_messages_echoes_thought_signature_with_function_call() {
+        // Without the echo, Google answers the follow-up request with
+        // HTTP 400 "Function call is missing a thought_signature".
+        let mut assistant = Message::new(Role::Assistant, "");
+        assistant.tool_calls = vec![ToolCall {
+            id: "call_0".to_string(),
+            name: "dm_bot".to_string(),
+            arguments: serde_json::json!({"to_bot_name": "Beta"}),
+            args_error: None,
+            thought_signature: Some("SIG123".to_string()),
+        }];
+        let (_, contents) = GeminiClient::convert_messages(&[assistant]);
+        let parts = &contents[0]["parts"];
+        assert_eq!(parts[0]["thoughtSignature"], serde_json::json!("SIG123"));
+        assert_eq!(parts[0]["functionCall"]["name"], serde_json::json!("dm_bot"));
     }
 
     #[test]

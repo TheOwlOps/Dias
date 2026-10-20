@@ -236,6 +236,7 @@ impl AnthropicClient {
                             .cloned()
                             .unwrap_or_else(|| Value::Object(Default::default())),
                         args_error: None,
+                        thought_signature: None,
                     }),
                     _ => {}
                 }
@@ -444,6 +445,7 @@ impl StreamAccumulator for AnthropicStreamAccum {
                 name: slot.name,
                 arguments,
                 args_error,
+                thought_signature: None,
             });
         }
         if !calls.is_empty() {
