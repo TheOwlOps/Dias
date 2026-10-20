@@ -742,7 +742,14 @@
     "turnsSuffix": "轮",
     "priceUnknown": "未知价格",
     "pricingNotePrefix": "价格来自 OpenRouter，更新于",
-    "pricingUnavailable": "无法获取价格表。"
+    "pricingUnavailable": "无法获取价格表。",
+    "planTitle": "套餐用量",
+    "planSession5h": "会话（5 小时）",
+    "planWeek7d": "本周（7 天）",
+    "planWeekOpus": "本周 — Opus",
+    "planWeekSonnet": "本周 — Sonnet",
+    "planRemaining": "剩余",
+    "planResetIn": "重置于"
   },
   "slash": {
     "helpDesc": "显示可用命令",

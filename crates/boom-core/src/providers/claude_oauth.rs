@@ -99,6 +99,7 @@ impl LlmClient for ClaudeOAuthClient {
             .await
             .map_err(ProviderError::from_reqwest)?;
         let resp = super::ensure_success(resp, "claude-oauth", &model).await?;
+        super::plan_usage::record_claude(resp.headers());
         let v: serde_json::Value = resp
             .json()
             .await
@@ -122,6 +123,7 @@ impl LlmClient for ClaudeOAuthClient {
             .await
             .map_err(ProviderError::from_reqwest)?;
         let resp = super::ensure_success(resp, "claude-oauth", &model).await?;
+        super::plan_usage::record_claude(resp.headers());
         // Reuse the Anthropic stream accumulator.
         Ok(drive_stream(
             resp,

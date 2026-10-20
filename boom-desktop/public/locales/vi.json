@@ -742,7 +742,14 @@
     "turnsSuffix": "lượt",
     "priceUnknown": "chưa có giá",
     "pricingNotePrefix": "Giá từ OpenRouter, cập nhật",
-    "pricingUnavailable": "Chưa tải được bảng giá."
+    "pricingUnavailable": "Chưa tải được bảng giá.",
+    "planTitle": "Mức dùng theo gói",
+    "planSession5h": "Phiên (5 giờ)",
+    "planWeek7d": "Tuần (7 ngày)",
+    "planWeekOpus": "Tuần — Opus",
+    "planWeekSonnet": "Tuần — Sonnet",
+    "planRemaining": "còn lại",
+    "planResetIn": "reset sau"
   },
   "slash": {
     "helpDesc": "Hiện danh sách lệnh",

@@ -40,6 +40,151 @@ function fmtDate(ts: number): string {
   }
 }
 
+interface PlanWindowDto {
+  key: string;
+  used_percent: number;
+  resets_at?: number | null;
+  window_minutes?: number | null;
+}
+
+interface PlanModelDto {
+  model: string;
+  remaining_percent: number;
+  resets_at?: string | null;
+}
+
+interface PlanDto {
+  provider_id: string;
+  source: string;
+  updated_at: number;
+  windows: PlanWindowDto[];
+  models: PlanModelDto[];
+  error?: string | null;
+}
+
+const PLAN_NAMES: Record<string, string> = {
+  "codex-oauth": "Codex (ChatGPT OAuth)",
+  "claude-oauth": "Claude (OAuth)",
+  "gemini-oauth": "Gemini (Google OAuth)",
+  antigravity: "Antigravity (Google OAuth)",
+};
+
+function fmtResetIn(resetsAt: number, t: (k: string) => string): string {
+  const diff = resetsAt - Math.floor(Date.now() / 1000);
+  if (diff <= 0) return "";
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  const parts = d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return `${t("usage.planResetIn")} ${parts}`;
+}
+
+function barColor(pct: number): string {
+  return pct >= 90 ? "bg-red-500" : pct >= 70 ? "bg-amber-500" : "bg-emerald-500";
+}
+
+/**
+ * Real subscription-plan usage, reported by the providers themselves
+ * (response headers for Codex/Claude, the quota API for Gemini /
+ * Antigravity) — NOT the local token estimate below. Renders nothing
+ * when no subscription provider has data yet.
+ */
+function PlanUsage() {
+  const { t } = useLanguage();
+  const [plans, setPlans] = useState<PlanDto[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/usage/plan`);
+        if (!res.ok) return;
+        const body = (await res.json()) as { plans?: PlanDto[] };
+        if (alive && Array.isArray(body.plans)) setPlans(body.plans);
+      } catch {
+        // Plan usage is additive — the cost ledger below still works.
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (plans.length === 0) return null;
+
+  const windowLabel = (key: string): string =>
+    key === "session_5h"
+      ? t("usage.planSession5h")
+      : key === "week_7d"
+        ? t("usage.planWeek7d")
+        : key === "week_opus"
+          ? t("usage.planWeekOpus")
+          : key === "week_sonnet"
+            ? t("usage.planWeekSonnet")
+            : key;
+
+  return (
+    <div className="space-y-2">
+      <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+        {t("usage.planTitle")}
+      </h4>
+      {plans.map((plan) => (
+        <div
+          key={plan.provider_id}
+          className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3"
+        >
+          <div className="mb-2 text-[13px] font-medium text-[var(--text)]">
+            {PLAN_NAMES[plan.provider_id] ?? plan.provider_id}
+          </div>
+          {plan.error ? (
+            <p className="text-xs text-[var(--muted)]">{plan.error}</p>
+          ) : (
+            <div className="space-y-2.5">
+              {plan.windows.map((w) => (
+                <div key={w.key}>
+                  <div className="flex items-baseline justify-between text-xs">
+                    <span className="text-[var(--muted)]">{windowLabel(w.key)}</span>
+                    <span className="text-[var(--text)]">
+                      {Math.round(w.used_percent)}%
+                      {w.resets_at ? (
+                        <span className="ml-2 text-[var(--muted)]">
+                          {fmtResetIn(w.resets_at, t)}
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                    <div
+                      className={`h-full rounded-full ${barColor(w.used_percent)}`}
+                      style={{ width: `${Math.min(100, Math.max(0, w.used_percent))}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+              {plan.models.map((m) => (
+                <div key={m.model}>
+                  <div className="flex items-baseline justify-between text-xs">
+                    <span className="font-mono text-[var(--muted)]">{m.model}</span>
+                    <span className="text-[var(--text)]">
+                      {Math.round(m.remaining_percent)}% {t("usage.planRemaining")}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                    <div
+                      className={`h-full rounded-full ${barColor(100 - m.remaining_percent)}`}
+                      style={{ width: `${Math.min(100, Math.max(0, m.remaining_percent))}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function UsageCost() {
   const { t } = useLanguage();
   const [days, setDays] = useState<number>(30);
@@ -68,6 +213,7 @@ export function UsageCost() {
 
   return (
     <div className="space-y-4">
+      <PlanUsage />
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Coins className="h-4 w-4 text-[var(--muted)]" aria-hidden="true" />

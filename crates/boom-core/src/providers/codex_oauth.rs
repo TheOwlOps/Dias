@@ -198,6 +198,7 @@ impl LlmClient for CodexOAuthClient {
             .await
             .map_err(ProviderError::from_reqwest)?;
         let resp = super::ensure_success(resp, "codex-oauth", &model).await?;
+        super::plan_usage::record_codex(resp.headers());
         let v: Value = resp
             .json()
             .await
@@ -225,6 +226,7 @@ impl LlmClient for CodexOAuthClient {
             .await
             .map_err(ProviderError::from_reqwest)?;
         let resp = super::ensure_success(resp, "codex-oauth", &model).await?;
+        super::plan_usage::record_codex(resp.headers());
         Ok(drive_stream(resp, CodexStreamAccum::new()))
     }
 

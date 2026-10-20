@@ -30,6 +30,9 @@ pub mod codex_oauth;
 pub mod gemini_oauth;
 pub mod gemini;
 pub mod model_discovery;
+pub mod plan_usage;
+#[cfg(test)]
+mod plan_usage_tests;
 #[cfg(test)]
 mod model_discovery_tests;
 pub mod oauth;

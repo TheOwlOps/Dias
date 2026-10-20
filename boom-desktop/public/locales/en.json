@@ -742,7 +742,14 @@
     "turnsSuffix": "turns",
     "priceUnknown": "no price",
     "pricingNotePrefix": "Prices from OpenRouter, updated",
-    "pricingUnavailable": "Pricing unavailable."
+    "pricingUnavailable": "Pricing unavailable.",
+    "planTitle": "Plan usage",
+    "planSession5h": "Session (5 hours)",
+    "planWeek7d": "Week (7 days)",
+    "planWeekOpus": "Week — Opus",
+    "planWeekSonnet": "Week — Sonnet",
+    "planRemaining": "remaining",
+    "planResetIn": "resets in"
   },
   "slash": {
     "helpDesc": "Show available commands",

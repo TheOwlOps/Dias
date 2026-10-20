@@ -29,3 +29,54 @@ pub async fn get_summary(
         )
     })
 }
+
+/// `GET /api/usage/plan` → `{plans: [PlanSnapshot + optional error]}`.
+///
+/// Real subscription-plan usage, from the providers themselves:
+/// - codex-oauth / claude-oauth: the latest rate-limit snapshot
+///   captured from actual response headers (empty until the account
+///   has made a chat call — nothing is fabricated before then)
+/// - gemini-oauth / antigravity: fetched live from Cloud Code's
+///   retrieveUserQuota when connected; a fetch failure is reported
+///   in `error` rather than silently dropping the provider.
+pub async fn get_plan() -> Json<Value> {
+    use crate::providers::{oauth, plan_usage};
+    let mut plans: Vec<Value> = Vec::new();
+    for snap in plan_usage::snapshots() {
+        if let Ok(mut v) = serde_json::to_value(&snap) {
+            v["error"] = Value::Null;
+            plans.push(v);
+        }
+    }
+    for id in ["gemini-oauth", "antigravity"] {
+        let connected = if id == "antigravity" {
+            crate::providers::antigravity::AntigravityTokens::load()
+                .map(|t| t.is_connected())
+                .unwrap_or(false)
+        } else {
+            oauth::OAuthTokens::load(id)
+                .map(|t| t.is_connected())
+                .unwrap_or(false)
+        };
+        if !connected {
+            continue;
+        }
+        match plan_usage::fetch_cloud_quota(id).await {
+            Ok(snap) => {
+                if let Ok(mut v) = serde_json::to_value(&snap) {
+                    v["error"] = Value::Null;
+                    plans.push(v);
+                }
+            }
+            Err(e) => plans.push(serde_json::json!({
+                "provider_id": id,
+                "source": "quota-api",
+                "updated_at": 0,
+                "windows": [],
+                "models": [],
+                "error": e.to_string(),
+            })),
+        }
+    }
+    Json(serde_json::json!({ "plans": plans }))
+}
