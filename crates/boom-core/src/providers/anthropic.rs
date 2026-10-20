@@ -394,6 +394,15 @@ impl StreamAccumulator for AnthropicStreamAccum {
                                 }
                             }
                         }
+                        Some("thinking_delta") => {
+                            if let Some(t) = delta.get("thinking").and_then(|t| t.as_str()) {
+                                if !t.is_empty() {
+                                    self.queue.push_event(StreamEvent::Reasoning {
+                                        text: t.to_string(),
+                                    });
+                                }
+                            }
+                        }
                         Some("input_json_delta") => {
                             if let Some(p) = delta.get("partial_json").and_then(|p| p.as_str()) {
                                 self.tools.entry(index).or_default().json.push_str(p);

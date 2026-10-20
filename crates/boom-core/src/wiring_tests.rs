@@ -654,10 +654,10 @@ fn stream_parser_accepts_both_dialects() {
         ParsedStreamEvent::Done(None, None) => {}
         other => panic!("expected legacy done, got {other:?}"),
     }
-    // Reasoning events and garbage are ignored, never tokens.
+    // Garbage is ignored, never mistaken for a token.
     assert!(matches!(
         parse_stream_event(r#"{"type":"reasoning","text":"hmm"}"#),
-        ParsedStreamEvent::Other
+        ParsedStreamEvent::Reasoning(_)
     ));
     assert!(matches!(
         parse_stream_event("not json"),
@@ -738,4 +738,47 @@ async fn adapter_stream_with_tools_forwards_tokens_and_collects_calls() {
         forwarded.push_str(p.detail.as_deref().unwrap_or(""));
     }
     assert_eq!(forwarded, "De em tra cuu.");
+}
+
+#[test]
+fn stream_parser_maps_reasoning_events() {
+    use super::{parse_stream_event, ParsedStreamEvent};
+    match parse_stream_event(r#"{"type":"reasoning","text":"hmm, let me check"}"#) {
+        ParsedStreamEvent::Reasoning(t) => assert_eq!(t, "hmm, let me check"),
+        other => panic!("expected reasoning, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn adapter_stream_forwards_reasoning_and_keeps_it_out_of_content() {
+    use crate::harness::types::LlmClient as _;
+    let stub = StubStreamClient {
+        payloads: vec![
+            r#"{"type":"reasoning","text":"Need to search first."}"#.to_string(),
+            serde_json::json!({"type": "token", "text": "Ket qua day."}).to_string(),
+            r#"{"type":"done","usage":null,"thought":null}"#.to_string(),
+        ],
+    };
+    let adapter = super::ProviderLlmAdapter::new(Box::new(stub), "stub-model");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<crate::harness::types::TurnPhase>();
+    let resp = adapter
+        .stream_with_tools(&[crate::harness::types::Message::user("hi")], &[], Some(&tx))
+        .await
+        .unwrap();
+    assert_eq!(resp.content, "Ket qua day.");
+    assert_eq!(resp.thought.as_deref(), Some("Need to search first."));
+    let phases: Vec<(String, String)> = {
+        let mut out = Vec::new();
+        while let Ok(p) = rx.try_recv() {
+            out.push((p.phase, p.detail.unwrap_or_default()));
+        }
+        out
+    };
+    assert_eq!(
+        phases,
+        vec![
+            ("reasoning_token".to_string(), "Need to search first.".to_string()),
+            ("token".to_string(), "Ket qua day.".to_string()),
+        ]
+    );
 }

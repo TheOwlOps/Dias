@@ -41,6 +41,37 @@ fn is_search_tool(name: &str) -> bool {
     SEARCH_TOOLS.contains(&name)
 }
 
+/// A one-line summary of a tool call's most informative argument
+/// (the search query, the URL, the file path...), for the live
+/// activity feed. `None` when there is nothing worth showing.
+pub(crate) fn summarize_tool_args(args: &Value) -> Option<String> {
+    const KEYS: &[&str] = &[
+        "query", "url", "path", "command", "pattern", "name", "title", "prompt", "text",
+        "to_bot_name", "task",
+    ];
+    let obj = args.as_object()?;
+    let pick = |v: &Value| -> Option<String> {
+        let raw = v.as_str()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut out: String = raw.chars().take(64).collect();
+        if raw.chars().count() > 64 {
+            out.push('\u{2026}');
+        }
+        Some(out.replace('\n', " "))
+    };
+    for key in KEYS {
+        if let Some(v) = obj.get(*key) {
+            if let Some(summary) = pick(v) {
+                return Some(summary);
+            }
+        }
+    }
+    // Fall back to the first string value of any argument.
+    obj.values().find_map(pick)
+}
+
 /// Best-effort progress report for the Thoughts timeline: a closed or
 /// disconnected receiver just drops the phase — the turn itself is
 /// unaffected.
@@ -422,11 +453,18 @@ impl ReActLoop {
             let thought = resp.thought.clone().unwrap_or_default();
             // Real phases: one per tool the model actually requested, emitted
             // just before execution. Web-research tools read as `searching`.
+            // The detail carries a short argument summary ("web_search ·
+            // rust 1.92 release") so the UI shows HOW the tool is being
+            // used, not just its name.
             for tc in &resp.tool_calls {
                 let phase = if is_search_tool(&tc.name) { "searching" } else { "tool_call" };
+                let detail = match summarize_tool_args(&tc.arguments) {
+                    Some(summary) => format!("{} \u{b7} {}", tc.name, summary),
+                    None => tc.name.clone(),
+                };
                 emit_phase(
                     &self.shared.config.progress,
-                    TurnPhase::with_detail(phase, &tc.name),
+                    TurnPhase::with_detail(phase, &detail),
                 );
             }
             let outcomes = execute_calls(&self.shared, &resp.tool_calls).await;

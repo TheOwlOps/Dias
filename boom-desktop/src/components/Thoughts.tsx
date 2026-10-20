@@ -22,6 +22,8 @@ interface ThoughtsProps {
   live?: boolean;
   /** Currently active phase label (for the live header). */
   liveLabel?: string | null;
+  /** The model's reasoning text, streaming in while `live`. */
+  thoughtText?: string;
 }
 
 function formatDuration(ms: number, t: (k: string) => string): string {
@@ -39,9 +41,12 @@ function phaseLabel(phase: string, t: (k: string) => string): string {
   return labeled === key ? phase : labeled;
 }
 
-export function Thoughts({ steps, turnMs, live = false, liveLabel = null }: ThoughtsProps) {
+export function Thoughts({ steps, turnMs, live = false, liveLabel = null, thoughtText }: ThoughtsProps) {
   const { t } = useLanguage();
-  const [open, setOpen] = useState(false);
+  const [userOpen, setOpen] = useState(false);
+  // While the turn runs, the panel stays expanded — watching the bot
+  // think is the point. It collapses to the summary when done.
+  const open = live || userOpen;
 
   if (steps.length === 0 && !live) return null;
 
@@ -72,6 +77,7 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null }: Thou
         />
       </button>
       {open && (
+        <>
         <ol className="thoughts-steps" aria-label={t("chat.thoughts")}>
           {steps.map((s, i) => {
             const isLast = i === steps.length - 1;
@@ -85,7 +91,7 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null }: Thou
                     <CheckCircle2 size={12} />
                   )}
                 </span>
-                {s.phase === "narration" ? (
+                {s.phase === "narration" || s.phase === "thought" ? (
                   <span className="thoughts-step-narration">{s.detail}</span>
                 ) : (
                   <>
@@ -104,6 +110,10 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null }: Thou
             );
           })}
         </ol>
+        {live && thoughtText && (
+          <div className="thoughts-live-thought">{thoughtText}</div>
+        )}
+        </>
       )}
     </div>
   );

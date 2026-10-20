@@ -204,6 +204,7 @@ pub struct ProviderLlmAdapter {
 #[derive(Debug)]
 pub(crate) enum ParsedStreamEvent {
     Token(String),
+    Reasoning(String),
     ToolCalls(Vec<providers::ToolCall>),
     Done(Option<providers::Usage>, Option<String>),
     Other,
@@ -217,7 +218,7 @@ pub(crate) fn parse_stream_event(payload: &str) -> ParsedStreamEvent {
             providers::StreamEvent::Done { usage, thought } => {
                 ParsedStreamEvent::Done(usage, thought)
             }
-            providers::StreamEvent::Reasoning { .. } => ParsedStreamEvent::Other,
+            providers::StreamEvent::Reasoning { text } => ParsedStreamEvent::Reasoning(text),
         };
     }
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
@@ -238,38 +239,6 @@ impl ProviderLlmAdapter {
             model: model.into(),
             effort: None,
         }
-    }
-
-    /// Streaming completion: sends text tokens to `tx` as they arrive.
-    /// Used by the chitchat fast path for true token streaming.
-    /// Returns the full assembled text.
-    pub async fn stream_complete(
-        &self,
-        messages: &[htypes::Message],
-        tx: &tokio::sync::mpsc::UnboundedSender<String>,
-    ) -> Result<String, String> {
-        use futures_util::StreamExt;
-        let req = {
-            let mut r = self.request(messages, &[]);
-            r.model = self.model.clone();
-            r.effort = self.effort.clone();
-            r
-        };
-        let mut stream = self
-            .client
-            .stream(&req)
-            .await
-            .map_err(|e| format!("stream failed: {e}"))?;
-        let mut full = String::new();
-        while let Some(event) = stream.next().await {
-            if let Ok(json_str) = event {
-                if let ParsedStreamEvent::Token(token) = parse_stream_event(&json_str) {
-                    full.push_str(&token);
-                    let _ = tx.send(token);
-                }
-            }
-        }
-        Ok(full)
     }
 
     pub fn with_effort(mut self, effort: Option<providers::EffortLevel>) -> Self {
@@ -349,6 +318,7 @@ impl htypes::LlmClient for ProviderLlmAdapter {
             Err(_) => return self.complete_with_tools(messages, tools).await,
         };
         let mut content = String::new();
+        let mut reasoning = String::new();
         let mut calls: Vec<providers::ToolCall> = Vec::new();
         let mut usage = None;
         let mut thought = None;
@@ -361,6 +331,14 @@ impl htypes::LlmClient for ProviderLlmAdapter {
                     content.push_str(&t);
                     if let Some(tx) = token_tx {
                         let _ = tx.send(htypes::TurnPhase::with_detail("token", &t));
+                    }
+                }
+                ParsedStreamEvent::Reasoning(t) => {
+                    // The model's thinking streams to the UI as its
+                    // own phase — it is NOT part of the answer text.
+                    reasoning.push_str(&t);
+                    if let Some(tx) = token_tx {
+                        let _ = tx.send(htypes::TurnPhase::with_detail("reasoning_token", &t));
                     }
                 }
                 ParsedStreamEvent::ToolCalls(c) => {
@@ -379,6 +357,15 @@ impl htypes::LlmClient for ProviderLlmAdapter {
             // an empty reply; do the plain call instead.
             return self.complete_with_tools(messages, tools).await;
         }
+        // Prefer the provider's own final thought (Done event);
+        // otherwise use the reasoning streamed along the way.
+        let thought = thought.or_else(|| {
+            if reasoning.is_empty() {
+                None
+            } else {
+                Some(reasoning)
+            }
+        });
         Ok(to_llm_response(providers::ChatResponse {
             content,
             thought,
@@ -664,28 +651,16 @@ impl WiredHarness {
         messages.push(Message::system(CHITCHAT_HONESTY_RULE.to_string()));
         // The prompt already contains recent history (history_block).
         messages.push(Message::user(req.prompt.clone()));
-        // True token streaming: forward tokens via the progress channel so
-        // the UI renders them live instead of waiting for the full reply.
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let progress = req.progress.clone();
-        let forwarder = tokio::spawn(async move {
-            while let Some(token) = rx.recv().await {
-                if let Some(p) = &progress {
-                    let _ = p.send(htypes::TurnPhase::with_detail("token", &token));
-                }
-            }
-        });
-        let reply = adapter
-            .stream_complete(&messages, &tx)
+        // True token streaming through the same path the agent loop
+        // uses: tokens (and reasoning) flow to the UI as TurnPhase
+        // events on the request's progress channel.
+        use crate::harness::types::LlmClient as _;
+        let resp = adapter
+            .stream_with_tools(&messages, &[], req.progress.as_ref())
             .await
             .map_err(|e| sstate::TurnError::Failed(format!("chitchat turn failed: {e}")))?;
-        // Close the token channel so the forwarder can finish. Without
-        // this drop the forwarder waits on `rx` forever (tx is still in
-        // scope) and every chitchat turn deadlocks after streaming.
-        drop(tx);
-        let _ = forwarder.await;
         Ok(sstate::TurnResult {
-            reply: reply.trim().to_string(),
+            reply: resp.content.trim().to_string(),
             strategy: "chitchat".to_string(),
             errors: Map::new(),
         })

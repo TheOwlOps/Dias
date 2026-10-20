@@ -344,9 +344,13 @@ impl AntigravityClient {
     /// Concatenates the text of every part except `thought` parts:
     /// thinking models put an (often empty) thought part FIRST, so
     /// reading only the first part silently drops the real answer.
-    fn parse_chunk(v: &Value) -> (String, Option<Usage>) {
+    /// Returns (answer text, usage, thought text). Thought parts are
+    /// kept OUT of the answer text and surfaced separately so the UI
+    /// can stream the model's reasoning.
+    fn parse_chunk(v: &Value) -> (String, Option<Usage>, String) {
         let root = v.get("response").unwrap_or(v);
         let mut text = String::new();
+        let mut thought = String::new();
         if let Some(parts) = root
             .get("candidates")
             .and_then(|c| c.as_array())
@@ -356,11 +360,12 @@ impl AntigravityClient {
             .and_then(|p| p.as_array())
         {
             for part in parts {
-                if part.get("thought").and_then(Value::as_bool) == Some(true) {
-                    continue;
-                }
                 if let Some(t) = part.get("text").and_then(Value::as_str) {
-                    text.push_str(t);
+                    if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                        thought.push_str(t);
+                    } else {
+                        text.push_str(t);
+                    }
                 }
             }
         }
@@ -377,7 +382,7 @@ impl AntigravityClient {
                 cache_write_tokens: 0,
                 reasoning_tokens: 0,
             });
-        (text, usage)
+        (text, usage, thought)
     }
 }
 
@@ -455,11 +460,17 @@ impl StreamAccumulator for AntigravityStreamAccum {
         let Ok(v) = serde_json::from_str::<Value>(&event.data) else {
             return;
         };
-        let (text, usage) = AntigravityClient::parse_chunk(&v);
+        let (text, usage, thought) = AntigravityClient::parse_chunk(&v);
         if usage.is_some() {
             self.usage = usage;
         }
         self.collect_calls(&v);
+        if !thought.is_empty() {
+            self.out.push(Ok(crate::providers::StreamEvent::Reasoning {
+                text: thought,
+            }
+            .to_json_string()));
+        }
         if !text.is_empty() {
             let payload = json!({ "token": text }).to_string();
             self.out.push(Ok(payload));
@@ -580,7 +591,7 @@ mod tests {
                     "content": {
                         "role": "model",
                         "parts": [
-                            { "thought": true, "text": "" },
+                            { "thought": true, "text": "dang nghi cach tra loi" },
                             { "thoughtSignature": "abc", "text": "Tôi là một trợ lý AI." }
                         ]
                     },
@@ -589,8 +600,10 @@ mod tests {
                 "usageMetadata": { "promptTokenCount": 20, "candidatesTokenCount": 12 }
             }
         });
-        let (text, usage) = AntigravityClient::parse_chunk(&v);
+        let (text, usage, thought) = AntigravityClient::parse_chunk(&v);
         assert_eq!(text, "Tôi là một trợ lý AI.");
+        // Thought text is captured separately, never mixed into the answer.
+        assert_eq!(thought, "dang nghi cach tra loi");
         let usage = usage.expect("usage parsed");
         assert_eq!(usage.input_tokens, 20);
         assert_eq!(usage.output_tokens, 12);
@@ -603,7 +616,7 @@ mod tests {
                 "content": { "parts": [{ "text": "Hello " }, { "text": "world" }] }
             }]
         });
-        let (text, _) = AntigravityClient::parse_chunk(&v);
+        let (text, _, _) = AntigravityClient::parse_chunk(&v);
         assert_eq!(text, "Hello world");
     }
 

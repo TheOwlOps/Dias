@@ -313,7 +313,8 @@ async fn phases_cover_tool_call_with_tool_name() {
         ]
     );
     let tool_call = phases.iter().find(|p| p.phase == "tool_call").unwrap();
-    assert_eq!(tool_call.detail.as_deref(), Some("read_file"));
+    // Detail = tool name + a summary of its key argument (the "how").
+    assert_eq!(tool_call.detail.as_deref(), Some("read_file \u{b7} a.txt"));
     let tool_result = phases.iter().find(|p| p.phase == "tool_result").unwrap();
     assert_eq!(tool_result.detail.as_deref(), Some("read_file"));
 }
@@ -342,7 +343,9 @@ async fn search_tool_emits_searching_phase() {
     assert!(r.success);
     let phases = drain(&mut rx);
     let searching = phases.iter().find(|p| p.phase == "searching").unwrap();
-    assert_eq!(searching.detail.as_deref(), Some("web_search"));
+    // The scripted call passes {"q": "rust"} — the summary falls back
+    // to the first string argument and shows it.
+    assert_eq!(searching.detail.as_deref(), Some("web_search \u{b7} rust"));
     // A search tool never emits the generic tool_call phase.
     assert!(phases.iter().all(|p| p.phase != "tool_call"));
 }
@@ -1019,4 +1022,28 @@ async fn streamed_preamble_seals_segment_before_tools() {
     let seg = phases.iter().position(|p| p == "segment_end").unwrap();
     let tool = phases.iter().position(|p| p == "tool_call").unwrap();
     assert!(seg < tool, "segment_end must precede tool_call: {phases:?}");
+}
+
+#[test]
+fn summarize_tool_args_picks_the_informative_field() {
+    assert_eq!(
+        summarize_tool_args(&json!({"query": "rust 1.92 release notes", "max_results": 5})).as_deref(),
+        Some("rust 1.92 release notes")
+    );
+    assert_eq!(
+        summarize_tool_args(&json!({"path": "/tmp/a.txt"})).as_deref(),
+        Some("/tmp/a.txt")
+    );
+    // Long values truncate with an ellipsis; newlines flatten.
+    let long = "x".repeat(80);
+    let out = summarize_tool_args(&json!({"command": long})).unwrap();
+    assert_eq!(out.chars().count(), 65);
+    assert!(out.ends_with('\u{2026}'));
+    assert_eq!(
+        summarize_tool_args(&json!({"text": "a\nb"})).as_deref(),
+        Some("a b")
+    );
+    // No string arguments → nothing to show.
+    assert_eq!(summarize_tool_args(&json!({"count": 3})), None);
+    assert_eq!(summarize_tool_args(&json!({})), None);
 }

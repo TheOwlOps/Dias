@@ -144,6 +144,17 @@ impl GeminiClient {
                 serde_json::json!({ "thinkingBudget": effort.gemini_budget() }),
             );
         }
+        // Ask thinking-capable models for their thought summaries so
+        // the UI can stream the reasoning ("watch it think"). Models
+        // without thinking reject thinkingConfig, hence the gate.
+        if req.model.starts_with("gemini-3") || req.model.starts_with("gemini-2.5") {
+            let tc = gen
+                .entry("thinkingConfig".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(obj) = tc.as_object_mut() {
+                obj.insert("includeThoughts".to_string(), serde_json::json!(true));
+            }
+        }
         if !gen.is_empty() {
             body["generationConfig"] = Value::Object(gen);
         }
@@ -200,6 +211,7 @@ impl GeminiClient {
         };
 
         let mut content = String::new();
+        let mut thought = String::new();
         let mut tool_calls = Vec::new();
         if let Some(parts) = candidate
             .get("content")
@@ -215,7 +227,13 @@ impl GeminiClient {
                     last_signature = Some(sig.to_string());
                 }
                 if let Some(t) = part.get("text").and_then(|t| t.as_str()) {
-                    content.push_str(t);
+                    // Thought summaries (returned when includeThoughts
+                    // is on) belong in `thought`, never in the answer.
+                    if part.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+                        thought.push_str(t);
+                    } else {
+                        content.push_str(t);
+                    }
                 }
                 if let Some(fc) = part.get("functionCall") {
                     tool_calls.push(ToolCall {
@@ -250,7 +268,7 @@ impl GeminiClient {
 
         Ok(ChatResponse {
             content,
-            thought: None, // generateContent has no reasoning channel
+            thought: if thought.is_empty() { None } else { Some(thought) },
             tool_calls,
             usage,
             finish_reason: candidate
@@ -382,9 +400,15 @@ impl StreamAccumulator for GeminiStreamAccum {
                     }
                     if let Some(t) = part.get("text").and_then(|t| t.as_str()) {
                         if !t.is_empty() {
-                            self.queue.push_event(StreamEvent::Token {
-                                text: t.to_string(),
-                            });
+                            if part.get("thought").and_then(|x| x.as_bool()) == Some(true) {
+                                self.queue.push_event(StreamEvent::Reasoning {
+                                    text: t.to_string(),
+                                });
+                            } else {
+                                self.queue.push_event(StreamEvent::Token {
+                                    text: t.to_string(),
+                                });
+                            }
                         }
                     }
                     if let Some(fc) = part.get("functionCall") {

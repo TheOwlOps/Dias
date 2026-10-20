@@ -167,6 +167,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // frame — per-token setState made the stream visibly jumpy.
   const tokenBuf = useRef("");
   const tokenRaf = useRef<number | null>(null);
+  // The model's reasoning, streamed live into the Thoughts panel.
+  const thoughtBuf = useRef("");
+  const thoughtRaf = useRef<number | null>(null);
+  const [liveThought, setLiveThought] = useState("");
   // Grokbot-style avatar mood: speaking (streaming), working (tools),
   // happy (turn just finished), thinking, online.
   const [avatarMood, setAvatarMood] = useState<"online" | "thinking" | "speaking" | "working" | "happy">("online");
@@ -513,6 +517,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       streamingId.current = streamId;
       setLiveStreamId(streamId);
       tokenBuf.current = "";
+      thoughtBuf.current = "";
+      setLiveThought("");
       setMessages((prev) => [...prev, { id: streamId, role: "assistant", text: "", ts: Date.now() }]);
       setPhase("thinking");
       // Thoughts timeline: record each distinct backend phase with its
@@ -530,6 +536,20 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         else if (st.phase === "done") {
           setAvatarMood("happy");
           window.setTimeout(() => setAvatarMood("online"), 1200);
+        }
+        if (st.phase === "reasoning_token" && st.detail) {
+          // The bot's thinking, streamed: buffer it and flush to the
+          // live Thoughts panel per frame. Kept out of the steps list
+          // (it would spam one step per chunk); the full text is
+          // attached as a single "thought" step when the turn ends.
+          thoughtBuf.current += st.detail;
+          if (thoughtRaf.current === null) {
+            thoughtRaf.current = window.requestAnimationFrame(() => {
+              thoughtRaf.current = null;
+              setLiveThought(thoughtBuf.current);
+            });
+          }
+          return;
         }
         if (st.phase === "segment_end") {
           // The model streamed preamble text, then decided to call
@@ -605,6 +625,19 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         req.mode = composerMode;
         const res = await postChat(req, onStatus);
 
+        // Attach the streamed reasoning as one readable step.
+        if (thoughtBuf.current.trim()) {
+          steps.push({
+            phase: "thought",
+            atMs: Date.now() - turnStart,
+            detail: thoughtBuf.current.trim(),
+          });
+        }
+        if (thoughtRaf.current !== null) {
+          window.cancelAnimationFrame(thoughtRaf.current);
+          thoughtRaf.current = null;
+        }
+        setLiveThought("");
         // If tokens were streamed live, the message already exists —
         // just attach the thoughts metadata instead of duplicating.
         const wasStreaming = streamingId.current !== null;
@@ -824,6 +857,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 {/* Grok-style Thoughts: collapsible reasoning timeline. */}
                 {!isUser && msg.thoughts && msg.thoughts.length > 0 && !isTyping && (
                   <Thoughts steps={msg.thoughts} turnMs={msg.turnMs} />
+                )}
+                {/* Live activity while this turn runs: phases + the
+                    bot's reasoning streaming in — what it is doing
+                    and how, as it happens. */}
+                {isLive && (liveSteps.length > 0 || liveThought) && (
+                  <Thoughts
+                    live
+                    steps={liveSteps}
+                    thoughtText={liveThought}
+                    liveLabel={
+                      phase && t(`chat.phase_${phase}`) !== `chat.phase_${phase}`
+                        ? t(`chat.phase_${phase}`)
+                        : null
+                    }
+                  />
                 )}
                 <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
                   {isTyping ? (

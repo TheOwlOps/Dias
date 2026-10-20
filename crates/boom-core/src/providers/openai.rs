@@ -333,6 +333,9 @@ impl StreamAccumulator for OpenAiStreamAccum {
         if let Some(rc) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
             if !rc.is_empty() {
                 self.thought.push_str(rc);
+                self.queue.push_event(StreamEvent::Reasoning {
+                    text: rc.to_string(),
+                });
             }
         }
         if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
@@ -676,8 +679,15 @@ mod tests {
         while let Some(item) = accum.pop() {
             out.push(item.unwrap());
         }
-        assert_eq!(out.len(), 1); // only Done (no tokens, no tool calls)
+        // The reasoning streams live as its own event, then Done
+        // still carries the accumulated thought for non-streaming
+        // consumers.
+        assert_eq!(out.len(), 2);
         match StreamEvent::from_json(&out[0]).unwrap() {
+            StreamEvent::Reasoning { text } => assert_eq!(text, "let me think"),
+            other => panic!("expected Reasoning, got {other:?}"),
+        }
+        match StreamEvent::from_json(&out[1]).unwrap() {
             StreamEvent::Done { thought, .. } => {
                 assert_eq!(thought.as_deref(), Some("let me think"))
             }
