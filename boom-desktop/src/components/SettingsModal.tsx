@@ -228,7 +228,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
   );
 }
 
-type PluginTab = "providers" | "tools";
+type PluginTab = "providers" | "connections" | "tools";
 
 /**
  * Plugins — one home for model providers and tools/MCP. Providers and
@@ -249,6 +249,7 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
         {(
           [
             { id: "providers", label: t("settings.sections.providers") },
+            { id: "connections", label: t("settings.sections.connections") },
             { id: "tools", label: t("settings.sections.tools") },
           ] as Array<{ id: PluginTab; label: string }>
         ).map(({ id, label }) => (
@@ -268,7 +269,11 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
           </button>
         ))}
       </div>
-      {tab === "providers" ? <SettingsPage section="providers" /> : <ToolManager />}
+      {tab === "providers" ? (
+        <SettingsPage section="providers" />
+      ) : (
+        <ToolManager view={tab} />
+      )}
     </div>
   );
 }

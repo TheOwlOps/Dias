@@ -191,7 +191,8 @@
       "skills": "Kỹ năng",
       "tools": "Công cụ",
       "usage": "Chi phí",
-      "plugins": "Plugins"
+      "plugins": "Plugins",
+      "connections": "Kết nối"
     },
     "title": "Cài đặt",
     "noSectionsMatch": "Không có mục nào khớp",
@@ -747,7 +748,10 @@
     "nodeReady": "đã sẵn sàng",
     "nodeNeeded": "Cần Node.js cho MCP server dạng npx",
     "nodeHint": "Tải 1 lần duy nhất (~30MB) từ nodejs.org — xong là dùng npx luôn, không cần cài gì thêm.",
-    "nodeInstall": "Tải & cài Node.js"
+    "nodeInstall": "Tải & cài Node.js",
+    "boomTitle": "Boom MCP Server",
+    "boomDesc": "Phơi các dịch vụ đã kết nối của Boom (Email, Facebook, Gmail, GitHub…) thành công cụ MCP chuẩn cho bot của Boom và các MCP client khác. Dùng chính tài khoản bạn đã kết nối ở tab Kết nối.",
+    "boomEnable": "Bật"
   },
   "usage": {
     "title": "Chi phí sử dụng",

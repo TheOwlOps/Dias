@@ -485,6 +485,18 @@ function parseMcpServers(v: unknown): McpServerStatus[] {
   return v.servers.map(parseMcpServerStatus);
 }
 
+export interface BoomMcpServerInfo {
+  available: boolean;
+  command: string | null;
+}
+
+/** Where the bundled boom-mcp sidecar lives (null in dev builds). */
+export async function getBoomMcpServer(): Promise<BoomMcpServerInfo> {
+  const res = await fetch(`${API_BASE}/api/mcp/boom-server`);
+  if (!res.ok) return { available: false, command: null };
+  return (await res.json()) as BoomMcpServerInfo;
+}
+
 export function listMcpServers(): Promise<McpServerStatus[]> {
   return getJson('/api/mcp/servers', parseMcpServers);
 }

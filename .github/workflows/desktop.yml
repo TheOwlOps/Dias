@@ -96,6 +96,20 @@ jobs:
             echo "Updater signing key is configured."
           fi
 
+      # boom-mcp sidecar (MCP server exposing the connectors) must be
+      # built and staged BEFORE tauri build — tauri.conf externalBin
+      # expects binaries/boom-mcp-<triple>[.exe] in src-tauri.
+      - name: Build boom-mcp sidecar
+        run: |
+          cargo build -p boom-core --bin boom-mcp --target ${{ matrix.target }} --release
+          mkdir -p boom-desktop/src-tauri/binaries
+          if [ -f "target/${{ matrix.target }}/release/boom-mcp.exe" ]; then
+            cp "target/${{ matrix.target }}/release/boom-mcp.exe" "boom-desktop/src-tauri/binaries/boom-mcp-${{ matrix.target }}.exe"
+          else
+            cp "target/${{ matrix.target }}/release/boom-mcp" "boom-desktop/src-tauri/binaries/boom-mcp-${{ matrix.target }}"
+          fi
+        shell: bash
+
       - name: Build Tauri
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
         env:

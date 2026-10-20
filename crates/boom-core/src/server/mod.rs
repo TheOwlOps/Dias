@@ -427,6 +427,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/mcp/servers/{name}/refresh",
             post(mcp::refresh_mcp_server),
         )
+        .route("/api/mcp/boom-server", get(mcp::boom_server))
         .route("/api/mcp/node", get(mcp::node_status))
         .route("/api/mcp/node/install", post(mcp::install_node))
         // bot groups (multi-bot chat rooms)

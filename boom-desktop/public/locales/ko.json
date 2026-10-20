@@ -191,7 +191,8 @@
       "skills": "스킬",
       "tools": "도구",
       "usage": "사용량",
-      "plugins": "플러그인"
+      "plugins": "플러그인",
+      "connections": "연결"
     },
     "title": "설정",
     "noSectionsMatch": "일치하는 섹션이 없습니다",
@@ -747,7 +748,10 @@
     "nodeReady": "준비됨",
     "nodeNeeded": "npx 기반 MCP 서버에는 Node.js가 필요합니다",
     "nodeHint": "nodejs.org에서 한 번만 다운로드(약 30MB)하면 npx가 바로 동작합니다. 추가로 설치할 것은 없습니다.",
-    "nodeInstall": "Node.js 다운로드 및 설치"
+    "nodeInstall": "Node.js 다운로드 및 설치",
+    "boomTitle": "Boom MCP Server",
+    "boomDesc": "Boom에 연결된 서비스(메일, Facebook, Gmail, GitHub…)를 표준 MCP 도구로 Boom 봇과 다른 MCP 클라이언트에 제공합니다. '연결' 탭에서 연결한 계정을 사용합니다.",
+    "boomEnable": "활성화"
   },
   "usage": {
     "title": "사용 비용",

@@ -63,6 +63,16 @@ command -v cargo-xwin >/dev/null 2>&1 || {
 }
 cargo xwin --version
 
+echo "==> [3.5/4] Building boom-mcp sidecar (MCP server for connectors)..."
+# The desktop bundles boom-mcp.exe next to the app exe (tauri
+# externalBin). It must exist BEFORE tauri build, with the
+# target-triple suffix Tauri expects.
+source "$HOME/.cargo/env"
+cargo xwin build -p boom-core --bin boom-mcp --target x86_64-pc-windows-msvc --release 2>&1 | tail -2
+mkdir -p "$REPO_DIR/boom-desktop/src-tauri/binaries"
+cp "$REPO_DIR/target/x86_64-pc-windows-msvc/release/boom-mcp.exe" \
+   "$REPO_DIR/boom-desktop/src-tauri/binaries/boom-mcp-x86_64-pc-windows-msvc.exe"
+
 echo "==> [4/4] Building (tauri build --bundles nsis)..."
 # shellcheck disable=SC1091
 source "$HOME/.cargo/env"

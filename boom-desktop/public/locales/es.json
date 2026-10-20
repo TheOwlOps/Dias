@@ -191,7 +191,8 @@
       "skills": "Habilidades",
       "tools": "Herramientas",
       "usage": "Uso",
-      "plugins": "Complementos"
+      "plugins": "Complementos",
+      "connections": "Conexiones"
     },
     "title": "Ajustes",
     "noSectionsMatch": "Ninguna sección coincide",
@@ -747,7 +748,10 @@
     "nodeReady": "listo",
     "nodeNeeded": "Se necesita Node.js para los servidores MCP basados en npx",
     "nodeHint": "Descarga única (~30MB) desde nodejs.org: después npx funcionará sin instalar nada más.",
-    "nodeInstall": "Descargar e instalar Node.js"
+    "nodeInstall": "Descargar e instalar Node.js",
+    "boomTitle": "Servidor MCP de Boom",
+    "boomDesc": "Expone los servicios conectados de Boom (correo, Facebook, Gmail, GitHub…) como herramientas MCP estándar para los bots de Boom y otros clientes MCP. Usa las cuentas que conectaste en la pestaña Conexiones.",
+    "boomEnable": "Activar"
   },
   "usage": {
     "title": "Coste de uso",

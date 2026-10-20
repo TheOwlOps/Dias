@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, Loader2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import {
   deleteMcpServer,
+  getBoomMcpServer,
   getNodeStatus,
   installNode,
   listMcpServers,
@@ -58,6 +59,50 @@ function textToEnv(text: string): Record<string, string> {
 export default function McpManager() {
   const { t } = useLanguage();
   const [servers, setServers] = useState<McpServerStatus[] | null>(null);
+  const [boomCmd, setBoomCmd] = useState<string | null>(null);
+  const [boomBusy, setBoomBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const info = await getBoomMcpServer();
+        if (!cancelled && info.available) setBoomCmd(info.command);
+      } catch {
+        // Sidecar info is best-effort; the manager works without it.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const boomEnabled = (servers ?? []).some((sv) => sv.command === boomCmd);
+
+  const enableBoom = async () => {
+    if (!boomCmd || boomBusy) return;
+    setBoomBusy(true);
+    try {
+      const current = servers ?? [];
+      const next: Record<string, McpServerConfig> = {};
+      for (const sv of current) {
+        next[sv.name] = {
+          command: sv.command,
+          args: sv.args,
+          env: Object.fromEntries(sv.env_keys.map((k: string): [string, string] => [k, ""])),
+          disabled: sv.disabled,
+        };
+      }
+      const name = next["boom-connectors"] ? "boom-mcp" : "boom-connectors";
+      next[name] = { command: boomCmd, args: [], env: {}, disabled: false };
+      await saveMcpServers(next);
+      await load();
+    } catch {
+      // The server list below still shows the real state.
+    } finally {
+      setBoomBusy(false);
+    }
+  };
   const [loadError, setLoadError] = useState<string | null>(null);
   const [node, setNode] = useState<NodeStatus | null>(null);
   const [editing, setEditing] = useState<(McpServerConfig & { name: string }) | null>(null);
@@ -289,6 +334,29 @@ export default function McpManager() {
               {Math.round(node.progress_pct ?? 0)}%
             </span>
           )}
+        </div>
+      )}
+
+      {/* Boom's own MCP server: the bundled boom-mcp sidecar exposes
+          every connected service (Email, Facebook, Gmail, …) as
+          standard MCP tools. One click registers it. */}
+      {boomCmd && !boomEnabled && (
+        <div className="mb-3 flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium text-[var(--text)]">
+              {t("mcp.boomTitle")}
+            </div>
+            <div className="text-xs text-[var(--muted)]">{t("mcp.boomDesc")}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void enableBoom()}
+            disabled={boomBusy}
+            className="shrink-0 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--bg)] disabled:opacity-50"
+          >
+            {boomBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t("mcp.boomEnable")}
+          </button>
         </div>
       )}
 

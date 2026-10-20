@@ -191,7 +191,8 @@
       "skills": "技能",
       "tools": "工具",
       "usage": "费用",
-      "plugins": "插件"
+      "plugins": "插件",
+      "connections": "连接"
     },
     "title": "设置",
     "noSectionsMatch": "没有匹配的设置项",
@@ -747,7 +748,10 @@
     "nodeReady": "已就绪",
     "nodeNeeded": "基于 npx 的 MCP 服务器需要 Node.js",
     "nodeHint": "从 nodejs.org 一次性下载（约30MB）— 之后 npx 直接可用，无需再安装。",
-    "nodeInstall": "下载并安装 Node.js"
+    "nodeInstall": "下载并安装 Node.js",
+    "boomTitle": "Boom MCP Server",
+    "boomDesc": "将 Boom 已连接的服务（电子邮件、Facebook、Gmail、GitHub…）以标准 MCP 工具形式提供给 Boom 的机器人和其他 MCP 客户端。使用您在“连接”选项卡中连接的帐户。",
+    "boomEnable": "启用"
   },
   "usage": {
     "title": "使用费用",

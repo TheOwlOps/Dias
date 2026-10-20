@@ -337,3 +337,6 @@ gateway/binaries/
 boom-mobile/android/app/build/
 boom-mobile/android/build/
 boom-mobile/android/.gradle/
+
+# Tauri sidecar staged by build scripts (built, not committed)
+boom-desktop/src-tauri/binaries/

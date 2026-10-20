@@ -17,6 +17,9 @@ pub mod dm;
 pub mod fs;
 pub mod http;
 pub mod mcp;
+pub mod mcp_server;
+#[cfg(test)]
+mod mcp_server_tests;
 pub mod node_runtime;
 pub mod pages;
 pub mod shared;

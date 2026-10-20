@@ -162,7 +162,7 @@ function RunModal({
 }
 
 /** Tool manager: channels subsection first, then connectors as unified cards. */
-export default function ToolManager() {
+export default function ToolManager({ view = "connections" }: { view?: "connections" | "tools" }) {
   const { t } = useLanguage();
   const [query, setQuery] = useState("");
   const [tools, setTools] = useState<ToolDef[] | null>(null);
@@ -218,7 +218,7 @@ export default function ToolManager() {
   // Son's request: hide system/built-in tools, only show connector tools
   // (the external services/channels like Gmail, GitHub, Spotify, etc.)
   const CONNECTOR_PREFIXES = [
-    "gmail_", "gcalendar_", "gdrive_",
+    "gmail_", "gcalendar_", "gdrive_", "email_",
     "github_",
     "spotify_",
     "social_",
@@ -351,14 +351,18 @@ export default function ToolManager() {
 
   return (
     <div>
+      {view === "connections" && (
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         placeholder={t("tools.searchPlaceholder")}
         className="mb-4 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
       />
-      <ChannelAccordion query={query} />
-      <McpManager />
+      )}
+      {view === "connections" && <ChannelAccordion query={query} />}
+      {view === "tools" && <McpManager />}
+      {view === "connections" && (
+      <>
       {tools === null ? (
         <SkeletonText lines={6} label={t("tools.loadingServices")} />
       ) : loadError !== null ? (
@@ -425,6 +429,8 @@ export default function ToolManager() {
             })}
           </ul>
         </section>
+      )}
+      </>
       )}
       {active &&
         (() => {

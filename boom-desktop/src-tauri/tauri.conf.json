@@ -49,7 +49,10 @@
     "resources": {
       "../../channels/zalo-personal/bridge.py": "zalo-personal/bridge.py"
     },
-    "targets": "all"
+    "targets": "all",
+    "externalBin": [
+      "binaries/boom-mcp"
+    ]
   },
   "identifier": "com.theowlops.boom",
   "plugins": {

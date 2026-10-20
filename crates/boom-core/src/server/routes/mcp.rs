@@ -154,6 +154,25 @@ pub async fn refresh_mcp_server(
     Ok(Json(json!({ "ok": true, "tool_count": status.tool_count })))
 }
 
+
+/// `GET /api/mcp/boom-server` — where the bundled `boom-mcp` sidecar
+/// lives. The desktop installer places `boom-mcp(.exe)` next to the
+/// app executable (Tauri externalBin); the MCP UI uses this path to
+/// register Boom's own connector server with one click. `available`
+/// is false in dev builds where the sidecar was never bundled —
+/// reported honestly instead of writing a config that cannot spawn.
+pub async fn boom_server() -> Json<Value> {
+    let exe_name = if cfg!(windows) { "boom-mcp.exe" } else { "boom-mcp" };
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(exe_name)));
+    let available = path.as_ref().map(|p| p.exists()).unwrap_or(false);
+    Json(json!({
+        "available": available,
+        "command": path.map(|p| p.to_string_lossy().to_string()),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
