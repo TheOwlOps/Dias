@@ -13,8 +13,18 @@ interface ProviderUsage {
   cost_usd: number | null;
 }
 
+interface BotUsage {
+  bot_id: string;
+  bot_name: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  turns: number;
+  cost_usd: number | null;
+}
+
 interface UsageSummary {
   by_provider: ProviderUsage[];
+  by_bot: BotUsage[];
   total_input_tokens: number;
   total_output_tokens: number;
   total_turns: number;
@@ -378,6 +388,41 @@ export function UsageCost() {
                 </li>
               ))}
             </ul>
+          )}
+
+          {summary.by_bot && summary.by_bot.length > 0 && (
+            <>
+              <h4 className="pt-2 text-sm font-medium text-[var(--text)]">
+                {t("usage.byBotTitle")}
+              </h4>
+              <ul className="space-y-2">
+                {summary.by_bot.map((b) => (
+                  <li
+                    key={b.bot_id}
+                    className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[var(--text)]">
+                        {b.bot_name ?? b.bot_id}
+                      </div>
+                      <div className="text-[11px] text-[var(--muted)]">
+                        {`${t("usage.in")}: ${fmtNum(b.input_tokens)} · ${t("usage.out")}: ${fmtNum(b.output_tokens)} · ${b.turns} ${t("usage.turnsSuffix")}`}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-sm font-semibold text-[var(--text)]">
+                        {b.cost_usd == null ? "—" : fmtUsd(b.cost_usd)}
+                      </div>
+                      {b.cost_usd == null && (
+                        <div className="text-[10px] text-[var(--muted)]">
+                          {t("usage.priceUnknown")}
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
 
           <p className="text-[11px] text-[var(--muted)]">

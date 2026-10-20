@@ -30,6 +30,11 @@ pub struct UsageRecord {
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Which bot ran this turn, when the turn belonged to one
+    /// (1:1 bot chat, group turn, DM). `None` for the user's own
+    /// main-chat turns. Older ledger lines have no field at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
 }
 
 fn usage_path() -> PathBuf {
@@ -45,7 +50,13 @@ fn now_unix() -> i64 {
 
 /// Record one turn's token usage. Best-effort: I/O failures are swallowed
 /// (logged to stderr) so usage tracking can never break a chat turn.
-pub fn record_usage(provider_id: &str, model: &str, input_tokens: u64, output_tokens: u64) {
+pub fn record_usage(
+    provider_id: &str,
+    model: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+    bot_id: Option<&str>,
+) {
     if input_tokens == 0 && output_tokens == 0 {
         return;
     }
@@ -55,6 +66,7 @@ pub fn record_usage(provider_id: &str, model: &str, input_tokens: u64, output_to
         model: model.to_string(),
         input_tokens,
         output_tokens,
+        bot_id: bot_id.map(str::to_string),
     };
     let line = match serde_json::to_string(&rec) {
         Ok(l) => l,
@@ -188,9 +200,22 @@ pub struct ProviderUsage {
     pub cost_usd: Option<f64>,
 }
 
+/// Costed usage for one bot across all providers/models it ran on.
+#[derive(Debug, Clone, Serialize)]
+pub struct BotUsage {
+    pub bot_id: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub turns: u64,
+    /// `None` when any contributing model has no known price — the
+    /// priced part is never presented as the bot's total.
+    pub cost_usd: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageSummary {
     pub by_provider: Vec<ProviderUsage>,
+    pub by_bot: Vec<BotUsage>,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
     pub total_turns: u64,
@@ -208,6 +233,7 @@ pub async fn summarize(days: i64) -> UsageSummary {
         0
     };
     let mut agg: BTreeMap<(String, String), (u64, u64, u64)> = BTreeMap::new();
+    let mut bot_agg: BTreeMap<(String, String), (u64, u64, u64)> = BTreeMap::new();
     for r in read_records() {
         if r.ts < cutoff {
             continue;
@@ -218,6 +244,14 @@ pub async fn summarize(days: i64) -> UsageSummary {
         e.0 = e.0.saturating_add(r.input_tokens);
         e.1 = e.1.saturating_add(r.output_tokens);
         e.2 += 1;
+        if let Some(bot_id) = &r.bot_id {
+            let be = bot_agg
+                .entry((bot_id.clone(), r.model.clone()))
+                .or_insert((0, 0, 0));
+            be.0 = be.0.saturating_add(r.input_tokens);
+            be.1 = be.1.saturating_add(r.output_tokens);
+            be.2 += 1;
+        }
     }
     let mut by_provider = Vec::new();
     let mut total_cost = 0.0;
@@ -250,9 +284,39 @@ pub async fn summarize(days: i64) -> UsageSummary {
             .partial_cmp(&a.cost_usd.unwrap_or(-1.0))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    // Fold the per-(bot, model) buckets into per-bot totals. A bot's
+    // cost is only reported when EVERY model it used has a price.
+    let mut bot_fold: BTreeMap<String, (u64, u64, u64, f64, bool)> = BTreeMap::new();
+    for ((bot_id, model), (input, output, turns)) in bot_agg {
+        let cost = price_for(&model).await.map(|(pi, po)| {
+            input as f64 / 1_000_000.0 * pi + output as f64 / 1_000_000.0 * po
+        });
+        let e = bot_fold.entry(bot_id).or_insert((0, 0, 0, 0.0, true));
+        e.0 = e.0.saturating_add(input);
+        e.1 = e.1.saturating_add(output);
+        e.2 += turns;
+        match cost {
+            Some(c) => e.3 += c,
+            None => e.4 = false,
+        }
+    }
+    let mut by_bot: Vec<BotUsage> = bot_fold
+        .into_iter()
+        .map(|(bot_id, (input, output, turns, cost, fully_priced))| BotUsage {
+            bot_id,
+            input_tokens: input,
+            output_tokens: output,
+            turns,
+            cost_usd: if fully_priced { Some(cost) } else { None },
+        })
+        .collect();
+    by_bot.sort_by(|a, b| {
+        (b.input_tokens + b.output_tokens).cmp(&(a.input_tokens + a.output_tokens))
+    });
     let pricing_as_of = read_pricing_cache().map(|c| c.fetched_at);
     UsageSummary {
         by_provider,
+        by_bot,
         total_input_tokens: total_in,
         total_output_tokens: total_out,
         total_turns: total_turns,
@@ -264,6 +328,29 @@ pub async fn summarize(days: i64) -> UsageSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_record_bot_id_roundtrips_and_old_lines_parse() {
+        let rec = UsageRecord {
+            ts: 1,
+            provider: "antigravity".to_string(),
+            model: "gemini-3-flash".to_string(),
+            input_tokens: 10,
+            output_tokens: 5,
+            bot_id: Some("bot_1".to_string()),
+        };
+        let line = serde_json::to_string(&rec).unwrap();
+        assert!(line.contains("\"bot_id\":\"bot_1\""));
+        let back: UsageRecord = serde_json::from_str(&line).unwrap();
+        assert_eq!(back.bot_id.as_deref(), Some("bot_1"));
+        // Ledger lines written before per-bot attribution have no
+        // bot_id field and must still parse.
+        let old: UsageRecord = serde_json::from_str(
+            r#"{"ts":1,"provider":"p","model":"m","input_tokens":1,"output_tokens":2}"#,
+        )
+        .unwrap();
+        assert_eq!(old.bot_id, None);
+    }
 
     #[test]
     fn normalize_model_strips_prefix() {

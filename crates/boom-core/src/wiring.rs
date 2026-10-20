@@ -681,6 +681,7 @@ impl WiredHarness {
             &model,
             ledger.input_tokens,
             ledger.output_tokens,
+            req.bot_id.as_deref(),
         );
         match outcome {
             Ok(turn) => Ok(sstate::TurnResult {

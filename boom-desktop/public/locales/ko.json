@@ -779,7 +779,8 @@
     "planRemaining": "남음",
     "planResetIn": "초기화까지",
     "planShowAll": "모두 표시",
-    "planCollapse": "간단히 표시"
+    "planCollapse": "간단히 표시",
+    "byBotTitle": "봇별"
   },
   "slash": {
     "helpDesc": "사용 가능한 명령 표시",

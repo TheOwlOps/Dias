@@ -266,6 +266,7 @@ pub async fn chat(
         progress: None,
             provider_override: None,
         mode,
+        bot_id: bot_id.clone(),
     };
 
     let wants_sse = headers

@@ -191,6 +191,7 @@ async fn run_group_bot_turn(
         progress: None,
             provider_override: None,
         mode: None,
+        bot_id: Some(bot.id.clone()),
     };
     state
         .harness
@@ -252,6 +253,7 @@ async fn run_dm_bot_turn(
         progress: None,
             provider_override: None,
         mode: None,
+        bot_id: Some(bot.id.clone()),
     };
     state
         .harness

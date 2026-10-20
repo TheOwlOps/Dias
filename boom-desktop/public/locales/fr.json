@@ -779,7 +779,8 @@
     "planRemaining": "restant",
     "planResetIn": "réinitialisation dans",
     "planShowAll": "Tout afficher",
-    "planCollapse": "Afficher moins"
+    "planCollapse": "Afficher moins",
+    "byBotTitle": "Par bot"
   },
   "slash": {
     "helpDesc": "Afficher les commandes disponibles",

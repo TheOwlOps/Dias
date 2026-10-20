@@ -87,6 +87,9 @@ pub struct TurnRequest {
     /// (single LLM call, no tools), "cowork" forces the full agent
     /// (ReAct) loop even for greetings. `None`/`"auto"` = heuristic.
     pub mode: Option<String>,
+    /// The bot this turn speaks as, when it belongs to one — used for
+    /// per-bot usage attribution. `None` for the user's main chat.
+    pub bot_id: Option<String>,
 }
 
 /// Which provider/model a single turn should use instead of the global default.

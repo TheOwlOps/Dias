@@ -779,7 +779,8 @@
     "planRemaining": "剩余",
     "planResetIn": "重置于",
     "planShowAll": "显示全部",
-    "planCollapse": "收起"
+    "planCollapse": "收起",
+    "byBotTitle": "按 Bot"
   },
   "slash": {
     "helpDesc": "显示可用命令",

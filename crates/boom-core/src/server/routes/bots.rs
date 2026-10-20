@@ -272,6 +272,7 @@ pub async fn message_bot(
             Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
             _ => None,
         },
+        bot_id: Some(bot.id.clone()),
     };
     let result = with_bot_factory_scope(&state, None, &bot.id, &bot.name, async {
         state.harness.run_turn(req).await

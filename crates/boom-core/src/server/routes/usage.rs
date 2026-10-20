@@ -3,10 +3,14 @@
 //! Costs come from live OpenRouter pricing (cached 24h). A model with no
 //! known price reports token counts with `cost_usd: null` — never a guess.
 
-use axum::{extract::Query, Json};
+use axum::{
+    extract::{Query, State},
+    Json,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::super::state::AppState;
 use super::super::{usage, ApiError};
 
 #[derive(Debug, Deserialize)]
@@ -16,18 +20,32 @@ pub struct SummaryQuery {
     pub days: i64,
 }
 
-/// `GET /api/usage/summary?days=30` → `{by_provider, total_*, pricing_as_of}`.
+/// `GET /api/usage/summary?days=30` → `{by_provider, by_bot, total_*, pricing_as_of}`.
+/// `by_bot` entries carry a resolved `bot_name` (null when the bot was
+/// deleted after spending).
 pub async fn get_summary(
+    State(state): State<AppState>,
     Query(q): Query<SummaryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let days = q.days.max(0);
     let summary = usage::summarize(days).await;
-    serde_json::to_value(&summary).map(Json).map_err(|e| {
+    let mut value = serde_json::to_value(&summary).map_err(|e| {
         ApiError::new(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to serialize usage summary: {e}"),
         )
-    })
+    })?;
+    if let Some(by_bot) = value.get_mut("by_bot").and_then(Value::as_array_mut) {
+        for entry in by_bot {
+            let name = entry
+                .get("bot_id")
+                .and_then(Value::as_str)
+                .and_then(|id| state.storage.get_bot(id))
+                .map(|b| b.name);
+            entry["bot_name"] = serde_json::to_value(name).unwrap_or(Value::Null);
+        }
+    }
+    Ok(Json(value))
 }
 
 /// `GET /api/usage/plan` → `{plans: [PlanSnapshot + optional error]}`.
