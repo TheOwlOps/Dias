@@ -83,7 +83,8 @@
     "ph1": "Hỏi bất cứ điều gì…",
     "ph2": "Nhờ tôi viết code…",
     "ph3": "Dịch, tóm tắt, sáng tạo…",
-    "ph4": "Thử tạo bot mẫu từ sidebar…"
+    "ph4": "Thử tạo bot mẫu từ sidebar…",
+    "noProvider": "Chưa cấu hình provider — mở Settings → Providers để kết nối"
   },
   "common": {
     "cancel": "Hủy",
@@ -95,7 +96,8 @@
     "retry": "Thử lại",
     "search": "Tìm kiếm",
     "creating": "Đang tạo…",
-    "save": "Lưu"
+    "save": "Lưu",
+    "create": "Tạo"
   },
   "notifications": {
     "desc": "Cách Boom báo cho bạn khi xong việc. Lưu trong trình duyệt này.",

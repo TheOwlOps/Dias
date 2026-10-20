@@ -83,7 +83,8 @@
     "ph1": "Ask anything…",
     "ph2": "Have me write code…",
     "ph3": "Translate, summarize, create…",
-    "ph4": "Try a starter bot from the sidebar…"
+    "ph4": "Try a starter bot from the sidebar…",
+    "noProvider": "No provider configured — open Settings → Providers to connect"
   },
   "common": {
     "cancel": "Cancel",
@@ -95,7 +96,8 @@
     "retry": "Retry",
     "search": "Search",
     "creating": "Creating…",
-    "save": "Save"
+    "save": "Save",
+    "create": "Create"
   },
   "notifications": {
     "desc": "How Boom alerts you when work finishes. Saved in this browser.",
