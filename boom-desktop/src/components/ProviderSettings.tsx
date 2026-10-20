@@ -115,6 +115,9 @@ function ProviderRow({
   onToggle,
   onChange,
   onSaved,
+  embedded,
+  statusOverride,
+  children,
 }: {
   meta: ProviderMeta;
   active: boolean;
@@ -123,6 +126,15 @@ function ProviderRow({
   onToggle: () => void;
   onChange: (patch: Partial<RowState>) => void;
   onSaved: () => void;
+  /** Render as a sub-section inside a parent row (no own <li>/header
+   *  button) — used to fold a vendor's OAuth variant into its main row
+   *  so each vendor appears ONCE in the list. */
+  embedded?: boolean;
+  /** Header status computed from several methods (API key + OAuth). */
+  statusOverride?: { connected: boolean; keySaved: boolean };
+  /** Extra content rendered inside the <li> after the detail form
+   *  (the embedded OAuth sub-section). */
+  children?: React.ReactNode;
 }) {
   const set = onChange;
   const { t } = useLanguage();
@@ -219,68 +231,19 @@ function ProviderRow({
 
   // "Connected" only after a real test passes (row.conn === "ok").
   // has_key alone just means a key is saved — show "Key saved" instead.
-  const connected = row.conn === "ok";
-  const keySaved = meta.has_key;
+  // A merged vendor row reports the best status across its methods.
+  const connected = statusOverride?.connected ?? row.conn === "ok";
+  const keySaved = statusOverride?.keySaved ?? meta.has_key;
 
   const inputCls =
     "w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none";
   const labelCls =
     "mb-1 block text-xs font-medium uppercase tracking-wide text-[var(--muted)]";
 
-  return (
-    <li>
-      {/* Row header — click to expand the detail form (accordion). */}
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        aria-label={`${meta.name} ${t("providers.settingsAria")}`}
-        className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--surface-2)]"
-      >
-        <ProviderLogo
-          providerId={meta.id}
-          size={18}
-          colored
-          className="shrink-0"
-        />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text)]">
-          {meta.name}
-        </span>
-        {active && (
-          <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-1.5 py-px text-[10px] font-medium text-[var(--text)]">
-            {t("providers.active")}
-          </span>
-        )}
-        <span className="flex shrink-0 items-center gap-1">
-          <span
-            aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${
-              connected
-                ? "bg-emerald-500"
-                : keySaved
-                  ? "bg-amber-500"
-                  : "bg-[var(--border)]"
-            }`}
-          />
-          <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">
-            {connected
-              ? t("providers.connected")
-              : keySaved
-                ? t("providers.keySaved")
-                : t("providers.notConfigured")}
-          </span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={`h-3.5 w-3.5 shrink-0 text-[var(--muted)] transition-transform ${
-            expanded ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {/* Expanded detail form — compact. */}
-      {expanded && (
-        <div className="space-y-2.5 border-t border-[var(--border)] bg-[var(--bg)] px-3 py-3">
+  // The detail form, shared by the normal row and the embedded
+  // (OAuth sub-section) rendering.
+  const detail = expanded ? (
+    <div className="space-y-2.5 border-t border-[var(--border)] bg-[var(--bg)] px-3 py-3">
           {(meta.id === "antigravity" ||
             meta.id === "claude-oauth" ||
             meta.id === "codex-oauth" ||
@@ -455,11 +418,125 @@ function ProviderRow({
               {t("providers.test")}
             </button>
           </div>
+    </div>
+  ) : null;
+
+  if (embedded) {
+    return (
+      <div className="border-t border-[var(--border)]">
+        <div className="flex items-center gap-2.5 px-3 pt-3">
+          <ProviderLogo
+            providerId={meta.id}
+            size={16}
+            colored
+            className="shrink-0"
+          />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text)]">
+            {meta.name}
+          </span>
+          {active && (
+            <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-1.5 py-px text-[10px] font-medium text-[var(--text)]">
+              {t("providers.active")}
+            </span>
+          )}
+          <span className="flex shrink-0 items-center gap-1">
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 rounded-full ${
+                connected
+                  ? "bg-emerald-500"
+                  : keySaved
+                    ? "bg-amber-500"
+                    : "bg-[var(--border)]"
+              }`}
+            />
+            <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">
+              {connected
+                ? t("providers.connected")
+                : keySaved
+                  ? t("providers.keySaved")
+                  : t("providers.notConfigured")}
+            </span>
+          </span>
         </div>
-      )}
+        {detail}
+      </div>
+    );
+  }
+
+  return (
+    <li>
+      {/* Row header — click to expand the detail form (accordion). */}
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        aria-label={`${meta.name} ${t("providers.settingsAria")}`}
+        className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--surface-2)]"
+      >
+        <ProviderLogo
+          providerId={meta.id}
+          size={18}
+          colored
+          className="shrink-0"
+        />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text)]">
+          {meta.name}
+        </span>
+        {active && (
+          <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-1.5 py-px text-[10px] font-medium text-[var(--text)]">
+            {t("providers.active")}
+          </span>
+        )}
+        <span className="flex shrink-0 items-center gap-1">
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 rounded-full ${
+              connected
+                ? "bg-emerald-500"
+                : keySaved
+                  ? "bg-amber-500"
+                  : "bg-[var(--border)]"
+            }`}
+          />
+          <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">
+            {connected
+              ? t("providers.connected")
+              : keySaved
+                ? t("providers.keySaved")
+                : t("providers.notConfigured")}
+          </span>
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className={`h-3.5 w-3.5 shrink-0 text-[var(--muted)] transition-transform ${
+            expanded ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      {detail}
+      {children}
     </li>
   );
 }
+
+/**
+ * Vendor → its OAuth variant. The OAuth variant is NOT a separate row:
+ * it renders as an embedded sub-section inside the vendor's row, so
+ * each vendor appears once (Anthropic + Claude OAuth, OpenAI + Codex
+ * OAuth, Google + Gemini OAuth). Antigravity stays its own row — it
+ * is a distinct product surface, not a duplicate.
+ */
+const OAUTH_PAIR: Record<string, string> = {
+  anthropic: "claude-oauth",
+  openai: "codex-oauth",
+  google: "gemini-oauth",
+};
+const PAIRED_OAUTH_IDS = new Set(Object.values(OAUTH_PAIR));
+const PRIMARY_OF_OAUTH: Record<string, string> = Object.fromEntries(
+  Object.entries(OAUTH_PAIR).map(([k, v]) => [v, k]),
+);
 
 export function ProviderSettings() {
   const { t } = useLanguage();
@@ -512,7 +589,20 @@ export function ProviderSettings() {
         });
         // Open the most relevant provider by default: the active one,
         // otherwise the first with a saved key, otherwise the first row.
-        setExpandedId((cur) => cur ?? parsed.active ?? parsed.providers.find((p) => p.has_key)?.id ?? parsed.providers[0]?.id ?? null);
+        setExpandedId((cur) => {
+          if (cur) return cur;
+          const activeOpen = parsed.active
+            ? (PRIMARY_OF_OAUTH[parsed.active] ?? parsed.active)
+            : null;
+          const keyed = parsed.providers.find((p) => p.has_key)?.id;
+          const keyedOpen = keyed ? (PRIMARY_OF_OAUTH[keyed] ?? keyed) : null;
+          return (
+            activeOpen ??
+            keyedOpen ??
+            parsed.providers.find((p) => !PAIRED_OAUTH_IDS.has(p.id))?.id ??
+            null
+          );
+        });
       }
     } catch (e) {
       if (mounted.current) {
@@ -558,20 +648,55 @@ export function ProviderSettings() {
         </p>
       </div>
       <ul className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-        {metas.map((meta) => (
-          <ProviderRow
-            key={meta.id}
-            meta={meta}
-            active={meta.id === activeId}
-            row={rows[meta.id] ?? initialRow(meta)}
-            expanded={expandedId === meta.id}
-            onToggle={() =>
-              setExpandedId((cur) => (cur === meta.id ? null : meta.id))
-            }
-            onChange={(patch) => updateRow(meta.id, patch)}
-            onSaved={() => void loadProviders()}
-          />
-        ))}
+        {metas
+          .filter((meta) => !PAIRED_OAUTH_IDS.has(meta.id))
+          .map((meta) => {
+            const pairId = OAUTH_PAIR[meta.id];
+            const pairMeta = pairId
+              ? metas.find((m) => m.id === pairId)
+              : undefined;
+            const pairRow = pairMeta
+              ? (rows[pairMeta.id] ?? initialRow(pairMeta))
+              : null;
+            const isExpanded = expandedId === meta.id;
+            return (
+              <ProviderRow
+                key={meta.id}
+                meta={meta}
+                active={meta.id === activeId || pairId === activeId}
+                row={rows[meta.id] ?? initialRow(meta)}
+                expanded={isExpanded}
+                onToggle={() =>
+                  setExpandedId((cur) => (cur === meta.id ? null : meta.id))
+                }
+                onChange={(patch) => updateRow(meta.id, patch)}
+                onSaved={() => void loadProviders()}
+                statusOverride={
+                  pairMeta
+                    ? {
+                        connected:
+                          rows[meta.id]?.conn === "ok" ||
+                          pairRow?.conn === "ok",
+                        keySaved: meta.has_key || pairMeta.has_key,
+                      }
+                    : undefined
+                }
+              >
+                {pairMeta && pairRow && (
+                  <ProviderRow
+                    embedded
+                    meta={pairMeta}
+                    active={pairMeta.id === activeId}
+                    row={pairRow}
+                    expanded={isExpanded}
+                    onToggle={() => {}}
+                    onChange={(patch) => updateRow(pairMeta.id, patch)}
+                    onSaved={() => void loadProviders()}
+                  />
+                )}
+              </ProviderRow>
+            );
+          })}
       </ul>
     </div>
   );
