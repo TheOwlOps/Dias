@@ -32,7 +32,7 @@ use super::HarnessConfig;
 
 /// Tool names whose execution reads as `searching` in the UI rather than a
 /// generic `tool_call` — they are all web-research tools.
-const SEARCH_TOOLS: &[&str] = &["web_search", "web_fetch", "web_extract", "web_extract_many", "github_trending"];
+const SEARCH_TOOLS: &[&str] = &["web_search", "web_fetch", "web_extract", "web_extract_many", "github_trending", "web_scrape", "web_map", "web_crawl"];
 
 mod policy;
 pub use policy::{AllowAllPolicy, ToolGroup, ToolSelector, select_or_all};

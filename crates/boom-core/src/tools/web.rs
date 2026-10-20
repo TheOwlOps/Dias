@@ -93,7 +93,7 @@ fn percent_decode(s: &str) -> String {
 
 /// HTML entity unescaper: numeric references (&#183; / &#x27;) are
 /// decoded generically, plus the named ones search backends emit.
-fn unescape_entities(s: &str) -> String {
+pub(crate) fn unescape_entities(s: &str) -> String {
     let num_re = Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("hardcoded regex");
     let decoded = num_re.replace_all(s, |caps: &regex::Captures| {
         let raw = &caps[1];
@@ -265,7 +265,7 @@ fn parse_bing_html(body: &str, max: usize) -> Vec<SearchHit> {
 
 /// Normalize a URL for dedupe: lowercase host, drop `www.`, fragment,
 /// tracking params and a trailing slash.
-fn normalize_url(url: &str) -> String {
+pub(crate) fn normalize_url(url: &str) -> String {
     let no_frag = url.split('#').next().unwrap_or(url);
     let (scheme_host, rest) = match no_frag.find("://") {
         Some(i) => {
@@ -672,7 +672,7 @@ impl Tool for WebFetch {
 
 /// The page's main content region, when marked up: the longest
 /// `<main>` or `<article>` block. Falls back to the whole document.
-fn main_region(html: &str) -> &str {
+pub(crate) fn main_region(html: &str) -> &str {
     let mut best: Option<&str> = None;
     for tag in ["main", "article"] {
         let re = Regex::new(&format!(r"(?is)<{tag}[^>]*>(.*?)</{tag}>")).expect("hardcoded regex");
@@ -693,7 +693,7 @@ fn main_region(html: &str) -> &str {
 /// (nav/header/footer/aside/forms/scripts) are dropped, the main
 /// region is preferred, and block boundaries become newlines so the
 /// paragraph structure survives for the reader.
-fn extract_text(html: &str) -> (String, String) {
+pub(crate) fn extract_text(html: &str) -> (String, String) {
     let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("hardcoded regex");
     let ws_re = Regex::new(r"\s+").expect("hardcoded regex");
     let title = title_re

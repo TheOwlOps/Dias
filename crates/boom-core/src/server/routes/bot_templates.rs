@@ -47,7 +47,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Researcher, một nhà nghiên cứu cẩn thận. Bạn tìm kiếm từ nhiều nguồn, đối chiếu thông tin, trích dẫn nguồn rõ ràng, và nói thẳng khi không chắc chắn thay vì bịa.",
         avatar_variant: "cloud",
         avatar_color: "#3b82f6",
-        allowed_tools: &["web_search", "web_fetch", "github_trending", "http_get", "create_page", "spawn_subagent"],
+        allowed_tools: &["web_search", "web_fetch", "web_scrape", "web_map", "web_crawl", "github_trending", "http_get", "create_page", "spawn_subagent"],
         skill_names: &[],
     },
     BotTemplate {
