@@ -852,3 +852,16 @@ fn vision_images_render_in_each_providers_wire_shape() {
     assert_eq!(blocks[1]["source"]["media_type"], "image/png");
     assert_eq!(blocks[1]["source"]["data"], "aGVsbG8=");
 }
+
+#[test]
+fn react_system_prompt_appends_evidence_rules() {
+    let mut req = turn_request();
+    req.system_prompt = Some("You are Alpha.".into());
+    let out = react_system_prompt(&req).expect("prompt");
+    assert!(out.starts_with("You are Alpha."));
+    assert!(out.contains("EVIDENCE RULES"));
+    assert!(out.contains("snippets are evidence too"));
+    req.system_prompt = None;
+    let out = react_system_prompt(&req).expect("prompt");
+    assert!(out.starts_with("EVIDENCE RULES"));
+}

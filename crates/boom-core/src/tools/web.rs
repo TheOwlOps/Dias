@@ -417,6 +417,130 @@ async fn search_github_repos(query: &str, max: usize, timeout: u64) -> Result<Ve
 // web_search
 // ---------------------------------------------------------------------------
 
+/// One full backend fan-out for `query`: merged hits, the sources
+/// that produced them, failure notes, and how many backends answered
+/// at all (0 = everything is down, distinct from "no results").
+async fn search_all(
+    query: &str,
+    max_results: usize,
+    timeout: u64,
+) -> (Vec<SearchHit>, Vec<String>, Vec<String>, usize) {
+    let want_github = query_is_about_repos(query);
+    let (ddg_res, bing_res, gh_res) = tokio::join!(
+        search_ddg(query, max_results, timeout),
+        search_bing(query, max_results, timeout),
+        async {
+            if want_github {
+                search_github_repos(query, max_results, timeout).await
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    );
+    let mut lists: Vec<Vec<SearchHit>> = Vec::new();
+    let mut sources: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut answered = 0usize;
+    for (name, res) in [
+        ("duckduckgo", ddg_res),
+        ("bing", bing_res),
+        ("github", gh_res),
+    ] {
+        if !want_github && name == "github" {
+            continue;
+        }
+        match res {
+            Ok(hits) => {
+                answered += 1;
+                if !hits.is_empty() {
+                    sources.push(name.to_string());
+                    lists.push(hits);
+                }
+            }
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    if lists.is_empty() {
+        return (Vec::new(), sources, failures, answered);
+    }
+    (merge_hits(lists, max_results), sources, failures, answered)
+}
+
+/// Question tails that make HTML search backends drift or return
+/// nothing, in Vietnamese and English. The keyword core before the
+/// tail is what the backends can actually match.
+const QUESTION_TAILS: &[&str] = &[
+    "bao nhiêu",
+    "là bao nhiêu",
+    "là gì",
+    "như thế nào",
+    "thế nào",
+    "ở đâu",
+    "khi nào",
+    "tại sao",
+    "có những gì",
+    "gồm những gì",
+    "how much",
+    "how many",
+    "what is",
+    "what's",
+    "tell me",
+    "please",
+];
+
+/// Reduce a question-shaped query to its keyword core: cut at the
+/// first question tail, cap at 8 words. `None` when nothing would
+/// change or the core would be too short to mean anything.
+fn simplify_query(query: &str) -> Option<String> {
+    let lowered = query.to_lowercase();
+    let mut cut = lowered.len();
+    for tail in QUESTION_TAILS {
+        if let Some(pos) = lowered.find(tail) {
+            cut = cut.min(pos);
+        }
+    }
+    // Work on the lowered text throughout: `cut` is a byte index
+    // into it, and backends match case-insensitively anyway.
+    let core = lowered[..cut].trim().trim_end_matches(['?', '.', ',', ';']);
+    let words: Vec<&str> = core.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let capped: String = words.iter().take(8).cloned().collect::<Vec<_>>().join(" ");
+    if capped == lowered.trim() {
+        return None;
+    }
+    Some(capped)
+}
+
+/// Keep only hits whose title/snippet shares at least one query
+/// word. Safety valve: if that would drop everything, return the
+/// hits unchanged — a weak result beats a false "no results".
+fn filter_relevant(query: &str, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2)
+        .map(|w| w.to_string())
+        .collect();
+    if tokens.is_empty() {
+        return hits;
+    }
+    let kept: Vec<SearchHit> = hits
+        .iter()
+        .filter(|h| {
+            let text = format!("{} {}", h.title, h.snippet).to_lowercase();
+            tokens.iter().any(|t| text.contains(t.as_str()))
+        })
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        hits
+    } else {
+        kept
+    }
+}
+
 pub struct WebSearch;
 #[async_trait]
 impl Tool for WebSearch {
@@ -431,9 +555,15 @@ impl Tool for WebSearch {
          For GitHub TRENDING repos specifically, use `github_trending` -- it reads the real \
          trending page (stars today), which a general search cannot reproduce. \
          Do NOT use when you already have a URL -- use `web_fetch` to read it directly. \
-         `query` is required; keep queries short and specific. \
+         `query` is required; keep queries SHORT and keyword-style, in the language of the \
+         information sought (Vietnamese facts → Vietnamese keywords) — full-sentence questions \
+         ('giá vàng hôm nay bao nhiêu một lượng') make the backends drift to unrelated pages, \
+         while keywords ('giá vàng SJC hôm nay') return the actual sources. \
          Set `fetch_top: true` to also fetch the full text of the top result in one call \
          (saves a round-trip when you need details, not just links). \
+         The snippets ARE citable evidence: when a fact you need (a price, a date, a figure) \
+         appears in a snippet, you may answer from it with attribution — you do not have to \
+         fetch the page first, and a failed fetch never erases what the snippets already gave you. \
          VAGUE QUERIES: when the user asks vaguely (e.g. 'tìm list nhạc Sơn Tùng'), expand the query \
          intelligently yourself -- 'Sơn Tùng M-TP playlist hay nhất 2024'. If a music/video/product \
          tool exists (spotify_search, etc.) and fits better, prefer it over web_search."
@@ -467,42 +597,27 @@ impl Tool for WebSearch {
 
         // Fan out to every backend in parallel; each is independent,
         // so one being down/slow/empty cannot sink the search.
-        let want_github = query_is_about_repos(&query);
-        let (ddg_res, bing_res, gh_res) = tokio::join!(
-            search_ddg(&query, max_results, timeout),
-            search_bing(&query, max_results, timeout),
-            async {
-                if want_github {
-                    search_github_repos(&query, max_results, timeout).await
-                } else {
-                    Ok(Vec::new())
+        let (mut merged, mut sources, failures, answered) =
+            search_all(&query, max_results, timeout).await;
+
+        // Conversational queries defeat the backends: measured live,
+        // "giá vàng SJC hôm nay bao nhiêu 1 lượng" returned ZERO hits
+        // while the keyword form "giá vàng SJC hôm nay" returned six
+        // good ones. When a long question-shaped query finds almost
+        // nothing, retry once with its keyword core.
+        let mut simplified_query: Option<String> = None;
+        if merged.len() < 2 {
+            if let Some(simple) = simplify_query(&query) {
+                let (m2, s2, _, _) = search_all(&simple, max_results, timeout).await;
+                if m2.len() > merged.len() {
+                    merged = m2;
+                    sources = s2;
+                    simplified_query = Some(simple);
                 }
-            }
-        );
-        let mut lists: Vec<Vec<SearchHit>> = Vec::new();
-        let mut sources: Vec<String> = Vec::new();
-        let mut failures: Vec<String> = Vec::new();
-        let mut answered = 0usize;
-        for (name, res) in [
-            ("duckduckgo", ddg_res),
-            ("bing", bing_res),
-            ("github", gh_res),
-        ] {
-            if !want_github && name == "github" {
-                continue;
-            }
-            match res {
-                Ok(hits) => {
-                    answered += 1;
-                    if !hits.is_empty() {
-                        sources.push(name.to_string());
-                        lists.push(hits);
-                    }
-                }
-                Err(e) => failures.push(format!("{name}: {e}")),
             }
         }
-        if lists.is_empty() {
+
+        if merged.is_empty() {
             if answered == 0 {
                 // Every backend that ran failed — say so honestly
                 // instead of pretending there were no results.
@@ -520,7 +635,11 @@ impl Tool for WebSearch {
             }));
         }
 
-        let merged = merge_hits(lists, max_results);
+        // Drop junk hits that share no word with the query (measured:
+        // tea-set shops ranking for a population question). The
+        // filter never empties the list — if everything looks
+        // unrelated, the original hits stand.
+        let merged = filter_relevant(&query, merged);
         let results: Vec<Value> = merged
             .iter()
             .map(|h| {
@@ -539,6 +658,9 @@ impl Tool for WebSearch {
             "count": results.len(),
             "sources": sources,
         });
+        if let Some(simple) = &simplified_query {
+            out["simplified_query"] = serde_json::json!(simple);
+        }
 
         // fetch_top: save the LLM a round-trip by fetching the best result now.
         if fetch_top {
@@ -604,6 +726,9 @@ impl Tool for WebFetch {
         "Fetch one web page and extract its title and readable text (SSRF-protected, follows redirects). \
          Use when you have a specific URL to read -- typically a URL found via `web_search`. \
          Do NOT use to discover URLs -- use `web_search` first. Do NOT use for pages needing login or JavaScript rendering. \
+         Pages that load their data with JavaScript (price boards, dashboards) often return little or \
+         no text — that is a property of the page, not a reason to give up: fall back to the \
+         `web_search` snippets for that page or try another result. \
          `url` is required and must be http(s)."
     }
     fn schema(&self) -> Value {
@@ -870,5 +995,52 @@ mod tests {
             }
             Err(e) => panic!("unexpected error: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod search_quality_tests {
+    use super::*;
+
+    #[test]
+    fn simplify_query_cuts_question_tails() {
+        assert_eq!(
+            simplify_query("giá vàng SJC hôm nay bao nhiêu 1 lượng").as_deref(),
+            Some("giá vàng sjc hôm nay")
+        );
+        assert_eq!(
+            simplify_query("dân số Việt Nam năm 2024 là bao nhiêu").as_deref(),
+            Some("dân số việt nam năm 2024")
+        );
+        assert_eq!(
+            simplify_query("how much is the iPhone 17 in Vietnam").as_deref(),
+            None // tail at position 0 -> core too short, no retry
+        );
+        assert_eq!(simplify_query("giá vàng SJC hôm nay"), None); // already keywords
+        assert_eq!(simplify_query("rust"), None); // single word
+    }
+
+    #[test]
+    fn filter_relevant_drops_zero_overlap_junk() {
+        let hits = vec![
+            SearchHit {
+                title: "Giá vàng SJC hôm nay".into(),
+                url: "https://example.com/a".into(),
+                snippet: "Bảng giá vàng mới nhất".into(),
+                source: "bing".into(),
+            },
+            SearchHit {
+                title: "Tea Set Deluxe".into(),
+                url: "https://example.com/tea".into(),
+                snippet: "Curated tea sets and teapots".into(),
+                source: "bing".into(),
+            },
+        ];
+        let kept = filter_relevant("giá vàng SJC", hits.clone());
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].url.ends_with("/a"));
+        // Safety valve: all junk -> original list stands.
+        let junk = vec![hits[1].clone()];
+        assert_eq!(filter_relevant("giá vàng SJC", junk).len(), 1);
     }
 }
