@@ -59,7 +59,12 @@ pub(crate) fn friendly_turn_error(raw: &str) -> String {
     let lower = raw.to_lowercase();
     // Truncate the raw technical detail so the response stays readable.
     let detail: String = raw.chars().take(300).collect();
-    if lower.contains("401") || lower.contains("unauthorized") || lower.contains("invalid api key") || lower.contains("incorrect api key") {
+    if lower.contains("valid license") || lower.contains("license of this product") {
+        // Google Code Assist (gemini-oauth) refuses accounts without a
+        // paid license — a licensing wall, not a Boom bug. Say so
+        // plainly and point at the providers that do work.
+        "Tài khoản Google này không có license Gemini Code Assist — Google đã ngừng gói miễn phí cho cá nhân nên provider Gemini (Google OAuth) không chat được. Đổi Active provider sang Antigravity hoặc Custom trong Settings → Providers.".to_string()
+    } else if lower.contains("401") || lower.contains("unauthorized") || lower.contains("invalid api key") || lower.contains("incorrect api key") {
         format!("LLM API key không đúng hoặc hết hạn. Kiểm tra lại trong Settings → Providers. Chi tiết: {detail}")
     } else if lower.contains("404") || lower.contains("model_not_found") || lower.contains("does not exist") {
         format!("Model không tồn tại. Kiểm tra tên model trong Settings → Providers. Chi tiết: {detail}")
@@ -469,6 +474,20 @@ impl Stream for ChatSseStream {
 #[cfg(test)]
 mod tests {
     use super::friendly_turn_error;
+
+    #[test]
+    fn friendly_error_code_assist_license_wall_is_explained() {
+        let msg = friendly_turn_error(
+            "chitchat turn failed: stream failed: LLM API error (HTTP 403): \
+             HTTP 403 Forbidden from gemini-oauth for model 'gemini-3.8-flash': \
+             { \"error\": { \"code\": 403, \"message\": \"You do not have a valid \
+             license of this product. Please contact your administrator\" } }",
+        );
+        assert!(msg.contains("Code Assist"), "got: {msg}");
+        assert!(msg.contains("Antigravity"), "got: {msg}");
+        // The raw provider JSON must not leak into the friendly message.
+        assert!(!msg.contains("\"error\""), "got: {msg}");
+    }
 
     #[test]
     fn friendly_error_401_mentions_api_key() {
