@@ -504,6 +504,8 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/oauth/{provider}/disconnect",
             post(routes::oauth::disconnect),
         )
+        // combos (9Router-style model fallback chains)
+        .route("/api/combos", get(combos::list_combos).put(combos::replace_combos))
         // boom_proxy observability
         .route("/api/proxy/stats", get(proxy::stats))
         .route("/api/proxy/logs", get(proxy::logs))

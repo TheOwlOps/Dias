@@ -182,3 +182,143 @@ mod tests {
         assert_ne!(first[0].provider_id, second[0].provider_id);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Persistence — $BOOM_HOME/combos.json
+//
+// File/API shape uses string members ("provider/model") for humans:
+//   { "combos": [ { "name": "antigra",
+//                   "members": ["custom/antigra", "gemini-oauth/gemini-3.8-flash"],
+//                   "strategy": "fallback" } ] }
+// A combo is USED by naming it as the model (the provider's saved model
+// or a bot's model) — same convention as 9Router.
+// ---------------------------------------------------------------------------
+
+/// Combo definition as stored in combos.json / exchanged over the API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComboDef {
+    pub name: String,
+    /// `"provider/model"` strings, in fallback order.
+    pub members: Vec<String>,
+    /// "fallback" (sequential) | "round_robin". Empty = fallback.
+    #[serde(default)]
+    pub strategy: String,
+}
+
+impl ComboDef {
+    /// Convert to a runtime [`Combo`]; `None` when any member string is
+    /// not `"provider/model"` or the list is empty.
+    pub fn to_combo(&self) -> Option<Combo> {
+        let members: Option<Vec<ComboMember>> =
+            self.members.iter().map(|m| ComboMember::parse(m)).collect();
+        let members = members?;
+        if members.is_empty() || self.name.trim().is_empty() {
+            return None;
+        }
+        Some(Combo {
+            name: self.name.clone(),
+            members,
+            strategy: if self.strategy.trim().is_empty() {
+                "fallback".to_string()
+            } else {
+                self.strategy.clone()
+            },
+        })
+    }
+}
+
+/// Path of the combos file.
+pub fn combos_path() -> std::path::PathBuf {
+    crate::server::state::boom_home_dir().join("combos.json")
+}
+
+/// All combo definitions from combos.json (empty when missing/invalid).
+pub fn load_combo_defs() -> Vec<ComboDef> {
+    load_combo_defs_from(&combos_path())
+}
+
+/// Load combo definitions from an explicit path (tests).
+pub fn load_combo_defs_from(path: &std::path::Path) -> Vec<ComboDef> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let doc: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    doc.get("combos")
+        .and_then(|c| serde_json::from_value(c.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Persist combo definitions to combos.json (0600 on unix).
+pub fn save_combo_defs(defs: &[ComboDef]) -> std::io::Result<()> {
+    save_combo_defs_to(&combos_path(), defs)
+}
+
+/// Persist combo definitions to an explicit path (tests).
+pub fn save_combo_defs_to(path: &std::path::Path, defs: &[ComboDef]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let doc = serde_json::json!({ "combos": defs });
+    let data = serde_json::to_string_pretty(&doc).unwrap_or_default();
+    std::fs::write(path, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Find a combo by name (the model string used for a turn).
+pub fn find_combo(name: &str) -> Option<Combo> {
+    load_combo_defs()
+        .iter()
+        .find(|d| d.name == name)
+        .and_then(|d| d.to_combo())
+}
+
+#[cfg(test)]
+mod combo_def_tests {
+    use super::*;
+
+    #[test]
+    fn def_round_trips_through_json_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("combos.json");
+        let defs = vec![ComboDef {
+            name: "antigra".to_string(),
+            members: vec![
+                "custom/antigra".to_string(),
+                "gemini-oauth/gemini-3.8-flash".to_string(),
+            ],
+            strategy: "fallback".to_string(),
+        }];
+        save_combo_defs_to(&path, &defs).unwrap();
+        let loaded = load_combo_defs_from(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "antigra");
+        let combo = loaded[0].to_combo().expect("valid def converts");
+        assert_eq!(combo.members.len(), 2);
+        assert_eq!(combo.members[1].provider_id, "gemini-oauth");
+    }
+
+    #[test]
+    fn def_with_bad_member_is_rejected() {
+        let def = ComboDef {
+            name: "bad".to_string(),
+            members: vec!["no-slash-here".to_string()],
+            strategy: String::new(),
+        };
+        assert!(def.to_combo().is_none());
+    }
+
+    #[test]
+    fn missing_file_loads_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_combo_defs_from(&dir.path().join("nope.json")).is_empty());
+    }
+}

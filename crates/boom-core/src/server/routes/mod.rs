@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod channels;
 pub mod connectors;
 pub mod chat;
+pub mod combos;
 pub mod groups;
 pub mod health;
 pub mod marketplace;

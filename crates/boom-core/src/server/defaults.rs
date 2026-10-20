@@ -1177,17 +1177,48 @@ fn client_from_active_config(
     client_from_provider_entry(providers, &doc, active, None)
 }
 
-/// Build a client for a specific provider (per-bot override) with an
-/// optional model override. `model_override` = the bot's own model;
-/// `None` = use the provider's saved model.
-pub(crate) fn client_from_provider_entry(
-    providers: &FileProviderRegistry,
+/// The model a provider entry will use: the override when given, else
+/// the saved model, else the provider's first listed model (never empty
+/// when the provider is known — an empty model must not hit the wire).
+fn resolve_entry_model(doc: &Value, provider_id: &str, model_override: Option<&str>) -> String {
+    let entry = doc.get("providers").and_then(|p| p.get(provider_id));
+    let saved = entry
+        .and_then(|e| e.get("model"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let model = model_override
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or(saved);
+    if model.trim().is_empty() {
+        provider_defs()
+            .into_iter()
+            .find(|d| d.id == provider_id)
+            .and_then(|d| d.models.first().cloned())
+            .unwrap_or_default()
+    } else {
+        model
+    }
+}
+
+/// Build ONE provider client from its providers.json entry (no combo
+/// resolution — combo members are built through here so a combo can
+/// never recurse into itself). Returns (client, model used, effort).
+fn build_single_client(
     doc: &Value,
     provider_id: &str,
     model_override: Option<&str>,
-) -> Result<crate::wiring::ActiveClient, crate::providers::ProviderError> {
+) -> Result<
+    (
+        Box<dyn crate::providers::LlmClient>,
+        String,
+        Option<crate::providers::EffortLevel>,
+    ),
+    crate::providers::ProviderError,
+> {
     use crate::providers::{ProviderConfig, ProviderError};
-    let _ = providers;
     let entry = doc.get("providers").and_then(|p| p.get(provider_id)).ok_or_else(|| {
         ProviderError::MissingKey(format!(
             "provider '{provider_id}' has no entry in providers.json"
@@ -1202,21 +1233,7 @@ pub(crate) fn client_from_provider_entry(
             .to_string()
     };
     let api_key = field("api_key");
-    let model = model_override
-        .map(|m| m.trim().to_string())
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| field("model"));
-    // Never send an empty model to the API — fall back to the provider's
-    // first listed model (same as save_config does).
-    let model = if model.trim().is_empty() {
-        provider_defs()
-            .into_iter()
-            .find(|d| d.id == provider_id)
-            .and_then(|d| d.models.first().cloned())
-            .unwrap_or_default()
-    } else {
-        model
-    };
+    let model = resolve_entry_model(doc, provider_id, model_override);
     let mut cfg = ProviderConfig::new(provider_id, &model);
     if !api_key.is_empty() {
         cfg = cfg.with_api_key(api_key);
@@ -1234,7 +1251,71 @@ pub(crate) fn client_from_provider_entry(
     // Every LLM call goes through boom_proxy (logging, retry, rate
     // limiting) — transparent to the harness.
     let client = crate::providers::from_config(&cfg).map(crate::proxy::wrap)?;
-    let model_used = cfg.model.clone();
+    Ok((client, model, effort))
+}
+
+/// Build a client for a specific provider (per-bot override) with an
+/// optional model override. `model_override` = the bot's own model;
+/// `None` = use the provider's saved model.
+///
+/// When the resolved model names a combo (combos.json), the client is
+/// a [`crate::proxy::combo_client::ComboClient`] over the combo's
+/// members — fallback/cooldown then apply to every LLM call of the
+/// turn, exactly like 9Router. Members that fail to build are skipped;
+/// if none build, the first error is returned.
+pub(crate) fn client_from_provider_entry(
+    providers: &FileProviderRegistry,
+    doc: &Value,
+    provider_id: &str,
+    model_override: Option<&str>,
+) -> Result<crate::wiring::ActiveClient, crate::providers::ProviderError> {
+    use crate::providers::ProviderError;
+    let _ = providers;
+    let model = resolve_entry_model(doc, provider_id, model_override);
+    if let Some(combo) = crate::proxy::combo::find_combo(&model) {
+        let mut members: Vec<(
+            crate::proxy::combo::ComboMember,
+            std::sync::Arc<dyn crate::providers::LlmClient>,
+        )> = Vec::new();
+        let mut first_err: Option<ProviderError> = None;
+        for member in &combo.members {
+            match build_single_client(doc, &member.provider_id, Some(&member.model)) {
+                Ok((client, _, _)) => {
+                    members.push((member.clone(), std::sync::Arc::from(client)));
+                }
+                Err(e) => {
+                    eprintln!(
+                        "boom: combo '{}' member '{}/{}' unavailable: {e}",
+                        combo.name, member.provider_id, member.model
+                    );
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if members.is_empty() {
+            return Err(first_err.unwrap_or_else(|| {
+                ProviderError::MissingKey(format!(
+                    "combo '{model}' has no usable members"
+                ))
+            }));
+        }
+        let effort = doc
+            .get("providers")
+            .and_then(|p| p.get(provider_id))
+            .and_then(|e| e.get("effort"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::providers::EffortLevel::parse);
+        let client = crate::proxy::combo_client::ComboClient::new(combo, members);
+        return Ok(crate::wiring::ActiveClient {
+            client: Box::new(client),
+            provider_id: provider_id.to_string(),
+            model,
+            effort,
+        });
+    }
+    let (client, model_used, effort) = build_single_client(doc, provider_id, model_override)?;
     Ok(crate::wiring::ActiveClient {
         client,
         provider_id: provider_id.to_string(),
