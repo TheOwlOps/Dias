@@ -191,14 +191,16 @@ export function ComposerMenuWithPill() {
 }
 
 /**
- * Compact provider indicator under the composer: "Custom · antigra" in
- * tiny muted text. Clicking opens the + menu's model list so the user
- * can switch without hunting for it. Display-only otherwise.
+ * Compact provider chip INSIDE the composer's bottom bar (right side):
+ * "antigra · Medium ▾" in small muted text, Claude-Code style. Clicking
+ * opens the + menu's model list so the user can switch.
  */
-export function ComposerProviderLine() {
+export function ComposerProviderChip() {
   const [activeProvider, setActiveProvider] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [providerName, setProviderName] = useState<string | null>(null);
+  const [effort, setEffort] = useState<string | null>(null);
+  const { t } = useLanguage();
 
   useEffect(() => {
     const load = () => {
@@ -215,9 +217,11 @@ export function ComposerProviderLine() {
                 activeId,
             );
             setProviderName(p?.name ?? null);
+            setEffort(p?.effort ?? null);
           } else {
             setActiveModel(null);
             setProviderName(null);
+            setEffort(null);
           }
         })
         .catch(() => {});
@@ -230,21 +234,23 @@ export function ComposerProviderLine() {
   if (!activeProvider || !activeModel) return null;
   const shortProvider = (providerName ?? activeProvider).split(" (")[0];
   return (
-    <div className="gc-provider-line">
-      <button
-        type="button"
-        className="gc-provider-btn"
-        onClick={() =>
-          window.dispatchEvent(new CustomEvent("boom:open-model-menu"))
-        }
-        title={`${shortProvider} · ${activeModel}`}
-      >
-        <span>{shortProvider}</span>
-        <span className="gc-provider-dot" aria-hidden="true">·</span>
-        <span className="gc-provider-model">{activeModel}</span>
-        <ChevronDown size={11} aria-hidden="true" />
-      </button>
-    </div>
+    <button
+      type="button"
+      className="gc-provider-chip"
+      onClick={() =>
+        window.dispatchEvent(new CustomEvent("boom:open-model-menu"))
+      }
+      title={`${shortProvider} · ${activeModel}`}
+    >
+      <span className="gc-provider-model">{activeModel}</span>
+      {effort && (
+        <>
+          <span className="gc-provider-dot" aria-hidden="true">·</span>
+          <span>{t(effortLabelKey(effort as Effort))}</span>
+        </>
+      )}
+      <ChevronDown size={11} aria-hidden="true" />
+    </button>
   );
 }
 

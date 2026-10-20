@@ -14,7 +14,7 @@ import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerProviderLine } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerProviderChip } from "./ComposerMenu";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -832,7 +832,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               void send();
             }}
           >
-            <ComposerMenuWithPill />
             <div className="gc-input-wrap">
               <textarea
               ref={inputRef}
@@ -846,11 +845,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               aria-label={t("chat.messageInput")}
             />
             </div>
-            <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
-              <SendHorizonal size={17} />
-            </button>
+            <div className="gc-composer-bar">
+              <ComposerMenuWithPill />
+              <div className="flex-1" />
+              <ComposerProviderChip />
+              <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
+                <SendHorizonal size={15} />
+              </button>
+            </div>
           </form>
-          <ComposerProviderLine />
         </div>
       </div>
     </section>
