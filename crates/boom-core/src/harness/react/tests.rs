@@ -132,6 +132,102 @@ async fn tool_call_loop_feeds_observation_back() {
     assert!(h.messages().iter().any(|m| m.role == "tool" && m.content == "hello"));
 }
 
+// -- tool-echo guard ---------------------------------------------------
+
+#[test]
+fn tool_echo_detection() {
+    let obs = "{\"count\":0,\"query\":\"github trending\",\"results\":[]}";
+    // Verbatim repeat of the observation → echo.
+    assert!(is_tool_echo(obs, obs));
+    // A real synthesized answer is not an echo.
+    assert!(!is_tool_echo(
+        "Hôm nay em chưa tra được repo trending nào, sếp thử lại sau nhé",
+        obs
+    ));
+    // Short replies are exempt.
+    assert!(!is_tool_echo("ok", "ok"));
+    // Unrelated JSON is not an echo of this observation.
+    assert!(!is_tool_echo("{\"other\":true,\"data\":[1,2,3,4,5,6]}", obs));
+}
+
+#[tokio::test]
+async fn echo_of_tool_result_is_nudged_not_accepted() {
+    let raw = "{\"count\":0,\"query\":\"github trending\",\"results\":[]}";
+    let mut h = harness(
+        vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))]),
+            resp(raw, vec![]), // model dumps the tool result as its answer
+            resp("Chưa tra được dữ liệu, em thử lại sau nhé", vec![]),
+        ],
+        tools_map(&[("read_file", raw)]),
+    );
+    let r = h.run_turn("repo hot hôm nay?").await.unwrap();
+    assert!(r.success);
+    // The echo was rejected; the follow-up prose became the answer.
+    assert_eq!(r.final_answer, "Chưa tra được dữ liệu, em thử lại sau nhé");
+}
+
+#[test]
+fn tool_echo_detection_json_reserialized() {
+    // Same JSON with sorted keys and different spacing still counts
+    // as an echo — the model must not launder a dump by reformatting.
+    let obs = "{\"count\":1,\"results\":[{\"title\":\"A\"}]}";
+    let cand = "{ \"results\": [ { \"title\": \"A\" } ], \"count\": 1 }";
+    assert!(is_tool_echo(cand, obs));
+    // Different data is not an echo.
+    let other = "{ \"results\": [ { \"title\": \"B\" } ], \"count\": 1 }";
+    assert!(!is_tool_echo(other, obs));
+}
+
+/// An LLM whose no-tools `complete` returns a fixed synthesis text,
+/// for the max-turns forced-synthesis path.
+struct SynthesisLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+    synthesis: String,
+}
+
+#[async_trait]
+impl LlmClient for SynthesisLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(self.synthesis.clone())
+    }
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))
+    }
+}
+
+#[tokio::test]
+async fn max_turns_forces_synthesis_instead_of_raw_dump() {
+    let llm = Arc::new(SynthesisLlm {
+        script: Mutex::new(
+            vec![resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))])].into(),
+        ),
+        synthesis: "Tổng hợp từ dữ liệu đã tra: repo đang hot nhất là X.".to_string(),
+    });
+    let config = HarnessConfig { max_turns: 1, ..HarnessConfig::default() };
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools {
+            outputs: tools_map(&[("read_file", "{\"raw\":\"tool json dump\"}")]),
+            delay_ms: 0,
+        }),
+        config,
+        vec![schema("read_file")],
+    );
+    let r = h.run_turn("repo hot?").await.unwrap();
+    assert!(r.success, "synthesis should rescue the turn: {:?}", r.error);
+    assert_eq!(r.final_answer, "Tổng hợp từ dữ liệu đã tra: repo đang hot nhất là X.");
+    assert_eq!(r.stop_reason, "max_turns");
+}
+
 // -- turn progress phases (Thoughts timeline) -------------------------
 
 fn harness_with_progress(

@@ -32,7 +32,7 @@ use super::HarnessConfig;
 
 /// Tool names whose execution reads as `searching` in the UI rather than a
 /// generic `tool_call` — they are all web-research tools.
-const SEARCH_TOOLS: &[&str] = &["web_search", "web_fetch", "web_extract", "web_extract_many"];
+const SEARCH_TOOLS: &[&str] = &["web_search", "web_fetch", "web_extract", "web_extract_many", "github_trending"];
 
 mod policy;
 pub use policy::{AllowAllPolicy, ToolGroup, ToolSelector, select_or_all};
@@ -187,6 +187,53 @@ struct Shared {
     subagent_depth: u8,
 }
 
+/// The nudge sent (once per turn) when the model's "final answer" is
+/// just the last tool result repeated back.
+const TOOL_ECHO_NUDGE: &str = "[System] That reply only repeats a tool result verbatim. Tool results are raw data for you, not an answer to show the user. Either try another approach (different search keywords, or open the source page directly with a fetch/extract tool) or write a real reply for the user from what you found, in the user's language. If the tools genuinely cannot get the data, say so honestly instead of pasting raw output.";
+
+/// The closing instruction for the forced final-synthesis call made
+/// when a turn runs out of tool turns.
+const FINAL_SYNTHESIS_NUDGE: &str = "[System] You have run out of tool turns. Write the final answer NOW from the tool results above — synthesize them into a real reply in the user's language. Never paste raw tool output (such as JSON) as your answer. If the results do not contain what was asked for, say honestly what you could and could not find.";
+
+/// True when `candidate` merely echoes the last tool observation:
+/// verbatim/contained, or a bare JSON dump sharing its head with the
+/// observation. Short replies are exempt (a tool that returns "ok"
+/// and a model that answers "ok" is not an echo dump).
+fn is_tool_echo(candidate: &str, last_observation: &str) -> bool {
+    let cand = candidate.trim();
+    if cand.chars().count() < 24 {
+        return false;
+    }
+    let obs = last_observation.trim();
+    if obs.is_empty() {
+        return false;
+    }
+    if obs == cand || obs.contains(cand) {
+        return true;
+    }
+    // Same JSON, re-serialized (sorted keys, different spacing):
+    // compare structurally when both sides parse.
+    if cand.starts_with('{') || cand.starts_with('[') {
+        if let (Ok(a), Ok(b)) = (
+            serde_json::from_str::<serde_json::Value>(cand),
+            serde_json::from_str::<serde_json::Value>(obs),
+        ) {
+            if a == b {
+                return true;
+            }
+        }
+    }
+    if (cand.starts_with('{') || cand.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(cand).is_ok()
+    {
+        let head: String = cand.chars().take(48).collect();
+        if obs.contains(&head) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The ReAct loop: drives model → tool → observation turns until the model
 /// answers without requesting a tool, the turn budget is hit, the smart
 /// controller bails out, or `max_turns` is exhausted.
@@ -282,6 +329,7 @@ impl ReActLoop {
         self.budget_exceeded = false;
 
         let max_turns = self.shared.config.max_turns;
+        let mut echo_nudged = false;
         let mut trace: Vec<ReactStep> = Vec::new();
         let mut final_text = String::new();
         let mut error: Option<String> = None;
@@ -322,6 +370,21 @@ impl ReActLoop {
             }
 
             if resp.tool_calls.is_empty() {
+                // Echo guard: a weak reply sometimes just repeats the
+                // last tool result verbatim (e.g. pastes the raw search
+                // JSON as the "answer"). Nudge ONCE to synthesize or
+                // retry differently instead of accepting the dump.
+                if !echo_nudged
+                    && trace
+                        .iter()
+                        .filter_map(|s| s.observation.as_deref())
+                        .any(|obs| is_tool_echo(&resp.content, obs))
+                {
+                    echo_nudged = true;
+                    self.messages.push(Message::assistant(&resp.content));
+                    self.messages.push(Message::user(TOOL_ECHO_NUDGE));
+                    continue;
+                }
                 // Real phase: no more tools — the model is writing the final answer.
                 emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
                 final_text = resp.content.clone();
@@ -409,9 +472,28 @@ impl ReActLoop {
         }
 
         if !broke {
-            error = Some(format!("Reached max_turns={max_turns} without a final answer."));
-            final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
             stop_reason = "max_turns".to_string();
+            // Forced synthesis: instead of dumping the raw last tool
+            // observation as the "answer", give the model ONE no-tools
+            // call to write a real final reply from everything it
+            // gathered. Only when that fails do we fall back to the
+            // old dump-and-flag-error behaviour.
+            let mut synthesized = false;
+            if !trace.is_empty() {
+                self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
+                if let Ok(text) = self.shared.llm.complete(&self.messages).await {
+                    let text = text.trim().to_string();
+                    if !text.is_empty() {
+                        final_text = text;
+                        synthesized = true;
+                    }
+                }
+            }
+            if !synthesized {
+                error = Some(format!("Reached max_turns={max_turns} without a final answer."));
+                final_text =
+                    trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+            }
         }
 
         // The Python loop appends a per-prompt summary to self.history; the
