@@ -832,6 +832,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               void send();
             }}
           >
+            <ComposerMenuWithPill />
             <div className="gc-input-wrap">
               <textarea
               ref={inputRef}
@@ -845,14 +846,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               aria-label={t("chat.messageInput")}
             />
             </div>
-            <div className="gc-composer-bar">
-              <ComposerMenuWithPill />
-              <div className="flex-1" />
-              <ComposerProviderChip />
-              <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
-                <SendHorizonal size={15} />
-              </button>
-            </div>
+            <ComposerProviderChip />
+            <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
+              <SendHorizonal size={16} />
+            </button>
           </form>
         </div>
       </div>
