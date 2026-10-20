@@ -20,7 +20,11 @@ use serde_json::{Map, Value};
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Mirrors Python `MAX_BODY_BYTES` (1 MiB request-body cap).
-pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Global request-body cap. Sized for vision turns: up to 4 images
+/// at ~8 MiB each would be far larger; the chat route validates
+/// images separately (see server::attachments), this cap is the
+/// coarse DoS guard for a local-first backend.
+pub const MAX_BODY_BYTES: usize = 12 * 1024 * 1024;
 /// Mirrors Python `_LOG_MAX`: the /api/logs ring buffer keeps 200 entries.
 pub const LOG_MAX: usize = 200;
 /// Mirrors Python `_ACTIVITY_FRESH_SEC`: newest event within this window
@@ -90,6 +94,9 @@ pub struct TurnRequest {
     /// The bot this turn speaks as, when it belongs to one — used for
     /// per-bot usage attribution. `None` for the user's main chat.
     pub bot_id: Option<String>,
+    /// Images the user attached to this turn's message (vision input).
+    /// Empty for text-only turns.
+    pub images: Vec<crate::harness::types::MessageImage>,
 }
 
 /// Which provider/model a single turn should use instead of the global default.

@@ -107,7 +107,21 @@ impl AnthropicClient {
         for m in messages {
             match m.role {
                 Role::System => system_parts.push(m.content.clone()),
-                Role::User => Self::push_message(&mut out, "user", vec![Self::text_block(&m.content)]),
+                Role::User => {
+                    let mut blocks = vec![Self::text_block(&m.content)];
+                    // Vision input: native image blocks.
+                    for img in &m.images {
+                        blocks.push(serde_json::json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": img.mime,
+                                "data": img.data_base64,
+                            },
+                        }));
+                    }
+                    Self::push_message(&mut out, "user", blocks);
+                }
                 Role::Assistant => {
                     let mut blocks = Vec::new();
                     if !m.content.is_empty() {

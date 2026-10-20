@@ -242,6 +242,7 @@ fn role_mapping_covers_all_harness_roles() {
             content: "c".into(),
             tool_calls: None,
             tool_call_id: None,
+            images: Vec::new(),
         };
         let pm = to_provider_message(&m);
         assert_eq!(pm.role, expect, "role {role}");
@@ -375,6 +376,7 @@ fn turn_request() -> sstate::TurnRequest {
         provider_override: None,
         mode: None,
         bot_id: None,
+        images: Vec::new(),
     }
 }
 
@@ -781,4 +783,72 @@ async fn adapter_stream_forwards_reasoning_and_keeps_it_out_of_content() {
             ("token".to_string(), "Ket qua day.".to_string()),
         ]
     );
+}
+
+// -- vision: provider body shapes ------------------------------------
+
+#[test]
+fn vision_images_render_in_each_providers_wire_shape() {
+    use crate::providers::{ChatRequest, Message, MessageImage};
+    use std::time::Duration;
+    let img = MessageImage {
+        mime: "image/png".into(),
+        data_base64: "aGVsbG8=".into(),
+    };
+    let msg = Message::user("what is this?").with_images(vec![img]);
+    let req = ChatRequest::new("m", vec![msg]);
+
+    // OpenAI: content parts with an image_url data URI.
+    let openai = crate::providers::openai::OpenAiClient::new(
+        "https://api.openai.com/v1",
+        None,
+        "gpt-x",
+        Duration::from_secs(5),
+        crate::providers::ProviderKind::OpenAI,
+    )
+    .unwrap();
+    let body = openai.build_body(&req, "gpt-x", false);
+    let content = &body["messages"][0]["content"];
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[1]["type"], "image_url");
+    assert_eq!(
+        content[1]["image_url"]["url"],
+        "data:image/png;base64,aGVsbG8="
+    );
+    assert!(body["messages"][0].get("images").is_none());
+
+    // Plain messages keep the legacy string-content shape.
+    let plain = ChatRequest::new("m", vec![Message::user("hi")]);
+    let body = openai.build_body(&plain, "gpt-x", false);
+    assert_eq!(body["messages"][0]["content"], "hi");
+
+    // Gemini: inlineData part alongside the text part.
+    let gemini = crate::providers::gemini::GeminiClient::new(
+        "https://generativelanguage.googleapis.com",
+        None,
+        "gemini-3-flash",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let req3 = ChatRequest::new("gemini-3-flash", req.messages.clone());
+    let body = gemini.build_body(&req3);
+    let parts = &body["contents"][0]["parts"];
+    assert_eq!(parts[0]["text"], "what is this?");
+    assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+    assert_eq!(parts[1]["inlineData"]["data"], "aGVsbG8=");
+
+    // Anthropic: native image block.
+    let anthropic = crate::providers::anthropic::AnthropicClient::new(
+        "https://api.anthropic.com",
+        None,
+        "claude-x",
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let body = anthropic.build_body(&req, "claude-x", false);
+    let blocks = &body["messages"][0]["content"];
+    assert_eq!(blocks[0]["type"], "text");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+    assert_eq!(blocks[1]["source"]["data"], "aGVsbG8=");
 }

@@ -374,6 +374,8 @@
   "composer": {
     "addAttachmentOrChangeModel": "Añadir un adjunto o cambiar de modelo",
     "addFile": "Añadir archivo",
+    "imageTooLarge": "Imagen demasiado grande (máx. 8 MB)",
+    "tooManyImages": "Máximo 4 imágenes por mensaje",
     "addFolder": "Añadir carpeta",
     "effortLevel": "Nivel de esfuerzo",
     "effortLow": "Bajo",

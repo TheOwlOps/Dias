@@ -443,7 +443,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const send = useCallback(
     async (promptText?: string) => {
       const prompt = (promptText ?? input).trim();
-      if (!prompt || sending) return;
+      if ((!prompt && attachments.length === 0) || sending) return;
+      const sentImages = promptText ? [] : attachments;
       setError(null);
 
       // Slash commands (/help, /new, /clear, /compact, /resume, ...) are
@@ -538,8 +539,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         return;
       }
 
-      const userMsg: ChatMessage = { id: uid(), role: "user", text: prompt, ts: Date.now() };
+      const userMsg: ChatMessage = {
+        id: uid(),
+        role: "user",
+        text: prompt,
+        ts: Date.now(),
+        images: sentImages.length > 0 ? sentImages.map((a) => a.dataUrl) : undefined,
+      };
       setMessages((prev) => [...prev, userMsg]);
+      if (sentImages.length > 0) setAttachments([]);
       setSentPulse(true);
       window.setTimeout(() => setSentPulse(false), 320);
       clearDraft();
@@ -686,6 +694,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
       try {
         const req: ChatRequest = { prompt };
+        if (sentImages.length > 0) {
+          req.images = sentImages.map((a) => ({
+            mime: a.mime,
+            data_base64: a.dataUrl.split(",")[1] ?? "",
+          }));
+        }
         // Send the active session variant (for /new and /resume) so the
         // backend persists history to the right session.
         if (sessionIdForBot) req.session_id = sessionIdForBot;
@@ -832,7 +846,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // the team-chat header); `botMenuOpen` state is driven by switchBot only.
   void onTogglePanel;
 
-  const canSend = !sending && input.trim().length > 0;
+  const canSend = !sending && (input.trim().length > 0 || attachments.length > 0);
 
   // Id of the newest assistant message — the only one that gets Regenerate.
   const lastAssistantId = useMemo(() => {
@@ -944,6 +958,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         : null
                     }
                   />
+                )}
+                {msg.images && msg.images.length > 0 && (
+                  <div className="gc-msg-images">
+                    {msg.images.map((src, i) => (
+                      <img key={i} src={src} alt="" className="gc-msg-image" />
+                    ))}
+                  </div>
                 )}
                 <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
                   {isTyping ? (

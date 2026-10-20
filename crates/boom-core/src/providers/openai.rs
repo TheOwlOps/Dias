@@ -70,9 +70,35 @@ impl OpenAiClient {
     /// Build the `/chat/completions` JSON body. `pub(crate)` so tests can
     /// assert on the exact wire format without network I/O.
     pub(crate) fn build_body(&self, req: &ChatRequest, model: &str, stream: bool) -> Value {
+        // Messages carrying images serialize their content as parts
+        // (text + image_url data URIs); plain messages keep the exact
+        // legacy shape.
+        let messages: Vec<Value> = req
+            .messages
+            .iter()
+            .map(|m| {
+                let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
+                if !m.images.is_empty() {
+                    let mut parts = vec![serde_json::json!({
+                        "type": "text", "text": m.content,
+                    })];
+                    for img in &m.images {
+                        parts.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": { "url": img.data_url() },
+                        }));
+                    }
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("content".to_string(), Value::Array(parts));
+                        obj.remove("images");
+                    }
+                }
+                v
+            })
+            .collect();
         let mut body = serde_json::json!({
             "model": model,
-            "messages": req.messages,
+            "messages": messages,
             "stream": stream,
         });
         if stream {

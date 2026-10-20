@@ -194,9 +194,12 @@ pub async fn chat(
     JsonBody(body): JsonBody,
 ) -> Result<Response, ApiError> {
     // -- validate ---------------------------------------------------------
-    let prompt = match body.get("prompt").and_then(|v| v.as_str()) {
-        Some(p) if !p.trim().is_empty() => p.to_string(),
-        _ => return Err(ApiError::bad_request("prompt is required")),
+    // The prompt may be empty when the turn carries new images
+    // (checked below, once images are parsed).
+    let prompt = match body.get("prompt") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(p)) => p.to_string(),
+        Some(_) => return Err(ApiError::bad_request("prompt must be a string")),
     };
     let strategy = body
         .get("strategy")
@@ -225,6 +228,23 @@ pub async fn chat(
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(ApiError::bad_request("bot_id must be a string")),
     };
+    // Vision input: images attached to this turn. New images are
+    // persisted for the session; a turn without images re-attaches
+    // the session's latest batch so follow-ups still see the picture.
+    let mut images: Vec<crate::harness::types::MessageImage> = match body.get("images") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(raw) => crate::server::attachments::validate_images(raw)
+            .map_err(ApiError::bad_request)?,
+    };
+    if prompt.trim().is_empty() && images.is_empty() {
+        return Err(ApiError::bad_request("prompt is required"));
+    }
+    let had_new_images = !images.is_empty();
+    if had_new_images {
+        crate::server::attachments::save_session_images(&session_id, &images);
+    } else {
+        images = crate::server::attachments::load_session_images(&session_id);
+    }
     let (bot_system_prompt, bot_tools) =
         resolve_bot_context(&state, bot_id.as_deref())?;
 
@@ -259,9 +279,14 @@ pub async fn chat(
     // model actually remembers this conversation. Without this the main
     // chat was stateless: every turn saw only the current prompt, while
     // the bot-message route (bots.rs) already persisted + injected.
+    let stored_prompt = if had_new_images {
+        format!("{prompt} [\u{1F4F7}]")
+    } else {
+        prompt.clone()
+    };
     state
         .storage
-        .append_session_message(&session_id, "user", &prompt);
+        .append_session_message(&session_id, "user", &stored_prompt);
     let history = state.storage.list_session_messages(&session_id);
     let history_block = super::bots::build_history_block(&history, 20);
     let prompt = if history_block.is_empty() {
@@ -280,6 +305,7 @@ pub async fn chat(
             provider_override: None,
         mode,
         bot_id: bot_id.clone(),
+        images,
     };
 
     let wants_sse = headers

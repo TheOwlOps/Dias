@@ -24,6 +24,7 @@
 //!        /api/bot-groups/{id}/bots/{bot_id}
 //! ```
 
+pub mod attachments;
 pub mod auth;
 pub mod approvals;
 

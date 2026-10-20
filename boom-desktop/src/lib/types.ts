@@ -19,6 +19,8 @@ export interface ChatRequest {
   bot_id?: string;
   /** Composer mode: "chat" = fast reply (no tools), "cowork" = agent loop. */
   mode?: "chat" | "cowork";
+  /** Images attached to this message (vision input). */
+  images?: { mime: string; data_base64: string }[];
 }
 
 /** One custom bot (Grok-style). `allowed_tools: []` means "all tools". */

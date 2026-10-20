@@ -374,6 +374,8 @@
   "composer": {
     "addAttachmentOrChangeModel": "Ajouter une pièce jointe ou changer de modèle",
     "addFile": "Ajouter un fichier",
+    "imageTooLarge": "Image trop volumineuse (8 Mo max)",
+    "tooManyImages": "4 images max par message",
     "addFolder": "Ajouter un dossier",
     "effortLevel": "Niveau d'effort",
     "effortLow": "Faible",

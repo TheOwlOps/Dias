@@ -238,6 +238,7 @@ async fn run_group_bot_turn(
             provider_override: None,
         mode: None,
         bot_id: Some(bot.id.clone()),
+        images: Vec::new(),
     };
     let reply = state
         .harness
@@ -310,6 +311,7 @@ async fn run_dm_bot_turn(
             provider_override: None,
         mode: None,
         bot_id: Some(bot.id.clone()),
+        images: Vec::new(),
     };
     state
         .harness

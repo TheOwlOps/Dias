@@ -374,6 +374,8 @@
   "composer": {
     "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",
     "addFile": "Thêm file",
+    "imageTooLarge": "Ảnh quá lớn (tối đa 8MB mỗi ảnh)",
+    "tooManyImages": "Tối đa 4 ảnh mỗi tin",
     "addFolder": "Thêm thư mục",
     "effortLevel": "Mức suy luận",
     "effortLow": "Thấp",

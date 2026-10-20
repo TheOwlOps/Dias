@@ -113,7 +113,18 @@ export function ComposerMenuWithPill() {
         type="file"
         className="hidden"
         multiple
-        onChange={() => setOpen(false)}
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          setOpen(false);
+          if (files.length > 0) {
+            // ChatView owns the attachment state and the send path.
+            window.dispatchEvent(
+              new CustomEvent("boom:attach-images", { detail: { files } }),
+            );
+          }
+        }}
       />
 
       {open && (

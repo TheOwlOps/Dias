@@ -352,7 +352,9 @@ impl ReActLoop {
                 self.messages.push(Message::system(system.clone()));
             }
         }
-        self.messages.push(Message::user(prompt));
+        let mut opening = Message::user(prompt);
+        opening.images = self.shared.config.initial_images.clone();
+        self.messages.push(opening);
 
         self.controller.reset();
         self.controller.max_turns = self.shared.config.max_turns;
@@ -439,6 +441,7 @@ impl ReActLoop {
                         .collect(),
                 ),
                 tool_call_id: None,
+                images: Vec::new(),
             });
 
             // If the model streamed preamble text before deciding to

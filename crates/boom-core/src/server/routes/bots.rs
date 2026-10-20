@@ -311,6 +311,7 @@ pub async fn message_bot(
             _ => None,
         },
         bot_id: Some(bot.id.clone()),
+        images: Vec::new(),
     };
     let result = with_bot_factory_scope(&state, None, &bot.id, &bot.name, async {
         state.harness.run_turn(req).await

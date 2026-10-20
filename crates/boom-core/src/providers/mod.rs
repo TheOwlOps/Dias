@@ -47,7 +47,8 @@ pub use anthropic::AnthropicClient;
 pub use gemini::GeminiClient;
 pub use openai::OpenAiClient;
 pub use types::{
-    ChatRequest, ChatResponse, EffortLevel, Message, Role, StreamEvent, ToolCall, ToolSpec, Usage,
+    ChatRequest, ChatResponse, EffortLevel, Message, MessageImage, Role, StreamEvent, ToolCall,
+    ToolSpec, Usage,
 };
 
 use async_trait::async_trait;

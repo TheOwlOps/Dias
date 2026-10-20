@@ -36,6 +36,27 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
+    /// Images attached to this message (vision input). Text stays in
+    /// `content`; each provider's body builder renders these in its
+    /// native shape (Gemini inlineData, OpenAI image_url, Anthropic
+    /// image blocks, Ollama base64 list).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<MessageImage>,
+}
+
+/// One image attached to a message: raw base64 (no data: prefix).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageImage {
+    /// e.g. `image/png`, `image/jpeg`, `image/webp`, `image/gif`.
+    pub mime: String,
+    pub data_base64: String,
+}
+
+impl MessageImage {
+    /// `data:<mime>;base64,<data>` URL form (OpenAI/Codex style).
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data_base64)
+    }
 }
 
 impl Message {
@@ -45,7 +66,14 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: Vec::new(),
+            images: Vec::new(),
         }
+    }
+
+    /// Attach images (vision input) to this message.
+    pub fn with_images(mut self, images: Vec<MessageImage>) -> Self {
+        self.images = images;
+        self
     }
 
     pub fn system(content: impl Into<String>) -> Self {
@@ -67,6 +95,7 @@ impl Message {
             content: content.into(),
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: Vec::new(),
+            images: Vec::new(),
         }
     }
 }

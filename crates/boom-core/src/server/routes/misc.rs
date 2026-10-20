@@ -215,6 +215,7 @@ pub async fn compact_session(
             provider_override: None,
         mode: None,
         bot_id: None,
+        images: Vec::new(),
     };
     let result = state.harness.run_turn(req).await.map_err(|e| match e {
         crate::server::state::TurnError::NotConfigured => ApiError::new(

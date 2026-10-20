@@ -97,6 +97,14 @@ fn to_provider_message(m: &htypes::Message) -> providers::Message {
                 thought_signature: tc.thought_signature.clone(),
             })
             .collect(),
+        images: m
+            .images
+            .iter()
+            .map(|img| providers::MessageImage {
+                mime: img.mime.clone(),
+                data_base64: img.data_base64.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -650,7 +658,9 @@ impl WiredHarness {
         }
         messages.push(Message::system(CHITCHAT_HONESTY_RULE.to_string()));
         // The prompt already contains recent history (history_block).
-        messages.push(Message::user(req.prompt.clone()));
+        let mut opening = Message::user(req.prompt.clone());
+        opening.images = req.images.clone();
+        messages.push(opening);
         // True token streaming through the same path the agent loop
         // uses: tokens (and reasoning) flow to the UI as TurnPhase
         // events on the request's progress channel.
@@ -740,6 +750,7 @@ impl WiredHarness {
             session_id: req.session_id.clone(),
             system_prompt: req.system_prompt.clone(),
             progress: req.progress.clone(),
+            initial_images: req.images.clone(),
             ..HarnessConfig::default()
         };
 

@@ -52,6 +52,9 @@ pub struct HarnessConfig {
     /// reasoning, each tool call, final writing). `None` → the turn runs
     /// silently (non-streaming routes).
     pub progress: Option<tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    /// Images attached to the turn's opening user message (vision
+    /// input). Empty for text-only turns.
+    pub initial_images: Vec<crate::harness::types::MessageImage>,
 }
 
 impl Default for HarnessConfig {
@@ -65,6 +68,7 @@ impl Default for HarnessConfig {
             channel: "tui".to_string(),
             session_id: "default".to_string(),
             progress: None,
+            initial_images: Vec::new(),
         }
     }
 }

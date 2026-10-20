@@ -84,7 +84,18 @@ impl GeminiClient {
         for m in messages {
             match m.role {
                 Role::System => system_parts.push(m.content.clone()),
-                Role::User => push("user", serde_json::json!({"text": m.content})),
+                Role::User => {
+                    push("user", serde_json::json!({"text": m.content}));
+                    // Vision input: images ride as inlineData parts.
+                    for img in &m.images {
+                        push(
+                            "user",
+                            serde_json::json!({
+                                "inlineData": { "mimeType": img.mime, "data": img.data_base64 }
+                            }),
+                        );
+                    }
+                }
                 Role::Assistant => {
                     if !m.content.is_empty() {
                         push("model", serde_json::json!({"text": m.content}));

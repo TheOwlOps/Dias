@@ -75,9 +75,17 @@ impl CodexOAuthClient {
                     Role::Assistant => "assistant",
                     Role::Tool => "user",
                 };
+                let mut content = vec![json!({ "type": "input_text", "text": m.content })];
+                // Vision input (Responses API shape).
+                for img in &m.images {
+                    content.push(json!({
+                        "type": "input_image",
+                        "image_url": img.data_url(),
+                    }));
+                }
                 json!({
                     "role": role,
-                    "content": [{ "type": "input_text", "text": m.content }],
+                    "content": content,
                 })
             })
             .collect()

@@ -59,17 +59,27 @@ pub struct Message {
     /// Set on tool messages: the id of the call being answered.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tool_call_id: Option<String>,
+    /// Images attached to this message (vision input), if any.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub images: Vec<MessageImage>,
+}
+
+/// One image attached to a message: raw base64 (no data: prefix).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageImage {
+    pub mime: String,
+    pub data_base64: String,
 }
 
 impl Message {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: content.into(), tool_calls: None, tool_call_id: None }
+        Self { role: "system".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new() }
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: content.into(), tool_calls: None, tool_call_id: None }
+        Self { role: "user".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new() }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: "assistant".into(), content: content.into(), tool_calls: None, tool_call_id: None }
+        Self { role: "assistant".into(), content: content.into(), tool_calls: None, tool_call_id: None, images: Vec::new() }
     }
     pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
@@ -77,6 +87,7 @@ impl Message {
             content: content.into(),
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
+            images: Vec::new(),
         }
     }
 }
