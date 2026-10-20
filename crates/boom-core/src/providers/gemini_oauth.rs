@@ -41,6 +41,7 @@ pub static GEMINI_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
     ],
     pkce: false,
     extra_params: &[],
+    fixed_redirect_uri: None,
 };
 
 const API_BASE: &str = "https://cloudcode-pa.googleapis.com";

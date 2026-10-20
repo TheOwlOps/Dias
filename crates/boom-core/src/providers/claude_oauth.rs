@@ -25,6 +25,7 @@ pub static CLAUDE_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
     scopes: &["org:create_api_key", "user:profile", "user:inference"],
     pkce: true,
     extra_params: &[("code", "true")],
+    fixed_redirect_uri: None,
 };
 
 /// Claude via OAuth subscription.

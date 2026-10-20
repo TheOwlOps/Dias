@@ -25,6 +25,14 @@ pub struct OAuthConfig {
     pub pkce: bool,
     /// Extra query params for the authorize URL.
     pub extra_params: &'static [(&'static str, &'static str)],
+    /// Some providers register exactly ONE redirect URI for their
+    /// public client and reject every authorize request that names a
+    /// different one (OpenAI/Codex: `http://127.0.0.1:1455/auth/callback`
+    /// — any other value gets "Invalid authorize request"). When set,
+    /// the authorize + exchange use this URI verbatim and the server
+    /// runs a dedicated listener on it; the main server's dynamic port
+    /// cannot be used.
+    pub fixed_redirect_uri: Option<&'static str>,
 }
 
 /// Stored OAuth tokens for one provider.
@@ -112,7 +120,7 @@ impl Pkce {
             *b = ((seed >> (i % 8)) ^ (i as u64 * 2654435761)) as u8;
         }
         let verifier = base64_url_encode(&bytes);
-        let challenge = base64_url_encode(&sha256(verifier.as_bytes()));
+        let challenge = pkce_challenge(&verifier);
         Self {
             verifier,
             challenge,
@@ -120,17 +128,29 @@ impl Pkce {
     }
 }
 
-fn base64_url_encode(data: &[u8]) -> String {
+pub(crate) fn base64_url_encode(data: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let n = chunk.iter().fold(0u32, |a, &b| (a << 8) | b as u32);
+        // Left-align the chunk's bits in a 24-bit group (missing tail
+        // bytes are zero). Without this shift the final partial group
+        // encodes wrong — which silently broke PKCE: the challenge sent
+        // at authorize time never matched BASE64URL(SHA256(verifier))
+        // as recomputed by the provider, so every token exchange for
+        // PKCE providers (Codex, Claude) was rejected.
         let pad = 3 - chunk.len();
+        let mut n = chunk.iter().fold(0u32, |a, &b| (a << 8) | b as u32);
+        n <<= pad * 8;
         for i in 0..(4 - pad) {
             out.push(ALPHABET[((n >> (18 - i * 6)) & 63) as usize] as char);
         }
     }
     out
+}
+
+/// `BASE64URL(SHA256(verifier))` — the PKCE S256 code challenge.
+pub(crate) fn pkce_challenge(verifier: &str) -> String {
+    base64_url_encode(&sha256(verifier.as_bytes()))
 }
 
 fn sha256(data: &[u8]) -> [u8; 32] {
