@@ -179,6 +179,27 @@
     "keySaved": "キー保存済み",
     "liveList": "プロバイダーから取得"
   },
+  "combos": {
+    "intro": "コンボは provider/model のフォールバックチェーンです。使うには、プロバイダー（Providersタブ）またはボットのモデルにコンボ名を設定します。各呼び出しは順番に（またはローテーションで）メンバーを試し、失敗時に切り替えます。",
+    "loadFailed": "コンボを読み込めませんでした。",
+    "empty": "コンボはまだありません。“コンボを追加”で最初のフォールバックチェーンを作成してください。",
+    "name": "コンボ名",
+    "namePlaceholder": "コンボ名（例：anti）",
+    "strategy": "戦略",
+    "fallback": "順にフォールバック",
+    "roundRobin": "ラウンドロビン",
+    "delete": "コンボを削除",
+    "provider": "Provider",
+    "model": "Model",
+    "modelPlaceholder": "モデル名",
+    "moveUp": "上へ",
+    "moveDown": "下へ",
+    "removeMember": "メンバーを削除",
+    "addMember": "メンバーを追加",
+    "add": "コンボを追加",
+    "save": "保存",
+    "saved": "保存しました"
+  },
   "settings": {
     "language": "言語",
     "languageDesc": "アプリの表示言語を選択します。",
@@ -195,6 +216,7 @@
       "usage": "使用量",
       "plugins": "プラグイン",
       "connections": "接続",
+      "combos": "コンボ",
       "approvals": "承認"
     },
     "title": "設定",

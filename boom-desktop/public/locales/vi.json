@@ -179,6 +179,27 @@
     "keySaved": "Đã lưu key",
     "liveList": "Live từ provider"
   },
+  "combos": {
+    "intro": "Combo là một chuỗi dự phòng gồm nhiều cặp provider/model. Để dùng, đặt tên combo làm model của một provider (mục Providers) hoặc của một bot — mỗi lần gọi sẽ thử lần lượt các thành viên theo thứ tự (hoặc xoay vòng) khi có thành viên lỗi.",
+    "loadFailed": "Không tải được danh sách combo.",
+    "empty": "Chưa có combo nào. Bấm “Thêm combo” để tạo chuỗi dự phòng đầu tiên.",
+    "name": "Tên combo",
+    "namePlaceholder": "Tên combo, ví dụ: anti",
+    "strategy": "Chiến lược",
+    "fallback": "Dự phòng theo thứ tự",
+    "roundRobin": "Xoay vòng",
+    "delete": "Xóa combo",
+    "provider": "Provider",
+    "model": "Model",
+    "modelPlaceholder": "Tên model",
+    "moveUp": "Lên",
+    "moveDown": "Xuống",
+    "removeMember": "Xóa thành viên",
+    "addMember": "Thêm thành viên",
+    "add": "Thêm combo",
+    "save": "Lưu",
+    "saved": "Đã lưu"
+  },
   "settings": {
     "language": "Ngôn ngữ",
     "languageDesc": "Chọn ngôn ngữ hiển thị của app.",
@@ -195,6 +216,7 @@
       "usage": "Chi phí",
       "plugins": "Plugins",
       "connections": "Kết nối",
+      "combos": "Combo",
       "approvals": "Duyệt tool"
     },
     "title": "Cài đặt",

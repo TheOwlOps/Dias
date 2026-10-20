@@ -179,6 +179,27 @@
     "keySaved": "Clé enregistrée",
     "liveList": "En direct du fournisseur"
   },
+  "combos": {
+    "intro": "Un combo est une chaîne de secours de paires fournisseur/modèle. Pour l'utiliser, définissez le nom du combo comme modèle d'un fournisseur (onglet Providers) ou d'un bot : chaque appel essaie alors les membres dans l'ordre (ou en rotation) en cas d'échec.",
+    "loadFailed": "Impossible de charger les combos.",
+    "empty": "Aucun combo pour le moment. Cliquez sur « Ajouter un combo » pour créer votre première chaîne de secours.",
+    "name": "Nom du combo",
+    "namePlaceholder": "Nom du combo, ex. anti",
+    "strategy": "Stratégie",
+    "fallback": "Secours (dans l'ordre)",
+    "roundRobin": "Rotation",
+    "delete": "Supprimer le combo",
+    "provider": "Fournisseur",
+    "model": "Modèle",
+    "modelPlaceholder": "Nom du modèle",
+    "moveUp": "Monter",
+    "moveDown": "Descendre",
+    "removeMember": "Retirer le membre",
+    "addMember": "Ajouter un membre",
+    "add": "Ajouter un combo",
+    "save": "Enregistrer",
+    "saved": "Enregistré"
+  },
   "settings": {
     "language": "Langue",
     "languageDesc": "Choisissez la langue d'affichage de l'application.",
@@ -195,6 +216,7 @@
       "usage": "Utilisation",
       "plugins": "Plugins",
       "connections": "Connexions",
+      "combos": "Combos",
       "approvals": "Approbations"
     },
     "title": "Paramètres",

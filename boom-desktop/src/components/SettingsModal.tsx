@@ -38,6 +38,7 @@ import { ActivityFeed } from "./ActivityFeed";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { UsageCost } from "./UsageCost";
 import { ShortcutHint } from "./ShortcutHint";
+import ComboSettings from "./ComboSettings";
 import GroupManager from "./GroupManager";
 import SettingsPage from "./SettingsPage";
 import SkillList from "./SkillList";
@@ -61,7 +62,7 @@ const SECTIONS: Array<{
   icon: LucideIcon;
   keywords: string[];
 }> = [
-  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "channel", "telegram", "discord", "zalo"] },
+  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "channel", "telegram", "discord", "zalo", "combo", "fallback", "round robin"] },
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
@@ -233,7 +234,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
   );
 }
 
-type PluginTab = "providers" | "connections" | "tools";
+type PluginTab = "providers" | "connections" | "tools" | "combos";
 
 /**
  * Plugins — one home for model providers and tools/MCP. Providers and
@@ -256,6 +257,7 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
             { id: "providers", label: t("settings.sections.providers") },
             { id: "connections", label: t("settings.sections.connections") },
             { id: "tools", label: t("settings.sections.tools") },
+            { id: "combos", label: t("settings.sections.combos") },
           ] as Array<{ id: PluginTab; label: string }>
         ).map(({ id, label }) => (
           <button
@@ -276,6 +278,8 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
       </div>
       {tab === "providers" ? (
         <SettingsPage section="providers" />
+      ) : tab === "combos" ? (
+        <ComboSettings />
       ) : (
         <ToolManager view={tab} />
       )}

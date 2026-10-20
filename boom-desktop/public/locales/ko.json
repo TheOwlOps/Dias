@@ -179,6 +179,27 @@
     "keySaved": "키 저장됨",
     "liveList": "제공업체 실시간 목록"
   },
+  "combos": {
+    "intro": "콤보는 provider/model 쌍으로 이루어진 폴백 체인입니다. 사용하려면 제공자(Providers 탭)나 봇의 모델에 콤보 이름을 설정하세요. 각 호출은 순서대로(또는 순환하며) 멤버를 시도하고 실패 시 전환합니다.",
+    "loadFailed": "콤보를 불러오지 못했습니다.",
+    "empty": "아직 콤보가 없습니다. “콤보 추가”를 눌러 첫 폴백 체인을 만드세요.",
+    "name": "콤보 이름",
+    "namePlaceholder": "콤보 이름, 예: anti",
+    "strategy": "전략",
+    "fallback": "순서대로 폴백",
+    "roundRobin": "라운드 로빈",
+    "delete": "콤보 삭제",
+    "provider": "Provider",
+    "model": "Model",
+    "modelPlaceholder": "모델 이름",
+    "moveUp": "위로",
+    "moveDown": "아래로",
+    "removeMember": "멤버 삭제",
+    "addMember": "멤버 추가",
+    "add": "콤보 추가",
+    "save": "저장",
+    "saved": "저장됨"
+  },
   "settings": {
     "language": "언어",
     "languageDesc": "앱의 표시 언어를 선택하세요.",
@@ -195,6 +216,7 @@
       "usage": "사용량",
       "plugins": "플러그인",
       "connections": "연결",
+      "combos": "콤보",
       "approvals": "승인"
     },
     "title": "설정",

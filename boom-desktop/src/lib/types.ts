@@ -162,6 +162,17 @@ export interface ChatMessage {
   images?: string[];
 }
 
+/**
+ * A combo: a named fallback chain of "provider/model" members.
+ * Used by naming the combo as the model of a provider or a bot.
+ */
+export interface ComboDef {
+  name: string;
+  members: string[];
+  /** "fallback" (try in order) | "round_robin" (rotate). */
+  strategy: string;
+}
+
 /** One step of an agent plan (see the update_plan tool). */
 export interface PlanStep {
   text: string;

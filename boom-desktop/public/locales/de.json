@@ -179,6 +179,27 @@
     "keySaved": "Schlüssel gespeichert",
     "liveList": "Live vom Anbieter"
   },
+  "combos": {
+    "intro": "Eine Combo ist eine Fallback-Kette aus Provider/Modell-Paaren. Zur Nutzung den Combo-Namen als Modell eines Providers (Tab Providers) oder eines Bots setzen — jeder Aufruf versucht dann die Mitglieder der Reihe nach (oder rotierend), wenn eines fehlschlägt.",
+    "loadFailed": "Combos konnten nicht geladen werden.",
+    "empty": "Noch keine Combos. Klicken Sie auf „Combo hinzufügen“, um Ihre erste Fallback-Kette zu erstellen.",
+    "name": "Combo-Name",
+    "namePlaceholder": "Combo-Name, z. B. anti",
+    "strategy": "Strategie",
+    "fallback": "Fallback (der Reihe nach)",
+    "roundRobin": "Round Robin",
+    "delete": "Combo löschen",
+    "provider": "Provider",
+    "model": "Modell",
+    "modelPlaceholder": "Modellname",
+    "moveUp": "Nach oben",
+    "moveDown": "Nach unten",
+    "removeMember": "Mitglied entfernen",
+    "addMember": "Mitglied hinzufügen",
+    "add": "Combo hinzufügen",
+    "save": "Speichern",
+    "saved": "Gespeichert"
+  },
   "settings": {
     "language": "Sprache",
     "languageDesc": "Anzeigesprache der App wählen.",
@@ -195,6 +216,7 @@
       "usage": "Nutzung",
       "plugins": "Plugins",
       "connections": "Verbindungen",
+      "combos": "Combos",
       "approvals": "Freigaben"
     },
     "title": "Einstellungen",

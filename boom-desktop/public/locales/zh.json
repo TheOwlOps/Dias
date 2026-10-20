@@ -179,6 +179,27 @@
     "keySaved": "已保存密钥",
     "liveList": "来自服务商的实时列表"
   },
+  "combos": {
+    "intro": "组合是由多个 provider/model 组成的回退链。使用方法：将组合名称设置为某个提供商（Providers 页）或机器人的 model — 每次调用会按顺序（或轮换）尝试各成员，失败时自动切换。",
+    "loadFailed": "无法加载组合列表。",
+    "empty": "暂无组合。点击“添加组合”创建第一条回退链。",
+    "name": "组合名称",
+    "namePlaceholder": "组合名称，例如 anti",
+    "strategy": "策略",
+    "fallback": "按顺序回退",
+    "roundRobin": "轮换",
+    "delete": "删除组合",
+    "provider": "Provider",
+    "model": "Model",
+    "modelPlaceholder": "模型名称",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "removeMember": "删除成员",
+    "addMember": "添加成员",
+    "add": "添加组合",
+    "save": "保存",
+    "saved": "已保存"
+  },
   "settings": {
     "language": "语言",
     "languageDesc": "选择应用的显示语言。",
@@ -195,6 +216,7 @@
       "usage": "费用",
       "plugins": "插件",
       "connections": "连接",
+      "combos": "组合",
       "approvals": "审批"
     },
     "title": "设置",

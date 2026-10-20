@@ -428,6 +428,25 @@ function parseSessionMessages(v: unknown): SessionMessage[] {
 }
 
 /** The agent's current plan for a session (update_plan), if any. */
+/** All combo definitions (Settings → Plugins → Combos). */
+export function getCombos(): Promise<import("./types").ComboDef[]> {
+  return getJson(`/api/combos`, (v) => {
+    if (!isRecord(v) || !Array.isArray(v.combos)) return [];
+    return v.combos.filter(isRecord).map((c) => ({
+      name: typeof c.name === "string" ? c.name : "",
+      members: Array.isArray(c.members)
+        ? c.members.filter((m): m is string => typeof m === "string")
+        : [],
+      strategy: typeof c.strategy === "string" ? c.strategy : "",
+    }));
+  });
+}
+
+/** Replace the whole combo set. Rejects with the backend's message. */
+export function saveCombos(combos: import("./types").ComboDef[]): Promise<void> {
+  return sendJson("PUT", "/api/combos", () => undefined, { combos });
+}
+
 export function getSessionPlan(sessionId: string): Promise<import("./types").PlanStep[] | null> {
   return getJson(`/api/plans/${encodeURIComponent(sessionId)}`, (v) => {
     if (!isRecord(v) || !isRecord(v.plan) || !Array.isArray(v.plan.steps)) return null;

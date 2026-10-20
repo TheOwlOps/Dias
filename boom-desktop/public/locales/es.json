@@ -179,6 +179,27 @@
     "keySaved": "Clave guardada",
     "liveList": "En vivo desde el proveedor"
   },
+  "combos": {
+    "intro": "Un combo es una cadena de respaldo de pares proveedor/modelo. Para usarlo, pon el nombre del combo como modelo de un proveedor (pestaña Providers) o de un bot: cada llamada probará los miembros en orden (o rotando) cuando uno falle.",
+    "loadFailed": "No se pudieron cargar los combos.",
+    "empty": "Aún no hay combos. Haz clic en «Añadir combo» para crear tu primera cadena de respaldo.",
+    "name": "Nombre del combo",
+    "namePlaceholder": "Nombre del combo, ej. anti",
+    "strategy": "Estrategia",
+    "fallback": "Respaldo (en orden)",
+    "roundRobin": "Rotación",
+    "delete": "Eliminar combo",
+    "provider": "Proveedor",
+    "model": "Modelo",
+    "modelPlaceholder": "Nombre del modelo",
+    "moveUp": "Subir",
+    "moveDown": "Bajar",
+    "removeMember": "Quitar miembro",
+    "addMember": "Añadir miembro",
+    "add": "Añadir combo",
+    "save": "Guardar",
+    "saved": "Guardado"
+  },
   "settings": {
     "language": "Idioma",
     "languageDesc": "Elige el idioma de visualización de la aplicación.",
@@ -195,6 +216,7 @@
       "usage": "Uso",
       "plugins": "Complementos",
       "connections": "Conexiones",
+      "combos": "Combos",
       "approvals": "Aprobaciones"
     },
     "title": "Ajustes",
