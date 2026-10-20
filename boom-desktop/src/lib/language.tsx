@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 
-export type Locale = "vi" | "en" | "zh";
+export type Locale = "vi" | "en" | "zh" | "ja" | "ko" | "es" | "fr" | "de";
 
 const LS_KEY = "boom.locale";
 const DEFAULT_LOCALE: Locale = "vi";
@@ -33,7 +33,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(() => {
     try {
       const saved = localStorage.getItem(LS_KEY);
-      if (saved === "vi" || saved === "en" || saved === "zh") return saved;
+      if (saved && LOCALES.some((l) => l.id === saved)) return saved as Locale;
     } catch {
       // ignore
     }
@@ -88,4 +88,9 @@ export const LOCALES: Array<{ id: Locale; label: string; native: string }> = [
   { id: "vi", label: "Vietnamese", native: "Tiếng Việt" },
   { id: "en", label: "English", native: "English" },
   { id: "zh", label: "Chinese", native: "中文" },
+  { id: "ja", label: "Japanese", native: "日本語" },
+  { id: "ko", label: "Korean", native: "한국어" },
+  { id: "es", label: "Spanish", native: "Español" },
+  { id: "fr", label: "French", native: "Français" },
+  { id: "de", label: "German", native: "Deutsch" },
 ];

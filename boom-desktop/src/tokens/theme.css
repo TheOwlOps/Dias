@@ -51,28 +51,46 @@
 /* Light theme: monochrome inverted. Toggle via
    <html data-theme="light"> or document.documentElement.dataset.theme. */
 [data-theme="light"] {
-  --bg: #ffffff;
+  /* Grok-style light: a soft gray-white canvas, pure-white panels on
+     top of it, hairline borders. The old theme had --bg and --surface
+     BOTH pure white, so every layer melted into one flat sheet. */
+  --bg: #f7f7f7;
   --surface: #ffffff;
-  --surface-2: #f4f4f5;
-  --border: rgba(0, 0, 0, 0.08);
-  --text: #09090b;
-  --muted: #71717a;
-  --accent: #09090b;
-  --accent-hover: #27272a;
+  --surface-2: #ededed;
+  --border: rgba(0, 0, 0, 0.1);
+  --text: #0d0d0d;
+  --muted: #6f6f6f;
+  --accent: #0d0d0d;
+  --accent-hover: #262626;
   --success: #52525b;
   --warning: #a1a1aa;
-  --danger: #09090b;
+  --danger: #0d0d0d;
 
-  --bg-rgb: 255 255 255;
+  --bg-rgb: 247 247 247;
   --surface-rgb: 255 255 255;
-  --surface-2-rgb: 244 244 245;
-  --text-rgb: 9 9 11;
-  --muted-rgb: 113 113 122;
-  --accent-rgb: 9 9 11;
-  --accent-hover-rgb: 39 39 42;
+  --surface-2-rgb: 237 237 237;
+  --text-rgb: 13 13 13;
+  --muted-rgb: 111 111 111;
+  --accent-rgb: 13 13 13;
+  --accent-hover-rgb: 38 38 38;
   --success-rgb: 82 82 91;
   --warning-rgb: 161 161 170;
-  --danger-rgb: 9 9 11;
+  --danger-rgb: 13 13 13;
+}
+
+/* Light-only component polish (Grok look): the sidebar sits a shade
+   deeper than the canvas, and the composer is a white floating pill
+   with a soft shadow instead of a flat gray slab. */
+[data-theme="light"] .sidebar {
+  background: #efefef;
+}
+
+[data-theme="light"] .gc-composer {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  box-shadow:
+    0 1px 2px rgba(16, 16, 16, 0.05),
+    0 12px 32px rgba(16, 16, 16, 0.08);
 }
 
 /* Base application styles: keep thin — components style via tailwind. */
