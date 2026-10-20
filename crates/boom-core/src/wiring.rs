@@ -580,6 +580,10 @@ impl WiredHarness {
             .stream_complete(&messages, &tx)
             .await
             .map_err(|e| sstate::TurnError::Failed(format!("chitchat turn failed: {e}")))?;
+        // Close the token channel so the forwarder can finish. Without
+        // this drop the forwarder waits on `rx` forever (tx is still in
+        // scope) and every chitchat turn deadlocks after streaming.
+        drop(tx);
         let _ = forwarder.await;
         Ok(sstate::TurnResult {
             reply: reply.trim().to_string(),

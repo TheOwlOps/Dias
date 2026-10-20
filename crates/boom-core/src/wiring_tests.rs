@@ -487,3 +487,76 @@ async fn wired_harness_end_to_end_tool_loop() {
     let result = harness.run_turn(turn_request()).await.unwrap();
     assert_eq!(result.reply, "the date tool ran");
 }
+// -- 5. Chitchat fast path ------------------------------------------------
+
+/// Provider whose stream emits `{"token": ...}` events, the dialect
+/// `stream_complete` consumes (ScriptProvider's stream is empty, which
+/// is why the chitchat deadlock below was never caught by a test).
+struct TokenStreamProvider;
+
+#[async_trait]
+impl providers::LlmClient for TokenStreamProvider {
+    async fn complete(
+        &self,
+        _req: &providers::ChatRequest,
+    ) -> Result<providers::ChatResponse, providers::ProviderError> {
+        Ok(providers::ChatResponse {
+            content: "unused".into(),
+            ..Default::default()
+        })
+    }
+
+    async fn stream(
+        &self,
+        _req: &providers::ChatRequest,
+    ) -> Result<providers::EventStream, providers::ProviderError> {
+        let events: Vec<Result<String, providers::ProviderError>> = vec![
+            Ok("{\"token\":\"Chào \"}".to_string()),
+            Ok("{\"token\":\"anh!\"}".to_string()),
+            Ok("{\"done\":true}".to_string()),
+        ];
+        Ok(Box::pin(stream::iter(events)))
+    }
+
+    fn provider_id(&self) -> &'static str {
+        "test-stream"
+    }
+
+    fn default_model(&self) -> &str {
+        "test-model"
+    }
+}
+
+#[tokio::test]
+async fn chitchat_turn_streams_and_completes() {
+    // Regression: run_chitchat_turn awaited its token forwarder while
+    // still holding the channel sender, deadlocking every streamed
+    // chitchat turn forever. The timeout turns that hang into a failure.
+    let factory: Arc<
+        dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+    > = Arc::new(|| {
+        Ok(ActiveClient {
+            client: Box::new(TokenStreamProvider) as Box<dyn providers::LlmClient>,
+            provider_id: "test".to_string(),
+            model: String::new(),
+            effort: None,
+        })
+    });
+    let harness = WiredHarness::new(
+        factory,
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let mut req = turn_request();
+    req.prompt = "chào em nha".into();
+    req.mode = Some("chat".into());
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        harness.run_turn(req),
+    )
+    .await
+    .expect("chitchat turn must complete, not hang")
+    .unwrap();
+    assert_eq!(result.strategy, "chitchat");
+    assert_eq!(result.reply, "Chào anh!");
+}

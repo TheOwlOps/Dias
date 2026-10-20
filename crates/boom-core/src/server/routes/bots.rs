@@ -298,7 +298,7 @@ pub async fn message_bot(
 /// window). Takes the last `limit` messages; skips the just-persisted user
 /// message (it's already in the prompt). Returns empty string when there is
 /// no prior history.
-fn build_history_block(history: &[crate::server::state::SessionMessage], limit: usize) -> String {
+pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessage], limit: usize) -> String {
     if history.len() <= 1 {
         return String::new();
     }

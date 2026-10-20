@@ -242,6 +242,21 @@ pub async fn chat(
     // 503/429 gates: only turns that actually run create sessions.
     state.storage.touch_session(&session_id);
 
+    // Persist the user message, then inject the recent history so the
+    // model actually remembers this conversation. Without this the main
+    // chat was stateless: every turn saw only the current prompt, while
+    // the bot-message route (bots.rs) already persisted + injected.
+    state
+        .storage
+        .append_session_message(&session_id, "user", &prompt);
+    let history = state.storage.list_session_messages(&session_id);
+    let history_block = super::bots::build_history_block(&history, 20);
+    let prompt = if history_block.is_empty() {
+        prompt
+    } else {
+        format!("{history_block}{prompt}")
+    };
+
     let req = TurnRequest {
         prompt,
         strategy: strategy.clone(),
@@ -277,6 +292,11 @@ pub async fn chat(
             }
         })?;
         drop(guard);
+        // Persist the assistant reply so the next turn (and the session
+        // history endpoints) can see it. Best-effort.
+        state
+            .storage
+            .append_session_message(&session_id, "assistant", &result.reply);
         let used_strategy = if result.strategy.is_empty() {
             strategy
         } else {
@@ -311,6 +331,9 @@ struct ChatSseStream {
     phases: tokio::sync::mpsc::UnboundedReceiver<crate::harness::TurnPhase>,
     session_id: String,
     strategy: String,
+    /// Session store for persisting the assistant reply once the turn
+    /// completes (the JSON path appends it in the handler instead).
+    storage: std::sync::Arc<dyn crate::server::state::Storage>,
 }
 
 /// Serialize one turn phase as an SSE `status` event payload.
@@ -334,6 +357,7 @@ impl ChatSseStream {
         strategy: String,
     ) -> Self {
         let harness = state.harness.clone();
+        let storage = state.storage.clone();
         // The turn reports each real step into this channel; the stream
         // below drains it into `status` SSE events while the turn runs.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -349,6 +373,7 @@ impl ChatSseStream {
             phases: rx,
             session_id,
             strategy,
+            storage,
         }
     }
 
@@ -394,6 +419,13 @@ impl Stream for ChatSseStream {
                         this.drain_phases();
                         match result {
                             Ok(r) => {
+                                // Persist the assistant reply so the
+                                // next turn sees it in its history block.
+                                this.storage.append_session_message(
+                                    &this.session_id,
+                                    "assistant",
+                                    &r.reply,
+                                );
                                 let used = if r.strategy.is_empty() {
                                     this.strategy.clone()
                                 } else {
