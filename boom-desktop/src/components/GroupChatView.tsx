@@ -112,7 +112,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   // tokens fill its bubble as they arrive; sealed pre-tool narration
   // sits above the live text.
   const [streamBots, setStreamBots] = useState<
-    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; mood: string }[]
+    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string }[]
   >([]);
   // Reply/quote target.
   const [replyTo, setReplyTo] = useState<{ botName: string; text: string } | null>(null);
@@ -246,7 +246,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // Live per-bot buffers for this turn, flushed to state per frame.
     const buffers = new Map<
       string,
-      { bot_name: string; text: string; narration: string; thought: string; mood: string }
+      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string }
     >();
     let streamRaf: number | null = null;
     const flushStreams = () => {
@@ -262,7 +262,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       const id = st.bot_id ?? "unknown";
       let b = buffers.get(id);
       if (!b) {
-        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", thought: "", mood: "thinking" };
+        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", thought: "", plan: [], mood: "thinking" };
         buffers.set(id, b);
         setReplyingNames((prev) =>
           prev.includes(b!.bot_name) ? prev : [...prev, b!.bot_name],
@@ -289,7 +289,15 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       }
       if (!st.bot_id) return;
       const b = bufFor(st);
-      if (st.phase === "reasoning_token" && st.detail) {
+      if (st.phase === "plan" && st.detail) {
+        try {
+          const parsed = JSON.parse(st.detail) as { text: string; status: string }[];
+          if (Array.isArray(parsed)) b.plan = parsed;
+        } catch {
+          // Malformed plan payload: keep the previous checklist.
+        }
+        scheduleFlush();
+      } else if (st.phase === "reasoning_token" && st.detail) {
         // Keep the tail of the bot's thinking for its bubble.
         b.thought = (b.thought + st.detail).slice(-1500);
         scheduleFlush();
@@ -785,6 +793,16 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     <span className="tc-msg-name">{b.bot_name}</span>
                   </div>
                   <div className="tc-msg-body">
+                    {b.plan.length > 0 && (
+                      <div className="gc-stream-plan">
+                        {b.plan.map((s2, i) => (
+                          <div key={i} className={`gc-stream-plan-step is-${s2.status}`}>
+                            <span aria-hidden="true">{s2.status === "done" ? "\u2713" : s2.status === "in_progress" ? "\u25B8" : "\u00B7"}</span>{" "}
+                            {s2.text}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {b.thought && (
                       <div className="gc-stream-thought">{b.thought}</div>
                     )}

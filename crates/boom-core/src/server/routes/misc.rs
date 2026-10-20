@@ -140,6 +140,18 @@ pub async fn sessions(State(state): State<AppState>) -> Json<Value> {
 /// namespaced per bot (`botmsg_<bot_id>`), so this only ever returns the
 /// requesting bot's own history — a bot can never read another bot's
 /// session through this endpoint.
+/// `GET /api/plans/{session_id}` → 200 `{ok, session_id, plan}` —
+/// the agent's current step plan for the session (null when none),
+/// so the chat UI can restore the plan card on load.
+pub async fn get_plan(Path(session_id): Path<String>) -> Json<Value> {
+    let plan = crate::tools::plan::load_plan(&session_id);
+    Json(json!({
+        "ok": true,
+        "session_id": session_id,
+        "plan": plan.map(|p| json!({ "steps": p.steps, "updated_at": p.updated_at })),
+    }))
+}
+
 pub async fn session_messages(
     State(state): State<AppState>,
     Path(session_id): Path<String>,

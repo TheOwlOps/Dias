@@ -769,3 +769,133 @@
   margin-bottom: 4px;
   opacity: 0.85;
 }
+
+/* Agent plan card (update_plan): pinned bar + per-message copy. */
+.gc-planbar {
+  padding: 8px 16px 0;
+}
+.plan-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 8px 12px;
+  margin-bottom: 8px;
+}
+.plan-card-compact {
+  margin: 4px 0 8px;
+}
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+.plan-card-progress {
+  margin-left: auto;
+  font-weight: 400;
+  opacity: 0.8;
+}
+.plan-card-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.plan-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--text);
+}
+.plan-step-icon {
+  display: inline-flex;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.plan-step-done .plan-step-text {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.plan-step-in_progress .plan-step-text {
+  font-weight: 600;
+}
+.plan-step-in_progress .plan-step-icon {
+  color: var(--text);
+}
+
+/* Group streaming bubble: the bot's plan checklist. */
+.gc-stream-plan {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.92em;
+}
+.gc-stream-plan-step.is-done {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.gc-stream-plan-step.is-in_progress {
+  font-weight: 600;
+}
+
+/* Vision: staged attachments in the composer + images in messages. */
+.gc-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 4px 0;
+}
+.gc-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px 2px 2px;
+  background: var(--surface);
+  font-size: 12px;
+  max-width: 220px;
+}
+.gc-attachment-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  object-fit: cover;
+}
+.gc-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gc-attachment-remove {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.gc-attachment-remove:hover {
+  color: var(--text);
+}
+.gc-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.gc-msg-image {
+  max-width: 260px;
+  max-height: 180px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+}

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, X } from "lucide-react";
-import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, compactSession, listSessions, API_BASE } from "../lib/api";
+import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE } from "../lib/api";
+import { PlanCard } from "./PlanCard";
+import type { PlanStep } from "../lib/types";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
 import type { Bot as BotInfo, ChatMessage, ChatRequest, Strategy, ThoughtStep } from "../lib/types";
@@ -171,6 +173,50 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const thoughtBuf = useRef("");
   const thoughtRaf = useRef<number | null>(null);
   const [liveThought, setLiveThought] = useState("");
+  // The session's current agent plan (update_plan): shown pinned
+  // above the composer and attached to the reply that produced it.
+  const [sessionPlan, setSessionPlan] = useState<PlanStep[] | null>(null);
+  const planRef = useRef<PlanStep[] | null>(null);
+  // Images staged in the composer (vision input), as data URLs.
+  const [attachments, setAttachments] = useState<
+    { id: string; name: string; mime: string; dataUrl: string }[]
+  >([]);
+
+  // The "+" menu's file picker dispatches picked image files here.
+  useEffect(() => {
+    const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+    const onAttach = (e: Event) => {
+      const files = (e as CustomEvent<{ files: File[] }>).detail?.files ?? [];
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) continue;
+        if (file.size > MAX_IMAGE_BYTES) {
+          setError(t("composer.imageTooLarge"));
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          setAttachments((prev) => {
+            if (prev.length >= 4) {
+              setError(t("composer.tooManyImages"));
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                id: uid(),
+                name: file.name,
+                mime: file.type,
+                dataUrl: String(reader.result),
+              },
+            ];
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+    };
+    window.addEventListener("boom:attach-images", onAttach);
+    return () => window.removeEventListener("boom:attach-images", onAttach);
+  }, [t]);
   // Grokbot-style avatar mood: speaking (streaming), working (tools),
   // happy (turn just finished), thinking, online.
   const [avatarMood, setAvatarMood] = useState<"online" | "thinking" | "speaking" | "working" | "happy">("online");
@@ -184,6 +230,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   useEffect(() => {
     if (!sessionIdForBot) return;
     let cancelled = false;
+    getSessionPlan(sessionIdForBot)
+      .then((plan) => {
+        if (cancelled) return;
+        planRef.current = plan;
+        setSessionPlan(plan);
+      })
+      .catch(() => {
+        // No plan endpoint / no plan: the bar simply stays hidden.
+      });
     getSessionMessages(sessionIdForBot)
       .then((history) => {
         if (cancelled) return;
@@ -551,6 +606,19 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           }
           return;
         }
+        if (st.phase === "plan" && st.detail) {
+          // The bot published/updated its step plan (update_plan).
+          try {
+            const parsed = JSON.parse(st.detail) as PlanStep[];
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              planRef.current = parsed;
+              setSessionPlan(parsed);
+            }
+          } catch {
+            // Malformed plan payload: ignore, the card stays as-is.
+          }
+          return;
+        }
         if (st.phase === "segment_end") {
           // The model streamed preamble text, then decided to call
           // tools: seal the preamble as a narration step in the
@@ -650,7 +718,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           setMessages((prev) =>
             prev.map((m) =>
               m.id === sid
-                ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart }
+                ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart, plan: planRef.current ?? undefined }
                 : m,
             ),
           );
@@ -664,6 +732,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             ts: Date.now(),
             thoughts: steps,
             turnMs: Date.now() - turnStart,
+            plan: planRef.current ?? undefined,
           };
           setMessages((prev) => [...prev, reply]);
           setTypingId(reply.id); // start the typewriter reveal animation
@@ -861,6 +930,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 {/* Live activity while this turn runs: phases + the
                     bot's reasoning streaming in — what it is doing
                     and how, as it happens. */}
+                {!isUser && msg.plan && msg.plan.length > 0 && !isTyping && (
+                  <PlanCard steps={msg.plan} compact />
+                )}
                 {isLive && (liveSteps.length > 0 || liveThought) && (
                   <Thoughts
                     live
@@ -974,8 +1046,34 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         </div>
       )}
 
+      {sessionPlan && sessionPlan.length > 0 && (
+        <div className="gc-planbar">
+          <PlanCard steps={sessionPlan} />
+        </div>
+      )}
+
       <div className="gc-composer-wrap">
         <div className="gc-composer-inner">
+          {attachments.length > 0 && (
+            <div className="gc-attachments">
+              {attachments.map((a) => (
+                <span key={a.id} className="gc-attachment">
+                  <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+                  <span className="gc-attachment-name">{a.name}</span>
+                  <button
+                    type="button"
+                    className="gc-attachment-remove"
+                    aria-label={a.name}
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                    }
+                  >
+                    \u00D7
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <form
             className={`gc-composer${sentPulse ? " gc-sent" : ""}`}
             onSubmit={(e) => {

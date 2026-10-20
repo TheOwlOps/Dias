@@ -90,6 +90,8 @@
     "fallback4": "Cela prend un peu de temps… Je fais de mon mieux !",
     "thoughts": "Raisonnement",
     "thoughtsDoneIn": "Réflexion pendant {d}",
+    "planTitle": "Plan",
+    "planProgress": "{done}/{total} étapes terminées",
     "thoughtsSeconds": "{n} s",
     "thoughtsMinutes": "{n} min",
     "phase_thinking": "Réflexion",

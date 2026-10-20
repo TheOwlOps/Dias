@@ -90,6 +90,8 @@
     "fallback4": "少し時間がかかっています…頑張っています！",
     "thoughts": "思考",
     "thoughtsDoneIn": "{d} 考えました",
+    "planTitle": "プラン",
+    "planProgress": "{done}/{total} ステップ完了",
     "thoughtsSeconds": "{n}秒",
     "thoughtsMinutes": "{n}分",
     "phase_thinking": "考え中",

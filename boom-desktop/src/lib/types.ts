@@ -154,6 +154,16 @@ export interface ChatMessage {
   thoughts?: ThoughtStep[];
   /** Wall-clock ms the turn took (for the thoughts summary line). */
   turnMs?: number;
+  /** The agent's step plan as of this message's turn (update_plan). */
+  plan?: PlanStep[];
+  /** Data URLs of images shown with this message. */
+  images?: string[];
+}
+
+/** One step of an agent plan (see the update_plan tool). */
+export interface PlanStep {
+  text: string;
+  status: "pending" | "in_progress" | "done";
 }
 
 /**

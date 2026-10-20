@@ -395,6 +395,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/sessions/{id}/compact",
             post(misc::compact_session),
         )
+        .route("/api/plans/{session_id}", get(misc::get_plan))
         // groups
         .route("/api/groups", get(groups::list_groups))
         .route("/api/groups/mute", post(groups::mute))

@@ -427,6 +427,24 @@ function parseSessionMessages(v: unknown): SessionMessage[] {
     .filter((m) => m.content.length > 0);
 }
 
+/** The agent's current plan for a session (update_plan), if any. */
+export function getSessionPlan(sessionId: string): Promise<import("./types").PlanStep[] | null> {
+  return getJson(`/api/plans/${encodeURIComponent(sessionId)}`, (v) => {
+    if (!isRecord(v) || !isRecord(v.plan) || !Array.isArray(v.plan.steps)) return null;
+    const steps = v.plan.steps
+      .filter(isRecord)
+      .map((s) => ({
+        text: typeof s.text === "string" ? s.text : "",
+        status: (s.status === "in_progress" || s.status === "done" ? s.status : "pending") as
+          | "pending"
+          | "in_progress"
+          | "done",
+      }))
+      .filter((s) => s.text.length > 0);
+    return steps.length > 0 ? steps : null;
+  });
+}
+
 /** Load persisted history for a session (e.g. `botmsg_<bot_id>`). */
 export function getSessionMessages(sessionId: string): Promise<SessionMessage[]> {
   return getJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, parseSessionMessages);

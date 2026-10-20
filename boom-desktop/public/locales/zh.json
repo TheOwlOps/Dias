@@ -90,6 +90,8 @@
     "fallback4": "有点久……我正在全力以赴！",
     "thoughts": "思考过程",
     "thoughtsDoneIn": "已思考 {d}",
+    "planTitle": "计划",
+    "planProgress": "已完成 {done}/{total} 步",
     "thoughtsSeconds": "{n} 秒",
     "thoughtsMinutes": "{n} 分钟",
     "phase_thinking": "思考中",

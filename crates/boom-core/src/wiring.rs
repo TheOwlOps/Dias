@@ -807,7 +807,18 @@ impl sstate::Harness for WiredHarness {
     }
 
     fn run_turn(&self, req: sstate::TurnRequest) -> sstate::BoxFuture<'_, Result<sstate::TurnResult, sstate::TurnError>> {
-        Box::pin(async move { self.run_react_turn(req).await })
+        Box::pin(async move {
+            // Every turn runs inside a plan context so the update_plan
+            // tool knows which session its plan belongs to and where
+            // to stream it.
+            let ctx = crate::tools::plan::PlanContext {
+                session_id: req.session_id.clone(),
+                progress: req.progress.clone(),
+            };
+            crate::tools::plan::PLAN_CONTEXT
+                .scope(ctx, self.run_react_turn(req))
+                .await
+        })
     }
 }
 

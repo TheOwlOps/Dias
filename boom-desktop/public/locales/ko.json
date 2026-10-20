@@ -90,6 +90,8 @@
     "fallback4": "조금 오래 걸리네요… 최선을 다하고 있어요!",
     "thoughts": "생각",
     "thoughtsDoneIn": "{d} 동안 생각함",
+    "planTitle": "계획",
+    "planProgress": "{done}/{total} 단계 완료",
     "thoughtsSeconds": "{n}초",
     "thoughtsMinutes": "{n}분",
     "phase_thinking": "생각 중",

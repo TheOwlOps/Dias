@@ -90,6 +90,8 @@
     "fallback4": "Está tardando un poco… ¡Estoy haciendo lo mejor que puedo!",
     "thoughts": "Pensamientos",
     "thoughtsDoneIn": "Pensó durante {d}",
+    "planTitle": "Plan",
+    "planProgress": "{done}/{total} pasos completados",
     "thoughtsSeconds": "{n}s",
     "thoughtsMinutes": "{n}m",
     "phase_thinking": "Pensando",

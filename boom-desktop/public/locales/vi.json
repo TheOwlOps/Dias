@@ -90,6 +90,8 @@
     "fallback4": "Hơi lâu chút... em đang cố hết sức!",
     "thoughts": "Suy nghĩ",
     "thoughtsDoneIn": "Đã suy nghĩ trong {d}",
+    "planTitle": "Kế hoạch",
+    "planProgress": "{done}/{total} bước xong",
     "thoughtsSeconds": "{n} giây",
     "thoughtsMinutes": "{n} phút",
     "phase_thinking": "Đang nghĩ",
