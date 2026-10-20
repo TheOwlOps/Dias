@@ -1,9 +1,12 @@
 //! Web research tools — Rust port of the search/fetch side of
 //! `agent/src/tools/web_tools.py` and `agent/src/tools/scraper.py`.
 //!
-//! `web_search` queries the DuckDuckGo HTML endpoint (no API key needed) and
-//! `web_fetch` downloads a page and extracts readable text. Both ride on the
-//! SSRF-protected fetcher in [`super::http`].
+//! `web_search` fans out to MULTIPLE keyless backends in parallel
+//! (DuckDuckGo HTML + Bing HTML, plus the GitHub repository search API
+//! when the query is about repos) and merges/dedupes/ranks the hits —
+//! one backend being down or empty no longer means zero results.
+//! `web_fetch` downloads a page and extracts its main readable text.
+//! Both ride on the SSRF-protected fetcher in [`super::http`].
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -64,19 +67,6 @@ fn strip_tags(re: &Regex, s: &str) -> String {
     re.replace_all(s, "").into_owned()
 }
 
-/// Extract readable text from HTML: drop scripts/styles, strip tags,
-/// collapse whitespace. Fast path for fetch_top and cached fetches.
-fn html_to_text(html: &str) -> String {
-    let script_re = Regex::new(r"(?s)<(script|style|nav|footer)[^>]*>.*?</\1>").unwrap();
-    let no_script = script_re.replace_all(html, " ");
-    let tag_re = Regex::new(r"<[^>]+>").unwrap();
-    let text = tag_re.replace_all(&no_script, " ");
-    let unescaped = unescape_entities(&text);
-    // Collapse whitespace runs.
-    let ws_re = Regex::new(r"\s+").unwrap();
-    ws_re.replace_all(unescaped.trim(), " ").into_owned()
-}
-
 /// Minimal percent-decoder for DuckDuckGo's `uddg=` redirect parameter.
 fn percent_decode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -101,14 +91,27 @@ fn percent_decode(s: &str) -> String {
     out
 }
 
-/// Very small HTML entity unescaper for the entities DDG actually emits.
+/// HTML entity unescaper: numeric references (&#183; / &#x27;) are
+/// decoded generically, plus the named ones search backends emit.
 fn unescape_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
+    let num_re = Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("hardcoded regex");
+    let decoded = num_re.replace_all(s, |caps: &regex::Captures| {
+        let raw = &caps[1];
+        let n = match raw.strip_prefix('x').or_else(|| raw.strip_prefix('X')) {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => raw.parse::<u32>(),
+        };
+        match n.ok().and_then(char::from_u32) {
+            Some(c) => c.to_string(),
+            None => caps[0].to_string(),
+        }
+    });
+    decoded
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#x27;", "'")
-        .replace("&#39;", "'")
 }
 
 /// Percent-encode a query string for a URL.
@@ -127,6 +130,290 @@ fn url_encode(s: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Multi-source search: shared hit type, per-backend parsers, merging
+// ---------------------------------------------------------------------------
+
+/// One search result, tagged with the backend that produced it.
+#[derive(Clone, Debug)]
+struct SearchHit {
+    title: String,
+    url: String,
+    snippet: String,
+    source: String,
+}
+
+/// Browser UA for search backends that bot-wall obvious bot agents.
+const BROWSER_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+fn engine_headers() -> HashMap<String, String> {
+    HashMap::from([("User-Agent".to_string(), BROWSER_UA.to_string())])
+}
+
+/// Parse DuckDuckGo HTML results.
+fn parse_ddg_html(body: &str, max: usize) -> Vec<SearchHit> {
+    let link_re = Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+        .expect("hardcoded regex");
+    let snip_re = Regex::new(r#"(?s)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>"#)
+        .expect("hardcoded regex");
+    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
+    let snippets: Vec<String> = snip_re
+        .captures_iter(body)
+        .map(|c| unescape_entities(strip_tags(&tag_re, &c[1]).trim()))
+        .collect();
+    let mut results = Vec::new();
+    for (i, cap) in link_re.captures_iter(body).enumerate() {
+        if results.len() >= max {
+            break;
+        }
+        let href = cap[1].to_string();
+        // DDG wraps outbound links: //duckduckgo.com/l/?uddg=<url>&...
+        let target = if let Some(pos) = href.find("uddg=") {
+            let rest = &href[pos + 5..];
+            let end = rest.find('&').unwrap_or(rest.len());
+            percent_decode(&rest[..end])
+        } else {
+            href.clone()
+        };
+        if target.starts_with("//") || !target.starts_with("http") {
+            continue;
+        }
+        let title = unescape_entities(strip_tags(&tag_re, &cap[2]).trim());
+        results.push(SearchHit {
+            title,
+            url: target,
+            snippet: snippets.get(i).cloned().unwrap_or_default(),
+            source: "duckduckgo".to_string(),
+        });
+    }
+    results
+}
+
+/// Decode a base64url string (no padding required). Used for Bing's
+/// `u=a1<base64url>` redirect parameter.
+fn base64_url_decode(s: &str) -> Option<String> {
+    let mut vals = Vec::with_capacity(s.len() * 3 / 4 + 3);
+    let mut acc: u32 = 0;
+    let mut nbits: u32 = 0;
+    for &b in s.as_bytes() {
+        let v: u32 = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a') as u32 + 26,
+            b'0'..=b'9' => (b - b'0') as u32 + 52,
+            b'-' => 62,
+            b'_' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        acc = (acc << 6) | v;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            vals.push((acc >> nbits) as u8);
+        }
+    }
+    String::from_utf8(vals).ok()
+}
+
+/// Unwrap a Bing result href: `https://www.bing.com/ck/a?...&u=a1<...>`
+/// carries the real URL base64url-encoded in `u` (prefix `a1`).
+fn bing_unwrap(href: &str) -> Option<String> {
+    if !href.contains("bing.com/ck/") {
+        return if href.starts_with("http") { Some(href.to_string()) } else { None };
+    }
+    let pos = href.find("&u=")?;
+    let rest = &href[pos + 3..];
+    let end = rest.find('&').unwrap_or(rest.len());
+    let raw = &rest[..end];
+    let encoded = raw.strip_prefix("a1")?;
+    base64_url_decode(encoded).filter(|u| u.starts_with("http"))
+}
+
+/// Parse Bing HTML results (`li.b_algo` blocks).
+fn parse_bing_html(body: &str, max: usize) -> Vec<SearchHit> {
+    let block_re = Regex::new(r#"(?s)<li class="b_algo"[^>]*>(.*?)</li>"#).expect("hardcoded regex");
+    let title_re = Regex::new(r#"(?s)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+        .expect("hardcoded regex");
+    let snip_re = Regex::new(r#"(?s)<p[^>]*>(.*?)</p>"#).expect("hardcoded regex");
+    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
+    let mut results = Vec::new();
+    for block in block_re.captures_iter(body) {
+        if results.len() >= max {
+            break;
+        }
+        let inner = &block[1];
+        let Some(tcap) = title_re.captures(inner) else { continue };
+        let href = tcap[1].replace("&amp;", "&");
+        let Some(target) = bing_unwrap(&href) else { continue };
+        let title = unescape_entities(strip_tags(&tag_re, &tcap[2]).trim());
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = snip_re
+            .captures(inner)
+            .map(|c| unescape_entities(strip_tags(&tag_re, &c[1]).trim()))
+            .unwrap_or_default();
+        results.push(SearchHit {
+            title,
+            url: target,
+            snippet,
+            source: "bing".to_string(),
+        });
+    }
+    results
+}
+
+/// Normalize a URL for dedupe: lowercase host, drop `www.`, fragment,
+/// tracking params and a trailing slash.
+fn normalize_url(url: &str) -> String {
+    let no_frag = url.split('#').next().unwrap_or(url);
+    let (scheme_host, rest) = match no_frag.find("://") {
+        Some(i) => {
+            let after = &no_frag[i + 3..];
+            let slash = after.find(['/', '?']).unwrap_or(after.len());
+            let host = after[..slash].to_lowercase();
+            let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+            (format!("{}://{}{}", &no_frag[..i], host, ""), &after[slash..])
+        }
+        None => (String::new(), no_frag),
+    };
+    let (path, query) = match rest.find('?') {
+        Some(q) => (&rest[..q], &rest[q + 1..]),
+        None => (rest, ""),
+    };
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let mut kept: Vec<&str> = query
+        .split('&')
+        .filter(|kv| {
+            !kv.is_empty()
+                && !kv.starts_with("utm_")
+                && !kv.starts_with("fbclid")
+                && !kv.starts_with("gclid")
+        })
+        .collect();
+    kept.sort();
+    if kept.is_empty() {
+        format!("{scheme_host}{path}")
+    } else {
+        format!("{scheme_host}{path}?{}", kept.join("&"))
+    }
+}
+
+/// Merge per-backend hit lists: dedupe by normalized URL, score by
+/// reciprocal rank summed across backends (a hit two backends agree
+/// on outranks a hit only one found), keep the richest snippet.
+fn merge_hits(lists: Vec<Vec<SearchHit>>, max: usize) -> Vec<SearchHit> {
+    use std::collections::HashMap as Map;
+    let mut order: Vec<String> = Vec::new();
+    let mut by_url: Map<String, (SearchHit, f64, Vec<String>)> = Map::new();
+    for list in lists {
+        for (rank, hit) in list.into_iter().enumerate() {
+            let key = normalize_url(&hit.url);
+            let score = 1.0 / (rank as f64 + 2.0);
+            match by_url.get_mut(&key) {
+                Some((existing, total, sources)) => {
+                    *total += score;
+                    if hit.snippet.len() > existing.snippet.len() {
+                        existing.snippet = hit.snippet;
+                    }
+                    if !sources.contains(&hit.source) {
+                        sources.push(hit.source);
+                    }
+                }
+                None => {
+                    order.push(key.clone());
+                    by_url.insert(key, (hit.clone(), score, vec![hit.source]));
+                }
+            }
+        }
+    }
+    let mut merged: Vec<(SearchHit, f64, Vec<String>)> =
+        order.into_iter().filter_map(|k| by_url.remove(&k)).collect();
+    merged.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    merged.truncate(max);
+    merged
+        .into_iter()
+        .map(|(mut hit, _, sources)| {
+            hit.source = sources.join("+");
+            hit
+        })
+        .collect()
+}
+
+/// Does this query call for the GitHub repository search booster?
+fn query_is_about_repos(query: &str) -> bool {
+    let q = query.to_lowercase();
+    q.contains("github") || q.contains("repo") || q.contains("repository")
+        || q.contains("repositories")
+}
+
+/// Fetch one backend page (search results HTML/JSON) with the shared
+/// SSRF-protected fetcher and a browser UA.
+async fn fetch_backend(url: &str, timeout: u64) -> Result<String, String> {
+    let fetched = fetch_url("GET", url, &engine_headers(), None, timeout)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !(200..300).contains(&fetched.status) {
+        return Err(format!("status {}", fetched.status));
+    }
+    Ok(fetched.body)
+}
+
+/// DuckDuckGo backend.
+async fn search_ddg(query: &str, max: usize, timeout: u64) -> Result<Vec<SearchHit>, String> {
+    let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(query));
+    let body = fetch_backend(&url, timeout).await?;
+    Ok(parse_ddg_html(&body, max))
+}
+
+/// Bing backend.
+async fn search_bing(query: &str, max: usize, timeout: u64) -> Result<Vec<SearchHit>, String> {
+    let url = format!("https://www.bing.com/search?q={}&count=20", url_encode(query));
+    let body = fetch_backend(&url, timeout).await?;
+    Ok(parse_bing_html(&body, max))
+}
+
+/// GitHub repository search API backend (keyless; sorted by stars).
+/// Snippets carry the star count so repo answers show real numbers.
+async fn search_github_repos(query: &str, max: usize, timeout: u64) -> Result<Vec<SearchHit>, String> {
+    // Strip the word "github" itself — it only pollutes the API query.
+    let cleaned = query
+        .split_whitespace()
+        .filter(|w| !w.eq_ignore_ascii_case("github"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let q = if cleaned.is_empty() { query.to_string() } else { cleaned };
+    let url = format!(
+        "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page={}",
+        url_encode(&q),
+        max.min(10)
+    );
+    let body = fetch_backend(&url, timeout).await?;
+    let json: Value = serde_json::from_str(&body).map_err(|e| format!("github api parse: {e}"))?;
+    let mut hits = Vec::new();
+    if let Some(items) = json["items"].as_array() {
+        for item in items.iter().take(max) {
+            let name = item["full_name"].as_str().unwrap_or_default();
+            let url = item["html_url"].as_str().unwrap_or_default();
+            if name.is_empty() || url.is_empty() {
+                continue;
+            }
+            let stars = item["stargazers_count"].as_u64().unwrap_or(0);
+            let lang = item["language"].as_str().unwrap_or("");
+            let desc = item["description"].as_str().unwrap_or("");
+            let snippet = format!("★ {stars} · {lang} · {desc}");
+            hits.push(SearchHit {
+                title: name.to_string(),
+                url: url.to_string(),
+                snippet,
+                source: "github".to_string(),
+            });
+        }
+    }
+    Ok(hits)
+}
+
+// ---------------------------------------------------------------------------
 // web_search
 // ---------------------------------------------------------------------------
 
@@ -137,10 +424,13 @@ impl Tool for WebSearch {
         "web_search"
     }
     fn description(&self) -> &str {
-        "Search the web via DuckDuckGo (no API key needed). Returns title/URL/snippet per result. \
-         Use for quick factual lookups, current events, documentation, or finding a page to read next. \
+        "Search the web across MULTIPLE backends at once (DuckDuckGo + Bing merged and ranked; \
+         GitHub's repository API joins in automatically for repo/GitHub queries). No API key needed. \
+         Returns title/URL/snippet/source per result. \
+         Use for factual lookups, current events, documentation, or finding a page to read next. \
+         For GitHub TRENDING repos specifically, use `github_trending` -- it reads the real \
+         trending page (stars today), which a general search cannot reproduce. \
          Do NOT use when you already have a URL -- use `web_fetch` to read it directly. \
-         Do NOT use for deep multi-source research -- that deserves a subagent via `spawn_subagent`. \
          `query` is required; keep queries short and specific. \
          Set `fetch_top: true` to also fetch the full text of the top result in one call \
          (saves a round-trip when you need details, not just links). \
@@ -175,55 +465,79 @@ impl Tool for WebSearch {
             }
         }
 
-        let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(&query));
-        let fetched: Fetched = fetch_url("GET", &url, &HashMap::new(), None, timeout).await?;
-        if !(200..300).contains(&fetched.status) {
-            return Err(ToolError::Http(format!(
-                "search backend returned status {}",
-                fetched.status
-            )));
-        }
-
-        let link_re = Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
-            .expect("hardcoded regex");
-        let snip_re = Regex::new(r#"(?s)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>"#)
-            .expect("hardcoded regex");
-        let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
-
-        let snippets: Vec<String> = snip_re
-            .captures_iter(&fetched.body)
-            .map(|c| unescape_entities(strip_tags(&tag_re, &c[1]).trim()))
-            .collect();
-
-        let mut results = Vec::new();
-        for (i, cap) in link_re.captures_iter(&fetched.body).enumerate() {
-            if results.len() >= max_results {
-                break;
+        // Fan out to every backend in parallel; each is independent,
+        // so one being down/slow/empty cannot sink the search.
+        let want_github = query_is_about_repos(&query);
+        let (ddg_res, bing_res, gh_res) = tokio::join!(
+            search_ddg(&query, max_results, timeout),
+            search_bing(&query, max_results, timeout),
+            async {
+                if want_github {
+                    search_github_repos(&query, max_results, timeout).await
+                } else {
+                    Ok(Vec::new())
+                }
             }
-            let href = cap[1].to_string();
-            // DDG wraps outbound links: //duckduckgo.com/l/?uddg=<url>&...
-            let target = if let Some(pos) = href.find("uddg=") {
-                let rest = &href[pos + 5..];
-                let end = rest.find('&').unwrap_or(rest.len());
-                percent_decode(&rest[..end])
-            } else {
-                href.clone()
-            };
-            if target.starts_with("//") || !target.starts_with("http") {
+        );
+        let mut lists: Vec<Vec<SearchHit>> = Vec::new();
+        let mut sources: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
+        let mut answered = 0usize;
+        for (name, res) in [
+            ("duckduckgo", ddg_res),
+            ("bing", bing_res),
+            ("github", gh_res),
+        ] {
+            if !want_github && name == "github" {
                 continue;
             }
-            let title = unescape_entities(strip_tags(&tag_re, &cap[2]).trim());
-            results.push(serde_json::json!({
-                "title": title,
-                "url": target,
-                "snippet": snippets.get(i).cloned().unwrap_or_default(),
+            match res {
+                Ok(hits) => {
+                    answered += 1;
+                    if !hits.is_empty() {
+                        sources.push(name.to_string());
+                        lists.push(hits);
+                    }
+                }
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        if lists.is_empty() {
+            if answered == 0 {
+                // Every backend that ran failed — say so honestly
+                // instead of pretending there were no results.
+                return Err(ToolError::Http(format!(
+                    "all search backends failed: {}",
+                    failures.join("; ")
+                )));
+            }
+            // Backends answered but found nothing.
+            return Ok(serde_json::json!({
+                "query": query,
+                "results": [],
+                "count": 0,
+                "sources": sources,
             }));
         }
+
+        let merged = merge_hits(lists, max_results);
+        let results: Vec<Value> = merged
+            .iter()
+            .map(|h| {
+                serde_json::json!({
+                    "title": h.title,
+                    "url": h.url,
+                    "snippet": h.snippet,
+                    "source": h.source,
+                })
+            })
+            .collect();
 
         let mut out = serde_json::json!({
             "query": query,
             "results": results,
             "count": results.len(),
+            "sources": sources,
         });
 
         // fetch_top: save the LLM a round-trip by fetching the best result now.
@@ -269,7 +583,7 @@ async fn fetch_page_text(url: &str, timeout: u64) -> Result<String, ToolError> {
             fetched.status
         )));
     }
-    let text = html_to_text(&fetched.body);
+    let (_title, text) = extract_text(&fetched.body);
     if let Ok(mut cache) = FETCH_CACHE.lock() {
         cache.put(url.to_string(), text.clone());
     }
@@ -356,24 +670,61 @@ impl Tool for WebFetch {
     }
 }
 
-/// Extract (title, readable text) from raw HTML.
+/// The page's main content region, when marked up: the longest
+/// `<main>` or `<article>` block. Falls back to the whole document.
+fn main_region(html: &str) -> &str {
+    let mut best: Option<&str> = None;
+    for tag in ["main", "article"] {
+        let re = Regex::new(&format!(r"(?is)<{tag}[^>]*>(.*?)</{tag}>")).expect("hardcoded regex");
+        for cap in re.captures_iter(html) {
+            let inner = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+            if best.map(|b| inner.len() > b.len()).unwrap_or(true) {
+                best = Some(inner);
+            }
+        }
+    }
+    match best {
+        Some(region) if region.len() >= 400 => region,
+        _ => html,
+    }
+}
+
+/// Extract (title, readable text) from raw HTML: boilerplate blocks
+/// (nav/header/footer/aside/forms/scripts) are dropped, the main
+/// region is preferred, and block boundaries become newlines so the
+/// paragraph structure survives for the reader.
 fn extract_text(html: &str) -> (String, String) {
     let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("hardcoded regex");
-    // Note: the `regex` crate has no backreferences, so the closing tag is
-    // matched loosely (`</\w+>`) — good enough for stripping.
-    let script_re = Regex::new(r"(?is)<(script|style|noscript)[^>]*>.*?</\w+>").expect("hardcoded");
-    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
     let ws_re = Regex::new(r"\s+").expect("hardcoded regex");
-
     let title = title_re
         .captures(html)
         .map(|c| unescape_entities(ws_re.replace_all(c[1].trim(), " ").into_owned().as_str()))
         .unwrap_or_default();
 
-    let no_script = script_re.replace_all(html, " ");
-    let no_tags = tag_re.replace_all(&no_script, " ");
-    let collapsed = ws_re.replace_all(&no_tags, " ");
-    (title, unescape_entities(collapsed.trim()))
+    let region = main_region(html);
+    // Note: the `regex` crate has no backreferences, so closing tags
+    // are matched loosely (`</\w+>`) — good enough for stripping.
+    let block_re = Regex::new(
+        r"(?is)<(script|style|noscript|nav|header|footer|aside|form|iframe|svg|button|select|textarea)[^>]*>.*?</\w+>",
+    )
+    .expect("hardcoded regex");
+    let no_blocks = block_re.replace_all(region, " ");
+    let break_re =
+        Regex::new(r"(?i)</(p|div|li|ul|ol|h[1-6]|tr|article|section|blockquote|pre)>|<br\s*/?>")
+            .expect("hardcoded regex");
+    let with_breaks = break_re.replace_all(&no_blocks, "\n");
+    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
+    let no_tags = tag_re.replace_all(&with_breaks, " ");
+    let unescaped = unescape_entities(&no_tags);
+    // Per-line cleanup: collapse spaces, drop empty lines.
+    let mut lines: Vec<String> = Vec::new();
+    for line in unescaped.lines() {
+        let clean = ws_re.replace_all(line.trim(), " ").into_owned();
+        if !clean.is_empty() {
+            lines.push(clean);
+        }
+    }
+    (title, lines.join("\n"))
 }
 
 // ---------------------------------------------------------------------------
@@ -428,6 +779,79 @@ mod tests {
             }
             Err(e) => panic!("unexpected error: {e}"),
         }
+    }
+
+    #[test]
+    fn bing_unwrap_decodes_ck_redirect() {
+        // u=a1<base64url("https://example.com/")>
+        let href = "https://www.bing.com/ck/a?!&&p=abc&u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS8&ntb=1";
+        assert_eq!(bing_unwrap(href).as_deref(), Some("https://example.com/"));
+        assert_eq!(
+            bing_unwrap("https://rust-lang.org/").as_deref(),
+            Some("https://rust-lang.org/")
+        );
+        assert_eq!(bing_unwrap("/relative/path"), None);
+    }
+
+    #[test]
+    fn bing_html_parses_blocks() {
+        let html = r#"<ol id="b_results">
+          <li class="b_algo"><h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=x&amp;u=a1aHR0cHM6Ly9ydXN0LWxhbmcub3JnLw&amp;ntb=1">Rust Language</a></h2>
+          <div class="b_caption"><p>A language empowering everyone.</p></div></li>
+          <li class="b_algo"><h2><a href="https://doc.rust-lang.org/">Rust Docs</a></h2>
+          <p>Documentation for Rust.</p></li>
+        </ol>"#;
+        let hits = parse_bing_html(html, 8);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://rust-lang.org/");
+        assert_eq!(hits[0].title, "Rust Language");
+        assert_eq!(hits[0].snippet, "A language empowering everyone.");
+        assert_eq!(hits[0].source, "bing");
+        assert_eq!(hits[1].url, "https://doc.rust-lang.org/");
+    }
+
+    #[test]
+    fn normalize_url_for_dedupe() {
+        assert_eq!(
+            normalize_url("https://www.Example.com/path/?utm_source=x&b=1#frag"),
+            "https://example.com/path?b=1"
+        );
+        assert_eq!(normalize_url("https://example.com/a/"), "https://example.com/a");
+        assert_eq!(normalize_url("https://example.com/a"), "https://example.com/a");
+    }
+
+    #[test]
+    fn merge_dedupes_and_rewards_agreement() {
+        let hit = |url: &str, title: &str, src: &str| SearchHit {
+            title: title.to_string(),
+            url: url.to_string(),
+            snippet: String::new(),
+            source: src.to_string(),
+        };
+        let merged = merge_hits(
+            vec![
+                vec![hit("https://a.dev/1", "A1", "duckduckgo"), hit("https://shared.dev/x", "S", "duckduckgo")],
+                vec![hit("https://shared.dev/x/", "S2", "bing"), hit("https://b.dev/2", "B2", "bing")],
+            ],
+            10,
+        );
+        // The shared URL (both backends) ranks first and merges sources.
+        assert_eq!(merged[0].url, "https://shared.dev/x");
+        assert_eq!(merged[0].source, "duckduckgo+bing");
+        assert_eq!(merged.len(), 3);
+    }
+
+    #[test]
+    fn entities_decode_numeric_and_nbsp() {
+        assert_eq!(unescape_entities("a &#183; b&nbsp;c &#x27;q&#x27; &#39;x&#39;"), "a · b c 'q' 'x'");
+        assert_eq!(unescape_entities("fish &amp; chips"), "fish & chips");
+    }
+
+    #[test]
+    fn repo_queries_detected() {
+        assert!(query_is_about_repos("github trending repos"));
+        assert!(query_is_about_repos("best rust repositories"));
+        assert!(!query_is_about_repos("thời tiết hôm nay"));
     }
 
     #[tokio::test]

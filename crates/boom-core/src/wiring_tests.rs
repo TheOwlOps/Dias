@@ -22,6 +22,27 @@ fn chitchat_rejects_tasks() {
     // Too long.
     assert!(!is_chitchat(&wrapped(&"x".repeat(200))));
 }
+#[test]
+fn live_data_questions_escalate() {
+    // The exact case a user hit: Chat mode + trending question made
+    // the fast path fabricate a "repo of the day" from stale memory.
+    assert!(needs_live_data(&wrapped("tìm cho tôi repo github hot nhất hôm nay")));
+    assert!(needs_live_data(&wrapped("tin tức hôm nay có gì hot?")));
+    assert!(needs_live_data(&wrapped("thời tiết Hà Nội hôm nay thế nào?")));
+    assert!(needs_live_data(&wrapped("giá vàng hôm nay bao nhiêu?")));
+    assert!(needs_live_data(&wrapped("what is trending on github today?")));
+    assert!(needs_live_data(&wrapped("đọc bài này giúp anh https://example.com/a")));
+}
+
+#[test]
+fn ordinary_chat_stays_fast() {
+    assert!(!needs_live_data(&wrapped("hôm nay tôi hơi buồn")));
+    assert!(!needs_live_data(&wrapped("chào em, khỏe không?")));
+    assert!(!needs_live_data(&wrapped("kể một câu chuyện cười đi")));
+    // Time word but no information-seeking signal → stays fast.
+    assert!(!needs_live_data(&wrapped("hôm nay là thứ mấy nhỉ?")));
+}
+
 use super::*;
 use crate::harness::types::LlmClient as _;
 use crate::harness::types::ToolExecutor as _;
@@ -291,7 +312,7 @@ fn server_registry_lists_real_tools_with_groups() {
     let reg = Arc::new(tools::ToolRegistry::with_builtins());
     let srv = ServerToolRegistry::new(reg);
     let infos = srv.list_tools();
-    assert_eq!(infos.len(), 70);
+    assert_eq!(infos.len(), 71);
     let by_name: std::collections::HashMap<_, _> =
         infos.iter().map(|i| (i.name.as_str(), i)).collect();
     // Every tool registered via with_builtins() must resolve to its
@@ -398,7 +419,7 @@ async fn wired_harness_honors_bot_tool_filter() {
         &tools::ToolRegistry::with_builtins(),
         &req.tools,
     );
-    assert_eq!(schemas.len(), 69);
+    assert_eq!(schemas.len(), 70);
     assert!(!schemas.iter().any(|s| s.name == "date_now"));
 }
 

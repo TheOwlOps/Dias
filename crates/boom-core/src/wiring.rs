@@ -565,6 +565,7 @@ impl WiredHarness {
         if let Some(sys) = &req.system_prompt {
             messages.push(Message::system(sys.clone()));
         }
+        messages.push(Message::system(CHITCHAT_HONESTY_RULE.to_string()));
         // The prompt already contains recent history (history_block).
         messages.push(Message::user(req.prompt.clone()));
         // True token streaming: forward tokens via the progress channel so
@@ -644,9 +645,14 @@ impl WiredHarness {
             ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
         // Fast path: simple chitchat skips the ReAct loop entirely.
         // The composer's mode toggle overrides the heuristic: "chat"
-        // forces the fast path, "cowork" forces the agent loop.
-        let force_fast = req.mode.as_deref() == Some("chat");
-        let force_agent = req.mode.as_deref() == Some("cowork");
+        // forces the fast path, "cowork" forces the agent loop. One
+        // exception: a question that needs LIVE external data (today's
+        // trending repos, news, prices, weather, a URL to read) always
+        // escalates to the agent loop — the fast path has no tools and
+        // would otherwise fabricate an answer from stale memory.
+        let needs_live = needs_live_data(&req.prompt);
+        let force_fast = req.mode.as_deref() == Some("chat") && !needs_live;
+        let force_agent = req.mode.as_deref() == Some("cowork") || needs_live;
         if force_fast || (!force_agent && is_chitchat(&req.prompt)) {
             let result = self.run_chitchat_turn(&adapter, &req).await;
             // Record usage even for the fast path (best-effort).
@@ -803,6 +809,48 @@ fn is_chitchat(prompt: &str) -> bool {
         return false;
     }
     true
+}
+
+/// Second line of defense inside the fast path: never fabricate
+/// current facts when answering without tools.
+const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live internet access in this turn. NEVER invent current facts: today's news or rankings, prices, scores, weather, release dates, or who currently holds a role. If the question needs live data, say plainly — in the user's language — that you cannot check live data in Chat mode and suggest switching to Cowork mode, which can search the web. Only state facts you are confident are stable and timeless.";
+
+/// Does this message need LIVE external data (today's rankings, news,
+/// prices, weather, a page behind a URL)? The chitchat fast path has
+/// no tools, so these must escalate to the full agent loop even when
+/// the composer mode is "chat". Deliberately conservative the other
+/// way: a time word alone ("hôm nay tôi buồn") does NOT escalate — it
+/// also needs an information-seeking signal.
+fn needs_live_data(prompt: &str) -> bool {
+    let text = extract_user_text(prompt);
+    let lower = text.to_lowercase();
+    if lower.contains("http://") || lower.contains("https://") {
+        return true;
+    }
+    const STRONG: &[&str] = &[
+        "trending", "tin tức", "tin tuc", "thời tiết", "thoi tiet", "weather",
+        "tỷ giá", "ty gia", "giá vàng", "gia vang", "giá bitcoin", "gia btc",
+        "xổ số", "xo so", "kết quả bóng đá", "ket qua bong da", "tỉ số", "ti so",
+        "tra cứu", "tra cuu", "tra trên mạng", "tìm trên mạng", "tim tren mang",
+        "search the web", "look up", "hot nhất", "hot nhat",
+    ];
+    if STRONG.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    const TIME: &[&str] = &[
+        "hôm nay", "hom nay", "hiện tại", "hien tai", "hiện nay", "hien nay",
+        "mới nhất", "moi nhat", "tuần này", "tuan nay", "tháng này", "thang nay",
+        "năm nay", "nam nay", "bây giờ", "bay gio", "vừa mới", "vua moi",
+        "gần đây", "gan day", "today", "currently", "right now", "latest",
+        "this week", "this month",
+    ];
+    const SEEK: &[&str] = &[
+        "hot", "nổi bật", "noi bat", "tìm", "tim", "giá", "gia", "repo",
+        "top", "xếp hạng", "xep hang", "tình hình", "tinh hinh", "diễn biến",
+        "dien bien", "có gì", "co gi", "sự kiện", "su kien", "best", "popular",
+        "find", "show me", "what's", "what is",
+    ];
+    TIME.iter().any(|m| lower.contains(m)) && SEEK.iter().any(|m| lower.contains(m))
 }
 
 /// Extract the user's raw text from the wrapped prompt format
