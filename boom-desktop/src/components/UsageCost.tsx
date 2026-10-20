@@ -167,7 +167,7 @@ function PlanUsage() {
           {!collapsed[plan.provider_id] && plan.error ? (
             <p className="text-xs text-[var(--muted)]">{plan.error}</p>
           ) : !collapsed[plan.provider_id] ? (
-            <div className="mt-2 space-y-2.5">
+            <div className="mt-2 space-y-2">
               {plan.windows.map((w) => (
                 <div key={w.key}>
                   <div className="flex items-baseline justify-between text-xs">
@@ -181,7 +181,7 @@ function PlanUsage() {
                       ) : null}
                     </span>
                   </div>
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--surface-2)]">
                     <div
                       className={`h-full rounded-full ${barColor(w.used_percent)}`}
                       style={{ width: `${Math.min(100, Math.max(0, w.used_percent))}%` }}
@@ -189,26 +189,36 @@ function PlanUsage() {
                   </div>
                 </div>
               ))}
-              {(showAllModels[plan.provider_id]
-                ? plan.models
-                : plan.models.slice(0, 5)
-              ).map((m) => (
-                <div key={m.model}>
-                  <div className="flex items-baseline justify-between text-xs">
-                    <span className="font-mono text-[var(--muted)]">{m.model}</span>
-                    <span className="text-[var(--text)]">
-                      {Math.round(m.remaining_percent)}% {t("usage.planRemaining")}
-                    </span>
-                  </div>
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
-                    <div
-                      className={`h-full rounded-full ${barColor(100 - m.remaining_percent)}`}
-                      style={{ width: `${Math.min(100, Math.max(0, m.remaining_percent))}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-              {plan.models.length > 5 && (
+              <div className="grid grid-cols-1 gap-x-4 gap-y-1 min-[560px]:grid-cols-2">
+                {(showAllModels[plan.provider_id]
+                  ? plan.models
+                  : plan.models.slice(0, 8)
+                )
+                  .slice()
+                  .sort((a, b) => a.remaining_percent - b.remaining_percent)
+                  .map((m) => (
+                    <div key={m.model} className="flex items-center gap-2 text-[11px]">
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[var(--muted)]"
+                        title={m.model}
+                      >
+                        {m.model}
+                      </span>
+                      <span className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                        <span
+                          className={`block h-full rounded-full ${barColor(100 - m.remaining_percent)}`}
+                          style={{
+                            width: `${Math.min(100, Math.max(0, m.remaining_percent))}%`,
+                          }}
+                        />
+                      </span>
+                      <span className="w-8 shrink-0 text-right tabular-nums text-[var(--text)]">
+                        {Math.round(m.remaining_percent)}%
+                      </span>
+                    </div>
+                  ))}
+              </div>
+              {plan.models.length > 8 && (
                 <button
                   type="button"
                   onClick={() =>
