@@ -23,13 +23,18 @@
   cursor: default;
 }
 
-/* The blob body — an SVG group; idle/status motion lives here.
+.blob-avatar {
+  transition: filter 0.35s ease;
+}
+
+/* The blob body — an SVG group; status motion lives here.
  * transform-box makes rotate/scale pivot on the shape, and drop-shadow
  * follows the silhouette (not a box). */
 .blob-avatar-body {
   transform-box: fill-box;
   transform-origin: center;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
+  transition: filter 0.35s ease;
 }
 
 .blob-avatar-svg {
@@ -37,24 +42,29 @@
   width: 100%;
   height: 100%;
   overflow: visible;
+  transform-origin: center;
 }
 
 /* Colors come inline from BotAvatar (--blob-bg/--blob-eye/--blob-glow). */
 
 /* --- idle signature motions (one per shape) ---------------------- */
+/* Idle motion runs on the SVG root; status motion runs on the body
+ * group. Two nested layers compose, so switching status never snaps:
+ * the idle layer keeps moving underneath while the status layer
+ * starts/stops. */
 
-.blob-avatar--flower .blob-avatar-body  { animation: blob-breathe 3.2s ease-in-out infinite; }
-.blob-avatar--blob .blob-avatar-body    { animation: blob-jelly 2.8s ease-in-out infinite; }
-.blob-avatar--hat .blob-avatar-body     { animation: blob-nod 3s ease-in-out infinite; }
-.blob-avatar--amoeba .blob-avatar-body  { animation: blob-wiggle 2.6s ease-in-out infinite; }
-.blob-avatar--squircle .blob-avatar-body { animation: blob-sway 3.4s ease-in-out infinite; }
-.blob-avatar--drop .blob-avatar-body    { animation: blob-bob 3s ease-in-out infinite; }
-.blob-avatar--gem .blob-avatar-body      { animation: blob-rock 3.8s ease-in-out infinite; }
-.blob-avatar--star .blob-avatar-body     { animation: blob-puff 4.2s ease-in-out infinite; }
-.blob-avatar--cloud .blob-avatar-body   { animation: blob-sway 3s ease-in-out infinite; }
-.blob-avatar--oval .blob-avatar-body     { animation: blob-breathe 3.6s ease-in-out infinite; }
-.blob-avatar--wave .blob-avatar-body     { animation: blob-wiggle 3.1s ease-in-out infinite; }
-.blob-avatar--puff .blob-avatar-body     { animation: blob-jelly 3.3s ease-in-out infinite; }
+.blob-avatar--flower .blob-avatar-svg { animation: blob-breathe 3.2s ease-in-out infinite; }
+.blob-avatar--blob .blob-avatar-svg { animation: blob-jelly 2.8s ease-in-out infinite; }
+.blob-avatar--hat .blob-avatar-svg { animation: blob-nod 3s ease-in-out infinite; }
+.blob-avatar--amoeba .blob-avatar-svg { animation: blob-wiggle 2.6s ease-in-out infinite; }
+.blob-avatar--squircle .blob-avatar-svg { animation: blob-sway 3.4s ease-in-out infinite; }
+.blob-avatar--drop .blob-avatar-svg { animation: blob-bob 3s ease-in-out infinite; }
+.blob-avatar--gem .blob-avatar-svg { animation: blob-rock 3.8s ease-in-out infinite; }
+.blob-avatar--star .blob-avatar-svg { animation: blob-puff 4.2s ease-in-out infinite; }
+.blob-avatar--cloud .blob-avatar-svg { animation: blob-sway 3s ease-in-out infinite; }
+.blob-avatar--oval .blob-avatar-svg { animation: blob-breathe 3.6s ease-in-out infinite; }
+.blob-avatar--wave .blob-avatar-svg { animation: blob-wiggle 3.1s ease-in-out infinite; }
+.blob-avatar--puff .blob-avatar-svg { animation: blob-jelly 3.3s ease-in-out infinite; }
 
 @keyframes blob-breathe {
   0%, 100% { transform: scale(1); }
@@ -187,12 +197,14 @@
   filter: grayscale(0.92) brightness(0.74);
 }
 .blob-avatar--offline .blob-avatar-body,
+.blob-avatar--offline .blob-avatar-svg,
 .blob-avatar--offline .blob-eye {
   animation: none;
 }
 
 /* Static: no motion at all (animated=false). */
 .blob-avatar--static .blob-avatar-body,
+.blob-avatar--static .blob-avatar-svg,
 .blob-avatar--static .blob-eye {
   animation: none;
 }
@@ -256,9 +268,14 @@
   .blob-avatar,
   .blob-avatar:hover,
   .blob-avatar-body,
+  .blob-avatar-svg,
   .blob-eyes-dart,
   .blob-eye {
     animation: none;
+  }
+  .blob-avatar,
+  .blob-avatar-body {
+    transition: none;
   }
   .blob-eyes-follow {
     transition: none;
