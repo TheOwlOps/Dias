@@ -342,6 +342,11 @@
   max-height: 200px;
 }
 
+/* Never show the native scrollbar inside the pill (it renders as
+   stray up/down arrows); the textarea still scrolls by wheel/touch. */
+.gc-input { scrollbar-width: none; }
+.gc-input::-webkit-scrollbar { display: none; }
+
 .gc-input::placeholder { color: var(--muted); opacity: 0.75; }
 .gc-input:disabled { opacity: 0.6; }
 

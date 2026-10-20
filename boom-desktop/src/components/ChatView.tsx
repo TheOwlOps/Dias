@@ -21,13 +21,13 @@ import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
 import "../styles/grokchat.css";
 import { uid, splitWords, TypingText } from "./chatHelpers";
 
-// CLIENT-SIDE ANIMATION (NOT live token streaming): the backend returns the
-// full reply at once (see API_CONTRACT.md `POST /api/chat`), and this reveals
-// it word-by-word as a typewriter visual effect. The newest word gets the
-// `.typing-word` CSS class (fade/slide in, see ../styles/effects.css) and a
-// blinking `.typing-caret` trails the end until the reveal finishes.
-// True token streaming is a v2 backend item.
-const TYPEWRITER_MS_PER_WORD = 60;
+// TEXT REVEAL: chitchat turns stream real tokens (buffered into one
+// state write per animation frame — see the token branch in `send`);
+// agent (ReAct) replies arrive whole and are revealed word-by-word as
+// a typewriter visual effect driven by requestAnimationFrame with an
+// adaptive pace. The newest word gets the `.typing-word` CSS class
+// (fade/slide in, see ../styles/effects.css) and a blinking
+// `.typing-caret` trails the end until the reveal finishes.
 const NEAR_BOTTOM_PX = 80;
 const MAX_INPUT_PX = 200; // composer auto-resize cap
 const COPY_FEEDBACK_MS = 1500;
@@ -160,6 +160,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   };
   // Tracks the in-progress streaming assistant message for live tokens.
   const streamingId = useRef<string | null>(null);
+  // The id of the message currently receiving live tokens (state twin
+  // of streamingId so the row avatar/bubble can render its live form).
+  const [liveStreamId, setLiveStreamId] = useState<string | null>(null);
+  // Tokens are buffered here and flushed to state once per animation
+  // frame — per-token setState made the stream visibly jumpy.
+  const tokenBuf = useRef("");
+  const tokenRaf = useRef<number | null>(null);
   // Grokbot-style avatar mood: speaking (streaming), working (tools),
   // happy (turn just finished), thinking, online.
   const [avatarMood, setAvatarMood] = useState<"online" | "thinking" | "speaking" | "working" | "happy">("online");
@@ -337,10 +344,25 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       return;
     }
     setRevealedWords(0);
-    const timer = window.setInterval(() => {
-      setRevealedWords((n) => Math.min(n + 1, totalWords));
-    }, TYPEWRITER_MS_PER_WORD);
-    return () => window.clearInterval(timer);
+    // rAF reveal with a fractional position: the pace is gentle at the
+    // tail but accelerates with the backlog, so words land at natural,
+    // uneven intervals (like real streaming) instead of a fixed
+    // one-word-per-60ms metronome, and long replies catch up quickly.
+    let raf = 0;
+    let pos = 0;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const remaining = totalWords - pos;
+      const speed = Math.min(140, 20 + remaining * 1.15); // words/sec
+      pos = Math.min(totalWords, pos + speed * dt);
+      const n = Math.floor(pos);
+      setRevealedWords((prev) => (n === prev ? prev : n));
+      if (pos < totalWords) raf = window.requestAnimationFrame(step);
+    };
+    raf = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(raf);
   }, [typingId, messages]);
 
   useEffect(() => {
@@ -481,6 +503,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       // No separate "thinking" bubble (Grok style).
       const streamId = uid();
       streamingId.current = streamId;
+      setLiveStreamId(streamId);
+      tokenBuf.current = "";
       setMessages((prev) => [...prev, { id: streamId, role: "assistant", text: "", ts: Date.now() }]);
       setPhase("thinking");
       // Thoughts timeline: record each distinct backend phase with its
@@ -500,16 +524,23 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           window.setTimeout(() => setAvatarMood("online"), 1200);
         }
         if (st.phase === "token" && st.detail) {
-          // Append the token to the pre-created streaming message.
+          // Buffer the token; a rAF flush writes the accumulated text
+          // to state at most once per frame, so bursts of tokens grow
+          // the bubble continuously instead of in visible jumps.
           const sid = streamingId.current;
           if (!sid) return;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === sid && m.role === "assistant"
-                ? { ...m, text: m.text + (st.detail ?? "") }
-                : m
-            )
-          );
+          tokenBuf.current += st.detail;
+          if (tokenRaf.current === null) {
+            tokenRaf.current = window.requestAnimationFrame(() => {
+              tokenRaf.current = null;
+              const text = tokenBuf.current;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === sid && m.role === "assistant" ? { ...m, text } : m
+                )
+              );
+            });
+          }
           return;
         }
         setPhase(st.phase);
@@ -540,6 +571,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // If tokens were streamed live, the message already exists —
         // just attach the thoughts metadata instead of duplicating.
         const wasStreaming = streamingId.current !== null;
+        if (tokenRaf.current !== null) {
+          window.cancelAnimationFrame(tokenRaf.current);
+          tokenRaf.current = null;
+        }
         if (wasStreaming) {
           const sid = streamingId.current;
           setMessages((prev) =>
@@ -549,7 +584,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 : m,
             ),
           );
-          setTypingId(sid);
+          setLiveStreamId(null);
+          // No typewriter replay: the reply already streamed in live.
         } else {
           const reply: ChatMessage = {
             id: uid(),
@@ -576,6 +612,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         if (sid) {
           setMessages((prev) => prev.filter((m) => m.id !== sid));
           streamingId.current = null;
+          setLiveStreamId(null);
+          if (tokenRaf.current !== null) {
+            window.cancelAnimationFrame(tokenRaf.current);
+            tokenRaf.current = null;
+          }
         }
         if (isProviderNotConfiguredError(err)) {
           // The backend is up but no AI provider key is configured (HTTP 503
@@ -711,6 +752,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
 
         {messages.map((msg) => {
           const isTyping = msg.id === typingId;
+          const isLive = msg.id === liveStreamId;
           const copied = copiedId === msg.id;
           const isUser = msg.role === "user";
           const ts = formatSmartTime(msg.ts);
@@ -720,16 +762,22 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               {/* Bot avatar on the left (iMessage/Grok style). */}
               {!isUser && (
                 <div className="gc-avatar" aria-hidden="true">
-                  {isTyping ? (
-                    <BoomiAvatar size={34} status="thinking" alt={t("chat.boomiTypingAlt")} />
-                  ) : activeBot ? (
+                  {activeBot ? (
                     <BotAvatar
                       botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
                       name={activeBot.name}
                       emoji={activeBot.avatar_emoji}
                       size={34}
-                      status={isTyping ? (avatarMood === "speaking" ? "streaming" : avatarMood) : "online"}
+                      status={
+                        isLive || isTyping
+                          ? avatarMood === "speaking"
+                            ? "streaming"
+                            : avatarMood
+                          : "online"
+                      }
                     />
+                  ) : isTyping || isLive ? (
+                    <BoomiAvatar size={34} status="thinking" alt={t("chat.boomiTypingAlt")} />
                   ) : (
                     <BoomiAvatar size={34} alt={t("chat.boomiAvatarAlt")} />
                   )}
@@ -743,6 +791,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
                   {isTyping ? (
                     <TypingText text={msg.text} wordsShown={revealedWords} />
+                  ) : isLive ? (
+                    <TypingText text={msg.text} wordsShown={Number.MAX_SAFE_INTEGER} />
                   ) : (
                     <MessageBubble message={msg} />
                   )}

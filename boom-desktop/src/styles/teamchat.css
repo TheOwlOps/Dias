@@ -266,6 +266,10 @@
   flex-shrink: 0;
 }
 
+/* Same rule as the 1:1 composer: no native scrollbar in the pill. */
+.tc-input { scrollbar-width: none; }
+.tc-input::-webkit-scrollbar { display: none; }
+
 .tc-input {
   flex: 1;
   min-width: 0;

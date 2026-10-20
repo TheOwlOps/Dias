@@ -325,8 +325,26 @@ export function BotAvatar({
   const bodyColor = botColor(botId, color);
   const ref = useRef<HTMLSpanElement>(null);
 
+  // Every live status gets its OWN motion layer (BotAvatar.css). The
+  // old mapping only honored "thinking" and silently fell back to the
+  // idle variant motion for working/streaming/speaking/waiting/
+  // blocked/happy — the avatar looked frozen while the bot searched
+  // or streamed.
+  const STATUS_MOTIONS: ReadonlySet<string> = new Set([
+    "thinking",
+    "working",
+    "waiting",
+    "blocked",
+    "streaming",
+    "speaking",
+    "happy",
+  ]);
   const motion =
-    !animated || status === "offline" ? "static" : status === "thinking" ? "thinking" : variant;
+    !animated || status === "offline"
+      ? "static"
+      : STATUS_MOTIONS.has(status)
+        ? status
+        : variant;
 
   const cls = [
     "blob-avatar",
