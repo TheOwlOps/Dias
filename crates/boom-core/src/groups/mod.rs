@@ -23,6 +23,7 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
+pub mod bot_factory;
 pub mod dm;
 
 /// One parsed delegation directive.
@@ -189,6 +190,10 @@ pub fn specialist_group_prompt(
          SINGLE OWNER PRINCIPLE (xAI): ask for a single owner at each stage. \
          Too many parallel handoffs create duplicate work and noisy updates — \
          delegate to ONE specialist per subtask, not several at once.\n\
+         \n\
+         NEW SPECIALIST (tool `create_bot`): if a subtask needs a long-lived owner whose \
+         specialty NO current teammate has, create a focused bot for it instead of forcing \
+         a bad fit (one primary job, unique name; do not create bots for one-off subtasks).\n\
          \n\
          PRIVATE DM (tool `dm_bot`): when you genuinely need a teammate's expertise \
          and the handoff itself doesn't need to be visible, call `dm_bot` instead of a \

@@ -538,3 +538,85 @@ async fn message_bot_429_when_agent_busy() {
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
 }
+// ---------------------------------------------------------------------------
+// create_bot factory executor
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn factory_creates_real_bot_and_joins_group() {
+    use crate::groups::bot_factory::{
+        BotFactoryContext, BotFactoryExecutor, CreateBotRequest,
+    };
+    use crate::server::routes::bots::StorageBotFactory;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let factory = StorageBotFactory::new(state.clone());
+    let ctx = BotFactoryContext {
+        executor: Arc::new(StorageBotFactory::new(state.clone())),
+        group_id: Some(gid.clone()),
+        requester_bot_id: b1.clone(),
+        requester_bot_name: "One".to_string(),
+    };
+    let created = factory
+        .create_bot(
+            &ctx,
+            &CreateBotRequest {
+                name: "Scout".to_string(),
+                job: "Track competitor pricing pages daily and flag changes".to_string(),
+                avatar_variant: Some("star".to_string()),
+                avatar_color: None,
+                add_to_group: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.name, "Scout");
+    assert!(created.added_to_group);
+    let stored = state.storage.get_bot(&created.id).unwrap();
+    assert_eq!(stored.avatar_variant.as_deref(), Some("star"));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    assert!(group.bot_ids.contains(&created.id));
+}
+
+#[tokio::test]
+async fn factory_rejects_duplicate_name_and_vague_job() {
+    use crate::groups::bot_factory::{
+        BotFactoryContext, BotFactoryExecutor, CreateBotRequest,
+    };
+    use crate::server::routes::bots::StorageBotFactory;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let factory = StorageBotFactory::new(state.clone());
+    let ctx = BotFactoryContext {
+        executor: Arc::new(StorageBotFactory::new(state.clone())),
+        group_id: Some(gid),
+        requester_bot_id: b1,
+        requester_bot_name: "One".to_string(),
+    };
+    let dup = factory
+        .create_bot(
+            &ctx,
+            &CreateBotRequest {
+                name: "one".to_string(),
+                job: "A perfectly long enough job description here".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                add_to_group: false,
+            },
+        )
+        .await;
+    assert!(dup.unwrap_err().contains("already exists"));
+    let vague = factory
+        .create_bot(
+            &ctx,
+            &CreateBotRequest {
+                name: "Fresh".to_string(),
+                job: "help out".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                add_to_group: false,
+            },
+        )
+        .await;
+    assert!(vague.unwrap_err().contains("too vague"));
+}

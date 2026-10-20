@@ -273,7 +273,11 @@ pub async fn message_bot(
             _ => None,
         },
     };
-    let result = state.harness.run_turn(req).await.map_err(|e| match e {
+    let result = with_bot_factory_scope(&state, None, &bot.id, &bot.name, async {
+        state.harness.run_turn(req).await
+    })
+    .await
+    .map_err(|e| match e {
         TurnError::NotConfigured => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             NOT_CONFIGURED_MESSAGE,
@@ -326,4 +330,120 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
     }
     out.push_str("\n---\n\n");
     out
+}
+
+// ---------------------------------------------------------------------------
+// create_bot tool support (Grok Bot parity: bots can create a focused
+// new bot when a job needs a long-lived owner). The executor + scope
+// helper live here; group turns nest this scope inside their DM scope.
+// ---------------------------------------------------------------------------
+
+use crate::groups::bot_factory::{
+    BotFactoryContext, BotFactoryExecutor, CreateBotRequest, CreatedBot, BOT_FACTORY_CONTEXT,
+};
+
+pub struct StorageBotFactory {
+    state: AppState,
+}
+
+impl StorageBotFactory {
+    pub(crate) fn new(state: AppState) -> Self {
+        Self { state }
+    }
+
+}
+
+#[async_trait::async_trait]
+impl BotFactoryExecutor for StorageBotFactory {
+    async fn create_bot(
+        &self,
+        ctx: &BotFactoryContext,
+        req: &CreateBotRequest,
+    ) -> Result<CreatedBot, String> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err("name is required".to_string());
+        }
+        let job = req.job.trim();
+        if job.chars().count() < 20 {
+            return Err(
+                "job is too vague — describe the new bot's one primary job in at least 20 characters"
+                    .to_string(),
+            );
+        }
+        // Bots are addressed by @name in groups; a duplicate name would
+        // make routing ambiguous, so names must be unique.
+        if self
+            .state
+            .storage
+            .list_bots()
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!(
+                "a bot named '{name}' already exists — pick a different name"
+            ));
+        }
+        let avatar_variant = normalize_avatar_variant(req.avatar_variant.as_deref())?;
+        let avatar_color = normalize_avatar_color(req.avatar_color.as_deref())?;
+        let bot = self
+            .state
+            .storage
+            .create_bot(NewBot {
+                name: name.to_string(),
+                description: job.to_string(),
+                system_prompt: format!(
+                    "You are {name}. Your one primary job: {job}\n\
+                     Stay within that role; hand other work back to the team."
+                ),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant,
+                avatar_color,
+                allowed_tools: None,
+                denied_tools: None,
+                channel_bindings: None,
+                skill_names: Vec::new(),
+                provider_id: None,
+                model: None,
+            })
+            .map_err(|e| format!("could not create the bot: {e:?}"))?;
+        let mut added_to_group = false;
+        if req.add_to_group {
+            if let Some(gid) = &ctx.group_id {
+                if let Some(group) = self.state.storage.get_bot_group(gid) {
+                    if group.bot_ids.len() < super::bot_groups::GROUP_MAX_BOTS {
+                        added_to_group =
+                            self.state.storage.add_bot_to_group(gid, &bot.id).is_ok();
+                    }
+                }
+            }
+        }
+        Ok(CreatedBot {
+            id: bot.id,
+            name: bot.name,
+            added_to_group,
+        })
+    }
+}
+
+/// Run `f` with the bot-factory context set for this turn, so the
+/// `create_bot` tool can reach the store. Used by 1:1 bot turns here
+/// and by group turns in `bot_groups.rs`.
+pub(crate) async fn with_bot_factory_scope<F, T>(
+    state: &AppState,
+    group_id: Option<String>,
+    requester_bot_id: &str,
+    requester_bot_name: &str,
+    f: F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let ctx = BotFactoryContext {
+        executor: std::sync::Arc::new(StorageBotFactory::new(state.clone())),
+        group_id,
+        requester_bot_id: requester_bot_id.to_string(),
+        requester_bot_name: requester_bot_name.to_string(),
+    };
+    BOT_FACTORY_CONTEXT.scope(ctx, f).await
 }

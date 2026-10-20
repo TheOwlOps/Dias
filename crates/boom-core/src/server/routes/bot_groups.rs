@@ -506,7 +506,19 @@ where
         reply_to_msg_id,
         executor,
     };
-    DM_CONTEXT.scope(ctx, f).await
+    let group_id = group.id.clone();
+    DM_CONTEXT
+        .scope(
+            ctx,
+            super::bots::with_bot_factory_scope(
+                state,
+                Some(group_id),
+                from_bot_id,
+                from_bot_name,
+                f,
+            ),
+        )
+        .await
 }
 
 /// Invoke a handoff target: run the specialist's turn on `task`, persist
