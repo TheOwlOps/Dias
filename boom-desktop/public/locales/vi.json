@@ -171,7 +171,8 @@
       "providers": "Providers",
       "skills": "Kỹ năng",
       "tools": "Công cụ",
-      "usage": "Chi phí"
+      "usage": "Chi phí",
+      "plugins": "Plugins"
     },
     "title": "Cài đặt",
     "noSectionsMatch": "Không có mục nào khớp",

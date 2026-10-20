@@ -171,7 +171,8 @@
       "providers": "提供商",
       "skills": "技能",
       "tools": "工具",
-      "usage": "费用"
+      "usage": "费用",
+      "plugins": "插件"
     },
     "title": "设置",
     "noSectionsMatch": "没有匹配的设置项",

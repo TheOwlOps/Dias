@@ -171,7 +171,8 @@
       "providers": "Providers",
       "skills": "Skills",
       "tools": "Tools",
-      "usage": "Usage"
+      "usage": "Usage",
+      "plugins": "Plugins"
     },
     "title": "Settings",
     "noSectionsMatch": "No sections match",

@@ -43,6 +43,7 @@ import ToolManager from "./ToolManager";
 import { useLanguage } from "../lib/language";
 
 export type SettingsSection =
+  | "plugins"
   | "providers"
   | "appearance"
   | "notifications"
@@ -57,12 +58,11 @@ const SECTIONS: Array<{
   icon: LucideIcon;
   keywords: string[];
 }> = [
-  { id: "providers", icon: Plug, keywords: ["provider", "api key", "model", "llm", "openai", "anthropic"] },
+  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "channel", "telegram", "discord", "zalo"] },
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
   { id: "activity", icon: Activity, keywords: ["activity", "event", "history"] },
-  { id: "tools", icon: Wrench, keywords: ["tool", "function", "channel", "telegram", "discord", "zalo"] },
   { id: "skills", icon: Sparkles, keywords: ["skill", "capability"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
 ];
@@ -115,7 +115,10 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
       )
     : SECTIONS;
 
-  const activeLabel = sectionLabel(t, section);
+  const activeLabel =
+    section === "plugins" || section === "providers" || section === "tools"
+      ? t("settings.sections.plugins")
+      : sectionLabel(t, section);
 
   return (
     <div
@@ -149,14 +152,18 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             </div>
           </div>
           <nav aria-label={t("settings.title")} className="flex-1 overflow-y-auto p-2">
-            {filtered.map(({ id, icon: Icon }) => (
+            {filtered.map(({ id, icon: Icon }) => {
+              const isActive =
+                section === id ||
+                (id === "plugins" && (section === "providers" || section === "tools"));
+              return (
               <button
                 key={id}
                 type="button"
                 onClick={() => setSection(id)}
-                aria-current={section === id ? "page" : undefined}
+                aria-current={isActive ? "page" : undefined}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                  section === id
+                  isActive
                     ? "bg-[var(--surface-2)] text-[var(--text)]"
                     : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
                 }`}
@@ -164,7 +171,8 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
                 <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {sectionLabel(t, id)}
               </button>
-            ))}
+              );
+            })}
             {filtered.length === 0 && (
               <p className="px-3 py-4 text-sm text-[var(--muted)]">
                 {t("settings.noSectionsMatch")} “{search}”.
@@ -201,16 +209,66 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             </button>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            {(section === "providers" || section === "appearance" || section === "notifications" || section === "about") && (
+            {(section === "appearance" || section === "notifications" || section === "about") && (
               <SettingsPage section={section} />
             )}
+            {(section === "plugins" || section === "providers" || section === "tools") && (
+              <PluginsPage
+                key={section}
+                initialTab={section === "tools" ? "tools" : "providers"}
+              />
+            )}
             {section === "activity" && <ActivityFeed />}
-            {section === "tools" && <ToolManager />}
             {section === "skills" && <SkillList />}
             {section === "usage" && <UsageCost />}
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+type PluginTab = "providers" | "tools";
+
+/**
+ * Plugins — one home for model providers and tools/MCP. Providers and
+ * Tools used to be two separate Settings sections; they are two faces
+ * of "what extends the model", so they now live under one Plugins
+ * entry with a compact segmented switch.
+ */
+function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
+  const { t } = useLanguage();
+  const [tab, setTab] = useState<PluginTab>(initialTab);
+  return (
+    <div className="space-y-4">
+      <div
+        className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
+        role="tablist"
+        aria-label={t("settings.sections.plugins")}
+      >
+        {(
+          [
+            { id: "providers", label: t("settings.sections.providers") },
+            { id: "tools", label: t("settings.sections.tools") },
+          ] as Array<{ id: PluginTab; label: string }>
+        ).map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              tab === id
+                ? "bg-[var(--surface-2)] text-[var(--text)]"
+                : "text-[var(--muted)] hover:text-[var(--text)]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "providers" ? <SettingsPage section="providers" /> : <ToolManager />}
     </div>
   );
 }
