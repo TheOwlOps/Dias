@@ -125,6 +125,44 @@ pub async fn get_bot(
 
 /// `PUT /api/bots/{id}` — partial update → 200 `{ok: true, bot}`.
 /// Unknown fields are ignored; missing bot → 404.
+/// GET /api/bots/{id}/memory — the bot's long-term memory facts,
+/// so the user can see what the bot remembers about them.
+pub async fn get_bot_memory(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&id).is_none() {
+        return Err(ApiError::not_found(format!("unknown bot: {id}")));
+    }
+    let facts: Vec<Value> = crate::tools::memory::facts_for(&id)
+        .iter()
+        .map(|f| serde_json::json!({ "id": f.id, "text": f.text, "created_at": f.created_at }))
+        .collect();
+    Ok(Json(serde_json::json!({
+        "bot_id": id,
+        "count": facts.len(),
+        "facts": facts,
+    })))
+}
+
+/// DELETE /api/bots/{id}/memory/{fact_id} — forget one fact.
+pub async fn delete_bot_memory_fact(
+    State(state): State<AppState>,
+    Path((id, fact_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot(&id).is_none() {
+        return Err(ApiError::not_found(format!("unknown bot: {id}")));
+    }
+    match crate::tools::memory::remove_fact(&id, &fact_id) {
+        Ok(true) => Ok(Json(serde_json::json!({ "ok": true, "removed": true }))),
+        Ok(false) => Err(ApiError::not_found(format!("unknown fact: {fact_id}"))),
+        Err(e) => Err(ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            e.to_string(),
+        )),
+    }
+}
+
 pub async fn update_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,

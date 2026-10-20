@@ -177,6 +177,14 @@ pub(crate) fn resolve_bot_context(
         (base, None) => base,
         (None, Some(guides)) => Some(guides),
     };
+    // Long-term memory: the bot's saved facts ride along in every
+    // turn's context, so remembering actually changes future replies.
+    let memory_block = crate::tools::memory::memory_prompt_block(bot_id)
+        .unwrap_or_else(|| crate::tools::memory::MEMORY_EMPTY_HINT.to_string());
+    let system_prompt = match system_prompt {
+        Some(base) => Some(format!("{base}\n\n{memory_block}")),
+        None => Some(memory_block),
+    };
     Ok((system_prompt, tools))
 }
 

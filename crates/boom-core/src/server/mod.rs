@@ -415,6 +415,11 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
                 .delete(bots::delete_bot),
         )
         .route("/api/bots/{id}/message", post(bots::message_bot))
+        .route("/api/bots/{id}/memory", get(bots::get_bot_memory))
+        .route(
+            "/api/bots/{id}/memory/{fact_id}",
+            axum::routing::delete(bots::delete_bot_memory_fact),
+        )
         .route(
             "/api/bot-templates",
             get(bot_templates::list_bot_templates),
