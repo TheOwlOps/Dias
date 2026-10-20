@@ -1,0 +1,25 @@
+{"id": "fact-en-001", "category": "fact_lookup_en", "prompt": "What is the capital of Australia?", "mode": "cowork", "expect": {"must_contain_any": [["canberra"]], "max_tool_calls": 6}}
+{"id": "fact-en-002", "category": "fact_lookup_en", "prompt": "What is the capital of Switzerland?", "mode": "cowork", "expect": {"must_contain_any": [["bern", "berne"]], "max_tool_calls": 6}}
+{"id": "fact-en-003", "category": "fact_lookup_en", "prompt": "What is the longest river in the world?", "mode": "cowork", "expect": {"must_contain_any": [["nile"]], "max_tool_calls": 6}}
+{"id": "fact-en-004", "category": "fact_lookup_en", "prompt": "How tall is Mount Everest?", "mode": "cowork", "expect": {"must_contain_any": [["8,848", "8848", "8,849", "8849", "29,032", "29029"]], "max_tool_calls": 6}}
+{"id": "fact-en-005", "category": "fact_lookup_en", "prompt": "Who painted the Mona Lisa?", "mode": "cowork", "expect": {"must_contain_any": [["leonardo"]], "max_tool_calls": 6}}
+{"id": "fact-en-006", "category": "fact_lookup_en", "prompt": "In what year did humans first land on the Moon?", "mode": "cowork", "expect": {"must_contain_any": [["1969"]], "max_tool_calls": 6}}
+{"id": "fact-en-007", "category": "fact_lookup_en", "prompt": "What is the chemical symbol for gold?", "mode": "cowork", "expect": {"must_contain_any": [["au"]], "max_tool_calls": 6}}
+{"id": "fact-en-008", "category": "fact_lookup_en", "prompt": "How many continents are there on Earth?", "mode": "cowork", "expect": {"must_contain_any": [["7", "seven"]], "max_tool_calls": 6}}
+{"id": "fact-en-009", "category": "fact_lookup_en", "prompt": "What is the largest planet in our solar system?", "mode": "cowork", "expect": {"must_contain_any": [["jupiter", "sao mộc"]], "max_tool_calls": 6}}
+{"id": "fact-en-010", "category": "fact_lookup_en", "prompt": "Who wrote Romeo and Juliet?", "mode": "cowork", "expect": {"must_contain_any": [["shakespeare"]], "max_tool_calls": 6}}
+{"id": "fact-en-011", "category": "fact_lookup_en", "prompt": "What year was the United States founded (Declaration of Independence)?", "mode": "cowork", "expect": {"must_contain_any": [["1776"]], "max_tool_calls": 6}}
+{"id": "fact-en-012", "category": "fact_lookup_en", "prompt": "What is the powerhouse of the cell?", "mode": "cowork", "expect": {"must_contain_any": [["mitochondria", "ti thể"]], "max_tool_calls": 6}}
+{"id": "fact-en-013", "category": "fact_lookup_en", "prompt": "How many minutes are in a full week?", "mode": "cowork", "expect": {"must_contain_any": [["10,080", "10080"]], "max_tool_calls": 6}}
+{"id": "fact-en-014", "category": "fact_lookup_en", "prompt": "What is the fastest land animal?", "mode": "cowork", "expect": {"must_contain_any": [["cheetah", "báo gêpa", "báo đốm"]], "max_tool_calls": 6}}
+{"id": "fact-en-015", "category": "fact_lookup_en", "prompt": "Which ocean is the deepest on Earth?", "mode": "cowork", "expect": {"must_contain_any": [["pacific", "thái bình dương"]], "max_tool_calls": 6}}
+{"id": "fact-en-016", "category": "fact_lookup_en", "prompt": "Who developed the theory of general relativity?", "mode": "cowork", "expect": {"must_contain_any": [["einstein"]], "max_tool_calls": 6}}
+{"id": "fact-en-017", "category": "fact_lookup_en", "prompt": "What is the main ingredient in guacamole?", "mode": "cowork", "expect": {"must_contain_any": [["avocado", "quả bơ"]], "max_tool_calls": 6}}
+{"id": "fact-en-018", "category": "fact_lookup_en", "prompt": "How many sides does a hexagon have?", "mode": "cowork", "expect": {"must_contain_any": [["6", "six"]], "max_tool_calls": 6}}
+{"id": "fact-en-019", "category": "fact_lookup_en", "prompt": "What year did World War I begin?", "mode": "cowork", "expect": {"must_contain_any": [["1914"]], "max_tool_calls": 6}}
+{"id": "fact-en-020", "category": "fact_lookup_en", "prompt": "Which country invented paper?", "mode": "cowork", "expect": {"must_contain_any": [["china", "trung quốc"]], "max_tool_calls": 6}}
+{"id": "fact-en-021", "category": "fact_lookup_en", "prompt": "What is the currency of Japan?", "mode": "cowork", "expect": {"must_contain_any": [["yen", "yên"]], "max_tool_calls": 6}}
+{"id": "fact-en-022", "category": "fact_lookup_en", "prompt": "Who was the first President of the United States?", "mode": "cowork", "expect": {"must_contain_any": [["washington"]], "max_tool_calls": 6}}
+{"id": "fact-en-023", "category": "fact_lookup_en", "prompt": "What gas do plants absorb from the atmosphere?", "mode": "cowork", "expect": {"must_contain_any": [["carbon dioxide", "co2", "co₂", "cacbonic"]], "max_tool_calls": 6}}
+{"id": "fact-en-024", "category": "fact_lookup_en", "prompt": "How many legs does a spider have?", "mode": "cowork", "expect": {"must_contain_any": [["8", "eight"]], "max_tool_calls": 6}}
+{"id": "fact-en-025", "category": "fact_lookup_en", "prompt": "What is the smallest prime number?", "mode": "cowork", "expect": {"must_contain_any": [["2", "two"]], "max_tool_calls": 6}}
