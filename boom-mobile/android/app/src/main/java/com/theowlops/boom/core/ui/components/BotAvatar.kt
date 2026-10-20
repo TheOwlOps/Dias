@@ -19,11 +19,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -174,6 +177,9 @@ fun BotAvatar(
     // Thinking: eyes dart side to side.
     val dart by transition.animateFloat(-1f, 1f,
         infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse), "dart")
+    // Idle: slow eye drift — the avatar looks around on its own.
+    val drift by transition.animateFloat(-1f, 1f,
+        infiniteRepeatable(tween(4600, easing = FastOutSlowInEasing), RepeatMode.Reverse), "drift")
 
     // Resolve one transform from variant + status.
     var scaleX = 1f
@@ -202,12 +208,13 @@ fun BotAvatar(
         }
     }
     val eyeDartDp = if (animated && status == BotAvatarStatus.THINKING) 4f * dart else 0f
+    val eyeDriftDp = if (animated && status == BotAvatarStatus.IDLE) 1.5f * drift else 0f
     val eyeBlink = if (animated) blink else 1f
 
     // Dp → px factors, computed once outside the draw scope.
     val transXPx = with(density) { transXDp.dp.toPx() }
     val transYPx = with(density) { transYDp.dp.toPx() }
-    val eyeDartPx = with(density) { eyeDartDp.dp.toPx() }
+    val eyeDartPx = with(density) { eyeDartDp.dp.toPx() } + with(density) { eyeDriftDp.dp.toPx() }
 
     Box(
         modifier = modifier
@@ -239,97 +246,120 @@ fun BotAvatar(
             val u = r / 32f
             fun px(x: Float) = c.x + (x - 32f) * u
             fun py(y: Float) = c.y + (y - 32f) * u
-            fun bodyCircle(cx: Float, cy: Float, rad: Float) =
-                drawCircle(color = bodyColor, radius = rad * u, center = Offset(px(cx), py(cy)))
-            fun bodyOval(cx: Float, cy: Float, rx: Float, ry: Float) =
-                drawOval(color = bodyColor, topLeft = Offset(px(cx) - rx * u, py(cy) - ry * u),
-                    size = Size(rx * 2f * u, ry * 2f * u))
-            fun bodyRoundRect(x: Float, y: Float, w: Float, h: Float, rad: Float) =
-                drawRoundRect(color = bodyColor, topLeft = Offset(px(x), py(y)),
-                    size = Size(w * u, h * u), cornerRadius = CornerRadius(rad * u))
-            // Body silhouettes (64x64 viewBox), mirroring desktop SHAPES.
+            fun Path.addBodyOval(cx: Float, cy: Float, rx: Float, ry: Float) =
+                addOval(Offset(px(cx) - rx * u, py(cy) - ry * u), Size(rx * 2f * u, ry * 2f * u))
+            fun Path.addBodyRoundRect(x: Float, y: Float, w: Float, h: Float, rad: Float) =
+                addRoundRect(RoundRect(Offset(px(x), py(y)), Size(w * u, h * u), CornerRadius(rad * u)))
+
+            // Body silhouette as ONE path (fill + gloss clip share it),
+            // mirroring the desktop SHAPES.
+            val shape = Path()
             when (variant) {
-                BotAvatarVariant.FLOWER -> {
+                BotAvatarVariant.FLOWER -> with(shape) {
                     val petals = listOf(32f to 19.5f, 42.8f to 25.8f, 42.8f to 38.2f,
                         32f to 44.5f, 21.2f to 38.2f, 21.2f to 25.8f)
-                    for ((x, y) in petals) bodyCircle(x, y, 10.5f)
-                    bodyCircle(32f, 32f, 12.5f)
+                    for ((x, y) in petals) addBodyOval(x, y, 10.5f, 10.5f)
+                    addBodyOval(32f, 32f, 12.5f, 12.5f)
                 }
-                BotAvatarVariant.BLOB -> {
-                    bodyOval(32f, 34f, 19f, 17f)
-                    bodyCircle(20f, 24f, 9f)
-                    bodyCircle(44f, 25f, 8f)
+                BotAvatarVariant.BLOB -> with(shape) {
+                    addBodyOval(32f, 34f, 19f, 17f)
+                    addBodyOval(20f, 24f, 9f, 9f)
+                    addBodyOval(44f, 25f, 8f, 8f)
                 }
-                BotAvatarVariant.HAT -> {
-                    bodyRoundRect(15f, 9f, 34f, 24f, 11f)
-                    bodyOval(32f, 43f, 17f, 13f)
+                BotAvatarVariant.HAT -> with(shape) {
+                    addBodyRoundRect(15f, 9f, 34f, 24f, 11f)
+                    addBodyOval(32f, 43f, 17f, 13f)
                 }
-                BotAvatarVariant.AMOEBA -> {
-                    bodyCircle(24f, 28f, 13f)
-                    bodyCircle(38f, 25f, 11f)
-                    bodyCircle(31f, 42f, 12f)
-                    bodyCircle(43f, 40f, 9f)
-                    bodyCircle(19f, 41f, 8f)
+                BotAvatarVariant.AMOEBA -> with(shape) {
+                    addBodyOval(24f, 28f, 13f, 13f)
+                    addBodyOval(38f, 25f, 11f, 11f)
+                    addBodyOval(31f, 42f, 12f, 12f)
+                    addBodyOval(43f, 40f, 9f, 9f)
+                    addBodyOval(19f, 41f, 8f, 8f)
                 }
-                BotAvatarVariant.SQUIRCLE -> bodyRoundRect(10f, 10f, 44f, 44f, 15f)
-                BotAvatarVariant.DROP -> {
-                    val p = Path().apply {
-                        moveTo(px(32f), py(5f))
-                        cubicTo(px(40f), py(16f), px(52f), py(30f), px(52f), py(41f))
-                        cubicTo(px(52f), py(52f), px(43f), py(59f), px(32f), py(59f))
-                        cubicTo(px(21f), py(59f), px(12f), py(52f), px(12f), py(41f))
-                        cubicTo(px(12f), py(30f), px(24f), py(16f), px(32f), py(5f))
-                        close()
-                    }
-                    drawPath(path = p, color = bodyColor)
+                BotAvatarVariant.SQUIRCLE -> shape.addBodyRoundRect(10f, 10f, 44f, 44f, 15f)
+                BotAvatarVariant.DROP -> with(shape) {
+                    moveTo(px(32f), py(5f))
+                    cubicTo(px(40f), py(16f), px(52f), py(30f), px(52f), py(41f))
+                    cubicTo(px(52f), py(52f), px(43f), py(59f), px(32f), py(59f))
+                    cubicTo(px(21f), py(59f), px(12f), py(52f), px(12f), py(41f))
+                    cubicTo(px(12f), py(30f), px(24f), py(16f), px(32f), py(5f))
+                    close()
                 }
-                BotAvatarVariant.GEM -> {
-                    val p = Path().apply {
-                        moveTo(px(32f), py(8f))
-                        lineTo(px(49f), py(24f))
-                        lineTo(px(41f), py(54f))
-                        lineTo(px(23f), py(54f))
-                        lineTo(px(15f), py(24f))
-                        close()
-                    }
-                    drawPath(path = p, color = bodyColor,
-                        style = Stroke(width = 7f * u, join = StrokeJoin.Round))
-                    drawPath(path = p, color = bodyColor)
+                BotAvatarVariant.GEM -> with(shape) {
+                    moveTo(px(32f), py(10f))
+                    lineTo(px(47f), py(24f))
+                    lineTo(px(40f), py(52f))
+                    lineTo(px(24f), py(52f))
+                    lineTo(px(17f), py(24f))
+                    close()
                 }
-                BotAvatarVariant.STAR -> {
-                    val p = Path().apply {
-                        moveTo(px(32f), py(7f))
-                        lineTo(px(39f), py(20f)); lineTo(px(53f), py(13f))
-                        lineTo(px(46.5f), py(27f)); lineTo(px(60f), py(32f))
-                        lineTo(px(46.5f), py(37f)); lineTo(px(53f), py(51f))
-                        lineTo(px(39f), py(44f)); lineTo(px(32f), py(57f))
-                        lineTo(px(25f), py(44f)); lineTo(px(11f), py(51f))
-                        lineTo(px(17.5f), py(37f)); lineTo(px(4f), py(32f))
-                        lineTo(px(17.5f), py(27f)); lineTo(px(11f), py(13f))
-                        lineTo(px(25f), py(20f)); close()
-                    }
-                    drawPath(path = p, color = bodyColor,
-                        style = Stroke(width = 6f * u, join = StrokeJoin.Round))
-                    drawPath(path = p, color = bodyColor)
+                BotAvatarVariant.STAR -> with(shape) {
+                    moveTo(px(32f), py(9f))
+                    lineTo(px(38f), py(21f)); lineTo(px(51f), py(15f))
+                    lineTo(px(45f), py(27.5f)); lineTo(px(58f), py(32f))
+                    lineTo(px(45f), py(36.5f)); lineTo(px(51f), py(49f))
+                    lineTo(px(38f), py(43f)); lineTo(px(32f), py(55f))
+                    lineTo(px(26f), py(43f)); lineTo(px(13f), py(49f))
+                    lineTo(px(19f), py(36.5f)); lineTo(px(6f), py(32f))
+                    lineTo(px(19f), py(27.5f)); lineTo(px(13f), py(15f))
+                    lineTo(px(26f), py(21f)); close()
                 }
-                BotAvatarVariant.CLOUD -> {
-                    bodyCircle(22f, 37f, 10f)
-                    bodyCircle(34f, 28f, 13f)
-                    bodyCircle(46f, 37f, 9f)
-                    bodyRoundRect(13f, 34f, 40f, 13f, 6f)
+                BotAvatarVariant.CLOUD -> with(shape) {
+                    addBodyOval(22f, 37f, 10f, 10f)
+                    addBodyOval(34f, 28f, 13f, 13f)
+                    addBodyOval(46f, 37f, 9f, 9f)
+                    addBodyRoundRect(13f, 34f, 40f, 13f, 6f)
                 }
-                BotAvatarVariant.OVAL -> bodyOval(32f, 32f, 16f, 23f)
-                BotAvatarVariant.WAVE -> {
-                    bodyOval(32f, 34f, 20f, 16f)
-                    bodyCircle(14f, 29f, 7f)
-                    bodyCircle(50f, 39f, 7f)
+                BotAvatarVariant.OVAL -> shape.addBodyOval(32f, 32f, 16f, 23f)
+                BotAvatarVariant.WAVE -> with(shape) {
+                    addBodyOval(32f, 34f, 20f, 16f)
+                    addBodyOval(14f, 29f, 7f, 7f)
+                    addBodyOval(50f, 39f, 7f, 7f)
                 }
-                BotAvatarVariant.PUFF -> {
-                    bodyOval(32f, 37f, 23f, 15f)
-                    bodyCircle(20f, 27f, 8f)
-                    bodyCircle(32f, 23f, 9f)
-                    bodyCircle(44f, 27f, 8f)
+                BotAvatarVariant.PUFF -> with(shape) {
+                    addBodyOval(32f, 37f, 23f, 15f)
+                    addBodyOval(20f, 27f, 8f, 8f)
+                    addBodyOval(32f, 23f, 9f, 9f)
+                    addBodyOval(44f, 27f, 8f, 8f)
                 }
+            }
+
+            // 3D paint: radial gradient (light top-left -> base -> darker
+            // rim), like the desktop avatar.
+            fun shadeOf(col: Color, amt: Float): Color = if (amt >= 0f) Color(
+                red = col.red + (1f - col.red) * amt,
+                green = col.green + (1f - col.green) * amt,
+                blue = col.blue + (1f - col.blue) * amt,
+                alpha = 1f,
+            ) else Color(
+                red = col.red * (1f + amt),
+                green = col.green * (1f + amt),
+                blue = col.blue * (1f + amt),
+                alpha = 1f,
+            )
+            drawPath(
+                path = shape,
+                brush = Brush.radialGradient(
+                    colors = listOf(shadeOf(bodyColor, 0.42f), bodyColor, shadeOf(bodyColor, -0.22f)),
+                    center = Offset(px(24f), py(20f)),
+                    radius = r * 1.5f,
+                ),
+            )
+            // Gloss highlight + bottom shade, clipped to the silhouette.
+            clipPath(shape) {
+                withTransform({ rotate(-18f, Offset(px(23f), py(17f))) }) {
+                    drawOval(
+                        color = Color.White.copy(alpha = 0.34f),
+                        topLeft = Offset(px(23f) - 15f * u, py(17f) - 9f * u),
+                        size = Size(30f * u, 18f * u),
+                    )
+                }
+                drawOval(
+                    color = Color.Black.copy(alpha = 0.13f),
+                    topLeft = Offset(px(32f) - 21f * u, py(55f) - 11f * u),
+                    size = Size(42f * u, 22f * u),
+                )
             }
 
             // Plain oval eyes (64 viewBox -> u-scaled), blink + dart. Eye
@@ -355,6 +385,12 @@ fun BotAvatar(
                         color = eyeColor,
                         topLeft = o - Offset(eyes[i * 4 + 3] * u, eyes[i * 4 + 4] * u),
                         size = Size(eyes[i * 4 + 3] * 2f * u, eyes[i * 4 + 4] * 2f * u),
+                    )
+                    // Glossy catch-light dot — sells the 3D, alive feel.
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.9f),
+                        radius = maxOf(1.1f, eyes[i * 4 + 3] * 0.3f * u),
+                        center = o + Offset(-eyes[i * 4 + 3] * 0.32f * u, -eyes[i * 4 + 4] * 0.34f * u),
                     )
                 }
             }

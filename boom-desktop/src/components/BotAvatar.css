@@ -219,6 +219,13 @@
 }
 .blob-eye:nth-of-type(2) { animation-delay: 0.06s; }
 
+/* Glossy catch-light dot on each eye — sells the 3D, "alive" feel. */
+.blob-eye-gloss {
+  fill: #ffffff;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
 @keyframes blob-blink {
   0%, 91%, 100% { transform: scaleY(1); }
   94.5%         { transform: scaleY(0.08); }
