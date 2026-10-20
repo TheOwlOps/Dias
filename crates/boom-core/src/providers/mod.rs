@@ -28,6 +28,8 @@ pub mod antigravity;
 pub mod claude_oauth;
 pub mod codex_oauth;
 pub mod gemini_oauth;
+#[cfg(test)]
+mod gemini_oauth_tests;
 pub mod gemini;
 pub mod model_discovery;
 pub mod plan_usage;
