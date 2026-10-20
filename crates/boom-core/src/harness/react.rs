@@ -361,7 +361,11 @@ impl ReActLoop {
             let resp: LlmResponse = self
                 .shared
                 .llm
-                .complete_with_tools(&self.messages, &schemas)
+                .stream_with_tools(
+                    &self.messages,
+                    &schemas,
+                    self.shared.config.progress.as_ref(),
+                )
                 .await
                 .map_err(|e| AgentError::Llm(e.to_string()))?;
 
@@ -405,6 +409,15 @@ impl ReActLoop {
                 ),
                 tool_call_id: None,
             });
+
+            // If the model streamed preamble text before deciding to
+            // call tools, seal it as a narration segment: the UI moves
+            // it into the Thoughts timeline and starts a fresh bubble
+            // for whatever comes next, instead of letting it vanish
+            // when the final answer replaces the streamed text.
+            if !resp.content.trim().is_empty() {
+                emit_phase(&self.shared.config.progress, TurnPhase::new("segment_end"));
+            }
 
             let thought = resp.thought.clone().unwrap_or_default();
             // Real phases: one per tool the model actually requested, emitted
@@ -481,8 +494,17 @@ impl ReActLoop {
             let mut synthesized = false;
             if !trace.is_empty() {
                 self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
-                if let Ok(text) = self.shared.llm.complete(&self.messages).await {
-                    let text = text.trim().to_string();
+                if let Ok(resp) = self
+                    .shared
+                    .llm
+                    .stream_with_tools(
+                        &self.messages,
+                        &[],
+                        self.shared.config.progress.as_ref(),
+                    )
+                    .await
+                {
+                    let text = resp.content.trim().to_string();
                     if !text.is_empty() {
                         final_text = text;
                         synthesized = true;

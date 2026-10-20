@@ -385,6 +385,12 @@ impl AntigravityClient {
 struct AntigravityStreamAccum {
     out: Vec<Result<String, ProviderError>>,
     finished: bool,
+    /// Function calls seen in the chunks, emitted once at finish —
+    /// without these, a streamed turn could never call tools (the
+    /// accumulator used to forward text only).
+    calls: Vec<crate::providers::ToolCall>,
+    usage: Option<crate::providers::Usage>,
+    last_signature: Option<String>,
 }
 
 impl AntigravityStreamAccum {
@@ -392,6 +398,50 @@ impl AntigravityStreamAccum {
         Self {
             out: Vec::new(),
             finished: false,
+            calls: Vec::new(),
+            usage: None,
+            last_signature: None,
+        }
+    }
+
+    /// Collect functionCall parts from one chunk, mirroring the
+    /// Gemini response parser (incl. thoughtSignature carry-over).
+    fn collect_calls(&mut self, v: &Value) {
+        let root = v.get("response").unwrap_or(v);
+        let Some(parts) = root
+            .get("candidates")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(|p| p.as_array())
+        else {
+            return;
+        };
+        for part in parts {
+            if let Some(sig) = part.get("thoughtSignature").and_then(|s| s.as_str()) {
+                self.last_signature = Some(sig.to_string());
+            }
+            if let Some(fc) = part.get("functionCall") {
+                self.calls.push(crate::providers::ToolCall {
+                    id: format!("call_{}", self.calls.len()),
+                    name: fc
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    arguments: fc
+                        .get("args")
+                        .cloned()
+                        .unwrap_or_else(|| Value::Object(Default::default())),
+                    args_error: None,
+                    thought_signature: part
+                        .get("thoughtSignature")
+                        .and_then(|s| s.as_str())
+                        .map(str::to_string)
+                        .or_else(|| self.last_signature.clone()),
+                });
+            }
         }
     }
 }
@@ -405,7 +455,11 @@ impl StreamAccumulator for AntigravityStreamAccum {
         let Ok(v) = serde_json::from_str::<Value>(&event.data) else {
             return;
         };
-        let (text, _) = AntigravityClient::parse_chunk(&v);
+        let (text, usage) = AntigravityClient::parse_chunk(&v);
+        if usage.is_some() {
+            self.usage = usage;
+        }
+        self.collect_calls(&v);
         if !text.is_empty() {
             let payload = json!({ "token": text }).to_string();
             self.out.push(Ok(payload));
@@ -414,8 +468,21 @@ impl StreamAccumulator for AntigravityStreamAccum {
 
     fn finish(&mut self) {
         self.finished = true;
-        self.out
-            .push(Ok(json!({ "done": true }).to_string()));
+        if !self.calls.is_empty() {
+            let calls = std::mem::take(&mut self.calls);
+            self.out.push(Ok(crate::providers::StreamEvent::ToolCalls {
+                calls,
+            }
+            .to_json_string()));
+            self.out.push(Ok(crate::providers::StreamEvent::Done {
+                usage: self.usage.take(),
+                thought: None,
+            }
+            .to_json_string()));
+        } else {
+            self.out
+                .push(Ok(json!({ "done": true }).to_string()));
+        }
     }
 
     fn pop(&mut self) -> Option<Result<String, ProviderError>> {
@@ -558,5 +625,55 @@ mod tests {
         assert_eq!(body["project"], "proj-1");
         let tools = &body["request"]["tools"];
         assert!(tools.is_array() && !tools.as_array().unwrap().is_empty(), "tools: {tools}");
+    }
+
+    #[test]
+    fn stream_accum_emits_tool_calls_and_usage_at_finish() {
+        use crate::providers::{SseEvent, StreamAccumulator, StreamEvent};
+        let mut accum = AntigravityStreamAccum::new();
+        let chunk = json!({
+            "response": {
+                "candidates": [{
+                    "content": { "parts": [
+                        { "text": "De em tra cuu. " },
+                        { "functionCall": { "name": "web_search", "args": { "query": "boom" } },
+                          "thoughtSignature": "sig-123" }
+                    ] }
+                }],
+                "usageMetadata": { "promptTokenCount": 11, "candidatesTokenCount": 7 }
+            }
+        });
+        accum.feed(&SseEvent {
+            event: String::new(),
+            data: chunk.to_string(),
+        });
+        accum.finish();
+        let mut events = Vec::new();
+        while let Some(item) = accum.pop() {
+            events.push(item.unwrap());
+        }
+        // token, then tool_calls, then done-with-usage
+        assert_eq!(events.len(), 3, "events: {events:?}");
+        assert!(matches!(
+            StreamEvent::from_json(&events[0]),
+            Err(_) // legacy {"token": ...} shape, by design
+        ));
+        match StreamEvent::from_json(&events[1]).unwrap() {
+            StreamEvent::ToolCalls { calls } => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].name, "web_search");
+                assert_eq!(calls[0].arguments["query"], "boom");
+                assert_eq!(calls[0].thought_signature.as_deref(), Some("sig-123"));
+            }
+            other => panic!("expected tool calls, got {other:?}"),
+        }
+        match StreamEvent::from_json(&events[2]).unwrap() {
+            StreamEvent::Done { usage, .. } => {
+                let u = usage.expect("usage carried through");
+                assert_eq!(u.input_tokens, 11);
+                assert_eq!(u.output_tokens, 7);
+            }
+            other => panic!("expected done, got {other:?}"),
+        }
     }
 }

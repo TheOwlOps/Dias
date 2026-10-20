@@ -193,6 +193,44 @@ pub struct ProviderLlmAdapter {
     effort: Option<providers::EffortLevel>,
 }
 
+/// One parsed provider stream payload. Two wire dialects exist:
+/// the tagged `StreamEvent` JSON (`{"type":"token","text":...}`,
+/// used by every accumulator on the shared `EventQueue`) and the
+/// legacy hand-rolled shapes (`{"token": "..."}`, `{"done": true}`)
+/// from the Antigravity/Codex accumulators. Both are accepted —
+/// the previous chitchat parser understood only the legacy shape
+/// and silently dropped every token from tagged-dialect providers
+/// (OpenAI, Anthropic, Gemini, Custom...), yielding empty replies.
+#[derive(Debug)]
+pub(crate) enum ParsedStreamEvent {
+    Token(String),
+    ToolCalls(Vec<providers::ToolCall>),
+    Done(Option<providers::Usage>, Option<String>),
+    Other,
+}
+
+pub(crate) fn parse_stream_event(payload: &str) -> ParsedStreamEvent {
+    if let Ok(ev) = providers::StreamEvent::from_json(payload) {
+        return match ev {
+            providers::StreamEvent::Token { text } => ParsedStreamEvent::Token(text),
+            providers::StreamEvent::ToolCalls { calls } => ParsedStreamEvent::ToolCalls(calls),
+            providers::StreamEvent::Done { usage, thought } => {
+                ParsedStreamEvent::Done(usage, thought)
+            }
+            providers::StreamEvent::Reasoning { .. } => ParsedStreamEvent::Other,
+        };
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
+        if let Some(t) = v.get("token").and_then(|x| x.as_str()) {
+            return ParsedStreamEvent::Token(t.to_string());
+        }
+        if v.get("done").and_then(|x| x.as_bool()) == Some(true) {
+            return ParsedStreamEvent::Done(None, None);
+        }
+    }
+    ParsedStreamEvent::Other
+}
+
 impl ProviderLlmAdapter {
     pub fn new(client: Box<dyn providers::LlmClient>, model: impl Into<String>) -> Self {
         Self {
@@ -225,11 +263,9 @@ impl ProviderLlmAdapter {
         let mut full = String::new();
         while let Some(event) = stream.next().await {
             if let Ok(json_str) = event {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json_str) {
-                    if let Some(token) = v.get("token").and_then(|t| t.as_str()) {
-                        full.push_str(token);
-                        let _ = tx.send(token.to_string());
-                    }
+                if let ParsedStreamEvent::Token(token) = parse_stream_event(&json_str) {
+                    full.push_str(&token);
+                    let _ = tx.send(token);
                 }
             }
         }
@@ -290,6 +326,66 @@ impl htypes::LlmClient for ProviderLlmAdapter {
             .await
             .map_err(|e| htypes::AgentError::Llm(e.to_string()))?;
         Ok(to_llm_response(resp))
+    }
+
+    async fn stream_with_tools(
+        &self,
+        messages: &[htypes::Message],
+        tools: &[htypes::ToolSchema],
+        token_tx: Option<&tokio::sync::mpsc::UnboundedSender<htypes::TurnPhase>>,
+    ) -> Result<htypes::LlmResponse, htypes::AgentError> {
+        use futures_util::StreamExt;
+        // Codex's stream accumulator is text-only: with tools in play
+        // the reliable path is the plain call (its stream still serves
+        // no-tools turns such as the final synthesis).
+        if !tools.is_empty() && self.client.provider_id() == "codex-oauth" {
+            return self.complete_with_tools(messages, tools).await;
+        }
+        let req = self.request(messages, tools);
+        let mut stream = match self.client.stream(&req).await {
+            Ok(s) => s,
+            // A provider that cannot open a stream gets the plain call
+            // rather than a failed turn.
+            Err(_) => return self.complete_with_tools(messages, tools).await,
+        };
+        let mut content = String::new();
+        let mut calls: Vec<providers::ToolCall> = Vec::new();
+        let mut usage = None;
+        let mut thought = None;
+        let mut saw_event = false;
+        while let Some(item) = stream.next().await {
+            let Ok(payload) = item else { continue };
+            match parse_stream_event(&payload) {
+                ParsedStreamEvent::Token(t) => {
+                    saw_event = true;
+                    content.push_str(&t);
+                    if let Some(tx) = token_tx {
+                        let _ = tx.send(htypes::TurnPhase::with_detail("token", &t));
+                    }
+                }
+                ParsedStreamEvent::ToolCalls(c) => {
+                    saw_event = true;
+                    calls = c;
+                }
+                ParsedStreamEvent::Done(u, th) => {
+                    usage = u;
+                    thought = th;
+                }
+                ParsedStreamEvent::Other => {}
+            }
+        }
+        if !saw_event && content.is_empty() && calls.is_empty() {
+            // The stream produced nothing usable — don't hand the loop
+            // an empty reply; do the plain call instead.
+            return self.complete_with_tools(messages, tools).await;
+        }
+        Ok(to_llm_response(providers::ChatResponse {
+            content,
+            thought,
+            tool_calls: calls,
+            usage,
+            finish_reason: None,
+        }))
     }
 }
 

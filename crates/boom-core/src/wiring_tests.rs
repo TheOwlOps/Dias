@@ -615,3 +615,127 @@ fn resolve_turn_model_prefers_fresh_saved_model_over_startup_snapshot() {
         "gemini-default"
     );
 }
+
+// -- unified stream parsing + adapter streaming ----------------------
+
+#[test]
+fn stream_parser_accepts_both_dialects() {
+    use super::{parse_stream_event, ParsedStreamEvent};
+    // Tagged dialect (shared EventQueue accumulators).
+    match parse_stream_event(r#"{"type":"token","text":"hello"}"#) {
+        ParsedStreamEvent::Token(t) => assert_eq!(t, "hello"),
+        other => panic!("expected token, got {other:?}"),
+    }
+    match parse_stream_event(
+        r#"{"type":"tool_calls","calls":[{"id":"call_0","name":"web_search","arguments":{"query":"x"},"args_error":null,"thought_signature":"sig"}]}"#,
+    ) {
+        ParsedStreamEvent::ToolCalls(calls) => {
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].name, "web_search");
+            assert_eq!(calls[0].thought_signature.as_deref(), Some("sig"));
+        }
+        other => panic!("expected tool calls, got {other:?}"),
+    }
+    match parse_stream_event(
+        r#"{"type":"done","usage":{"input_tokens":10,"output_tokens":5},"thought":null}"#,
+    ) {
+        ParsedStreamEvent::Done(Some(u), _) => {
+            assert_eq!(u.input_tokens, 10);
+            assert_eq!(u.output_tokens, 5);
+        }
+        other => panic!("expected done with usage, got {other:?}"),
+    }
+    // Legacy hand-rolled dialect (Antigravity / Codex accumulators).
+    match parse_stream_event(r#"{"token":"chao"}"#) {
+        ParsedStreamEvent::Token(t) => assert_eq!(t, "chao"),
+        other => panic!("expected legacy token, got {other:?}"),
+    }
+    match parse_stream_event(r#"{"done":true}"#) {
+        ParsedStreamEvent::Done(None, None) => {}
+        other => panic!("expected legacy done, got {other:?}"),
+    }
+    // Reasoning events and garbage are ignored, never tokens.
+    assert!(matches!(
+        parse_stream_event(r#"{"type":"reasoning","text":"hmm"}"#),
+        ParsedStreamEvent::Other
+    ));
+    assert!(matches!(
+        parse_stream_event("not json"),
+        ParsedStreamEvent::Other
+    ));
+}
+
+/// Stub provider client replaying canned stream payloads.
+struct StubStreamClient {
+    payloads: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl crate::providers::LlmClient for StubStreamClient {
+    async fn complete(
+        &self,
+        _req: &crate::providers::ChatRequest,
+    ) -> Result<crate::providers::ChatResponse, crate::providers::ProviderError> {
+        Ok(crate::providers::ChatResponse {
+            content: "fallback".into(),
+            thought: None,
+            tool_calls: vec![],
+            usage: None,
+            finish_reason: Some("stop".into()),
+        })
+    }
+
+    async fn stream(
+        &self,
+        _req: &crate::providers::ChatRequest,
+    ) -> Result<crate::providers::EventStream, crate::providers::ProviderError> {
+        let items: Vec<Result<String, crate::providers::ProviderError>> =
+            self.payloads.iter().cloned().map(Ok).collect();
+        Ok(Box::pin(futures_util::stream::iter(items)))
+    }
+
+    fn provider_id(&self) -> &'static str {
+        "openai"
+    }
+
+    fn default_model(&self) -> &str {
+        "stub-model"
+    }
+}
+
+#[tokio::test]
+async fn adapter_stream_with_tools_forwards_tokens_and_collects_calls() {
+    use crate::harness::types::LlmClient as _;
+    let stub = StubStreamClient {
+        payloads: vec![
+            serde_json::json!({"type": "token", "text": "De em "}).to_string(),
+            r#"{"type":"token","text":"tra cuu."}"#.to_string(),
+            r#"{"type":"tool_calls","calls":[{"id":"call_0","name":"web_search","arguments":{"query":"boom"},"args_error":null,"thought_signature":null}]}"#.to_string(),
+            r#"{"type":"done","usage":{"input_tokens":7,"output_tokens":3},"thought":null}"#.to_string(),
+        ],
+    };
+    let adapter = super::ProviderLlmAdapter::new(Box::new(stub), "stub-model");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<crate::harness::types::TurnPhase>();
+    let resp = adapter
+        .stream_with_tools(
+            &[crate::harness::types::Message::user("tim boom")],
+            &[crate::harness::types::ToolSchema {
+                name: "web_search".into(),
+                description: "search".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }],
+            Some(&tx),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.content, "De em tra cuu.");
+    assert_eq!(resp.tool_calls.len(), 1);
+    assert_eq!(resp.tool_calls[0].name, "web_search");
+    assert_eq!(resp.usage.as_ref().unwrap().input_tokens, 7);
+    let mut forwarded = String::new();
+    while let Ok(p) = rx.try_recv() {
+        assert_eq!(p.phase, "token");
+        forwarded.push_str(p.detail.as_deref().unwrap_or(""));
+    }
+    assert_eq!(forwarded, "De em tra cuu.");
+}

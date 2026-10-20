@@ -191,6 +191,22 @@ impl LlmClient for SynthesisLlm {
     async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
         Ok(self.synthesis.clone())
     }
+    async fn stream_with_tools(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        token_tx: Option<&tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    ) -> Result<LlmResponse, AgentError> {
+        // No-tools calls are the synthesis: stream the canned text.
+        if tools.is_empty() {
+            let text = self.complete(messages).await?;
+            if let Some(tx) = token_tx {
+                let _ = tx.send(TurnPhase::with_detail("token", &text));
+            }
+            return Ok(resp(&text, vec![]));
+        }
+        self.complete_with_tools(messages, tools).await
+    }
     async fn complete_with_tools(
         &self,
         _messages: &[Message],
@@ -914,4 +930,93 @@ fn microcompaction_leaves_small_histories_alone() {
     ];
     compact_stale_tool_outputs(&mut messages);
     assert_eq!(messages[1].content, "small");
+}
+// -- streaming ------------------------------------------------------
+
+/// Script LLM that streams: forwards its scripted content as token
+/// phases through the sink, then returns the scripted response.
+struct StreamingScriptLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+}
+
+#[async_trait]
+impl LlmClient for StreamingScriptLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        Err(AgentError::Llm("stream_with_tools expected".into()))
+    }
+
+    async fn stream_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        token_tx: Option<&tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    ) -> Result<LlmResponse, AgentError> {
+        let resp = self
+            .script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))?;
+        if let Some(tx) = token_tx {
+            if !resp.content.is_empty() {
+                // Two chunks, like a real token stream.
+                let mid = resp.content.len() / 2;
+                let _ = tx.send(TurnPhase::with_detail("token", &resp.content[..mid]));
+                let _ = tx.send(TurnPhase::with_detail("token", &resp.content[mid..]));
+            }
+        }
+        Ok(resp)
+    }
+}
+
+#[tokio::test]
+async fn streamed_preamble_seals_segment_before_tools() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TurnPhase>();
+    let mut config = HarnessConfig::default();
+    config.progress = Some(tx);
+    let llm = Arc::new(StreamingScriptLlm {
+        script: Mutex::new(
+            vec![
+                resp(
+                    "De em tra cuu ngay.",
+                    vec![tc("c1", "read_file", json!({"path": "a.txt"}))],
+                ),
+                resp("the file says hello", vec![]),
+            ]
+            .into(),
+        ),
+    });
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools { outputs: tools_map(&[("read_file", "hello")]), delay_ms: 0 }),
+        config,
+        vec![schema("read_file"), schema("shell_run")],
+    );
+    let r = h.run_turn("read a.txt").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.final_answer, "the file says hello");
+    drop(h);
+    let mut phases: Vec<String> = Vec::new();
+    let mut tokens = String::new();
+    while let Ok(p) = rx.try_recv() {
+        if p.phase == "token" {
+            tokens.push_str(p.detail.as_deref().unwrap_or(""));
+        }
+        phases.push(p.phase);
+    }
+    // Both iterations streamed their text live...
+    assert_eq!(tokens, "De em tra cuu ngay.the file says hello");
+    // ...and the preamble was sealed exactly once, before the tool ran.
+    assert_eq!(phases.iter().filter(|p| *p == "segment_end").count(), 1);
+    let seg = phases.iter().position(|p| p == "segment_end").unwrap();
+    let tool = phases.iter().position(|p| p == "tool_call").unwrap();
+    assert!(seg < tool, "segment_end must precede tool_call: {phases:?}");
 }

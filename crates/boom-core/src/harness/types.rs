@@ -235,6 +235,20 @@ pub trait LlmClient: Send + Sync {
     /// Raw text completion over the message history.
     async fn complete(&self, messages: &[Message]) -> Result<String, AgentError>;
 
+    /// Streaming variant of [`LlmClient::complete_with_tools`]: text
+    /// tokens are forwarded live to `token_tx` (as `TurnPhase` "token"
+    /// events) while the full structured response is assembled.
+    /// Default: no streaming — just the plain call, so scripted/test
+    /// clients keep working unchanged.
+    async fn stream_with_tools(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        _token_tx: Option<&tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    ) -> Result<LlmResponse, AgentError> {
+        self.complete_with_tools(messages, tools).await
+    }
+
     /// Structured completion with tool-call support.
     ///
     /// Default: text round-trip through [`parse_toolcall_fences`].

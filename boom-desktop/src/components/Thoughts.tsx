@@ -85,11 +85,17 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null }: Thou
                     <CheckCircle2 size={12} />
                   )}
                 </span>
-                <span className="thoughts-step-label">{phaseLabel(s.phase, t)}</span>
-                {s.detail && (
-                  <span className="thoughts-step-detail" title={s.detail}>
-                    {s.detail}
-                  </span>
+                {s.phase === "narration" ? (
+                  <span className="thoughts-step-narration">{s.detail}</span>
+                ) : (
+                  <>
+                    <span className="thoughts-step-label">{phaseLabel(s.phase, t)}</span>
+                    {s.detail && (
+                      <span className="thoughts-step-detail" title={s.detail}>
+                        {s.detail}
+                      </span>
+                    )}
+                  </>
                 )}
                 <span className="thoughts-step-time">
                   +{(s.atMs / 1000).toFixed(1)}s

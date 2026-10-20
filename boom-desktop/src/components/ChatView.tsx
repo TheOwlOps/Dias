@@ -325,6 +325,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     if (typingId && nearBottomRef.current) followInstant();
   }, [revealedWords, typingId, followInstant]);
 
+  // While a reply streams live, the bubble grows IN PLACE (same message,
+  // new text) so the messages.length effect above never fires — pin to
+  // the bottom instantly on each flush instead, or the text grows below
+  // the fold and the view jumps at the end of the turn.
+  useEffect(() => {
+    if (liveStreamId && nearBottomRef.current) followInstant();
+  }, [messages, liveStreamId, followInstant]);
+
   // CLIENT-SIDE word-by-word reveal: see the comment block at the top of file.
   // This is NOT live token streaming — the full reply already arrived.
   useEffect(() => {
@@ -522,6 +530,35 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         else if (st.phase === "done") {
           setAvatarMood("happy");
           window.setTimeout(() => setAvatarMood("online"), 1200);
+        }
+        if (st.phase === "segment_end") {
+          // The model streamed preamble text, then decided to call
+          // tools: seal the preamble as a narration step in the
+          // Thoughts timeline and clear the live bubble, so the text
+          // relocates instead of vanishing when the final answer
+          // replaces the streamed content.
+          const narration = tokenBuf.current.trim();
+          if (tokenRaf.current !== null) {
+            window.cancelAnimationFrame(tokenRaf.current);
+            tokenRaf.current = null;
+          }
+          tokenBuf.current = "";
+          const sid = streamingId.current;
+          if (sid) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === sid ? { ...m, text: "" } : m)),
+            );
+          }
+          if (narration) {
+            const step: ThoughtStep = {
+              phase: "narration",
+              atMs: Date.now() - turnStart,
+              detail: narration,
+            };
+            steps.push(step);
+            setLiveSteps((prev) => [...prev, step]);
+          }
+          return;
         }
         if (st.phase === "token" && st.detail) {
           // Buffer the token; a rAF flush writes the accumulated text
