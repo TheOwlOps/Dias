@@ -609,6 +609,88 @@ pub fn stage_skill(source: &str, name_override: Option<&str>) -> Result<StagedMe
     Ok(meta)
 }
 
+/// Stage a skill authored in-memory (the `learn_from_conversation`
+/// tool: a model distills a workflow it just performed into a draft
+/// skill). Runs the SAME pipeline as an external install — frontmatter
+/// validation, security scan (dangerous = hard block), duplicate
+/// checks, staging metadata — so a learned skill is exactly as
+/// trustworthy as an installed one: a draft the user must approve.
+pub fn stage_skill_content(
+    raw_name: &str,
+    description: &str,
+    body: &str,
+    source_label: &str,
+) -> Result<StagedMeta, ToolError> {
+    let name = sanitize_skill_name(raw_name)?;
+    let description = description.trim();
+    if description.is_empty() {
+        return Err(ToolError::InvalidArgs(
+            "description must not be empty".to_string(),
+        ));
+    }
+    let body = body.trim();
+    if body.chars().count() < 40 {
+        return Err(ToolError::InvalidArgs(
+            "instructions are too thin — write the actual steps, decision rules and output format (min 40 chars)"
+                .to_string(),
+        ));
+    }
+    // Build the skill in a scratch dir so the scanner sees exactly the
+    // bytes that will be staged.
+    let scratch = staging_dir().join(format!(".learn-{name}"));
+    remove_dir_tree(&scratch);
+    std::fs::create_dir_all(&scratch)?;
+    let skill_md = format!(
+        "---\nname: {name}\ndescription: \"{}\"\nversion: 0.1.0\nauthor: Boom Agent (learned from conversation)\nlicense: MIT\n---\n\n{body}\n",
+        description.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    std::fs::write(scratch.join("SKILL.md"), skill_md)?;
+    let result = (|| {
+        let verdict = scan_skill_dir(&scratch);
+        if matches!(verdict, ScanVerdict::Dangerous(_)) {
+            return Err(ToolError::Blocked(format!(
+                "skill '{name}' BLOCKED by security scan (dangerous, not stageable): {}",
+                verdict.findings().join("; ")
+            )));
+        }
+        let stage = staging_dir();
+        std::fs::create_dir_all(&stage)?;
+        let dest = stage.join(&name);
+        if dest.exists() {
+            return Err(ToolError::InvalidArgs(format!(
+                "a skill named '{name}' is already staged (approve or reject it first)"
+            )));
+        }
+        if find_skill_dir(&name).is_some() {
+            return Err(ToolError::InvalidArgs(format!(
+                "a skill named '{name}' is already installed"
+            )));
+        }
+        copy_dir_tree(&scratch, &dest)?;
+        let meta = StagedMeta {
+            name: name.clone(),
+            source: source_label.to_string(),
+            commit_sha: None,
+            staged_at: now_secs(),
+            scan_verdict: verdict.as_str().to_string(),
+            scan_findings: verdict.findings().to_vec(),
+        };
+        let meta_json = serde_json::to_string_pretty(&meta).unwrap_or_default();
+        std::fs::write(dest.join(".boom-meta.json"), meta_json)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                dest.join(".boom-meta.json"),
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+        Ok(meta)
+    })();
+    remove_dir_tree(&scratch);
+    result
+}
+
 /// Read a staged skill's metadata.
 pub fn read_staged_meta(name: &str) -> Result<StagedMeta, ToolError> {
     let name = sanitize_skill_name(name)?;
@@ -872,6 +954,49 @@ fn registry_entry_json(e: &RegistryEntry) -> Value {
 // ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
+
+pub struct LearnFromConversation;
+
+#[async_trait]
+impl Tool for LearnFromConversation {
+    fn name(&self) -> &str {
+        "learn_from_conversation"
+    }
+    fn description(&self) -> &str {
+        "Turn a workflow from THIS conversation into a reusable skill. Use when you and the          user just worked out a repeatable procedure (steps, checks, a fixed output format)          that will be needed again. YOU write the skill from what actually happened: a short          kebab-case name, a one-line description of when to use it, and the full instructions          (numbered steps, decision rules, output format, pitfalls you hit). The draft is          security-scanned and STAGED — it only becomes active after the user approves it in          Settings → Skills. It is not installed immediately."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                ("name", "string", "Short kebab-case skill name, e.g. weekly-price-check"),
+                (
+                    "description",
+                    "string",
+                    "One line: what the skill does and when to use it",
+                ),
+                (
+                    "instructions",
+                    "string",
+                    "The full skill body in markdown: numbered steps, decision rules, output format, pitfalls (min 40 chars)",
+                ),
+            ],
+            &["name", "description", "instructions"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let name = req_str(&args, "name")?;
+        let description = req_str(&args, "description")?;
+        let instructions = req_str(&args, "instructions")?;
+        let meta = stage_skill_content(&name, &description, &instructions, "conversation")?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "staged": true,
+            "name": meta.name,
+            "scan_verdict": meta.scan_verdict,
+            "note": "Draft skill staged. Tell the user it becomes active only after they approve it in Settings → Skills.",
+        }))
+    }
+}
 
 pub struct ListSkills;
 
