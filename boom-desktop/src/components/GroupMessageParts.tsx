@@ -28,10 +28,14 @@ export function getMentionQuery(
   caret: number,
 ): { query: string; start: number } | null {
   const before = value.slice(0, caret);
-  const m = /(?:^|[\s(\["'])@([\p{L}\p{N}_-][\p{L}\p{N}\s_-]*)$/u.exec(before);
+  // The query may be EMPTY: a bare "@" already opens the picker
+  // (Discord/Grok behavior) — requiring a letter first made typing
+  // "@" look dead.
+  const m = /(?:^|[\s(\["'])@([\p{L}\p{N}_-][\p{L}\p{N}\s_-]*)?$/u.exec(before);
   if (!m) return null;
-  const atStart = before.length - m[1].length - 1;
-  return { query: m[1], start: atStart };
+  const query = m[1] ?? "";
+  const atStart = before.length - query.length - 1;
+  return { query, start: atStart };
 }
 
 /** Escape regex metacharacters in a bot name. */

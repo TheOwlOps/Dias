@@ -455,13 +455,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     }
   };
 
-  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const next = e.target.value;
-    setInput(next);
-    autoresize(e.target);
-    // Detect @query before the caret.
-    const caret = e.target.selectionStart ?? next.length;
-    const found = getMentionQuery(next, caret);
+  // Detect an @query before the caret and sync the picker. Runs on
+  // typing AND on caret moves, so clicking back into an "@..." also
+  // reopens the suggestions.
+  const syncMention = (value: string, caret: number) => {
+    const found = getMentionQuery(value, caret);
     if (found && members.length > 0) {
       setMention((prev) => ({
         query: found.query,
@@ -472,6 +470,18 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     } else {
       setMention(null);
     }
+  };
+
+  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const next = e.target.value;
+    setInput(next);
+    autoresize(e.target);
+    syncMention(next, e.target.selectionStart ?? next.length);
+  };
+
+  const handleSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget;
+    syncMention(el.value, el.selectionStart ?? el.value.length);
   };
 
   const addBot = async () => {
@@ -910,6 +920,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             rows={1}
             value={input}
             onChange={handleInput}
+            onSelect={handleSelect}
             onKeyDown={handleKeyDown}
             placeholder={sending ? t("group.composerSending") : rotatingPh.text || `${t("group.messageTo")} ${group?.name ?? t("group.groupWord")}…`}
             disabled={sending}
