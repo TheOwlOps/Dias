@@ -502,7 +502,7 @@ export default function Sidebar({
               <Plus size={18} />
             </button>
             {menuOpen && (
-              <div role="menu" className="absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
+              <div role="menu" className="absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
                 <button type="button" role="menuitem" onClick={closeAnd(onNewChat)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                   <Plus size={15} className="shrink-0 text-[var(--muted)]" />
                   {t("sidebar.newChat")}
