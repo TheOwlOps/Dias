@@ -86,17 +86,6 @@ function usePersistedState<T>(
  * var(--text), var(--muted)). Icon buttons are ghost circles with a gray
  * hover background.
  */
-function Header() {
-  return (
-    <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-3">
-      {/* Right — backend status dot. */}
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        <BackendStatus compact />
-      </div>
-    </header>
-  );
-}
-
 /**
  * The old 320px inspector panel was merged into the main navigation — all
  * eight views now render in the center column. ChatView still declares a
@@ -356,7 +345,6 @@ export default function App() {
 
       {/* Center column — slim header, chat view */}
       <main id="boom-main" className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
-        <Header />
         {/* Chat is the main view; group chat takes over when a group is selected. */}
         <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel" aria-label="Chat view">
           {/* Full backend health panel — only visible while disconnected. */}

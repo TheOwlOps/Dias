@@ -8,6 +8,7 @@ import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import { MessageBubble } from "./MessageParts";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
+import BackendStatus from "./BackendStatus";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
@@ -669,6 +670,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               · {t("chat.botsUnavailable")}
             </span>
           )}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center">
+          <BackendStatus compact />
         </div>
       </header>
 
