@@ -284,15 +284,31 @@ struct GroupDmExecutor {
 /// The frontend renders these collapsed ("🤖 A ↔ B đang phối hợp...").
 pub const DM_TRANSCRIPT_MARKER: &str = "__dm__";
 
-#[async_trait::async_trait]
-impl DmExecutor for GroupDmExecutor {
-    async fn send_dm(
+/// A DM that passed every guard and is persisted as pending: the row,
+/// the recipient, and everything needed to run the recipient's turn.
+/// Shared by the synchronous path (run it now, return the reply) and
+/// the asynchronous path (spawn it, reply lands in the DM thread).
+struct PreparedDm {
+    dm_id: String,
+    to_bot: Bot,
+    to_bot_name: String,
+    prompt: String,
+    dm_system: String,
+    session_id: String,
+    nested_ctx: DmContext,
+    dm_group_id: Option<String>,
+}
+
+impl GroupDmExecutor {
+    /// Steps 0–6 of a DM: kill switch, resolve, validate, persist the
+    /// pending row, transcript marker, build the recipient's turn.
+    async fn prepare_dm(
         &self,
         ctx: &DmContext,
         to_bot_name: &str,
         task: &str,
         context: &str,
-    ) -> Result<String, String> {
+    ) -> Result<PreparedDm, String> {
         // 0. Admin kill switch: "Messaging Between Bots" (default ON).
         if !self.state.storage.messaging_between_bots() {
             return Err(
@@ -422,7 +438,7 @@ impl DmExecutor for GroupDmExecutor {
             lang_rule,
         );
 
-        // 7. Run the recipient's turn inside a nested DM context.
+        // 7. Build the nested context for the recipient's turn.
         //    Session: per-group for group DMs, per-bot DM session for global.
         let session_id = match &dm_group_id {
             Some(gid) => format!("botmsg_{gid}_{to_bot_id}"),
@@ -439,25 +455,38 @@ impl DmExecutor for GroupDmExecutor {
             reply_to_msg_id: ctx.reply_to_msg_id.clone(),
             executor: ctx.executor.clone(),
         };
+        Ok(PreparedDm {
+            dm_id: dm.id.clone(),
+            to_bot,
+            to_bot_name: to_bot_name_real,
+            prompt,
+            dm_system,
+            session_id,
+            nested_ctx,
+            dm_group_id,
+        })
+    }
+
+    /// Run a prepared DM's recipient turn and persist the outcome.
+    async fn run_prepared_dm(&self, prepared: PreparedDm) -> Result<String, String> {
+        let to_bot_name_real = prepared.to_bot_name.clone();
         let turn_result = DM_CONTEXT
             .scope(
-                nested_ctx,
+                prepared.nested_ctx.clone(),
                 run_dm_bot_turn(
                     &self.state,
-                    &session_id,
-                    &to_bot,
-                    prompt,
-                    Some(dm_system),
+                    &prepared.session_id,
+                    &prepared.to_bot,
+                    prepared.prompt.clone(),
+                    Some(prepared.dm_system.clone()),
                 ),
             )
             .await;
-
-        // 8. Persist the outcome and return.
         match turn_result {
             Ok(reply) => {
                 let visible = strip_handoff_lines(&reply);
                 let _ = self.state.storage.resolve_bot_dm(
-                    &dm.id,
+                    &prepared.dm_id,
                     Some(&visible),
                     DmStatus::Replied,
                 );
@@ -466,7 +495,7 @@ impl DmExecutor for GroupDmExecutor {
             Err(e) => {
                 let reason = format!("{e:?}");
                 let _ = self.state.storage.resolve_bot_dm(
-                    &dm.id,
+                    &prepared.dm_id,
                     Some(&reason),
                     DmStatus::Failed,
                 );
@@ -478,6 +507,62 @@ impl DmExecutor for GroupDmExecutor {
         }
     }
 }
+
+#[async_trait::async_trait]
+impl DmExecutor for GroupDmExecutor {
+    async fn send_dm(
+        &self,
+        ctx: &DmContext,
+        to_bot_name: &str,
+        task: &str,
+        context: &str,
+    ) -> Result<String, String> {
+        let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
+        self.run_prepared_dm(prepared).await
+    }
+
+    async fn send_dm_async(
+        &self,
+        ctx: &DmContext,
+        to_bot_name: &str,
+        task: &str,
+        context: &str,
+    ) -> Result<String, String> {
+        // Same guards + persistence as the sync path; only the reply
+        // timing differs (Grok Bot: the receiving Bot wakes, handles
+        // the request, and can reply later — visible in the DM thread).
+        let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
+        let dm_id = prepared.dm_id.clone();
+        let state = self.state.clone();
+        let worker = GroupDmExecutor { state: state.clone() };
+        let worker_dm_id = dm_id.clone();
+        tokio::spawn(async move {
+            let dm_id = worker_dm_id;
+            // A spawned task does not inherit task-locals: re-scope the
+            // bot-factory context for the recipient's turn as well.
+            let group_id = prepared.dm_group_id.clone();
+            let bot_id = prepared.to_bot.id.clone();
+            let bot_name = prepared.to_bot_name.clone();
+            let run = worker.run_prepared_dm(prepared);
+            let timed = tokio::time::timeout(
+                std::time::Duration::from_secs(DM_ASYNC_TIMEOUT_SECS),
+                super::bots::with_bot_factory_scope(&state, group_id, &bot_id, &bot_name, run),
+            );
+            if timed.await.is_err() {
+                let _ = state.storage.resolve_bot_dm(
+                    &dm_id,
+                    Some("async DM timed out"),
+                    DmStatus::Timeout,
+                );
+            }
+        });
+        Ok(dm_id)
+    }
+}
+
+/// Background DM turns get a longer leash than the synchronous path
+/// (which the caller waits on): the reply lands whenever it is ready.
+pub const DM_ASYNC_TIMEOUT_SECS: u64 = 180;
 
 /// Build the `DmContext` + executor for a group turn, then run `f` inside
 /// its scope. Every group turn (chief triage, specialist, mention, fan-out)

@@ -620,3 +620,42 @@ async fn factory_rejects_duplicate_name_and_vague_job() {
         .await;
     assert!(vague.unwrap_err().contains("too vague"));
 }
+
+#[tokio::test]
+async fn dm_async_wakes_recipient_in_background() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+                "async": true,
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    assert_eq!(out["async"], json!(true));
+    let dm_id = out["dm_id"].as_str().unwrap().to_string();
+
+    // The reply lands in the DM thread once the background turn runs.
+    let mut final_status = String::new();
+    for _ in 0..50 {
+        let dms = state.storage.list_bot_dms(&gid);
+        if let Some(dm) = dms.iter().find(|d| d.id == dm_id) {
+            final_status = dm.status.as_str().to_string();
+            if final_status == "replied" {
+                assert!(dm.reply.as_deref().unwrap_or("").contains("echo from turn"));
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(final_status, "replied");
+}

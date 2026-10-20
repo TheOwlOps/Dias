@@ -137,6 +137,20 @@ pub trait DmExecutor: Send + Sync {
         task: &str,
         context: &str,
     ) -> Result<String, String>;
+
+    /// Asynchronous variant: validate + persist exactly like
+    /// `send_dm`, but run the recipient's turn in the background and
+    /// return the DM id immediately. The reply lands in the DM thread
+    /// (status pending → replied/failed/timeout) when it is ready.
+    async fn send_dm_async(
+        &self,
+        _ctx: &DmContext,
+        _to_bot_name: &str,
+        _task: &str,
+        _context: &str,
+    ) -> Result<String, String> {
+        Err("async DM is not supported by this executor".to_string())
+    }
 }
 
 /// Vague task phrases that get rejected. The bot must describe WHAT it

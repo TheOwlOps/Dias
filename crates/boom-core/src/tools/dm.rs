@@ -56,6 +56,11 @@ impl Tool for DmBot {
                     "string",
                     "Relevant background for the task (optional, max 2000 chars)",
                 ),
+                (
+                    "async",
+                    "boolean",
+                    "true = fire-and-forget: the teammate wakes in the background and their reply lands in the DM thread later; you do NOT get the reply in this call. Default false = wait for the reply.",
+                ),
             ],
             &["to_bot_name", "task"],
         )
@@ -69,6 +74,40 @@ impl Tool for DmBot {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+
+        let fire_and_forget = args
+            .get("async")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if fire_and_forget {
+            let fut = DM_CONTEXT
+                .try_with(|ctx| {
+                    let ctx = ctx.clone();
+                    let executor = ctx.executor.clone();
+                    async move {
+                        executor
+                            .send_dm_async(&ctx, &to_bot_name, &task, &context)
+                            .await
+                    }
+                })
+                .map_err(|_| {
+                    ToolError::InvalidArgs(
+                        "dm_bot is only available inside a group chat turn.".to_string(),
+                    )
+                })?;
+            return match fut.await {
+                Ok(dm_id) => Ok(serde_json::json!({
+                    "ok": true,
+                    "async": true,
+                    "dm_id": dm_id,
+                    "note": "Delivered. The teammate was woken in the background; their reply will appear in the DM thread when ready. Do not wait for it — continue your own work.",
+                })),
+                Err(reason) => Ok(serde_json::json!({
+                    "ok": false,
+                    "error": reason,
+                })),
+            };
+        }
 
         // The DM context is scoped by bot_groups.rs around group turns.
         // `try_with` fails outside a scoped task → clear error, not a panic.
