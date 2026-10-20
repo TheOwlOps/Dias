@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    drive_stream, ensure_success, ChatRequest, ChatResponse, EventStream, LlmClient,
-    Message, ProviderError, Role, SseEvent, StreamAccumulator, Usage,
+    drive_stream, ensure_success, gemini::GeminiClient, ChatRequest, ChatResponse, EventStream,
+    LlmClient, Message, ProviderError, Role, SseEvent, StreamAccumulator, Usage,
 };
 
 // ---------------------------------------------------------------------------
@@ -284,7 +284,7 @@ impl AntigravityClient {
             req.model.trim()
         };
         if m.is_empty() {
-            "gemini-3.8-flash".to_string()
+            "gemini-3-flash".to_string()
         } else {
             m.to_string()
         }
@@ -320,19 +320,19 @@ impl AntigravityClient {
     }
 
     fn build_body(&self, req: &ChatRequest, project_id: &str) -> Value {
-        let (system, contents) = Self::to_contents(&req.messages);
-        let mut request = json!({ "contents": contents });
-        if let Some(sys) = system {
-            request["systemInstruction"] = sys;
-        }
-        let mut gen = json!({});
-        if let Some(max) = req.max_tokens {
-            gen["maxOutputTokens"] = json!(max);
-        }
-        if let Some(t) = req.temperature {
-            gen["temperature"] = json!(t);
-        }
-        request["generationConfig"] = gen;
+        // Delegate the inner Gemini body to the shared Gemini helper so
+        // tool declarations, function-call history and effort mapping
+        // stay identical to the API-key Gemini provider.
+        let helper = GeminiClient::new(
+            "https://generativelanguage.googleapis.com",
+            None,
+            self.model_id(req),
+            Duration::from_secs(30),
+        );
+        let request = match helper {
+            Ok(h) => h.build_body(req),
+            Err(_) => json!({ "contents": Self::to_contents(&req.messages).1 }),
+        };
         json!({
             "model": self.model_id(req),
             "project": project_id,
@@ -341,41 +341,30 @@ impl AntigravityClient {
     }
 
     /// Extract text + usage from a `generateContent` response chunk.
+    /// Concatenates the text of every part except `thought` parts:
+    /// thinking models put an (often empty) thought part FIRST, so
+    /// reading only the first part silently drops the real answer.
     fn parse_chunk(v: &Value) -> (String, Option<Usage>) {
-        let text = v
-            .get("response")
-            .and_then(|r| r.get("candidates"))
+        let root = v.get("response").unwrap_or(v);
+        let mut text = String::new();
+        if let Some(parts) = root
+            .get("candidates")
             .and_then(|c| c.as_array())
             .and_then(|a| a.first())
             .and_then(|c| c.get("content"))
             .and_then(|c| c.get("parts"))
             .and_then(|p| p.as_array())
-            .and_then(|a| a.first())
-            .and_then(|p| p.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        // Some chunks nest one level less (direct candidates).
-        let text = if text.is_empty() {
-            v.get("candidates")
-                .and_then(|c| c.as_array())
-                .and_then(|a| a.first())
-                .and_then(|c| c.get("content"))
-                .and_then(|c| c.get("parts"))
-                .and_then(|p| p.as_array())
-                .and_then(|a| a.first())
-                .and_then(|p| p.get("text"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        } else {
-            text
-        };
-        let usage = v
-            .get("response")
-            .and_then(|r| r.get("usageMetadata"))
-            .or_else(|| v.get("usageMetadata"))
-            .map(|u| Usage {
+        {
+            for part in parts {
+                if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    text.push_str(t);
+                }
+            }
+        }
+        let usage = root.get("usageMetadata").map(|u| Usage {
                 input_tokens: u
                     .get("promptTokenCount")
                     .and_then(Value::as_u64)
@@ -466,12 +455,10 @@ impl LlmClient for AntigravityClient {
             .json()
             .await
             .map_err(|e| ProviderError::Parse(format!("bad response: {e}")))?;
-        let (text, usage) = Self::parse_chunk(&v);
-        Ok(ChatResponse {
-            content: text,
-            usage,
-            ..Default::default()
-        })
+        // Full Gemini parse of the unwrapped response: text, tool calls,
+        // usage, finish reason — same semantics as the Gemini provider.
+        let inner = v.get("response").cloned().unwrap_or(v);
+        GeminiClient::parse_response(&inner)
     }
 
     async fn stream(&self, req: &ChatRequest) -> Result<EventStream, ProviderError> {
@@ -497,7 +484,7 @@ impl LlmClient for AntigravityClient {
 
     fn default_model(&self) -> &str {
         if self.model.trim().is_empty() {
-            "gemini-3.8-flash"
+            "gemini-3-flash"
         } else {
             &self.model
         }
@@ -514,5 +501,62 @@ mod tests {
         // redirect_uri is URL-encoded: localhost%3A54321
         assert!(url.contains("54321"), "url: {url}");
         assert!(!url.contains("18081"), "url: {url}");
+    }
+
+    #[test]
+    fn parse_chunk_skips_thought_part_and_reads_answer() {
+        // Real shape returned by daily-cloudcode-pa for thinking models:
+        // an empty thought part first, the answer in the second part.
+        let v = json!({
+            "response": {
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            { "thought": true, "text": "" },
+                            { "thoughtSignature": "abc", "text": "Tôi là một trợ lý AI." }
+                        ]
+                    },
+                    "finishReason": "STOP"
+                }],
+                "usageMetadata": { "promptTokenCount": 20, "candidatesTokenCount": 12 }
+            }
+        });
+        let (text, usage) = AntigravityClient::parse_chunk(&v);
+        assert_eq!(text, "Tôi là một trợ lý AI.");
+        let usage = usage.expect("usage parsed");
+        assert_eq!(usage.input_tokens, 20);
+        assert_eq!(usage.output_tokens, 12);
+    }
+
+    #[test]
+    fn parse_chunk_concatenates_multiple_text_parts() {
+        let v = json!({
+            "candidates": [{
+                "content": { "parts": [{ "text": "Hello " }, { "text": "world" }] }
+            }]
+        });
+        let (text, _) = AntigravityClient::parse_chunk(&v);
+        assert_eq!(text, "Hello world");
+    }
+
+    #[test]
+    fn build_body_wraps_and_declares_tools() {
+        let client = AntigravityClient::new("gemini-3-flash".to_string(), Duration::from_secs(30))
+            .expect("client");
+        let mut req = ChatRequest::new(
+            "gemini-3-flash",
+            vec![Message::user("hi")],
+        );
+        req.tools = Some(vec![crate::providers::types::ToolSpec {
+            name: "web_search".to_string(),
+            description: Some("search the web".to_string()),
+            parameters: json!({ "type": "object", "properties": {} }),
+        }]);
+        let body = client.build_body(&req, "proj-1");
+        assert_eq!(body["model"], "gemini-3-flash");
+        assert_eq!(body["project"], "proj-1");
+        let tools = &body["request"]["tools"];
+        assert!(tools.is_array() && !tools.as_array().unwrap().is_empty(), "tools: {tools}");
     }
 }
