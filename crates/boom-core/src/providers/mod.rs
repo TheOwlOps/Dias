@@ -30,6 +30,8 @@ pub mod codex_oauth;
 pub mod gemini_oauth;
 pub mod gemini;
 pub mod oauth;
+#[cfg(test)]
+mod oauth_tests;
 pub mod openai;
 pub mod types;
 

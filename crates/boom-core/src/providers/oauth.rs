@@ -346,13 +346,42 @@ pub async fn refresh_token(
         .json()
         .await
         .map_err(|e| ProviderError::Parse(format!("bad refresh response: {e}")))?;
-    let fresh = tokens_from_json(&v)?;
-    tokens.access_token = fresh.access_token;
-    tokens.expires_at = fresh.expires_at;
-    if !fresh.refresh_token.is_empty() {
-        tokens.refresh_token = fresh.refresh_token;
-    }
+    // Providers do NOT return a new refresh token on refresh (Google,
+    // OpenAI, Anthropic return only access_token + expires_in). Parse
+    // the refresh response directly — requiring a refresh_token here
+    // made EVERY refresh fail with "no refresh token returned".
+    apply_refresh_response(tokens, &v)?;
     let _ = tokens.save(cfg.provider_id);
+    Ok(())
+}
+
+/// Apply a token-REFRESH response to stored tokens. Only the access
+/// token (and expiry) are required; a refresh token in the response is
+/// adopted when present, otherwise the stored one is kept. Pure — the
+/// regression tests for the "no refresh token returned" bug live in
+/// `oauth_tests.rs`.
+pub fn apply_refresh_response(
+    tokens: &mut OAuthTokens,
+    v: &Value,
+) -> Result<(), ProviderError> {
+    let access = v
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if access.is_empty() {
+        return Err(ProviderError::Parse(
+            "refresh response has no access_token".to_string(),
+        ));
+    }
+    let expires_in = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
+    tokens.access_token = access;
+    tokens.expires_at = now_secs() + expires_in;
+    if let Some(rt) = v.get("refresh_token").and_then(Value::as_str) {
+        if !rt.is_empty() {
+            tokens.refresh_token = rt.to_string();
+        }
+    }
     Ok(())
 }
 
