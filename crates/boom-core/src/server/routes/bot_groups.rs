@@ -58,6 +58,10 @@ fn turn_error(e: TurnError) -> ApiError {
     }
 }
 
+/// Group size limits (Grok Bot parity: a group holds 2–6 Bots).
+pub const GROUP_MIN_BOTS: usize = 2;
+pub const GROUP_MAX_BOTS: usize = 6;
+
 /// `POST /api/bot-groups` — body `{name, bot_ids?}` → 201 `{ok: true, group}`.
 /// Blank name → 400 `"name is required"`; unknown bot id → 404
 /// `"unknown bot_id: '...'"`.
@@ -69,10 +73,24 @@ pub async fn create_bot_group(
         Some(n) if !n.trim().is_empty() => n.trim().to_string(),
         _ => return Err(ApiError::bad_request("name is required")),
     };
-    let bot_ids = match body.get("bot_ids") {
+    let mut bot_ids = match body.get("bot_ids") {
         None | Some(Value::Null) => Vec::new(),
         Some(v) => normalize_str_list(v, "bot_ids").map_err(ApiError::bad_request)?,
     };
+    {
+        let mut seen = std::collections::HashSet::new();
+        bot_ids.retain(|id| seen.insert(id.clone()));
+    }
+    if bot_ids.len() < GROUP_MIN_BOTS {
+        return Err(ApiError::bad_request(format!(
+            "a group needs at least {GROUP_MIN_BOTS} bots"
+        )));
+    }
+    if bot_ids.len() > GROUP_MAX_BOTS {
+        return Err(ApiError::bad_request(format!(
+            "a group holds at most {GROUP_MAX_BOTS} bots"
+        )));
+    }
     match state.storage.create_bot_group(&name, bot_ids) {
         Ok(group) => Ok((StatusCode::CREATED, Json(json!({ "ok": true, "group": group })))),
         Err(e) => Err(storage_error(e)),
@@ -126,6 +144,13 @@ pub async fn add_bot_to_group(
         Some(id) if !id.trim().is_empty() => id.trim().to_string(),
         _ => return Err(ApiError::bad_request("bot_id is required")),
     };
+    if let Some(group) = state.storage.get_bot_group(&group_id) {
+        if !group.bot_ids.iter().any(|b| b == &bot_id) && group.bot_ids.len() >= GROUP_MAX_BOTS {
+            return Err(ApiError::bad_request(format!(
+                "a group holds at most {GROUP_MAX_BOTS} bots"
+            )));
+        }
+    }
     match state.storage.add_bot_to_group(&group_id, &bot_id) {
         Ok(group) => Ok(Json(json!({ "ok": true, "group": group }))),
         Err(e) => Err(storage_error(e)),

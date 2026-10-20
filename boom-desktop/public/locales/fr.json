@@ -366,7 +366,8 @@
     "ph1": "Écrivez au groupe… (tapez @ pour appeler un bot)",
     "ph2": "Donnez une tâche à @coder…",
     "ph3": "Demandez à @researcher de se renseigner sur…",
-    "ph4": "Brainstormez avec les bots…"
+    "ph4": "Brainstormez avec les bots…",
+    "sizeRule": "choisissez 2 à 6 bots"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Ajouter une pièce jointe ou changer de modèle",

@@ -366,7 +366,8 @@
     "ph1": "Nachricht an die Gruppe … (@ eingeben, um einen Bot zu rufen)",
     "ph2": "@coder eine Aufgabe geben …",
     "ph3": "@researcher bitten, etwas zu recherchieren …",
-    "ph4": "Mit den Bots brainstormen …"
+    "ph4": "Mit den Bots brainstormen …",
+    "sizeRule": "2–6 Bots wählen"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",

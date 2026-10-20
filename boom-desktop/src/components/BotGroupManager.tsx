@@ -103,9 +103,12 @@ export function NewGroupModal({
   const [formError, setFormError] = useState<string | null>(null);
 
   const toggle = (botId: string) => {
-    setSelected((prev) =>
-      prev.includes(botId) ? prev.filter((b) => b !== botId) : [...prev, botId],
-    );
+    setSelected((prev) => {
+      if (prev.includes(botId)) return prev.filter((b) => b !== botId);
+      // A group holds at most 6 bots (backend enforces the same rule).
+      if (prev.length >= 6) return prev;
+      return [...prev, botId];
+    });
   };
 
   const create = async () => {
@@ -153,7 +156,7 @@ export function NewGroupModal({
 
       <div className="mb-4">
         <label className="mb-1 block text-xs text-[var(--muted)]">
-          {t("group.members")} <span className="text-[var(--muted)]">({selected.length} {t("group.selected")})</span>
+          {t("group.members")} <span className="text-[var(--muted)]">({selected.length} {t("group.selected")} — {t("group.sizeRule")})</span>
         </label>
         {bots.length === 0 ? (
           <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
@@ -191,7 +194,7 @@ export function NewGroupModal({
         </button>
         <button
           onClick={() => void create()}
-          disabled={saving}
+          disabled={saving || selected.length < 2}
           className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
         >
           {saving ? t("group.creating") : t("group.createGroup")}

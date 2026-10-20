@@ -366,7 +366,8 @@
     "ph1": "그룹에 메시지… (@를 입력해 봇 호출)",
     "ph2": "@coder에게 작업을 맡기세요…",
     "ph3": "@researcher에게 조사를 요청하세요…",
-    "ph4": "봇들과 브레인스토밍…"
+    "ph4": "봇들과 브레인스토밍…",
+    "sizeRule": "2–6개 선택"
   },
   "composer": {
     "addAttachmentOrChangeModel": "첨부 파일 추가 또는 모델 변경",

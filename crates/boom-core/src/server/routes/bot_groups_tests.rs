@@ -109,7 +109,7 @@ async fn create_rejects_unknown_bot_id() {
     let state = test_state(Arc::new(NoHarness));
     let err = create_bot_group(
         State(state),
-        body(&[("name", json!("Team")), ("bot_ids", json!(["ghost"]))]),
+        body(&[("name", json!("Team")), ("bot_ids", json!(["ghost", "ghost2"]))]),
     )
     .await
     .unwrap_err();
@@ -132,16 +132,65 @@ async fn create_rejects_non_list_bot_ids() {
 async fn create_ok_returns_201_with_group() {
     let state = test_state(Arc::new(NoHarness));
     let b1 = state.storage.create_bot(new_bot("One")).unwrap();
+    let b2 = state.storage.create_bot(new_bot("Two")).unwrap();
     let (status, Json(resp)) = create_bot_group(
         State(state),
-        body(&[("name", json!("Team")), ("bot_ids", json!([b1.id]))]),
+        body(&[("name", json!("Team")), ("bot_ids", json!([b1.id, b2.id]))]),
     )
     .await
     .unwrap();
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(resp["ok"], json!(true));
     assert_eq!(resp["group"]["name"], json!("Team"));
-    assert_eq!(resp["group"]["bot_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(resp["group"]["bot_ids"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn create_rejects_too_few_and_too_many_bots() {
+    let state = test_state(Arc::new(NoHarness));
+    let b1 = state.storage.create_bot(new_bot("One")).unwrap();
+    let err = create_bot_group(
+        State(state.clone()),
+        body(&[("name", json!("Team")), ("bot_ids", json!([b1.id]))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+    let mut ids = vec![b1.id.clone()];
+    for i in 0..6 {
+        let b = state.storage.create_bot(new_bot(&format!("B{i}"))).unwrap();
+        ids.push(b.id);
+    }
+    let err = create_bot_group(
+        State(state),
+        body(&[("name", json!("Team")), ("bot_ids", json!(ids))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn add_bot_rejects_seventh_member() {
+    let state = test_state(Arc::new(NoHarness));
+    let mut ids = Vec::new();
+    for i in 0..7 {
+        let b = state.storage.create_bot(new_bot(&format!("M{i}"))).unwrap();
+        ids.push(b.id);
+    }
+    let group = state
+        .storage
+        .create_bot_group("Team", ids[..6].to_vec())
+        .unwrap();
+    let err = add_bot_to_group(
+        State(state),
+        Path(group.id.clone()),
+        body(&[("bot_id", json!(ids[6]))]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

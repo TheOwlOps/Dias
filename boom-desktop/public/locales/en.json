@@ -366,7 +366,8 @@
     "ph1": "Message the group… (type @ to call a bot)",
     "ph2": "Give @coder a task…",
     "ph3": "Ask @researcher to look into…",
-    "ph4": "Brainstorm with the bots…"
+    "ph4": "Brainstorm with the bots…",
+    "sizeRule": "pick 2–6 bots"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Add attachment or change model",

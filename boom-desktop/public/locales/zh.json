@@ -366,7 +366,8 @@
     "ph1": "给群组发消息…（输入 @ 呼叫机器人）",
     "ph2": "给 @coder 分配任务…",
     "ph3": "让 @researcher 查一下…",
-    "ph4": "和机器人一起头脑风暴…"
+    "ph4": "和机器人一起头脑风暴…",
+    "sizeRule": "选择 2–6 个 Bot"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添加附件或更改模型",
