@@ -10,7 +10,26 @@
     "updates": "Mises à jour",
     "updatesDesc": "Rechercher une version de bureau plus récente sur GitHub.",
     "version": "Version",
-    "versionDesc": "Version actuelle de l'application."
+    "versionDesc": "Version actuelle de l'application.",
+    "latestVersion": "Vous utilisez la dernière version.",
+    "updateReady": "La version {version} est prête à être installée.",
+    "downloading": "Téléchargement de la mise à jour…",
+    "installed": "Version {version} installée — redémarrez pour l'appliquer.",
+    "upToDate": "À jour",
+    "updateToBtn": "Mettre à jour vers v{version}",
+    "installing": "Installation…",
+    "restartNow": "Redémarrer",
+    "checking": "Vérification…",
+    "retry": "Réessayer",
+    "updateFailed": "Échec de la mise à jour",
+    "updateFailedUnknown": "La mise à jour a échoué pour une raison inconnue.",
+    "restartFailed": "Échec du redémarrage. Redémarrez Boom manuellement.",
+    "dataFolder": "Dossier de données",
+    "dataFolderDesc": "Emplacement de vos clés de fournisseurs, bots et canaux. Si des clés semblent perdues après une mise à jour, vérifiez que ce chemin est identique à avant.",
+    "issueTracker": "Suivi des problèmes",
+    "setupWizard": "Assistant de configuration",
+    "setupWizardDesc": "Relancez la configuration initiale pour reconfigurer votre fournisseur.",
+    "runSetupAgain": "Relancer la configuration"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "Aucune autre session pour le moment.",
     "resumeHint": "Tapez /resume <session_id> pour ouvrir.",
     "resuming": "Ouverture de la session..."
+  },
+  "appearance": {
+    "desc": "Côté client uniquement — appliqué immédiatement et enregistré dans ce navigateur.",
+    "theme": "Thème",
+    "themeDesc": "Interface sombre ou claire. Enregistré sous boom.theme.",
+    "fontSize": "Taille de police",
+    "fontSizeDesc": "Met à l'échelle le texte via la variable CSS --boom-font-size. Enregistré sous boom.fontSize.",
+    "dark": "Sombre",
+    "light": "Clair",
+    "small": "Petit",
+    "medium": "Moyen",
+    "large": "Grand"
   }
 }

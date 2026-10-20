@@ -10,7 +10,26 @@
     "updates": "アップデート",
     "updatesDesc": "GitHub で新しいデスクトップリリースを確認します。",
     "version": "バージョン",
-    "versionDesc": "現在のアプリバージョン。"
+    "versionDesc": "現在のアプリバージョン。",
+    "latestVersion": "最新バージョンを使用しています。",
+    "updateReady": "バージョン {version} をインストールできます。",
+    "downloading": "アップデートをダウンロード中…",
+    "installed": "バージョン {version} をインストールしました — 再起動して適用してください。",
+    "upToDate": "最新です",
+    "updateToBtn": "v{version} にアップデート",
+    "installing": "インストール中…",
+    "restartNow": "今すぐ再起動",
+    "checking": "確認中…",
+    "retry": "再試行",
+    "updateFailed": "アップデートに失敗しました",
+    "updateFailedUnknown": "不明な理由でアップデートに失敗しました。",
+    "restartFailed": "再起動に失敗しました。Boom を手動で再起動してください。",
+    "dataFolder": "データフォルダー",
+    "dataFolderDesc": "プロバイダーのキー、ボット、チャンネルが保存される場所です。アップデート後にキーが消えたように見える場合は、このパスが以前と同じか確認してください。",
+    "issueTracker": "課題トラッカー",
+    "setupWizard": "セットアップウィザード",
+    "setupWizardDesc": "初回セットアップを再実行してプロバイダーを再設定します。",
+    "runSetupAgain": "セットアップを再実行"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "他のセッションはまだありません。",
     "resumeHint": "/resume <session_id> と入力して開きます。",
     "resuming": "セッションを開いています..."
+  },
+  "appearance": {
+    "desc": "クライアント側のみ — 即座に適用され、このブラウザに保存されます。",
+    "theme": "テーマ",
+    "themeDesc": "ダークまたはライトのインターフェース。boom.theme として保存されます。",
+    "fontSize": "フォントサイズ",
+    "fontSizeDesc": "CSS 変数 --boom-font-size で UI テキストを拡大縮小します。boom.fontSize として保存されます。",
+    "dark": "ダーク",
+    "light": "ライト",
+    "small": "小",
+    "medium": "中",
+    "large": "大"
   }
 }

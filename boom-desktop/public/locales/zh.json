@@ -10,7 +10,26 @@
     "updates": "更新",
     "updatesDesc": "在 GitHub 上检查新的桌面版本。",
     "version": "版本",
-    "versionDesc": "当前应用版本。"
+    "versionDesc": "当前应用版本。",
+    "latestVersion": "您已是最新版本。",
+    "updateReady": "版本 {version} 已可安装。",
+    "downloading": "正在下载更新…",
+    "installed": "已安装版本 {version} — 重启以应用。",
+    "upToDate": "已是最新",
+    "updateToBtn": "更新到 v{version}",
+    "installing": "正在安装…",
+    "restartNow": "立即重启",
+    "checking": "正在检查…",
+    "retry": "重试",
+    "updateFailed": "更新失败",
+    "updateFailedUnknown": "更新失败，原因不明。",
+    "restartFailed": "重启失败。请手动重启 Boom。",
+    "dataFolder": "数据文件夹",
+    "dataFolderDesc": "存储您的服务商密钥、机器人和频道的位置。如果更新后密钥看似丢失，请检查此路径是否与之前相同。",
+    "issueTracker": "问题跟踪",
+    "setupWizard": "设置向导",
+    "setupWizardDesc": "重新运行首次设置以重新配置服务商。",
+    "runSetupAgain": "重新运行设置"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "还没有其他会话。",
     "resumeHint": "输入 /resume <session_id> 打开。",
     "resuming": "正在打开会话..."
+  },
+  "appearance": {
+    "desc": "仅客户端 — 立即应用并存储在此浏览器中。",
+    "theme": "主题",
+    "themeDesc": "深色或浅色界面。保存为 boom.theme。",
+    "fontSize": "字体大小",
+    "fontSizeDesc": "通过 --boom-font-size CSS 变量缩放界面文字。保存为 boom.fontSize。",
+    "dark": "深色",
+    "light": "浅色",
+    "small": "小",
+    "medium": "中",
+    "large": "大"
   }
 }

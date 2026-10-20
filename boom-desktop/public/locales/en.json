@@ -10,7 +10,26 @@
     "updates": "Updates",
     "updatesDesc": "Check for a newer desktop release on GitHub.",
     "version": "Version",
-    "versionDesc": "Current app version."
+    "versionDesc": "Current app version.",
+    "latestVersion": "You're on the latest version.",
+    "updateReady": "Version {version} is ready to install.",
+    "downloading": "Downloading update…",
+    "installed": "Version {version} installed — restart to apply it.",
+    "upToDate": "Up to date",
+    "updateToBtn": "Update to v{version}",
+    "installing": "Installing…",
+    "restartNow": "Restart now",
+    "checking": "Checking…",
+    "retry": "Retry",
+    "updateFailed": "Update failed",
+    "updateFailedUnknown": "Update failed for an unknown reason.",
+    "restartFailed": "Restart failed. Please restart Boom manually.",
+    "dataFolder": "Data folder",
+    "dataFolderDesc": "Where your provider keys, bots and channels are stored. If keys ever look lost after an update, check that this path is the same as before.",
+    "issueTracker": "Issue tracker",
+    "setupWizard": "Setup wizard",
+    "setupWizardDesc": "Re-run the first-run setup to reconfigure your provider.",
+    "runSetupAgain": "Run setup again"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "No other sessions yet.",
     "resumeHint": "Type /resume <session_id> to open.",
     "resuming": "Opening session..."
+  },
+  "appearance": {
+    "desc": "Client-side only — applied immediately and stored in this browser.",
+    "theme": "Theme",
+    "themeDesc": "Dark or light interface. Saved as boom.theme.",
+    "fontSize": "Font size",
+    "fontSizeDesc": "Scales UI text via the --boom-font-size CSS variable. Saved as boom.fontSize.",
+    "dark": "Dark",
+    "light": "Light",
+    "small": "Small",
+    "medium": "Medium",
+    "large": "Large"
   }
 }

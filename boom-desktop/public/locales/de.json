@@ -10,7 +10,26 @@
     "updates": "Updates",
     "updatesDesc": "Auf GitHub nach einer neueren Desktop-Version suchen.",
     "version": "Version",
-    "versionDesc": "Aktuelle App-Version."
+    "versionDesc": "Aktuelle App-Version.",
+    "latestVersion": "Sie verwenden die neueste Version.",
+    "updateReady": "Version {version} ist bereit zur Installation.",
+    "downloading": "Update wird heruntergeladen…",
+    "installed": "Version {version} installiert — zum Anwenden neu starten.",
+    "upToDate": "Aktuell",
+    "updateToBtn": "Auf v{version} aktualisieren",
+    "installing": "Wird installiert…",
+    "restartNow": "Jetzt neu starten",
+    "checking": "Wird geprüft…",
+    "retry": "Erneut versuchen",
+    "updateFailed": "Update fehlgeschlagen",
+    "updateFailedUnknown": "Update aus unbekanntem Grund fehlgeschlagen.",
+    "restartFailed": "Neustart fehlgeschlagen. Bitte starten Sie Boom manuell neu.",
+    "dataFolder": "Datenordner",
+    "dataFolderDesc": "Hier werden Ihre Anbieter-Schlüssel, Bots und Kanäle gespeichert. Falls Schlüssel nach einem Update verloren scheinen, prüfen Sie, ob dieser Pfad unverändert ist.",
+    "issueTracker": "Issue-Tracker",
+    "setupWizard": "Einrichtungsassistent",
+    "setupWizardDesc": "Führen Sie die Ersteinrichtung erneut aus, um Ihren Anbieter neu zu konfigurieren.",
+    "runSetupAgain": "Einrichtung erneut ausführen"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "Noch keine weiteren Sitzungen.",
     "resumeHint": "Geben Sie /resume <session_id> ein, um sie zu öffnen.",
     "resuming": "Sitzung wird geöffnet …"
+  },
+  "appearance": {
+    "desc": "Nur clientseitig — wird sofort angewendet und in diesem Browser gespeichert.",
+    "theme": "Design",
+    "themeDesc": "Dunkle oder helle Oberfläche. Als boom.theme gespeichert.",
+    "fontSize": "Schriftgröße",
+    "fontSizeDesc": "Skaliert UI-Text über die CSS-Variable --boom-font-size. Als boom.fontSize gespeichert.",
+    "dark": "Dunkel",
+    "light": "Hell",
+    "small": "Klein",
+    "medium": "Mittel",
+    "large": "Groß"
   }
 }

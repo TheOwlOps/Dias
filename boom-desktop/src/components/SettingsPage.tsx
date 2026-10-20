@@ -191,8 +191,8 @@ function SettingRow({
   control: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4">
-      <div className="flex min-w-0 items-start gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div className="flex min-w-[190px] flex-1 items-start gap-3">
         <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[var(--muted)]">
           {icon}
         </span>
@@ -203,7 +203,7 @@ function SettingRow({
           <span className="block text-xs text-[var(--muted)]">{description}</span>
         </span>
       </div>
-      <div className="shrink-0">{control}</div>
+      <div className="max-w-full shrink-0">{control}</div>
     </div>
   );
 }
@@ -229,6 +229,7 @@ type UpdateCheckState =
  * resource and must not leak.
  */
 function UpdateCheckRow() {
+  const { t } = useLanguage();
   const { checking, checkNow } = useManualUpdateCheck();
   const [state, setState] = useState<UpdateCheckState>({ kind: "idle" });
   const pendingUpdate = useRef<Update | null>(null);
@@ -289,8 +290,8 @@ function UpdateCheckRow() {
         kind: "error",
         message:
           err instanceof Error
-            ? `Update failed: ${err.message}`
-            : "Update failed for an unknown reason.",
+            ? `${t("about.updateFailed")}: ${err.message}`
+            : t("about.updateFailedUnknown"),
       });
       releasePending();
     }
@@ -304,32 +305,32 @@ function UpdateCheckRow() {
         kind: "error",
         message:
           err instanceof Error
-            ? `Restart failed (${err.message}). Please restart Boom manually.`
-            : "Restart failed. Please restart Boom manually.",
+            ? `${t("about.restartFailed")} (${err.message})`
+            : t("about.restartFailed"),
       });
     }
   }, []);
 
   const description =
     state.kind === "uptodate"
-      ? "You're on the latest version."
+      ? t("about.latestVersion")
       : state.kind === "available"
-        ? `Version ${state.version} is ready to install.`
+        ? t("about.updateReady").replace("{version}", state.version)
         : state.kind === "downloading"
           ? state.progress === null
-            ? "Downloading update…"
-            : `Downloading update… ${state.progress}%`
+            ? t("about.downloading")
+            : `${t("about.downloading")} ${state.progress}%`
           : state.kind === "installed"
-            ? `Version ${state.version} installed — restart to apply it.`
+            ? t("about.installed").replace("{version}", state.version)
             : state.kind === "error"
               ? state.message
-              : "Check for a newer desktop release on GitHub.";
+              : t("about.updatesDesc");
 
   const control =
     state.kind === "uptodate" ? (
       <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
         <CheckCircle2 size={14} aria-hidden="true" />
-        Up to date
+        {t("about.upToDate")}
       </span>
     ) : state.kind === "available" ? (
       <button
@@ -338,12 +339,12 @@ function UpdateCheckRow() {
         className="btn-hover flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50"
       >
         <Download size={13} aria-hidden="true" />
-        Update to v{state.version}
+        {t("about.updateToBtn").replace("{version}", state.version)}
       </button>
     ) : state.kind === "downloading" ? (
       <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
         <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-        Installing…
+        {t("about.installing")}
       </span>
     ) : state.kind === "installed" ? (
       <button
@@ -352,7 +353,7 @@ function UpdateCheckRow() {
         className="btn-hover flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50"
       >
         <RotateCw size={13} aria-hidden="true" />
-        Restart now
+        {t("about.restartNow")}
       </button>
     ) : (
       <button
@@ -369,17 +370,17 @@ function UpdateCheckRow() {
           <RotateCw size={13} aria-hidden="true" />
         )}
         {checking
-          ? "Checking…"
+          ? t("about.checking")
           : state.kind === "error"
-            ? "Retry"
-            : "Check for updates"}
+            ? t("about.retry")
+            : t("about.checkUpdates")}
       </button>
     );
 
   return (
     <SettingRow
       icon={<RotateCw size={16} />}
-      label="Updates"
+      label={t("about.updates")}
       description={description}
       control={control}
     />
@@ -406,7 +407,7 @@ function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-1"
+      className="inline-flex max-w-full flex-wrap rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-1"
     >
       {options.map(({ value: optionValue, label, Icon }) => (
         <button
@@ -521,14 +522,14 @@ export default function SettingsPage({ section: controlledSection }: { section?:
       {/* Section nav — only shown when not controlled by parent modal */}
       {!isControlled && (
         <nav
-          aria-label="Settings sections"
+          aria-label={t("settings.title")}
           className="w-52 shrink-0 overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] p-3"
         >
           <h2 className="px-2 pb-2 text-sm font-semibold text-[var(--text)]">
-            Settings
+            {t("settings.title")}
           </h2>
           <ul className="space-y-1">
-            {SECTION_NAV.map(({ id, label, Icon }) => (
+            {SECTION_NAV.map(({ id, Icon }) => (
               <li key={id}>
                 <button
                   type="button"
@@ -541,7 +542,7 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                   }`}
                 >
                   <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {label}
+                  {t(`settings.sections.${id}`)}
                 </button>
               </li>
             ))}
@@ -556,17 +557,20 @@ export default function SettingsPage({ section: controlledSection }: { section?:
 
           {section === "appearance" && (
             <SectionCard
-              title="Appearance"
-              description="Client-side only — applied immediately and stored in this browser."
+              title={t("settings.sections.appearance")}
+              description={t("appearance.desc")}
             >
               <SettingRow
                 icon={<Moon size={16} />}
-                label="Theme"
-                description="Dark or light interface. Saved as boom.theme."
+                label={t("appearance.theme")}
+                description={t("appearance.themeDesc")}
                 control={
                   <SegmentedControl
-                    ariaLabel="Theme"
-                    options={THEME_OPTIONS}
+                    ariaLabel={t("appearance.theme")}
+                    options={THEME_OPTIONS.map((o) => ({
+                      ...o,
+                      label: t(o.value === "dark" ? "appearance.dark" : "appearance.light"),
+                    }))}
                     value={theme}
                     onChange={setTheme}
                   />
@@ -574,12 +578,15 @@ export default function SettingsPage({ section: controlledSection }: { section?:
               />
               <SettingRow
                 icon={<Type size={16} />}
-                label="Font size"
-                description="Scales UI text via the --boom-font-size CSS variable. Saved as boom.fontSize."
+                label={t("appearance.fontSize")}
+                description={t("appearance.fontSizeDesc")}
                 control={
                   <SegmentedControl
-                    ariaLabel="Font size"
-                    options={FONT_SIZE_OPTIONS}
+                    ariaLabel={t("appearance.fontSize")}
+                    options={FONT_SIZE_OPTIONS.map((o) => ({
+                      ...o,
+                      label: t(`appearance.${o.value}`),
+                    }))}
                     value={fontSize}
                     onChange={setFontSize}
                   />
@@ -603,30 +610,30 @@ export default function SettingsPage({ section: controlledSection }: { section?:
 
           {section === "notifications" && (
             <SectionCard
-              title="Notifications"
-              description="How Boom alerts you when work finishes. Saved in this browser."
+              title={t("notifications.title")}
+              description={t("notifications.desc")}
             >
               <SettingRow
                 icon={<Bell size={16} />}
-                label="Task completion notifications"
-                description="Show a notification when the bot finishes a task. Saved as boom.notifications."
+                label={t("notifications.taskComplete")}
+                description={t("notifications.taskCompleteDesc")}
                 control={
                   <ToggleSwitch
                     checked={notifications}
                     onChange={setNotifications}
-                    label="Task completion notifications"
+                    label={t("notifications.taskComplete")}
                   />
                 }
               />
               <SettingRow
                 icon={<Volume2 size={16} />}
-                label="Sound"
-                description="Play a sound with notifications. Saved as boom.sound."
+                label={t("notifications.sound")}
+                description={t("notifications.soundDesc")}
                 control={
                   <ToggleSwitch
                     checked={sound}
                     onChange={setSound}
-                    label="Notification sound"
+                    label={t("notifications.sound")}
                   />
                 }
               />
@@ -635,13 +642,13 @@ export default function SettingsPage({ section: controlledSection }: { section?:
 
           {section === "about" && (
             <SectionCard
-              title="About"
-              description="Version and links for this Boom desktop app."
+              title={t("about.title")}
+              description={t("about.desc")}
             >
               <SettingRow
                 icon={<Info size={16} />}
-                label="Version"
-                description="Current app version (native shell metadata in the desktop app)."
+                label={t("about.version")}
+                description={t("about.versionDesc")}
                 control={
                   <span className="rounded-md bg-[var(--surface-2)] px-2.5 py-1 font-mono text-xs text-[var(--text)]">
                     v{appVersion}
@@ -652,12 +659,12 @@ export default function SettingsPage({ section: controlledSection }: { section?:
               <UpdateCheckRow />
               <SettingRow
                 icon={<Info size={16} />}
-                label="Data folder"
-                description="Where your provider keys, bots and channels are stored. If keys ever look lost after an update, check that this path is the same as before."
+                label={t("about.dataFolder")}
+                description={t("about.dataFolderDesc")}
                 control={
                   <span
                     className="max-w-64 truncate rounded-md bg-[var(--surface-2)] px-2.5 py-1 font-mono text-xs text-[var(--text)]"
-                    title={dataDir ?? "Loading…"}
+                    title={dataDir ?? undefined}
                   >
                     {dataDir ?? "…"}
                   </span>
@@ -665,8 +672,8 @@ export default function SettingsPage({ section: controlledSection }: { section?:
               />
               <SettingRow
                 icon={<Plug size={16} />}
-                label="Source code"
-                description="Boom is developed in the open on GitHub."
+                label={t("about.source")}
+                description={t("about.sourceDesc")}
                 control={
                   <a
                     href={GITHUB_REPO_URL}
@@ -680,8 +687,8 @@ export default function SettingsPage({ section: controlledSection }: { section?:
               />
               <SettingRow
                 icon={<Plug size={16} />}
-                label="Issues"
-                description="Report bugs and request features."
+                label={t("about.issues")}
+                description={t("about.issuesDesc")}
                 control={
                   <a
                     href={`${GITHUB_REPO_URL}/issues`}
@@ -689,14 +696,14 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                     rel="noreferrer"
                     className="text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline"
                   >
-                    Issue tracker
+                    {t("about.issueTracker")}
                   </a>
                 }
               />
               <SettingRow
                 icon={<Wand2 size={16} />}
-                label="Setup wizard"
-                description="Re-run the first-run setup to reconfigure your provider."
+                label={t("about.setupWizard")}
+                description={t("about.setupWizardDesc")}
                 control={
                   <button
                     type="button"
@@ -711,7 +718,7 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                     className="btn-hover flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)]"
                   >
                     <Wand2 size={13} aria-hidden="true" />
-                    Run setup again
+                    {t("about.runSetupAgain")}
                   </button>
                 }
               />

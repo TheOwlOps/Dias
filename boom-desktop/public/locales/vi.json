@@ -10,7 +10,26 @@
     "updates": "Cập nhật",
     "updatesDesc": "Kiểm tra bản desktop mới trên GitHub.",
     "version": "Phiên bản",
-    "versionDesc": "Phiên bản app hiện tại."
+    "versionDesc": "Phiên bản app hiện tại.",
+    "latestVersion": "Bạn đang dùng bản mới nhất.",
+    "updateReady": "Phiên bản {version} đã sẵn sàng cài đặt.",
+    "downloading": "Đang tải bản cập nhật…",
+    "installed": "Đã cài phiên bản {version} — khởi động lại để áp dụng.",
+    "upToDate": "Đã mới nhất",
+    "updateToBtn": "Cập nhật lên v{version}",
+    "installing": "Đang cài đặt…",
+    "restartNow": "Khởi động lại ngay",
+    "checking": "Đang kiểm tra…",
+    "retry": "Thử lại",
+    "updateFailed": "Cập nhật thất bại",
+    "updateFailedUnknown": "Cập nhật thất bại không rõ lý do.",
+    "restartFailed": "Khởi động lại thất bại. Vui lòng tự khởi động lại Boom.",
+    "dataFolder": "Thư mục dữ liệu",
+    "dataFolderDesc": "Nơi lưu key nhà cung cấp, bot và kênh của bạn. Nếu sau khi cập nhật thấy mất key, hãy kiểm tra đường dẫn này có giống trước không.",
+    "issueTracker": "Trang theo dõi lỗi",
+    "setupWizard": "Trình hướng dẫn cài đặt",
+    "setupWizardDesc": "Chạy lại cài đặt lần đầu để cấu hình lại nhà cung cấp.",
+    "runSetupAgain": "Chạy lại cài đặt"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "Chưa có session nào khác.",
     "resumeHint": "Gõ /resume <session_id> để mở.",
     "resuming": "Đang mở session..."
+  },
+  "appearance": {
+    "desc": "Chỉ phía máy khách — áp dụng ngay và lưu trong trình duyệt này.",
+    "theme": "Chủ đề",
+    "themeDesc": "Giao diện tối hoặc sáng. Lưu thành boom.theme.",
+    "fontSize": "Cỡ chữ",
+    "fontSizeDesc": "Chỉnh cỡ chữ giao diện qua biến CSS --boom-font-size. Lưu thành boom.fontSize.",
+    "dark": "Tối",
+    "light": "Sáng",
+    "small": "Nhỏ",
+    "medium": "Vừa",
+    "large": "Lớn"
   }
 }

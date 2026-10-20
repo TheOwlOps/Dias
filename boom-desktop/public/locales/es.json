@@ -10,7 +10,26 @@
     "updates": "Actualizaciones",
     "updatesDesc": "Busca una versión de escritorio más reciente en GitHub.",
     "version": "Versión",
-    "versionDesc": "Versión actual de la aplicación."
+    "versionDesc": "Versión actual de la aplicación.",
+    "latestVersion": "Tienes la última versión.",
+    "updateReady": "La versión {version} está lista para instalar.",
+    "downloading": "Descargando actualización…",
+    "installed": "Versión {version} instalada: reinicia para aplicarla.",
+    "upToDate": "Actualizado",
+    "updateToBtn": "Actualizar a v{version}",
+    "installing": "Instalando…",
+    "restartNow": "Reiniciar ahora",
+    "checking": "Comprobando…",
+    "retry": "Reintentar",
+    "updateFailed": "La actualización falló",
+    "updateFailedUnknown": "La actualización falló por un motivo desconocido.",
+    "restartFailed": "El reinicio falló. Reinicia Boom manualmente.",
+    "dataFolder": "Carpeta de datos",
+    "dataFolderDesc": "Donde se guardan tus claves de proveedores, bots y canales. Si tras una actualización las claves parecen perdidas, comprueba que esta ruta sea la misma de antes.",
+    "issueTracker": "Seguimiento de problemas",
+    "setupWizard": "Asistente de configuración",
+    "setupWizardDesc": "Vuelve a ejecutar la configuración inicial para reconfigurar tu proveedor.",
+    "runSetupAgain": "Ejecutar de nuevo"
   },
   "app": {
     "name": "Boom",
@@ -778,5 +797,17 @@
     "resumeEmpty": "Aún no hay otras sesiones.",
     "resumeHint": "Escribe /resume <session_id> para abrirla.",
     "resuming": "Abriendo la sesión..."
+  },
+  "appearance": {
+    "desc": "Solo del cliente: se aplica de inmediato y se guarda en este navegador.",
+    "theme": "Tema",
+    "themeDesc": "Interfaz oscura o clara. Se guarda como boom.theme.",
+    "fontSize": "Tamaño de fuente",
+    "fontSizeDesc": "Escala el texto de la interfaz con la variable CSS --boom-font-size. Se guarda como boom.fontSize.",
+    "dark": "Oscuro",
+    "light": "Claro",
+    "small": "Pequeño",
+    "medium": "Mediano",
+    "large": "Grande"
   }
 }
