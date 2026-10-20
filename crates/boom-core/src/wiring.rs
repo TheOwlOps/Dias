@@ -627,20 +627,18 @@ impl WiredHarness {
         // Model resolution:
         // - Per-bot override: use the bot's provider model (stored in
         //   ActiveClient by client_from_provider_entry).
-        // - Global: `model` was read from the provider config at
-        //   construction; when empty fall back to the client's default.
+        // - Global: the factory re-reads the provider config on every
+        //   turn, so the SAVED model wins — a provider/model switch in
+        //   Settings takes effect on the next turn, no restart. The
+        //   construction-time model is only a fallback for factories
+        //   that report no model, then the client's own default.
         let has_override = req.provider_override.is_some();
-        let model = if has_override {
-            if active.model.trim().is_empty() {
-                active.client.default_model().to_string()
-            } else {
-                active.model.clone()
-            }
-        } else if self.model.is_empty() {
-            active.client.default_model().to_string()
-        } else {
-            self.model.clone()
-        };
+        let model = resolve_turn_model(
+            has_override,
+            &active.model,
+            &self.model,
+            active.client.default_model(),
+        );
         let provider_id = active.provider_id.clone();
         let adapter =
             ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
@@ -703,19 +701,28 @@ impl sstate::Harness for WiredHarness {
     }
 
     fn model_name(&self) -> Option<String> {
+        // Report the model turns will actually use: the factory re-reads
+        // the provider config on every call, so a model saved after
+        // startup is what counts (mirrors `resolve_turn_model`). The
+        // startup snapshot and the client's static default are only
+        // fallbacks. `None` (→ "unconfigured") when no provider is
+        // configured at all.
+        if let Ok(active) = (self.make_client)() {
+            if !active.model.trim().is_empty() {
+                return Some(active.model.clone());
+            }
+            if !self.model.is_empty() {
+                return Some(self.model.clone());
+            }
+            let d = active.client.default_model().to_string();
+            if !d.is_empty() {
+                return Some(d);
+            }
+        }
         if !self.model.is_empty() {
             return Some(self.model.clone());
         }
-        // No model was configured at startup, but one may have been saved
-        // since (the factory re-reads the config on every call): ask the
-        // freshly-built client for its default model, mirroring the
-        // `run_react_turn` fallback so `GET /api/health` reports the model
-        // turns actually use. Still `None` (→ "unconfigured") when no
-        // provider is configured at all.
-        (self.make_client)()
-            .ok()
-            .map(|a| a.client.default_model().to_string())
-            .filter(|m| !m.is_empty())
+        None
     }
 
     fn run_turn(&self, req: sstate::TurnRequest) -> sstate::BoxFuture<'_, Result<sstate::TurnResult, sstate::TurnError>> {
@@ -726,6 +733,34 @@ impl sstate::Harness for WiredHarness {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// Decide which model a turn runs with. `active_model` comes from the
+/// per-turn factory (fresh provider config); `startup_model` is the
+/// snapshot taken when the harness was built and must NOT shadow a
+/// model the user saved later — that shadowing was a live bug: after
+/// switching provider/model in Settings, turns kept sending the
+/// startup model to the new provider (e.g. gpt-5.5 to Antigravity →
+/// HTTP 404) until the app restarted.
+fn resolve_turn_model(
+    has_override: bool,
+    active_model: &str,
+    startup_model: &str,
+    client_default: &str,
+) -> String {
+    if has_override {
+        if active_model.trim().is_empty() {
+            client_default.to_string()
+        } else {
+            active_model.to_string()
+        }
+    } else if !active_model.trim().is_empty() {
+        active_model.to_string()
+    } else if startup_model.is_empty() {
+        client_default.to_string()
+    } else {
+        startup_model.to_string()
+    }
+}
 
 /// Heuristic: is this a simple conversational message that doesn't need
 /// tools? Conservative — false negatives just take the slow ReAct path.

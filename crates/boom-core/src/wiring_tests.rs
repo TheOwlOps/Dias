@@ -565,3 +565,32 @@ async fn chitchat_turn_streams_and_completes() {
     assert_eq!(result.strategy, "chitchat");
     assert_eq!(result.reply, "Chào anh!");
 }
+
+#[test]
+fn resolve_turn_model_prefers_fresh_saved_model_over_startup_snapshot() {
+    // Regression (live, 2026-10-20): switching provider/model in
+    // Settings had no effect until restart — turns kept sending the
+    // startup model (gpt-5.5) to the new provider (Antigravity → 404).
+    assert_eq!(
+        resolve_turn_model(false, "gemini-3-flash", "gpt-5.5", "gemini-default"),
+        "gemini-3-flash"
+    );
+    // No saved model: startup snapshot next, then the client default.
+    assert_eq!(
+        resolve_turn_model(false, "", "gpt-5.5", "gemini-default"),
+        "gpt-5.5"
+    );
+    assert_eq!(
+        resolve_turn_model(false, "", "", "gemini-default"),
+        "gemini-default"
+    );
+    // Per-bot override: the bot provider's model, else its default.
+    assert_eq!(
+        resolve_turn_model(true, "bot-model", "gpt-5.5", "gemini-default"),
+        "bot-model"
+    );
+    assert_eq!(
+        resolve_turn_model(true, "  ", "gpt-5.5", "gemini-default"),
+        "gemini-default"
+    );
+}
