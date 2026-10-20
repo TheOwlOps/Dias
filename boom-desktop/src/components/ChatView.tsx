@@ -14,7 +14,7 @@ import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerProviderLine } from "./ComposerMenu";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -850,6 +850,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               <SendHorizonal size={17} />
             </button>
           </form>
+          <ComposerProviderLine />
         </div>
       </div>
     </section>

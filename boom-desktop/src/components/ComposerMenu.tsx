@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, FileUp, FolderUp, Plus } from "lucide-react";
+import { Check, ChevronDown, FileUp, FolderUp, Plus } from "lucide-react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
@@ -56,7 +56,12 @@ export function ComposerMenuWithPill() {
   useEffect(() => {
     load();
     const id = setInterval(load, 5000);
-    return () => clearInterval(id);
+    const onOpenModelMenu = () => setOpen(true);
+    window.addEventListener("boom:open-model-menu", onOpenModelMenu);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("boom:open-model-menu", onOpenModelMenu);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -181,6 +186,64 @@ export function ComposerMenuWithPill() {
 
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Compact provider indicator under the composer: "Custom · antigra" in
+ * tiny muted text. Clicking opens the + menu's model list so the user
+ * can switch without hunting for it. Display-only otherwise.
+ */
+export function ComposerProviderLine() {
+  const [activeProvider, setActiveProvider] = useState<string | null>(null);
+  const [activeModel, setActiveModel] = useState<string | null>(null);
+  const [providerName, setProviderName] = useState<string | null>(null);
+
+  useEffect(() => {
+    const load = () => {
+      fetch(`${API_BASE}/api/providers`)
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((body: { providers?: ProviderInfo[]; active?: string | null }) => {
+          const activeId = body.active ?? null;
+          setActiveProvider(activeId);
+          if (activeId) {
+            const p = (body.providers ?? []).find((x) => x.id === activeId);
+            setActiveModel(
+              (p as { saved_model?: string | null })?.saved_model ??
+                p?.models[0] ??
+                activeId,
+            );
+            setProviderName(p?.name ?? null);
+          } else {
+            setActiveModel(null);
+            setProviderName(null);
+          }
+        })
+        .catch(() => {});
+    };
+    load();
+    const id = setInterval(load, 5000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (!activeProvider || !activeModel) return null;
+  const shortProvider = (providerName ?? activeProvider).split(" (")[0];
+  return (
+    <div className="gc-provider-line">
+      <button
+        type="button"
+        className="gc-provider-btn"
+        onClick={() =>
+          window.dispatchEvent(new CustomEvent("boom:open-model-menu"))
+        }
+        title={`${shortProvider} · ${activeModel}`}
+      >
+        <span>{shortProvider}</span>
+        <span className="gc-provider-dot" aria-hidden="true">·</span>
+        <span className="gc-provider-model">{activeModel}</span>
+        <ChevronDown size={11} aria-hidden="true" />
+      </button>
     </div>
   );
 }
