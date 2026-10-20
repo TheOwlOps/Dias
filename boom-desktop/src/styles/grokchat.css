@@ -708,3 +708,31 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   z-index: 60;
 }
+
+/* Group live-streaming bubbles: sealed narration above the live text,
+   with a soft blinking caret while tokens flow. */
+.gc-stream-narration {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0.65;
+  font-size: 0.92em;
+  margin-bottom: 4px;
+}
+.gc-stream-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.gc-stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--muted);
+  opacity: 0.7;
+  animation: gc-caret-blink 0.9s ease-in-out infinite;
+}
+@keyframes gc-caret-blink {
+  0%, 100% { opacity: 0.15; }
+  50% { opacity: 0.75; }
+}

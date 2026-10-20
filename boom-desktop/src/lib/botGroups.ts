@@ -256,6 +256,115 @@ export async function apiSetGroupChief(groupId: string, botId: string): Promise<
   return parseGroup(body.group);
 }
 
+/** One live status event from a streaming group turn. */
+export interface GroupStreamStatus {
+  phase: string;
+  detail?: string;
+  bot_id?: string;
+  bot_name?: string;
+}
+
+/** The full outcome of a group message (streaming or plain). */
+export interface GroupMessageResult {
+  replies: GroupReply[];
+  /** The chief's consolidated final answer (chief flow only). */
+  chief?: GroupReply;
+  /** Bot-to-bot DMs created during this turn. */
+  newDms: BotDM[];
+}
+
+function parseGroupMessageResult(body: unknown): GroupMessageResult {
+  if (!isRecord(body) || !Array.isArray(body.replies)) {
+    throw new Error("malformed response: POST /api/bot-groups/:id/message");
+  }
+  const chief =
+    typeof body.chief_reply === "string" &&
+    typeof body.chief_id === "string" &&
+    typeof body.chief_name === "string"
+      ? { bot_id: body.chief_id, bot_name: body.chief_name, reply: body.chief_reply }
+      : undefined;
+  return {
+    replies: body.replies.map(parseGroupReply),
+    chief,
+    newDms: Array.isArray(body.new_dms) ? (body.new_dms as BotDM[]) : [],
+  };
+}
+
+/**
+ * Send a group message with live streaming: per-bot phases and tokens
+ * arrive through `onStatus` (tagged with the acting bot), then the
+ * promise resolves with the full result. Falls back to the plain
+ * JSON response when the server does not stream.
+ */
+export async function apiMessageGroupStream(
+  groupId: string,
+  text: string,
+  fromBotId: string | undefined,
+  onStatus: (s: GroupStreamStatus) => void,
+): Promise<GroupMessageResult> {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(fromBotId ? { text, from_bot_id: fromBotId } : { text }),
+  });
+  if (!res.ok) {
+    const body = await parseJsonBody(res, "POST /api/bot-groups/:id/message");
+    throw new Error(
+      isRecord(body) && typeof body.error === "string" ? body.error : `group message failed (${res.status})`,
+    );
+  }
+  if (!(res.headers.get("content-type") ?? "").includes("text/event-stream") || !res.body) {
+    return parseGroupMessageResult(await parseJsonBody(res, "POST /api/bot-groups/:id/message"));
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let eventName = "";
+  let dataLines: string[] = [];
+  let result: GroupMessageResult | null = null;
+  const dispatch = (): void => {
+    const raw = dataLines.join("\n");
+    dataLines = [];
+    const name = eventName;
+    eventName = "";
+    if (!name || !raw) return;
+    let data: unknown;
+    try {
+      data = JSON.parse(raw) as unknown;
+    } catch {
+      return;
+    }
+    if (name === "status" && isRecord(data) && typeof data.phase === "string") {
+      onStatus({
+        phase: data.phase,
+        detail: typeof data.detail === "string" ? data.detail : undefined,
+        bot_id: typeof data.bot_id === "string" ? data.bot_id : undefined,
+        bot_name: typeof data.bot_name === "string" ? data.bot_name : undefined,
+      });
+    } else if (name === "result") {
+      result = parseGroupMessageResult(data);
+    } else if (name === "error") {
+      throw new Error(isRecord(data) && typeof data.error === "string" ? data.error : "agent error");
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const rawLine of lines) {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line === "") dispatch();
+      else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.startsWith("data: ") ? line.slice(6) : line.slice(5));
+    }
+  }
+  dispatch();
+  if (!result) throw new Error("group stream ended without a result");
+  return result;
+}
+
 export async function apiMessageGroup(groupId: string, text: string, fromBotId?: string): Promise<GroupReply[]> {
   const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, {
     method: "POST",

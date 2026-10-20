@@ -11,7 +11,8 @@
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response, Sse},
     Json,
 };
 use serde_json::{json, Value};
@@ -32,6 +33,24 @@ use crate::groups::dm::{
 };
 use crate::server::TurnError;
 use std::sync::Arc;
+
+/// Shared live-event sink for a group message turn: JSON phase
+/// events (already tagged with the acting bot) streamed to the
+/// client over SSE. `None` on the plain JSON path — turns then run
+/// exactly as before, with no per-bot progress channel.
+type GroupProgress = Option<tokio::sync::mpsc::UnboundedSender<Value>>;
+
+fn emit_group_event(progress: &GroupProgress, event: Value) {
+    if let Some(tx) = progress {
+        let _ = tx.send(event);
+    }
+}
+
+fn sse_event(name: &str, payload: &Value) -> axum::response::sse::Event {
+    axum::response::sse::Event::default()
+        .event(name)
+        .data(serde_json::to_string(payload).unwrap_or_default())
+}
 
 fn storage_error(e: StorageError) -> ApiError {
     match e {
@@ -178,27 +197,64 @@ async fn run_group_bot_turn(
     bot: &Bot,
     prompt: String,
     system_prompt: Option<String>,
+    progress: GroupProgress,
 ) -> Result<String, ApiError> {
     let (_, tools) = resolve_bot_context(state, Some(&bot.id))?;
     let session_id = format!("botmsg_{group_id}_{}", bot.id);
     state.storage.touch_session(&session_id);
+    // With a live sink, give the turn its own phase channel and relay
+    // every phase into the shared stream, tagged with this bot — the
+    // group UI renders one streaming bubble per bot from these.
+    let (turn_progress, forwarder) = match &progress {
+        Some(shared) => {
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<crate::harness::TurnPhase>();
+            let shared = shared.clone();
+            let bot_id = bot.id.clone();
+            let bot_name = bot.name.clone();
+            let handle = tokio::spawn(async move {
+                while let Some(p) = rx.recv().await {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("phase".to_string(), json!(p.phase));
+                    if let Some(d) = p.detail {
+                        obj.insert("detail".to_string(), json!(d));
+                    }
+                    obj.insert("bot_id".to_string(), json!(bot_id));
+                    obj.insert("bot_name".to_string(), json!(bot_name));
+                    let _ = shared.send(Value::Object(obj));
+                }
+            });
+            (Some(tx), Some(handle))
+        }
+        None => (None, None),
+    };
     let req = TurnRequest {
         prompt,
         strategy: "auto".to_string(),
         session_id,
         system_prompt,
         tools,
-        progress: None,
+        progress: turn_progress,
             provider_override: None,
         mode: None,
         bot_id: Some(bot.id.clone()),
     };
-    state
+    let reply = state
         .harness
         .run_turn(req)
         .await
         .map(|r| r.reply)
-        .map_err(turn_error)
+        .map_err(turn_error);
+    if let Some(handle) = forwarder {
+        // The turn's sender dropped with the request, so the relay
+        // drains and ends; then mark this bot's bubble complete.
+        let _ = handle.await;
+        emit_group_event(
+            &progress,
+            json!({ "phase": "bot_done", "bot_id": bot.id, "bot_name": bot.name }),
+        );
+    }
+    reply
 }
 
 /// Build the member roster text for prompts: one line per bot with its
@@ -619,6 +675,7 @@ async fn invoke_handoff(
     target_bot_id: &str,
     task: &str,
     sender_name: &str,
+    progress: GroupProgress,
 ) -> Result<(Value, Vec<crate::groups::Handoff>), ApiError> {
     let bot = state
         .storage
@@ -636,7 +693,7 @@ async fn invoke_handoff(
         "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
     let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
-        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt).await
+        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress).await
     })
     .await?;
     let nested = parse_handoffs(&raw);
@@ -671,8 +728,9 @@ async fn invoke_handoff(
 pub async fn post_group_message(
     State(state): State<AppState>,
     Path(group_id): Path<String>,
+    headers: HeaderMap,
     JsonBody(body): JsonBody,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let text = match body.get("text").and_then(|v| v.as_str()) {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => return Err(ApiError::bad_request("text is required")),
@@ -706,7 +764,7 @@ pub async fn post_group_message(
         ));
     }
     // Serialize against other turns: a second concurrent request gets 429.
-    let _guard = state
+    let guard = state
         .turn
         .clone()
         .try_lock_owned()
@@ -718,6 +776,112 @@ pub async fn post_group_message(
         .add_bot_group_message(&group.id, &sender_id, &sender_name, &text)
         .map_err(storage_error)?;
 
+    // Snapshot DM ids so the response can carry only the bot-to-bot
+    // DMs this turn created (the live bot-to-bot conversation).
+    let dm_before: std::collections::HashSet<String> = state
+        .storage
+        .list_bot_dms(&group.id)
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+
+    let wants_sse = headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("text/event-stream"))
+        .unwrap_or(false);
+
+    if wants_sse {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let progress = tx.clone();
+        let task_state = state.clone();
+        let task_group = group.clone();
+        let task_text = text.clone();
+        let task_from = from_bot_id.clone();
+        let task_sender = sender_name.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let outcome = dispatch_group_message(
+                &task_state,
+                &task_group,
+                &task_text,
+                task_from.as_deref(),
+                &task_sender,
+                Some(progress),
+            )
+            .await;
+            match outcome {
+                Ok(mut payload) => {
+                    attach_new_dms(&task_state, &task_group.id, &dm_before, &mut payload);
+                    let _ = tx.send(json!({ "__result": payload }));
+                }
+                Err(e) => {
+                    let _ = tx.send(json!({ "__error": e.message }));
+                }
+            }
+        });
+        let stream = futures_util::stream::unfold(rx, |mut rx| async {
+            match rx.recv().await {
+                Some(v) => {
+                    if let Some(result) = v.get("__result") {
+                        Some((Ok::<_, axum::Error>(sse_event("result", result)), rx))
+                    } else if let Some(err) = v.get("__error") {
+                        Some((Ok::<_, axum::Error>(sse_event("error", &json!({ "error": err }))), rx))
+                    } else {
+                        Some((Ok::<_, axum::Error>(sse_event("status", &v)), rx))
+                    }
+                }
+                None => None,
+            }
+        });
+        return Ok(Sse::new(stream).into_response());
+    }
+
+    let mut payload = dispatch_group_message(
+        &state,
+        &group,
+        &text,
+        from_bot_id.as_deref(),
+        &sender_name,
+        None,
+    )
+    .await?;
+    attach_new_dms(&state, &group.id, &dm_before, &mut payload);
+    drop(guard);
+    Ok(Json(payload).into_response())
+}
+
+/// Add the DMs created since `before` to the response payload as
+/// `new_dms` — the bot-to-bot conversations this turn produced.
+fn attach_new_dms(
+    state: &AppState,
+    group_id: &str,
+    before: &std::collections::HashSet<String>,
+    payload: &mut Value,
+) {
+    let new_dms: Vec<Value> = state
+        .storage
+        .list_bot_dms(group_id)
+        .into_iter()
+        .filter(|d| !before.contains(&d.id))
+        .map(|d| serde_json::to_value(d).unwrap_or(Value::Null))
+        .collect();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("new_dms".to_string(), Value::Array(new_dms));
+    }
+}
+
+/// Run the right flow for a group message: direct mentions, chief
+/// triage, or the bot fan-out. `progress` (SSE path only) receives a
+/// live event for every phase of every bot turn, plus handoffs.
+async fn dispatch_group_message(
+    state: &AppState,
+    group: &BotGroup,
+    text: &str,
+    from_bot_id: Option<&str>,
+    sender_name: &str,
+    progress: GroupProgress,
+) -> Result<Value, ApiError> {
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
         // straight to the user (Grok Bot / Discord style). Unknown @names
@@ -728,15 +892,11 @@ pub async fn post_group_message(
             .filter_map(|id| state.storage.get_bot(id))
             .map(|b| (b.id.clone(), b.name.clone()))
             .collect();
-        let mentioned = crate::groups::parse_mentions(&text, &roster_pairs);
+        let mentioned = crate::groups::parse_mentions(text, &roster_pairs);
         if !mentioned.is_empty() {
-            let resp = mentioned_flow(&state, &group, &text, &mentioned).await?;
-            drop(_guard);
-            return Ok(Json(resp));
+            return mentioned_flow(state, group, text, &mentioned, progress).await;
         }
-        let resp = chief_triage_flow(&state, &group, &text).await?;
-        drop(_guard);
-        return Ok(Json(resp));
+        return chief_triage_flow(state, group, text, progress).await;
     }
 
     // Legacy fan-out: a member bot spoke; every other member replies in
@@ -744,7 +904,7 @@ pub async fn post_group_message(
     let chief_id = crate::storage::BotGroupStore::effective_chief(&group).unwrap_or_default();
     let roster = build_roster(&state, &group, &chief_id);
     let mut replies = Vec::new();
-    for bot_id in group.bot_ids.iter().filter(|id| Some(*id) != from_bot_id.as_ref()) {
+    for bot_id in group.bot_ids.iter().filter(|id| Some(id.as_str()) != from_bot_id) {
         let bot = state
             .storage
             .get_bot(bot_id)
@@ -764,7 +924,7 @@ pub async fn post_group_message(
             group.name, sender_name, text, PERSONALITY_RULE, lang_rule
         );
         let raw = with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
-            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt).await
+            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, progress.clone()).await
         })
         .await?;
         // One level of handoff: a replier may delegate to a teammate.
@@ -784,15 +944,20 @@ pub async fn post_group_message(
                 if target_id == bot.id {
                     continue; // never hand off to yourself
                 }
-                let (rj, _) =
-                    invoke_handoff(&state, &group, &chief_id, &target_id, &h.task, &bot.name)
-                        .await?;
+                emit_group_event(
+                    &progress,
+                    json!({ "phase": "handoff", "bot_id": bot.id, "bot_name": bot.name,
+                            "detail": format!("{} -> {}", bot.name, h.target_name) }),
+                );
+                let (rj, _) = invoke_handoff(
+                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, progress.clone(),
+                )
+                .await?;
                 replies.push(rj);
             }
         }
     }
-    drop(_guard);
-    Ok(Json(json!({ "ok": true, "replies": replies })))
+    Ok(json!({ "ok": true, "replies": replies }))
 }
 
 /// Direct-mention flow: the user tagged one or more bots with `@name`.
@@ -804,6 +969,7 @@ async fn mentioned_flow(
     group: &BotGroup,
     text: &str,
     mentioned_ids: &[String],
+    progress: GroupProgress,
 ) -> Result<Value, ApiError> {
     use crate::storage::BotGroupStore;
 
@@ -830,7 +996,7 @@ async fn mentioned_flow(
             group.name, bot.name, text, PERSONALITY_RULE, lang_rule
         );
         let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
-            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt).await
+            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone()).await
         })
         .await?;
         // A mentioned bot may still hand off to a teammate (one level).
@@ -850,9 +1016,15 @@ async fn mentioned_flow(
                 if handoff_id == bot.id || mentioned_ids.contains(&handoff_id) {
                     continue; // never hand off to yourself or an already-replying bot
                 }
-                let (rj, _) =
-                    invoke_handoff(state, group, &chief_id, &handoff_id, &h.task, &bot.name)
-                        .await?;
+                emit_group_event(
+                    &progress,
+                    json!({ "phase": "handoff", "bot_id": bot.id, "bot_name": bot.name,
+                            "detail": format!("{} -> {}", bot.name, h.target_name) }),
+                );
+                let (rj, _) = invoke_handoff(
+                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, progress.clone(),
+                )
+                .await?;
                 replies.push(rj);
             }
         }
@@ -867,6 +1039,7 @@ async fn chief_triage_flow(
     state: &AppState,
     group: &BotGroup,
     text: &str,
+    progress: GroupProgress,
 ) -> Result<Value, ApiError> {
     use crate::storage::BotGroupStore;
 
@@ -899,6 +1072,7 @@ async fn chief_triage_flow(
             &chief,
             format!("The user says in group \"{}\":\n\n{}\n\nTriage this now.", group.name, text),
             Some(chief_prompt),
+            progress.clone(),
         )
         .await
     })
@@ -917,8 +1091,15 @@ async fn chief_triage_flow(
         if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
             continue;
         }
-        let (rj, _nested) =
-            invoke_handoff(state, group, &chief_id, &target_id, &h.task, "user").await?;
+        emit_group_event(
+            &progress,
+            json!({ "phase": "handoff", "bot_id": chief.id, "bot_name": chief.name,
+                    "detail": format!("{} -> {}", chief.name, h.target_name) }),
+        );
+        let (rj, _nested) = invoke_handoff(
+            state, group, &chief_id, &target_id, &h.task, "user", progress.clone(),
+        )
+        .await?;
         if let (Some(name), Some(reply)) = (
             rj.get("bot_name").and_then(|v| v.as_str()),
             rj.get("reply").and_then(|v| v.as_str()),
@@ -950,6 +1131,7 @@ async fn chief_triage_flow(
                 &chief,
                 synth_prompt,
                 base_prompt,
+                progress.clone(),
             )
             .await
         })

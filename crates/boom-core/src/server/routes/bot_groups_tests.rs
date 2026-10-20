@@ -37,6 +37,26 @@ impl Harness for EchoHarness {
     }
 }
 
+/// Call the message handler on the plain JSON path and decode the
+/// body — the handler now returns a `Response` (JSON or SSE).
+async fn post_msg(
+    state: &AppState,
+    gid: &str,
+    b: JsonBody,
+) -> Result<Value, ApiError> {
+    let resp = post_group_message(
+        State(state.clone()),
+        Path(gid.to_string()),
+        axum::http::HeaderMap::new(),
+        b,
+    )
+    .await?;
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    Ok(serde_json::from_slice(&bytes).unwrap())
+}
+
 fn test_state(harness: Arc<dyn Harness>) -> AppState {
     AppState {
         harness,
@@ -310,38 +330,22 @@ async fn remove_bot_validations() {
 async fn group_message_validations() {
     let (state, b1, _, gid) = state_with_group(Arc::new(EchoHarness));
     // Unknown group → 404.
-    let err = post_group_message(
-        State(state.clone()),
-        Path("nope".to_string()),
-        body(&[("text", json!("hi"))]),
-    )
+    let err = post_msg(&state, "nope", body(&[("text", json!("hi"))]))
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::NOT_FOUND);
     // Blank text → 400.
-    let err = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("  "))]),
-    )
+    let err = post_msg(&state, &gid, body(&[("text", json!("  "))]))
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::BAD_REQUEST);
     // Unknown sender → 404.
-    let err = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("hi")), ("from_bot_id", json!("ghost"))]),
-    )
+    let err = post_msg(&state, &gid, body(&[("text", json!("hi")), ("from_bot_id", json!("ghost"))]))
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::NOT_FOUND);
     // Non-string sender → 400.
-    let err = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("hi")), ("from_bot_id", json!(42))]),
-    )
+    let err = post_msg(&state, &gid, body(&[("text", json!("hi")), ("from_bot_id", json!(42))]))
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::BAD_REQUEST);
@@ -353,11 +357,7 @@ async fn group_message_validations() {
 #[tokio::test]
 async fn group_message_503_when_harness_unconfigured() {
     let (state, _, _, gid) = state_with_group(Arc::new(NoHarness));
-    let err = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("hi"))]),
-    )
+    let err = post_msg(&state, &gid, body(&[("text", json!("hi"))]))
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -370,11 +370,7 @@ async fn group_message_503_when_harness_unconfigured() {
 async fn group_message_429_when_agent_busy() {
     let (state, _, _, gid) = state_with_group(Arc::new(EchoHarness));
     let _held = state.turn.clone().try_lock_owned().expect("hold lock");
-    let err = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("hi"))]),
-    )
+    let err = post_msg(&state, &gid, body(&[("text", json!("hi"))]))
     .await
     .unwrap_err();
     assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -385,11 +381,7 @@ async fn group_message_429_when_agent_busy() {
 async fn group_message_fans_out_in_order_and_persists() {
     let (state, b1, b2, gid) = state_with_group(Arc::new(EchoHarness));
     // From b1: only b2 replies.
-    let Json(resp) = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("hello")), ("from_bot_id", json!(b1))]),
-    )
+    let resp = post_msg(&state, &gid, body(&[("text", json!("hello")), ("from_bot_id", json!(b1))]))
     .await
     .unwrap();
     assert_eq!(resp["ok"], json!(true));
@@ -409,11 +401,7 @@ async fn group_message_fans_out_in_order_and_persists() {
 
     // No sender (user message): chief triage flow. EchoHarness emits no
     // handoffs, so the chief answers directly with no delegation.
-    let Json(resp) = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("again"))]),
-    )
+    let resp = post_msg(&state, &gid, body(&[("text", json!("again"))]))
     .await
     .unwrap();
     assert_eq!(resp["ok"], json!(true));
@@ -453,11 +441,7 @@ async fn chief_delegates_via_handoff() {
         }
     }
     let (state, b1, b2, gid) = state_with_group(Arc::new(HandoffHarness));
-    let Json(resp) = post_group_message(
-        State(state.clone()),
-        Path(gid.clone()),
-        body(&[("text", json!("please do the thing"))]),
-    )
+    let resp = post_msg(&state, &gid, body(&[("text", json!("please do the thing"))]))
     .await
     .unwrap();
     assert_eq!(resp["ok"], json!(true));

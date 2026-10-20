@@ -35,6 +35,8 @@ import {
   apiRemoveBotFromGroup,
   apiSetGroupChief,
   apiMessageGroup,
+  apiMessageGroupStream,
+  type GroupStreamStatus,
   apiToggleReaction,
   findMentions,
   getBotsRef,
@@ -106,6 +108,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   // Names of bots currently replying (for the typing indicator).
   const [replyingNames, setReplyingNames] = useState<string[]>([]);
+  // Live per-bot streaming bubbles for the in-flight turn: the bot's
+  // tokens fill its bubble as they arrive; sealed pre-tool narration
+  // sits above the live text.
+  const [streamBots, setStreamBots] = useState<
+    { bot_id: string; bot_name: string; text: string; narration: string; mood: string }[]
+  >([]);
   // Reply/quote target.
   const [replyTo, setReplyTo] = useState<{ botName: string; text: string } | null>(null);
 
@@ -152,6 +160,13 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   useEffect(() => {
     if (nearBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, sending]);
+
+  // While bots stream, their bubbles grow in place — pin instantly.
+  useEffect(() => {
+    if (streamBots.length > 0 && nearBottomRef.current && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [streamBots]);
 
   const autoresize = useCallback((el: HTMLTextAreaElement) => {
     el.style.height = "auto";
@@ -228,9 +243,82 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     clearDraft();
     setReplyTo(null);
     if (inputRef.current) autoresize(inputRef.current);
+    // Live per-bot buffers for this turn, flushed to state per frame.
+    const buffers = new Map<
+      string,
+      { bot_name: string; text: string; narration: string; mood: string }
+    >();
+    let streamRaf: number | null = null;
+    const flushStreams = () => {
+      streamRaf = null;
+      setStreamBots(
+        [...buffers.entries()].map(([bot_id, b]) => ({ bot_id, ...b })),
+      );
+    };
+    const scheduleFlush = () => {
+      if (streamRaf === null) streamRaf = window.requestAnimationFrame(flushStreams);
+    };
+    const bufFor = (st: GroupStreamStatus) => {
+      const id = st.bot_id ?? "unknown";
+      let b = buffers.get(id);
+      if (!b) {
+        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", mood: "thinking" };
+        buffers.set(id, b);
+        setReplyingNames((prev) =>
+          prev.includes(b!.bot_name) ? prev : [...prev, b!.bot_name],
+        );
+      }
+      if (st.bot_name) b.bot_name = st.bot_name;
+      return b;
+    };
+    const onStatus = (st: GroupStreamStatus) => {
+      if (st.phase === "handoff") {
+        // A bot visibly handed work to a teammate.
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: uid(),
+            bot_id: "system",
+            bot_name: "System",
+            text: `\u{1F91D} ${st.detail ?? ""}`,
+            created_at: new Date().toISOString(),
+            reactions: [],
+          },
+        ]);
+        return;
+      }
+      if (!st.bot_id) return;
+      const b = bufFor(st);
+      if (st.phase === "token" && st.detail) {
+        b.text += st.detail;
+        b.mood = "speaking";
+        scheduleFlush();
+      } else if (st.phase === "segment_end") {
+        const said = b.text.trim();
+        if (said) b.narration = b.narration ? `${b.narration}\n\n${said}` : said;
+        b.text = "";
+        scheduleFlush();
+      } else if (st.phase === "tool_call" || st.phase === "searching") {
+        b.mood = "working";
+        scheduleFlush();
+      } else if (st.phase === "thinking" || st.phase === "reasoning") {
+        if (b.mood !== "speaking") b.mood = "thinking";
+        scheduleFlush();
+      } else if (st.phase === "bot_done") {
+        b.mood = "happy";
+        scheduleFlush();
+      }
+    };
     try {
-      const replies = await apiMessageGroup(groupId, fullText, fromBotId || undefined);
-      const replyEntries: GroupMessage[] = replies.map((r) => ({
+      const result = await apiMessageGroupStream(
+        groupId,
+        fullText,
+        fromBotId || undefined,
+        onStatus,
+      );
+      if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
+      setStreamBots([]);
+      const replyEntries: GroupMessage[] = result.replies.map((r) => ({
         id: uid(),
         bot_id: r.bot_id,
         bot_name: r.bot_name,
@@ -238,9 +326,37 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         created_at: new Date().toISOString(),
         reactions: [],
       }));
-      setMessages((prev) => [...prev, ...replyEntries]);
+      // The chief's consolidated answer closes the turn (chief flow).
+      if (
+        result.chief &&
+        !replyEntries.some(
+          (e) => e.bot_id === result.chief!.bot_id && e.text === result.chief!.reply,
+        )
+      ) {
+        replyEntries.push({
+          id: uid(),
+          bot_id: result.chief.bot_id,
+          bot_name: result.chief.bot_name,
+          text: result.chief.reply,
+          created_at: new Date().toISOString(),
+          reactions: [],
+        });
+      }
+      // Bot-to-bot DMs from this turn, as expandable handoff cards in
+      // the exact transcript format the backend persists.
+      const dmEntries: GroupMessage[] = result.newDms.map((d) => ({
+        id: uid(),
+        bot_id: "__dm__",
+        bot_name: `\u{1F916} ${d.from_bot_name} \u2192 ${d.to_bot_name}`,
+        text: `[dm:${d.id}] \u{1F4AC} Private DM (depth ${d.depth}): ${d.task.slice(0, 120)}`,
+        created_at: new Date().toISOString(),
+        reactions: [],
+      }));
+      setMessages((prev) => [...prev, ...replyEntries, ...dmEntries]);
       onChanged?.();
     } catch (err) {
+      if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
+      setStreamBots([]);
       setSendError(err instanceof Error ? err.message : t("group.sendFailed"));
     } finally {
       setSending(false);
@@ -644,7 +760,40 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           );
         })}
 
-        {sending && (
+        {streamBots.map((b) => {
+          const ref = botById.get(b.bot_id);
+          return (
+            <div key={b.bot_id} className="msg-row">
+              <div className="msg-appear tc-msg">
+                <div className="tc-msg-avatar">
+                  <BotAvatar
+                    botId={b.bot_id}
+                    avatarVariant={ref?.avatar_variant}
+                    color={ref?.avatar_color ?? undefined}
+                    name={b.bot_name}
+                    emoji={ref?.avatar_emoji}
+                    size={36}
+                    status={b.mood as React.ComponentProps<typeof BotAvatar>["status"]}
+                  />
+                </div>
+                <div className="tc-msg-main">
+                  <div className="tc-msg-head">
+                    <span className="tc-msg-name">{b.bot_name}</span>
+                  </div>
+                  <div className="tc-msg-body">
+                    {b.narration && (
+                      <div className="gc-stream-narration">{b.narration}</div>
+                    )}
+                    <span className="gc-stream-text">{b.text}</span>
+                    <span className="gc-stream-caret" aria-hidden="true" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {sending && streamBots.length === 0 && (
           <div className="tc-thinking">
             {/* Avatar-as-status: hover reveals who is replying. */}
             <div
