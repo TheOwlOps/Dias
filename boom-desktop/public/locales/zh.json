@@ -751,7 +751,9 @@
     "planWeekOpus": "本周 — Opus",
     "planWeekSonnet": "本周 — Sonnet",
     "planRemaining": "剩余",
-    "planResetIn": "重置于"
+    "planResetIn": "重置于",
+    "planShowAll": "显示全部",
+    "planCollapse": "收起"
   },
   "slash": {
     "helpDesc": "显示可用命令",

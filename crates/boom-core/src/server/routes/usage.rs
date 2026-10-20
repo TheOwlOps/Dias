@@ -78,5 +78,26 @@ pub async fn get_plan() -> Json<Value> {
             })),
         }
     }
+    // Attach the signed-in account email so the UI can show WHICH
+    // account each plan belongs to (the address the provider has on
+    // file — not a guess).
+    let email_of = |id: &str| -> Option<String> {
+        let email = if id == "antigravity" {
+            crate::providers::antigravity::AntigravityTokens::load()
+                .map(|t| t.email)
+        } else {
+            oauth::OAuthTokens::load(id).map(|t| t.email)
+        };
+        email.filter(|e| !e.trim().is_empty())
+    };
+    for plan in plans.iter_mut() {
+        if let Some(id) = plan.get("provider_id").and_then(Value::as_str) {
+            let id = id.to_string();
+            plan["email"] = match email_of(&id) {
+                Some(e) => Value::String(e),
+                None => Value::Null,
+            };
+        }
+    }
     Json(serde_json::json!({ "plans": plans }))
 }

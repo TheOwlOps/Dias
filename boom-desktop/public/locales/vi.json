@@ -751,7 +751,9 @@
     "planWeekOpus": "Tuần — Opus",
     "planWeekSonnet": "Tuần — Sonnet",
     "planRemaining": "còn lại",
-    "planResetIn": "reset sau"
+    "planResetIn": "reset sau",
+    "planShowAll": "Hiện tất cả",
+    "planCollapse": "Thu gọn"
   },
   "slash": {
     "helpDesc": "Hiện danh sách lệnh",

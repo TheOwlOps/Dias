@@ -751,7 +751,9 @@
     "planWeekOpus": "Week — Opus",
     "planWeekSonnet": "Week — Sonnet",
     "planRemaining": "remaining",
-    "planResetIn": "resets in"
+    "planResetIn": "resets in",
+    "planShowAll": "Show all",
+    "planCollapse": "Show less"
   },
   "slash": {
     "helpDesc": "Show available commands",

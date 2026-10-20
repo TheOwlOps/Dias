@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Coins, Loader2 } from "lucide-react";
+import { ChevronDown, Coins, Loader2 } from "lucide-react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ProviderLogo from "./ProviderLogo";
@@ -60,6 +60,7 @@ interface PlanDto {
   windows: PlanWindowDto[];
   models: PlanModelDto[];
   error?: string | null;
+  email?: string | null;
 }
 
 const PLAN_NAMES: Record<string, string> = {
@@ -92,6 +93,8 @@ function barColor(pct: number): string {
 function PlanUsage() {
   const { t } = useLanguage();
   const [plans, setPlans] = useState<PlanDto[]>([]);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [showAllModels, setShowAllModels] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let alive = true;
@@ -133,13 +136,38 @@ function PlanUsage() {
           key={plan.provider_id}
           className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3"
         >
-          <div className="mb-2 text-[13px] font-medium text-[var(--text)]">
-            {PLAN_NAMES[plan.provider_id] ?? plan.provider_id}
-          </div>
-          {plan.error ? (
+          <button
+            type="button"
+            onClick={() =>
+              setCollapsed((prev) => ({
+                ...prev,
+                [plan.provider_id]: !prev[plan.provider_id],
+              }))
+            }
+            aria-expanded={!collapsed[plan.provider_id]}
+            className="flex w-full items-start gap-2 text-left"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-medium text-[var(--text)]">
+                {PLAN_NAMES[plan.provider_id] ?? plan.provider_id}
+              </span>
+              {plan.email && (
+                <span className="block truncate text-xs text-[var(--muted)]">
+                  {plan.email}
+                </span>
+              )}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className={`mt-0.5 h-4 w-4 shrink-0 text-[var(--muted)] transition-transform ${
+                collapsed[plan.provider_id] ? "-rotate-90" : ""
+              }`}
+            />
+          </button>
+          {!collapsed[plan.provider_id] && plan.error ? (
             <p className="text-xs text-[var(--muted)]">{plan.error}</p>
-          ) : (
-            <div className="space-y-2.5">
+          ) : !collapsed[plan.provider_id] ? (
+            <div className="mt-2 space-y-2.5">
               {plan.windows.map((w) => (
                 <div key={w.key}>
                   <div className="flex items-baseline justify-between text-xs">
@@ -161,7 +189,10 @@ function PlanUsage() {
                   </div>
                 </div>
               ))}
-              {plan.models.map((m) => (
+              {(showAllModels[plan.provider_id]
+                ? plan.models
+                : plan.models.slice(0, 5)
+              ).map((m) => (
                 <div key={m.model}>
                   <div className="flex items-baseline justify-between text-xs">
                     <span className="font-mono text-[var(--muted)]">{m.model}</span>
@@ -177,8 +208,24 @@ function PlanUsage() {
                   </div>
                 </div>
               ))}
+              {plan.models.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowAllModels((prev) => ({
+                      ...prev,
+                      [plan.provider_id]: !prev[plan.provider_id],
+                    }))
+                  }
+                  className="text-xs font-medium text-[var(--muted)] hover:text-[var(--text)]"
+                >
+                  {showAllModels[plan.provider_id]
+                    ? t("usage.planCollapse")
+                    : `${t("usage.planShowAll")} (${plan.models.length})`}
+                </button>
+              )}
             </div>
-          )}
+          ) : null}
         </div>
       ))}
     </div>
