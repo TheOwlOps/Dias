@@ -192,7 +192,8 @@
       "tools": "ツール",
       "usage": "使用量",
       "plugins": "プラグイン",
-      "connections": "接続"
+      "connections": "接続",
+      "approvals": "承認"
     },
     "title": "設定",
     "noSectionsMatch": "一致するセクションがありません",
@@ -813,5 +814,20 @@
     "small": "小",
     "medium": "中",
     "large": "大"
+  },
+  "approvals": {
+    "title": "ツールの承認",
+    "hint": "影響の大きいツール（コマンド実行、送信、削除など）は承認までブロックされます。保留中のリクエストは10分で期限切れになります。",
+    "enabled": "承認ゲートを有効化",
+    "pendingTitle": "承認待ち",
+    "none": "保留中のリクエストはありません。",
+    "expiresIn": "あと{n}分で期限切れ",
+    "allowOnce": "1回だけ許可",
+    "always": "常に許可",
+    "deny": "拒否",
+    "rulesTitle": "ルール",
+    "allowList": "常に許可（カンマ区切り、末尾の * はプレフィックス）",
+    "askList": "安全なツールでも常に確認（カンマ区切り）",
+    "saved": "保存しました ✓"
   }
 }

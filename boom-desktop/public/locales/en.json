@@ -192,7 +192,8 @@
       "tools": "Tools",
       "usage": "Usage",
       "plugins": "Plugins",
-      "connections": "Connections"
+      "connections": "Connections",
+      "approvals": "Approvals"
     },
     "title": "Settings",
     "noSectionsMatch": "No sections match",
@@ -813,5 +814,20 @@
     "small": "Small",
     "medium": "Medium",
     "large": "Large"
+  },
+  "approvals": {
+    "title": "Tool approvals",
+    "hint": "Consequential tools (running commands, sending messages, deleting data…) are blocked until you approve them. Pending requests expire after 10 minutes.",
+    "enabled": "Approval gate on",
+    "pendingTitle": "Pending approval",
+    "none": "No requests are waiting.",
+    "expiresIn": "expires in {n} min",
+    "allowOnce": "Allow once",
+    "always": "Always allow",
+    "deny": "Deny",
+    "rulesTitle": "Rules",
+    "allowList": "Always allow (comma-separated, trailing * = prefix)",
+    "askList": "Always ask first, even for safe tools (comma-separated)",
+    "saved": "Saved ✓"
   }
 }

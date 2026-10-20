@@ -192,7 +192,8 @@
       "tools": "Công cụ",
       "usage": "Chi phí",
       "plugins": "Plugins",
-      "connections": "Kết nối"
+      "connections": "Kết nối",
+      "approvals": "Duyệt tool"
     },
     "title": "Cài đặt",
     "noSectionsMatch": "Không có mục nào khớp",
@@ -813,5 +814,20 @@
     "small": "Nhỏ",
     "medium": "Vừa",
     "large": "Lớn"
+  },
+  "approvals": {
+    "title": "Duyệt tool",
+    "hint": "Các tool có tác động thật (chạy lệnh, gửi tin, xóa dữ liệu…) bị chặn cho tới khi bạn duyệt. Yêu cầu chờ hết hạn sau 10 phút.",
+    "enabled": "Bật cổng duyệt",
+    "pendingTitle": "Đang chờ duyệt",
+    "none": "Không có yêu cầu nào đang chờ.",
+    "expiresIn": "hết hạn sau {n} phút",
+    "allowOnce": "Cho phép 1 lần",
+    "always": "Luôn cho phép",
+    "deny": "Từ chối",
+    "rulesTitle": "Luật",
+    "allowList": "Luôn cho phép (phân cách bằng dấu phẩy, * ở cuối = theo tiền tố)",
+    "askList": "Luôn hỏi trước, kể cả tool an toàn (phân cách bằng dấu phẩy)",
+    "saved": "Đã lưu ✓"
   }
 }

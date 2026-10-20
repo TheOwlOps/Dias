@@ -192,7 +192,8 @@
       "tools": "도구",
       "usage": "사용량",
       "plugins": "플러그인",
-      "connections": "연결"
+      "connections": "연결",
+      "approvals": "승인"
     },
     "title": "설정",
     "noSectionsMatch": "일치하는 섹션이 없습니다",
@@ -813,5 +814,20 @@
     "small": "작게",
     "medium": "보통",
     "large": "크게"
+  },
+  "approvals": {
+    "title": "도구 승인",
+    "hint": "영향이 큰 도구(명령 실행, 전송, 삭제 등)는 승인할 때까지 차단됩니다. 대기 중인 요청은 10분 후 만료됩니다.",
+    "enabled": "승인 게이트 켜기",
+    "pendingTitle": "승인 대기 중",
+    "none": "대기 중인 요청이 없습니다.",
+    "expiresIn": "{n}분 후 만료",
+    "allowOnce": "한 번만 허용",
+    "always": "항상 허용",
+    "deny": "거부",
+    "rulesTitle": "규칙",
+    "allowList": "항상 허용(쉼표로 구분, 끝의 *는 접두사)",
+    "askList": "안전한 도구도 항상 먼저 묻기(쉼표로 구분)",
+    "saved": "저장됨 ✓"
   }
 }

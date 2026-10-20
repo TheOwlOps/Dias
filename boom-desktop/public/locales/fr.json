@@ -192,7 +192,8 @@
       "tools": "Outils",
       "usage": "Utilisation",
       "plugins": "Plugins",
-      "connections": "Connexions"
+      "connections": "Connexions",
+      "approvals": "Approbations"
     },
     "title": "Paramètres",
     "noSectionsMatch": "Aucune section ne correspond",
@@ -813,5 +814,20 @@
     "small": "Petit",
     "medium": "Moyen",
     "large": "Grand"
+  },
+  "approvals": {
+    "title": "Approbation des outils",
+    "hint": "Les outils à effet réel (exécuter des commandes, envoyer, supprimer…) sont bloqués jusqu'à votre approbation. Les demandes en attente expirent après 10 minutes.",
+    "enabled": "Activer le contrôle d'approbation",
+    "pendingTitle": "En attente d'approbation",
+    "none": "Aucune demande en attente.",
+    "expiresIn": "expire dans {n} min",
+    "allowOnce": "Autoriser une fois",
+    "always": "Toujours autoriser",
+    "deny": "Refuser",
+    "rulesTitle": "Règles",
+    "allowList": "Toujours autoriser (séparé par des virgules, * final = préfixe)",
+    "askList": "Toujours demander d'abord, même pour les outils sûrs (séparé par des virgules)",
+    "saved": "Enregistré ✓"
   }
 }

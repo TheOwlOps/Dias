@@ -192,7 +192,8 @@
       "tools": "工具",
       "usage": "费用",
       "plugins": "插件",
-      "connections": "连接"
+      "connections": "连接",
+      "approvals": "审批"
     },
     "title": "设置",
     "noSectionsMatch": "没有匹配的设置项",
@@ -813,5 +814,20 @@
     "small": "小",
     "medium": "中",
     "large": "大"
+  },
+  "approvals": {
+    "title": "工具审批",
+    "hint": "有实际影响的工具（运行命令、发送消息、删除数据等）会被拦截，直到您批准。待审批请求在 10 分钟后过期。",
+    "enabled": "启用审批",
+    "pendingTitle": "待审批",
+    "none": "暂无待审批请求。",
+    "expiresIn": "{n} 分钟后过期",
+    "allowOnce": "允许一次",
+    "always": "始终允许",
+    "deny": "拒绝",
+    "rulesTitle": "规则",
+    "allowList": "始终允许（逗号分隔，末尾 * 表示前缀）",
+    "askList": "始终先询问，包括安全工具（逗号分隔）",
+    "saved": "已保存 ✓"
   }
 }

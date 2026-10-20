@@ -25,6 +25,7 @@
 //! ```
 
 pub mod auth;
+pub mod approvals;
 
 /// Port for OAuth callbacks (must match the redirect URIs registered).
 pub const OAUTH_CALLBACK_PORT: u16 = 18081;
@@ -513,6 +514,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         )
         // combos (9Router-style model fallback chains)
         .route("/api/combos", get(combos::list_combos).put(combos::replace_combos))
+        // approval gate (Ask-first / Allow rules for consequential tools)
+        .route("/api/approvals", get(routes::approvals::list_approvals))
+        .route("/api/approvals/decide", post(routes::approvals::decide_approval))
+        .route("/api/approvals/rules", axum::routing::put(routes::approvals::replace_rules))
         // boom_proxy observability
         .route("/api/proxy/stats", get(proxy::stats))
         .route("/api/proxy/logs", get(proxy::logs))

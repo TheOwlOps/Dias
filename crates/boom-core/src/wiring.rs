@@ -667,7 +667,10 @@ impl WiredHarness {
         };
 
         let schemas = schemas_for_registry(&self.registry, &req.tools);
-        let mut react_loop = ReActLoop::new(llm, executor, config, schemas);
+        // Approval gate: consequential tools need the user's sanction
+        // (Ask-first rules / allow-once grants) — see server::approvals.
+        let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
+            .with_policy(Arc::new(crate::server::approvals::ApprovalGatePolicy));
         let outcome = react_loop.run_turn(&req.prompt).await;
         // Persistent usage/cost ledger: one record per turn, even on
         // failure (partial turns still spent tokens). Best-effort — a

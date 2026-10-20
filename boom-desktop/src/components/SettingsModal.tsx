@@ -27,6 +27,7 @@ import {
   Radio,
 
   Search,
+  ShieldCheck,
   Sparkles,
   Users,
   Wrench,
@@ -34,6 +35,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ActivityFeed } from "./ActivityFeed";
+import { ApprovalsPanel } from "./ApprovalsPanel";
 import { UsageCost } from "./UsageCost";
 import { ShortcutHint } from "./ShortcutHint";
 import GroupManager from "./GroupManager";
@@ -49,6 +51,7 @@ export type SettingsSection =
   | "notifications"
   | "about"
   | "activity"
+  | "approvals"
   | "tools"
   | "skills"
   | "usage";
@@ -63,6 +66,7 @@ const SECTIONS: Array<{
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
   { id: "activity", icon: Activity, keywords: ["activity", "event", "history"] },
+  { id: "approvals", icon: ShieldCheck, keywords: ["approval", "approve", "permission", "duyet", "ask first", "allow"] },
   { id: "skills", icon: Sparkles, keywords: ["skill", "capability"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
 ];
@@ -219,6 +223,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
               />
             )}
             {section === "activity" && <ActivityFeed />}
+            {section === "approvals" && <ApprovalsPanel />}
             {section === "skills" && <SkillList />}
             {section === "usage" && <UsageCost />}
           </div>

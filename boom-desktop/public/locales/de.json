@@ -192,7 +192,8 @@
       "tools": "Tools",
       "usage": "Nutzung",
       "plugins": "Plugins",
-      "connections": "Verbindungen"
+      "connections": "Verbindungen",
+      "approvals": "Freigaben"
     },
     "title": "Einstellungen",
     "noSectionsMatch": "Keine Bereiche stimmen überein",
@@ -813,5 +814,20 @@
     "small": "Klein",
     "medium": "Mittel",
     "large": "Groß"
+  },
+  "approvals": {
+    "title": "Tool-Freigaben",
+    "hint": "Tools mit echten Auswirkungen (Befehle ausführen, Senden, Löschen …) werden blockiert, bis du sie freigibst. Ausstehende Anfragen verfallen nach 10 Minuten.",
+    "enabled": "Freigabe-Gate aktiv",
+    "pendingTitle": "Wartet auf Freigabe",
+    "none": "Keine Anfragen warten.",
+    "expiresIn": "verfällt in {n} Min.",
+    "allowOnce": "Einmal erlauben",
+    "always": "Immer erlauben",
+    "deny": "Ablehnen",
+    "rulesTitle": "Regeln",
+    "allowList": "Immer erlauben (kommagetrennt, * am Ende = Präfix)",
+    "askList": "Immer zuerst fragen, auch bei sicheren Tools (kommagetrennt)",
+    "saved": "Gespeichert ✓"
   }
 }

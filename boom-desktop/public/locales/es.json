@@ -192,7 +192,8 @@
       "tools": "Herramientas",
       "usage": "Uso",
       "plugins": "Complementos",
-      "connections": "Conexiones"
+      "connections": "Conexiones",
+      "approvals": "Aprobaciones"
     },
     "title": "Ajustes",
     "noSectionsMatch": "Ninguna sección coincide",
@@ -813,5 +814,20 @@
     "small": "Pequeño",
     "medium": "Mediano",
     "large": "Grande"
+  },
+  "approvals": {
+    "title": "Aprobación de herramientas",
+    "hint": "Las herramientas con efectos reales (ejecutar comandos, enviar mensajes, borrar datos…) se bloquean hasta que las apruebes. Las solicitudes pendientes caducan a los 10 minutos.",
+    "enabled": "Activar control de aprobación",
+    "pendingTitle": "Pendiente de aprobación",
+    "none": "No hay solicitudes en espera.",
+    "expiresIn": "caduca en {n} min",
+    "allowOnce": "Permitir una vez",
+    "always": "Permitir siempre",
+    "deny": "Denegar",
+    "rulesTitle": "Reglas",
+    "allowList": "Permitir siempre (separado por comas, * al final = prefijo)",
+    "askList": "Preguntar siempre primero, incluso herramientas seguras (separado por comas)",
+    "saved": "Guardado ✓"
   }
 }
