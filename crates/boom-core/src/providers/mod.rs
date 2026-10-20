@@ -29,6 +29,9 @@ pub mod claude_oauth;
 pub mod codex_oauth;
 pub mod gemini_oauth;
 pub mod gemini;
+pub mod model_discovery;
+#[cfg(test)]
+mod model_discovery_tests;
 pub mod oauth;
 #[cfg(test)]
 mod oauth_tests;

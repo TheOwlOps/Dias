@@ -153,7 +153,8 @@
     "oauthHint": "Đăng nhập bằng tài khoản subscription của bạn, không cần API key.",
     "waitingForBrowser": "Đang chờ xác nhận trên trình duyệt…",
     "cancel": "Hủy",
-    "keySaved": "Đã lưu key"
+    "keySaved": "Đã lưu key",
+    "liveList": "Live từ provider"
   },
   "settings": {
     "language": "Ngôn ngữ",

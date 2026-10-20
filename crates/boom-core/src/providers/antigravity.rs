@@ -244,6 +244,21 @@ fn truncate(s: &str, n: usize) -> String {
 // The LLM client
 // ---------------------------------------------------------------------------
 
+/// A valid (access_token, project_id) pair for Antigravity, refreshing
+/// when expired. Shared by the LLM client and model discovery.
+pub async fn valid_access() -> Result<(String, String), ProviderError> {
+    let mut tokens = AntigravityTokens::load().ok_or_else(|| {
+        ProviderError::MissingKey(
+            "Antigravity not connected — authenticate in Settings → Providers → Antigravity"
+                .to_string(),
+        )
+    })?;
+    if tokens.is_expired() {
+        refresh_access_token(&mut tokens).await?;
+    }
+    Ok((tokens.access_token.clone(), tokens.project_id.clone()))
+}
+
 pub struct AntigravityClient {
     model: String,
     http: reqwest::Client,
@@ -259,16 +274,7 @@ impl AntigravityClient {
     }
 
     async fn access_token(&self) -> Result<(String, String), ProviderError> {
-        let mut tokens = AntigravityTokens::load().ok_or_else(|| {
-            ProviderError::MissingKey(
-                "Antigravity not connected — authenticate in Settings → Providers → Antigravity"
-                    .to_string(),
-            )
-        })?;
-        if tokens.is_expired() {
-            refresh_access_token(&mut tokens).await?;
-        }
-        Ok((tokens.access_token.clone(), tokens.project_id.clone()))
+        valid_access().await
     }
 
     fn model_id(&self, req: &ChatRequest) -> String {

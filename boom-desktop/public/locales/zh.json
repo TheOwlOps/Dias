@@ -153,7 +153,8 @@
     "oauthHint": "使用您的订阅账号登录，无需 API 密钥。",
     "waitingForBrowser": "等待浏览器确认…",
     "cancel": "取消",
-    "keySaved": "已保存密钥"
+    "keySaved": "已保存密钥",
+    "liveList": "来自服务商的实时列表"
   },
   "settings": {
     "language": "语言",

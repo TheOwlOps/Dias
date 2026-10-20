@@ -36,6 +36,9 @@ interface ProviderMeta {
   saved_model: string | null;
   /** Saved base URL (not secret). */
   saved_base_url: string | null;
+  /** "live" when `models` came from the provider itself (plan-scoped),
+   *  "static" for the built-in fallback list. */
+  models_source?: string;
 }
 
 interface ProvidersResponse {
@@ -292,6 +295,11 @@ function ProviderRow({
           <div>
             <label className={labelCls} htmlFor={`${meta.id}-model`}>
               {t("providers.model")}
+              {meta.models_source === "live" && (
+                <span className="ml-2 font-medium normal-case tracking-normal text-emerald-400">
+                  ● {t("providers.liveList")}
+                </span>
+              )}
             </label>
             {meta.models.length > 0 && !meta.allow_custom_model ? (
               <select
@@ -544,6 +552,11 @@ export function ProviderSettings() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [rows, setRows] = useState<Record<string, RowState>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Live model lists discovered from the provider (plan-scoped). The
+  // static def list can't know what an API key vs a Plus/Max plan can
+  // use — only the provider can. Fetched when a row is expanded.
+  const [liveModels, setLiveModels] = useState<Record<string, string[]>>({});
+  const liveTriedRef = useRef<Set<string>>(new Set());
   const [loadError, setLoadError] = useState<string | null>(null);
   const mounted = useRef(true);
 
@@ -616,6 +629,42 @@ export function ProviderSettings() {
     void loadProviders();
   }, [loadProviders]);
 
+  // Discover live models for the expanded vendor (both its methods)
+  // once per session per provider. Only for configured providers —
+  // discovery needs the saved credential.
+  useEffect(() => {
+    if (!expandedId || !metas) return;
+    const ids = [expandedId, OAUTH_PAIR[expandedId]].filter(
+      (x): x is string => Boolean(x),
+    );
+    for (const id of ids) {
+      const meta = metas.find((m) => m.id === id);
+      if (!meta?.has_key || liveTriedRef.current.has(id)) continue;
+      liveTriedRef.current.add(id);
+      void (async () => {
+        try {
+          const res = await fetch(`${API_BASE}/api/providers/${id}/models`);
+          if (!res.ok) return;
+          const body: unknown = await res.json();
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            (body as { source?: string }).source === "live" &&
+            Array.isArray((body as { models?: unknown }).models)
+          ) {
+            const models = (body as { models: string[] }).models;
+            if (models.length > 0 && mounted.current) {
+              setLiveModels((prev) => ({ ...prev, [id]: models }));
+            }
+          }
+        } catch {
+          // Discovery failed — the static list stays; that's the
+          // designed fallback, not an error worth surfacing here.
+        }
+      })();
+    }
+  }, [expandedId, metas]);
+
   const updateRow = useCallback((id: string, patch: Partial<RowState>) => {
     setRows((prev) => {
       const cur = prev[id];
@@ -658,11 +707,19 @@ export function ProviderSettings() {
             const pairRow = pairMeta
               ? (rows[pairMeta.id] ?? initialRow(pairMeta))
               : null;
+            const metaShown = liveModels[meta.id]
+              ? { ...meta, models: liveModels[meta.id], models_source: "live" }
+              : meta;
+            const pairMetaShown = pairMeta
+              ? liveModels[pairMeta.id]
+                ? { ...pairMeta, models: liveModels[pairMeta.id], models_source: "live" }
+                : pairMeta
+              : undefined;
             const isExpanded = expandedId === meta.id;
             return (
               <ProviderRow
                 key={meta.id}
-                meta={meta}
+                meta={metaShown}
                 active={meta.id === activeId || pairId === activeId}
                 row={rows[meta.id] ?? initialRow(meta)}
                 expanded={isExpanded}
@@ -685,7 +742,7 @@ export function ProviderSettings() {
                 {pairMeta && pairRow && (
                   <ProviderRow
                     embedded
-                    meta={pairMeta}
+                    meta={pairMetaShown ?? pairMeta}
                     active={pairMeta.id === activeId}
                     row={pairRow}
                     expanded={isExpanded}

@@ -24,10 +24,20 @@ pub async fn list_providers(
         .list_providers()
         .into_iter()
         .map(|m| {
+            // Prefer the LIVE model list discovered from the provider
+            // (plan-scoped: API key vs Plus/Max see different models)
+            // when a fresh discovery is cached; the static list is the
+            // fallback and is labelled via `models_source`.
+            let live = crate::providers::model_discovery::cached_models(&m.id);
+            let (models, models_source) = match &live {
+                Some(models) => (models.clone(), "live"),
+                None => (m.models.clone(), "static"),
+            };
             json!({
                 "id": m.id,
                 "name": m.name,
-                "models": m.models,
+                "models": models,
+                "models_source": models_source,
                 "needs_key": m.needs_key,
                 "default_base_url": m.default_base_url,
                 "show_base_url": m.show_base_url,
@@ -252,4 +262,37 @@ pub async fn antigravity_status() -> Json<Value> {
 pub async fn antigravity_disconnect() -> Json<Value> {
     crate::providers::antigravity::AntigravityTokens::clear();
     Json(json!({ "ok": true }))
+}
+
+/// `GET /api/providers/{provider}/models` — discover the LIVE model
+/// list for one provider using its saved credential (plan-scoped:
+/// an API key, a Plus subscription and a Max plan see different
+/// models). Success → `{models, source: "live"}`; failure → the
+/// static list with `source: "static"` and the discovery `error`, so
+/// the UI can label what it shows honestly.
+pub async fn discover_provider_models(
+    axum::extract::Path(provider_id): axum::extract::Path<String>,
+) -> Json<Value> {
+    let known = crate::server::provider_defs::provider_defs()
+        .into_iter()
+        .find(|d| d.id == provider_id);
+    let static_models = known
+        .as_ref()
+        .map(|d| d.models.clone())
+        .unwrap_or_default();
+    if known.is_none() {
+        return Json(json!({
+            "models": static_models,
+            "source": "static",
+            "error": format!("unknown provider: {provider_id}"),
+        }));
+    }
+    match crate::providers::model_discovery::discover_models(&provider_id).await {
+        Ok(models) => Json(json!({ "models": models, "source": "live" })),
+        Err(e) => Json(json!({
+            "models": static_models,
+            "source": "static",
+            "error": e.to_string(),
+        })),
+    }
 }
