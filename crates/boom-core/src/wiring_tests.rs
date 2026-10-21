@@ -45,6 +45,31 @@ fn ordinary_chat_stays_fast() {
     assert!(!needs_live_data(&wrapped("hôm nay là thứ mấy nhỉ?")));
 }
 
+#[test]
+fn live_data_questions_escalate_in_other_languages() {
+    // STRONG markers: weather words alone escalate, like "thời tiết".
+    assert!(needs_live_data(&wrapped("今日の東京の天気は？")));
+    assert!(needs_live_data(&wrapped("Quel temps fait-il à Paris aujourd'hui ?")));
+    assert!(needs_live_data(&wrapped("Wie ist das Wetter heute in Berlin?")));
+    assert!(needs_live_data(&wrapped("今天上海的天气怎么样？")));
+    assert!(needs_live_data(&wrapped("오늘 서울 날씨 어때?")));
+    // STRONG: price-of-gold phrases.
+    assert!(needs_live_data(&wrapped("¿Cuál es el precio del oro hoy?")));
+    assert!(needs_live_data(&wrapped("Какая сейчас цена золота?")));
+    // TIME + SEEK combination in other languages.
+    assert!(needs_live_data(&wrapped("今天黄金价格是多少？")));
+    assert!(needs_live_data(&wrapped("今日の金価格を調べてください")));
+}
+
+#[test]
+fn ordinary_chat_stays_fast_in_other_languages() {
+    // Time word but no information-seeking signal → stays fast,
+    // mirroring the Vietnamese negatives above.
+    assert!(!needs_live_data(&wrapped("aujourd'hui je suis un peu triste")));
+    assert!(!needs_live_data(&wrapped("今日は少し悲しいです")));
+    assert!(!needs_live_data(&wrapped("hoy estoy un poco cansado")));
+}
+
 use super::*;
 use crate::harness::types::LlmClient as _;
 use crate::harness::types::ToolExecutor as _;

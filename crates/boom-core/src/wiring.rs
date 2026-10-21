@@ -753,14 +753,23 @@ impl WiredHarness {
             ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
         // Fast path: simple chitchat skips the ReAct loop entirely.
         // The composer's mode toggle overrides the heuristic: "chat"
-        // forces the fast path, "cowork" forces the agent loop. One
-        // exception: a question that needs LIVE external data (today's
-        // trending repos, news, prices, weather, a URL to read) always
-        // escalates to the agent loop — the fast path has no tools and
-        // would otherwise fabricate an answer from stale memory.
+        // forces the fast path, "cowork" forces the agent loop. Two
+        // exceptions escalate to the agent loop even in "chat" mode,
+        // because the fast path has no tools and could only answer
+        // from stale memory:
+        // 1. a question that needs LIVE external data (today's
+        //    trending repos, news, prices, weather, a URL to read);
+        // 2. a prompt the research router scores Deep — explicit
+        //    research/comparison intent in ANY supported language
+        //    (classify_research_depth's markers are multilingual;
+        //    before this exception existed, a French research request
+        //    silently stayed on the tool-less fast path because
+        //    needs_live_data's markers were Vietnamese/English only).
         let needs_live = needs_live_data(&req.prompt);
-        let force_fast = req.mode.as_deref() == Some("chat") && !needs_live;
-        let force_agent = req.mode.as_deref() == Some("cowork") || needs_live;
+        let depth = classify_research_depth(&req.prompt);
+        let wants_deep = depth == ResearchDepth::Deep;
+        let force_fast = req.mode.as_deref() == Some("chat") && !needs_live && !wants_deep;
+        let force_agent = req.mode.as_deref() == Some("cowork") || needs_live || wants_deep;
         if force_fast || (!force_agent && is_chitchat(&req.prompt)) {
             let result = self.run_chitchat_turn(&adapter, &req).await;
             // Record usage even for the fast path (best-effort).
@@ -769,11 +778,11 @@ impl WiredHarness {
             return result;
         }
         let llm: Arc<dyn htypes::LlmClient> = Arc::new(adapter);
-        // Search routing (classify_research_depth): a quick-lookup turn
-        // physically loses the deep_research tool — in its schemas AND
-        // at the executor — so a one-fact question can never inflate
-        // into a minute-long research run, whatever the model prefers.
-        let depth = classify_research_depth(&req.prompt);
+        // Search routing (classify_research_depth, computed above):
+        // a quick-lookup turn physically loses the deep_research
+        // tool — in its schemas AND at the executor — so a one-fact
+        // question can never inflate into a minute-long research run,
+        // whatever the model prefers.
         let blocked: Vec<String> = if depth == ResearchDepth::Quick
             && !matches!(req.tools, sstate::BotTools::Allow(_))
         {
@@ -1175,6 +1184,19 @@ fn needs_live_data(prompt: &str) -> bool {
         "xổ số", "xo so", "kết quả bóng đá", "ket qua bong da", "tỉ số", "ti so",
         "tra cứu", "tra cuu", "tra trên mạng", "tìm trên mạng", "tim tren mang",
         "search the web", "look up", "hot nhất", "hot nhat",
+        // zh / ja / ko: weather, news, gold price, exchange rate, hot search
+        "天气", "新闻", "金价", "汇率", "热搜",
+        "天気", "ニュース", "為替レート", "金価格",
+        "날씨", "뉴스", "환율", "금 가격",
+        // fr / de / es / pt
+        "météo", "quel temps", "actualités", "prix de l'or",
+        "wetter", "nachrichten", "goldpreis", "wechselkurs",
+        "qué tiempo", "noticias", "precio del oro",
+        "notícias", "preço do ouro", "câmbio",
+        // ru / th / id
+        "погода", "новости", "цена золота", "курс валют",
+        "อากาศ", "ข่าว", "ราคาทอง",
+        "cuaca", "berita", "harga emas",
     ];
     if STRONG.iter().any(|m| lower.contains(m)) {
         return true;
@@ -1185,12 +1207,44 @@ fn needs_live_data(prompt: &str) -> bool {
         "năm nay", "nam nay", "bây giờ", "bay gio", "vừa mới", "vua moi",
         "gần đây", "gan day", "today", "currently", "right now", "latest",
         "this week", "this month",
+        // zh / ja (最新/最近 shared) / ko
+        "今天", "现在", "最新", "本周", "本月", "今年", "最近",
+        "今日", "今週", "今月",
+        "오늘", "지금", "최신", "이번 주", "이번 달", "최근",
+        // fr / de / es / pt
+        "aujourd'hui", "actuellement", "en ce moment", "cette semaine",
+        "ce mois", "récemment", "dernières",
+        "heute", "aktuell", "diese woche", "diesen monat", "neuesten",
+        "hoy", "actualmente", "ahora mismo", "esta semana", "este mes",
+        "recientemente", "últimas",
+        "hoje", "atualmente", "esta semana", "este mês", "recentemente",
+        // ru / th / id
+        "сегодня", "сейчас", "последние", "на этой неделе", "в этом месяце",
+        "недавно",
+        "วันนี้", "ตอนนี้", "ล่าสุด", "สัปดาห์นี้", "เดือนนี้",
+        "hari ini", "sekarang", "terbaru", "minggu ini", "bulan ini",
     ];
     const SEEK: &[&str] = &[
         "hot", "nổi bật", "noi bat", "tìm", "tim", "giá", "gia", "repo",
         "top", "xếp hạng", "xep hang", "tình hình", "tinh hinh", "diễn biến",
         "dien bien", "có gì", "co gi", "sự kiện", "su kien", "best", "popular",
         "find", "show me", "what's", "what is",
+        // zh / ja / ko
+        "找", "查一下", "价格", "最受欢迎", "排名", "情况",
+        "探して", "調べて", "価格", "人気", "ランキング", "状況",
+        "찾아", "가격", "인기", "순위", "상황",
+        // fr / de / es / pt
+        "cherche", "trouve", "prix", "meilleur", "populaires", "classement",
+        "situation",
+        "suche", "finde", "preis", "beste", "beliebtesten", "ranking",
+        "busca", "encuentra", "precio", "mejor", "populares", "situación",
+        "cuál es",
+        "procure", "encontre", "preço", "melhor", "situação", "qual é",
+        // ru / th / id
+        "найди", "ищи", "цена", "лучший", "популярные", "рейтинг", "ситуация",
+        "ค้นหา", "ราคา", "ดีที่สุด", "ยอดนิยม", "อันดับ", "สถานการณ์",
+        "cari", "temukan", "harga", "terbaik", "populer", "peringkat",
+        "situasi",
     ];
     TIME.iter().any(|m| lower.contains(m)) && SEEK.iter().any(|m| lower.contains(m))
 }
