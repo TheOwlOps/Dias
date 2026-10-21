@@ -1,23 +1,51 @@
 #!/usr/bin/env node
-// Boom browser-automation sidecar.
+// Boom browser-automation sidecar — Bot Browser v2 (pool).
 //
 // A persistent JSON-RPC 2.0 process over stdio (one JSON object per
 // line, the hand-rolled style of channels/facebook-personal/server.js)
-// driving ONE headless Chromium with ONE page kept across calls. It is
 // spawned lazily by boom-core's browser tools
 // (crates/boom-core/src/tools/browser.rs), which own its lifecycle:
 // the sidecar exits when stdin closes.
 //
-// Methods:
-//   open     {url}                  navigate (http/https only), then snapshot
-//   snapshot {}                     {title, url, text, elements[]}
-//   click    {ref}                  click a snapshot ref, then snapshot
-//   type     {ref, text, submit}   fill a field, optionally Enter, then snapshot
-//   close    {}                     close the browser (process stays alive)
+// v1 of this sidecar drove ONE browser with ONE page shared by every
+// caller. v2 is a per-bot pool built on one rule from the Bot Browser
+// v2 design (~/workspace/analysis/boom/bot-browser-v2-design.md):
+// OWNERSHIP IS PERMANENT, LIVENESS IS RENTED. Every bot owns a profile
+// on disk at $BOOM_HOME/bots/<bot_id>/browser/ (its storage-state.json
+// lives there); live Chromium resources are pooled and released when
+// the bot goes idle — closing or evicting a bot never loses its
+// logins, because the next context is created from the saved state.
+//
+// Pool shape:
+//   * a small array of Chromium processes ("shards"), each hosting up
+//     to 6 BrowserContexts; one context per bot; one page per context.
+//     Shards launch lazily and close when they hold no contexts.
+//   * tiers: hot = has an open page, warm = context alive, page
+//     closed, cold = nothing live, state on disk only. A periodic
+//     sweep cools idle bots (hot -> warm after BOOM_BROWSER_HOT_IDLE_MS,
+//     warm -> cold after BOOM_BROWSER_WARM_IDLE_MS), and `open`
+//     enforces the caps by cooling/evicting the LRU *other* bot — the
+//     requester is most-recently-used by definition, never its own
+//     victim. Caps default from total RAM (<=9GB: hot 2 / warm 6;
+//     <=17GB: hot 4 / warm 12; else hot 8 / warm 24).
+//
+// Persistence coverage (honest limit): Playwright storageState covers
+// cookies + localStorage — the login state of most sites. IndexedDB
+// and service-worker state are NOT captured; full persistent-context
+// profiles are a later step.
+//
+// Methods (every method takes an optional bot_id, default "default"):
+//   open     {bot_id?, url}               navigate, then snapshot
+//   snapshot {bot_id?}                    {title, url, text, elements[]}
+//   click    {bot_id?, ref}               click a snapshot ref, then snapshot
+//   type     {bot_id?, ref, text, submit} fill a field, then snapshot
+//   close    {bot_id?}                    cool the bot fully (profile kept)
+//   status   {}                           pool observability payload
 //
 // Snapshot refs (e1, e2, ...) are assigned per snapshot and the live
 // element handles are stored page-side on window.__boomRefs, so a ref
-// stays valid until the next snapshot or navigation.
+// stays valid until the next snapshot or navigation — per bot, since
+// each bot has its own page.
 //
 // Errors are JSON-RPC error objects: {code, message, data:{code}}
 // where data.code is a stable machine string the Rust side maps to
@@ -31,11 +59,43 @@ import net from "node:net";
 import dns from "node:dns";
 import http from "node:http";
 import readline from "node:readline";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 
 const MAX_TEXT_CHARS = 8000;
 const MAX_ELEMENTS = 200;
 const NAV_TIMEOUT_MS = 60_000;
+const MAX_CONTEXTS_PER_SHARD = 6;
+const SAVE_DEBOUNCE_MS = 2_000;
+
+function envInt(name, fallback) {
+  const n = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// Pool caps: how many bots may be hot (page open) / warm (context
+// alive) at once. Derived from total RAM unless the operator (or the
+// Rust manager passing its env through) overrides them.
+function deriveCaps() {
+  const gb = os.totalmem() / 2 ** 30;
+  let hot = 8;
+  let warm = 24;
+  if (gb <= 9) {
+    hot = 2;
+    warm = 6;
+  } else if (gb <= 17) {
+    hot = 4;
+    warm = 12;
+  }
+  hot = envInt("BOOM_BROWSER_HOT_CAP", hot);
+  warm = envInt("BOOM_BROWSER_WARM_CAP", warm);
+  if (warm < hot) warm = hot;
+  return { hot, warm };
+}
+const CAPS = deriveCaps();
+const HOT_IDLE_MS = envInt("BOOM_BROWSER_HOT_IDLE_MS", 2 * 60_000);
+const WARM_IDLE_MS = envInt("BOOM_BROWSER_WARM_IDLE_MS", 5 * 60_000);
+const SWEEP_MS = envInt("BOOM_BROWSER_SWEEP_MS", 20_000);
 
 class RpcError extends Error {
   constructor(rpcCode, dataCode, message) {
@@ -54,7 +114,8 @@ const internal = (m) => new RpcError(-32000, "INTERNAL", m);
 // style). Chromium only answers 407 challenges, so its tunnels die with
 // ERR_TUNNEL_CONNECTION_FAILED. This relay accepts plain CONNECTs from
 // the local Chromium and re-issues them upstream with the
-// Proxy-Authorization header attached from the start.
+// Proxy-Authorization header attached from the start. One relay serves
+// every shard (the egress proxy env applies process-wide).
 // ---------------------------------------------------------------------------
 async function startAuthRelay(proxyUrl) {
   const u = new URL(proxyUrl);
@@ -108,12 +169,48 @@ async function startAuthRelay(proxyUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// Env proxy: when http_proxy/https_proxy is set, Chromium must go
+// through it. With credentials in the URL the auth relay above is
+// required; without credentials Chromium talks to the proxy directly.
+// Resolved once and shared by every shard.
+// ---------------------------------------------------------------------------
+let proxyOptPromise = null;
+let sharedRelay = null;
+function getProxyOption() {
+  if (!proxyOptPromise) {
+    proxyOptPromise = (async () => {
+      const raw =
+        process.env.https_proxy ||
+        process.env.HTTPS_PROXY ||
+        process.env.http_proxy ||
+        process.env.HTTP_PROXY ||
+        "";
+      if (!raw) return null;
+      let u;
+      try {
+        u = new URL(raw);
+      } catch {
+        return null;
+      }
+      if (u.username || u.password) {
+        const relay = await startAuthRelay(raw);
+        sharedRelay = relay;
+        return { server: `http://127.0.0.1:${relay.port}` };
+      }
+      return { server: `${u.protocol}//${u.host}` };
+    })();
+  }
+  return proxyOptPromise;
+}
+
+// ---------------------------------------------------------------------------
 // Chromium executable resolution:
 //   1. $BOOM_CHROMIUM_PATH
 //   2. Playwright browser cache (~/.cache/ms-playwright on Linux,
 //      ~/Library/Caches/ms-playwright on macOS,
-//      %LOCALAPPDATA%\ms-playwright on Windows) — full chromium-*
-//      builds first, then chromium_headless_shell-*
+//      %LOCALAPPDATA%\ms-playwright on Windows) — headless-shell builds
+//      FIRST (no live view exists yet, and the shell is ~30-40%
+//      lighter than full Chromium), then full chromium-* builds
 //   3. Common system Chrome/Chromium installs
 // Returns null when nothing exists (the caller then lets playwright
 // try its own default resolution before reporting CHROMIUM_NOT_FOUND).
@@ -129,8 +226,29 @@ function playwrightCacheDir() {
   return path.join(os.homedir(), ".cache", "ms-playwright");
 }
 
-function cacheRelativeBinaries() {
-  // Candidate paths inside one cache build dir, per platform.
+function shellRelativeBinaries() {
+  // Inside a chromium_headless_shell-<rev> build dir.
+  if (process.platform === "win32") {
+    return [
+      path.join("chrome-headless-shell-win64", "chrome-headless-shell.exe"),
+      path.join("chrome-win", "headless_shell.exe"),
+    ];
+  }
+  if (process.platform === "darwin") {
+    return [
+      path.join("chrome-headless-shell-mac", "chrome-headless-shell"),
+      path.join("chrome-mac", "headless_shell"),
+    ];
+  }
+  return [
+    path.join("chrome-headless-shell-linux64", "chrome-headless-shell"),
+    path.join("chrome-linux", "headless_shell"),
+    path.join("chrome-linux64", "headless_shell"),
+  ];
+}
+
+function fullRelativeBinaries() {
+  // Inside a chromium-<rev> build dir.
   if (process.platform === "win32") {
     return [
       path.join("chrome-win64", "chrome.exe"),
@@ -140,13 +258,11 @@ function cacheRelativeBinaries() {
   if (process.platform === "darwin") {
     return [
       path.join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-      path.join("chrome-mac", "headless_shell"),
     ];
   }
   return [
     path.join("chrome-linux64", "chrome"),
     path.join("chrome-linux", "chrome"),
-    path.join("chrome-linux64", "headless_shell"),
   ];
 }
 
@@ -182,24 +298,30 @@ function findChromium() {
   const envPath = process.env.BOOM_CHROMIUM_PATH;
   if (envPath && fs.existsSync(envPath)) return envPath;
   const cache = playwrightCacheDir();
+  let entries = [];
   try {
-    const builds = fs
-      .readdirSync(cache)
-      .filter((d) => /^chromium-\d+$/.test(d) || /^chromium_headless_shell-\d+$/.test(d))
-      // Full builds before headless shells; newest revision first.
-      .sort((a, b) => {
-        const full = (s) => (s.startsWith("chromium-") ? 0 : 1);
-        const rev = (s) => Number(s.split("-").pop()) || 0;
-        return full(a) - full(b) || rev(b) - rev(a);
-      });
-    for (const build of builds) {
-      for (const rel of cacheRelativeBinaries()) {
-        const candidate = path.join(cache, build, rel);
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    }
+    entries = fs.readdirSync(cache);
   } catch {
     // No cache dir — fall through to system installs.
+  }
+  const rev = (s) => Number(s.split("-").pop()) || 0;
+  const shells = entries
+    .filter((d) => /^chromium_headless_shell-\d+$/.test(d))
+    .sort((a, b) => rev(b) - rev(a));
+  for (const build of shells) {
+    for (const rel of shellRelativeBinaries()) {
+      const candidate = path.join(cache, build, rel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  const fulls = entries
+    .filter((d) => /^chromium-\d+$/.test(d))
+    .sort((a, b) => rev(b) - rev(a));
+  for (const build of fulls) {
+    for (const rel of fullRelativeBinaries()) {
+      const candidate = path.join(cache, build, rel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
   }
   for (const candidate of systemChromeCandidates()) {
     if (fs.existsSync(candidate)) return candidate;
@@ -208,95 +330,355 @@ function findChromium() {
 }
 
 // ---------------------------------------------------------------------------
-// Env proxy: when http_proxy/https_proxy is set, Chromium must go
-// through it. With credentials in the URL the auth relay above is
-// required; without credentials Chromium talks to the proxy directly.
+// Per-bot profiles on disk. BOOM_HOME resolution matches the Rust
+// side's boom_home_dir(): $BOOM_HOME, else ~/.boom.
 // ---------------------------------------------------------------------------
-async function buildProxyOption() {
-  const raw =
-    process.env.https_proxy ||
-    process.env.HTTPS_PROXY ||
-    process.env.http_proxy ||
-    process.env.HTTP_PROXY ||
-    "";
-  if (!raw) return null;
-  let u;
+function boomHome() {
+  const h = (process.env.BOOM_HOME || "").trim();
+  return h || path.join(os.homedir(), ".boom");
+}
+
+// Bot ids are model-supplied free text; they must never become a path
+// traversal. Ids that are already filename-safe keep their name (so a
+// human can find a bot's profile); anything else is sanitized and
+// suffixed with a short hash so two different ids never share a dir.
+function sanitizeBotId(botId) {
+  const cleaned = botId.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
+  if (cleaned && cleaned === botId) return cleaned;
+  const hash = createHash("sha1").update(botId).digest("hex").slice(0, 8);
+  return cleaned ? `${cleaned}-${hash}` : `bot-${hash}`;
+}
+
+function profileDir(botId) {
+  return path.join(boomHome(), "bots", sanitizeBotId(botId), "browser");
+}
+function stateFile(botId) {
+  return path.join(profileDir(botId), "storage-state.json");
+}
+
+// ---------------------------------------------------------------------------
+// Pool state. `bots` tracks LIVE bots only (hot/warm); a cold bot has
+// no entry — its profile persists on disk. `lastUrls` survives cooling
+// for the life of the process so a rehydrated bot reopens where it was.
+// ---------------------------------------------------------------------------
+const shards = []; // { browser, botIds: Set<botId> }
+const bots = new Map(); // botId -> { shard, context, page|null, usedAt }
+const lastUrls = new Map(); // botId -> last known http(s) URL
+const saveTimers = new Map(); // botId -> debounce Timeout
+
+function pageOpen(b) {
+  return Boolean(b && b.page && !b.page.isClosed());
+}
+function tierOf(b) {
+  return pageOpen(b) ? "hot" : "warm";
+}
+function safeUrl(page) {
   try {
-    u = new URL(raw);
+    const u = page.url();
+    return typeof u === "string" ? u : null;
   } catch {
     return null;
   }
-  if (u.username || u.password) {
-    const relay = await startAuthRelay(raw);
-    return { server: `http://127.0.0.1:${relay.port}`, relay };
+}
+
+// A live entry whose browser died underneath it is dropped lazily;
+// the next ensure recreates it from the on-disk state.
+function liveBot(botId) {
+  const b = bots.get(botId);
+  if (!b) return null;
+  if (!b.shard.browser.isConnected()) {
+    b.shard.botIds.delete(botId);
+    bots.delete(botId);
+    return null;
   }
-  return { server: `${u.protocol}//${u.host}` };
+  return b;
+}
+
+async function launchShard() {
+  const executablePath = findChromium();
+  const launchOpts = {
+    headless: true,
+    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+  };
+  if (executablePath) launchOpts.executablePath = executablePath;
+  const proxyOpt = await getProxyOption();
+  if (proxyOpt) launchOpts.proxy = { server: proxyOpt.server };
+  let browser;
+  try {
+    browser = await chromium.launch(launchOpts);
+  } catch (e) {
+    throw new RpcError(
+      -32001,
+      "CHROMIUM_NOT_FOUND",
+      "could not launch a Chromium/Chrome executable " +
+        `(looked at BOOM_CHROMIUM_PATH, the Playwright cache at ${playwrightCacheDir()}, ` +
+        `and system Chrome/Chromium installs): ${String(e).slice(0, 300)}`
+    );
+  }
+  const shard = { browser, botIds: new Set() };
+  shards.push(shard);
+  return shard;
+}
+
+async function pickShard() {
+  for (let i = shards.length - 1; i >= 0; i--) {
+    if (!shards[i].browser.isConnected()) shards.splice(i, 1);
+  }
+  for (const s of shards) {
+    if (s.botIds.size < MAX_CONTEXTS_PER_SHARD) return s;
+  }
+  return launchShard();
+}
+
+async function maybeCloseShard(shard) {
+  if (shard.botIds.size > 0) return;
+  const i = shards.indexOf(shard);
+  if (i !== -1) shards.splice(i, 1);
+  try {
+    await shard.browser.close();
+  } catch {}
+}
+
+function countWhere(pred) {
+  let n = 0;
+  for (const b of bots.values()) if (pred(b)) n++;
+  return n;
+}
+
+// Eviction victim among the OTHER bots: warm bots before hot ones
+// (cooling a warm bot frees a whole context, not just a page), then
+// least-recently-used. The requester is excluded — it is by definition
+// the most recently used.
+function lruVictim(exceptBotId, { hotOnly = false } = {}) {
+  let best = null;
+  for (const [id, b] of bots) {
+    if (id === exceptBotId) continue;
+    const rank = pageOpen(b) ? 1 : 0;
+    if (hotOnly && rank === 0) continue;
+    if (
+      !best ||
+      rank < best.rank ||
+      (rank === best.rank && b.usedAt < best.usedAt)
+    ) {
+      best = { id, rank, usedAt: b.usedAt };
+    }
+  }
+  return best ? best.id : null;
 }
 
 // ---------------------------------------------------------------------------
-// Browser state: one browser, one context, one page, kept across calls.
+// Persistence: storageState covers cookies + localStorage (most
+// sites' login state). IndexedDB / service workers are NOT captured —
+// that is the documented v1 limit, not a bug. Saves are best-effort:
+// a failed save must never fail the call that triggered it.
 // ---------------------------------------------------------------------------
-let browser = null;
-let context = null;
-let page = null;
-let relay = null;
-
-async function ensurePage() {
-  if (page && !page.isClosed()) return page;
-  if (!browser || !browser.isConnected()) {
-    const executablePath = findChromium();
-    const launchOpts = {
-      headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
-    };
-    if (executablePath) launchOpts.executablePath = executablePath;
-    const proxyOpt = await buildProxyOption();
-    if (proxyOpt) {
-      launchOpts.proxy = { server: proxyOpt.server };
-      relay = proxyOpt.relay || null;
-    }
+async function saveBotState(botId) {
+  const b = bots.get(botId);
+  if (!b || !b.context) return;
+  try {
+    const dir = profileDir(botId);
+    fs.mkdirSync(dir, { recursive: true });
+    await b.context.storageState({ path: stateFile(botId) });
+    // Identity note so `status` can map a profile dir back to its bot
+    // id even when the id had to be sanitized for the filesystem.
     try {
-      browser = await chromium.launch(launchOpts);
-    } catch (e) {
-      throw new RpcError(
-        -32001,
-        "CHROMIUM_NOT_FOUND",
-        "could not launch a Chromium/Chrome executable " +
-          `(looked at BOOM_CHROMIUM_PATH, the Playwright cache at ${playwrightCacheDir()}, ` +
-          `and system Chrome/Chromium installs): ${String(e).slice(0, 300)}`
+      fs.writeFileSync(
+        path.join(dir, "profile.json"),
+        JSON.stringify({ bot_id: botId })
       );
-    }
-    context = null;
+    } catch {}
+  } catch {}
+}
+
+function scheduleSave(botId) {
+  const existing = saveTimers.get(botId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    saveTimers.delete(botId);
+    enqueue(() => saveBotState(botId));
+  }, SAVE_DEBOUNCE_MS);
+  if (timer.unref) timer.unref();
+  saveTimers.set(botId, timer);
+}
+
+// ---------------------------------------------------------------------------
+// Tier transitions
+// ---------------------------------------------------------------------------
+async function coolToWarm(botId) {
+  const b = bots.get(botId);
+  if (!b) return;
+  if (pageOpen(b)) {
+    const url = safeUrl(b.page);
+    if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
+    try {
+      await b.page.close();
+    } catch {}
+    b.page = null;
   }
-  if (!context) {
+  await saveBotState(botId);
+}
+
+async function coolToCold(botId) {
+  const b = bots.get(botId);
+  if (!b) return;
+  if (pageOpen(b)) {
+    const url = safeUrl(b.page);
+    if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
+  }
+  await saveBotState(botId);
+  const shard = b.shard;
+  bots.delete(botId);
+  shard.botIds.delete(botId);
+  try {
+    await b.context.close();
+  } catch {}
+  await maybeCloseShard(shard);
+}
+
+async function ensureBot(botId) {
+  const existing = liveBot(botId);
+  if (existing) return existing;
+  // Enforce the warm cap before creating a context: cold-evict the
+  // LRU other bots until there is room.
+  while (bots.size >= CAPS.warm) {
+    const victim = lruVictim(botId);
+    if (!victim) break;
+    await coolToCold(victim);
+  }
+  const shard = await pickShard();
+  const opts = {
     // The sandbox egress proxy TLS-intercepts with a private CA that
     // Chromium's bundled root store rejects; accepting certs is the
     // documented pattern for this environment (login-browser.js).
-    context = await browser.newContext({
-      ignoreHTTPSErrors: true,
-      viewport: { width: 1280, height: 900 },
-      locale: "en-US",
-    });
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 900 },
+    locale: "en-US",
+  };
+  const sf = stateFile(botId);
+  const hasState = fs.existsSync(sf);
+  if (hasState) opts.storageState = sf;
+  let context;
+  try {
+    context = await shard.browser.newContext(opts);
+  } catch (e) {
+    if (!hasState) throw internal(`could not create browser context: ${String(e).slice(0, 300)}`);
+    // A corrupt saved state must not brick the bot forever: retry
+    // with a clean context (the bot will have to log in again).
+    console.error(`browser: saved state for bot "${botId}" failed to load (${String(e).slice(0, 200)}); starting clean`);
+    delete opts.storageState;
+    context = await shard.browser.newContext(opts);
   }
-  page = context.pages()[0] || (await context.newPage());
-  return page;
+  shard.botIds.add(botId);
+  const entry = { shard, context, page: null, usedAt: Date.now() };
+  bots.set(botId, entry);
+  return entry;
 }
 
-async function closeBrowser() {
-  const wasOpen = Boolean(browser);
-  try {
-    if (browser) await browser.close();
-  } catch {}
-  browser = null;
-  context = null;
-  page = null;
-  if (relay) {
-    try {
-      relay.close();
-    } catch {}
-    relay = null;
+async function ensureBotPage(botId) {
+  const b = await ensureBot(botId);
+  if (pageOpen(b)) {
+    b.usedAt = Date.now();
+    return b;
   }
-  return wasOpen;
+  // Opening a page makes this bot hot: enforce the hot cap first by
+  // cooling the LRU other hot bots to warm.
+  while (countWhere((x) => pageOpen(x)) >= CAPS.hot) {
+    const victim = lruVictim(botId, { hotOnly: true });
+    if (!victim) break;
+    await coolToWarm(victim);
+  }
+  b.page = await b.context.newPage();
+  b.usedAt = Date.now();
+  return b;
+}
+
+function botHasHistory(botId) {
+  return bots.has(botId) || lastUrls.has(botId) || fs.existsSync(stateFile(botId));
+}
+
+// The page for snapshot/click/type. A bot with history but no live
+// page is rehydrated: context restored from its saved state, page
+// reopened at its last URL. A bot that never opened anything is an
+// honest NO_PAGE (the wave-4 semantics).
+async function botPageForRead(botId) {
+  const live = liveBot(botId);
+  if (live && pageOpen(live)) return live;
+  if (!botHasHistory(botId)) {
+    throw new RpcError(
+      -32004,
+      "NO_PAGE",
+      `bot "${botId}" has no page open — call browser_open first`
+    );
+  }
+  const b = await ensureBotPage(botId);
+  const url = lastUrls.get(botId);
+  if (url) {
+    try {
+      await b.page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+    } catch {
+      // The last page may be gone; the snapshot will honestly show
+      // wherever the fresh page actually is.
+    }
+    await settle(b.page);
+  }
+  b.usedAt = Date.now();
+  return b;
+}
+
+function coldBotIds() {
+  const out = [];
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(path.join(boomHome(), "bots"));
+  } catch {
+    return out;
+  }
+  for (const d of dirs) {
+    const dir = path.join(boomHome(), "bots", d, "browser");
+    if (!fs.existsSync(path.join(dir, "storage-state.json"))) continue;
+    let id = d;
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+      if (meta && typeof meta.bot_id === "string") id = meta.bot_id;
+    } catch {}
+    if (!bots.has(id)) out.push(id);
+  }
+  return out;
+}
+
+async function closeAll() {
+  for (const botId of [...bots.keys()]) {
+    try {
+      await coolToCold(botId);
+    } catch {}
+  }
+  for (const s of [...shards]) {
+    try {
+      await s.browser.close();
+    } catch {}
+  }
+  shards.length = 0;
+  if (sharedRelay) {
+    try {
+      sharedRelay.close();
+    } catch {}
+    sharedRelay = null;
+  }
+}
+
+// Periodic sweep: idle bots step down a tier. Both thresholds are
+// measured from last use, so a long-idle hot bot can go straight to
+// cold in one pass.
+async function runSweep() {
+  const now = Date.now();
+  for (const [botId, b] of [...bots]) {
+    const idle = now - b.usedAt;
+    if (idle >= WARM_IDLE_MS) {
+      await coolToCold(botId);
+    } else if (idle >= HOT_IDLE_MS && pageOpen(b)) {
+      await coolToWarm(botId);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -367,24 +749,15 @@ function snapshotInPage({ maxText, maxElements }) {
   return result;
 }
 
-async function takeSnapshot(p) {
-  const target = p || (await ensurePage());
-  const snap = await target.evaluate(snapshotInPage, {
+async function takeSnapshot(botId, page) {
+  const snap = await page.evaluate(snapshotInPage, {
     maxText: MAX_TEXT_CHARS,
     maxElements: MAX_ELEMENTS,
   });
   snap.element_count = snap.elements.length;
+  snap.bot_id = botId;
+  if (snap.url && /^https?:\/\//i.test(snap.url)) lastUrls.set(botId, snap.url);
   return snap;
-}
-
-// The page the user is interacting with. Unlike ensurePage() this
-// never launches anything: snapshot/click/type on a fresh sidecar are
-// honest NO_PAGE errors.
-function currentPage() {
-  if (!page || page.isClosed()) {
-    throw new RpcError(-32004, "NO_PAGE", "no page is open — call browser_open first");
-  }
-  return page;
 }
 
 async function settle(p) {
@@ -419,49 +792,67 @@ async function resolveRef(p, ref) {
 // ---------------------------------------------------------------------------
 // Method handlers
 // ---------------------------------------------------------------------------
+function botIdOf(params) {
+  const id = params && params.bot_id;
+  return typeof id === "string" && id.trim() ? id : "default";
+}
+
 const handlers = {
   async open(params) {
+    const botId = botIdOf(params);
     const url = params && params.url;
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
       throw invalidParams(
         `open needs an http(s) url, got ${JSON.stringify(url)}`
       );
     }
-    const p = await ensurePage();
+    const b = await ensureBotPage(botId);
     try {
-      await p.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+      await b.page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
     } catch (e) {
       throw new RpcError(-32003, "NAV_FAILED", `navigation to ${url} failed: ${String(e).slice(0, 300)}`);
     }
-    await settle(p);
-    return takeSnapshot(p);
+    await settle(b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    scheduleSave(botId);
+    return snap;
   },
 
-  async snapshot() {
-    return takeSnapshot(currentPage());
+  async snapshot(params) {
+    const botId = botIdOf(params);
+    const b = await botPageForRead(botId);
+    const snap = await takeSnapshot(botId, b.page);
+    b.usedAt = Date.now();
+    return snap;
   },
 
   async click(params) {
-    const p = currentPage();
-    const el = await resolveRef(p, params && params.ref);
+    const botId = botIdOf(params);
+    const b = await botPageForRead(botId);
+    const el = await resolveRef(b.page, params && params.ref);
     try {
       await el.scrollIntoViewIfNeeded({ timeout: 5000 });
       await el.click({ timeout: 10_000 });
     } catch (e) {
       throw internal(`click failed: ${String(e).slice(0, 300)}`);
     }
-    await settle(p);
-    return takeSnapshot(p);
+    await settle(b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    scheduleSave(botId);
+    return snap;
   },
 
   async type(params) {
-    const p = currentPage();
+    const botId = botIdOf(params);
     const text = params && params.text;
     if (typeof text !== "string") {
       throw invalidParams("type needs a string `text`");
     }
     const submit = Boolean(params && params.submit);
-    const el = await resolveRef(p, params && params.ref);
+    const b = await botPageForRead(botId);
+    const el = await resolveRef(b.page, params && params.ref);
     const editable = await el.evaluate((node) => {
       const tag = node.tagName.toLowerCase();
       return (
@@ -489,28 +880,72 @@ const handlers = {
       throw internal(`type failed: ${String(e).slice(0, 300)}`);
     }
     if (submit) {
-      await p.keyboard.press("Enter");
-      await settle(p);
+      await b.page.keyboard.press("Enter");
+      await settle(b.page);
     }
-    return takeSnapshot(p);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    scheduleSave(botId);
+    return snap;
   },
 
-  async close() {
-    const wasOpen = await closeBrowser();
+  async close(params) {
+    const botId = botIdOf(params);
+    const wasOpen = bots.has(botId);
+    if (wasOpen) await coolToCold(botId);
     return { closed: true, was_open: wasOpen };
+  },
+
+  async status() {
+    const live = [];
+    let hot = 0;
+    let warm = 0;
+    for (const [bot_id, b] of bots) {
+      const hasPage = pageOpen(b);
+      if (hasPage) hot += 1;
+      else warm += 1;
+      const item = {
+        bot_id,
+        tier: tierOf(b),
+        has_page: hasPage,
+        used_at_ms: b.usedAt,
+      };
+      const url = (hasPage && safeUrl(b.page)) || lastUrls.get(bot_id);
+      if (url) item.last_url = url;
+      live.push(item);
+    }
+    const cold = coldBotIds();
+    return {
+      bots: live,
+      cold_bots: cold,
+      shards: shards.length,
+      caps: { hot: CAPS.hot, warm: CAPS.warm },
+      counts: { hot, warm, cold: cold.length, live: live.length },
+    };
   },
 };
 
 // ---------------------------------------------------------------------------
-// Main loop: line-delimited JSON-RPC on stdin/stdout. Requests are
-// handled strictly sequentially (one page — interleaving would be
-// meaningless), chained on a promise queue.
+// Main loop: line-delimited JSON-RPC on stdin/stdout. Everything —
+// requests, the idle sweep, debounced state saves — is serialized on
+// one promise queue: pool state is never mutated concurrently.
 // ---------------------------------------------------------------------------
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
 let queue = Promise.resolve();
+function enqueue(fn) {
+  queue = queue.then(async () => {
+    try {
+      await fn();
+    } catch (e) {
+      console.error(`browser: background step failed: ${String(e).slice(0, 300)}`);
+    }
+  });
+  return queue;
+}
+
 function handleLine(line) {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -522,7 +957,7 @@ function handleLine(line) {
   }
   const id = req.id;
   const method = req.method;
-  queue = queue.then(async () => {
+  enqueue(async () => {
     const handler = handlers[method];
     if (!handler) {
       if (id !== undefined) {
@@ -549,13 +984,18 @@ function handleLine(line) {
   });
 }
 
+const sweepTimer = setInterval(() => enqueue(runSweep), SWEEP_MS);
+if (sweepTimer.unref) sweepTimer.unref();
+
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", handleLine);
 rl.on("close", async () => {
-  await closeBrowser();
+  clearInterval(sweepTimer);
+  await enqueue(closeAll);
   process.exit(0);
 });
 process.on("SIGTERM", async () => {
-  await closeBrowser();
+  clearInterval(sweepTimer);
+  await enqueue(closeAll);
   process.exit(0);
 });

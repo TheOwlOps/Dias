@@ -1,16 +1,50 @@
 # Boom browser-automation sidecar
 
-A persistent Node process that drives one headless Chromium through
+A persistent Node process that drives headless Chromium through
 [playwright-core](https://playwright.dev), spoken to over stdio with
 line-delimited JSON-RPC 2.0. It backs Boom's `browser_*` builtin tools
 (`crates/boom-core/src/tools/browser.rs`), which spawn it lazily, keep
 it alive across calls, and restart it once if it dies. It is not a
 user-facing entry point.
 
+## Bot Browser v2: a per-bot pool
+
+Since v2 the sidecar is a pool, built on one rule: **ownership is
+permanent, liveness is rented.**
+
+- **Every bot owns a profile on disk** at
+  `$BOOM_HOME/bots/<bot_id>/browser/` (`storage-state.json` +
+  a `profile.json` identity note). `$BOOM_HOME` resolves like the
+  Rust side: the env var, else `~/.boom`.
+- **Live resources are pooled**: a small array of Chromium processes
+  ("shards", up to 6 contexts each) hosts one isolated `BrowserContext`
+  per bot and one page per context. Shards launch lazily and close
+  when empty. Bots never see each other's cookies or storage.
+- **Tiers**: *hot* = page open, *warm* = context alive with the page
+  closed, *cold* = nothing live, only the on-disk profile. A sweep
+  cools idle bots down (defaults: hot → warm after 2 min idle,
+  warm → cold after 5 min). Opening a page enforces the caps by
+  cooling/evicting the least-recently-used *other* bot.
+- **Caps** derive from total RAM (≤9 GB → hot 2 / warm 6;
+  ≤17 GB → hot 4 / warm 12; otherwise hot 8 / warm 24) and can be
+  overridden with `BOOM_BROWSER_HOT_CAP` / `BOOM_BROWSER_WARM_CAP`.
+  Idle timeouts and the sweep interval are likewise overridable:
+  `BOOM_BROWSER_HOT_IDLE_MS`, `BOOM_BROWSER_WARM_IDLE_MS`,
+  `BOOM_BROWSER_SWEEP_MS`.
+- **Persistence**: a bot's `storageState` (cookies + localStorage) is
+  loaded when its context is created and saved whenever it cools,
+  is evicted, is closed, and opportunistically (debounced) after
+  navigations. Closing or evicting a bot never loses its logins.
+
+**Honest limit**: storage state covers cookies + localStorage — the
+login state of most sites. IndexedDB and service-worker state are
+*not* captured; full persistent-context profiles are a later step.
+
 ## Setup
 
 ```sh
 npm install   # installs playwright-core only — no browser download
+npm test      # pool integration test (needs a Chromium, see below)
 ```
 
 A Chromium executable is resolved at launch, in this order:
@@ -18,14 +52,16 @@ A Chromium executable is resolved at launch, in this order:
 1. `$BOOM_CHROMIUM_PATH`
 2. The Playwright browser cache (`~/.cache/ms-playwright` on Linux,
    `~/Library/Caches/ms-playwright` on macOS,
-   `%LOCALAPPDATA%\ms-playwright` on Windows) — full `chromium-*`
-   builds first, then `chromium_headless_shell-*`
+   `%LOCALAPPDATA%\ms-playwright` on Windows) — **headless-shell
+   builds first** (no live view exists yet, and the shell is
+   ~30–40% lighter), then full `chromium-*` builds
 3. Common system Chrome/Chromium installs
 
 When `http_proxy`/`https_proxy` is set in the environment, Chromium
-is routed through it; proxies whose URL carries credentials go through
-a local CONNECT relay that attaches `Proxy-Authorization` preemptively
-(Chromium itself only answers 407 challenges — the pattern proven in
+is routed through it (one shared relay for all shards); proxies whose
+URL carries credentials go through a local CONNECT relay that
+attaches `Proxy-Authorization` preemptively (Chromium itself only
+answers 407 challenges — the pattern proven in
 `channels/facebook-personal/login-browser.js`).
 
 ## Protocol
@@ -36,25 +72,44 @@ or `error: {code, message, data: {code}}`, where `data.code` is a
 stable machine string (`CHROMIUM_NOT_FOUND`, `NO_PAGE`, `BAD_REF`,
 `BAD_TARGET`, `NAV_FAILED`, `INVALID_PARAMS`, `INTERNAL`).
 
-| Method     | Params                 | Result                                             |
-| ---------- | ---------------------- | -------------------------------------------------- |
-| `open`     | `{url}` (http/https)   | snapshot                                           |
-| `snapshot` | `{}`                   | `{title, url, text, elements[], element_count}`    |
-| `click`    | `{ref}`                | snapshot (after the click settles)                 |
-| `type`     | `{ref, text, submit?}` | snapshot                                           |
-| `close`    | `{}`                   | `{closed: true, was_open}` (process stays alive)   |
+Every method takes an optional `bot_id` (default `"default"`).
+
+| Method     | Params                            | Result                                             |
+| ---------- | --------------------------------- | -------------------------------------------------- |
+| `open`     | `{bot_id?, url}` (http/https)     | snapshot                                           |
+| `snapshot` | `{bot_id?}`                       | `{title, url, text, elements[], element_count, bot_id}` |
+| `click`    | `{bot_id?, ref}`                  | snapshot (after the click settles)                 |
+| `type`     | `{bot_id?, ref, text, submit?}`   | snapshot                                           |
+| `close`    | `{bot_id?}`                       | `{closed: true, was_open}` — cools that bot fully, profile kept |
+| `status`   | `{}`                              | `{bots[], cold_bots[], shards, caps, counts}`      |
 
 Snapshot `elements` are the visible interactive elements
 (`a, button, input, textarea, select, [role=button], [contenteditable]`,
-capped at 200) with refs `e1…eN`; the live handles are kept page-side
-on `window.__boomRefs`, so refs stay valid until the next snapshot or
-navigation. Page text is `document.body.innerText` capped at 8000
-chars.
+capped at 200) with refs `e1…eN`, per bot page; the live handles are
+kept page-side on `window.__boomRefs`, so refs stay valid until the
+next snapshot or navigation on that bot's page. Page text is
+`document.body.innerText` capped at 8000 chars.
 
-## v1 limits
+A `snapshot`/`click`/`type` for a bot whose browser was released
+rehydrates it — context restored from the saved state, page reopened
+at its last URL. A bot that never opened anything gets an honest
+`NO_PAGE` error.
 
-- One browser, one page, one session — no tabs, no parallel sessions.
-- No downloads, no file uploads, no screenshots.
+## v2 limits
+
+- One page per bot — no tabs, no parallel sessions per bot.
+- No live view yet (that is what the headless-shell preference
+  anticipates), no downloads, no file uploads, no screenshots.
+- Persisted state covers cookies + localStorage only (see above).
 - Refs are per-snapshot: any navigation or new snapshot invalidates
   refs from earlier snapshots (`BAD_REF` tells the caller to
   re-snapshot).
+
+## Tests
+
+`npm test` runs `tests/pool.test.mjs`: it drives the real sidecar
+against a local page that stores a marker in a cookie + localStorage,
+and proves per-bot isolation, cold-tier persistence to the on-disk
+profile, and state restoration after eviction. It needs a Chromium
+from the cache above; if none can launch it prints a loud SKIP
+banner instead of passing vacuously.

@@ -5,16 +5,28 @@
 //! Facebook bridge and the MCP client).
 //!
 //! Boom's fetch-based web tools cannot execute JS or interact with a
-//! page; these tools close that gap. The sidecar holds ONE browser
-//! with ONE page across calls:
+//! page; these tools close that gap. Since Bot Browser v2 the sidecar
+//! runs a **per-bot pool**: every bot owns a persistent browser
+//! profile on disk (`$BOOM_HOME/bots/<bot_id>/browser/`, storage
+//! state), while live Chromium resources — a few shard processes,
+//! each hosting several isolated contexts — are rented from the pool
+//! and released as bots go idle (hot → warm → cold tiers, LRU
+//! eviction under RAM-derived caps). Closing or evicting a bot never
+//! loses its logins; the saved state restores them on its next open.
 //!
-//! * `browser_open {url}` — navigate (http/https only), return a snapshot
-//! * `browser_snapshot {}` — `{title, url, text, elements[]}`; elements
+//! * `browser_open {url, bot_id?}` — navigate (http/https only), return a snapshot
+//! * `browser_snapshot {bot_id?}` — `{title, url, text, elements[]}`; elements
 //!   are the visible interactive elements with refs `e1…eN`
-//! * `browser_click {ref}` — click a snapshot ref, return a fresh snapshot
-//! * `browser_type {ref, text, submit?}` — fill a field (real `fill`,
-//!   so React forms see the input events), optionally press Enter
-//! * `browser_close {}` — close the browser (the sidecar stays alive)
+//! * `browser_click {ref, bot_id?}` — click a snapshot ref, return a fresh snapshot
+//! * `browser_type {ref, text, submit?, bot_id?}` — fill a field (real
+//!   `fill`, so React forms see the input events), optionally press Enter
+//! * `browser_close {bot_id?}` — cool that bot fully (its profile and
+//!   logins stay on disk; the sidecar stays alive)
+//! * `browser_status {}` — the pool's bots, tiers, shards and caps
+//!
+//! `bot_id` resolution (the memory tools' mechanism): the explicit
+//! argument wins; otherwise the current turn's bot from the
+//! `BOT_FACTORY_CONTEXT` task-local; otherwise `"default"`.
 //!
 //! Lifecycle (mirroring [`super::mcp::McpManager`]): the sidecar is
 //! spawned lazily on first use and kept alive; a dead sidecar is
@@ -32,11 +44,13 @@
 //!   `<exe-dir>/browser-sidecar/server.mjs`) → the repo checkout
 //!   (`<crate>/../../tools/browser-sidecar/server.mjs`, dev/tests)
 //! * Chromium: resolved inside the sidecar (see its README):
-//!   `$BOOM_CHROMIUM_PATH` → Playwright cache → system Chrome/Chromium
+//!   `$BOOM_CHROMIUM_PATH` → Playwright cache (headless-shell builds
+//!   preferred) → system Chrome/Chromium
 //!
-//! v1 limits: one browser / one page / one session, no downloads, no
-//! uploads, no screenshots; refs are only valid until the next
-//! snapshot or navigation.
+//! v1 limits: one page per bot, no live view yet, no downloads, no
+//! uploads, no screenshots; persisted state covers cookies +
+//! localStorage (IndexedDB/service workers not captured); refs are
+//! only valid until the next snapshot or navigation.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -49,7 +63,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use super::{node_runtime, opt_bool, req_str, schema_of, Tool, ToolError};
+use super::{node_runtime, opt_bool, opt_str, req_str, schema_of, Tool, ToolError};
+use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
+use crate::server::state::boom_home_dir;
 
 /// How long one sidecar call may run. The sidecar's own navigation
 /// timeout is 60s; this leaves room for the settle + snapshot after it.
@@ -232,6 +248,25 @@ async fn spawn_sidecar(override_path: &Option<PathBuf>) -> Result<Sidecar, ToolE
         // running there keeps that true regardless of our cwd.
         cmd.current_dir(dir);
     }
+    // Pool configuration is pass-through only: an operator may set
+    // BOOM_BROWSER_* in the server environment; the sidecar derives
+    // its own defaults from total RAM when they are absent. There is
+    // deliberately no second settings surface here.
+    for key in [
+        "BOOM_BROWSER_HOT_CAP",
+        "BOOM_BROWSER_WARM_CAP",
+        "BOOM_BROWSER_HOT_IDLE_MS",
+        "BOOM_BROWSER_WARM_IDLE_MS",
+        "BOOM_BROWSER_SWEEP_MS",
+    ] {
+        if let Ok(v) = std::env::var(key) {
+            cmd.env(key, v);
+        }
+    }
+    // Per-bot profiles live under the same home the Rust side uses
+    // ($BOOM_HOME, else ~/.boom) — say so explicitly instead of
+    // relying on environment inheritance alone.
+    cmd.env("BOOM_HOME", boom_home_dir());
     let mut child = cmd.spawn().map_err(|e| {
         ToolError::Other(format!(
             "failed to spawn browser sidecar ({} {}): {e}",
@@ -341,8 +376,43 @@ fn manager() -> &'static BrowserManager {
 }
 
 // ---------------------------------------------------------------------------
+// Which bot a call browses as
+// ---------------------------------------------------------------------------
+
+/// The current turn's bot id, when the call runs inside a bot turn —
+/// the same `BOT_FACTORY_CONTEXT` task-local the memory tools read.
+fn context_bot_id() -> Option<String> {
+    BOT_FACTORY_CONTEXT
+        .try_with(|ctx| ctx.requester_bot_id.clone())
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Resolve the effective bot id for a browser call: an explicit
+/// non-empty `bot_id` argument wins; then the current turn's bot;
+/// then the shared `"default"` profile.
+fn resolve_bot_id(args: &Value) -> String {
+    let from_arg = opt_str(args, "bot_id", "").trim();
+    if !from_arg.is_empty() {
+        return from_arg.to_string();
+    }
+    if let Some(id) = context_bot_id() {
+        return id;
+    }
+    "default".to_string()
+}
+
+// ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
+
+const BOT_ID_PROP: (&str, &str, &str) = (
+    "bot_id",
+    "string",
+    "Which bot's browser/profile to use. Defaults to the bot making this call in a bot \
+     conversation, else the shared \"default\" profile. Each bot's logins and cookies \
+     are its own and persist across calls.",
+);
 
 pub struct BrowserOpen;
 #[async_trait]
@@ -351,17 +421,27 @@ impl Tool for BrowserOpen {
         "browser_open"
     }
     fn description(&self) -> &str {
-        "Open a URL in the real headless browser (JS executes, unlike web_fetch) and return a page snapshot: \
+        "Open a URL in the bot's real headless browser (JS executes, unlike web_fetch) and return a page snapshot: \
          {title, url, text, elements}. Elements are the visible interactive elements (links, buttons, inputs…) \
          with refs like \"e3\" — pass a ref to browser_click / browser_type. Only http/https URLs. \
-         The browser and page stay open across calls; refs stay valid until the next snapshot or navigation."
+         Each bot has its own browser profile: its logins and cookies persist across calls and restarts, \
+         and are never shared with other bots. Refs stay valid until the next snapshot or navigation."
     }
     fn schema(&self) -> Value {
-        schema_of(&[("url", "string", "The http(s) URL to open")], &["url"])
+        schema_of(
+            &[
+                ("url", "string", "The http(s) URL to open"),
+                BOT_ID_PROP,
+            ],
+            &["url"],
+        )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let url = req_str(&args, "url")?;
-        manager().call("open", json!({ "url": url })).await
+        let bot_id = resolve_bot_id(&args);
+        manager()
+            .call("open", json!({ "url": url, "bot_id": bot_id }))
+            .await
     }
 }
 
@@ -372,15 +452,19 @@ impl Tool for BrowserSnapshot {
         "browser_snapshot"
     }
     fn description(&self) -> &str {
-        "Take a fresh snapshot of the current browser page: {title, url, text, elements}. \
+        "Take a fresh snapshot of the bot's current browser page: {title, url, text, elements}. \
+         If the bot's browser went idle and was released, it is restored (with its logins) at its last page. \
          Every snapshot re-assigns element refs (e1, e2, …) — refs from older snapshots stop working. \
-         Fails honestly when no page is open (call browser_open first)."
+         Fails honestly when the bot has never opened a page (call browser_open first)."
     }
     fn schema(&self) -> Value {
-        schema_of(&[], &[])
+        schema_of(&[BOT_ID_PROP], &[])
     }
-    async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
-        manager().call("snapshot", json!({})).await
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let bot_id = resolve_bot_id(&args);
+        manager()
+            .call("snapshot", json!({ "bot_id": bot_id }))
+            .await
     }
 }
 
@@ -391,19 +475,25 @@ impl Tool for BrowserClick {
         "browser_click"
     }
     fn description(&self) -> &str {
-        "Click the element with the given snapshot ref (e.g. \"e3\") on the current browser page, \
+        "Click the element with the given snapshot ref (e.g. \"e3\") on the bot's browser page, \
          wait for the page to settle, and return a fresh snapshot (with new refs). \
          If the ref is stale you get an error telling you to re-snapshot."
     }
     fn schema(&self) -> Value {
         schema_of(
-            &[("ref", "string", "Element ref from the latest snapshot, e.g. \"e3\"")],
+            &[
+                ("ref", "string", "Element ref from the latest snapshot, e.g. \"e3\""),
+                BOT_ID_PROP,
+            ],
             &["ref"],
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let r = req_str(&args, "ref")?;
-        manager().call("click", json!({ "ref": r })).await
+        let bot_id = resolve_bot_id(&args);
+        manager()
+            .call("click", json!({ "ref": r, "bot_id": bot_id }))
+            .await
     }
 }
 
@@ -425,6 +515,7 @@ impl Tool for BrowserType {
                 ("ref", "string", "Element ref from the latest snapshot, e.g. \"e5\""),
                 ("text", "string", "Text to fill into the field"),
                 ("submit", "boolean", "Press Enter after filling (default false)"),
+                BOT_ID_PROP,
             ],
             &["ref", "text"],
         )
@@ -433,8 +524,12 @@ impl Tool for BrowserType {
         let r = req_str(&args, "ref")?;
         let text = req_str(&args, "text")?;
         let submit = opt_bool(&args, "submit", false);
+        let bot_id = resolve_bot_id(&args);
         manager()
-            .call("type", json!({ "ref": r, "text": text, "submit": submit }))
+            .call(
+                "type",
+                json!({ "ref": r, "text": text, "submit": submit, "bot_id": bot_id }),
+            )
             .await
     }
 }
@@ -446,14 +541,39 @@ impl Tool for BrowserClose {
         "browser_close"
     }
     fn description(&self) -> &str {
-        "Close the browser (the automation sidecar process stays alive for the next browser_open). \
-         Returns {closed: true, was_open} — was_open says whether a browser was actually running."
+        "Release the bot's live browser (page and context close; the automation sidecar stays \
+         alive for the next call). The bot's profile — logins and cookies — is saved to disk and \
+         is NOT deleted: its next browser_open picks up exactly where it left off. \
+         Returns {closed: true, was_open} — was_open says whether that bot had a live browser."
+    }
+    fn schema(&self) -> Value {
+        schema_of(&[BOT_ID_PROP], &[])
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let bot_id = resolve_bot_id(&args);
+        manager()
+            .call("close", json!({ "bot_id": bot_id }))
+            .await
+    }
+}
+
+pub struct BrowserStatus;
+#[async_trait]
+impl Tool for BrowserStatus {
+    fn name(&self) -> &str {
+        "browser_status"
+    }
+    fn description(&self) -> &str {
+        "Report the browser pool's state: which bots currently hold a live browser \
+         (tier hot = page open, warm = context alive), which bots have a saved profile \
+         on disk (cold_bots), how many Chromium shards are running, and the pool caps. \
+         Read-only; never launches a browser."
     }
     fn schema(&self) -> Value {
         schema_of(&[], &[])
     }
     async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
-        manager().call("close", json!({})).await
+        manager().call("status", json!({})).await
     }
 }
 
@@ -478,7 +598,13 @@ rl.on("line", (line) => {
   if (method === "snapshot") {
     send({ jsonrpc: "2.0", id, result: {
       title: "Fake Page", url: "fake://page", text: "hello fake",
+      bot_id: (params && params.bot_id) || "default",
       elements: [{ ref: "e1", tag: "button", label: "OK" }], element_count: 1 } });
+  } else if (method === "status") {
+    send({ jsonrpc: "2.0", id, result: {
+      bots: [{ bot_id: "fake-bot", tier: "hot", has_page: true, last_url: "fake://page" }],
+      cold_bots: ["old-bot"], shards: 1, caps: { hot: 2, warm: 6 },
+      counts: { hot: 1, warm: 0, cold: 1, live: 1 } } });
   } else if (method === "flaky") {
     const marker = params && params.marker;
     if (!fs.existsSync(marker)) {
@@ -540,6 +666,76 @@ rl.on("line", (line) => {
     }
 
     #[tokio::test]
+    async fn bot_id_param_is_forwarded_to_the_sidecar() {
+        let (_dir, mgr) = fake_manager();
+        let out = mgr
+            .call("snapshot", json!({ "bot_id": "bot-xyz" }))
+            .await
+            .unwrap();
+        assert_eq!(out["bot_id"], "bot-xyz");
+        // And without the param the fake's own default shows through.
+        let out = mgr.call("snapshot", json!({})).await.unwrap();
+        assert_eq!(out["bot_id"], "default");
+    }
+
+    #[tokio::test]
+    async fn status_call_maps_the_pool_payload_through() {
+        let (_dir, mgr) = fake_manager();
+        let out = mgr.call("status", json!({})).await.unwrap();
+        assert_eq!(out["caps"]["hot"], 2);
+        assert_eq!(out["caps"]["warm"], 6);
+        assert_eq!(out["shards"], 1);
+        assert_eq!(out["bots"][0]["bot_id"], "fake-bot");
+        assert_eq!(out["bots"][0]["tier"], "hot");
+        assert_eq!(out["cold_bots"][0], "old-bot");
+        assert_eq!(out["counts"]["live"], 1);
+    }
+
+    /// Stub executor for scoping a BOT_FACTORY_CONTEXT in tests —
+    /// resolve_bot_id only ever reads the context's requester id.
+    struct StubExecutor;
+    #[async_trait::async_trait]
+    impl crate::groups::bot_factory::BotFactoryExecutor for StubExecutor {
+        async fn create_bot(
+            &self,
+            _ctx: &crate::groups::bot_factory::BotFactoryContext,
+            _req: &crate::groups::bot_factory::CreateBotRequest,
+        ) -> Result<crate::groups::bot_factory::CreatedBot, String> {
+            Err("stub executor never creates bots".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_id_prefers_arg_then_turn_context_then_default() {
+        use crate::groups::bot_factory::{BotFactoryContext, BOT_FACTORY_CONTEXT};
+        use std::sync::Arc;
+
+        // Explicit argument wins, with no context at all.
+        assert_eq!(resolve_bot_id(&json!({ "bot_id": "arg-bot" })), "arg-bot");
+        // No argument, no turn context: the shared default profile.
+        assert_eq!(resolve_bot_id(&json!({})), "default");
+        // Blank argument does not count as explicit.
+        assert_eq!(resolve_bot_id(&json!({ "bot_id": "  " })), "default");
+
+        let ctx = BotFactoryContext {
+            executor: Arc::new(StubExecutor),
+            group_id: None,
+            requester_bot_id: "ctx-bot".to_string(),
+            requester_bot_name: "Ctx".to_string(),
+        };
+        // Inside a bot turn, the turn's bot is used.
+        let resolved = BOT_FACTORY_CONTEXT
+            .scope(ctx.clone(), async { resolve_bot_id(&json!({})) })
+            .await;
+        assert_eq!(resolved, "ctx-bot");
+        // …but an explicit argument still beats the turn context.
+        let resolved = BOT_FACTORY_CONTEXT
+            .scope(ctx, async { resolve_bot_id(&json!({ "bot_id": "arg-bot" })) })
+            .await;
+        assert_eq!(resolved, "arg-bot");
+    }
+
+    #[tokio::test]
     async fn sidecar_jsonrpc_error_is_mapped_not_retried() {
         let (_dir, mgr) = fake_manager();
         let err = mgr.call("boom", json!({})).await.unwrap_err();
@@ -558,7 +754,9 @@ rl.on("line", (line) => {
         assert!(msg.contains("server.mjs"), "got: {msg}");
     }
 
-    /// Real end-to-end against the actual sidecar + Chromium:
+    /// Real end-to-end against the actual sidecar + Chromium, as a
+    /// NAMED bot (Bot Browser v2 pool): open example.com, verify the
+    /// pool status lists the bot, click through, close the bot.
     /// `cargo test -p boom-core --lib browser -- --ignored`.
     /// Needs the sidecar's npm deps installed and a Chromium in the
     /// Playwright cache (or BOOM_CHROMIUM_PATH).
@@ -567,11 +765,15 @@ rl.on("line", (line) => {
     async fn real_browser_open_example_com() {
         let reg = crate::tools::ToolRegistry::with_builtins();
         let out = reg
-            .dispatch("browser_open", json!({ "url": "https://example.com" }))
+            .dispatch(
+                "browser_open",
+                json!({ "url": "https://example.com", "bot_id": "smoke-bot" }),
+            )
             .await;
         assert!(out.get("error").is_none(), "browser_open failed: {out}");
         println!("SNAPSHOT: {}", serde_json::to_string_pretty(&out).unwrap());
         assert_eq!(out["url"], "https://example.com/");
+        assert_eq!(out["bot_id"], "smoke-bot");
         // The current example.com body copy (the <title> is
         // "Example Domain"; the visible text is the documentation
         // notice — verified live when this test was written).
@@ -581,6 +783,16 @@ rl.on("line", (line) => {
             text.contains("documentation examples"),
             "snapshot text should contain the page body copy: {out}"
         );
+        // The pool knows the smoke bot now.
+        let status = reg.dispatch("browser_status", json!({})).await;
+        assert!(status.get("error").is_none(), "browser_status failed: {status}");
+        println!("POOL STATUS: {}", serde_json::to_string_pretty(&status).unwrap());
+        assert!(
+            status["bots"]
+                .as_array()
+                .is_some_and(|bots| bots.iter().any(|b| b["bot_id"] == "smoke-bot")),
+            "pool status should list smoke-bot: {status}"
+        );
         let link = out["elements"]
             .as_array()
             .and_then(|els| {
@@ -589,10 +801,17 @@ rl.on("line", (line) => {
                     .and_then(|e| e["ref"].as_str().map(str::to_string))
             })
             .expect("example.com has a link element");
-        let clicked = reg.dispatch("browser_click", json!({ "ref": link })).await;
+        let clicked = reg
+            .dispatch(
+                "browser_click",
+                json!({ "ref": link, "bot_id": "smoke-bot" }),
+            )
+            .await;
         assert!(clicked.get("error").is_none(), "browser_click failed: {clicked}");
         println!("AFTER CLICK URL: {}", clicked["url"]);
-        let closed = reg.dispatch("browser_close", json!({})).await;
+        let closed = reg
+            .dispatch("browser_close", json!({ "bot_id": "smoke-bot" }))
+            .await;
         assert_eq!(closed["was_open"], true);
     }
 }
