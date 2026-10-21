@@ -564,7 +564,14 @@ impl Tool for CreateXlsx {
                             "rows": {
                                 "type": "array",
                                 "description": "Rows; each row is an array of cells (string | number | boolean | null)",
-                                "items": { "type": "array" }
+                                // Gemini's schema dialect requires `items` on
+                                // EVERY array: a bare `{ "type": "array" }` cell
+                                // schema made the whole GenerateContent request
+                                // fail HTTP 400 ("...items.items: missing
+                                // field"), killing any turn that carried this
+                                // tool. Cells stay untyped (`items: {}`) — their
+                                // types are validated by parse_xlsx_sheets.
+                                "items": { "type": "array", "items": {} }
                             }
                         },
                         "required": ["rows"],

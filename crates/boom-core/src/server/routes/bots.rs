@@ -18,6 +18,7 @@ use super::super::{
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
+use crate::harness::types::MessageImage;
 use crate::server::TurnError;
 
 fn storage_error(e: StorageError, fallback_500: &str) -> ApiError {
@@ -219,12 +220,15 @@ pub async fn set_active(
     Ok(Json(json!({ "ok": true, "bot": bot })))
 }
 
-/// `POST /api/bots/{id}/message` — body `{text, from_name?}` → 200
-/// `{ok: true, bot_id, reply}`.
+/// `POST /api/bots/{id}/message` — body `{text, from_name?, mode?,
+/// session_id?, images?}` → 200 `{ok: true, bot_id, reply}`.
 ///
 /// One real harness turn as this bot (its own system prompt + tool
-/// allowlist, session `botmsg_<bot_id>`). Blank `text` → 400, unknown bot →
-/// 404, no LLM provider → 503, agent busy → 429, failed turn → 500.
+/// allowlist, session `botmsg_<bot_id>`). `images` ride the same
+/// validation and body shape as the group route (`[{mime,
+/// data_base64}]`); a message may carry images with no text at all.
+/// Blank `text` (without images) → 400, unknown bot → 404, no LLM
+/// provider → 503, agent busy → 429, failed turn → 500.
 /// Replies are never faked.
 pub async fn message_bot(
     State(state): State<AppState>,
@@ -235,8 +239,16 @@ pub async fn message_bot(
         // "/api/bots/active" is POST-only — never a bot id.
         return Err(ApiError::not_found("not found"));
     }
+    // Vision input: images attached to this message (validated
+    // exactly like the chat and group routes).
+    let images = match body.get("images") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(raw) => crate::server::attachments::validate_images(raw)
+            .map_err(ApiError::bad_request)?,
+    };
     let text = match body.get("text").and_then(|v| v.as_str()) {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ if !images.is_empty() => "[đính kèm hình ảnh]".to_string(),
         _ => return Err(ApiError::bad_request("text is required")),
     };
     let bot = state
@@ -269,7 +281,7 @@ pub async fn message_bot(
         Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
         _ => None,
     };
-    let reply = run_bot_message_turn(&state, &bot, &text, &from_name, &session_id, mode)
+    let reply = run_bot_message_turn(&state, &bot, &text, &from_name, &session_id, mode, images)
         .await
         .map_err(|e| match e {
             BotTurnError::NotConfigured => ApiError::new(
@@ -310,6 +322,12 @@ pub(crate) enum BotTurnError {
 /// turn lock, the bot's own system prompt/tool allowlist/provider,
 /// auto-compact, history injection and the bot-factory scope all
 /// behave exactly as for a user-sent message.
+///
+/// `images` are the NEW images attached to this message (already
+/// validated by the caller; cron passes an empty vec). They are
+/// persisted as the session's latest batch and handed to the turn;
+/// when empty, the session's previously saved batch is re-attached
+/// instead — the exact vision semantics of `POST /api/chat`.
 pub(crate) async fn run_bot_message_turn(
     state: &AppState,
     bot: &Bot,
@@ -317,6 +335,7 @@ pub(crate) async fn run_bot_message_turn(
     from_name: &str,
     session_id: &str,
     mode: Option<String>,
+    images: Vec<MessageImage>,
 ) -> Result<String, BotTurnError> {
     if !state.harness.is_configured() {
         return Err(BotTurnError::NotConfigured);
@@ -338,6 +357,15 @@ pub(crate) async fn run_bot_message_turn(
     // message is never folded into the summary. Best-effort — never
     // fails the turn.
     super::misc::maybe_auto_compact(state, session_id).await;
+    // Vision input (mirrors POST /api/chat): new images are persisted
+    // as the session's latest batch; a turn without new images
+    // re-attaches that batch so follow-ups still see the picture.
+    let images = if images.is_empty() {
+        crate::server::attachments::load_session_images(session_id)
+    } else {
+        crate::server::attachments::save_session_images(session_id, &images);
+        images
+    };
     // Persist the user message (P1: chat history). Best-effort.
     state.storage.append_session_message(session_id, "user", text);
     // Sliding window: inject the recent conversation so the bot remembers.
@@ -362,7 +390,7 @@ pub(crate) async fn run_bot_message_turn(
         provider_override,
         mode,
         bot_id: Some(bot.id.clone()),
-        images: Vec::new(),
+        images,
     };
     let result = with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
         state.harness.run_turn(req).await

@@ -462,6 +462,72 @@ async fn chief_delegates_via_handoff() {
     assert_eq!(state.storage.list_bot_group_messages(&gid).len(), 3);
 }
 
+/// Call the message handler on the SSE path (`Accept:
+/// text/event-stream`) and return the raw stream text. Until this
+/// test existed, every group test drove the plain JSON path
+/// (`progress: None`), so the live `handoff` phase event — the one
+/// the desktop UI renders as a 🤝 divider — had no coverage at all.
+async fn post_msg_sse(state: &AppState, gid: &str, b: JsonBody) -> String {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::ACCEPT,
+        axum::http::HeaderValue::from_static("text/event-stream"),
+    );
+    let resp = post_group_message(State(state.clone()), Path(gid.to_string()), headers, b)
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn chief_handoff_event_streams_on_sse_path() {
+    // Same delegation script as `chief_delegates_via_handoff`, but
+    // driven over the streaming route the desktop actually uses.
+    struct SseHandoffHarness;
+    impl Harness for SseHandoffHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            let reply = if req.prompt.contains("Triage this now") {
+                "I'll have Two handle it.\n[HANDOFF:@Two] do the task".to_string()
+            } else if req.prompt.contains("consolidated final answer") {
+                "Final: done.".to_string()
+            } else {
+                "specialist reply".to_string()
+            };
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply,
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(SseHandoffHarness));
+    let raw = post_msg_sse(&state, &gid, body(&[("text", json!("please do the thing"))])).await;
+    // The handoff fires as a live `status` event — tagged with the
+    // chief, detail "One -> Two" — before the final result event.
+    let handoff_at = raw
+        .find("\"phase\":\"handoff\"")
+        .expect("SSE stream must carry a handoff phase event");
+    assert!(
+        raw.contains("\"detail\":\"One -> Two\""),
+        "handoff event must name source -> target, got:\n{raw}"
+    );
+    let result_at = raw
+        .find("event: result")
+        .expect("SSE stream must end with a result event");
+    assert!(
+        handoff_at < result_at,
+        "handoff must stream live, before the result:\n{raw}"
+    );
+}
+
 #[tokio::test]
 async fn message_bot_validations_and_503() {
     let state = test_state(Arc::new(NoHarness));
@@ -529,8 +595,150 @@ async fn message_bot_429_when_agent_busy() {
     assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 // ---------------------------------------------------------------------------
-// create_bot factory executor
+// Vision input on the 1:1 bot message route
 // ---------------------------------------------------------------------------
+
+/// Harness double that records the images attached to every turn
+/// (as `(mime, data_base64)` pairs).
+struct ImageCaptureHarness {
+    turns: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+}
+
+impl Harness for ImageCaptureHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.turns.lock().unwrap().push(
+            req.images
+                .iter()
+                .map(|i| (i.mime.clone(), i.data_base64.clone()))
+                .collect(),
+        );
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply: "saw it".to_string(),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn message_bot_with_image_reaches_turn_and_persists_batch() {
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let state = test_state(Arc::new(ImageCaptureHarness {
+        turns: turns.clone(),
+    }));
+    let bot = state.storage.create_bot(new_bot("Solo")).unwrap();
+    let session_id = format!("botmsg_{}", bot.id);
+
+    // A DM carrying an image: the bot's turn must actually see it.
+    let Json(resp) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[
+            ("text", json!("nhìn nè")),
+            (
+                "images",
+                json!([{ "mime": "image/png", "data_base64": "aGVsbG8=" }]),
+            ),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+
+    // The batch is persisted under the bot session key (same
+    // convention as POST /api/chat).
+    let saved = crate::server::attachments::load_session_images(&session_id);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].mime, "image/png");
+    assert_eq!(saved[0].data_base64, "aGVsbG8=");
+
+    // A text-only follow-up re-attaches the saved batch — the exact
+    // behavior POST /api/chat has — so "phóng to ảnh trên" still
+    // shows the bot the picture.
+    let Json(resp) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[("text", json!("phóng to phần trên giúp anh"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+
+    let turns = turns.lock().unwrap();
+    assert_eq!(turns.len(), 2, "turns: {turns:?}");
+    let expected = vec![("image/png".to_string(), "aGVsbG8=".to_string())];
+    assert_eq!(turns[0], expected);
+    assert_eq!(turns[1], expected, "follow-up must re-attach the batch");
+    drop(turns);
+    crate::server::attachments::delete_session_images(&session_id);
+}
+
+#[tokio::test]
+async fn message_bot_text_only_carries_no_images() {
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let state = test_state(Arc::new(ImageCaptureHarness {
+        turns: turns.clone(),
+    }));
+    let bot = state.storage.create_bot(new_bot("Solo")).unwrap();
+    let Json(resp) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[("text", json!("hello"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    let turns = turns.lock().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].is_empty(), "turns: {turns:?}");
+    drop(turns);
+    // And nothing was persisted for the session.
+    assert!(
+        crate::server::attachments::load_session_images(&format!("botmsg_{}", bot.id))
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn message_bot_rejects_invalid_images_but_accepts_image_only() {
+    let state = test_state(Arc::new(EchoHarness));
+    let bot = state.storage.create_bot(new_bot("Solo")).unwrap();
+    // Bad mime → 400, same error behavior as the chat/group routes.
+    let err = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[
+            ("text", json!("hi")),
+            (
+                "images",
+                json!([{ "mime": "text/plain", "data_base64": "aGVsbG8=" }]),
+            ),
+        ]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    // An image-only message (no text at all) is accepted, like the
+    // group route — the bot still gets a turn.
+    let Json(resp) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[(
+            "images",
+            json!([{ "mime": "image/png", "data_base64": "aGVsbG8=" }]),
+        )]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    crate::server::attachments::delete_session_images(&format!("botmsg_{}", bot.id));
+}
 
 #[tokio::test]
 async fn factory_creates_real_bot_and_joins_group() {

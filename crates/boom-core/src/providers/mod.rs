@@ -386,7 +386,10 @@ pub(crate) async fn ensure_success(
         status: status.as_u16(),
         message: format!(
             "LLM request failed: HTTP {status} from {provider} for model '{model}': {}",
-            trunc(&body, 400)
+            // 2000, not 400: provider schema errors carry a long dotted
+            // field path (e.g. "...properties[rows].items.items"), and a
+            // 400-char cut once hid exactly that root cause for weeks.
+            trunc(&body, 2000)
         ),
     })
 }

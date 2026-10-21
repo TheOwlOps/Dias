@@ -68,7 +68,7 @@ async fn fire(state: &AppState, job: &CronJob) {
         }
     };
     let session_id = format!("cron_{}", job.id);
-    match run_bot_message_turn(state, &bot, &job.prompt, "scheduler", &session_id, None).await {
+    match run_bot_message_turn(state, &bot, &job.prompt, "scheduler", &session_id, None, Vec::new()).await {
         Ok(_) => {
             state.api_log(format!(
                 "cron {}: ran job for bot '{}'",

@@ -582,6 +582,48 @@ mod tests {
         assert!(out.get("error").is_some());
     }
 
+    /// Gemini's function-declaration dialect requires an `items` schema
+    /// on EVERY array-typed node; a single bare `{ "type": "array" }`
+    /// anywhere in the catalog makes the provider reject the whole
+    /// request with HTTP 400 ("...items: missing field"), silently
+    /// killing every turn that carries the offending tool (this is how
+    /// `create_xlsx`'s cell array went unnoticed — the tool itself
+    /// worked, but group/1:1 turns died before the model ever ran).
+    /// Walk every builtin schema recursively and lock the invariant.
+    #[test]
+    fn all_builtin_array_schemas_declare_items() {
+        fn walk(tool: &str, path: &str, v: &Value, violations: &mut Vec<String>) {
+            match v {
+                Value::Object(map) => {
+                    if map.get("type").and_then(Value::as_str) == Some("array")
+                        && !map.contains_key("items")
+                    {
+                        violations.push(format!("{tool}: {path} is an array without `items`"));
+                    }
+                    for (k, child) in map {
+                        walk(tool, &format!("{path}.{k}"), child, violations);
+                    }
+                }
+                Value::Array(items) => {
+                    for (i, child) in items.iter().enumerate() {
+                        walk(tool, &format!("{path}[{i}]"), child, violations);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let reg = ToolRegistry::with_builtins();
+        let mut violations = Vec::new();
+        for info in reg.catalog_infos() {
+            walk(&info.name, "$", &info.input_schema, &mut violations);
+        }
+        assert!(
+            violations.is_empty(),
+            "array schemas missing `items` (Gemini rejects the whole request):\n{}",
+            violations.join("\n")
+        );
+    }
+
     #[tokio::test]
     async fn search_tools_registry_finds_session_search_by_description() {
         // The escape hatch, end to end through registry dispatch: a
