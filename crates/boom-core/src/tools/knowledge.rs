@@ -12,9 +12,12 @@
 //! v1 scope, honestly: one shared knowledge base for all bots (no
 //! per-bot collections yet), and PDF text extraction is NOT supported
 //! (PDFs are reported as skipped during ingest, never silently
-//! half-read). FTS5's unicode61 tokenizer keeps Vietnamese diacritics
-//! significant: search with the wording (and diacritics) the documents
-//! themselves use.
+//! half-read). The FTS5 index uses the trigram tokenizer, which works
+//! for scripts without word spaces (Chinese, Japanese) as well as
+//! space-separated ones; Vietnamese diacritics stay significant, so
+//! search with the wording (and diacritics) the documents themselves
+//! use. Databases created by the old unicode61 index are migrated in
+//! place on first open (see `open_kb`).
 
 use std::path::{Path, PathBuf};
 
@@ -40,6 +43,11 @@ fn kb_path() -> PathBuf {
     boom_home_dir().join("knowledge.db")
 }
 
+const CREATE_CHUNKS_TRIGRAM: &str = "CREATE VIRTUAL TABLE kb_chunks USING fts5(
+         text, title UNINDEXED, doc_id UNINDEXED, chunk_idx UNINDEXED,
+         tokenize='trigram'
+     )";
+
 fn open_kb(create: bool) -> Result<Option<Connection>, ToolError> {
     let path = kb_path();
     if !create && !path.exists() {
@@ -54,13 +62,65 @@ fn open_kb(create: bool) -> Result<Option<Connection>, ToolError> {
              source TEXT NOT NULL,
              chunks INTEGER NOT NULL,
              added_at INTEGER NOT NULL
-         );
-         CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks USING fts5(
-             text, title UNINDEXED, doc_id UNINDEXED, chunk_idx UNINDEXED
          );",
     )
     .map_err(|e| ToolError::Other(format!("knowledge db init failed: {e}")))?;
+    init_chunks_table(&conn)?;
     Ok(Some(conn))
+}
+
+/// Create the FTS5 chunks table with the trigram tokenizer. Databases
+/// written before the tokenizer switch hold a unicode61 table (which
+/// cannot index spaceless CJK text); migrate those in place — chunk
+/// rows are copied verbatim into the new table, nothing is re-read
+/// from the source files.
+fn init_chunks_table(conn: &Connection) -> Result<(), ToolError> {
+    let existing_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'kb_chunks'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    match existing_sql {
+        None => {
+            conn.execute_batch(CREATE_CHUNKS_TRIGRAM)
+                .map_err(|e| ToolError::Other(format!("knowledge db init failed: {e}")))?;
+        }
+        Some(sql) if sql.contains("trigram") => {}
+        Some(_) => {
+            let mut stmt = conn
+                .prepare("SELECT text, title, doc_id, chunk_idx FROM kb_chunks")
+                .map_err(|e| ToolError::Other(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                })
+                .map_err(|e| ToolError::Other(e.to_string()))?;
+            let mut saved = Vec::new();
+            for row in rows {
+                saved.push(row.map_err(|e| ToolError::Other(e.to_string()))?);
+            }
+            drop(stmt);
+            conn.execute_batch("DROP TABLE kb_chunks")
+                .map_err(|e| ToolError::Other(e.to_string()))?;
+            conn.execute_batch(CREATE_CHUNKS_TRIGRAM)
+                .map_err(|e| ToolError::Other(e.to_string()))?;
+            for (text, title, doc_id, chunk_idx) in &saved {
+                conn.execute(
+                    "INSERT INTO kb_chunks(text, title, doc_id, chunk_idx) VALUES (?1, ?2, ?3, ?4)",
+                    params![text, title, doc_id, chunk_idx],
+                )
+                .map_err(|e| ToolError::Other(e.to_string()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -399,10 +459,12 @@ pub fn ingest_path(path: &str) -> Result<IngestReport, ToolError> {
 
 /// Build an FTS5 MATCH expression from free text: each word becomes a
 /// quoted term, terms are OR-ed (recall first; BM25 does the ranking).
+/// Terms need >= 3 characters: the trigram tokenizer cannot index
+/// anything shorter (a 1–2 char term would silently match nothing).
 fn fts_query(query: &str) -> String {
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| t.chars().count() >= 2)
+        .filter(|t| t.chars().count() >= 3)
         .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
         .collect();
     terms.join(" OR ")
@@ -417,9 +479,12 @@ pub fn search_knowledge(query: &str, limit: usize) -> Result<Vec<KbHit>, ToolErr
         return Ok(Vec::new());
     }
     // Join back to kb_docs for the canonical title/source.
+    // Snippet window is 120 tokens: under the trigram tokenizer a
+    // "token" is ~1 character position (the old unicode61 count of 24
+    // word-tokens covered roughly the same ~120 characters).
     let mut stmt = conn
         .prepare(
-            "SELECT d.title, d.source, snippet(kb_chunks, 0, '', '', '…', 24) \
+            "SELECT d.title, d.source, snippet(kb_chunks, 0, '', '', '…', 120) \
              FROM kb_chunks JOIN kb_docs d ON d.id = kb_chunks.doc_id \
              WHERE kb_chunks MATCH ?1 ORDER BY bm25(kb_chunks) LIMIT ?2",
         )
@@ -492,8 +557,10 @@ impl Tool for SearchKnowledge {
         "Search the user's ingested documents (the knowledge base) and return ranked excerpts \
          with document titles and source paths. Use BEFORE answering questions the user's own \
          documents might cover — internal docs, notes, manuals — and cite the document title in \
-         the answer. Search with the documents' own wording: Vietnamese diacritics are \
-         significant. Do NOT use for public web facts (use `web_search` / `deep_research`)."
+         the answer. Search with the documents' own wording, in whatever language they are \
+         written (Vietnamese, Chinese, Japanese, English…): diacritics are significant, and \
+         search terms need at least 3 characters. Do NOT use for public web facts \
+         (use `web_search` / `deep_research`)."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -610,9 +677,13 @@ mod tests {
     #[test]
     fn fts_query_quotes_terms() {
         assert_eq!(fts_query("giá vàng"), "\"giá\" OR \"vàng\"");
-        // One-char tokens are dropped as noise.
+        // Sub-3-char tokens are dropped: the trigram tokenizer cannot
+        // index them, so keeping them would silently match nothing.
         assert_eq!(fts_query("a b"), "");
-        assert_eq!(fts_query("an ba"), "\"an\" OR \"ba\"");
+        assert_eq!(fts_query("an ba"), "");
+        assert_eq!(fts_query("anh bạn"), "\"anh\" OR \"bạn\"");
+        // A spaceless CJK run stays one term and matches as a substring.
+        assert_eq!(fts_query("项目代号"), "\"项目代号\"");
     }
 
     #[test]
@@ -654,6 +725,91 @@ mod tests {
         assert!(delete_knowledge_doc(docs[0].id).unwrap());
         assert!(list_knowledge().unwrap().is_empty());
         assert!(search_knowledge("vàng", 5).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ingest_search_cjk_roundtrip() {
+        let _g = KB_LOCK.lock().unwrap();
+        let home = std::env::temp_dir().join(format!("boom-kb-cjk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: serialized by KB_LOCK within this module.
+        unsafe { std::env::set_var("BOOM_HOME", &home) };
+
+        let docs_dir = home.join("docs");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(
+            docs_dir.join("plan.md"),
+            "# 项目计划\n\n项目代号是天琴七号，预算为八百八十万元人民币，负责人是王小明。\n",
+        )
+        .unwrap();
+        std::fs::write(
+            docs_dir.join("memo.md"),
+            "# 会議メモ\n\n次回の会議は金曜日の午後三時から東京事務所で開催されます。参加者は田中さんです。\n",
+        )
+        .unwrap();
+
+        let report = ingest_path(&docs_dir.to_string_lossy()).unwrap();
+        assert_eq!(report.ingested.len(), 2);
+        assert_eq!(list_knowledge().unwrap().len(), 2);
+
+        // Chinese: spaceless text must match mid-sentence terms.
+        let zh = search_knowledge("项目代号 预算为", 5).unwrap();
+        assert_eq!(zh.len(), 1);
+        assert!(zh[0].excerpt.contains("天琴"));
+
+        // Japanese: kana/kanji mix matches too.
+        let ja = search_knowledge("会議は金曜日", 5).unwrap();
+        assert_eq!(ja.len(), 1);
+        assert!(ja[0].excerpt.contains("東京"));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn migrates_unicode61_chunks_to_trigram() {
+        let _g = KB_LOCK.lock().unwrap();
+        let home = std::env::temp_dir().join(format!("boom-kb-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: serialized by KB_LOCK within this module.
+        unsafe { std::env::set_var("BOOM_HOME", &home) };
+
+        // Pre-create a database in the OLD unicode61 format by hand.
+        {
+            let conn = Connection::open(home.join("knowledge.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE kb_docs(
+                     id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                     source TEXT NOT NULL, chunks INTEGER NOT NULL,
+                     added_at INTEGER NOT NULL
+                 );
+                 CREATE VIRTUAL TABLE kb_chunks USING fts5(
+                     text, title UNINDEXED, doc_id UNINDEXED, chunk_idx UNINDEXED
+                 );
+                 INSERT INTO kb_docs VALUES (1, 'Old doc', 'old.md', 1, 0);
+                 INSERT INTO kb_chunks VALUES ('legacy content about zebras', 'Old doc', 1, 0);",
+            )
+            .unwrap();
+        }
+
+        // Any normal open migrates the table in place...
+        let hits = search_knowledge("zebras", 5).unwrap();
+        // ...and the pre-existing rows survive verbatim.
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].excerpt.contains("zebras"));
+
+        let conn = Connection::open(home.join("knowledge.db")).unwrap();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'kb_chunks'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sql.contains("trigram"), "chunks table not migrated: {sql}");
 
         let _ = std::fs::remove_dir_all(&home);
     }
