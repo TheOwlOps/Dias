@@ -212,6 +212,69 @@ impl<'a> SessionStore<'a> {
         )?;
         Ok(count as u64)
     }
+
+    /// Full-text search over the text of every message in every
+    /// session, best match first (BM25 rank, newest first on ties).
+    ///
+    /// Backed by the `messages_fts` FTS5 index (trigram tokenizer —
+    /// see `schema.sql`), so substring matching works for spaceless
+    /// CJK text as well as space-separated languages; Vietnamese
+    /// diacritics are significant, so search with the wording the
+    /// conversations themselves use.
+    pub fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SessionSearchHit>> {
+        let expr = fts_match_expr(query);
+        if expr.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock();
+        // Snippet window is 120 tokens: under the trigram tokenizer a
+        // "token" is ~1 character position (same sizing as the
+        // knowledge base search). Matched terms are wrapped in « ».
+        let mut stmt = conn.prepare(
+            "SELECT session_id, role, snippet(messages_fts, 0, '«', '»', '…', 120), created_at \
+             FROM messages_fts WHERE messages_fts MATCH ?1 \
+             ORDER BY bm25(messages_fts), created_at DESC LIMIT ?2",
+        )?;
+        let hits = stmt
+            .query_map(params![expr, limit as i64], |row| {
+                Ok(SessionSearchHit {
+                    session_id: row.get(0)?,
+                    role: row.get(1)?,
+                    snippet: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(hits)
+    }
+}
+
+/// One match from [`SessionStore::search_messages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSearchHit {
+    /// Session the matching message belongs to.
+    pub session_id: String,
+    /// Role of the matching message (`"user"`, `"assistant"`, ...).
+    pub role: String,
+    /// Excerpt of the message around the match, with matched terms
+    /// wrapped in `«` `»`.
+    pub snippet: String,
+    /// Message creation time, Unix epoch seconds.
+    pub created_at: i64,
+}
+
+/// Build an FTS5 MATCH expression from free text: each word becomes a
+/// quoted term, terms are OR-ed (recall first; BM25 does the ranking).
+/// Terms need >= 3 characters: the trigram tokenizer cannot index
+/// anything shorter (a 1–2 char term would silently match nothing).
+/// Mirrors the knowledge base's query builder in `tools/knowledge.rs`.
+fn fts_match_expr(query: &str) -> String {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 3)
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
 }
 
 #[cfg(test)]
@@ -319,6 +382,67 @@ mod tests {
         assert!(store.list_messages("s1").expect("list").is_empty());
         // The other session is untouched.
         assert_eq!(store.list_messages("s2").expect("list").len(), 1);
+    }
+
+    #[test]
+    fn session_search_finds_messages_across_sessions() {
+        let db = open_test_db();
+        let store = db.sessions();
+        store.create_session("s1", "Chat 1").expect("create s1");
+        store.create_session("s2", "Chat 2").expect("create s2");
+        store
+            .append_message("s1", "user", "Cuộc họp bàn về giá vàng được dời sang thứ Sáu tuần sau.")
+            .expect("append vi");
+        store
+            .append_message("s1", "assistant", "Đã rõ, tôi sẽ nhắc bạn vào thứ Năm.")
+            .expect("append filler");
+        store
+            .append_message("s2", "user", "项目代号是天琴七号，预算为八百八十万元人民币。")
+            .expect("append zh");
+
+        // Vietnamese with diacritics: matches in s1 only, role and
+        // session id ride along, matched terms are marked in the
+        // snippet.
+        let hits = store.search_messages("giá vàng", 5).expect("search vi");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "s1");
+        assert_eq!(hits[0].role, "user");
+        assert!(hits[0].snippet.contains("vàng"), "snippet: {}", hits[0].snippet);
+        assert!(hits[0].snippet.contains('«'), "snippet: {}", hits[0].snippet);
+        assert!(hits[0].created_at > 0);
+
+        // Chinese: a spaceless term matches mid-sentence in s2.
+        let hits = store.search_messages("天琴七号", 5).expect("search zh");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "s2");
+        assert!(hits[0].snippet.contains("天琴"), "snippet: {}", hits[0].snippet);
+
+        // No match anywhere → empty, not an error.
+        assert!(store.search_messages("zxqwkj", 5).expect("search none").is_empty());
+        // Terms under 3 chars cannot be indexed by the trigram
+        // tokenizer; the search degrades to "no terms, no hits".
+        assert!(store.search_messages("a b", 5).expect("search short").is_empty());
+        assert!(store.search_messages("", 5).expect("search empty").is_empty());
+    }
+
+    #[test]
+    fn session_search_stays_in_sync_with_edits() {
+        let db = open_test_db();
+        let store = db.sessions();
+        store.create_session("s1", "t").expect("create");
+        let m1 = store.append_message("s1", "user", "vàng tăng mạnh").expect("a1");
+        store.append_message("s1", "assistant", "vàng giảm nhẹ").expect("a2");
+        store.append_message("s1", "user", "vàng đi ngang").expect("a3");
+
+        assert_eq!(store.search_messages("vàng", 10).expect("search").len(), 3);
+        // The limit is honored.
+        assert_eq!(store.search_messages("vàng", 2).expect("search").len(), 2);
+
+        // Deletes flow through the sync trigger.
+        assert!(store.delete_message(m1.id).expect("delete"));
+        assert_eq!(store.search_messages("vàng", 10).expect("search").len(), 2);
+        store.clear_messages("s1").expect("clear");
+        assert!(store.search_messages("vàng", 10).expect("search").is_empty());
     }
 
     #[test]

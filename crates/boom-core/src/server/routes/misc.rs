@@ -160,34 +160,107 @@ pub async fn session_messages(
     Json(json!({ "messages": messages, "count": messages.len() }))
 }
 
-/// `POST /api/sessions/{id}/compact` → `{ok: true, summary}`.
+// ---------------------------------------------------------------------------
+// History compaction (manual route + automatic trigger)
+// ---------------------------------------------------------------------------
+
+/// Auto-compact budget for a session's STORED history, in estimated
+/// tokens. The injected history window is capped (last 20 messages),
+/// so without compaction old context silently falls out of the window
+/// as the stored history grows; compacting in place replaces it with a
+/// summary that stays inside the window. The product plan's "~75% of
+/// the context budget" is expressed against a ~32k-token history
+/// budget: 24k estimated tokens is the trigger. This is the PRIMARY
+/// due-ness signal (the manual route measures nothing but a turn
+/// count, kept below as a floor).
+pub(crate) const AUTO_COMPACT_TOKEN_THRESHOLD: usize = 24_000;
+
+/// Minimum user+assistant messages before compaction may run at all —
+/// the same floor the manual route has always enforced.
+pub(crate) const AUTO_COMPACT_MIN_TURNS: usize = 10;
+
+/// Messages that must exist beyond the compaction watermark before
+/// auto-compact may fire again. Together with the token threshold
+/// (a successful compaction drops the stored history to a single
+/// ~1k-token summary, far below the threshold) this guarantees
+/// compaction cannot run on every turn, and spaces out retries after
+/// a failed summarization.
+pub(crate) const AUTO_COMPACT_MIN_NEW_MESSAGES: usize = 10;
+
+/// Rough token estimate for stored history: total content chars / 4,
+/// the standard chars-per-token heuristic. Deliberately measured on
+/// the full stored history, not the injected window.
+pub(crate) fn estimate_history_tokens(
+    history: &[crate::server::state::SessionMessage],
+) -> usize {
+    history.iter().map(|m| m.content.chars().count()).sum::<usize>() / 4
+}
+
+/// Pure auto-compact decision: is this session's stored history due
+/// for compaction?
 ///
-/// Hermes-style compaction: summarizes the session's history with the LLM,
-/// replaces all messages with the summary (stored as a `system` message).
-/// Needs at least 10 messages; otherwise returns `{ok: false, reason}`.
-/// The summary is namespaced to the session, so no cross-bot leakage.
-pub async fn compact_session(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    use crate::server::state::{BotTools, TurnRequest};
-    if !state.harness.is_configured() {
-        return Err(ApiError::new(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "no LLM provider configured",
-        ));
+/// Due when ALL of these hold:
+/// - at least [`AUTO_COMPACT_MIN_TURNS`] user/assistant messages
+///   (the manual route's floor — below it summarization is refused);
+/// - the estimated history size EXCEEDS [`AUTO_COMPACT_TOKEN_THRESHOLD`]
+///   (at the threshold exactly is not due);
+/// - the watermark does not already cover this history: either no
+///   compaction was ever attempted, or at least
+///   [`AUTO_COMPACT_MIN_NEW_MESSAGES`] messages exist beyond the
+///   watermark (the id of the newest message the last attempt
+///   covered).
+pub(crate) fn auto_compact_due(
+    history: &[crate::server::state::SessionMessage],
+    watermark: Option<i64>,
+) -> bool {
+    let turns = history
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .count();
+    if turns < AUTO_COMPACT_MIN_TURNS {
+        return false;
     }
-    let messages = state.storage.list_session_messages(&session_id);
+    if estimate_history_tokens(history) <= AUTO_COMPACT_TOKEN_THRESHOLD {
+        return false;
+    }
+    match watermark {
+        None => true,
+        Some(w) => {
+            history.iter().filter(|m| m.id > w).count() >= AUTO_COMPACT_MIN_NEW_MESSAGES
+        }
+    }
+}
+
+/// Outcome of one compaction run against stored history.
+pub(crate) enum CompactOutcome {
+    /// History was replaced by this summary text.
+    Compacted(String),
+    /// Fewer than [`AUTO_COMPACT_MIN_TURNS`] user/assistant messages —
+    /// nothing worth compacting (the manual route reports this as
+    /// `{ok: false, reason}`).
+    NotEnoughHistory,
+}
+
+/// The ONE compaction implementation, shared by the manual route and
+/// the auto-compact trigger: summarize the session's stored history
+/// with the LLM, then replace all messages with the summary (stored
+/// as a single `system` message). The summary is namespaced to the
+/// session, so no cross-bot leakage. Errors are the harness's
+/// [`TurnError`](crate::server::state::TurnError), mapped by each
+/// caller (route → HTTP status, trigger → log line).
+pub(crate) async fn compact_session_history(
+    state: &AppState,
+    session_id: &str,
+) -> Result<CompactOutcome, crate::server::state::TurnError> {
+    use crate::server::state::{BotTools, TurnRequest};
+    let messages = state.storage.list_session_messages(session_id);
     // Don't count system summaries toward the threshold.
     let turns = messages
         .iter()
         .filter(|m| m.role == "user" || m.role == "assistant")
         .count();
-    if turns < 10 {
-        return Ok(Json(json!({
-            "ok": false,
-            "reason": "not enough history to compact (need 10+ messages)"
-        })));
+    if turns < AUTO_COMPACT_MIN_TURNS {
+        return Ok(CompactOutcome::NotEnoughHistory);
     }
     // Build the transcript for summarization (cap each message).
     let mut transcript = String::new();
@@ -217,26 +290,93 @@ pub async fn compact_session(
         bot_id: None,
         images: Vec::new(),
     };
-    let result = state.harness.run_turn(req).await.map_err(|e| match e {
-        crate::server::state::TurnError::NotConfigured => ApiError::new(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "no LLM provider configured",
-        ),
-        crate::server::state::TurnError::Failed(msg) => ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("summarization failed: {msg}"),
-        ),
-    })?;
+    let result = state.harness.run_turn(req).await?;
     let summary = result.reply.trim().to_string();
     // Replace history with the summary (atomic from the reader's perspective:
     // clear first, then write — a concurrent read sees either all or summary).
-    state.storage.clear_session_messages(&session_id);
+    state.storage.clear_session_messages(session_id);
     state.storage.append_session_message(
-        &session_id,
+        session_id,
         "system",
         &format!("[Conversation summary]\n{summary}"),
     );
-    Ok(Json(json!({ "ok": true, "summary": summary })))
+    Ok(CompactOutcome::Compacted(summary))
+}
+
+/// `POST /api/sessions/{id}/compact` → `{ok: true, summary}`.
+///
+/// Hermes-style compaction: summarizes the session's history with the LLM,
+/// replaces all messages with the summary (stored as a `system` message).
+/// Needs at least 10 messages; otherwise returns `{ok: false, reason}`.
+/// The summary is namespaced to the session, so no cross-bot leakage.
+pub async fn compact_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !state.harness.is_configured() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "no LLM provider configured",
+        ));
+    }
+    match compact_session_history(&state, &session_id).await {
+        Ok(CompactOutcome::Compacted(summary)) => {
+            Ok(Json(json!({ "ok": true, "summary": summary })))
+        }
+        Ok(CompactOutcome::NotEnoughHistory) => Ok(Json(json!({
+            "ok": false,
+            "reason": "not enough history to compact (need 10+ messages)"
+        }))),
+        Err(crate::server::state::TurnError::NotConfigured) => Err(ApiError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "no LLM provider configured",
+        )),
+        Err(crate::server::state::TurnError::Failed(msg)) => Err(ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("summarization failed: {msg}"),
+        )),
+    }
+}
+
+/// Auto-compact trigger, called from the chat/bot turn handlers
+/// before the turn's user message is persisted and before the stored
+/// history is read for injection, so a due session is compacted first
+/// and the injected window carries the summary instead of silently
+/// dropping the oldest context. (Running it before the append also
+/// keeps the in-flight user message out of the summarization — the
+/// manual route's whole-history replacement would otherwise fold it
+/// into the summary and out of the stored history.)
+///
+/// Best-effort by design: the decision is pure ([`auto_compact_due`]),
+/// the summarization is the shared [`compact_session_history`], and
+/// any failure is logged, never surfaced — auto-compaction must not
+/// break the turn that triggered it. The watermark is advanced to the
+/// newest covered message BEFORE the attempt, so a failed
+/// summarization is retried only after
+/// [`AUTO_COMPACT_MIN_NEW_MESSAGES`] more messages arrive, not on
+/// every turn.
+pub(crate) async fn maybe_auto_compact(state: &AppState, session_id: &str) {
+    let history = state.storage.list_session_messages(session_id);
+    let watermark = state.storage.compact_watermark(session_id);
+    if !auto_compact_due(&history, watermark) {
+        return;
+    }
+    if let Some(newest) = history.last() {
+        let _ = state.storage.set_compact_watermark(session_id, newest.id);
+    }
+    match compact_session_history(state, session_id).await {
+        Ok(CompactOutcome::Compacted(_)) => {
+            state.api_log(format!(
+                "auto-compact: session {session_id} history summarized"
+            ));
+        }
+        Ok(CompactOutcome::NotEnoughHistory) => {}
+        Err(e) => {
+            state.api_log(format!(
+                "auto-compact: session {session_id} summarization failed: {e:?}"
+            ));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -982,5 +1122,91 @@ mod tests {
         assert!(text.contains("zalo-personal adapter is unavailable"), "body: {text}");
         assert!(!text.contains("0123456789"), "phone leaked: {text}");
         assert!(!text.contains("secret"), "password leaked: {text}");
+    }
+
+    // -- auto-compact decision -------------------------------------------
+
+    fn msg(id: i64, role: &str, chars: usize) -> crate::server::state::SessionMessage {
+        crate::server::state::SessionMessage {
+            id,
+            role: role.to_string(),
+            content: "x".repeat(chars),
+            created_at: 0,
+        }
+    }
+
+    /// `n` alternating user/assistant messages of `chars` chars each,
+    /// ids 1..=n.
+    fn history_of(n: usize, chars: usize) -> Vec<crate::server::state::SessionMessage> {
+        (1..=n as i64)
+            .map(|id| msg(id, if id % 2 == 1 { "user" } else { "assistant" }, chars))
+            .collect()
+    }
+
+    #[test]
+    fn auto_compact_estimate_is_total_chars_over_four() {
+        let history = vec![msg(1, "user", 100), msg(2, "assistant", 300)];
+        assert_eq!(estimate_history_tokens(&history), 100);
+        assert_eq!(estimate_history_tokens(&[]), 0);
+    }
+
+    #[test]
+    fn auto_compact_not_due_for_light_history() {
+        // 30 turn messages but only ~750 estimated tokens.
+        assert!(!auto_compact_due(&history_of(30, 100), None));
+        // Message count alone never triggers: 80 short messages
+        // (~2k tokens) stay under the token budget.
+        assert!(!auto_compact_due(&history_of(80, 100), None));
+    }
+
+    #[test]
+    fn auto_compact_due_above_token_threshold() {
+        // 12 turn messages × 9000 chars = 27k estimated tokens > 24k.
+        assert!(auto_compact_due(&history_of(12, 9000), None));
+    }
+
+    #[test]
+    fn auto_compact_threshold_must_be_exceeded_not_met() {
+        // Exactly 24_000 estimated tokens (96_000 chars): NOT due.
+        let mut history = history_of(12, 8000);
+        assert_eq!(estimate_history_tokens(&history), AUTO_COMPACT_TOKEN_THRESHOLD);
+        assert!(!auto_compact_due(&history, None));
+        // One more token tips it over.
+        history.last_mut().unwrap().content.push_str("xxxx");
+        assert!(auto_compact_due(&history, None));
+    }
+
+    #[test]
+    fn auto_compact_requires_min_turns() {
+        // Huge but only 4 turn messages: the manual route's floor applies.
+        let history = vec![
+            msg(1, "user", 40_000),
+            msg(2, "assistant", 40_000),
+            msg(3, "user", 40_000),
+            msg(4, "assistant", 40_000),
+        ];
+        assert!(!auto_compact_due(&history, None));
+        // System messages do not count toward the floor either.
+        let mut history = history_of(6, 100);
+        for id in 7..=26 {
+            history.push(msg(id, "system", 9000));
+        }
+        assert!(!auto_compact_due(&history, None));
+    }
+
+    #[test]
+    fn auto_compact_watermark_blocks_recompaction_until_regrowth() {
+        let history = history_of(12, 9000);
+        // Watermark covers the newest message: nothing beyond it.
+        assert!(!auto_compact_due(&history, Some(12)));
+        // Only 4 messages beyond the watermark: not enough regrowth.
+        assert!(!auto_compact_due(&history, Some(8)));
+
+        // A long history that kept growing past a compaction: due again
+        // only once >= AUTO_COMPACT_MIN_NEW_MESSAGES messages are new.
+        let history = history_of(30, 4000); // 30k estimated tokens
+        assert!(auto_compact_due(&history, Some(15))); // 15 beyond
+        assert!(!auto_compact_due(&history, Some(21))); // 9 beyond
+        assert!(auto_compact_due(&history, Some(20))); // exactly 10 beyond
     }
 }

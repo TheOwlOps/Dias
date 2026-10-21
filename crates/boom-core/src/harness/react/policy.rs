@@ -1,9 +1,8 @@
 //! Tool selection policy: which tools the agent may use.
 
-use async_trait::async_trait;
 use serde_json::Value;
 
-use super::super::types::{LlmResponse, ParsedToolCall, ToolCall, ToolExecutor, ToolSchema};
+use super::super::types::{ToolCall, ToolSchema};
 use super::ToolPolicy;
 
 pub struct AllowAllPolicy;
@@ -29,29 +28,23 @@ pub struct ToolGroup {
 }
 
 /// Always-visible core: generic, safe, useful for almost any prompt.
-/// `search_tools` is the escape hatch: if pruning ever hides a needed tool,
-/// the model can still discover it by keyword at runtime.
+/// Every name here (and in the groups below) must exist in the real
+/// tool catalog: `select` silently skips unknown names, so a stale
+/// entry would quietly shrink the visible set instead of failing
+/// loudly. There is no runtime tool-discovery escape hatch — if
+/// pruning hides a needed tool, the fix is to correct these lists.
 const CORE_TOOLS: &[&str] = &[
-    "search_tools",
-    "list_toolsets",
-    "memory",
+    "remember_fact",
     "session_search",
     "learn_from_conversation",
-    "verify_text",
-    "rewind",
     "spawn_subagent",
-    "connector_status",
-    "digest_preview",
 ];
 
 /// Fallback when no keyword matches: core + the most commonly useful tools.
 const POPULAR_TOOLS: &[&str] = &[
-    "read_file", "write_file", "shell_run", "process_list", "process_start",
-    "web_search", "web_fetch", "deep_search", "execute_code", "git_status",
-    "code_review", "news_search", "weather_now", "calendar_list",
-    "task_create", "task_list", "cron_list", "artifact_markdown",
-    "goal_list", "db_query", "ocr_image", "drive_list", "shopee_search",
-    "broadcast_send", "verify_code",
+    "file_read", "file_write", "shell_run", "process_list",
+    "web_search", "web_fetch", "deep_research",
+    "gcalendar_list", "gdrive_list",
 ];
 
 /// Capability groups (English + Vietnamese keywords, matched
@@ -63,8 +56,8 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "sua", "folder", "thu muc", "directory", "path",
                     "duong dan", "append", "delete file", "xoa file", "rename"],
         prefixes: &["fs_"],
-        tools: &["read_file", "write_file", "patch_file", "edit_file",
-                 "append_file", "file_info"],
+        tools: &["file_read", "file_write", "file_edit", "file_append",
+                 "file_info"],
     },
     ToolGroup {
         name: "terminal",
@@ -72,8 +65,7 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "exec", "execute", "process", "tien trinh", "script",
                     "console", "bash", "background job", "dich vu"],
         prefixes: &["shell_"],
-        tools: &["sandbox_exec", "execute_code", "process_list", "process_poll",
-                 "process_start", "process_kill"],
+        tools: &["process_list", "process_kill"],
     },
     ToolGroup {
         name: "git",
@@ -89,10 +81,8 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "crawl", "browser", "trinh duyet", "screenshot",
                     "chup man hinh", "tham khao"],
         prefixes: &["browser_"],
-        tools: &["web_search", "web_fetch", "web_extract", "web_extract_many",
-                 "deep_search", "deep_think", "crawl_site", "read_sitemap",
-                 "scrape_basic", "scrape_list", "scrape_product",
-                 "scrape_table", "watch_url"],
+        tools: &["web_search", "web_fetch", "deep_research", "web_crawl",
+                 "web_map", "web_scrape"],
     },
     ToolGroup {
         name: "code",
@@ -100,29 +90,24 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "syntax", "dependency", "phu thuoc", "skill", "plugin",
                     "function", "class", "module", "lap trinh"],
         prefixes: &[],
-        tools: &["list_skills", "view_skill", "install_skill", "search_tools",
-                 "list_toolsets", "spawn_subagent", "optimize_workflow",
-                 "research_brief", "ast_parse", "ast_inspect", "fuzzy_patch",
-                 "code_review", "dep_cycles", "dep_impact", "rewind",
-                 "verify_code"],
+        tools: &["list_skills", "view_skill", "install_skill", "search_skills",
+                 "spawn_subagent"],
     },
     ToolGroup {
         name: "media",
         keywords: &["image", "anh", "picture", "photo", "ocr", "ve", "draw",
                     "captcha", "nhan dang", "chup anh"],
         prefixes: &[],
-        tools: &["ocr_image", "ocr_image_url", "ocr_image_queued",
-                 "captcha_solve_image", "captcha_balance"],
+        tools: &["generate_image", "analyze_image"],
     },
     ToolGroup {
         name: "gmail",
         keywords: &["mail", "gmail", "email", "thu", "inbox", "hop thu",
                     "calendar", "lich", "drive", "tai lieu drive"],
         prefixes: &[],
-        tools: &["gmail_search", "gmail_read", "gmail_draft", "gmail_send",
-                 "gmail_discard", "calendar_list", "calendar_create",
-                 "calendar_delete", "drive_list", "drive_search",
-                 "drive_download", "drive_upload"],
+        tools: &["gmail_search", "gmail_read", "gmail_send",
+                 "gcalendar_list", "gcalendar_create",
+                 "gdrive_list", "gdrive_download", "gdrive_upload"],
     },
     ToolGroup {
         name: "memory",
@@ -130,27 +115,8 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "recall", "person", "nguoi", "contact", "lien he",
                     "note", "ghi chu", "ban be"],
         prefixes: &[],
-        tools: &["memory", "session_search", "learn_from_conversation",
-                 "recall_learned", "forget_learning", "person_add",
-                 "person_note", "person_get", "person_list", "person_search"],
-    },
-    ToolGroup {
-        name: "cron",
-        keywords: &["cron", "schedule", "lich", "hen gio", "hen", "trigger",
-                    "remind", "nhac", "task", "job", "periodic", "dinh ky",
-                    "moi ngay", "dinh gio"],
-        prefixes: &[],
-        tools: &["cron_add", "cron_list", "cron_remove", "cron_run",
-                 "trigger_create", "trigger_list", "trigger_delete",
-                 "trigger_toggle", "task_create", "task_list", "task_status",
-                 "task_resume", "task_cancel"],
-    },
-    ToolGroup {
-        name: "database",
-        keywords: &["database", "sql", "db", "du lieu", "query", "truy van",
-                    "table", "bang", "insert", "co so du lieu"],
-        prefixes: &[],
-        tools: &["db_query", "db_insert", "db_update"],
+        tools: &["remember_fact", "session_search", "learn_from_conversation",
+                 "recall_facts", "forget_fact"],
     },
     ToolGroup {
         name: "integrations",
@@ -159,23 +125,8 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "shopee", "tiki", "lazada", "mua sam", "shop", "gia",
                     "price", "san pham"],
         prefixes: &[],
-        tools: &["github_list_issues", "github_get_issue", "github_list_prs",
-                 "github_read_file", "github_search_code", "spotify_search",
-                 "spotify_now_playing", "spotify_play", "spotify_pause",
-                 "weather_now", "weather_daily", "news_headlines",
-                 "news_search", "shopee_search", "shopee_product",
-                 "tiki_search", "tiki_product", "lazada_search"],
-    },
-    ToolGroup {
-        name: "security",
-        keywords: &["secret", "key", "bao mat", "security", "auth", "audit",
-                    "permission", "quyen", "sanitize", "rate limit",
-                    "phan quyen"],
-        prefixes: &[],
-        tools: &["secret_scan", "sanitize_input", "check_rate_limit",
-                 "audit_query", "audit_get", "authz_add_user",
-                 "authz_assign_role", "authz_revoke_role", "authz_check",
-                 "authz_list_users", "authz_create_role", "authz_list_roles"],
+        tools: &["github_issues", "github_search", "spotify_search",
+                 "spotify_current", "spotify_play", "spotify_pause"],
     },
     ToolGroup {
         name: "artifacts",
@@ -183,16 +134,7 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "csv", "json", "report", "bao cao", "goal", "muc tieu",
                     "digest", "tom tat", "xuat file"],
         prefixes: &[],
-        tools: &["create_page", "artifact_markdown", "artifact_html", "artifact_csv",
-                 "artifact_json", "goal_add", "goal_list", "goal_log",
-                 "goal_pause", "goal_complete", "goal_get", "digest_preview"],
-    },
-    ToolGroup {
-        name: "broadcast",
-        keywords: &["broadcast", "channel", "kenh", "send message", "nhan tin",
-                    "gui tin", "telegram", "gui hang loat"],
-        prefixes: &[],
-        tools: &["broadcast_send", "broadcast_history"],
+        tools: &["create_page"],
     },
 ];
 

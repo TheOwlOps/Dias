@@ -11,7 +11,7 @@
 //!   after `timeout` seconds.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -317,7 +317,8 @@ impl Tool for ShellRun {
 }
 
 // ---------------------------------------------------------------------------
-// Background job registry for shell_bg / process_list / process_kill
+// Background job registry for shell_bg / process_list / process_output /
+// process_kill
 // ---------------------------------------------------------------------------
 
 struct BgJob {
@@ -325,6 +326,47 @@ struct BgJob {
     cmd: String,
     pid: Option<u32>,
     started_unix: u64,
+    log_path: PathBuf,
+}
+
+/// Directory holding one combined stdout/stderr log per background job:
+/// `$BOOM_HOME/processes/`, or a temp dir when `BOOM_HOME` is unset
+/// (mirrors `spill_stream`'s use of the temp dir).
+fn processes_dir() -> PathBuf {
+    match std::env::var("BOOM_HOME") {
+        Ok(home) if !home.is_empty() => PathBuf::from(home).join("processes"),
+        _ => std::env::temp_dir().join("boom-processes"),
+    }
+}
+
+/// Read at most this many bytes from the end of a job log when tailing,
+/// so a chatty long-running job cannot blow up memory.
+const TAIL_READ_CAP: u64 = 4 * 1024 * 1024;
+
+/// Last `max_lines` lines of a job log, read from the file's tail.
+/// A missing/unreadable log yields an empty string.
+fn read_output_tail(path: &Path, max_lines: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(TAIL_READ_CAP);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && !lines.is_empty() {
+        // The byte window may have cut the first line in half; drop it.
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(max_lines);
+    lines[skip..].join("\n")
 }
 
 static JOBS: OnceLock<Arc<Mutex<HashMap<String, BgJob>>>> = OnceLock::new();
@@ -353,7 +395,8 @@ impl Tool for ShellBg {
     }
     fn description(&self) -> &str {
         "Start a command in the background (no shell). Returns a job id; \
-         use process_list / process_kill to manage it. Stdio is detached."
+         stdout/stderr are captured to a per-job log file — read them with \
+         process_output; manage jobs with process_list / process_kill."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -378,18 +421,29 @@ impl Tool for ShellBg {
         check_dangerous(&argv)?;
         let cwd = resolve_cwd(args.get("cwd").and_then(Value::as_str))?;
 
+        // Capture combined stdout+stderr to a per-job log file so the
+        // output stays readable via process_output (previously Stdio::null
+        // threw it away).
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let log_path = processes_dir().join(format!("{job_id}.log"));
+        if let Some(dir) = log_path.parent() {
+            std::fs::create_dir_all(dir).map_err(ToolError::Io)?;
+        }
+        let log_file = std::fs::File::create(&log_path).map_err(ToolError::Io)?;
+        let log_file_err = log_file.try_clone().map_err(ToolError::Io)?;
+        let log_path_str = log_path.to_string_lossy().into_owned();
+
         let mut command = tokio::process::Command::new(&argv[0]);
         command
             .args(&argv[1..])
             .current_dir(&cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_file_err));
         let child = command.spawn().map_err(|e| {
             ToolError::Other(format!("failed to spawn '{}': {e}", argv[0]))
         })?;
 
-        let job_id = uuid::Uuid::new_v4().to_string();
         let cmdline = argv.join(" ");
         let registry = job_registry();
         let pid = {
@@ -404,6 +458,7 @@ impl Tool for ShellBg {
                     child,
                     cmd: cmdline.clone(),
                     started_unix: now_unix(),
+                    log_path,
                 },
             );
             pid
@@ -412,6 +467,7 @@ impl Tool for ShellBg {
             "job_id": job_id,
             "pid": pid,
             "cmd": cmdline,
+            "log_path": log_path_str,
         }))
     }
 }
@@ -454,6 +510,7 @@ impl Tool for ProcessList {
                 "exit_code": exit_code,
                 "started_unix": job.started_unix,
                 "elapsed_secs": now_unix().saturating_sub(job.started_unix),
+                "log_path": job.log_path.to_string_lossy(),
             }));
         }
         list.sort_by(|a, b| a["started_unix"].as_u64().cmp(&b["started_unix"].as_u64()));
@@ -497,6 +554,66 @@ impl Tool for ProcessKill {
             "ok": true,
             "job_id": job_id,
             "exit_code": status.and_then(|s| s.code()),
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// process_output
+// ---------------------------------------------------------------------------
+
+pub struct ProcessOutput;
+#[async_trait]
+impl Tool for ProcessOutput {
+    fn name(&self) -> &str {
+        "process_output"
+    }
+    fn description(&self) -> &str {
+        "Read the captured output of a background job started by `shell_bg`. \
+         Returns the tail of the job's combined stdout/stderr log plus its \
+         running state and exit code. Use to see what a background job \
+         printed or to check on its progress. `job_id` is required."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                ("job_id", "string", "Job id returned by shell_bg"),
+                (
+                    "lines",
+                    "integer",
+                    "How many trailing log lines to return (default 200, max 2000)",
+                ),
+            ],
+            &["job_id"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let job_id = req_str(&args, "job_id")?;
+        let lines = opt_u64(&args, "lines", 200).clamp(1, 2000) as usize;
+        // Snapshot status and log path under the lock; the file read
+        // happens after the lock is dropped.
+        let (running, exit_code, log_path) = {
+            let registry = job_registry();
+            let mut jobs = registry
+                .lock()
+                .map_err(|e| ToolError::Other(format!("job registry poisoned: {e}")))?;
+            let job = jobs
+                .get_mut(&job_id)
+                .ok_or_else(|| ToolError::NotFound(format!("no such job: '{job_id}'")))?;
+            let (running, exit_code) = match job.child.try_wait() {
+                Ok(None) => (true, Value::Null),
+                Ok(Some(status)) => (false, serde_json::json!(status.code())),
+                Err(_) => (false, Value::Null),
+            };
+            (running, exit_code, job.log_path.clone())
+        };
+        let output = read_output_tail(&log_path, lines);
+        Ok(serde_json::json!({
+            "job_id": job_id,
+            "running": running,
+            "exit_code": exit_code,
+            "output": output,
+            "log_path": log_path.to_string_lossy(),
         }))
     }
 }
@@ -643,6 +760,91 @@ mod tests {
         let err = run(ProcessKill, serde_json::json!({"job_id": job_id}))
             .await
             .unwrap_err();
+        assert!(matches!(err, ToolError::NotFound(_)));
+    }
+
+    /// Poll `process_output` until the job exits (bounded); returns the
+    /// final output payload.
+    async fn wait_for_output(job_id: &str) -> Value {
+        for _ in 0..50 {
+            let out = run(
+                ProcessOutput,
+                serde_json::json!({"job_id": job_id}),
+            )
+            .await
+            .unwrap();
+            if out["running"] == false {
+                return out;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("job {job_id} did not finish in time");
+    }
+
+    #[tokio::test]
+    async fn bg_output_is_captured() {
+        let _root = TestRoot::new();
+        let out = run(ShellBg, serde_json::json!({"cmd": ["echo", "hello bg"]}))
+            .await
+            .unwrap();
+        let job_id = out["job_id"].as_str().unwrap().to_string();
+        let log_path = out["log_path"]
+            .as_str()
+            .expect("shell_bg should expose the log path")
+            .to_string();
+        assert!(
+            std::path::Path::new(&log_path).is_file(),
+            "log file should exist at {log_path}"
+        );
+
+        let final_out = wait_for_output(&job_id).await;
+        assert_eq!(final_out["exit_code"], 0);
+        assert!(
+            final_out["output"].as_str().unwrap().contains("hello bg"),
+            "output was: {}",
+            final_out["output"]
+        );
+        assert_eq!(final_out["log_path"], log_path);
+
+        // process_list exposes the same log path for the job.
+        let out = run(ProcessList, serde_json::json!({})).await.unwrap();
+        let job = out["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["job_id"] == job_id)
+            .expect("job should be listed");
+        assert_eq!(job["log_path"], log_path);
+    }
+
+    #[tokio::test]
+    async fn bg_output_includes_stderr() {
+        let _root = TestRoot::new();
+        let out = run(
+            ShellBg,
+            serde_json::json!({"cmd": ["python3", "-c", "import sys; print('to-stderr', file=sys.stderr)"]}),
+        )
+        .await
+        .unwrap();
+        let job_id = out["job_id"].as_str().unwrap().to_string();
+        let final_out = wait_for_output(&job_id).await;
+        assert_eq!(final_out["exit_code"], 0);
+        assert!(
+            final_out["output"].as_str().unwrap().contains("to-stderr"),
+            "stderr should land in the combined log, output was: {}",
+            final_out["output"]
+        );
+    }
+
+    #[tokio::test]
+    async fn process_output_unknown_job_errors() {
+        let _root = TestRoot::new();
+        let err = run(
+            ProcessOutput,
+            serde_json::json!({"job_id": "no-such-job-id"}),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ToolError::NotFound(_)));
     }
 

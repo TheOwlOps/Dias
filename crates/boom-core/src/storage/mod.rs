@@ -28,7 +28,7 @@ pub use bots::{Bot, BotPatch, BotStore, NewBot};
 pub use kv::KvStore;
 pub use providers::{ProviderConfig, ProviderStore};
 pub use server_storage::SqliteStorage;
-pub use sessions::{Message, Session, SessionStore};
+pub use sessions::{Message, Session, SessionSearchHit, SessionStore};
 
 use rusqlite::Connection;
 use std::io;
@@ -135,6 +135,28 @@ impl Storage {
         // Bots created before the all-online change may have active = 0.
         // Every bot is online now — backfill once, idempotent.
         let _ = conn.execute("UPDATE bots SET active = 1 WHERE active = 0", []);
+
+        // Backfill the `session_search` FTS index for databases whose
+        // messages predate it. The schema's triggers keep the index in
+        // sync from this open on, so a row-count mismatch can only mean
+        // "messages written before the index existed" — rebuild the
+        // index in full (one-time, idempotent, and cheap at desktop
+        // scale). Never let an indexing hiccup block opening the DB.
+        {
+            let messages: i64 = conn
+                .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+                .unwrap_or(0);
+            let indexed: i64 = conn
+                .query_row("SELECT COUNT(*) FROM messages_fts", [], |r| r.get(0))
+                .unwrap_or(-1);
+            if messages != indexed {
+                let _ = conn.execute_batch(
+                    "DELETE FROM messages_fts;
+                     INSERT INTO messages_fts(rowid, content, session_id, role, created_at)
+                     SELECT id, content, session_id, role, created_at FROM messages;",
+                );
+            }
+        }
 
         // Column added after v0.7.0: backfill on DBs created before it existed.
         // `ALTER TABLE ... ADD COLUMN` fails when the column is already there,
@@ -294,6 +316,42 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(db_mode & 0o777, 0o600, "db file must be owner-only");
+    }
+
+    #[test]
+    fn session_search_backfills_preexisting_messages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("boom.db");
+        {
+            let storage = Storage::open(&db_path).expect("first open");
+            let sessions = storage.sessions();
+            sessions.create_session("old", "Old chat").expect("create");
+            sessions
+                .append_message("old", "user", "Ghi chú cũ về giá vàng hôm qua")
+                .expect("append");
+        }
+        // Simulate a database from before the FTS index existed: drop
+        // the index and its sync triggers, leaving the messages behind.
+        {
+            let conn = Connection::open(&db_path).expect("raw open");
+            conn.execute_batch(
+                "DROP TABLE messages_fts;
+                 DROP TRIGGER messages_fts_ai;
+                 DROP TRIGGER messages_fts_ad;
+                 DROP TRIGGER messages_fts_au;",
+            )
+            .expect("drop fts");
+        }
+        // Reopening re-applies the schema (empty index + triggers) and
+        // the backfill must re-index the pre-existing message.
+        let storage = Storage::open(&db_path).expect("second open");
+        let hits = storage
+            .sessions()
+            .search_messages("giá vàng", 5)
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "old");
+        assert_eq!(hits[0].role, "user");
     }
 
     #[test]

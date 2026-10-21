@@ -581,12 +581,12 @@ async fn tool_selector_prunes_schemas_before_llm_call() {
         llm.clone(),
         Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 }),
         HarnessConfig::default(),
-        vec![schema("read_file"), schema("gmail_search"), schema("search_tools")],
+        vec![schema("file_read"), schema("gmail_search"), schema("spawn_subagent")],
     )
     .with_selector(ToolSelector::new());
     h.run_turn("đọc file báo cáo").await.unwrap();
     let seen = llm.seen.lock().unwrap();
-    // filesystem group matched ("doc file" ~ "đọc file"): read_file + core search_tools kept
+    // filesystem group matched ("doc file" ~ "đọc file"): file_read + core spawn_subagent kept
     assert!(seen[0] >= 2);
     assert!(seen[0] < 40);
 }
@@ -594,7 +594,7 @@ async fn tool_selector_prunes_schemas_before_llm_call() {
 // -- ToolSelector -----------------------------------------------------
 
 fn catalog() -> Vec<ToolSchema> {
-    ["search_tools", "read_file", "write_file", "shell_run", "gmail_search", "cron_add", "db_query"]
+    ["spawn_subagent", "file_read", "file_write", "shell_run", "gmail_search", "cron_add", "db_query"]
         .iter()
         .map(|n| schema(n))
         .collect()
@@ -605,7 +605,7 @@ fn selector_always_keeps_core_tools() {
     let sel = ToolSelector::new();
     let picked = sel.select("completely unrelated zzz", &catalog());
     let names: Vec<&str> = picked.iter().map(|s| s.name.as_str()).collect();
-    assert!(names.contains(&"search_tools"));
+    assert!(names.contains(&"spawn_subagent"));
 }
 
 #[test]
@@ -613,8 +613,8 @@ fn selector_matches_vietnamese_keywords_accent_insensitively() {
     let sel = ToolSelector::new();
     let picked = sel.select("đọc file này giúp anh", &catalog());
     let names: Vec<&str> = picked.iter().map(|s| s.name.as_str()).collect();
-    assert!(names.contains(&"read_file"));
-    assert!(names.contains(&"write_file"));
+    assert!(names.contains(&"file_read"));
+    assert!(names.contains(&"file_write"));
     assert!(!names.contains(&"gmail_search"));
 }
 

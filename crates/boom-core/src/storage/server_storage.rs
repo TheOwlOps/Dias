@@ -792,6 +792,27 @@ impl ApiStorage for SqliteStorage {
         let _ = self.db.sessions().clear_messages(session_id);
     }
 
+    fn compact_watermark(&self, session_id: &str) -> Option<i64> {
+        // kv key `sessions.autocompact_watermark.<session_id>`: decimal
+        // message id. Missing or corrupt = never compacted.
+        self.db
+            .kv()
+            .get(&format!("sessions.autocompact_watermark.{session_id}"))
+            .ok()
+            .flatten()
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+    }
+
+    fn set_compact_watermark(&self, session_id: &str, message_id: i64) -> Result<(), ApiError> {
+        self.db
+            .kv()
+            .set(
+                &format!("sessions.autocompact_watermark.{session_id}"),
+                &message_id.to_string(),
+            )
+            .map_err(api_error)
+    }
+
     // -- marketplace --
 
     fn plugins(&self) -> Vec<ApiPluginMeta> {

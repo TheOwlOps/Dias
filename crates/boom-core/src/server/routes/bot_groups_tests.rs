@@ -718,3 +718,110 @@ async fn group_message_images_persist_in_history_and_reattach() {
         None => unsafe { std::env::remove_var("BOOM_HOME") },
     }
 }
+
+/// Test double for auto-compact: the compaction turn (its session id
+/// is `compact_<session>`) answers with a fixed summary; every other
+/// turn answers with a fixed reply. Records every prompt received.
+struct CompactHarness(Arc<Mutex<Vec<String>>>);
+
+impl Harness for CompactHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.0.lock().unwrap().push(req.prompt.clone());
+        let reply = if req.session_id.starts_with("compact_") {
+            "SUMMARY-TEXT".to_string()
+        } else {
+            "bot reply".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn bot_message_auto_compacts_long_history_before_injection() {
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = test_state(Arc::new(CompactHarness(prompts.clone())));
+    let bot = state.storage.create_bot(new_bot("Long")).unwrap();
+    let session_id = format!("botmsg_{}", bot.id);
+    // Seed a stored history past the auto-compact budget: 12 turn
+    // messages × 9000 chars ≈ 27k estimated tokens (> 24k threshold).
+    for i in 0..12 {
+        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        state
+            .storage
+            .append_session_message(&session_id, role, &"x".repeat(9000));
+    }
+    let seeded = state.storage.list_session_messages(&session_id);
+    let newest_before = seeded.last().unwrap().id;
+
+    let Json(resp) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[("text", json!("tiếp tục nào"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true), "resp: {resp}");
+
+    // Two turns ran: first the summarizer, then the bot's own turn —
+    // and the bot's prompt carries the injected summary, proving the
+    // compaction happened BEFORE history injection.
+    {
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2, "prompts: {prompts:?}");
+        assert!(
+            prompts[0].contains("Summarize the following conversation"),
+            "first turn must be the summarizer: {}",
+            prompts[0]
+        );
+        assert!(
+            prompts[1].contains("[Conversation summary]"),
+            "bot turn must inject the summary: {}",
+            prompts[1]
+        );
+        assert!(prompts[1].contains("SUMMARY-TEXT"));
+    }
+
+    // Stored history is now: the summary, this user message, the reply.
+    let after = state.storage.list_session_messages(&session_id);
+    assert_eq!(after.len(), 3, "history after compaction + turn: {after:?}");
+    assert_eq!(after[0].role, "system");
+    assert!(after[0].content.starts_with("[Conversation summary]"));
+    assert!(after[0].content.contains("SUMMARY-TEXT"));
+    assert_eq!(after[1].role, "user");
+    assert_eq!(after[2].role, "assistant");
+    // The watermark covers exactly what the compaction replaced.
+    assert_eq!(
+        state.storage.compact_watermark(&session_id),
+        Some(newest_before)
+    );
+
+    // A follow-up turn must NOT compact again (watermark + the
+    // shrunken history both say not due).
+    let Json(resp2) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[("text", json!("ngắn thôi"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp2["ok"], json!(true), "resp: {resp2}");
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 3, "no second summarizer turn: {prompts:?}");
+    assert_eq!(
+        prompts
+            .iter()
+            .filter(|p| p.contains("Summarize the following conversation"))
+            .count(),
+        1
+    );
+}

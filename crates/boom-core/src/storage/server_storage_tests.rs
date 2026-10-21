@@ -487,3 +487,16 @@ fn marketplace_state_survives_reopen() {
     assert!(plugins[0].enabled);
     assert!(s2.disabled_tools().contains("shell_run"));
 }
+
+#[test]
+fn compact_watermark_roundtrip() {
+    let s = test_store();
+    // Never compacted: no watermark.
+    assert_eq!(s.compact_watermark("sess1"), None);
+    s.set_compact_watermark("sess1", 123).expect("set");
+    assert_eq!(s.compact_watermark("sess1"), Some(123));
+    // Overwrites, and sessions are isolated.
+    s.set_compact_watermark("sess1", 200).expect("set again");
+    assert_eq!(s.compact_watermark("sess1"), Some(200));
+    assert_eq!(s.compact_watermark("sess2"), None);
+}

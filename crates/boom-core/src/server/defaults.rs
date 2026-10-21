@@ -208,6 +208,9 @@ struct MemoryInner {
     /// `None` = default ON. `Some(false)` = admin killed the switch.
     messaging_between_bots: Option<bool>,
     sidebar_order: Vec<String>,
+    /// Per-session auto-compact watermarks (newest message id covered
+    /// by the last compaction attempt).
+    compact_watermarks: HashMap<String, i64>,
     next_bot_group: u64,
     next_bot_group_msg: u64,
     next_bot_dm: u64,
@@ -849,6 +852,26 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.sidebar_order = order;
+        Ok(())
+    }
+
+    fn compact_watermark(&self, session_id: &str) -> Option<i64> {
+        self.inner
+            .lock()
+            .map(|inner| inner.compact_watermarks.get(session_id).copied())
+            .unwrap_or_default()
+    }
+
+    fn set_compact_watermark(
+        &self,
+        session_id: &str,
+        message_id: i64,
+    ) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.compact_watermarks.insert(session_id.to_string(), message_id);
         Ok(())
     }
 

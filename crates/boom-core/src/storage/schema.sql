@@ -23,6 +23,35 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 
+-- Full-text index over chat messages, backing the `session_search`
+-- tool. Standalone FTS5 table (same shape as the knowledge base's
+-- kb_chunks): `content` is the indexed column; session id, role and
+-- timestamp ride along UNINDEXED so a search needs no join back.
+-- The trigram tokenizer matches substrings, which is what makes
+-- spaceless CJK text searchable and keeps Vietnamese phrases working
+-- (diacritics stay significant). Kept in sync with `messages` by the
+-- triggers below; rows that predate the index are backfilled once in
+-- Storage::open.
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content,
+    session_id UNINDEXED,
+    role UNINDEXED,
+    created_at UNINDEXED,
+    tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content, session_id, role, created_at)
+    VALUES (new.id, new.content, new.session_id, new.role, new.created_at);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE ON messages BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.id;
+    INSERT INTO messages_fts(rowid, content, session_id, role, created_at)
+    VALUES (new.id, new.content, new.session_id, new.role, new.created_at);
+END;
+
 -- Provider configurations (API keys, model, base URL) as JSON blobs.
 CREATE TABLE IF NOT EXISTS providers (
     name        TEXT PRIMARY KEY,

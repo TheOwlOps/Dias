@@ -280,6 +280,13 @@ pub async fn message_bot(
         None => default_session.clone(),
     };
     state.storage.touch_session(&session_id);
+    // Auto-compact (Hermes-style): if the stored history outgrew the
+    // budget, summarize it in place first so the injected window keeps
+    // the summary instead of silently dropping the oldest context.
+    // Runs before this turn's message is persisted so the in-flight
+    // message is never folded into the summary. Best-effort — never
+    // fails the turn.
+    super::misc::maybe_auto_compact(&state, &session_id).await;
     // Persist the user message (P1: chat history). Best-effort.
     state
         .storage

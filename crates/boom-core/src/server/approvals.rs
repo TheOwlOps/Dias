@@ -138,12 +138,11 @@ fn rule_matches(rules: &[String], tool: &str) -> bool {
 fn is_consequential(tool: &str) -> bool {
     const EXACT: &[&str] = &[
         "shell_run",
-        "sandbox_exec",
-        "execute_code",
         "install_skill",
+        "install_skill_pack",
         "approve_skill",
+        "approve_all_staged_skills",
         "reject_skill",
-        "broadcast_send",
     ];
     if EXACT.contains(&tool) {
         return true;

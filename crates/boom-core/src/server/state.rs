@@ -625,6 +625,25 @@ pub trait Storage: Send + Sync {
     /// Delete all messages in a session (used by `/clear` with persistence).
     /// Best-effort.
     fn clear_session_messages(&self, session_id: &str);
+    /// Auto-compact watermark: id of the newest message the last
+    /// compaction attempt covered for this session, or `None` when the
+    /// session was never compacted. Message ids are AUTOINCREMENT, so
+    /// the watermark stays meaningful after a compaction clears and
+    /// rewrites the history. Backed by the
+    /// `sessions.autocompact_watermark.<id>` kv key. Default `None`
+    /// (backends that do not persist it simply re-derive due-ness from
+    /// the history size alone).
+    fn compact_watermark(&self, _session_id: &str) -> Option<i64> {
+        None
+    }
+    /// Persist the auto-compact watermark. Default no-op.
+    fn set_compact_watermark(
+        &self,
+        _session_id: &str,
+        _message_id: i64,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
 
     // -- marketplace --
     fn plugins(&self) -> Vec<PluginMeta>;
