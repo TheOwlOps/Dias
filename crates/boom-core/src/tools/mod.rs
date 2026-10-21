@@ -11,9 +11,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+pub mod browser;
 pub mod channels;
 pub mod data;
 pub mod discovery;
+pub mod documents;
 pub mod bot_admin;
 pub mod dm;
 pub mod fs;
@@ -38,6 +40,7 @@ pub mod plan;
 pub mod research;
 pub mod scrape;
 pub mod session_search;
+pub mod speech;
 pub mod vision;
 pub mod web;
 
@@ -133,6 +136,10 @@ impl ToolRegistry {
         reg.register("web", crawl::WebCrawl);
         reg.register("media", image::GenerateImage);
         reg.register("media", vision::AnalyzeImage);
+        // Speech: TTS/STT through the active provider's
+        // OpenAI-compatible audio endpoints (gated per provider kind).
+        reg.register("speech", speech::SpeechSpeak);
+        reg.register("speech", speech::SpeechTranscribe);
         reg.register("planning", plan::UpdatePlan);
         // Scheduled jobs for bots (fired by the server cron scheduler)
         reg.register("cron", cron::CronAdd);
@@ -146,6 +153,10 @@ impl ToolRegistry {
         reg.register("memory", memory::RecallFacts);
         reg.register("memory", memory::ForgetFact);
         reg.register("memory", session_search::SessionSearch);
+        // Document generation (DOCX/XLSX full Unicode; PDF WinAnsi-only)
+        reg.register("documents", documents::CreateDocx);
+        reg.register("documents", documents::CreateXlsx);
+        reg.register("documents", documents::CreatePdf);
         // Data
         reg.register("data", data::JsonParse);
         reg.register("data", data::JsonQuery);
@@ -190,6 +201,14 @@ impl ToolRegistry {
         reg.register("skills", skills::RateSkill);
         // Interactive report pages (bot-created HTML artifacts)
         reg.register("artifacts", pages::CreatePage);
+        // Browser automation: a real headless Chromium driven through
+        // the Node sidecar in tools/browser-sidecar/ (JS executes,
+        // elements can be clicked/filled — the fetch tools cannot).
+        reg.register("browser", browser::BrowserOpen);
+        reg.register("browser", browser::BrowserSnapshot);
+        reg.register("browser", browser::BrowserClick);
+        reg.register("browser", browser::BrowserType);
+        reg.register("browser", browser::BrowserClose);
         // Channel operations (Telegram, Discord, Messenger, Slack)
         channels::register_all(&mut reg);
         // Tool discovery LAST: `search_tools` searches a snapshot of
@@ -558,7 +577,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 96);
+        assert_eq!(reg.tool_names().len(), 106);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -608,14 +627,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 96);
+        assert_eq!(defs.len(), 106);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 96);
+        assert_eq!(reg.tool_names().len(), 106);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

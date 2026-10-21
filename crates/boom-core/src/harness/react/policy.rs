@@ -100,9 +100,11 @@ const TOOL_GROUPS: &[ToolGroup] = &[
     ToolGroup {
         name: "media",
         keywords: &["image", "anh", "picture", "photo", "ocr", "ve", "draw",
-                    "captcha", "nhan dang", "chup anh"],
+                    "captcha", "nhan dang", "chup anh", "speech", "voice",
+                    "audio", "giong noi", "phien am", "transcribe"],
         prefixes: &[],
-        tools: &["generate_image", "analyze_image"],
+        tools: &["generate_image", "analyze_image", "speech_speak",
+                 "speech_transcribe"],
     },
     ToolGroup {
         name: "gmail",
