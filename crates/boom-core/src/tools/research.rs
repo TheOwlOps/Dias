@@ -53,17 +53,25 @@ fn llm_client() -> Option<Arc<dyn LlmClient>> {
     RESEARCH_LLM.try_with(|f| f()).ok().flatten()
 }
 
-/// One planning/digest completion; `None` on any failure (callers degrade).
-async fn llm_complete(system: &str, user: &str) -> Option<String> {
+/// One completion with explicit messages through the turn's LLM;
+/// `None` on any failure (callers degrade). Shared with other tools
+/// that need the model mid-task (e.g. `analyze_image` sends a message
+/// carrying an image through this exact path).
+pub(crate) async fn complete_with_messages(messages: &[Message]) -> Option<String> {
     let client = llm_client()?;
-    let msgs = vec![Message::system(system), Message::user(user)];
-    let out = client.complete(&msgs).await.ok()?;
+    let out = client.complete(messages).await.ok()?;
     let out = out.trim().to_string();
     if out.is_empty() {
         None
     } else {
         Some(out)
     }
+}
+
+/// One planning/digest completion; `None` on any failure (callers degrade).
+async fn llm_complete(system: &str, user: &str) -> Option<String> {
+    let msgs = vec![Message::system(system), Message::user(user)];
+    complete_with_messages(&msgs).await
 }
 
 // ---------------------------------------------------------------------------
