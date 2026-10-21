@@ -399,17 +399,44 @@ impl htypes::LlmClient for ProviderLlmAdapter {
 #[derive(Clone)]
 pub struct RegistryToolExecutor {
     registry: Arc<tools::ToolRegistry>,
+    /// Tools this turn must not run even if called (per-turn routing
+    /// gates, e.g. `deep_research` on a quick-lookup turn). A blocked
+    /// call returns an error envelope steering the model to the allowed
+    /// alternative instead of executing.
+    blocked: Vec<String>,
 }
 
 impl RegistryToolExecutor {
     pub fn new(registry: Arc<tools::ToolRegistry>) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            blocked: Vec::new(),
+        }
+    }
+
+    pub fn with_blocked(mut self, blocked: Vec<String>) -> Self {
+        self.blocked = blocked;
+        self
     }
 }
 
 #[async_trait]
 impl htypes::ToolExecutor for RegistryToolExecutor {
     async fn execute(&self, call: &htypes::ToolCall) -> Result<htypes::ToolResult, htypes::AgentError> {
+        if self.blocked.iter().any(|b| b == &call.name) {
+            let out = serde_json::json!({
+                "error": format!(
+                    "'{}' is disabled for this turn by the search router (quick lookup). Use web_search / web_fetch instead.",
+                    call.name
+                )
+            });
+            return Ok(htypes::ToolResult {
+                tool_call_id: call.id.clone(),
+                name: call.name.clone(),
+                output: stringify_output(&out),
+                is_error: true,
+            });
+        }
         let out = self
             .registry
             .dispatch(&call.name, call.arguments.clone())
@@ -742,8 +769,21 @@ impl WiredHarness {
             return result;
         }
         let llm: Arc<dyn htypes::LlmClient> = Arc::new(adapter);
-        let executor: Arc<dyn htypes::ToolExecutor> =
-            Arc::new(RegistryToolExecutor::new(self.registry.clone()));
+        // Search routing (classify_research_depth): a quick-lookup turn
+        // physically loses the deep_research tool — in its schemas AND
+        // at the executor — so a one-fact question can never inflate
+        // into a minute-long research run, whatever the model prefers.
+        let depth = classify_research_depth(&req.prompt);
+        let blocked: Vec<String> = if depth == ResearchDepth::Quick
+            && !matches!(req.tools, sstate::BotTools::Allow(_))
+        {
+            vec!["deep_research".to_string()]
+        } else {
+            Vec::new()
+        };
+        let executor: Arc<dyn htypes::ToolExecutor> = Arc::new(
+            RegistryToolExecutor::new(self.registry.clone()).with_blocked(blocked),
+        );
 
         let config = HarnessConfig {
             max_turns: self.max_turns,
@@ -754,7 +794,8 @@ impl WiredHarness {
             ..HarnessConfig::default()
         };
 
-        let schemas = schemas_for_registry(&self.registry, &req.tools);
+        let effective_tools = gate_research_tools(&req.tools, depth);
+        let schemas = schemas_for_registry(&self.registry, &effective_tools);
         // Approval gate: consequential tools need the user's sanction
         // (Ask-first rules / allow-once grants) — see server::approvals.
         let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
@@ -953,19 +994,117 @@ const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live int
 /// source and a date.
 const SEARCH_GROUNDING_RULE: &str = "EVIDENCE RULES for questions about current or external facts (prices, news, weather, rankings, releases, statistics):\n- Your evidence is what your tools returned in THIS turn — never fill gaps in current facts from memory.\n- A fetched page is the best evidence, but search-result snippets are evidence too. If fetching a page fails or returns nothing useful (many pages load their data with JavaScript), answer from the best snippets instead of refusing — do not end with 'go check the website yourself' when the snippets contain the answer.\n- Give the best concrete figure/fact you found, and cite where it comes from: source name + URL, plus the date the SOURCE reports when it shows one. If the newest figure you found is not from today, say so plainly.\n- When sources disagree, prefer the most recent one and mention the disagreement in one line.\n- Stop searching once the evidence answers the question: usually 1–2 searches and 1–2 page fetches are enough. Do not keep re-searching the same fact with reworded queries.";
 
-/// When a question needs breadth and depth, the chaining belongs in the
-/// `deep_research` tool's pipeline — not in the model improvising a
-/// dozen `web_search` calls until it gives up.
-const RESEARCH_RULE: &str = "RESEARCH TOOL: for broad, multi-part, comparison or survey questions — anything needing several different facts or several sources — call deep_research ONCE with the full question (depth \"deep\" when the user asks for depth or the topic is contested) instead of chaining many web_search calls, then answer from its evidence pack and cite its sources. For one quick fact, plain web_search is enough.";
+/// The two research gears. Which one applies to THIS turn is decided by
+/// the router (classify_research_depth) and stated in a ROUTING DECISION
+/// line — the model does not get to pick its own gear, because left to
+/// itself it either never researches deeply or researches everything.
+const RESEARCH_RULE: &str = "RESEARCH TOOLS: web_search / web_fetch answer quick single facts; deep_research runs a full multi-source research pipeline (slow, thorough). The ROUTING DECISION line below states which gear THIS turn is in — follow it exactly.";
+
+/// How much research a turn is allowed to do, decided per question by
+/// [`classify_research_depth`] before the model runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ResearchDepth {
+    /// One fact, one or two lookups. `deep_research` is gated OFF.
+    Quick,
+    /// Broad / multi-part / comparison research. `deep_research` is
+    /// available and the routing line tells the model to use it first.
+    Deep,
+}
+
+/// Classify a question's research depth from its wording. Deterministic
+/// and conservative: a single strong signal is rarely enough — explicit
+/// research intent scores 3 (deep on its own), comparison 2, breadth 1,
+/// multi-part structure (2+ question marks) 2, length 1–2; deep needs
+/// a total of 3+. One-fact questions ("giá vàng hôm nay bao nhiêu")
+/// score 0 and stay quick.
+pub(crate) fn classify_research_depth(prompt: &str) -> ResearchDepth {
+    let text = extract_user_text(prompt);
+    let lower = text.to_lowercase();
+    let mut score: i32 = 0;
+
+    const EXPLICIT: &[&str] = &[
+        "nghiên cứu", "nghien cuu", "research", "deep dive", "deep research",
+        "phân tích sâu", "phan tich sau", "phân tích chi tiết", "phan tich chi tiet",
+        "tổng quan", "tong quan", "báo cáo", "bao cao", "survey", "khảo sát", "khao sat",
+        "tìm hiểu sâu", "tim hieu sau", "tìm hiểu kỹ", "tim hieu ky",
+        "đánh giá toàn diện", "danh gia toan dien",
+    ];
+    if EXPLICIT.iter().any(|m| lower.contains(m)) {
+        score += 3;
+    }
+    const COMPARE: &[&str] = &[
+        "so sánh", "so sanh", "compare", "comparison", " versus ", " vs ",
+        "khác nhau", "khac nhau", "khác gì", "khac gi", "nên chọn", "nen chon",
+        "tốt hơn", "tot hon", "ưu nhược", "uu nhuoc", "pros and cons",
+        "khác biệt", "khac biet",
+    ];
+    if COMPARE.iter().any(|m| lower.contains(m)) {
+        score += 2;
+    }
+    const BREADTH: &[&str] = &[
+        "các loại", "cac loai", "những cách", "nhung cach", "liệt kê", "liet ke",
+        "danh sách", "danh sach", "xếp hạng", "xep hang", "xu hướng", "xu huong",
+        "toàn cảnh", "toan canh", "trên thị trường", "tren thi truong",
+        "những yếu tố", "nhung yeu to", "các yếu tố", "cac yeu to",
+    ];
+    if BREADTH.iter().any(|m| lower.contains(m)) {
+        score += 1;
+    }
+    if text.matches('?').count() >= 2 {
+        score += 2;
+    }
+    let chars = text.chars().count();
+    if chars > 280 {
+        score += 1;
+    }
+    if chars > 600 {
+        score += 1;
+    }
+    if score >= 3 {
+        ResearchDepth::Deep
+    } else {
+        ResearchDepth::Quick
+    }
+}
+
+/// Apply the routing decision to a turn's tool filter: on a Quick turn,
+/// `deep_research` is denied — unless the bot has an explicit allowlist
+/// (a human configured exactly those tools; their config wins and the
+/// executor gate is skipped too).
+pub(crate) fn gate_research_tools(
+    filter: &sstate::BotTools,
+    depth: ResearchDepth,
+) -> sstate::BotTools {
+    match (filter, depth) {
+        (_, ResearchDepth::Deep) => filter.clone(),
+        (sstate::BotTools::Allow(_), ResearchDepth::Quick) => filter.clone(),
+        (sstate::BotTools::All, ResearchDepth::Quick) => {
+            sstate::BotTools::DenyOnly(vec!["deep_research".to_string()])
+        }
+        (sstate::BotTools::DenyOnly(list), ResearchDepth::Quick) => {
+            if list.iter().any(|t| t == "deep_research") {
+                filter.clone()
+            } else {
+                let mut list = list.clone();
+                list.push("deep_research".to_string());
+                sstate::BotTools::DenyOnly(list)
+            }
+        }
+    }
+}
 
 /// The system prompt for a ReAct (agent) turn: the caller's prompt
 /// plus the evidence rules, which govern any turn that may search.
 fn react_system_prompt(req: &sstate::TurnRequest) -> Option<String> {
+    let routing = match classify_research_depth(&req.prompt) {
+        ResearchDepth::Deep => "ROUTING DECISION for this turn: DEEP RESEARCH. Call deep_research FIRST with the user's full question (depth \"deep\" when they asked for depth or the topic is contested, otherwise \"standard\"), then answer from its evidence pack and cite its sources. Do not chain many web_search calls instead.",
+        ResearchDepth::Quick => "ROUTING DECISION for this turn: QUICK LOOKUP. deep_research is disabled this turn — answer with at most 1-2 web_search / web_fetch calls. If those results genuinely cannot answer, say what is missing instead of escalating on your own.",
+    };
     match &req.system_prompt {
         Some(base) if !base.trim().is_empty() => {
-            Some(format!("{base}\n\n{SEARCH_GROUNDING_RULE}\n\n{RESEARCH_RULE}"))
+            Some(format!("{base}\n\n{SEARCH_GROUNDING_RULE}\n\n{RESEARCH_RULE}\n{routing}"))
         }
-        _ => Some(format!("{SEARCH_GROUNDING_RULE}\n\n{RESEARCH_RULE}")),
+        _ => Some(format!("{SEARCH_GROUNDING_RULE}\n\n{RESEARCH_RULE}\n{routing}")),
     }
 }
 

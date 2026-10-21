@@ -1,4 +1,6 @@
 use super::is_chitchat;
+use super::{classify_research_depth, gate_research_tools, ResearchDepth};
+use crate::server::state::BotTools;
 
 fn wrapped(text: &str) -> String {
     format!("user says:\n\n{text}\n\nReply as yourself, naturally and in character.")
@@ -313,7 +315,7 @@ fn server_registry_lists_real_tools_with_groups() {
     let reg = Arc::new(tools::ToolRegistry::with_builtins());
     let srv = ServerToolRegistry::new(reg);
     let infos = srv.list_tools();
-    assert_eq!(infos.len(), 80);
+    assert_eq!(infos.len(), 86);
     let by_name: std::collections::HashMap<_, _> =
         infos.iter().map(|i| (i.name.as_str(), i)).collect();
     // Every tool registered via with_builtins() must resolve to its
@@ -421,7 +423,7 @@ async fn wired_harness_honors_bot_tool_filter() {
         &tools::ToolRegistry::with_builtins(),
         &req.tools,
     );
-    assert_eq!(schemas.len(), 79);
+    assert_eq!(schemas.len(), 85);
     assert!(!schemas.iter().any(|s| s.name == "date_now"));
 }
 
@@ -864,4 +866,85 @@ fn react_system_prompt_appends_evidence_rules() {
     req.system_prompt = None;
     let out = react_system_prompt(&req).expect("prompt");
     assert!(out.starts_with("EVIDENCE RULES"));
+}
+
+// -- search routing: quick lookup vs deep research ---------------------------
+
+#[test]
+fn research_depth_single_facts_stay_quick() {
+    for q in [
+        "giá vàng hôm nay bao nhiêu một lượng?",
+        "thời tiết Hà Nội ngày mai thế nào?",
+        "ai là tổng thống Mỹ hiện nay?",
+        "tỷ giá USD hôm nay",
+        "khi nào Việt Nam đá trận tiếp theo?",
+    ] {
+        assert_eq!(
+            classify_research_depth(&wrapped(q)),
+            ResearchDepth::Quick,
+            "should be quick: {q}"
+        );
+    }
+}
+
+#[test]
+fn research_depth_explicit_and_structural_signals_go_deep() {
+    for q in [
+        "nghiên cứu giúp anh thị trường pin xe điện Việt Nam",
+        "research the best vector databases in 2026",
+        // compare (2) + breadth (1) = 3
+        "so sánh các loại pin xe điện phổ biến trên thị trường",
+        // two question marks (2) + compare (2) = 4
+        "iPhone 16 khác gì 15? Nên chọn cái nào?",
+        // explicit survey intent
+        "làm khảo sát tổng quan về xu hướng AI agent năm nay",
+    ] {
+        assert_eq!(
+            classify_research_depth(&wrapped(q)),
+            ResearchDepth::Deep,
+            "should be deep: {q}"
+        );
+    }
+}
+
+#[test]
+fn research_depth_single_weak_signal_stays_quick() {
+    // Comparison alone (2) is not enough — a quick A-vs-B fact check
+    // should not trigger a minute-long research run.
+    assert_eq!(
+        classify_research_depth(&wrapped("USD khác gì EUR?")),
+        ResearchDepth::Quick
+    );
+}
+
+#[test]
+fn research_gate_denies_deep_research_on_quick_turns() {
+    // All -> DenyOnly([deep_research])
+    match gate_research_tools(&BotTools::All, ResearchDepth::Quick) {
+        BotTools::DenyOnly(list) => assert_eq!(list, vec!["deep_research".to_string()]),
+        other => panic!("expected DenyOnly, got {other:?}"),
+    }
+    // Existing deny list is preserved and extended.
+    match gate_research_tools(
+        &BotTools::DenyOnly(vec!["shell_run".to_string()]),
+        ResearchDepth::Quick,
+    ) {
+        BotTools::DenyOnly(list) => {
+            assert!(list.iter().any(|t| t == "shell_run"));
+            assert!(list.iter().any(|t| t == "deep_research"));
+        }
+        other => panic!("expected DenyOnly, got {other:?}"),
+    }
+    // Deep turns and explicit allowlists are never gated.
+    assert!(matches!(
+        gate_research_tools(&BotTools::All, ResearchDepth::Deep),
+        BotTools::All
+    ));
+    assert!(matches!(
+        gate_research_tools(
+            &BotTools::Allow(vec!["deep_research".to_string()]),
+            ResearchDepth::Quick
+        ),
+        BotTools::Allow(_)
+    ));
 }
