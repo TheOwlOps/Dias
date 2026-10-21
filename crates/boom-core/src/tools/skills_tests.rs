@@ -297,3 +297,48 @@ fn learned_skill_thin_instructions_rejected() {
     let err = stage_skill_content("thin", "desc", "do stuff", "conversation").unwrap_err();
     assert!(matches!(err, ToolError::InvalidArgs(_)));
 }
+
+// -- catalog shortlist (skill routing) -------------------------------------
+
+fn fake_skill(name: &str, description: &str) -> SkillInfo {
+    SkillInfo {
+        name: name.to_string(),
+        description: description.to_string(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn shortlist_ranks_matching_skill_first() {
+    let skills = vec![
+        fake_skill("sec-web-vulns", "Find web vulnerabilities: XSS, SQLi, SSRF."),
+        fake_skill("sec-crypto-pitfalls", "Review cryptographic choices and nonce use."),
+        fake_skill("meal-planner", "Plan weekly meals and grocery lists."),
+        fake_skill("sec-api-security", "Audit API authorization and BOLA flaws."),
+    ];
+    let top = shortlist_skills(&skills, "quét lỗ hổng XSS trên web của tôi", 2);
+    assert_eq!(top.len(), 2);
+    assert_eq!(top[0].name, "sec-web-vulns");
+}
+
+#[test]
+fn shortlist_explicit_name_mention_dominates() {
+    let skills = vec![
+        fake_skill("sec-web-vulns", "Find web vulnerabilities: XSS, SQLi, SSRF."),
+        fake_skill("meal-planner", "Plan weekly meals and grocery lists."),
+    ];
+    // The query is about cooking, but the user named the skill outright.
+    let top = shortlist_skills(&skills, "dùng sec-web-vulns kiểm tra giúp anh", 1);
+    assert_eq!(top[0].name, "sec-web-vulns");
+}
+
+#[test]
+fn shortlist_is_deterministic_on_ties() {
+    let skills = vec![
+        fake_skill("zeta-skill", "Does unrelated things."),
+        fake_skill("alpha-skill", "Does unrelated things."),
+    ];
+    let top = shortlist_skills(&skills, "a query with no overlap at all", 2);
+    assert_eq!(top[0].name, "alpha-skill");
+    assert_eq!(top[1].name, "zeta-skill");
+}

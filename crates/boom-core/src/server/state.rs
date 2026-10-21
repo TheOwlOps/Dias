@@ -986,6 +986,81 @@ pub struct LogEntry {
     pub msg: String,
 }
 
+/// Per-conversation turn locks.
+///
+/// Turns serialize PER CONVERSATION (keys look like `bot:{id}`,
+/// `group:{id}`, `chat:{session}`): a second concurrent turn for the
+/// same conversation is refused (callers answer 429 "agent busy"), while
+/// every other conversation runs in parallel. This replaced ONE global
+/// turn mutex — with dozens of busy groups (e.g. 30 Zalo groups) a
+/// single slow turn used to block the whole server. Acquiring is
+/// try-only (nobody queues), and a key's entry is pruned when its last
+/// guard drops, so the map stays sized to conversations active now.
+#[derive(Default)]
+pub struct TurnLocks {
+    map: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl TurnLocks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Try to take the lock for `key`; `None` when that conversation
+    /// already has a turn running.
+    pub fn try_acquire(self: &Arc<Self>, key: &str) -> Option<TurnGuard> {
+        let arc = {
+            let mut map = self.map.lock().ok()?;
+            map.entry(key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let guard = arc.clone().try_lock_owned().ok()?;
+        Some(TurnGuard {
+            _guard: guard,
+            locks: self.clone(),
+            key: key.to_string(),
+            arc,
+        })
+    }
+
+    /// Conversation keys currently tracked (tests / diagnostics).
+    pub fn tracked_keys(&self) -> usize {
+        self.map.lock().map(|m| m.len()).unwrap_or(0)
+    }
+}
+
+/// RAII guard for one conversation's turn lock. On drop it prunes the
+/// key from the map when nothing else references it.
+pub struct TurnGuard {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    locks: Arc<TurnLocks>,
+    key: String,
+    arc: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        // Strong count 3 at this point means this key is referenced by
+        // exactly: the map's entry, this guard's `arc` field, and the
+        // Arc retained inside the OwnedMutexGuard itself — nobody else
+        // is holding or acquiring this key, so the entry can go. (The
+        // turn's work is already finished when its guard drops, so a
+        // fresh entry created right after this removal cannot overlap
+        // any live turn.)
+        if Arc::strong_count(&self.arc) == 3 {
+            if let Ok(mut map) = self.locks.map.lock() {
+                if map
+                    .get(&self.key)
+                    .is_some_and(|a| Arc::ptr_eq(a, &self.arc))
+                {
+                    map.remove(&self.key);
+                }
+            }
+        }
+    }
+}
+
 /// Shared server state. Everything is `Arc`-wrapped so handlers stay cheap
 /// to clone; sibling workers inject their real implementations.
 #[derive(Clone)]
@@ -1008,9 +1083,10 @@ pub struct AppState {
     pub skills_dir: Option<PathBuf>,
     /// In-memory log ring buffer (newest last), cap [`LOG_MAX`].
     pub log: Arc<Mutex<VecDeque<LogEntry>>>,
-    /// Serializes chat turns; a second concurrent turn gets 429 "agent busy"
-    /// (Python: `turn_lock` + `acquire(blocking=False)`).
-    pub turn: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes chat turns per conversation; a second concurrent turn
+    /// for the SAME conversation gets 429 "agent busy", other
+    /// conversations proceed in parallel. See [`TurnLocks`].
+    pub turn: Arc<TurnLocks>,
     /// Channel-name → display data for /api/channels/status details. Kept
     /// for API compatibility with Python's daemon-backed checks.
     pub daemon_wired: bool,
@@ -1140,6 +1216,24 @@ pub fn normalize_str_list(value: &Value, field: &str) -> Result<Vec<String>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn turn_locks_serialize_per_key_and_prune() {
+        let locks = Arc::new(TurnLocks::new());
+        // Same key: second acquire refused while the first is held.
+        let g1 = locks.try_acquire("group:a").expect("first acquire");
+        assert!(locks.try_acquire("group:a").is_none());
+        // Different key: fully independent (the 30-group case).
+        let g2 = locks.try_acquire("group:b").expect("other key acquires");
+        assert_eq!(locks.tracked_keys(), 2);
+        // Dropping frees the key and prunes its entry.
+        drop(g1);
+        assert_eq!(locks.tracked_keys(), 1);
+        let _g3 = locks.try_acquire("group:a").expect("reacquire after drop");
+        drop(g2);
+        drop(_g3);
+        assert_eq!(locks.tracked_keys(), 0);
+    }
 
     #[cfg(unix)]
     #[test]

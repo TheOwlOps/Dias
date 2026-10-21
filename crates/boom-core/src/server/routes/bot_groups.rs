@@ -199,7 +199,7 @@ async fn run_group_bot_turn(
     system_prompt: Option<String>,
     progress: GroupProgress,
 ) -> Result<String, ApiError> {
-    let (_, tools) = resolve_bot_context(state, Some(&bot.id))?;
+    let (_, tools) = resolve_bot_context(state, Some(&bot.id), None)?;
     let session_id = format!("botmsg_{group_id}_{}", bot.id);
     state.storage.touch_session(&session_id);
     // With a live sink, give the turn its own phase channel and relay
@@ -299,7 +299,7 @@ async fn run_dm_bot_turn(
     prompt: String,
     system_prompt: Option<String>,
 ) -> Result<String, ApiError> {
-    let (_, tools) = resolve_bot_context(state, Some(&bot.id))?;
+    let (_, tools) = resolve_bot_context(state, Some(&bot.id), None)?;
     state.storage.touch_session(session_id);
     let req = TurnRequest {
         prompt,
@@ -476,7 +476,7 @@ impl GroupDmExecutor {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id))
+        let (base_prompt, _) = resolve_bot_context(&self.state, Some(&to_bot_id), None)
             .map_err(|e| format!("cannot resolve bot context: {e:?}"))?;
         let dm_system = format!(
             "{}\n\n---\nTEAM ROSTER (for dm_bot, if you must delegate further):\n{}\n\n{}",
@@ -684,7 +684,7 @@ async fn invoke_handoff(
         .get_bot(target_bot_id)
         .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_bot_id}'")))?;
     let roster = build_roster(state, group, chief_id);
-    let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id))?;
+    let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), None)?;
     let system_prompt = Some(specialist_group_prompt(
         &bot.name,
         &group.name,
@@ -765,12 +765,12 @@ pub async fn post_group_message(
             NOT_CONFIGURED_MESSAGE,
         ));
     }
-    // Serialize against other turns: a second concurrent request gets 429.
+    // Serialize against other turns OF THIS GROUP: a second concurrent
+    // request gets 429; other groups proceed in parallel.
     let guard = state
         .turn
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
+        .try_acquire(&format!("group:{}", group.id))
+        .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
     // Persist the incoming message now that the turn is actually running.
     state
@@ -911,7 +911,7 @@ async fn dispatch_group_message(
             .storage
             .get_bot(bot_id)
             .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{bot_id}'")))?;
-        let (base_prompt, _) = resolve_bot_context(&state, Some(bot_id))?;
+        let (base_prompt, _) = resolve_bot_context(&state, Some(bot_id), None)?;
         let system_prompt = Some(specialist_group_prompt(
             &bot.name,
             &group.name,
@@ -983,7 +983,7 @@ async fn mentioned_flow(
             .storage
             .get_bot(target_id)
             .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_id}'")))?;
-        let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id))?;
+        let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), None)?;
         let system_prompt = Some(crate::groups::specialist_group_prompt(
             &bot.name,
             &group.name,
@@ -1060,7 +1060,7 @@ async fn chief_triage_flow(
         .collect();
 
     // 1. Chief triage turn.
-    let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id))?;
+    let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
     let chief_prompt = chief_system_prompt(
         &chief.name,
         &group.name,
@@ -1121,7 +1121,7 @@ async fn chief_triage_flow(
             .map(|(name, reply)| format!("--- {name} ---\n{reply}"))
             .collect::<Vec<_>>()
             .join("\n\n");
-        let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id))?;
+        let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
         let synth_prompt = format!(
             "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user: merge the results, resolve conflicts, keep it concise and in character. Do not mention handoffs or internal routing.",
             group.name, text, results_text

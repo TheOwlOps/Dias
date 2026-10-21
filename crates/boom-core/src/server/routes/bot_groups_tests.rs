@@ -70,7 +70,7 @@ fn test_state(harness: Arc<dyn Harness>) -> AppState {
         start: Instant::now(),
         skills_dir: None,
         log: Arc::new(Mutex::new(VecDeque::new())),
-        turn: Arc::new(tokio::sync::Mutex::new(())),
+        turn: Arc::new(crate::server::state::TurnLocks::new()),
         daemon_wired: false,
         api_port: 18080,
         instance_id: "test-instance-id".to_string(),
@@ -369,7 +369,10 @@ async fn group_message_503_when_harness_unconfigured() {
 #[tokio::test]
 async fn group_message_429_when_agent_busy() {
     let (state, _, _, gid) = state_with_group(Arc::new(EchoHarness));
-    let _held = state.turn.clone().try_lock_owned().expect("hold lock");
+    let _held = state
+        .turn
+        .try_acquire(&format!("group:{gid}"))
+        .expect("hold lock");
     let err = post_msg(&state, &gid, body(&[("text", json!("hi"))]))
     .await
     .unwrap_err();
@@ -512,7 +515,10 @@ async fn message_bot_returns_harness_reply() {
 async fn message_bot_429_when_agent_busy() {
     let state = test_state(Arc::new(EchoHarness));
     let bot = state.storage.create_bot(new_bot("Solo")).unwrap();
-    let _held = state.turn.clone().try_lock_owned().expect("hold lock");
+    let _held = state
+        .turn
+        .try_acquire(&format!("bot:{}", bot.id))
+        .expect("hold lock");
     let err = message_bot(
         State(state.clone()),
         Path(bot.id.clone()),

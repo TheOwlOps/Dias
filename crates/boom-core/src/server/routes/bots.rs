@@ -256,14 +256,14 @@ pub async fn message_bot(
             NOT_CONFIGURED_MESSAGE,
         ));
     }
-    // Serialize against other turns: a second concurrent turn gets 429.
+    // Serialize against other turns OF THIS BOT: a second concurrent
+    // turn gets 429; other bots and groups proceed in parallel.
     let _guard = state
         .turn
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
+        .try_acquire(&format!("bot:{bot_id}"))
+        .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
-    let (system_prompt, tools) = resolve_bot_context(&state, Some(&bot_id))?;
+    let (system_prompt, tools) = resolve_bot_context(&state, Some(&bot_id), Some(&text))?;
     // Session isolation: the client may request a session variant (for /new
     // and /resume), but it MUST be namespaced under this bot — otherwise a
     // crafted request could read/write another bot's history.

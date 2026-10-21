@@ -194,12 +194,16 @@ pub fn find_skill_dir(name: &str) -> Option<PathBuf> {
 
 /// One-line-per-skill catalog for injection into the bot's system prompt.
 /// `None` when no skills are installed (prompt stays clean).
-pub fn skill_catalog_prompt() -> Option<String> {
-    let skills = list_installed_skills();
-    if skills.is_empty() {
-        return None;
-    }
-    let lines: Vec<String> = skills
+/// Above this many installed skills, the per-turn catalog stops listing
+/// every description: a long catalog dilutes the model's attention and
+/// skill picks get worse, not better (the same reason skill descriptions
+/// are capped at 60 chars by the authoring standard).
+pub(crate) const CATALOG_FULL_LIMIT: usize = 12;
+/// Candidates kept when shortlisting by relevance to the current message.
+pub(crate) const CATALOG_SHORTLIST: usize = 8;
+
+fn catalog_lines(skills: &[SkillInfo]) -> Vec<String> {
+    skills
         .iter()
         .map(|s| {
             let desc = if s.description.is_empty() {
@@ -209,11 +213,100 @@ pub fn skill_catalog_prompt() -> Option<String> {
             };
             format!("- {}: {}", s.name, desc)
         })
+        .collect()
+}
+
+/// Word tokens used for catalog relevance scoring.
+fn catalog_tokens(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 3)
+        .map(|t| t.to_string())
+        .collect()
+}
+
+/// Relevance of one skill to the user's current message. Naming the
+/// skill outright dominates; name-part matches weigh most (names are
+/// curated keywords); description matches weigh least.
+pub(crate) fn skill_relevance(
+    query: &str,
+    query_tokens: &std::collections::HashSet<String>,
+    skill: &SkillInfo,
+) -> usize {
+    let mut score = 0;
+    if query.to_lowercase().contains(&skill.name.to_lowercase()) {
+        score += 50;
+    }
+    for part in skill.name.split(['-', '_']) {
+        let part = part.to_lowercase();
+        if part.len() >= 3 && query_tokens.contains(&part) {
+            score += 3;
+        }
+    }
+    for tok in catalog_tokens(&skill.description) {
+        if query_tokens.contains(&tok) {
+            score += 1;
+        }
+    }
+    score
+}
+
+/// The `max` most relevant skills for `query`, best first; ties break
+/// by name so the result is deterministic.
+pub(crate) fn shortlist_skills(skills: &[SkillInfo], query: &str, max: usize) -> Vec<SkillInfo> {
+    let tokens = catalog_tokens(query);
+    let mut scored: Vec<(usize, &SkillInfo)> = skills
+        .iter()
+        .map(|s| (skill_relevance(query, &tokens, s), s))
         .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    scored
+        .into_iter()
+        .take(max)
+        .map(|(_, s)| s.clone())
+        .collect()
+}
+
+const CATALOG_HEADER: &str = "Available skills (use the view_skill tool to read a skill's full guide before following it)";
+
+/// The skill catalog for a turn. With few skills installed this is the
+/// full name+description list. Past [`CATALOG_FULL_LIMIT`] it shortlists:
+/// when the current message matches some skills, only the best
+/// candidates keep their descriptions (plus a pointer to the rest);
+/// with no signal it degrades to a names-only index — every skill stays
+/// discoverable, the descriptions move to the on-demand `list_skills`.
+pub fn skill_catalog_prompt_for(query: Option<&str>) -> Option<String> {
+    let skills = list_installed_skills();
+    if skills.is_empty() {
+        return None;
+    }
+    if skills.len() <= CATALOG_FULL_LIMIT {
+        return Some(format!(
+            "{CATALOG_HEADER}:\n{}",
+            catalog_lines(&skills).join("\n")
+        ));
+    }
+    if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
+        let top = shortlist_skills(&skills, q, CATALOG_SHORTLIST);
+        let tokens = catalog_tokens(q);
+        if top.iter().any(|s| skill_relevance(q, &tokens, s) > 0) {
+            return Some(format!(
+                "{CATALOG_HEADER} — most relevant to this conversation:\n{}\n(+{} more installed; use search_skills to find others by keyword)",
+                catalog_lines(&top).join("\n"),
+                skills.len() - top.len()
+            ));
+        }
+    }
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     Some(format!(
-        "Available skills (use the view_skill tool to read a skill's full guide before following it):\n{}",
-        lines.join("\n")
+        "{CATALOG_HEADER}. Installed ({}): {}. Use list_skills to read descriptions before choosing one.",
+        skills.len(),
+        names.join(", ")
     ))
+}
+
+pub fn skill_catalog_prompt() -> Option<String> {
+    skill_catalog_prompt_for(None)
 }
 
 // ---------------------------------------------------------------------------

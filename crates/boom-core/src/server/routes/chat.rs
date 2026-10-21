@@ -26,7 +26,6 @@ use axum::{
 };
 use futures_core::Stream;
 use serde_json::{json, Value};
-use tokio::sync::OwnedMutexGuard;
 
 use super::super::{
     state::{now_epoch, AppState, BotTools, TurnRequest, TurnResult},
@@ -133,6 +132,7 @@ fn bot_skill_guides(skill_names: &[String]) -> Option<String> {
 pub(crate) fn resolve_bot_context(
     state: &AppState,
     bot_id: Option<&str>,
+    query: Option<&str>,
 ) -> Result<(Option<String>, BotTools), ApiError> {
     let bot_id = match bot_id {
         Some(id) if !id.is_empty() => id,
@@ -164,7 +164,7 @@ pub(crate) fn resolve_bot_context(
     // Progressive disclosure for skills: list installed skills (name +
     // one-liner) so the bot knows they exist; it reads full guides on
     // demand with the view_skill tool. Read fresh every turn (hot-reload).
-    let system_prompt = match (system_prompt, crate::tools::skills::skill_catalog_prompt()) {
+    let system_prompt = match (system_prompt, crate::tools::skills::skill_catalog_prompt_for(query)) {
         (Some(base), Some(catalog)) => Some(format!("{base}\n\n{catalog}")),
         (base, None) => base,
         (None, Some(catalog)) => Some(catalog),
@@ -246,7 +246,7 @@ pub async fn chat(
         images = crate::server::attachments::load_session_images(&session_id);
     }
     let (bot_system_prompt, bot_tools) =
-        resolve_bot_context(&state, bot_id.as_deref())?;
+        resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
 
     // -- session + brain ---------------------------------------------------
     state
@@ -263,12 +263,12 @@ pub async fn chat(
         ));
     }
 
-    // -- serialize turns: a second concurrent turn gets 429 ---------------
+    // -- serialize turns per session: a second concurrent turn for the
+    // same session gets 429; other sessions proceed in parallel ---------
     let guard = state
         .turn
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
+        .try_acquire(&format!("chat:{session_id}"))
+        .ok_or_else(|| ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
     // Record the session row (idempotent) so `GET /api/sessions` lists the
     // real conversations instead of always answering empty. Placed after the
@@ -365,7 +365,7 @@ struct ChatSseStream {
     started: bool,
     finished: bool,
     turn: Option<crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>>,
-    guard: Option<OwnedMutexGuard<()>>,
+    guard: Option<crate::server::state::TurnGuard>,
     events: VecDeque<Result<Event, axum::Error>>,
     /// Receives [`crate::harness::TurnPhase`] from the running turn.
     phases: tokio::sync::mpsc::UnboundedReceiver<crate::harness::TurnPhase>,
@@ -391,7 +391,7 @@ fn phase_event(phase: &crate::harness::TurnPhase) -> Event {
 impl ChatSseStream {
     fn new(
         state: AppState,
-        guard: OwnedMutexGuard<()>,
+        guard: crate::server::state::TurnGuard,
         mut req: TurnRequest,
         session_id: String,
         strategy: String,
