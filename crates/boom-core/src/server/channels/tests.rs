@@ -511,6 +511,8 @@ async fn messenger_poll_drains_webhook_queue() {
             text: "hello".to_string(),
             ts: None,
             language_code: None,
+            image_file_id: None,
+            images: Vec::new(),
         }],
     );
     let msgs = reg.poll_updates("messenger", None, None).await.expect("poll");
@@ -573,6 +575,113 @@ async fn telegram_poll_returns_updates() {
         "req: {}",
         reqs[0]
     );
+}
+
+#[tokio::test]
+async fn telegram_poll_downloads_photo_into_images() {
+    // Pre-seed credentials (no getMe), then serve by path: getUpdates
+    // returns a photo-only message, getFile resolves its path, and the
+    // file endpoint returns the image bytes. The poll must surface the
+    // message WITH the downloaded image — photo messages used to be
+    // dropped entirely for having no text.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stored = serde_json::json!({"token": GOOD_TOKEN, "connected_at": "t"});
+    let chdir = dir.path().join("channels");
+    fs::create_dir_all(&chdir).unwrap();
+    fs::write(
+        chdir.join("telegram.json"),
+        serde_json::to_string_pretty(&stored).unwrap(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req: Vec<u8> = Vec::new();
+            let mut buf = vec![0u8; 8192];
+            let header_end = loop {
+                let n = sock.read(&mut buf).await.expect("read");
+                if n == 0 {
+                    break None;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if let Some(pos) = mock::find_header_end(&req) {
+                    break Some(pos);
+                }
+            };
+            let Some(end) = header_end else { break };
+            let headers = String::from_utf8_lossy(&req[..end]).into_owned();
+            let len = headers
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    (k.trim().eq_ignore_ascii_case("content-length"))
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while req.len() < end + len {
+                let n = sock.read(&mut buf).await.expect("read body");
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let first_line = headers.lines().next().unwrap_or("").to_string();
+            seen.push(first_line.clone());
+            let (ctype, payload): (&str, Vec<u8>) = if first_line.contains("getUpdates") {
+                (
+                    "application/json",
+                    br#"{"ok":true,"result":[{"update_id":7,"message":{"message_id":3,"from":{"id":2,"first_name":"A"},"chat":{"id":9},"date":1,"photo":[{"file_id":"small1","width":90},{"file_id":"big1","width":800}]}}]}"#
+                        .to_vec(),
+                )
+            } else if first_line.contains("getFile") {
+                (
+                    "application/json",
+                    br#"{"ok":true,"result":{"file_id":"big1","file_path":"photos/file_1.jpg"}}"#
+                        .to_vec(),
+                )
+            } else if first_line.contains("/file/bot") {
+                ("image/jpeg", b"\xff\xd8\xff\xe0FAKEJPEG".to_vec())
+            } else {
+                ("application/json", br#"{"ok":false}"#.to_vec())
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            sock.write_all(head.as_bytes()).await.expect("write head");
+            sock.write_all(&payload).await.expect("write body");
+        }
+        seen
+    });
+    let reg = FileChannelRegistry::with_base_dir_and_api(
+        dir.path().to_path_buf(),
+        format!("http://{addr}"),
+    );
+    let msgs = reg
+        .poll_updates("telegram", None, None)
+        .await
+        .expect("poll");
+    assert_eq!(msgs.len(), 1, "photo-only message must not be dropped");
+    assert_eq!(msgs[0].text, "");
+    assert_eq!(msgs[0].images.len(), 1, "photo downloaded into images");
+    assert_eq!(msgs[0].images[0].mime, "image/jpeg");
+    // base64 of the served bytes b"\xff\xd8\xff\xe0FAKEJPEG".
+    assert_eq!(msgs[0].images[0].data_base64, "/9j/4EZBS0VKUEVH");
+    assert!(
+        msgs[0].image_file_id.is_none(),
+        "file id is resolved at poll time, never leaked to consumers"
+    );
+    let seen = server.await.expect("server task");
+    assert!(seen[0].contains("getUpdates"), "seen: {seen:?}");
+    assert!(seen[1].contains("getFile"), "seen: {seen:?}");
+    assert!(seen[2].contains("/file/bot"), "seen: {seen:?}");
 }
 
 #[test]

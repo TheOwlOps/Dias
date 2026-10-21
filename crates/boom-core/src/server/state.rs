@@ -717,6 +717,16 @@ pub struct InboundMessage {
     /// `from.language_code`). Used as fallback when the message text
     /// itself is too short/ambiguous to detect language.
     pub language_code: Option<String>,
+    /// Platform file id of an attached photo (Telegram), present only
+    /// between parsing and the adapter's download step — the polling
+    /// adapter resolves it into `images` before returning, so API
+    /// consumers never see it.
+    #[serde(default, skip_serializing)]
+    pub image_file_id: Option<String>,
+    /// Attached images the adapter already downloaded (the same shape
+    /// chat turns consume). Empty for text-only messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::harness::types::MessageImage>,
 }
 
 /// Info returned by a successful `POST /api/channels/:id/connect`.

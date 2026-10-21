@@ -888,7 +888,7 @@ impl ChannelRegistry for FileChannelRegistry {
             let stored = self.stored_token(&id)?;
             match id.as_str() {
                 "telegram" => {
-                    let msgs = telegram::get_updates(
+                    let mut msgs = telegram::get_updates(
                         &telegram_api,
                         &stored.token,
                         after.as_deref(),
@@ -896,6 +896,21 @@ impl ChannelRegistry for FileChannelRegistry {
                     )
                     .await
                     .map_err(ChannelError::upstream)?;
+                    // Resolve attached photos into real images while
+                    // the token is at hand: consumers of the poll API
+                    // receive the image itself (the shape chat turns
+                    // use), never a platform file id. A failed download
+                    // degrades to the text/caption only — it must not
+                    // fail the whole poll.
+                    for m in msgs.iter_mut() {
+                        if let Some(fid) = m.image_file_id.take() {
+                            if let Ok(img) =
+                                telegram::download_photo(&telegram_api, &stored.token, &fid).await
+                            {
+                                m.images.push(img);
+                            }
+                        }
+                    }
                     Ok(msgs)
                 }
                 "discord" => {

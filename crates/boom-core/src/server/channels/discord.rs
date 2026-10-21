@@ -103,6 +103,8 @@ pub fn parse_poll(body: &Value) -> Result<Vec<InboundMessage>, String> {
             text,
             ts,
             language_code: None,
+            image_file_id: None,
+            images: Vec::new(),
         });
     }
     // Discord returns newest-first; normalize to oldest-first so `after`

@@ -568,6 +568,8 @@ pub fn parse_webhook(body: &Value) -> Vec<super::InboundMessage> {
                 text,
                 ts,
                 language_code: None,
+                image_file_id: None,
+                images: Vec::new(),
             });
         }
     }

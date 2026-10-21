@@ -137,7 +137,19 @@ pub fn parse_updates(body: &Value, chat_filter: Option<&str>) -> Result<Vec<Inbo
             .or_else(|| msg.get("caption").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
-        if text.trim().is_empty() {
+        // Attached photo: Telegram sends several sizes of the same
+        // picture — the LAST entry is the largest. Only the file id is
+        // carried here; the polling adapter downloads the bytes into
+        // `images` (download_photo) while it still holds the token.
+        let image_file_id = msg
+            .get("photo")
+            .and_then(Value::as_array)
+            .and_then(|sizes| sizes.last())
+            .and_then(|p| p.get("file_id"))
+            .and_then(Value::as_str)
+            .map(|s| s.to_string());
+        // A photo with no caption is a real message, not noise.
+        if text.trim().is_empty() && image_file_id.is_none() {
             continue;
         }
         let sender = msg
@@ -170,6 +182,8 @@ pub fn parse_updates(body: &Value, chat_filter: Option<&str>) -> Result<Vec<Inbo
             text,
             ts,
             language_code,
+            image_file_id,
+            images: Vec::new(),
         });
     }
     Ok(out)
@@ -239,6 +253,66 @@ pub async fn send_text(
         .map_err(transport_error)?;
     let body = read_json_body(resp).await?;
     parse_send_message(&body)
+}
+
+/// Download an attached photo by `file_id`: `getFile` resolves the
+/// file path, then the bytes come from the `/file/bot<token>/`
+/// endpoint. Returns the image in the shape chat turns consume, so a
+/// bot can actually see what a Telegram user sent. Telegram photos
+/// are JPEG unless the path says otherwise.
+pub async fn download_photo(
+    api_base: &str,
+    token: &str,
+    file_id: &str,
+) -> Result<crate::harness::types::MessageImage, String> {
+    let body = post_method(
+        api_base,
+        token,
+        "getFile",
+        &serde_json::json!({ "file_id": file_id }),
+    )
+    .await?;
+    if !body.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(describe_api_error(&body, "getFile failed"));
+    }
+    let file_path = body
+        .pointer("/result/file_path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Telegram getFile response has no file_path".to_string())?;
+    let url = format!(
+        "{}/file/bot{}/{}",
+        api_base.trim_end_matches('/'),
+        token,
+        file_path
+    );
+    let resp = client(POLL_TIMEOUT)?
+        .get(&url)
+        .send()
+        .await
+        .map_err(transport_error)?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Telegram file download returned HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+    let bytes = resp.bytes().await.map_err(transport_error)?;
+    // Same cap the chat attachment path enforces.
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("Telegram photo exceeds the 8MB vision limit".to_string());
+    }
+    let mime = if file_path.ends_with(".png") {
+        "image/png"
+    } else if file_path.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
+    use base64::Engine;
+    Ok(crate::harness::types::MessageImage {
+        mime: mime.to_string(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+    })
 }
 
 /// Live `getUpdates` poll for ingress. `after` is the last seen
