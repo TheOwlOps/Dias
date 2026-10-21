@@ -649,3 +649,72 @@ async fn dm_async_wakes_recipient_in_background() {
     }
     assert_eq!(final_status, "replied");
 }
+
+#[tokio::test]
+async fn group_message_images_persist_in_history_and_reattach() {
+    // Attachments live on disk under BOOM_HOME; point it at a temp dir
+    // for this test and restore whatever was there afterwards.
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", dir.path()) };
+
+    struct CaptureHarness(Arc<Mutex<Vec<usize>>>);
+    impl Harness for CaptureHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            self.0.lock().unwrap().push(req.images.len());
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply: "ok".to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(CaptureHarness(seen.clone())));
+
+    let img = json!([{ "mime": "image/png", "data_base64": "aGVsbG8=" }]);
+    let _ = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("nhìn ảnh này")), ("images", img)]),
+    )
+    .await
+    .unwrap();
+
+    // History carries the image as a data URL on the user message.
+    let detail = get_bot_group(State(state.clone()), Path(gid.clone()))
+        .await
+        .unwrap()
+        .0;
+    let msgs = detail["messages"].as_array().unwrap();
+    let user_msg = msgs
+        .iter()
+        .find(|m| m["text"] == "nhìn ảnh này")
+        .expect("user message persisted");
+    let images = user_msg["images"].as_array().expect("images in history");
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].as_str().unwrap(), "data:image/png;base64,aGVsbG8=");
+
+    // A follow-up with no images re-attaches the group's latest batch:
+    // every bot turn in both posts must have carried exactly 1 image.
+    let _ = post_msg(&state, &gid, body(&[("text", json!("tiếp đi"))]))
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() >= 2, "expected turns from both posts: {seen:?}");
+    assert!(
+        seen.iter().all(|&n| n == 1),
+        "every turn should carry the image, got {seen:?}"
+    );
+    drop(seen);
+
+    match prev {
+        Some(v) => unsafe { std::env::set_var("BOOM_HOME", v) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+}

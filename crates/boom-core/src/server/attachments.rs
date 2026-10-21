@@ -110,6 +110,11 @@ pub fn save_session_images(session_id: &str, images: &[MessageImage]) {
     }
 }
 
+/// Remove a saved batch entirely (e.g. the owning group was deleted).
+pub fn delete_session_images(session_id: &str) {
+    let _ = std::fs::remove_dir_all(session_dir(session_id));
+}
+
 /// The session's most recent image batch (empty when none).
 pub fn load_session_images(session_id: &str) -> Vec<MessageImage> {
     use base64::Engine;

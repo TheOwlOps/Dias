@@ -120,6 +120,9 @@ function parseGroupMessage(v: unknown): GroupMessage {
     text: reqString(v.text, "message.text"),
     created_at: optString(v.created_at),
     reactions: Array.isArray(v.reactions) ? v.reactions.map(parseReaction) : [],
+    images: Array.isArray(v.images)
+      ? v.images.filter((x): x is string => typeof x === "string")
+      : undefined,
   };
 }
 

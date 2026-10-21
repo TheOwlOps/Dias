@@ -132,7 +132,31 @@ pub async fn get_bot_group(
         .storage
         .get_bot_group(&group_id)
         .ok_or_else(|| ApiError::not_found(format!("bot group not found: '{group_id}'")))?;
-    let messages = state.storage.list_bot_group_messages(&group_id);
+    // Enrich messages that carried images: history renders the photos
+    // from data URLs (the same shape the live bubble uses).
+    let messages: Vec<Value> = state
+        .storage
+        .list_bot_group_messages(&group_id)
+        .into_iter()
+        .map(|m| {
+            let mut v = serde_json::to_value(&m).unwrap_or(Value::Null);
+            let imgs =
+                crate::server::attachments::load_session_images(&format!("groupmsg_{}", m.id));
+            if !imgs.is_empty() {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "images".to_string(),
+                        json!(
+                            imgs.iter()
+                                .map(|i| format!("data:{};base64,{}", i.mime, i.data_base64))
+                                .collect::<Vec<_>>()
+                        ),
+                    );
+                }
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({ "ok": true, "group": group, "messages": messages })))
 }
 
@@ -142,6 +166,11 @@ pub async fn delete_bot_group(
     State(state): State<AppState>,
     Path(group_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    // Image batches belong to the group's messages; drop them with it.
+    for m in state.storage.list_bot_group_messages(&group_id) {
+        crate::server::attachments::delete_session_images(&format!("groupmsg_{}", m.id));
+    }
+    crate::server::attachments::delete_session_images(&format!("grouplast_{group_id}"));
     if !state.storage.delete_bot_group(&group_id) {
         return Err(ApiError::not_found(format!(
             "bot group not found: '{group_id}'"
@@ -747,6 +776,15 @@ pub async fn post_group_message(
         _ if !images.is_empty() => "[đính kèm hình ảnh]".to_string(),
         _ => return Err(ApiError::bad_request("text is required")),
     };
+    let had_images = !images.is_empty();
+    // A message with no images of its own still shows the bots the
+    // group's most recent image batch, so follow-up questions about an
+    // earlier photo keep working (mirrors the 1:1 chat route).
+    let images = if had_images {
+        images
+    } else {
+        crate::server::attachments::load_session_images(&format!("grouplast_{group_id}"))
+    };
     let group = state
         .storage
         .get_bot_group(&group_id)
@@ -783,10 +821,22 @@ pub async fn post_group_message(
         .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
     // Persist the incoming message now that the turn is actually running.
-    state
+    let persisted = state
         .storage
         .add_bot_group_message(&group.id, &sender_id, &sender_name, &text)
         .map_err(storage_error)?;
+    // Keep this message's own images with it (group history shows them)
+    // and as the group's latest batch (the re-attach source above).
+    if had_images {
+        crate::server::attachments::save_session_images(
+            &format!("groupmsg_{}", persisted.id),
+            &images,
+        );
+        crate::server::attachments::save_session_images(
+            &format!("grouplast_{}", group.id),
+            &images,
+        );
+    }
 
     // Snapshot DM ids so the response can carry only the bot-to-bot
     // DMs this turn created (the live bot-to-bot conversation).
