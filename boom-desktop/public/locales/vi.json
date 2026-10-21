@@ -512,6 +512,25 @@
       "connectDescLead": "Kết nối",
       "connectDescTail": "với tài khoản Google của bạn."
     },
+    "metaOAuth": {
+      "loadConfigFailed": "Không tải được cấu hình",
+      "timeoutMessage": "Hết thời gian chờ — nếu bạn đã đăng nhập xong, bấm “Tôi đã đăng nhập xong” để kiểm tra lại.",
+      "enterBoth": "Nhập cả App ID và App Secret.",
+      "saveFailed": "Lưu thất bại",
+      "openFailed": "Không mở được trang đăng nhập Facebook",
+      "needClient": "Đăng nhập bằng Facebook cần một ứng dụng Meta (miễn phí).",
+      "howToCreate": "Cách tạo",
+      "step1Lead": "Mở",
+      "step1Type": "(chọn loại Consumer hoặc Other) rồi thêm sản phẩm Facebook Login.",
+      "step2": "Trong Facebook Login → Settings, thêm địa chỉ này vào Valid OAuth Redirect URIs:",
+      "step3": "Không cần cấu hình quyền nào khác — Boom chỉ xin quyền đọc/đăng Page và Instagram khi bạn đăng nhập.",
+      "step4Lead": "Trong Settings → Basic, sao chép",
+      "step4And": "và",
+      "step4Tail": "vào hai ô bên dưới.",
+      "signInWithFacebook": "Tiếp tục với Facebook",
+      "connectDescLead": "Kết nối",
+      "connectDescTail": "bằng tài khoản Facebook của bạn. Một tab trình duyệt sẽ mở để bạn cấp quyền — Boom không bao giờ thấy mật khẩu Facebook của bạn."
+    },
     "messengerOAuth": {
       "loadConfigFailed": "Không tải được cấu hình OAuth",
       "timeoutMessage": "Hết thời gian chờ — nếu bạn đã đăng nhập xong, danh sách channels sẽ tự cập nhật.",

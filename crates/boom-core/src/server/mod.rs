@@ -595,6 +595,7 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // server's own address instead of the request's Host header.
     let mut state = state;
     state.api_port = port;
+    crate::connectors::set_bound_api_port(port);
     let app = router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -676,6 +677,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // server's own address instead of the request's Host header.
     let mut state = state;
     state.api_port = port;
+    crate::connectors::set_bound_api_port(port);
     // Publish this boot's identity for port adoption: the embedder only
     // adopts a port listener whose /api/health `instance_id` matches this
     // file. Written before the socket binds so a concurrent adopter never

@@ -512,6 +512,25 @@
       "connectDescLead": "Verbinden Sie",
       "connectDescTail": "mit Ihrem Google-Konto."
     },
+    "metaOAuth": {
+      "loadConfigFailed": "Konfiguration konnte nicht geladen werden",
+      "timeoutMessage": "Zeitüberschreitung — wenn Sie die Anmeldung abgeschlossen haben, drücken Sie „Ich bin angemeldet — erneut prüfen“.",
+      "enterBoth": "Geben Sie App ID und App Secret ein.",
+      "saveFailed": "Speichern fehlgeschlagen",
+      "openFailed": "Facebook-Anmeldeseite konnte nicht geöffnet werden",
+      "needClient": "Für die Anmeldung mit Facebook ist eine Meta-App erforderlich (kostenlos).",
+      "howToCreate": "So erstellen Sie eine",
+      "step1Lead": "Öffnen Sie",
+      "step1Type": "(Typ Consumer oder Other wählen) und fügen Sie das Produkt Facebook Login hinzu.",
+      "step2": "Fügen Sie in Facebook Login → Settings diese Adresse zu Valid OAuth Redirect URIs hinzu:",
+      "step3": "Keine weiteren Berechtigungen nötig — Boom fordert bei der Anmeldung nur Page-Lese-/Posting- und Instagram-Scopes an.",
+      "step4Lead": "Kopieren Sie in Settings → Basic die",
+      "step4And": "und das",
+      "step4Tail": "in die Felder unten.",
+      "signInWithFacebook": "Mit Facebook fortfahren",
+      "connectDescLead": "Verbinden",
+      "connectDescTail": "mit Ihrem Facebook-Konto. Ein Browser-Tab öffnet sich zur Genehmigung — Boom sieht Ihr Facebook-Passwort nie."
+    },
     "messengerOAuth": {
       "loadConfigFailed": "OAuth-Konfiguration konnte nicht geladen werden",
       "timeoutMessage": "Zeitüberschreitung — wenn Sie die Anmeldung abgeschlossen haben, aktualisiert sich die Kanalliste von selbst.",

@@ -86,6 +86,70 @@ async fn connect_url_shape() {
     }
 }
 
+#[tokio::test]
+async fn oauth_authorize_url_uses_given_redirect_and_state() {
+    let _lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+    let _guard = EnvGuard::set(&[("BOOM_META_CLIENT_ID", "test-app-123")]);
+    let url = SocialConnector::new()
+        .oauth_authorize_url(
+            "http://127.0.0.1:18081/api/connectors/social/oauth/callback",
+            "state-xyz",
+        )
+        .expect("authorize url with env client id");
+    assert!(
+        url.starts_with("https://www.facebook.com/v18.0/dialog/oauth?"),
+        "url={url}"
+    );
+    assert!(url.contains("client_id=test-app-123"), "url={url}");
+    // The redirect must be the server callback, byte-encoded — NOT the
+    // manual-paste facebook.com default.
+    assert!(
+        url.contains(
+            "redirect_uri=http%3A%2F%2F127.0.0.1%3A18081%2Fapi%2Fconnectors%2Fsocial%2Foauth%2Fcallback"
+        ),
+        "url={url}"
+    );
+    assert!(url.contains("&state=state-xyz"), "url={url}");
+}
+
+#[test]
+fn build_connect_url_includes_state_only_when_given() {
+    let with = build_connect_url("app-1", "http://127.0.0.1:9/cb", Some("s1"));
+    assert!(with.contains("&state=s1"), "url={with}");
+    let without = build_connect_url("app-1", "http://127.0.0.1:9/cb", None);
+    assert!(!without.contains("state="), "url={without}");
+}
+
+#[tokio::test]
+async fn exchange_with_redirect_rejects_empty_code() {
+    let mut c = SocialConnector::new();
+    let err = c
+        .exchange_code_with_redirect("  ", "http://127.0.0.1:9/cb")
+        .await
+        .unwrap_err();
+    assert!(err.contains("authorization code is empty"), "err={err}");
+}
+
+#[tokio::test]
+async fn connect_link_tool_degrades_honestly_without_server_or_app() {
+    let _lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+    let (_dir, _home) = isolated_home();
+    let _guard = EnvGuard::unset(&["BOOM_META_CLIENT_ID", "BOOM_META_ACCESS_TOKEN"]);
+    // Not connected and no Meta app configured: the tool must fail with
+    // honest guidance (missing server port in this process, or the
+    // app-not-configured guidance when a port happens to be published
+    // by another test) — never mint a dead link.
+    let err = SocialConnectLink
+        .execute(serde_json::json!({}))
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("not running in this process") || msg.contains("Meta app not configured"),
+        "err={msg}"
+    );
+}
+
 #[test]
 fn threads_connect_url_shape() {
     let url = build_threads_connect_url("app-1", "https://example.com/cb");

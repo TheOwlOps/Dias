@@ -512,6 +512,25 @@
       "connectDescLead": "Conecta",
       "connectDescTail": "con tu cuenta de Google."
     },
+    "metaOAuth": {
+      "loadConfigFailed": "No se pudo cargar la configuración",
+      "timeoutMessage": "Se agotó el tiempo — si ya terminaste de iniciar sesión, pulsa «Ya inicié sesión — comprobar de nuevo».",
+      "enterBoth": "Introduce el App ID y el App Secret.",
+      "saveFailed": "Error al guardar",
+      "openFailed": "No se pudo abrir la página de inicio de sesión de Facebook",
+      "needClient": "Iniciar sesión con Facebook requiere una app de Meta (gratis).",
+      "howToCreate": "Cómo crear una",
+      "step1Lead": "Abre",
+      "step1Type": "(elige el tipo Consumer u Other) y añade el producto Facebook Login.",
+      "step2": "En Facebook Login → Settings, añade esta dirección a Valid OAuth Redirect URIs:",
+      "step3": "No hay que configurar más permisos: Boom solo solicita lectura/publicación en Páginas e Instagram al iniciar sesión.",
+      "step4Lead": "En Settings → Basic, copia el",
+      "step4And": "y el",
+      "step4Tail": "en los campos de abajo.",
+      "signInWithFacebook": "Continuar con Facebook",
+      "connectDescLead": "Conectar",
+      "connectDescTail": "con tu cuenta de Facebook. Se abrirá una pestaña del navegador para que apruebes el acceso: Boom nunca ve tu contraseña de Facebook."
+    },
     "messengerOAuth": {
       "loadConfigFailed": "No se pudo cargar la configuración de OAuth",
       "timeoutMessage": "Se agotó el tiempo: si ya terminaste de iniciar sesión, la lista de canales se actualizará sola.",

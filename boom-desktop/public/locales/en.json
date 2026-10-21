@@ -512,6 +512,25 @@
       "connectDescLead": "Connect",
       "connectDescTail": "with your Google account."
     },
+    "metaOAuth": {
+      "loadConfigFailed": "Failed to load configuration",
+      "timeoutMessage": "Timed out — if you've finished signing in, press “I've signed in — check again”.",
+      "enterBoth": "Enter both App ID and App Secret.",
+      "saveFailed": "Save failed",
+      "openFailed": "Could not open the Facebook sign-in page",
+      "needClient": "Signing in with Facebook requires a Meta app (free).",
+      "howToCreate": "How to create one",
+      "step1Lead": "Open",
+      "step1Type": "(choose the Consumer or Other type), then add the Facebook Login product.",
+      "step2": "In Facebook Login → Settings, add this to Valid OAuth Redirect URIs:",
+      "step3": "No other permissions to configure — Boom requests only Page read/post and Instagram scopes when you sign in.",
+      "step4Lead": "In Settings → Basic, copy the",
+      "step4And": "and",
+      "step4Tail": "into the fields below.",
+      "signInWithFacebook": "Continue with Facebook",
+      "connectDescLead": "Connect",
+      "connectDescTail": "with your Facebook account. A browser tab opens for you to approve access — Boom never sees your Facebook password."
+    },
     "messengerOAuth": {
       "loadConfigFailed": "Failed to load OAuth config",
       "timeoutMessage": "Timed out — if you've finished signing in, the channel list will update itself.",

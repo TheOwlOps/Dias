@@ -292,6 +292,24 @@ pub fn load_oauth_client(id: &str) -> Option<(String, String)> {
     Some((client_id.to_string(), client_secret.to_string()))
 }
 
+/// API port of the running Boom server, published once at startup
+/// (`server::serve_on_port` / `server::spawn_server`, the same value
+/// routes read from `AppState::api_port`). In-process tools that mint
+/// OAuth authorization links for the user (e.g. `social_connect_link`)
+/// build the callback URL from this — the redirect must point back at
+/// the server that will receive the provider's callback. `None` when
+/// no server runs in this process (e.g. the standalone MCP binary);
+/// tools must then decline honestly instead of minting a dead link.
+static BOUND_API_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+pub fn set_bound_api_port(port: u16) {
+    let _ = BOUND_API_PORT.set(port);
+}
+
+pub fn bound_api_port() -> Option<u16> {
+    BOUND_API_PORT.get().copied()
+}
+
 /// True when OAuth client credentials are available for `id` — either from
 /// the environment or from [`save_oauth_client`]. Used by the UI to decide
 /// whether to show the "log in with Google" button or the setup form.

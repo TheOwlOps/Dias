@@ -512,6 +512,25 @@
       "connectDescLead": "Connecter",
       "connectDescTail": "avec votre compte Google."
     },
+    "metaOAuth": {
+      "loadConfigFailed": "Impossible de charger la configuration",
+      "timeoutMessage": "Délai dépassé — si vous avez terminé la connexion, appuyez sur « Je me suis connecté — vérifier ».",
+      "enterBoth": "Saisissez l'App ID et l'App Secret.",
+      "saveFailed": "Échec de l'enregistrement",
+      "openFailed": "Impossible d'ouvrir la page de connexion Facebook",
+      "needClient": "Se connecter avec Facebook nécessite une application Meta (gratuite).",
+      "howToCreate": "Comment en créer une",
+      "step1Lead": "Ouvrez",
+      "step1Type": "(choisissez le type Consumer ou Other), puis ajoutez le produit Facebook Login.",
+      "step2": "Dans Facebook Login → Settings, ajoutez cette adresse à Valid OAuth Redirect URIs :",
+      "step3": "Aucune autre autorisation à configurer — Boom ne demande que la lecture/publication sur les Pages et les scopes Instagram lors de la connexion.",
+      "step4Lead": "Dans Settings → Basic, copiez l'",
+      "step4And": "et l'",
+      "step4Tail": "dans les champs ci-dessous.",
+      "signInWithFacebook": "Continuer avec Facebook",
+      "connectDescLead": "Connecter",
+      "connectDescTail": "avec votre compte Facebook. Un onglet du navigateur s'ouvre pour que vous approuviez l'accès — Boom ne voit jamais votre mot de passe Facebook."
+    },
     "messengerOAuth": {
       "loadConfigFailed": "Échec du chargement de la configuration OAuth",
       "timeoutMessage": "Délai dépassé — si vous avez terminé la connexion, la liste des canaux se mettra à jour automatiquement.",

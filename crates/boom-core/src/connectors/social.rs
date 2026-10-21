@@ -5,20 +5,28 @@
 //! (registered from `crates/boom-core/src/connectors/mod.rs` by the coordinator).
 //!
 //! # Auth
-//! Standard Meta OAuth2 authorization-code flow with manual paste (no local
-//! callback server in the core yet):
+//! Standard Meta OAuth2 authorization-code flow. Two ways to complete it:
 //!
-//! 1. Create an app at <https://developers.facebook.com/apps>, add the
-//!    **Facebook Login** product, and put the redirect URI (default
-//!    `https://www.facebook.com/connect/login_success.html`, overridable via
-//!    `BOOM_META_REDIRECT_URI`) into *Valid OAuth Redirect URIs*.
-//! 2. Set `BOOM_META_CLIENT_ID` / `BOOM_META_CLIENT_SECRET` from the app
-//!    dashboard (App ID / App Secret).
-//! 3. Open the URL from [`Connector::connect_url`], authorize, and copy the
-//!    `code` out of the redirected URL.
-//! 4. Boom calls [`Connector::exchange_code`] with that code. The short-lived
-//!    token is automatically upgraded to a 60-day long-lived token whenever
-//!    the client secret is available.
+//! * **One-click (preferred):** the server builds the consent URL with
+//!   [`Connector::oauth_authorize_url`], pointing the redirect at its own
+//!   `/api/connectors/social/oauth/callback` (state-verified, single-use —
+//!   see `crate::server::oauth_state`), and
+//!   [`Connector::exchange_code_with_redirect`] finishes the exchange when
+//!   Facebook redirects back. Bots can mint the same link for the user
+//!   with the `social_connect_link` tool. Register
+//!   `http://127.0.0.1:<boom-port>/api/connectors/social/oauth/callback`
+//!   in the Meta app's *Valid OAuth Redirect URIs*.
+//! * **Manual paste (fallback):** open the URL from
+//!   [`Connector::connect_url`] (redirect defaults to
+//!   `https://www.facebook.com/connect/login_success.html`, overridable via
+//!   `BOOM_META_REDIRECT_URI`), authorize, copy the `code` out of the
+//!   redirected URL, and Boom calls [`Connector::exchange_code`] with it.
+//!
+//! Either way the app credentials come from `BOOM_META_CLIENT_ID` /
+//! `BOOM_META_CLIENT_SECRET` or from the client saved in Settings (see
+//! `load_oauth_client`), and the short-lived token is automatically
+//! upgraded to a 60-day long-lived token whenever the client secret is
+//! available.
 //!
 //! **Threads** uses its own OAuth flow (different authorize/token hosts and
 //! scopes). Build that URL with [`build_threads_connect_url`] (see REPORT.md),
@@ -56,7 +64,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::{delete_token, load_token, save_token, Connector, ConnectorToken};
+use super::{
+    delete_token, load_oauth_client, load_token, save_token, Connector, ConnectorToken,
+};
 use crate::tools::http::client;
 use crate::tools::{opt_u64, req_str, schema_of, ssrf_check_url, Tool, ToolError};
 
@@ -153,20 +163,43 @@ fn client_id() -> Option<String> {
             return Some(v);
         }
     }
-    load_token(CONNECTOR_ID)
-        .and_then(|t| {
-            t.extra
-                .get("client_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+    // Client saved through Settings (POST /api/connectors/social/oauth/config).
+    if let Some((id, _)) = load_oauth_client(CONNECTOR_ID) {
+        if !id.trim().is_empty() {
+            return Some(id);
+        }
+    }
+    load_token(CONNECTOR_ID).and_then(|t| {
+        t.extra
+            .get("client_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
 }
 
-/// Meta App Secret: env only — never persisted to disk.
+/// Meta App Secret: env first, then the client saved through Settings
+/// (`save_oauth_client` keeps it in the connectors vault file, mode 0600).
 fn client_secret() -> Option<String> {
-    std::env::var("BOOM_META_CLIENT_SECRET")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    if let Ok(v) = std::env::var("BOOM_META_CLIENT_SECRET") {
+        if !v.trim().is_empty() {
+            return Some(v);
+        }
+    }
+    load_oauth_client(CONNECTOR_ID).and_then(|(_, s)| {
+        if s.trim().is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    })
+}
+
+/// Shared "no Meta app yet" guidance for every connect entry point.
+fn meta_app_not_configured() -> String {
+    "Meta app not configured: set BOOM_META_CLIENT_ID and BOOM_META_CLIENT_SECRET \
+     (create an app at https://developers.facebook.com/apps and add Facebook Login), \
+     then retry. See the social connector docs."
+        .to_string()
 }
 
 /// Redirect URI registered in the Meta app ("Valid OAuth Redirect URIs").
@@ -179,13 +212,20 @@ fn redirect_uri() -> String {
 }
 
 /// Pure constructor for the Facebook/Instagram OAuth consent URL.
-pub(crate) fn build_connect_url(client_id: &str, redirect: &str) -> String {
-    format!(
+/// `state` is the server-minted single-use CSRF token of the one-click
+/// flow; the manual-paste flow passes `None` (Facebook does not require
+/// it there, and the pasted code is bound by the redirect URI instead).
+pub(crate) fn build_connect_url(client_id: &str, redirect: &str, state: Option<&str>) -> String {
+    let mut url = format!(
         "{FB_OAUTH_DIALOG}?client_id={}&redirect_uri={}&response_type=code&scope={}",
         urlencode(client_id),
         urlencode(redirect),
         urlencode(SCOPES),
-    )
+    );
+    if let Some(state) = state {
+        url.push_str(&format!("&state={}", urlencode(state)));
+    }
+    url
 }
 
 /// Pure constructor for the Threads OAuth consent URL (separate flow —
@@ -664,6 +704,51 @@ impl SocialConnector {
         Self
     }
 
+    /// Shared exchange behind `exchange_code` (manual paste; presents
+    /// the configured/default redirect) and `exchange_code_with_redirect`
+    /// (one-click; presents the server callback URI the code was issued
+    /// for — Meta requires a byte-identical match).
+    async fn exchange_code_at(&mut self, code: &str, redirect: &str) -> Result<(), String> {
+        let code = code.trim();
+        if code.is_empty() {
+            return Err("authorization code is empty".to_string());
+        }
+        let cid = client_id().ok_or_else(|| {
+            "Meta app not configured: set BOOM_META_CLIENT_ID and BOOM_META_CLIENT_SECRET \
+             (create an app at https://developers.facebook.com/apps, add Facebook Login). \
+             See the social connector docs."
+                .to_string()
+        })?;
+        let secret = client_secret();
+        let hint = std::env::var("BOOM_META_PROVIDER")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        // Threads codes only work at graph.threads.net; Facebook/Instagram
+        // codes only at graph.facebook.com. Try in hint order.
+        let order: &[&str] = if hint == "threads" {
+            &["threads", "facebook"]
+        } else {
+            &["facebook", "threads"]
+        };
+        let mut last_err = String::new();
+        for kind in order {
+            match self
+                .exchange_with(kind, code, &cid, secret.as_deref(), redirect)
+                .await
+            {
+                Ok(token) => {
+                    save_token(CONNECTOR_ID, &token)
+                        .map_err(|e| format!("failed saving social token: {e}"))?;
+                    return Ok(());
+                }
+                Err(e) => last_err = e,
+            }
+        }
+        Err(format!(
+            "code exchange failed (tried the facebook and threads token endpoints): {last_err}"
+        ))
+    }
+
     /// Exchange the authorization `code` at one token endpoint
     /// (`kind` = "facebook" | "threads"), upgrade to a 60-day long-lived
     /// token when the client secret is available, probe `/me` to verify, and
@@ -877,9 +962,13 @@ impl Connector for SocialConnector {
 
     fn description(&self) -> &'static str {
         "Facebook, Instagram and Threads through the Meta Graph API (OAuth2). \
-         Connect: set BOOM_META_CLIENT_ID / BOOM_META_CLIENT_SECRET from a Meta app \
-         (developers.facebook.com, add Facebook Login), open the URL from connect_url(), \
-         authorize, then exchange the code. For Threads, complete the Threads OAuth flow \
+         Connect: create a Meta app (developers.facebook.com, add Facebook Login), save \
+         its App ID / App Secret in Settings (or set BOOM_META_CLIENT_ID / \
+         BOOM_META_CLIENT_SECRET), then click Connect — the one-click browser flow \
+         returns to this server's OAuth callback — or ask a bot for a social_connect_link \
+         and authorize on facebook.com; Boom finishes automatically. The manual \
+         paste-code flow (connect_url() + exchange_code) remains as a fallback. \
+         For Threads, complete the Threads OAuth flow \
          instead and exchange that code — the provider is detected automatically. \
          Tools only ever touch YOUR OWN account and Pages: read your profile, read your \
          own recent posts, publish as you / your Page. They cannot read anyone else's \
@@ -913,55 +1002,34 @@ impl Connector for SocialConnector {
     }
 
     fn connect_url(&self) -> Result<String, String> {
-        let cid = client_id().ok_or_else(|| {
-            "Meta app not configured: set BOOM_META_CLIENT_ID and BOOM_META_CLIENT_SECRET \
-             (create an app at https://developers.facebook.com/apps and add Facebook Login), \
-             then retry. See the social connector docs."
-                .to_string()
-        })?;
-        Ok(build_connect_url(&cid, &redirect_uri()))
+        let cid = client_id().ok_or_else(meta_app_not_configured)?;
+        Ok(build_connect_url(&cid, &redirect_uri(), None))
+    }
+
+    /// One-click flow: the consent URL must carry THIS server's callback
+    /// as its redirect (byte-identical to the one the callback route
+    /// later presents at exchange) plus the server-minted `state`. The
+    /// trait default would append `state` to the manual-paste URL, whose
+    /// redirect points at facebook.com — Facebook would send the code
+    /// there instead of back to Boom.
+    fn oauth_authorize_url(&self, redirect_uri: &str, state: &str) -> Result<String, String> {
+        let cid = client_id().ok_or_else(meta_app_not_configured)?;
+        Ok(build_connect_url(&cid, redirect_uri, Some(state)))
     }
 
     async fn exchange_code(&mut self, code: &str) -> Result<(), String> {
-        let code = code.trim();
-        if code.is_empty() {
-            return Err("authorization code is empty".to_string());
-        }
-        let cid = client_id().ok_or_else(|| {
-            "Meta app not configured: set BOOM_META_CLIENT_ID and BOOM_META_CLIENT_SECRET \
-             (create an app at https://developers.facebook.com/apps, add Facebook Login). \
-             See the social connector docs."
-                .to_string()
-        })?;
-        let secret = client_secret();
-        let redirect = redirect_uri();
-        let hint = std::env::var("BOOM_META_PROVIDER")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        // Threads codes only work at graph.threads.net; Facebook/Instagram
-        // codes only at graph.facebook.com. Try in hint order.
-        let order: &[&str] = if hint == "threads" {
-            &["threads", "facebook"]
-        } else {
-            &["facebook", "threads"]
-        };
-        let mut last_err = String::new();
-        for kind in order {
-            match self
-                .exchange_with(kind, code, &cid, secret.as_deref(), &redirect)
-                .await
-            {
-                Ok(token) => {
-                    save_token(CONNECTOR_ID, &token)
-                        .map_err(|e| format!("failed saving social token: {e}"))?;
-                    return Ok(());
-                }
-                Err(e) => last_err = e,
-            }
-        }
-        Err(format!(
-            "code exchange failed (tried the facebook and threads token endpoints): {last_err}"
-        ))
+        self.exchange_code_at(code, &redirect_uri()).await
+    }
+
+    /// One-click counterpart of [`Connector::exchange_code`]: the code
+    /// was issued for the server callback URI, so the token exchange
+    /// must present that exact redirect (Meta rejects a mismatch).
+    async fn exchange_code_with_redirect(
+        &mut self,
+        code: &str,
+        redirect_uri: &str,
+    ) -> Result<(), String> {
+        self.exchange_code_at(code, redirect_uri).await
     }
 
     fn disconnect(&mut self) -> Result<(), String> {
@@ -970,6 +1038,7 @@ impl Connector for SocialConnector {
     }
 
     fn register_tools(&self, reg: &mut crate::tools::ToolRegistry) {
+        reg.register("social", SocialConnectLink);
         reg.register("social", SocialProfile);
         reg.register("social", SocialRead);
         reg.register("social", SocialPost);
@@ -1308,6 +1377,84 @@ impl Tool for SocialPost {
                 }))
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// social_connect_link
+// ---------------------------------------------------------------------------
+
+/// Mint the one-click Meta authorization link for the user (Son's flow:
+/// the bot generates the link, the user approves on facebook.com, and
+/// Boom's own OAuth callback receives the result — no code pasting).
+pub struct SocialConnectLink;
+
+#[async_trait]
+impl Tool for SocialConnectLink {
+    fn name(&self) -> &str {
+        "social_connect_link"
+    }
+    fn description(&self) -> &str {
+        "Generate a one-time Facebook/Instagram authorization link to connect Social (Meta) \
+         to Boom. Send the returned auth_url (or suggested_message) to the user: they approve \
+         on facebook.com and Boom's callback finishes the connection automatically — no codes \
+         to copy. The link requests ONLY pages_read_engagement, pages_manage_posts, \
+         instagram_basic and instagram_content_publish for the user's OWN Pages/account, \
+         expires in 10 minutes, and can be revoked anytime in Facebook settings. \
+         If Social is already connected, reports who is connected instead of minting a link."
+    }
+    fn schema(&self) -> Value {
+        schema_of(&[], &[])
+    }
+    async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
+        let connector = SocialConnector::new();
+        if connector.is_connected() {
+            let tok = stored_token()?;
+            let name = tok
+                .extra
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let provider = tok
+                .extra
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("facebook")
+                .to_string();
+            return Ok(serde_json::json!({
+                "connected": true,
+                "provider": provider,
+                "name": name,
+            }));
+        }
+        // The callback must land on the running Boom server — without a
+        // bound port in this process there is nothing to redirect to,
+        // so decline honestly instead of minting a dead link.
+        let port = crate::connectors::bound_api_port().ok_or_else(|| {
+            ToolError::Other(
+                "the Boom server is not running in this process, so it cannot receive the \
+                 Facebook callback — connect Social (Meta) from Settings → Plugins in the \
+                 Boom app instead"
+                    .to_string(),
+            )
+        })?;
+        let redirect = format!("http://127.0.0.1:{port}/api/connectors/social/oauth/callback");
+        let state = crate::server::oauth_state::mint(CONNECTOR_ID).map_err(ToolError::Other)?;
+        let url = connector
+            .oauth_authorize_url(&redirect, &state)
+            .map_err(ToolError::Other)?;
+        Ok(serde_json::json!({
+            "connected": false,
+            "auth_url": url,
+            "expires_in_secs": 600,
+            "suggested_message": format!(
+                "Sếp bấm vào đây để cấp quyền cho Boom kết nối Facebook/Instagram: {url}\n\
+                 (Link dùng một lần, hết hạn sau 10 phút. Boom chỉ xin quyền đọc và đăng bài \
+                 trên Page của sếp, thu hồi lúc nào cũng được trong Cài đặt Facebook → \
+                 Ứng dụng và trang web.)"
+            ),
+        }))
     }
 }
 

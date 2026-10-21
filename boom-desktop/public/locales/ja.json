@@ -512,6 +512,25 @@
       "connectDescLead": "接続：",
       "connectDescTail": "を Google アカウントで。"
     },
+    "metaOAuth": {
+      "loadConfigFailed": "設定を読み込めませんでした",
+      "timeoutMessage": "タイムアウトしました — ログインが完了している場合は「ログインしました — 再確認」を押してください。",
+      "enterBoth": "App ID と App Secret の両方を入力してください。",
+      "saveFailed": "保存に失敗しました",
+      "openFailed": "Facebook のログインページを開けませんでした",
+      "needClient": "Facebook でログインするには Meta アプリ（無料）が必要です。",
+      "howToCreate": "作成方法",
+      "step1Lead": "開く",
+      "step1Type": "（Consumer または Other タイプを選択）、Facebook Login 製品を追加します。",
+      "step2": "Facebook Login → Settings で、この URI を Valid OAuth Redirect URIs に追加します：",
+      "step3": "他の権限設定は不要です — Boom はログイン時に Page の読み取り/投稿と Instagram のスコープのみを要求します。",
+      "step4Lead": "Settings → Basic で、",
+      "step4And": "と",
+      "step4Tail": "をコピーして下の欄に入力します。",
+      "signInWithFacebook": "Facebook で続ける",
+      "connectDescLead": "接続",
+      "connectDescTail": "Facebook アカウントで接続します。承認用のブラウザタブが開きます — Boom があなたの Facebook パスワードを見ることはありません。"
+    },
     "messengerOAuth": {
       "loadConfigFailed": "OAuth 設定の読み込みに失敗しました",
       "timeoutMessage": "タイムアウトしました。ログインが完了していれば、チャネル一覧は自動で更新されます。",

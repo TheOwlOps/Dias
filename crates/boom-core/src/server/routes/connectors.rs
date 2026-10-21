@@ -209,6 +209,7 @@ pub async fn email_connect(JsonBody(body): JsonBody) -> Result<Json<Value>, ApiE
 fn oauth_env_pair(id: &str) -> (&'static str, &'static str) {
     match id {
         "health" => ("BOOM_HEALTH_CLIENT_ID", "BOOM_HEALTH_CLIENT_SECRET"),
+        "social" => ("BOOM_META_CLIENT_ID", "BOOM_META_CLIENT_SECRET"),
         _ => ("BOOM_GOOGLE_CLIENT_ID", "BOOM_GOOGLE_CLIENT_SECRET"),
     }
 }

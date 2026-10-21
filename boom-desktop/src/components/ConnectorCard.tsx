@@ -13,6 +13,7 @@ import { useState } from "react";
 import { ChevronDown, Loader2, Plug, Unplug } from "lucide-react";
 import ConnectorLogo, { hasConnectorLogo } from "./ConnectorLogo";
 import GoogleOAuthConnect from "./GoogleOAuthConnect";
+import MetaOAuthConnect from "./MetaOAuthConnect";
 import EmailLoginForm from "./EmailLoginForm";
 import { connectorLabel } from "./connectorLabels";
 import { useLanguage } from "../lib/language";
@@ -80,6 +81,7 @@ export default function ConnectorCard({
   const displayDesc =
     description !== "Dịch vụ kết nối" ? description : connector.description;
   const isGoogleOAuth = GOOGLE_OAUTH_CONNECTOR_IDS.has(connector.id);
+  const isMetaOAuth = connector.id === "social";
   const isEmailPassword = connector.id === "email";
 
   return (
@@ -135,6 +137,12 @@ export default function ConnectorCard({
             />
           ) : isGoogleOAuth && !connector.connected ? (
             <GoogleOAuthConnect
+              connectorId={connector.id}
+              connectorName={displayName}
+              onConnected={() => onOAuthConnected?.(connector.id)}
+            />
+          ) : isMetaOAuth && !connector.connected ? (
+            <MetaOAuthConnect
               connectorId={connector.id}
               connectorName={displayName}
               onConnected={() => onOAuthConnected?.(connector.id)}
