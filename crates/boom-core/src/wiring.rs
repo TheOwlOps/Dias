@@ -1017,6 +1017,13 @@ pub(crate) enum ResearchDepth {
 /// multi-part structure (2+ question marks) 2, length 1–2; deep needs
 /// a total of 3+. One-fact questions ("giá vàng hôm nay bao nhiêu")
 /// score 0 and stay quick.
+///
+/// The marker lists are multilingual (vi, en, zh, ja, ko, fr, de, es,
+/// pt, ru, th, id/ms): Boom is a worldwide product, so a French or
+/// Japanese research request must route exactly like a Vietnamese one.
+/// Markers are stems/distinctive phrases chosen to avoid cross-language
+/// false positives; the language-neutral signals (question marks,
+/// length) apply to every language.
 pub(crate) fn classify_research_depth(prompt: &str) -> ResearchDepth {
     let text = extract_user_text(prompt);
     let lower = text.to_lowercase();
@@ -1028,6 +1035,20 @@ pub(crate) fn classify_research_depth(prompt: &str) -> ResearchDepth {
         "tổng quan", "tong quan", "báo cáo", "bao cao", "survey", "khảo sát", "khao sat",
         "tìm hiểu sâu", "tim hieu sau", "tìm hiểu kỹ", "tim hieu ky",
         "đánh giá toàn diện", "danh gia toan dien",
+        // zh / ja / ko
+        "研究", "调查", "深入分析", "综述", "调研",
+        "調査", "深掘り", "包括的な",
+        "연구", "심층", "조사",
+        // fr / de / es / pt
+        "recherche approfondie", "analyse détaillée", "étude approfondie",
+        "recherchier", "tiefgehende recherche", "detaillierte analyse", "studie",
+        "untersuchung",
+        "investigación", "investiga", "análisis detallado", "estudio en profundidad",
+        "pesquisa aprofundada", "pesquis", "análise detalhada",
+        // ru / th / id-ms
+        "исслед", "глубокий анализ", "детальный обзор",
+        "วิจัย", "ศึกษาเชิงลึก",
+        "penelitian", "riset mendalam", "kajian mendalam", "teliti",
     ];
     if EXPLICIT.iter().any(|m| lower.contains(m)) {
         score += 3;
@@ -1037,6 +1058,21 @@ pub(crate) fn classify_research_depth(prompt: &str) -> ResearchDepth {
         "khác nhau", "khac nhau", "khác gì", "khac gi", "nên chọn", "nen chon",
         "tốt hơn", "tot hon", "ưu nhược", "uu nhuoc", "pros and cons",
         "khác biệt", "khac biet",
+        // zh / ja / ko
+        "比较", "对比", "区别", "哪个好", "优缺点",
+        "比較", "違い", "どちらが", "メリットとデメリット",
+        "비교", "차이점", "장단점", "어떤 것이 더",
+        // fr / de / es / pt ("compara" is the shared fr/es/pt stem)
+        "comparer", "compara", "différence", "lequel est meilleur",
+        "avantages et inconvénients",
+        "vergleich", "unterschied", "besser als", "vor- und nachteile",
+        "diferencia", "cuál es mejor", "pros y contras",
+        "diferença", "qual é melhor", "prós e contras",
+        // ru / th / id-ms
+        "сравн", "разница", "что лучше", "чем отличается", "плюсы и минусы",
+        "เปรียบเทียบ", "ต่างกันอย่างไร", "ข้อดีข้อเสีย",
+        "banding", "perbedaan", "mana yang lebih baik",
+        "kelebihan dan kekurangan",
     ];
     if COMPARE.iter().any(|m| lower.contains(m)) {
         score += 2;
@@ -1046,6 +1082,19 @@ pub(crate) fn classify_research_depth(prompt: &str) -> ResearchDepth {
         "danh sách", "danh sach", "xếp hạng", "xep hang", "xu hướng", "xu huong",
         "toàn cảnh", "toan canh", "trên thị trường", "tren thi truong",
         "những yếu tố", "nhung yeu to", "các yếu tố", "cac yeu to",
+        // zh / ja / ko
+        "各种类型", "类型有哪些", "列表", "排名", "趋势", "因素",
+        "種類", "一覧", "ランキング", "トレンド", "要因",
+        "종류", "목록", "순위", "트렌드", "요인",
+        // fr / de / es / pt
+        "types de", "liste des", "classement", "tendances", "facteurs",
+        "arten von", "liste der", "trends", "faktoren",
+        "tipos de", "lista de", "tendencias", "factores",
+        "tendências", "fatores",
+        // ru / th / id-ms
+        "виды", "список", "рейтинг", "тренды", "факторы",
+        "ประเภท", "รายการ", "อันดับ", "แนวโน้ม", "ปัจจัย",
+        "jenis", "daftar", "peringkat", "tren pasar", "faktor",
     ];
     if BREADTH.iter().any(|m| lower.contains(m)) {
         score += 1;

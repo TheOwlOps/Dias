@@ -908,6 +908,58 @@ fn research_depth_explicit_and_structural_signals_go_deep() {
 }
 
 #[test]
+fn research_depth_multilingual_explicit_goes_deep() {
+    for q in [
+        // fr: recherche approfondie (3) + compare stem (2)
+        "Fais une recherche approfondie et compare les types de batteries pour véhicules électriques, avec les avantages et inconvénients de chacune.",
+        // ja: 研究 (3) + 比較 (2) + 種類 (1)
+        "電気自動車用バッテリーについて研究し、種類を比較してください",
+        // zh: 研究 (3) + 比较 (2) + 优缺点 (2)
+        "研究一下电动汽车电池，比较各种类型的优缺点",
+        // ko: 연구 (3) + 비교 (2) + 종류 (1)
+        "전기차 배터리를 연구하고 종류를 비교해 주세요",
+        // de: recherchier (3) + vergleich (2)
+        "Recherchiere und vergleiche die Batterietypen für Elektroautos, inklusive Vor- und Nachteile",
+        // es: investiga (3) + compara (2) + tipos de (1)
+        "Investiga y compara los tipos de baterías para coches eléctricos, con sus pros y contras",
+        // pt: pesquis (3) + compare (2)
+        "Pesquise e compare os tipos de baterias para carros elétricos",
+        // ru: исслед (3) + сравн (2)
+        "Исследуй и сравни типы аккумуляторов для электромобилей",
+        // th: วิจัย (3) + เปรียบเทียบ (2)
+        "ช่วยวิจัยและเปรียบเทียบประเภทแบตเตอรี่รถยนต์ไฟฟ้า",
+        // id: teliti (3) + banding (2)
+        "Teliti dan bandingkan jenis baterai mobil listrik",
+    ] {
+        assert_eq!(
+            classify_research_depth(&wrapped(q)),
+            ResearchDepth::Deep,
+            "should be deep: {q}"
+        );
+    }
+}
+
+#[test]
+fn research_depth_multilingual_single_facts_stay_quick() {
+    for q in [
+        "Quel temps fait-il à Paris aujourd'hui ?",
+        "今日の東京の天気は？",
+        "今天上海的天气怎么样？",
+        "Wie ist das Wetter morgen in Berlin?",
+        // de compare alone (2) mirrors the vi/en rule: still quick.
+        "Was ist der Unterschied zwischen USD und EUR?",
+        // es compare alone (2): still quick.
+        "¿Cuál es la diferencia entre USD y EUR?",
+    ] {
+        assert_eq!(
+            classify_research_depth(&wrapped(q)),
+            ResearchDepth::Quick,
+            "should be quick: {q}"
+        );
+    }
+}
+
+#[test]
 fn research_depth_single_weak_signal_stays_quick() {
     // Comparison alone (2) is not enough — a quick A-vs-B fact check
     // should not trigger a minute-long research run.
