@@ -135,11 +135,11 @@ fn url_encode(s: &str) -> String {
 
 /// One search result, tagged with the backend that produced it.
 #[derive(Clone, Debug)]
-struct SearchHit {
-    title: String,
-    url: String,
-    snippet: String,
-    source: String,
+pub(crate) struct SearchHit {
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) snippet: String,
+    pub(crate) source: String,
 }
 
 /// Browser UA for search backends that bot-wall obvious bot agents.
@@ -420,7 +420,7 @@ async fn search_github_repos(query: &str, max: usize, timeout: u64) -> Result<Ve
 /// One full backend fan-out for `query`: merged hits, the sources
 /// that produced them, failure notes, and how many backends answered
 /// at all (0 = everything is down, distinct from "no results").
-async fn search_all(
+pub(crate) async fn search_all(
     query: &str,
     max_results: usize,
     timeout: u64,
@@ -491,7 +491,7 @@ const QUESTION_TAILS: &[&str] = &[
 /// Reduce a question-shaped query to its keyword core: cut at the
 /// first question tail, cap at 8 words. `None` when nothing would
 /// change or the core would be too short to mean anything.
-fn simplify_query(query: &str) -> Option<String> {
+pub(crate) fn simplify_query(query: &str) -> Option<String> {
     let lowered = query.to_lowercase();
     let mut cut = lowered.len();
     for tail in QUESTION_TAILS {
@@ -516,7 +516,7 @@ fn simplify_query(query: &str) -> Option<String> {
 /// Keep only hits whose title/snippet shares at least one query
 /// word. Safety valve: if that would drop everything, return the
 /// hits unchanged — a weak result beats a false "no results".
-fn filter_relevant(query: &str, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+pub(crate) fn filter_relevant(query: &str, hits: Vec<SearchHit>) -> Vec<SearchHit> {
     let tokens: Vec<String> = query
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -692,7 +692,7 @@ impl Tool for WebSearch {
 }
 
 /// Fetch a page and extract its readable text. Uses the fetch cache.
-async fn fetch_page_text(url: &str, timeout: u64) -> Result<String, ToolError> {
+pub(crate) async fn fetch_page_text(url: &str, timeout: u64) -> Result<String, ToolError> {
     if let Ok(mut cache) = FETCH_CACHE.lock() {
         if let Some(cached) = cache.get(url) {
             return Ok(cached);

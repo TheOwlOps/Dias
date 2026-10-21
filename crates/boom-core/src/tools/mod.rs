@@ -32,6 +32,7 @@ pub mod github;
 pub mod image;
 pub mod memory;
 pub mod plan;
+pub mod research;
 pub mod scrape;
 pub mod web;
 
@@ -119,6 +120,7 @@ impl ToolRegistry {
         // Web research
         reg.register("web", web::WebSearch);
         reg.register("web", web::WebFetch);
+        reg.register("web", research::DeepResearch);
         reg.register("web", github::GithubTrending);
         reg.register("web", scrape::WebScrape);
         reg.register("web", crawl::WebMap);
@@ -493,7 +495,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 79);
+        assert_eq!(reg.tool_names().len(), 80);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -502,14 +504,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 79);
+        assert_eq!(defs.len(), 80);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 79);
+        assert_eq!(reg.tool_names().len(), 80);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

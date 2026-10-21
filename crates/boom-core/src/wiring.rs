@@ -826,11 +826,46 @@ impl sstate::Harness for WiredHarness {
                 session_id: req.session_id.clone(),
                 progress: req.progress.clone(),
             };
-            crate::tools::plan::PLAN_CONTEXT
-                .scope(ctx, self.run_react_turn(req))
+            // The deep_research tool plans and digests with the turn's
+            // own provider/model: hand it a factory that rebuilds that
+            // client on demand (same task-local pattern as the plan
+            // context), honoring this turn's per-bot override.
+            let research_factory = research_llm_factory(self, &req);
+            let turn = crate::tools::plan::PLAN_CONTEXT.scope(ctx, self.run_react_turn(req));
+            crate::tools::research::RESEARCH_LLM
+                .scope(research_factory, turn)
                 .await
         })
     }
+}
+
+/// Build the `deep_research` tool's LLM factory for one turn. The
+/// closure rebuilds the turn's client with the same resolution rules
+/// as `run_react_turn` — per-bot override wins, the saved model wins
+/// over the startup snapshot — so research runs on the user's real
+/// provider, never on a stale or default one.
+fn research_llm_factory(
+    harness: &WiredHarness,
+    req: &sstate::TurnRequest,
+) -> Arc<crate::tools::research::ResearchLlmFactory> {
+    let make_client = harness.make_client.clone();
+    let make_client_for = harness.make_client_for.clone();
+    let startup_model = harness.model.clone();
+    let ov = req.provider_override.clone();
+    Arc::new(move || {
+        let active = match (&ov, &make_client_for) {
+            (Some(o), Some(factory)) => factory(&o.provider_id, o.model.as_deref()).ok()?,
+            _ => (make_client)().ok()?,
+        };
+        let model = resolve_turn_model(
+            ov.is_some(),
+            &active.model,
+            &startup_model,
+            active.client.default_model(),
+        );
+        let adapter = ProviderLlmAdapter::new(active.client, model).with_effort(active.effort);
+        Some(Arc::new(adapter) as Arc<dyn htypes::LlmClient>)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -918,14 +953,19 @@ const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live int
 /// source and a date.
 const SEARCH_GROUNDING_RULE: &str = "EVIDENCE RULES for questions about current or external facts (prices, news, weather, rankings, releases, statistics):\n- Your evidence is what your tools returned in THIS turn — never fill gaps in current facts from memory.\n- A fetched page is the best evidence, but search-result snippets are evidence too. If fetching a page fails or returns nothing useful (many pages load their data with JavaScript), answer from the best snippets instead of refusing — do not end with 'go check the website yourself' when the snippets contain the answer.\n- Give the best concrete figure/fact you found, and cite where it comes from: source name + URL, plus the date the SOURCE reports when it shows one. If the newest figure you found is not from today, say so plainly.\n- When sources disagree, prefer the most recent one and mention the disagreement in one line.\n- Stop searching once the evidence answers the question: usually 1–2 searches and 1–2 page fetches are enough. Do not keep re-searching the same fact with reworded queries.";
 
+/// When a question needs breadth and depth, the chaining belongs in the
+/// `deep_research` tool's pipeline — not in the model improvising a
+/// dozen `web_search` calls until it gives up.
+const RESEARCH_RULE: &str = "RESEARCH TOOL: for broad, multi-part, comparison or survey questions — anything needing several different facts or several sources — call deep_research ONCE with the full question (depth \"deep\" when the user asks for depth or the topic is contested) instead of chaining many web_search calls, then answer from its evidence pack and cite its sources. For one quick fact, plain web_search is enough.";
+
 /// The system prompt for a ReAct (agent) turn: the caller's prompt
 /// plus the evidence rules, which govern any turn that may search.
 fn react_system_prompt(req: &sstate::TurnRequest) -> Option<String> {
     match &req.system_prompt {
         Some(base) if !base.trim().is_empty() => {
-            Some(format!("{base}\n\n{SEARCH_GROUNDING_RULE}"))
+            Some(format!("{base}\n\n{SEARCH_GROUNDING_RULE}\n\n{RESEARCH_RULE}"))
         }
-        _ => Some(SEARCH_GROUNDING_RULE.to_string()),
+        _ => Some(format!("{SEARCH_GROUNDING_RULE}\n\n{RESEARCH_RULE}")),
     }
 }
 
