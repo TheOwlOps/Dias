@@ -143,6 +143,9 @@ fn is_consequential(tool: &str) -> bool {
         "approve_skill",
         "approve_all_staged_skills",
         "reject_skill",
+        // Spends a stored password from the user's vault into a web
+        // form — gated like the other credential-touching actions.
+        "browser_fill_saved_login",
     ];
     if EXACT.contains(&tool) {
         return true;

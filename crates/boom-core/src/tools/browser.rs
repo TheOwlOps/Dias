@@ -23,6 +23,40 @@
 //! * `browser_close {bot_id?}` — cool that bot fully (its profile and
 //!   logins stay on disk; the sidecar stays alive)
 //! * `browser_status {}` — the pool's bots, tiers, shards and caps
+//! * `browser_request_help {reason, bot_id?}` — flag the bot's browser
+//!   as needing the user (login wall, 2FA); the user helps from the
+//!   live view (server routes `/api/browser/view*`)
+//! * `browser_fill_saved_login {host?, bot_id?}` — fill the current
+//!   page's login form from the user's saved-login vault (below);
+//!   gated by the approval policy (it spends a stored password)
+//!
+//! Live view (v2): while a bot's page is being watched, the sidecar
+//! streams JPEG frames as unsolicited JSON-RPC *notifications*
+//! (`{"method":"frame","params":{bot_id, jpeg_base64, width,
+//! height}}`). [`BrowserManager`] routes them onto a broadcast
+//! channel — see [`BrowserManager::subscribe_frames`] — and the
+//! server layer serves them over `GET /api/browser/view`. Viewer
+//! input, control (take/release) and help flow back through the
+//! manager's `send_input` / `set_control` / `set_help` wrappers.
+//! While the user holds control, the sidecar refuses bot actions
+//! with `CONTROL_HELD:` errors.
+//!
+//! Saved logins: the user stores per-host credentials through the
+//! server routes (`/api/browser/logins`); they live in the encrypted
+//! secret store under the account `browser_login:<host>` (JSON
+//! `{username, password}`), with a password-free index at
+//! `$BOOM_HOME/browser-logins.json` for listing. Passwords are never
+//! returned by any route, tool result, error or log; the only way
+//! out of the vault is `fill_login` into the bot's own page.
+//!
+//! Action permissions: `$BOOM_HOME/browser-permissions.json` may map
+//! `visit` / `submit` / `download` / `fill_login` to `"allow"` or
+//! `"deny"` (missing file or key = allow; the file is re-read on
+//! every action, so edits apply immediately). This module enforces
+//! `visit` (in `browser_open`), `submit` (in `browser_type` with
+//! `submit=true`) and `fill_login` (in `browser_fill_saved_login`);
+//! `download` is enforced inside the sidecar, which reads the same
+//! file. A denial is an error naming the rule and the file to edit.
 //!
 //! `bot_id` resolution (the memory tools' mechanism): the explicit
 //! argument wins; otherwise the current turn's bot from the
@@ -47,25 +81,39 @@
 //!   `$BOOM_CHROMIUM_PATH` → Playwright cache (headless-shell builds
 //!   preferred) → system Chrome/Chromium
 //!
-//! v1 limits: one page per bot, no live view yet, no downloads, no
-//! uploads, no screenshots; persisted state covers cookies +
-//! localStorage (IndexedDB/service workers not captured); refs are
-//! only valid until the next snapshot or navigation.
+//! Limits: one page per bot, no uploads; persisted state covers
+//! cookies + localStorage (IndexedDB/service workers not captured);
+//! refs are only valid until the next snapshot or navigation.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::{stream::unfold, StreamExt};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, oneshot, Mutex};
 
 use super::{node_runtime, opt_bool, opt_str, req_str, schema_of, Tool, ToolError};
+use crate::connectors::secret_store;
 use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
 use crate::server::state::boom_home_dir;
+
+/// One live-view frame streamed by the sidecar while a bot's page is
+/// being watched. Mirrors the `frame` notification's params exactly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserFrame {
+    pub bot_id: String,
+    pub jpeg_base64: String,
+    pub width: u64,
+    pub height: u64,
+}
 
 /// How long one sidecar call may run. The sidecar's own navigation
 /// timeout is 60s; this leaves room for the settle + snapshot after it.
@@ -83,17 +131,34 @@ enum CallError {
     Remote(ToolError),
 }
 
+/// Pending RPC waiters, keyed by request id. Shared between the
+/// caller side ([`Sidecar::rpc`]) and the stdout reader task.
+type PendingMap = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+
 struct Sidecar {
     child: tokio::process::Child,
-    stdin: tokio::process::ChildStdin,
-    stdout: BufReader<tokio::process::ChildStdout>,
-    next_id: u64,
+    stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    pending: PendingMap,
+    next_id: AtomicU64,
+    /// Owns the process's stdout: dispatches responses to waiters and
+    /// `frame` notifications to the manager's broadcast channel — so
+    /// frames keep draining even while no RPC is in flight (a user
+    /// may watch a bot for minutes between two tool calls). Aborted
+    /// when the sidecar struct is dropped (i.e. on respawn).
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
 }
 
 impl Sidecar {
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
-        self.next_id += 1;
-        let id = self.next_id;
+    async fn rpc(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
         let mut line = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -102,58 +167,99 @@ impl Sidecar {
         }))
         .map_err(|e| CallError::Transport(format!("failed to encode request: {e}")))?;
         line.push('\n');
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| CallError::Transport(format!("failed to write to sidecar: {e}")))?;
-
-        loop {
-            let mut buf = String::new();
-            let n = tokio::time::timeout(CALL_TIMEOUT, self.stdout.read_line(&mut buf))
-                .await
-                .map_err(|_| {
-                    CallError::Remote(ToolError::Timeout(CALL_TIMEOUT.as_secs()))
-                })?
-                .map_err(|e| CallError::Transport(format!("failed to read sidecar: {e}")))?;
-            if n == 0 {
+        {
+            let mut stdin = self.stdin.lock().await;
+            if let Err(e) = stdin.write_all(line.as_bytes()).await {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(CallError::Transport(format!(
+                    "failed to write to sidecar: {e}"
+                )));
+            }
+        }
+        let msg = match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+            Ok(Ok(msg)) => msg,
+            // The reader task drops every waiter when stdout closes.
+            Ok(Err(_)) => {
                 return Err(CallError::Transport(
                     "sidecar closed stdout unexpectedly".to_string(),
-                ));
+                ))
             }
-            let msg: Value = match serde_json::from_str(&buf) {
-                Ok(m) => m,
-                Err(_) => continue, // not JSON — stray log line; skip
-            };
-            if msg.get("id") != Some(&json!(id)) {
-                continue; // notification or stale response
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(CallError::Remote(ToolError::Timeout(
+                    CALL_TIMEOUT.as_secs(),
+                )));
             }
-            if let Some(err) = msg.get("error") {
-                let message = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown sidecar error")
-                    .to_string();
-                let code = err
-                    .get("data")
-                    .and_then(|d| d.get("code"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                // CHROMIUM_NOT_FOUND's message already says exactly
-                // what was looked for where; other errors get the
-                // tool's prefix for context.
-                return Err(CallError::Remote(if code == "CHROMIUM_NOT_FOUND" {
-                    ToolError::Other(format!("browser automation unavailable: {message}"))
-                } else {
-                    ToolError::Other(format!("browser: {message}"))
-                }));
-            }
-            return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+        };
+        if let Some(err) = msg.get("error") {
+            let message = err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown sidecar error")
+                .to_string();
+            let code = err
+                .get("data")
+                .and_then(|d| d.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            // CHROMIUM_NOT_FOUND's message already says exactly
+            // what was looked for where; other errors get the
+            // tool's prefix for context.
+            return Err(CallError::Remote(if code == "CHROMIUM_NOT_FOUND" {
+                ToolError::Other(format!("browser automation unavailable: {message}"))
+            } else {
+                ToolError::Other(format!("browser: {message}"))
+            }));
         }
+        Ok(msg.get("result").cloned().unwrap_or(Value::Null))
     }
 
     fn is_alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
+}
+
+/// The stdout reader loop: JSON-RPC responses (lines WITH an `id`)
+/// go to their waiter; notifications (lines WITHOUT an `id`) named
+/// `frame` go to the live-view broadcast channel; anything else
+/// (stray logs, unknown notifications) is skipped.
+async fn run_stdout_reader(
+    stdout: tokio::process::ChildStdout,
+    pending: PendingMap,
+    frames: broadcast::Sender<BrowserFrame>,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        match reader.read_line(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let msg: Value = match serde_json::from_str(&buf) {
+            Ok(m) => m,
+            Err(_) => continue, // not JSON — stray log line; skip
+        };
+        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            if msg.get("result").is_some() || msg.get("error").is_some() {
+                if let Some(tx) = pending.lock().unwrap().remove(&id) {
+                    let _ = tx.send(msg);
+                }
+            }
+            continue;
+        }
+        if msg.get("method").and_then(Value::as_str) == Some("frame") {
+            if let Some(params) = msg.get("params") {
+                if let Ok(frame) = serde_json::from_value::<BrowserFrame>(params.clone()) {
+                    // No subscribers is fine — frames for unwatched
+                    // bots are dropped here, at the source.
+                    let _ = frames.send(frame);
+                }
+            }
+        }
+    }
+    // Stdout closed: fail every in-flight RPC by dropping its waiter.
+    pending.lock().unwrap().clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +340,10 @@ fn resolve_sidecar_script(override_path: &Option<PathBuf>) -> Result<PathBuf, To
     )))
 }
 
-async fn spawn_sidecar(override_path: &Option<PathBuf>) -> Result<Sidecar, ToolError> {
+async fn spawn_sidecar(
+    override_path: &Option<PathBuf>,
+    frames: broadcast::Sender<BrowserFrame>,
+) -> Result<Sidecar, ToolError> {
     let script = resolve_sidecar_script(override_path)?;
     let node = resolve_node()?;
     let mut cmd = Command::new(&node);
@@ -297,11 +406,14 @@ async fn spawn_sidecar(override_path: &Option<PathBuf>) -> Result<Sidecar, ToolE
             }
         });
     }
+    let pending: PendingMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let reader = tokio::spawn(run_stdout_reader(stdout, pending.clone(), frames));
     Ok(Sidecar {
         child,
-        stdin,
-        stdout: BufReader::new(stdout),
-        next_id: 0,
+        stdin: Arc::new(Mutex::new(stdin)),
+        pending,
+        next_id: AtomicU64::new(1),
+        reader,
     })
 }
 
@@ -312,6 +424,11 @@ async fn spawn_sidecar(override_path: &Option<PathBuf>) -> Result<Sidecar, ToolE
 pub struct BrowserManager {
     slot: Mutex<Option<Sidecar>>,
     script_override: Option<PathBuf>,
+    /// Live-view frames from every sidecar generation. The channel
+    /// lives on the manager (not on a sidecar) so subscriptions
+    /// survive a sidecar respawn; viewing state itself does not —
+    /// after a restart the view layer re-issues `view_start`.
+    frames: broadcast::Sender<BrowserFrame>,
 }
 
 impl BrowserManager {
@@ -319,6 +436,7 @@ impl BrowserManager {
         Self {
             slot: Mutex::new(None),
             script_override: None,
+            frames: broadcast::channel(64).0,
         }
     }
 
@@ -328,7 +446,90 @@ impl BrowserManager {
         Self {
             slot: Mutex::new(None),
             script_override: Some(script),
+            frames: broadcast::channel(64).0,
         }
+    }
+
+    /// Subscribe to one bot's live-view frames. Frames for other
+    /// bots are filtered out here; frames nobody subscribes to were
+    /// already dropped at the reader. A lagging viewer skips frames
+    /// (a live view wants the newest picture, not a backlog).
+    pub fn subscribe_frames(
+        &self,
+        bot_id: &str,
+    ) -> futures_core::stream::BoxStream<'static, BrowserFrame> {
+        let rx = self.frames.subscribe();
+        let bot = bot_id.to_string();
+        unfold((rx, bot), |(mut rx, bot)| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(f) if f.bot_id == bot => return Some((f, (rx, bot))),
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })
+        .boxed()
+    }
+
+    /// Start streaming live-view frames for a bot (sidecar
+    /// `view_start`).
+    pub async fn view_start(&self, bot_id: &str) -> Result<Value, ToolError> {
+        self.call("view_start", json!({ "bot_id": bot_id })).await
+    }
+
+    /// Stop streaming live-view frames for a bot.
+    pub async fn view_stop(&self, bot_id: &str) -> Result<Value, ToolError> {
+        self.call("view_stop", json!({ "bot_id": bot_id })).await
+    }
+
+    /// Forward one viewer input event (`{kind, ...}` — mouse, key,
+    /// scroll…) to the bot's page.
+    pub async fn send_input(&self, bot_id: &str, input: Value) -> Result<Value, ToolError> {
+        let mut params = match input {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        params.insert("bot_id".to_string(), json!(bot_id));
+        self.call("input", Value::Object(params)).await
+    }
+
+    /// Give the user control of the bot's browser (`held = true`) or
+    /// hand it back. While held, the sidecar refuses bot actions.
+    pub async fn set_control(&self, bot_id: &str, held: bool) -> Result<Value, ToolError> {
+        self.call("control_set", json!({ "bot_id": bot_id, "held": held }))
+            .await
+    }
+
+    /// Set (`Some(reason)`) or clear (`None`) the bot's
+    /// help-requested flag.
+    pub async fn set_help(
+        &self,
+        bot_id: &str,
+        reason: Option<&str>,
+    ) -> Result<Value, ToolError> {
+        self.call(
+            "help_set",
+            json!({ "bot_id": bot_id, "reason": reason }),
+        )
+        .await
+    }
+
+    /// Fill the current page's login form from a saved login. The
+    /// password travels only over this RPC to the sidecar; it is
+    /// never part of any result, error or log produced here.
+    pub async fn fill_login(
+        &self,
+        bot_id: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Value, ToolError> {
+        self.call(
+            "fill_login",
+            json!({ "bot_id": bot_id, "username": username, "password": password }),
+        )
+        .await
     }
 
     /// Run one sidecar method. Transport failures (process died, pipe
@@ -344,7 +545,7 @@ impl BrowserManager {
             };
             if needs_spawn {
                 *slot = None;
-                *slot = Some(spawn_sidecar(&self.script_override).await?);
+                *slot = Some(spawn_sidecar(&self.script_override, self.frames.clone()).await?);
             }
             let sidecar = slot.as_mut().expect("sidecar present after spawn");
             match sidecar.rpc(method, params.clone()).await {
@@ -369,8 +570,10 @@ impl Default for BrowserManager {
     }
 }
 
-/// The process-wide manager the tools dispatch through.
-fn manager() -> &'static BrowserManager {
+/// The process-wide manager the tools — and the server's browser
+/// routes (live view, control, status) — dispatch through. One
+/// manager means one sidecar per process, however the call arrives.
+pub fn manager() -> &'static BrowserManager {
     static MANAGER: OnceLock<BrowserManager> = OnceLock::new();
     MANAGER.get_or_init(BrowserManager::new)
 }
@@ -400,6 +603,218 @@ fn resolve_bot_id(args: &Value) -> String {
         return id;
     }
     "default".to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Action permissions ($BOOM_HOME/browser-permissions.json)
+// ---------------------------------------------------------------------------
+
+/// Where the user's browser action permissions live. Shape:
+/// `{"visit": "allow"|"deny", "submit": …, "download": …,
+/// "fill_login": …}`. A missing file or key allows the action.
+pub fn permissions_path() -> PathBuf {
+    boom_home_dir().join("browser-permissions.json")
+}
+
+/// Refuse `action` when the permissions file sets it to `"deny"`.
+/// The file is re-read on every call, so edits apply immediately;
+/// a file that is not valid JSON denies gated actions (with the
+/// reason named) rather than silently allowing everything.
+fn check_permission(action: &str) -> Result<(), ToolError> {
+    let path = permissions_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return Ok(()), // no file → everything allowed
+    };
+    let rules: Value = serde_json::from_str(&text).map_err(|e| {
+        ToolError::Other(format!(
+            "browser permissions file {} is not valid JSON ({e}); actions gated by it are \
+             denied until the file is fixed",
+            path.display()
+        ))
+    })?;
+    let denied = rules
+        .get(action)
+        .and_then(Value::as_str)
+        .map(|v| v.trim().eq_ignore_ascii_case("deny"))
+        .unwrap_or(false);
+    if denied {
+        return Err(ToolError::Other(format!(
+            "browser permission denied: \"{action}\" is set to \"deny\" in {} — \
+             edit that file (set \"{action}\": \"allow\") to permit this action",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Saved logins (encrypted secret store + password-free index)
+// ---------------------------------------------------------------------------
+
+/// Secret-store service for browser logins; the account is
+/// `browser_login:<host>` and the stored value is JSON
+/// `{"username": …, "password": …}`.
+const LOGIN_SERVICE: &str = "browser";
+
+fn login_account(host: &str) -> String {
+    format!("browser_login:{host}")
+}
+
+/// `$BOOM_HOME/browser-logins.json` — `[{host, username}]`, the
+/// listing index. Passwords NEVER appear here; they exist only in
+/// the secret store.
+fn logins_index_path() -> PathBuf {
+    boom_home_dir().join("browser-logins.json")
+}
+
+/// Normalize a host or URL to the bare host used as the vault key:
+/// lowercase, scheme / userinfo / port / path stripped, so
+/// `"HTTPS://Example.COM:8443/login"` and `"example.com"` agree.
+pub fn normalize_host(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_lowercase();
+    if let Some(idx) = s.find("://") {
+        s = s[idx + 3..].to_string();
+    }
+    let end = s.find(['/', '?', '#']).unwrap_or(s.len());
+    s.truncate(end);
+    if let Some(idx) = s.rfind('@') {
+        s = s[idx + 1..].to_string();
+    }
+    if let Some(idx) = s.rfind(':') {
+        if s[idx + 1..].chars().all(|c| c.is_ascii_digit()) {
+            s.truncate(idx);
+        }
+    }
+    let s = s.trim_end_matches('.').to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn read_logins_index() -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(logins_index_path()) else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|it| {
+            let host = it.get("host").and_then(Value::as_str)?;
+            let username = it.get("username").and_then(Value::as_str)?;
+            Some((host.to_string(), username.to_string()))
+        })
+        .collect()
+}
+
+fn write_logins_index(entries: &[(String, String)]) -> Result<(), String> {
+    let body: Vec<Value> = entries
+        .iter()
+        .map(|(host, username)| json!({ "host": host, "username": username }))
+        .collect();
+    let text = serde_json::to_string_pretty(&Value::Array(body))
+        .map_err(|e| format!("cannot encode logins index: {e}"))?;
+    let path = logins_index_path();
+    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Store (or replace) the saved login for a host. Returns the
+/// normalized `(host, username)`.
+pub fn save_saved_login(
+    host_raw: &str,
+    username: &str,
+    password: &str,
+) -> Result<(String, String), String> {
+    let host = normalize_host(host_raw)
+        .ok_or_else(|| format!("invalid host: {host_raw:?}"))?;
+    if username.trim().is_empty() || password.is_empty() {
+        return Err("username and password must not be empty".to_string());
+    }
+    let secret = json!({ "username": username, "password": password }).to_string();
+    secret_store::store_secret(LOGIN_SERVICE, &login_account(&host), &secret)?;
+    let mut index = read_logins_index();
+    index.retain(|(h, _)| h != &host);
+    index.push((host.clone(), username.to_string()));
+    index.sort();
+    write_logins_index(&index)?;
+    Ok((host, username.to_string()))
+}
+
+/// All saved logins as `[{host, username}]` — passwords are never
+/// part of this listing.
+pub fn list_saved_logins() -> Vec<Value> {
+    read_logins_index()
+        .into_iter()
+        .map(|(host, username)| json!({ "host": host, "username": username }))
+        .collect()
+}
+
+/// Load the `(username, password)` saved for a host. The password
+/// is returned only to the in-process caller that fills a login
+/// form; it must never be logged or surfaced further.
+pub fn load_saved_login(host_raw: &str) -> Result<Option<(String, String)>, String> {
+    let Some(host) = normalize_host(host_raw) else {
+        return Ok(None);
+    };
+    let Some(raw) = secret_store::load_secret(LOGIN_SERVICE, &login_account(&host))? else {
+        return Ok(None);
+    };
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("stored login for {host} is corrupt: {e}"))?;
+    let username = parsed
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let password = parsed
+        .get("password")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if username.is_empty() || password.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((username, password)))
+}
+
+/// Delete the saved login for a host (idempotent). Returns the
+/// normalized host when one was removed from the index.
+pub fn delete_saved_login(host_raw: &str) -> Result<Option<String>, String> {
+    let Some(host) = normalize_host(host_raw) else {
+        return Ok(None);
+    };
+    secret_store::delete_secret(LOGIN_SERVICE, &login_account(&host))?;
+    let mut index = read_logins_index();
+    let before = index.len();
+    index.retain(|(h, _)| h != &host);
+    if index.len() != before {
+        write_logins_index(&index)?;
+        return Ok(Some(host));
+    }
+    Ok(None)
+}
+
+/// The host of the bot's current page, from the pool status'
+/// `last_url` — used when `browser_fill_saved_login` gets no
+/// explicit host.
+async fn current_page_host(bot_id: &str) -> Option<String> {
+    let status = manager().call("status", json!({})).await.ok()?;
+    let bots = status.get("bots")?.as_array()?;
+    let entry = bots
+        .iter()
+        .find(|b| b.get("bot_id").and_then(Value::as_str) == Some(bot_id))?;
+    let url = entry.get("last_url").and_then(Value::as_str)?;
+    normalize_host(url)
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +852,7 @@ impl Tool for BrowserOpen {
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_permission("visit")?;
         let url = req_str(&args, "url")?;
         let bot_id = resolve_bot_id(&args);
         manager()
@@ -524,6 +940,9 @@ impl Tool for BrowserType {
         let r = req_str(&args, "ref")?;
         let text = req_str(&args, "text")?;
         let submit = opt_bool(&args, "submit", false);
+        if submit {
+            check_permission("submit")?;
+        }
         let bot_id = resolve_bot_id(&args);
         manager()
             .call(
@@ -577,6 +996,126 @@ impl Tool for BrowserStatus {
     }
 }
 
+pub struct BrowserRequestHelp;
+#[async_trait]
+impl Tool for BrowserRequestHelp {
+    fn name(&self) -> &str {
+        "browser_request_help"
+    }
+    fn description(&self) -> &str {
+        "Ask the user to help with this bot's browser — e.g. a login wall, a 2FA prompt, \
+         or a CAPTCHA you should not solve alone. This flags the bot in the live view; \
+         the user can watch the page and take control there. After calling this, tell \
+         the user what you are stuck on, then STOP all browser work on this bot (no \
+         browser_open/click/type) until the user says they have finished and released \
+         control. Browser actions are refused while the user holds control anyway."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                (
+                    "reason",
+                    "string",
+                    "What you need help with, in one short sentence (shown to the user)",
+                ),
+                BOT_ID_PROP,
+            ],
+            &["reason"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let reason = req_str(&args, "reason")?;
+        let bot_id = resolve_bot_id(&args);
+        manager().set_help(&bot_id, Some(reason.as_str())).await?;
+        Ok(json!({
+            "ok": true,
+            "bot_id": bot_id,
+            "help_requested": true,
+            "message": "Help requested. Tell the user what you are stuck on and that they \
+                        can watch and take control from the browser live view. Then pause \
+                        ALL browser work on this bot until the user tells you they have \
+                        released control.",
+        }))
+    }
+}
+
+pub struct BrowserFillSavedLogin;
+#[async_trait]
+impl Tool for BrowserFillSavedLogin {
+    fn name(&self) -> &str {
+        "browser_fill_saved_login"
+    }
+    fn description(&self) -> &str {
+        "Fill the login form on the bot's current page from a login the user saved \
+         for that host (Settings → Browser logins). With no `host`, the host of the \
+         bot's current page is used. The saved password is typed straight into the \
+         page — it is never shown to you or included in the result. Returns \
+         {filled, host, username}. Fails honestly when no login is saved for the \
+         host, when the browser-permissions file denies fill_login, and while the \
+         user holds control of the browser (CONTROL_HELD)."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[
+                (
+                    "host",
+                    "string",
+                    "Host the login was saved for (e.g. \"github.com\"). Defaults to the host of the bot's current page.",
+                ),
+                BOT_ID_PROP,
+            ],
+            &[],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        check_permission("fill_login")?;
+        let bot_id = resolve_bot_id(&args);
+        let host_arg = opt_str(&args, "host", "").trim();
+        let host = if !host_arg.is_empty() {
+            normalize_host(host_arg).ok_or_else(|| {
+                ToolError::Other(format!("invalid host: {host_arg:?}"))
+            })?
+        } else {
+            current_page_host(&bot_id).await.ok_or_else(|| {
+                ToolError::Other(
+                    "could not determine the current page's host (the bot may not have \
+                     a page open) — pass `host` explicitly"
+                        .to_string(),
+                )
+            })?
+        };
+        let (username, password) = load_saved_login(&host)
+            .map_err(ToolError::Other)?
+            .ok_or_else(|| {
+                ToolError::Other(format!(
+                    "no saved login for host '{host}' — the user can add one under \
+                     Settings → Browser logins"
+                ))
+            })?;
+        let result = manager()
+            .fill_login(&bot_id, &username, &password)
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("CONTROL_HELD") {
+                    ToolError::Other(
+                        "cannot fill the saved login: the user is currently controlling \
+                         this bot's browser (CONTROL_HELD). Wait until they release \
+                         control, then retry."
+                            .to_string(),
+                    )
+                } else {
+                    e
+                }
+            })?;
+        let filled = result
+            .get("filled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(json!({ "filled": filled, "host": host, "username": username }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +1151,14 @@ rl.on("line", (line) => {
       process.exit(3); // die without answering: transport failure
     }
     send({ jsonrpc: "2.0", id, result: { ok: true, note: "second process answered" } });
+  } else if (method === "emit_frames") {
+    // Unsolicited notifications (no id): one for another bot, then
+    // one for fake-bot — both BEFORE the actual response.
+    send({ jsonrpc: "2.0", method: "frame", params: { bot_id: "other-bot", jpeg_base64: "T1RIRVI=", width: 640, height: 480 } });
+    send({ jsonrpc: "2.0", method: "frame", params: { bot_id: "fake-bot", jpeg_base64: "RkFLRQ==", width: 800, height: 600 } });
+    send({ jsonrpc: "2.0", id, result: { ok: true } });
+  } else if (["view_start", "view_stop", "control_set", "help_set", "fill_login", "input"].includes(method)) {
+    send({ jsonrpc: "2.0", id, result: { echoed_method: method, echoed_params: params || {} } });
   } else if (method === "boom") {
     send({ jsonrpc: "2.0", id, error: { code: -32001, message: "kaboom happened", data: { code: "FAKE_ERROR" } } });
   } else {
@@ -689,6 +1236,215 @@ rl.on("line", (line) => {
         assert_eq!(out["bots"][0]["tier"], "hot");
         assert_eq!(out["cold_bots"][0], "old-bot");
         assert_eq!(out["counts"]["live"], 1);
+    }
+
+    #[tokio::test]
+    async fn frame_notifications_reach_the_right_bot_subscriber() {
+        let (_dir, mgr) = fake_manager();
+        // Subscribe BEFORE the sidecar emits: broadcast only reaches
+        // live subscribers.
+        let mut frames = mgr.subscribe_frames("fake-bot");
+        let out = mgr.call("emit_frames", json!({})).await.unwrap();
+        assert_eq!(out["ok"], true);
+        let frame = tokio::time::timeout(Duration::from_secs(5), frames.next())
+            .await
+            .expect("a frame should arrive in time")
+            .expect("the frame stream stays open");
+        assert_eq!(frame.bot_id, "fake-bot");
+        assert_eq!(frame.jpeg_base64, "RkFLRQ==");
+        assert_eq!(frame.width, 800);
+        assert_eq!(frame.height, 600);
+        // The other-bot frame was filtered out — nothing else comes.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), frames.next())
+                .await
+                .is_err(),
+            "frames for other bots must not be delivered"
+        );
+    }
+
+    #[tokio::test]
+    async fn view_control_help_and_input_wrappers_forward() {
+        let (_dir, mgr) = fake_manager();
+        let out = mgr.view_start("bot-1").await.unwrap();
+        assert_eq!(out["echoed_method"], "view_start");
+        assert_eq!(out["echoed_params"]["bot_id"], "bot-1");
+        let out = mgr.set_control("bot-1", true).await.unwrap();
+        assert_eq!(out["echoed_method"], "control_set");
+        assert_eq!(out["echoed_params"]["held"], true);
+        let out = mgr.set_help("bot-1", Some("stuck at 2FA")).await.unwrap();
+        assert_eq!(out["echoed_method"], "help_set");
+        assert_eq!(out["echoed_params"]["reason"], "stuck at 2FA");
+        let out = mgr.set_help("bot-1", None).await.unwrap();
+        assert!(out["echoed_params"]["reason"].is_null());
+        let out = mgr
+            .send_input("bot-1", json!({ "kind": "click", "x": 10, "y": 20 }))
+            .await
+            .unwrap();
+        assert_eq!(out["echoed_method"], "input");
+        assert_eq!(out["echoed_params"]["bot_id"], "bot-1");
+        assert_eq!(out["echoed_params"]["kind"], "click");
+        let out = mgr.view_stop("bot-1").await.unwrap();
+        assert_eq!(out["echoed_method"], "view_stop");
+    }
+
+    /// RAII guard pointing `$BOOM_HOME` at a fresh temp dir (the
+    /// fs.rs TestHome pattern) — permissions and the logins index are
+    /// read from there. One lock for the whole module: env is
+    /// process-global.
+    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TempHome {
+        _dir: tempfile::TempDir,
+        prev: Option<String>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    fn temp_home() -> TempHome {
+        let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        TempHome {
+            _dir: dir,
+            prev,
+            _guard: guard,
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_host_strips_scheme_port_path_and_case() {
+        assert_eq!(
+            normalize_host("HTTPS://Example.COM:8443/login?x=1").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(normalize_host("example.com").as_deref(), Some("example.com"));
+        assert_eq!(
+            normalize_host("https://user@example.com/path").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            normalize_host("sub.example.com.").as_deref(),
+            Some("sub.example.com")
+        );
+        assert_eq!(normalize_host("https://").as_deref(), None);
+        assert_eq!(normalize_host("   ").as_deref(), None);
+    }
+
+    #[test]
+    fn permissions_default_to_allow_without_a_file() {
+        let _home = temp_home();
+        for action in ["visit", "submit", "download", "fill_login"] {
+            assert!(check_permission(action).is_ok(), "{action} should be allowed");
+        }
+    }
+
+    #[test]
+    fn permissions_deny_names_the_rule_and_the_file() {
+        let home = temp_home();
+        std::fs::write(
+            home._dir.path().join("browser-permissions.json"),
+            r#"{"visit": "deny", "submit": "deny", "fill_login": "deny"}"#,
+        )
+        .unwrap();
+        for action in ["visit", "submit", "fill_login"] {
+            let err = check_permission(action).unwrap_err().to_string();
+            assert!(err.contains("permission denied"), "got: {err}");
+            assert!(err.contains(action), "error must name the rule, got: {err}");
+            assert!(
+                err.contains("browser-permissions.json"),
+                "error must name the file to edit, got: {err}"
+            );
+        }
+        // A key the file does not mention still allows.
+        assert!(check_permission("download").is_ok());
+    }
+
+    #[test]
+    fn permissions_invalid_json_denies_gated_actions() {
+        let home = temp_home();
+        std::fs::write(
+            home._dir.path().join("browser-permissions.json"),
+            "{not json",
+        )
+        .unwrap();
+        let err = check_permission("visit").unwrap_err().to_string();
+        assert!(err.contains("not valid JSON"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn tools_enforce_permissions_before_touching_the_browser() {
+        let home = temp_home();
+        std::fs::write(
+            home._dir.path().join("browser-permissions.json"),
+            r#"{"visit": "deny", "submit": "deny", "fill_login": "deny"}"#,
+        )
+        .unwrap();
+        // browser_open is refused by the visit rule (no sidecar is
+        // spawned: the error comes from the permission check).
+        let err = BrowserOpen
+            .execute(json!({ "url": "https://example.com" }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("\"visit\""), "got: {err}");
+        // browser_type is refused when it would submit…
+        let err = BrowserType
+            .execute(json!({ "ref": "e1", "text": "x", "submit": true }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("\"submit\""), "got: {err}");
+        // …and browser_fill_saved_login by the fill_login rule.
+        let err = BrowserFillSavedLogin
+            .execute(json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("\"fill_login\""), "got: {err}");
+    }
+
+    #[test]
+    fn saved_login_roundtrip_never_lists_the_password() {
+        let _home = temp_home();
+        let (host, username) =
+            save_saved_login("HTTPS://Example.COM:8443/login", "alice", "s3cret-value")
+                .unwrap();
+        assert_eq!(host, "example.com");
+        assert_eq!(username, "alice");
+        let listed = list_saved_logins();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["host"], "example.com");
+        assert_eq!(listed[0]["username"], "alice");
+        assert!(
+            !serde_json::to_string(&listed).unwrap().contains("s3cret-value"),
+            "the listing must never contain the password"
+        );
+        // The vault itself round-trips ( for the fill path ).
+        let (u, p) = load_saved_login("example.com").unwrap().unwrap();
+        assert_eq!(u, "alice");
+        assert_eq!(p, "s3cret-value");
+        // Upsert replaces rather than duplicating.
+        save_saved_login("example.com", "alice2", "other-pass").unwrap();
+        let listed = list_saved_logins();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["username"], "alice2");
+        // Delete removes both the secret and the index entry.
+        assert_eq!(
+            delete_saved_login("example.com").unwrap().as_deref(),
+            Some("example.com")
+        );
+        assert!(list_saved_logins().is_empty());
+        assert!(load_saved_login("example.com").unwrap().is_none());
     }
 
     /// Stub executor for scoping a BOT_FACTORY_CONTEXT in tests —

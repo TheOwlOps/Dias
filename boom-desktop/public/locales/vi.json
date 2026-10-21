@@ -217,11 +217,23 @@
       "plugins": "Plugins",
       "connections": "Kết nối",
       "combos": "Combo",
-      "approvals": "Duyệt tool"
+      "approvals": "Duyệt tool",
+      "browserLogins": "Đăng nhập trình duyệt"
     },
     "title": "Cài đặt",
     "noSectionsMatch": "Không có mục nào khớp",
-    "closeSettings": "Đóng cài đặt"
+    "closeSettings": "Đóng cài đặt",
+    "browserLogins": {
+      "title": "Đăng nhập trình duyệt",
+      "desc": "Các đăng nhập trang web mà bot có thể dùng trong trình duyệt của nó.",
+      "note": "Đăng nhập được lưu mã hoá và chỉ dùng để điền form đăng nhập của đúng trang đó trong trình duyệt của bot. Mật khẩu không bao giờ hiển thị lại.",
+      "host": "Trang (host)",
+      "hostPlaceholder": "example.com",
+      "username": "Tên đăng nhập",
+      "password": "Mật khẩu",
+      "empty": "Chưa có đăng nhập nào được lưu.",
+      "error": "Đã xảy ra lỗi. Vui lòng thử lại."
+    }
   },
   "sidebar": {
     "createBot": "Tạo bot",
@@ -876,5 +888,20 @@
     "allowList": "Luôn cho phép (phân cách bằng dấu phẩy, * ở cuối = theo tiền tố)",
     "askList": "Luôn hỏi trước, kể cả tool an toàn (phân cách bằng dấu phẩy)",
     "saved": "Đã lưu ✓"
+  },
+  "browserView": {
+    "title": "Trình duyệt của bot",
+    "waiting": "Đang chờ màn hình của bot…",
+    "takeControl": "Cầm lái",
+    "release": "Trả lái",
+    "heldByYou": "Bạn đang lái",
+    "heldElsewhere": "Trình duyệt này đang được điều khiển ở nơi khác.",
+    "takeHint": "Cầm lái để bấm và gõ trong trình duyệt của bot.",
+    "helpTitle": "Bot cần bạn giúp",
+    "controlError": "Không đổi được quyền điều khiển. Vui lòng thử lại.",
+    "urlNone": "Chưa mở trang nào",
+    "tierHot": "Đang hoạt động",
+    "tierWarm": "Đang nghỉ",
+    "tierCold": "Đang ngủ"
   }
 }

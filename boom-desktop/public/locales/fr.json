@@ -217,11 +217,23 @@
       "plugins": "Plugins",
       "connections": "Connexions",
       "combos": "Combos",
-      "approvals": "Approbations"
+      "approvals": "Approbations",
+      "browserLogins": "Identifiants du navigateur"
     },
     "title": "Paramètres",
     "noSectionsMatch": "Aucune section ne correspond",
-    "closeSettings": "Fermer les paramètres"
+    "closeSettings": "Fermer les paramètres",
+    "browserLogins": {
+      "title": "Identifiants du navigateur",
+      "desc": "Identifiants de sites enregistrés qu'un bot peut utiliser dans son navigateur.",
+      "note": "Les identifiants sont stockés chiffrés et servent uniquement à remplir le formulaire de connexion de ce site dans le navigateur d'un bot. Les mots de passe ne sont jamais réaffichés.",
+      "host": "Hôte",
+      "hostPlaceholder": "example.com",
+      "username": "Nom d'utilisateur",
+      "password": "Mot de passe",
+      "empty": "Aucun identifiant enregistré pour le moment.",
+      "error": "Un problème est survenu. Veuillez réessayer."
+    }
   },
   "sidebar": {
     "createBot": "Créer un bot",
@@ -876,5 +888,20 @@
     "allowList": "Toujours autoriser (séparé par des virgules, * final = préfixe)",
     "askList": "Toujours demander d'abord, même pour les outils sûrs (séparé par des virgules)",
     "saved": "Enregistré ✓"
+  },
+  "browserView": {
+    "title": "Navigateur du bot",
+    "waiting": "En attente de l'écran du bot…",
+    "takeControl": "Prendre le contrôle",
+    "release": "Rendre le contrôle",
+    "heldByYou": "Vous conduisez",
+    "heldElsewhere": "Quelqu'un d'autre contrôle ce navigateur.",
+    "takeHint": "Prenez le contrôle pour cliquer et saisir dans le navigateur du bot.",
+    "helpTitle": "Le bot a besoin de votre aide",
+    "controlError": "Impossible de changer le contrôle du navigateur. Réessayez.",
+    "urlNone": "Aucune page ouverte",
+    "tierHot": "Actif",
+    "tierWarm": "Inactif",
+    "tierCold": "En veille"
   }
 }

@@ -217,11 +217,23 @@
       "plugins": "Plugins",
       "connections": "Connections",
       "combos": "Combos",
-      "approvals": "Approvals"
+      "approvals": "Approvals",
+      "browserLogins": "Browser logins"
     },
     "title": "Settings",
     "noSectionsMatch": "No sections match",
-    "closeSettings": "Close settings"
+    "closeSettings": "Close settings",
+    "browserLogins": {
+      "title": "Browser logins",
+      "desc": "Saved site logins a bot can use in its own browser.",
+      "note": "Logins are stored encrypted and are only used to fill that site's login form in a bot's browser. Passwords are never shown again.",
+      "host": "Host",
+      "hostPlaceholder": "example.com",
+      "username": "Username",
+      "password": "Password",
+      "empty": "No saved logins yet.",
+      "error": "Something went wrong. Please try again."
+    }
   },
   "sidebar": {
     "createBot": "Create bot",
@@ -876,5 +888,20 @@
     "allowList": "Always allow (comma-separated, trailing * = prefix)",
     "askList": "Always ask first, even for safe tools (comma-separated)",
     "saved": "Saved ✓"
+  },
+  "browserView": {
+    "title": "Bot browser",
+    "waiting": "Waiting for the bot's screen…",
+    "takeControl": "Take control",
+    "release": "Release",
+    "heldByYou": "You're driving",
+    "heldElsewhere": "Someone else is driving this browser.",
+    "takeHint": "Take control to click and type in the bot's browser.",
+    "helpTitle": "The bot needs your help",
+    "controlError": "Couldn't change browser control. Please try again.",
+    "urlNone": "No page open",
+    "tierHot": "Active",
+    "tierWarm": "Idle",
+    "tierCold": "Sleeping"
   }
 }

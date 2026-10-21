@@ -22,6 +22,7 @@ import {
   Bell,
   Coins,
   Info,
+  KeyRound,
   Palette,
   Plug,
   Radio,
@@ -35,6 +36,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ActivityFeed } from "./ActivityFeed";
+import { BrowserLoginsSettings } from "./BrowserLoginsSettings";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { UsageCost } from "./UsageCost";
 import { ShortcutHint } from "./ShortcutHint";
@@ -55,7 +57,8 @@ export type SettingsSection =
   | "approvals"
   | "tools"
   | "skills"
-  | "usage";
+  | "usage"
+  | "browserLogins";
 
 const SECTIONS: Array<{
   id: SettingsSection;
@@ -70,6 +73,7 @@ const SECTIONS: Array<{
   { id: "approvals", icon: ShieldCheck, keywords: ["approval", "approve", "permission", "duyet", "ask first", "allow"] },
   { id: "skills", icon: Sparkles, keywords: ["skill", "capability"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
+  { id: "browserLogins", icon: KeyRound, keywords: ["browser", "login", "password", "saved logins", "website", "sign in", "trinh duyet", "dang nhap", "mat khau"] },
 ];
 
 /** Localized display label for a section (labels live in `settings.sections`). */
@@ -227,6 +231,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             {section === "approvals" && <ApprovalsPanel />}
             {section === "skills" && <SkillList />}
             {section === "usage" && <UsageCost />}
+            {section === "browserLogins" && <BrowserLoginsSettings />}
           </div>
         </div>
       </div>

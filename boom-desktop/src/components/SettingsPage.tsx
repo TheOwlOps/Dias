@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   Info,
+  KeyRound,
   Languages,
   Loader2,
   Moon,
@@ -26,6 +27,7 @@ import type {
 // Providers section. The module is expected to export a named
 // `ProviderSettings` React component.
 import { ProviderSettings } from "./ProviderSettings";
+import { BrowserLoginsSettings } from "./BrowserLoginsSettings";
 import { useLanguage, LOCALES, type Locale } from "../lib/language";
 import { useManualUpdateCheck } from "./UpdateChecker";
 import { getAppVersion } from "../lib/appVersion";
@@ -44,7 +46,7 @@ const LS_SOUND = "boom.sound";
 
 type Theme = "dark" | "light";
 type FontSize = "small" | "medium" | "large";
-type SettingsSection = "providers" | "appearance" | "notifications" | "about";
+type SettingsSection = "providers" | "appearance" | "notifications" | "about" | "browserLogins";
 
 const THEME_OPTIONS: ReadonlyArray<{
   value: Theme;
@@ -76,6 +78,7 @@ const SECTION_NAV: ReadonlyArray<{
   { id: "providers", label: "Providers", Icon: Plug },
   { id: "appearance", label: "Appearance", Icon: Palette },
   { id: "notifications", label: "Notifications", Icon: Bell },
+  { id: "browserLogins", label: "Browser logins", Icon: KeyRound },
   { id: "about", label: "About", Icon: Info },
 ];
 
@@ -554,6 +557,8 @@ export default function SettingsPage({ section: controlledSection }: { section?:
       <div className="min-w-0 flex-1 overflow-y-auto bg-[var(--bg)]">
         <div className="mx-auto max-w-2xl space-y-4 p-6">
           {section === "providers" && <ProviderSettings />}
+
+          {section === "browserLogins" && <BrowserLoginsSettings />}
 
           {section === "appearance" && (
             <SectionCard

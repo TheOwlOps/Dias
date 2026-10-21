@@ -53,8 +53,8 @@ A Chromium executable is resolved at launch, in this order:
 2. The Playwright browser cache (`~/.cache/ms-playwright` on Linux,
    `~/Library/Caches/ms-playwright` on macOS,
    `%LOCALAPPDATA%\ms-playwright` on Windows) — **headless-shell
-   builds first** (no live view exists yet, and the shell is
-   ~30–40% lighter), then full `chromium-*` builds
+   builds first** (the shell is ~30–40% lighter and its CDP
+   screencast covers live view), then full `chromium-*` builds
 3. Common system Chrome/Chromium installs
 
 When `http_proxy`/`https_proxy` is set in the environment, Chromium
@@ -74,14 +74,82 @@ stable machine string (`CHROMIUM_NOT_FOUND`, `NO_PAGE`, `BAD_REF`,
 
 Every method takes an optional `bot_id` (default `"default"`).
 
-| Method     | Params                            | Result                                             |
-| ---------- | --------------------------------- | -------------------------------------------------- |
-| `open`     | `{bot_id?, url}` (http/https)     | snapshot                                           |
-| `snapshot` | `{bot_id?}`                       | `{title, url, text, elements[], element_count, bot_id}` |
-| `click`    | `{bot_id?, ref}`                  | snapshot (after the click settles)                 |
-| `type`     | `{bot_id?, ref, text, submit?}`   | snapshot                                           |
-| `close`    | `{bot_id?}`                       | `{closed: true, was_open}` — cools that bot fully, profile kept |
-| `status`   | `{}`                              | `{bots[], cold_bots[], shards, caps, counts}`      |
+| Method        | Params                            | Result                                             |
+| ------------- | --------------------------------- | -------------------------------------------------- |
+| `open`        | `{bot_id?, url}` (http/https)     | snapshot                                           |
+| `snapshot`    | `{bot_id?}`                       | `{title, url, text, elements[], element_count, bot_id}` |
+| `click`       | `{bot_id?, ref}`                  | snapshot (after the click settles)                 |
+| `type`        | `{bot_id?, ref, text, submit?}`   | snapshot                                           |
+| `close`       | `{bot_id?}`                       | `{closed: true, was_open}` — cools that bot fully, profile kept |
+| `status`      | `{}`                              | `{bots[], cold_bots[], help_requests[], control_held_bots[], downloads[], shards, caps, counts}` |
+| `view_start`  | `{bot_id?}`                       | `{viewing: true, bot_id}` — frames follow as notifications (below) |
+| `view_stop`   | `{bot_id?}`                       | `{viewing: false, bot_id}`                         |
+| `input`       | `{bot_id?, kind, ...}`            | `{ok: true, bot_id}` — human mouse/key input (below) |
+| `control_set` | `{bot_id?, held}`                 | `{bot_id, held}` — the action barrier (below)      |
+| `help_set`    | `{bot_id?, reason \| null}`       | `{bot_id, help}` — set/clear a help request        |
+| `fill_login`  | `{bot_id?, username, password}`   | `{filled: true, bot_id, fields: ["username","password"]}` |
+
+## Live view, takeover, help (v2)
+
+**Screencast.** `view_start` runs a CDP `Page.startScreencast`
+(jpeg, quality 55, ≤1280×800) on the bot's page — rehydrating and
+reopening its last URL first if it was warm/cold. Every frame is
+written to stdout as a *notification* (no `id`):
+
+```json
+{"jsonrpc":"2.0","method":"frame","params":{"bot_id":"...","jpeg_base64":"...","width":1138,"height":800}}
+```
+
+Each frame is acked (`screencastFrameAck`) so Chromium keeps
+sending. Frames are emitted **only while viewing**; `view_stop`
+stops the screencast. One CDP session per bot page is shared with
+`input`. Input coordinates are CSS pixels of the page viewport —
+the same space the screencast presents when the frame is unscaled.
+
+**Input.** `input` with `kind: "mouse"` dispatches CDP
+`Input.dispatchMouseEvent` — `action: down|up|move` (with `x`, `y`,
+optional `button`) or `action: "wheel"` (with `deltaX`/`deltaY`).
+`kind: "key"` dispatches a `keyDown`/`keyUp` pair for `key`
+(`"Enter"`, `"Tab"`, `"a"`, …); pass `text` for printable input so
+the character actually lands in a field.
+
+**Action barrier.** `control_set {held: true}` means a human is
+driving. While held, the bot methods `open`/`click`/`type` for that
+bot are refused immediately with a JSON-RPC error
+`{code: -32001, data: {code: "CONTROL_HELD"}}` — refused, never
+queued; one driver at a time. `input`, `view_*`, `snapshot`,
+`status` and `close` stay available. Control state is kept per bot
+outside the live pool entries, so it survives the bot cooling;
+`status` reports it per bot and pool-wide.
+
+**Help requests.** A bot that hits a wall it should not pass alone
+(2FA, a login wall) calls `help_set {reason}`; the request shows in
+`status` as `help: {reason, since_ms}` per bot and in
+`help_requests` pool-wide (it survives cooling too). It is cleared
+by `help_set {reason: null}` or by `control_set {held: false}` —
+releasing control implies the human resolved it. Taking control
+(`held: true`) does *not* clear it.
+
+**fill_login.** Fills the current page's login form — the first
+visible `input[type=password]` and the nearest visible text/email
+input before it — from values the caller supplies (the Rust side
+gates this behind its own permission and feeds it from the vault).
+**Secrecy rule:** the values are never logged and never included in
+any result, snapshot or status; snapshots additionally omit the
+values of password fields altogether, so a filled credential cannot
+ride out in page state either. A page with no login form gets a
+clean `NO_LOGIN_FORM` error.
+
+**Downloads.** Every download a page starts is intercepted. The
+policy file `$BOOM_HOME/browser-permissions.json` is re-read for
+each event (`{"visit": ..., "submit": ..., "download": ...,
+"fill_login": ...}`; missing file/keys = allow — `fill_login` is
+the exception and is gated on the Rust side). `"download": "deny"`
+cancels the download; otherwise it is saved into
+`$BOOM_HOME/bots/<bot_id>/downloads/` (filename sanitized,
+collisions deduped). The last 20 outcomes
+(`{bot_id, filename, url, state: saved|denied|failed, path?}`) are
+kept in `status.downloads`. A download error never crashes the pool.
 
 Snapshot `elements` are the visible interactive elements
 (`a, button, input, textarea, select, [role=button], [contenteditable]`,
@@ -98,8 +166,10 @@ at its last URL. A bot that never opened anything gets an honest
 ## v2 limits
 
 - One page per bot — no tabs, no parallel sessions per bot.
-- No live view yet (that is what the headless-shell preference
-  anticipates), no downloads, no file uploads, no screenshots.
+- The screencast streams only while a view is open (there is no
+  recording), at Chromium's own frame cadence — a static page sends
+  few frames; input coordinates are the viewport's CSS pixels.
+- No file uploads yet (downloads are handled, see above).
 - Persisted state covers cookies + localStorage only (see above).
 - Refs are per-snapshot: any navigation or new snapshot invalidates
   refs from earlier snapshots (`BAD_REF` tells the caller to
@@ -107,9 +177,16 @@ at its last URL. A bot that never opened anything gets an honest
 
 ## Tests
 
-`npm test` runs `tests/pool.test.mjs`: it drives the real sidecar
-against a local page that stores a marker in a cookie + localStorage,
-and proves per-bot isolation, cold-tier persistence to the on-disk
-profile, and state restoration after eviction. It needs a Chromium
-from the cache above; if none can launch it prints a loud SKIP
-banner instead of passing vacuously.
+`npm test` runs two integration suites against the real sidecar
+and local test pages. `tests/pool.test.mjs` proves per-bot
+isolation, cold-tier persistence to the on-disk profile, and state
+restoration after eviction. `tests/view.test.mjs` proves the v2
+layer: screencast frames flow and stop on request; the action
+barrier refuses bot actions with `CONTROL_HELD` while human
+`input` still drives the page; help requests surface in `status`
+and clear on control release; `fill_login` fills a form whose
+submit carries the values, while the password never appears in any
+sidecar output line; downloads are saved per bot and a
+`download: deny` policy flips the next one to denied. Both suites
+need a Chromium from the cache above; if none can launch they
+print a loud SKIP banner instead of passing vacuously.

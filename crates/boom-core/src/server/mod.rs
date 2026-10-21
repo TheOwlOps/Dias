@@ -540,6 +540,20 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/approvals", get(routes::approvals::list_approvals))
         .route("/api/approvals/decide", post(routes::approvals::decide_approval))
         .route("/api/approvals/rules", axum::routing::put(routes::approvals::replace_rules))
+        // bot browser: live view (SSE), viewer input/control, pool
+        // status, saved-login vault (Bot Browser v2)
+        .route("/api/browser/view", get(routes::browser::view_stream))
+        .route("/api/browser/view/input", post(routes::browser::view_input))
+        .route("/api/browser/control", post(routes::browser::control))
+        .route("/api/browser/status", get(routes::browser::status))
+        .route(
+            "/api/browser/logins",
+            get(routes::browser::list_logins).post(routes::browser::save_login),
+        )
+        .route(
+            "/api/browser/logins/{host}",
+            axum::routing::delete(routes::browser::delete_login),
+        )
         // boom_proxy observability
         .route("/api/proxy/stats", get(proxy::stats))
         .route("/api/proxy/logs", get(proxy::logs))

@@ -217,11 +217,23 @@
       "plugins": "插件",
       "connections": "连接",
       "combos": "组合",
-      "approvals": "审批"
+      "approvals": "审批",
+      "browserLogins": "浏览器登录"
     },
     "title": "设置",
     "noSectionsMatch": "没有匹配的设置项",
-    "closeSettings": "关闭设置"
+    "closeSettings": "关闭设置",
+    "browserLogins": {
+      "title": "浏览器登录",
+      "desc": "机器人可在其浏览器中使用的已保存网站登录。",
+      "note": "登录信息加密存储,仅用于在机器人的浏览器中填写对应网站的登录表单。密码不会再次显示。",
+      "host": "主机",
+      "hostPlaceholder": "example.com",
+      "username": "用户名",
+      "password": "密码",
+      "empty": "尚无已保存的登录。",
+      "error": "出错了,请重试。"
+    }
   },
   "sidebar": {
     "createBot": "创建机器人",
@@ -876,5 +888,20 @@
     "allowList": "始终允许（逗号分隔，末尾 * 表示前缀）",
     "askList": "始终先询问，包括安全工具（逗号分隔）",
     "saved": "已保存 ✓"
+  },
+  "browserView": {
+    "title": "机器人浏览器",
+    "waiting": "正在等待机器人的屏幕…",
+    "takeControl": "接管控制",
+    "release": "交还控制",
+    "heldByYou": "您正在操作",
+    "heldElsewhere": "此浏览器正由其他人操作。",
+    "takeHint": "接管控制后即可在机器人的浏览器中点击和输入。",
+    "helpTitle": "机器人需要您的帮助",
+    "controlError": "无法更改浏览器控制权,请重试。",
+    "urlNone": "未打开页面",
+    "tierHot": "活跃",
+    "tierWarm": "空闲",
+    "tierCold": "休眠"
   }
 }

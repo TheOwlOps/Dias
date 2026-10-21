@@ -217,11 +217,23 @@
       "plugins": "Plugins",
       "connections": "Verbindungen",
       "combos": "Combos",
-      "approvals": "Freigaben"
+      "approvals": "Freigaben",
+      "browserLogins": "Browser-Anmeldungen"
     },
     "title": "Einstellungen",
     "noSectionsMatch": "Keine Bereiche stimmen überein",
-    "closeSettings": "Einstellungen schließen"
+    "closeSettings": "Einstellungen schließen",
+    "browserLogins": {
+      "title": "Browser-Anmeldungen",
+      "desc": "Gespeicherte Website-Anmeldungen, die ein Bot in seinem eigenen Browser nutzen kann.",
+      "note": "Anmeldungen werden verschlüsselt gespeichert und nur verwendet, um das Anmeldeformular dieser Website im Browser eines Bots auszufüllen. Passwörter werden nie wieder angezeigt.",
+      "host": "Host",
+      "hostPlaceholder": "example.com",
+      "username": "Benutzername",
+      "password": "Passwort",
+      "empty": "Noch keine gespeicherten Anmeldungen.",
+      "error": "Etwas ist schiefgelaufen. Bitte erneut versuchen."
+    }
   },
   "sidebar": {
     "createBot": "Bot erstellen",
@@ -876,5 +888,20 @@
     "allowList": "Immer erlauben (kommagetrennt, * am Ende = Präfix)",
     "askList": "Immer zuerst fragen, auch bei sicheren Tools (kommagetrennt)",
     "saved": "Gespeichert ✓"
+  },
+  "browserView": {
+    "title": "Bot-Browser",
+    "waiting": "Warte auf den Bildschirm des Bots…",
+    "takeControl": "Steuerung übernehmen",
+    "release": "Steuerung zurückgeben",
+    "heldByYou": "Sie steuern",
+    "heldElsewhere": "Dieser Browser wird von jemand anderem gesteuert.",
+    "takeHint": "Übernehmen Sie die Steuerung, um im Browser des Bots zu klicken und zu tippen.",
+    "helpTitle": "Der Bot braucht Ihre Hilfe",
+    "controlError": "Die Browsersteuerung konnte nicht geändert werden. Bitte erneut versuchen.",
+    "urlNone": "Keine Seite geöffnet",
+    "tierHot": "Aktiv",
+    "tierWarm": "Leerlauf",
+    "tierCold": "Ruhezustand"
   }
 }

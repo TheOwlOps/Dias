@@ -217,11 +217,23 @@
       "plugins": "플러그인",
       "connections": "연결",
       "combos": "콤보",
-      "approvals": "승인"
+      "approvals": "승인",
+      "browserLogins": "브라우저 로그인"
     },
     "title": "설정",
     "noSectionsMatch": "일치하는 섹션이 없습니다",
-    "closeSettings": "설정 닫기"
+    "closeSettings": "설정 닫기",
+    "browserLogins": {
+      "title": "브라우저 로그인",
+      "desc": "봇이 자신의 브라우저에서 사용할 수 있는 저장된 사이트 로그인.",
+      "note": "로그인 정보는 암호화되어 저장되며, 봇의 브라우저에서 해당 사이트의 로그인 양식을 채우는 데만 사용됩니다. 비밀번호는 다시 표시되지 않습니다.",
+      "host": "호스트",
+      "hostPlaceholder": "example.com",
+      "username": "사용자 이름",
+      "password": "비밀번호",
+      "empty": "저장된 로그인이 없습니다.",
+      "error": "문제가 발생했습니다. 다시 시도하세요."
+    }
   },
   "sidebar": {
     "createBot": "봇 만들기",
@@ -876,5 +888,20 @@
     "allowList": "항상 허용(쉼표로 구분, 끝의 *는 접두사)",
     "askList": "안전한 도구도 항상 먼저 묻기(쉼표로 구분)",
     "saved": "저장됨 ✓"
+  },
+  "browserView": {
+    "title": "봇 브라우저",
+    "waiting": "봇의 화면을 기다리는 중…",
+    "takeControl": "제어권 가져오기",
+    "release": "제어권 반환",
+    "heldByYou": "직접 조작 중입니다",
+    "heldElsewhere": "다른 사람이 이 브라우저를 조작 중입니다.",
+    "takeHint": "제어권을 가져오면 봇의 브라우저에서 클릭하고 입력할 수 있습니다.",
+    "helpTitle": "봇이 도움이 필요합니다",
+    "controlError": "브라우저 제어권을 변경하지 못했습니다. 다시 시도하세요.",
+    "urlNone": "열린 페이지 없음",
+    "tierHot": "활성",
+    "tierWarm": "유휴",
+    "tierCold": "절전"
   }
 }

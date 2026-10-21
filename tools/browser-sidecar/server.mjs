@@ -42,6 +42,43 @@
 //   close    {bot_id?}                    cool the bot fully (profile kept)
 //   status   {}                           pool observability payload
 //
+// v2 (live view + takeover) methods:
+//   view_start  {bot_id?}                 start a CDP screencast of the
+//                                         bot's page; frames arrive as
+//                                         stdio notifications:
+//                                         {"jsonrpc":"2.0","method":"frame",
+//                                          "params":{bot_id, jpeg_base64,
+//                                          width, height}}
+//   view_stop   {bot_id?}                 stop the screencast
+//   input       {bot_id?, kind, ...}      human input on the viewed page:
+//                                         kind "mouse" {action: down|up|
+//                                         move|wheel, x, y, button?,
+//                                         deltaX?, deltaY?} or kind "key"
+//                                         {key, text?}, via CDP Input.*
+//   control_set {bot_id?, held}           action barrier: while held, the
+//                                         BOT methods open/click/type are
+//                                         REFUSED with CONTROL_HELD (never
+//                                         queued) — one driver at a time.
+//                                         Releasing control also clears
+//                                         any help request (release
+//                                         implies resolved).
+//   help_set    {bot_id?, reason|null}    set/clear a help request (the
+//                                         bot is stuck: 2FA, login wall);
+//                                         surfaced in `status`.
+//   fill_login  {bot_id?, username, password}
+//                                         fill the page's login form.
+//                                         SECRECY RULE: the credential
+//                                         values are never logged, never
+//                                         echoed into results, snapshots
+//                                         or status (snapshots omit
+//                                         password-field values entirely).
+//
+// Downloads are intercepted per context: each event re-reads
+// $BOOM_HOME/browser-permissions.json; "download":"deny" cancels the
+// download, anything else saves it into
+// $BOOM_HOME/bots/<bot_id>/downloads/. Outcomes are recorded and
+// surfaced as `downloads` in `status`.
+//
 // Snapshot refs (e1, e2, ...) are assigned per snapshot and the live
 // element handles are stored page-side on window.__boomRefs, so a ref
 // stays valid until the next snapshot or navigation — per bot, since
@@ -50,7 +87,9 @@
 // Errors are JSON-RPC error objects: {code, message, data:{code}}
 // where data.code is a stable machine string the Rust side maps to
 // honest tool errors: CHROMIUM_NOT_FOUND, NO_PAGE, BAD_REF,
-// BAD_TARGET, NAV_FAILED, INVALID_PARAMS, INTERNAL.
+// BAD_TARGET, NAV_FAILED, INVALID_PARAMS, INTERNAL, CONTROL_HELD
+// (rpc code -32001, while a human holds the bot's wheel), and
+// NO_LOGIN_FORM (fill_login found no login form on the page).
 
 import fs from "node:fs";
 import os from "node:os";
@@ -362,9 +401,19 @@ function stateFile(botId) {
 // for the life of the process so a rehydrated bot reopens where it was.
 // ---------------------------------------------------------------------------
 const shards = []; // { browser, botIds: Set<botId> }
-const bots = new Map(); // botId -> { shard, context, page|null, usedAt }
+const bots = new Map(); // botId -> { shard, context, page|null, usedAt, cdp, cdpPage, viewing }
 const lastUrls = new Map(); // botId -> last known http(s) URL
 const saveTimers = new Map(); // botId -> debounce Timeout
+
+// v2 state that must survive a bot cooling (its live entry is deleted
+// on cold), so it lives in its own maps, keyed by bot id:
+//   controlHeld  — the action barrier: a human is driving this bot.
+//   helpRequests — the bot asked for help ({reason, since_ms}).
+// Download outcomes are pool-wide observability, newest last, capped.
+const controlHeld = new Map(); // botId -> true
+const helpRequests = new Map(); // botId -> { reason, since_ms }
+const downloadRecords = []; // { bot_id, filename, url, state, path? }
+const MAX_DOWNLOAD_RECORDS = 20;
 
 function pageOpen(b) {
   return Boolean(b && b.page && !b.page.isClosed());
@@ -502,11 +551,231 @@ function scheduleSave(botId) {
 }
 
 // ---------------------------------------------------------------------------
+// Live view (screencast) + human input, over a per-page CDP session.
+//
+// One CDP session is cached per bot entry and shared by the
+// screencast and by `input`. The screencast frame listener is
+// attached once, when the session is created; it emits ONLY while
+// `b.viewing` is set, and acks every frame (an unacked frame stalls
+// Chromium's screencast). Frames are stdio notifications — they are
+// written straight to stdout from the CDP event, outside the request
+// queue, so a slow request can never delay an ack.
+// ---------------------------------------------------------------------------
+async function stopViewQuiet(b) {
+  if (!b) return;
+  const wasViewing = b.viewing;
+  b.viewing = false;
+  if (wasViewing && b.cdp) {
+    try {
+      await b.cdp.send("Page.stopScreencast");
+    } catch {}
+  }
+  if (b.cdp) {
+    try {
+      await b.cdp.detach();
+    } catch {}
+    b.cdp = null;
+    b.cdpPage = null;
+  }
+}
+
+async function cdpSessionFor(botId, b) {
+  if (b.cdp && b.cdpPage === b.page && pageOpen(b)) return b.cdp;
+  if (b.cdp) {
+    try {
+      await b.cdp.detach();
+    } catch {}
+    b.cdp = null;
+    b.cdpPage = null;
+  }
+  const page = b.page;
+  const session = await b.context.newCDPSession(page);
+  session.on("Page.screencastFrame", (ev) => {
+    if (!b.viewing || b.cdp !== session) return;
+    const meta = ev.metadata || {};
+    send({
+      jsonrpc: "2.0",
+      method: "frame",
+      params: {
+        bot_id: botId,
+        jpeg_base64: ev.data,
+        width: Math.round(meta.deviceWidth || 0),
+        height: Math.round(meta.deviceHeight || 0),
+      },
+    });
+    session
+      .send("Page.screencastFrameAck", { sessionId: ev.sessionId })
+      .catch(() => {});
+  });
+  page.once("close", () => {
+    if (b.cdpPage === page) {
+      b.viewing = false;
+      b.cdp = null;
+      b.cdpPage = null;
+    }
+  });
+  b.cdp = session;
+  b.cdpPage = page;
+  return session;
+}
+
+// ---------------------------------------------------------------------------
+// Action barrier: while a human holds control of a bot's browser, the
+// bot's own actions (open/click/type) are refused immediately — never
+// queued for later. One driver at a time.
+// ---------------------------------------------------------------------------
+function assertNotHeld(botId) {
+  if (controlHeld.get(botId)) {
+    throw new RpcError(
+      -32001,
+      "CONTROL_HELD",
+      "CONTROL_HELD: the user is driving this bot's browser"
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Downloads. The permission file is re-read for EVERY event (an admin
+// flipping a setting takes effect on the next download, no restart):
+//   $BOOM_HOME/browser-permissions.json
+//   {"visit": "allow|ask|deny", "submit": ..., "download": ...,
+//    "fill_login": ...}
+// Only "download" is consulted here; a missing file/key or an
+// unparsable file means allow (fill_login is the exception, and it is
+// gated on the Rust side, not here).
+// ---------------------------------------------------------------------------
+function downloadPolicy() {
+  try {
+    const raw = fs.readFileSync(
+      path.join(boomHome(), "browser-permissions.json"),
+      "utf8"
+    );
+    const parsed = JSON.parse(raw);
+    const v = parsed && parsed.download;
+    return typeof v === "string" ? v.toLowerCase() : "allow";
+  } catch {
+    return "allow";
+  }
+}
+
+function sanitizeDownloadName(name) {
+  const base = String(name || "download")
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/^\.+/, "")
+    .trim();
+  return (base || "download").slice(0, 200);
+}
+
+function dedupePath(dir, name) {
+  let dest = path.join(dir, name);
+  if (!fs.existsSync(dest)) return dest;
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length) || "download";
+  for (let i = 1; i < 1000; i++) {
+    dest = path.join(dir, `${stem}-${i}${ext}`);
+    if (!fs.existsSync(dest)) return dest;
+  }
+  return path.join(dir, `${stem}-${Date.now()}${ext}`);
+}
+
+function pushDownloadRecord(rec) {
+  downloadRecords.push(rec);
+  while (downloadRecords.length > MAX_DOWNLOAD_RECORDS) {
+    downloadRecords.shift();
+  }
+}
+
+async function handleDownload(botId, download) {
+  let filename = "download";
+  let url = "";
+  try {
+    filename = sanitizeDownloadName(download.suggestedFilename());
+  } catch {}
+  try {
+    url = download.url();
+  } catch {}
+  try {
+    if (downloadPolicy() === "deny") {
+      await download.cancel();
+      pushDownloadRecord({ bot_id: botId, filename, url, state: "denied" });
+      return;
+    }
+    const dir = path.join(boomHome(), "bots", sanitizeBotId(botId), "downloads");
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = dedupePath(dir, filename);
+    await download.saveAs(dest);
+    pushDownloadRecord({
+      bot_id: botId,
+      filename: path.basename(dest),
+      url,
+      state: "saved",
+      path: dest,
+    });
+  } catch (e) {
+    // A failed/cancelled download is recorded, never thrown: the
+    // pool and the request that triggered it carry on.
+    pushDownloadRecord({ bot_id: botId, filename, url, state: "failed" });
+    console.error(
+      `browser: download for bot "${botId}" did not complete: ${String(e).slice(0, 200)}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Login-form finder for fill_login. Runs inside the page and returns
+// handles: the first VISIBLE password input, and the nearest visible
+// text-like input BEFORE it in DOM order (the username field). The
+// values being filled never pass through here — this only locates
+// elements.
+// ---------------------------------------------------------------------------
+function findLoginFieldsInPage() {
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      cs.visibility !== "hidden" &&
+      cs.display !== "none" &&
+      !el.disabled
+    );
+  };
+  const inputs = Array.from(document.querySelectorAll("input"));
+  let password = null;
+  let pwIndex = -1;
+  for (let i = 0; i < inputs.length; i++) {
+    const t = (inputs[i].getAttribute("type") || "").toLowerCase();
+    if (t === "password" && visible(inputs[i])) {
+      password = inputs[i];
+      pwIndex = i;
+      break;
+    }
+  }
+  let username = null;
+  if (password) {
+    for (let i = pwIndex - 1; i >= 0; i--) {
+      const t = (inputs[i].getAttribute("type") || "text").toLowerCase();
+      if (
+        ["text", "email", "tel", "url", "search"].includes(t) &&
+        visible(inputs[i])
+      ) {
+        username = inputs[i];
+        break;
+      }
+    }
+  }
+  return { username, password };
+}
+
+// ---------------------------------------------------------------------------
 // Tier transitions
 // ---------------------------------------------------------------------------
 async function coolToWarm(botId) {
   const b = bots.get(botId);
   if (!b) return;
+  await stopViewQuiet(b);
   if (pageOpen(b)) {
     const url = safeUrl(b.page);
     if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
@@ -521,6 +790,7 @@ async function coolToWarm(botId) {
 async function coolToCold(botId) {
   const b = bots.get(botId);
   if (!b) return;
+  await stopViewQuiet(b);
   if (pageOpen(b)) {
     const url = safeUrl(b.page);
     if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
@@ -588,6 +858,17 @@ async function ensureBotPage(botId) {
     await coolToWarm(victim);
   }
   b.page = await b.context.newPage();
+  // Downloads belong to the page: intercept every one for this bot
+  // (policy check + save + record). The handler is fire-and-forget —
+  // a download problem must never break the pool or the request that
+  // happened to trigger it.
+  const pageBotId = botId;
+  b.page.on("download", (dl) => {
+    void handleDownload(pageBotId, dl);
+  });
+  b.cdp = null;
+  b.cdpPage = null;
+  b.viewing = false;
   b.usedAt = Date.now();
   return b;
 }
@@ -730,7 +1011,12 @@ function snapshotInPage({ maxText, maxElements }) {
         el.getAttribute("name") ||
         "";
       const v = el.value;
-      if (typeof v === "string" && v) item.value = v.slice(0, 200);
+      // A password field's value is a credential (it may have been
+      // filled from the vault by fill_login): it is NEVER surfaced in
+      // a snapshot. Other fields keep their value — forms need it.
+      if (typeof v === "string" && v && type !== "password") {
+        item.value = v.slice(0, 200);
+      }
     } else {
       label = (el.innerText || el.textContent || "")
         .trim()
@@ -800,6 +1086,7 @@ function botIdOf(params) {
 const handlers = {
   async open(params) {
     const botId = botIdOf(params);
+    assertNotHeld(botId);
     const url = params && params.url;
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
       throw invalidParams(
@@ -829,6 +1116,7 @@ const handlers = {
 
   async click(params) {
     const botId = botIdOf(params);
+    assertNotHeld(botId);
     const b = await botPageForRead(botId);
     const el = await resolveRef(b.page, params && params.ref);
     try {
@@ -846,6 +1134,7 @@ const handlers = {
 
   async type(params) {
     const botId = botIdOf(params);
+    assertNotHeld(botId);
     const text = params && params.text;
     if (typeof text !== "string") {
       throw invalidParams("type needs a string `text`");
@@ -896,6 +1185,192 @@ const handlers = {
     return { closed: true, was_open: wasOpen };
   },
 
+  // --- live view + takeover (v2) -------------------------------------
+
+  async view_start(params) {
+    const botId = botIdOf(params);
+    let b;
+    try {
+      // Rehydrates a cold/warm bot and reopens its last URL, exactly
+      // like snapshot does.
+      b = await botPageForRead(botId);
+    } catch (e) {
+      if (!(e instanceof RpcError && e.dataCode === "NO_PAGE")) throw e;
+      // Nothing to reopen: viewing a fresh blank page is still a view.
+      b = await ensureBotPage(botId);
+    }
+    if (!b.viewing) {
+      const session = await cdpSessionFor(botId, b);
+      b.viewing = true;
+      try {
+        await session.send("Page.startScreencast", {
+          format: "jpeg",
+          quality: 55,
+          maxWidth: 1280,
+          maxHeight: 800,
+          everyNthFrame: 1,
+        });
+      } catch (e) {
+        b.viewing = false;
+        throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
+      }
+    }
+    b.usedAt = Date.now();
+    return { viewing: true, bot_id: botId };
+  },
+
+  async view_stop(params) {
+    const botId = botIdOf(params);
+    const b = liveBot(botId);
+    if (b && b.viewing) {
+      b.viewing = false;
+      if (b.cdp) {
+        try {
+          await b.cdp.send("Page.stopScreencast");
+        } catch {}
+      }
+    }
+    return { viewing: false, bot_id: botId };
+  },
+
+  async input(params) {
+    const botId = botIdOf(params);
+    const kind = params && params.kind;
+    if (kind !== "mouse" && kind !== "key") {
+      throw invalidParams(
+        `input needs kind "mouse" or "key", got ${JSON.stringify(kind)}`
+      );
+    }
+    const b = await botPageForRead(botId);
+    const session = await cdpSessionFor(botId, b);
+    if (kind === "mouse") {
+      const types = {
+        down: "mousePressed",
+        up: "mouseReleased",
+        move: "mouseMoved",
+        wheel: "mouseWheel",
+      };
+      const type = types[params.action];
+      if (!type) {
+        throw invalidParams(
+          `mouse input needs action down|up|move|wheel, got ${JSON.stringify(params.action)}`
+        );
+      }
+      const x = Number(params.x);
+      const y = Number(params.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        throw invalidParams("mouse input needs finite numeric x and y");
+      }
+      const ev = { type, x, y, modifiers: 0 };
+      if (params.action === "down" || params.action === "up") {
+        ev.button =
+          typeof params.button === "string" ? params.button : "left";
+        if (params.action === "down") ev.clickCount = 1;
+      } else if (params.action === "move") {
+        ev.button = "none";
+      } else if (params.action === "wheel") {
+        ev.deltaX = Number(params.deltaX) || 0;
+        ev.deltaY = Number(params.deltaY) || 0;
+      }
+      await session.send("Input.dispatchMouseEvent", ev);
+    } else {
+      const key = params.key;
+      if (typeof key !== "string" || !key) {
+        throw invalidParams("key input needs a non-empty string `key`");
+      }
+      const down = { type: "keyDown", key, modifiers: 0 };
+      // `text` is what makes a key press actually type a character
+      // (and lets Enter inside a form submit it, Tab move focus...).
+      if (typeof params.text === "string" && params.text) {
+        down.text = params.text;
+      }
+      await session.send("Input.dispatchKeyEvent", down);
+      await session.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key,
+        modifiers: 0,
+      });
+    }
+    b.usedAt = Date.now();
+    return { ok: true, bot_id: botId };
+  },
+
+  async control_set(params) {
+    const botId = botIdOf(params);
+    const held = Boolean(params && params.held);
+    if (held) {
+      controlHeld.set(botId, true);
+    } else {
+      controlHeld.delete(botId);
+      // Releasing control implies the help request (if any) is
+      // resolved: the human came, drove, and handed the wheel back.
+      helpRequests.delete(botId);
+    }
+    return { bot_id: botId, held };
+  },
+
+  async help_set(params) {
+    const botId = botIdOf(params);
+    const reason = params ? params.reason : undefined;
+    if (reason === null || reason === undefined) {
+      helpRequests.delete(botId);
+      return { bot_id: botId, help: null };
+    }
+    if (typeof reason !== "string" || !reason.trim()) {
+      throw invalidParams(
+        "help_set needs a non-empty string `reason`, or null to clear"
+      );
+    }
+    const entry = { reason, since_ms: Date.now() };
+    helpRequests.set(botId, entry);
+    return { bot_id: botId, help: entry };
+  },
+
+  async fill_login(params) {
+    const botId = botIdOf(params);
+    const username = params && params.username;
+    const password = params && params.password;
+    if (typeof username !== "string" || typeof password !== "string") {
+      throw invalidParams("fill_login needs string `username` and `password`");
+    }
+    // SECRECY RULE: `username`/`password` are vault values in transit.
+    // They are used only as fill() arguments below — never logged,
+    // never written to disk, never included in any result, snapshot
+    // or status field. (Error paths above and below interpolate only
+    // bot ids and element tags, never these values; the snapshot
+    // builder additionally omits password-field values by design.)
+    const b = await botPageForRead(botId);
+    const found = await b.page.evaluateHandle(findLoginFieldsInPage);
+    const userProp = await found.getProperty("username");
+    const passProp = await found.getProperty("password");
+    const userEl = userProp.asElement();
+    const passEl = passProp.asElement();
+    if (!passEl) {
+      throw new RpcError(
+        -32006,
+        "NO_LOGIN_FORM",
+        `bot "${botId}"'s page has no visible password field to fill — open the login page first`
+      );
+    }
+    if (!userEl) {
+      throw new RpcError(
+        -32006,
+        "NO_LOGIN_FORM",
+        `bot "${botId}"'s page has a password field but no visible text/email field before it`
+      );
+    }
+    try {
+      // fill() dispatches the same input events as `type`, so
+      // framework-controlled forms (React/Vue) register the values.
+      await userEl.fill(username, { timeout: 10_000 });
+      await passEl.fill(password, { timeout: 10_000 });
+    } catch (e) {
+      throw internal(`fill_login failed: ${String(e).slice(0, 200)}`);
+    }
+    b.usedAt = Date.now();
+    return { filled: true, bot_id: botId, fields: ["username", "password"] };
+  },
+
   async status() {
     const live = [];
     let hot = 0;
@@ -909,6 +1384,8 @@ const handlers = {
         tier: tierOf(b),
         has_page: hasPage,
         used_at_ms: b.usedAt,
+        control_held: controlHeld.get(bot_id) === true,
+        help: helpRequests.get(bot_id) || null,
       };
       const url = (hasPage && safeUrl(b.page)) || lastUrls.get(bot_id);
       if (url) item.last_url = url;
@@ -918,6 +1395,15 @@ const handlers = {
     return {
       bots: live,
       cold_bots: cold,
+      // Help/control state also exists for cold bots (it survives
+      // cooling), so it is surfaced pool-wide, not only per live bot.
+      help_requests: [...helpRequests].map(([bot_id, h]) => ({
+        bot_id,
+        reason: h.reason,
+        since_ms: h.since_ms,
+      })),
+      control_held_bots: [...controlHeld.keys()],
+      downloads: downloadRecords.slice(),
       shards: shards.length,
       caps: { hot: CAPS.hot, warm: CAPS.warm },
       counts: { hot, warm, cold: cold.length, live: live.length },

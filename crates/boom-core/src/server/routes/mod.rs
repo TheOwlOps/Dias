@@ -3,6 +3,7 @@
 
 pub mod bots;
 pub mod approvals;
+pub mod browser;
 pub mod bot_groups;
 pub mod bot_templates;
 pub mod mcp;

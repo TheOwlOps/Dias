@@ -212,6 +212,8 @@ impl ToolRegistry {
         reg.register("browser", browser::BrowserType);
         reg.register("browser", browser::BrowserClose);
         reg.register("browser", browser::BrowserStatus);
+        reg.register("browser", browser::BrowserRequestHelp);
+        reg.register("browser", browser::BrowserFillSavedLogin);
         // Channel operations (Telegram, Discord, Messenger, Slack)
         channels::register_all(&mut reg);
         // Tool discovery LAST: `search_tools` searches a snapshot of
@@ -580,7 +582,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 107);
+        assert_eq!(reg.tool_names().len(), 109);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -672,14 +674,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 107);
+        assert_eq!(defs.len(), 109);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 107);
+        assert_eq!(reg.tool_names().len(), 109);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

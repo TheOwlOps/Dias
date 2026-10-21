@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, X } from "lucide-react";
+import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, Monitor, X } from "lucide-react";
 import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE } from "../lib/api";
 import { PlanCard } from "./PlanCard";
 import type { PlanStep } from "../lib/types";
@@ -11,6 +11,7 @@ import { MessageBubble } from "./MessageParts";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
 import BackendStatus from "./BackendStatus";
+import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
@@ -92,6 +93,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // conversations and restored on return (localStorage `boom.draft.*`).
   const { draft: input, setDraft: setInput, clearDraft } = useDraft(sessionId);
   const [sending, setSending] = useState(false);
+  /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
+  const [browserBotId, setBrowserBotId] = useState<string | null>(null);
   /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
   const [sentPulse, setSentPulse] = useState(false);
   const placeholderIdeas = [
@@ -292,6 +295,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   }, [bots]);
 
   const activeBot: BotInfo | null = bots.find((b) => b.id === activeBotId) ?? null;
+
+  // The browser panel is per-bot: switching bots closes it (its unmount
+  // releases any control hold and stops that bot's screencast stream).
+  useEffect(() => {
+    if (browserBotId !== null && browserBotId !== activeBotId) {
+      setBrowserBotId(null);
+    }
+  }, [browserBotId, activeBotId]);
 
   const switchBot = useCallback(
     async (id: string) => {
@@ -857,7 +868,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   }, [messages]);
 
   return (
-    <section className="chat-view" aria-label={t("chat.chatLabel")}>
+    <section className="chat-view relative" aria-label={t("chat.chatLabel")}>
       {/* Team-chat header: avatar + bot name + Online status.
           No bot-picker dropdown (sidebar owns selection via onBotApi),
           no panel toggle button. */}
@@ -881,7 +892,25 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             </span>
           )}
         </div>
-        <div className="ml-auto flex shrink-0 items-center">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {activeBot && (
+            <button
+              type="button"
+              onClick={() =>
+                setBrowserBotId((cur) => (cur === activeBot.id ? null : activeBot.id))
+              }
+              aria-pressed={browserBotId === activeBot.id}
+              aria-label={t("browserView.title")}
+              title={t("browserView.title")}
+              className={`rounded-lg p-1.5 transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] ${
+                browserBotId === activeBot.id
+                  ? "bg-[var(--surface-2)] text-[var(--text)]"
+                  : "text-[var(--muted)]"
+              }`}
+            >
+              <Monitor className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
           <BackendStatus compact />
         </div>
       </header>
@@ -1125,6 +1154,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           </form>
         </div>
       </div>
+      {browserBotId !== null && activeBot && browserBotId === activeBot.id && (
+        <BrowserViewPanel
+          key={activeBot.id}
+          botId={activeBot.id}
+          botName={activeBot.name}
+          onClose={() => setBrowserBotId(null)}
+        />
+      )}
     </section>
   );
 }

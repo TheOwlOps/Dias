@@ -217,11 +217,23 @@
       "plugins": "Complementos",
       "connections": "Conexiones",
       "combos": "Combos",
-      "approvals": "Aprobaciones"
+      "approvals": "Aprobaciones",
+      "browserLogins": "Inicios de sesión del navegador"
     },
     "title": "Ajustes",
     "noSectionsMatch": "Ninguna sección coincide",
-    "closeSettings": "Cerrar ajustes"
+    "closeSettings": "Cerrar ajustes",
+    "browserLogins": {
+      "title": "Inicios de sesión del navegador",
+      "desc": "Inicios de sesión guardados que un bot puede usar en su propio navegador.",
+      "note": "Los inicios de sesión se guardan cifrados y solo se usan para rellenar el formulario de acceso de ese sitio en el navegador de un bot. Las contraseñas nunca se vuelven a mostrar.",
+      "host": "Host",
+      "hostPlaceholder": "example.com",
+      "username": "Usuario",
+      "password": "Contraseña",
+      "empty": "Aún no hay inicios de sesión guardados.",
+      "error": "Algo salió mal. Inténtalo de nuevo."
+    }
   },
   "sidebar": {
     "createBot": "Crear bot",
@@ -876,5 +888,20 @@
     "allowList": "Permitir siempre (separado por comas, * al final = prefijo)",
     "askList": "Preguntar siempre primero, incluso herramientas seguras (separado por comas)",
     "saved": "Guardado ✓"
+  },
+  "browserView": {
+    "title": "Navegador del bot",
+    "waiting": "Esperando la pantalla del bot…",
+    "takeControl": "Tomar el control",
+    "release": "Devolver el control",
+    "heldByYou": "Estás conduciendo",
+    "heldElsewhere": "Otra persona está controlando este navegador.",
+    "takeHint": "Toma el control para hacer clic y escribir en el navegador del bot.",
+    "helpTitle": "El bot necesita tu ayuda",
+    "controlError": "No se pudo cambiar el control del navegador. Inténtalo de nuevo.",
+    "urlNone": "Ninguna página abierta",
+    "tierHot": "Activo",
+    "tierWarm": "Inactivo",
+    "tierCold": "En reposo"
   }
 }

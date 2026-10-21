@@ -1,0 +1,430 @@
+//! Bot Browser v2 routes: live view, viewer input/control, pool
+//! status, and the saved-login vault.
+//!
+//! Backing machinery: `crate::tools::browser` (the BrowserManager
+//! and the saved-login storage).
+//!
+//! View transport: **SSE**, not WebSocket — axum's `ws` feature
+//! needs `tokio-tungstenite`, which is not in this build's
+//! dependency tree, so the view is a one-way frame stream and
+//! viewer→server messages travel over the companion POST:
+//!
+//! * `GET  /api/browser/view?bot_id=` — SSE stream; each event is
+//!   `event: frame` with data `{"bot_id", "jpeg_base64", "width",
+//!   "height"}`. Connecting issues `view_start` for the bot;
+//!   viewers are refcounted per bot and the last disconnect issues
+//!   `view_stop` (plus a control release if a viewer held it).
+//! * `POST /api/browser/view/input` `{bot_id, type, …}` —
+//!   `type: "input"` forwards the remaining fields to the sidecar's
+//!   `input` method; `type: "take"` / `"release"` map to
+//!   `control_set` held true/false.
+//! * `POST /api/browser/control` `{bot_id, held}` — programmatic
+//!   control parity with the view messages.
+//! * `GET  /api/browser/status` — the sidecar pool status,
+//!   passed through verbatim.
+//! * `GET  /api/browser/logins` → `[{host, username}]` (never
+//!   passwords); `POST /api/browser/logins` `{host, username,
+//!   password}`; `DELETE /api/browser/logins/{host}`.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Mutex, OnceLock};
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive};
+use axum::response::{IntoResponse, Response, Sse};
+use axum::Json;
+use futures_util::{stream::unfold, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::super::state::AppState;
+use super::super::{ApiError, JsonBody};
+use crate::tools::browser as bb;
+
+// ---------------------------------------------------------------------------
+// Viewer bookkeeping (per bot): how many view streams are open, and
+// whether one of them took control (so the last disconnect can
+// release it). Programmatic control via /api/browser/control is NOT
+// tracked here — that caller manages its own hold.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct ViewerEntry {
+    count: usize,
+    viewer_held: bool,
+}
+
+fn viewers() -> &'static Mutex<HashMap<String, ViewerEntry>> {
+    static VIEWERS: OnceLock<Mutex<HashMap<String, ViewerEntry>>> = OnceLock::new();
+    VIEWERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn viewer_join(bot_id: &str) {
+    let mut map = viewers().lock().unwrap();
+    map.entry(bot_id.to_string()).or_default().count += 1;
+}
+
+fn viewer_set_held(bot_id: &str, held: bool) {
+    let mut map = viewers().lock().unwrap();
+    if let Some(entry) = map.get_mut(bot_id) {
+        entry.viewer_held = held;
+    }
+}
+
+/// RAII: leaving decrements the bot's viewer count; the last
+/// viewer out releases viewer-held control and stops the frame
+/// stream (`view_stop`).
+struct ViewerGuard {
+    bot_id: String,
+}
+
+impl Drop for ViewerGuard {
+    fn drop(&mut self) {
+        let (is_last, was_held) = {
+            let mut map = viewers().lock().unwrap();
+            match map.get_mut(&self.bot_id) {
+                Some(entry) => {
+                    entry.count = entry.count.saturating_sub(1);
+                    if entry.count == 0 {
+                        let held = entry.viewer_held;
+                        map.remove(&self.bot_id);
+                        (true, held)
+                    } else {
+                        (false, false)
+                    }
+                }
+                None => (false, false),
+            }
+        };
+        if is_last {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let bot_id = self.bot_id.clone();
+                handle.spawn(async move {
+                    let mgr = bb::manager();
+                    if was_held {
+                        let _ = mgr.set_control(&bot_id, false).await;
+                    }
+                    let _ = mgr.view_stop(&bot_id).await;
+                });
+            }
+        }
+    }
+}
+
+fn upstream(err: crate::tools::ToolError) -> ApiError {
+    ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())
+}
+
+fn body_bot_id(body: &Value) -> Result<String, ApiError> {
+    body.get("bot_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| ApiError::bad_request("bot_id is required"))
+}
+
+// ---------------------------------------------------------------------------
+// Live view (SSE) + viewer input
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct ViewQuery {
+    pub bot_id: Option<String>,
+}
+
+/// `GET /api/browser/view?bot_id=` — SSE stream of `frame` events
+/// for one bot's live view.
+pub async fn view_stream(
+    State(_state): State<AppState>,
+    Query(query): Query<ViewQuery>,
+) -> Result<Response, ApiError> {
+    let bot_id = query
+        .bot_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let mgr = bb::manager();
+    mgr.view_start(&bot_id).await.map_err(upstream)?;
+    viewer_join(&bot_id);
+    let guard = ViewerGuard {
+        bot_id: bot_id.clone(),
+    };
+    let frames = mgr.subscribe_frames(&bot_id);
+    let stream = unfold((frames, guard), |(mut frames, guard)| async move {
+        match frames.next().await {
+            Some(frame) => {
+                let data = json!({
+                    "bot_id": frame.bot_id,
+                    "jpeg_base64": frame.jpeg_base64,
+                    "width": frame.width,
+                    "height": frame.height,
+                })
+                .to_string();
+                let event = Event::default().event("frame").data(data);
+                Some((Ok::<Event, Infallible>(event), (frames, guard)))
+            }
+            None => None,
+        }
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+}
+
+/// `POST /api/browser/view/input` `{bot_id, type, …}` — the
+/// client→server half of the live view (SSE is one-way).
+pub async fn view_input(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let body = Value::Object(body);
+    let bot_id = body_bot_id(&body)?;
+    let ty = body
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("type is required"))?;
+    let mgr = bb::manager();
+    match ty {
+        "input" => {
+            let mut params = body.as_object().cloned().unwrap_or_default();
+            params.remove("type");
+            params.remove("bot_id");
+            mgr.send_input(&bot_id, Value::Object(params))
+                .await
+                .map_err(upstream)?;
+        }
+        "take" => {
+            mgr.set_control(&bot_id, true).await.map_err(upstream)?;
+            viewer_set_held(&bot_id, true);
+        }
+        "release" => {
+            mgr.set_control(&bot_id, false).await.map_err(upstream)?;
+            viewer_set_held(&bot_id, false);
+        }
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown view message type '{other}' (expected input, take or release)"
+            )));
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `POST /api/browser/control` `{bot_id, held}` — programmatic
+/// control, parity with the view's take/release.
+pub async fn control(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let body = Value::Object(body);
+    let bot_id = body_bot_id(&body)?;
+    let held = body
+        .get("held")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ApiError::bad_request("held (boolean) is required"))?;
+    bb::manager()
+        .set_control(&bot_id, held)
+        .await
+        .map_err(upstream)?;
+    Ok(Json(json!({ "ok": true, "bot_id": bot_id, "held": held })))
+}
+
+/// `GET /api/browser/status` — pool status, passed through.
+pub async fn status(State(_state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let status = bb::manager()
+        .call("status", json!({}))
+        .await
+        .map_err(upstream)?;
+    Ok(Json(status))
+}
+
+// ---------------------------------------------------------------------------
+// Saved logins — passwords go in, never come out.
+// ---------------------------------------------------------------------------
+
+/// `GET /api/browser/logins` → `[{host, username}]`.
+pub async fn list_logins(State(_state): State<AppState>) -> Json<Value> {
+    Json(Value::Array(bb::list_saved_logins()))
+}
+
+/// `POST /api/browser/logins` `{host, username, password}`.
+pub async fn save_login(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let body = Value::Object(body);
+    let field = |name: &str| -> Result<String, ApiError> {
+        body.get(name)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| ApiError::bad_request(format!("{name} is required")))
+    };
+    let host_raw = field("host")?;
+    if bb::normalize_host(&host_raw).is_none() {
+        return Err(ApiError::bad_request(format!("invalid host: {host_raw:?}")));
+    }
+    let username = field("username")?;
+    let password = field("password")?;
+    if username.trim().is_empty() || password.is_empty() {
+        return Err(ApiError::bad_request(
+            "username and password must not be empty",
+        ));
+    }
+    let (host, username) = bb::save_saved_login(&host_raw, &username, &password)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "ok": true, "host": host, "username": username })))
+}
+
+/// `DELETE /api/browser/logins/{host}` — idempotent.
+pub async fn delete_login(
+    State(_state): State<AppState>,
+    Path(host): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let removed = bb::delete_saved_login(&host)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({
+        "ok": true,
+        "host": removed.unwrap_or_else(|| host.trim().to_lowercase()),
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    const TEST_TOKEN: &str = "browser-routes-test-token";
+
+    /// RAII guard pointing `$BOOM_HOME` at a fresh temp dir (the
+    /// logins index + secret-store fallback live under it).
+    static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TempHome {
+        _dir: tempfile::TempDir,
+        prev: Option<String>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    fn temp_home() -> TempHome {
+        let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        TempHome {
+            _dir: dir,
+            prev,
+            _guard: guard,
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    fn test_router() -> axum::Router {
+        crate::server::router_with_token(
+            AppState::with_defaults(),
+            TEST_TOKEN.to_string(),
+        )
+    }
+
+    async fn call(
+        router: axum::Router,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> (StatusCode, String) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {TEST_TOKEN}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    #[tokio::test]
+    async fn logins_crud_roundtrip_and_password_never_leaks() {
+        let _home = temp_home();
+        let router = test_router();
+        // Create — host arrives unnormalized on purpose.
+        let (status, body) = call(
+            router.clone(),
+            "POST",
+            "/api/browser/logins",
+            r#"{"host": "HTTPS://Example.COM:8443/login", "username": "alice", "password": "s3cret-value"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["host"], "example.com");
+        assert_eq!(v["username"], "alice");
+        assert!(!body.contains("s3cret-value"), "POST response leaked the password");
+        // List — host + username only, never the password.
+        let (status, body) = call(router.clone(), "GET", "/api/browser/logins", "").await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let arr = v.as_array().expect("logins list is an array");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["host"], "example.com");
+        assert_eq!(arr[0]["username"], "alice");
+        assert!(
+            !body.contains("s3cret-value"),
+            "GET /api/browser/logins leaked the password: {body}"
+        );
+        // Missing password → 400.
+        let (status, _body) = call(
+            router.clone(),
+            "POST",
+            "/api/browser/logins",
+            r#"{"host": "other.com", "username": "bob"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Delete → listing empties; deleting again stays 200.
+        let (status, _body) =
+            call(router.clone(), "DELETE", "/api/browser/logins/example.com", "").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = call(router.clone(), "GET", "/api/browser/logins", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!([]));
+        let (status, _body) =
+            call(router, "DELETE", "/api/browser/logins/example.com", "").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn view_input_rejects_unknown_types_before_the_sidecar() {
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/browser/view/input",
+            r#"{"bot_id": "b1", "type": "bogus"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("unknown view message type"), "body: {body}");
+        // bot_id is required too.
+        let (status, _body) = call(
+            test_router(),
+            "POST",
+            "/api/browser/view/input",
+            r#"{"type": "take"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

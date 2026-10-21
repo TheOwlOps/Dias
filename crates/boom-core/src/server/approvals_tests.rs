@@ -121,3 +121,18 @@ fn deny_drops_the_request_without_a_grant() {
     assert!(gate_check_at(&path, tool, &args).is_err());
     assert!(matches!(decide("appr_nope", "deny"), DecideOutcome::NotFound));
 }
+
+#[test]
+fn browser_fill_saved_login_is_consequential() {
+    // Spending a vault-stored password into a web form is gated by
+    // exact name (it matches no prefix/suffix class).
+    let path = temp_rules("browserfill");
+    let _ = std::fs::remove_file(&path);
+    write_rules(&path, &ApprovalRules::default());
+    let err = gate_check_at(&path, "browser_fill_saved_login", &json!({"host": "x.example"}))
+        .unwrap_err();
+    assert!(err.contains("approval required"), "got: {err}");
+    // The read-only sibling browser tools are NOT gated.
+    assert!(gate_check_at(&path, "browser_status", &json!({})).is_ok());
+    assert!(gate_check_at(&path, "browser_snapshot", &json!({})).is_ok());
+}

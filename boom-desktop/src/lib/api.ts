@@ -949,3 +949,126 @@ export function getDataDir(): Promise<string> {
     return v.data_dir;
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Bot Browser v2: pool status, live-view input/control, saved logins  */
+/* ------------------------------------------------------------------ */
+
+/** One bot's entry in the browser pool status (sidecar shape, read defensively). */
+export interface BrowserBotStatus {
+  bot_id: string;
+  /** Pool tier: "hot" (page open), "warm" (context alive, no page), or a future value. */
+  tier: string;
+  has_page: boolean;
+  last_url?: string;
+  /** True while a human holds the controls for this bot. */
+  control_held?: boolean;
+  /** Pending help request (e.g. a login wall or 2FA the bot cannot pass alone). */
+  help?: { reason: string; since_ms: number } | null;
+}
+
+/** Verbatim sidecar pool status; fields beyond `bots` are optional by contract. */
+export interface BrowserPoolStatus {
+  bots: BrowserBotStatus[];
+  cold_bots?: unknown;
+  shards?: number;
+  caps?: Record<string, unknown>;
+  counts?: Record<string, unknown>;
+  downloads?: unknown;
+  help_requests?: unknown;
+  control_held_bots?: unknown;
+}
+
+function parseBrowserStatus(v: unknown): BrowserPoolStatus {
+  if (!isRecord(v)) return { bots: [] };
+  const bots: BrowserBotStatus[] = [];
+  if (Array.isArray(v.bots)) {
+    for (const raw of v.bots) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      const help =
+        isRecord(raw.help) && typeof raw.help.reason === 'string'
+          ? {
+              reason: raw.help.reason,
+              since_ms: typeof raw.help.since_ms === 'number' ? raw.help.since_ms : 0,
+            }
+          : null;
+      bots.push({
+        bot_id: raw.bot_id,
+        tier: typeof raw.tier === 'string' ? raw.tier : 'unknown',
+        has_page: raw.has_page === true,
+        ...(typeof raw.last_url === 'string' ? { last_url: raw.last_url } : {}),
+        ...(typeof raw.control_held === 'boolean' ? { control_held: raw.control_held } : {}),
+        help,
+      });
+    }
+  }
+  return {
+    bots,
+    ...(v.cold_bots !== undefined ? { cold_bots: v.cold_bots } : {}),
+    ...(typeof v.shards === 'number' ? { shards: v.shards } : {}),
+    ...(isRecord(v.caps) ? { caps: v.caps } : {}),
+    ...(isRecord(v.counts) ? { counts: v.counts } : {}),
+    ...(v.downloads !== undefined ? { downloads: v.downloads } : {}),
+    ...(v.help_requests !== undefined ? { help_requests: v.help_requests } : {}),
+    ...(v.control_held_bots !== undefined ? { control_held_bots: v.control_held_bots } : {}),
+  };
+}
+
+/** GET /api/browser/status — the sidecar pool status, verbatim. */
+export function getBrowserStatus(): Promise<BrowserPoolStatus> {
+  return getJson('/api/browser/status', parseBrowserStatus);
+}
+
+/** SSE URL for one bot's live browser frames (`event: frame`, JSON data). */
+export function browserViewUrl(botId: string): string {
+  return `${API_BASE}/api/browser/view?bot_id=${encodeURIComponent(botId)}`;
+}
+
+/** Pointer/keyboard/takeover messages accepted by POST /api/browser/view/input. */
+export type BrowserViewInput =
+  | {
+      bot_id: string;
+      type: 'input';
+      kind: 'mouse';
+      action: 'down' | 'up' | 'move' | 'wheel';
+      x: number;
+      y: number;
+      button?: string;
+      deltaX?: number;
+      deltaY?: number;
+    }
+  | { bot_id: string; type: 'input'; kind: 'key'; key: string; text?: string }
+  | { bot_id: string; type: 'take' }
+  | { bot_id: string; type: 'release' };
+
+/** POST /api/browser/view/input — one viewer input or control message. */
+export function postBrowserViewInput(input: BrowserViewInput): Promise<void> {
+  return sendJson('POST', '/api/browser/view/input', (v) => parseOkFlag(v, 'POST /api/browser/view/input'), input);
+}
+
+/** A saved site login as the API exposes it — passwords are never returned. */
+export interface BrowserLogin {
+  host: string;
+  username: string;
+}
+
+/** GET /api/browser/logins — saved site logins (host + username only). */
+export function listBrowserLogins(): Promise<BrowserLogin[]> {
+  return getJson('/api/browser/logins', (v) => {
+    if (!Array.isArray(v)) throw new Error('malformed response: /api/browser/logins');
+    return v.filter(isRecord).map((e) => ({
+      host: reqString(e.host, 'login.host'),
+      username: reqString(e.username, 'login.username'),
+    }));
+  });
+}
+
+/** POST /api/browser/logins — save (or replace) one site login. */
+export function saveBrowserLogin(host: string, username: string, password: string): Promise<void> {
+  return sendJson('POST', '/api/browser/logins', (v) => parseOkFlag(v, 'POST /api/browser/logins'), { host, username, password });
+}
+
+/** DELETE /api/browser/logins/{host} — forget one saved site login. */
+export function deleteBrowserLogin(host: string): Promise<void> {
+  return sendJson('DELETE', `/api/browser/logins/${encodeURIComponent(host)}`, (v) => parseOkFlag(v, 'DELETE /api/browser/logins'));
+}

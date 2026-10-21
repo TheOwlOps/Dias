@@ -217,11 +217,23 @@
       "plugins": "プラグイン",
       "connections": "接続",
       "combos": "コンボ",
-      "approvals": "承認"
+      "approvals": "承認",
+      "browserLogins": "ブラウザログイン"
     },
     "title": "設定",
     "noSectionsMatch": "一致するセクションがありません",
-    "closeSettings": "設定を閉じる"
+    "closeSettings": "設定を閉じる",
+    "browserLogins": {
+      "title": "ブラウザログイン",
+      "desc": "ボットが自分のブラウザで使える、保存済みのサイトログイン。",
+      "note": "ログイン情報は暗号化して保存され、ボットのブラウザでそのサイトのログインフォームに入力するためだけに使われます。パスワードは二度と表示されません。",
+      "host": "ホスト",
+      "hostPlaceholder": "example.com",
+      "username": "ユーザー名",
+      "password": "パスワード",
+      "empty": "保存されたログインはまだありません。",
+      "error": "エラーが発生しました。もう一度お試しください。"
+    }
   },
   "sidebar": {
     "createBot": "ボットを作成",
@@ -876,5 +888,20 @@
     "allowList": "常に許可（カンマ区切り、末尾の * はプレフィックス）",
     "askList": "安全なツールでも常に確認（カンマ区切り）",
     "saved": "保存しました ✓"
+  },
+  "browserView": {
+    "title": "ボットのブラウザ",
+    "waiting": "ボットの画面を待っています…",
+    "takeControl": "操作を引き継ぐ",
+    "release": "操作を戻す",
+    "heldByYou": "あなたが操作中です",
+    "heldElsewhere": "このブラウザは他の人が操作中です。",
+    "takeHint": "操作を引き継ぐと、ボットのブラウザでクリックや入力ができます。",
+    "helpTitle": "ボットが助けを求めています",
+    "controlError": "ブラウザの操作権を変更できませんでした。もう一度お試しください。",
+    "urlNone": "開いているページはありません",
+    "tierHot": "アクティブ",
+    "tierWarm": "待機中",
+    "tierCold": "スリープ中"
   }
 }
