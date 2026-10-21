@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   Crown,
+  ImagePlus,
   MessageSquareReply,
   RefreshCw,
   SendHorizonal,
@@ -86,6 +87,40 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const { draft: input, setDraft: setInput, clearDraft } = useDraft(`group:${groupId}`);
   const [fromBotId, setFromBotId] = useState("");
   const [sending, setSending] = useState(false);
+  // Image attachments for the next group message: member bots receive
+  // them in their turns (backend validates + forwards), and the local
+  // bubble renders them from the data URLs.
+  const [attachments, setAttachments] = useState<
+    { id: string; name: string; mime: string; dataUrl: string }[]
+  >([]);
+  const attachInputRef = useRef<HTMLInputElement>(null);
+  const addImageFiles = useCallback(
+    (files: File[]) => {
+      const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) continue;
+        if (file.size > MAX_IMAGE_BYTES) {
+          setSendError(t("composer.imageTooLarge"));
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          setAttachments((prev) => {
+            if (prev.length >= 4) {
+              setSendError(t("composer.tooManyImages"));
+              return prev;
+            }
+            return [
+              ...prev,
+              { id: uid(), name: file.name, mime: file.type, dataUrl: String(reader.result) },
+            ];
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+    },
+    [t],
+  );
   /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
   const [sentPulse, setSentPulse] = useState(false);
   const placeholderIdeas = [
@@ -187,7 +222,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
   const send = useCallback(async () => {
     const text = input.trim();
-    if (!text || sending) return;
+    if ((!text && attachments.length === 0) || sending) return;
+    const sentAttachments = attachments;
     setSendError(null);
 
     // Slash commands are handled locally, never sent to the bots.
@@ -238,8 +274,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       text: fullText,
       created_at: nowIso,
       reactions: [],
+      images:
+        sentAttachments.length > 0 ? sentAttachments.map((a) => a.dataUrl) : undefined,
     };
     setMessages((prev) => [...prev, userEntry]);
+    setAttachments([]);
     clearDraft();
     setReplyTo(null);
     if (inputRef.current) autoresize(inputRef.current);
@@ -327,6 +366,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         fullText,
         fromBotId || undefined,
         onStatus,
+        sentAttachments.length > 0
+          ? sentAttachments.map((a) => ({
+              mime: a.mime,
+              data_base64: a.dataUrl.split(",")[1] ?? "",
+            }))
+          : undefined,
       );
       if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
       setStreamBots([]);
@@ -374,7 +419,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       setSending(false);
       setReplyingNames([]);
     }
-  }, [input, sending, groupId, fromBotId, botById, members, replyTo, autoresize, onChanged, t, clearDraft]);
+  }, [input, sending, groupId, fromBotId, botById, members, replyTo, autoresize, onChanged, t, clearDraft, attachments]);
 
   // `/` global shortcut → focus the composer (via boom:focus-composer).
   useEffect(() => {
@@ -543,7 +588,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     inputRef.current?.focus();
   }, []);
 
-  const canSend = !sending && input.trim().length > 0;
+  const canSend = !sending && (input.trim().length > 0 || attachments.length > 0);
 
   return (
     <section className="chat-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
@@ -759,6 +804,18 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   </div>
                   <div className="tc-msg-body">
                     <GroupMessageBody text={m.text} members={members} />
+                    {m.images && m.images.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {m.images.map((src, i) => (
+                          <img
+                            key={i}
+                            src={src}
+                            alt=""
+                            className="max-h-48 rounded-lg border border-[var(--border)]"
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
                   {m.reactions.length > 0 && (
                     <div className="tc-reactions" aria-label={t("group.reactions")}>
@@ -890,6 +947,26 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             </button>
           </div>
         )}
+      {attachments.length > 0 && (
+        <div className="gc-attachments">
+          {attachments.map((a) => (
+            <span key={a.id} className="gc-attachment">
+              <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+              <span className="gc-attachment-name">{a.name}</span>
+              <button
+                type="button"
+                className="gc-attachment-remove"
+                aria-label={a.name}
+                onClick={() =>
+                  setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                }
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <form
         className={`tc-composer${sentPulse ? " gc-sent" : ""}`}
         onSubmit={(e) => {
@@ -897,6 +974,27 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           void send();
         }}
       >
+        <input
+          ref={attachInputRef}
+          type="file"
+          className="hidden"
+          multiple
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            if (files.length > 0) addImageFiles(files);
+          }}
+        />
+        <button
+          type="button"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          aria-label={t("composer.addFile")}
+          title={t("composer.addFile")}
+          onClick={() => attachInputRef.current?.click()}
+        >
+          <ImagePlus size={18} aria-hidden="true" />
+        </button>
         {members.length > 0 && (
           <select
             value={fromBotId}

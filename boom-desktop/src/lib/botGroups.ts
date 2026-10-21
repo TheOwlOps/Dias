@@ -37,6 +37,8 @@ export interface GroupMessage {
   text: string;
   created_at: string;
   reactions: MessageReaction[];
+  /** Attached images as data URLs (local echo of a just-sent message). */
+  images?: string[];
 }
 
 /** One emoji reaction aggregate on a group message. */
@@ -301,11 +303,15 @@ export async function apiMessageGroupStream(
   text: string,
   fromBotId: string | undefined,
   onStatus: (s: GroupStreamStatus) => void,
+  images?: { mime: string; data_base64: string }[],
 ): Promise<GroupMessageResult> {
+  const payload: Record<string, unknown> = { text };
+  if (fromBotId) payload.from_bot_id = fromBotId;
+  if (images && images.length > 0) payload.images = images;
   const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify(fromBotId ? { text, from_bot_id: fromBotId } : { text }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const body = await parseJsonBody(res, "POST /api/bot-groups/:id/message");
