@@ -44,6 +44,91 @@ fn prompt_block_lists_newest_first_and_caps() {
     let _ = std::fs::remove_file(&path);
 }
 
+fn fact(id: &str, text: &str, created_at: i64) -> MemoryFact {
+    MemoryFact {
+        id: id.to_string(),
+        text: text.to_string(),
+        created_at,
+    }
+}
+
+#[test]
+fn rank_matches_scattered_tokens_where_substring_fails() {
+    // The old substring filter required the whole query string inside
+    // one fact; here the query words are scattered across the fact.
+    let facts = vec![
+        fact("a", "User drinks coffee every morning, always black, never with sugar", 100),
+        fact("b", "User likes green tea in the evening", 200),
+    ];
+    let ranked = rank_facts(&facts, "black coffee sugar");
+    assert_eq!(ranked.len(), 1);
+    assert_eq!(ranked[0].fact.id, "a");
+    assert!(ranked[0].score > 0.99, "all tokens matched: {}", ranked[0].score);
+}
+
+#[test]
+fn rank_orders_by_overlap_then_recency() {
+    let facts = vec![
+        fact("full", "coffee black sugar morning ritual", 100),
+        fact("one", "coffee with steamed milk", 300),
+        fact("two", "black tea and coffee cake", 200),
+    ];
+    let ranked = rank_facts(&facts, "coffee black sugar");
+    let ids: Vec<&str> = ranked.iter().map(|s| s.fact.id.as_str()).collect();
+    // More overlap wins over recency: 3 tokens > 2 tokens > 1 token.
+    assert_eq!(ids, ["full", "two", "one"]);
+    assert!(ranked[0].score > ranked[1].score);
+    assert!(ranked[1].score > ranked[2].score);
+    // Equal overlap: newest first.
+    let tied = vec![
+        fact("old", "morning coffee", 100),
+        fact("new", "evening coffee", 200),
+    ];
+    let ranked = rank_facts(&tied, "coffee");
+    assert_eq!(ranked.len(), 2);
+    assert!((ranked[0].score - ranked[1].score).abs() < 1e-9);
+    assert_eq!(ranked[0].fact.id, "new");
+}
+
+#[test]
+fn rank_phrase_hit_beats_scattered_tokens() {
+    let facts = vec![
+        fact("scattered", "coffee first, then black bread", 200),
+        fact("phrase", "black coffee", 100),
+    ];
+    let ranked = rank_facts(&facts, "black coffee");
+    assert_eq!(ranked.len(), 2);
+    // Same token overlap; the exact phrase wins despite being older.
+    assert_eq!(ranked[0].fact.id, "phrase");
+    assert!(ranked[0].score > ranked[1].score);
+}
+
+#[test]
+fn rank_folds_vietnamese_diacritics_both_ways() {
+    // Diacritic folding IS handled (see fold_char): an undiacritized
+    // query matches diacritized facts and vice versa.
+    let facts = vec![
+        fact("vn", "Sơn thích cà phê đen không đường", 100),
+        fact("en", "User answers email in the morning", 200),
+    ];
+    let ranked = rank_facts(&facts, "ca phe den");
+    assert_eq!(ranked.len(), 1);
+    assert_eq!(ranked[0].fact.id, "vn");
+    // Reverse direction: diacritized query, plain fact text.
+    let facts = vec![fact("plain", "User uong ca phe moi sang", 100)];
+    let ranked = rank_facts(&facts, "cà phê");
+    assert_eq!(ranked.len(), 1);
+    assert_eq!(ranked[0].fact.id, "plain");
+}
+
+#[test]
+fn rank_returns_empty_when_nothing_matches() {
+    let facts = vec![fact("a", "User prefers dark mode", 100)];
+    assert!(rank_facts(&facts, "helicopter maintenance").is_empty());
+    assert!(rank_facts(&facts, "").is_empty());
+    assert!(rank_facts(&[], "dark mode").is_empty());
+}
+
 #[test]
 fn rejects_empty_and_overlong_facts() {
     let path = temp_path("reject");

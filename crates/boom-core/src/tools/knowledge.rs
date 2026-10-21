@@ -2,17 +2,18 @@
 //! search them forever.
 //!
 //! `ingest_knowledge` reads a file or a whole folder (Markdown, text,
-//! CSV/JSON/YAML, and DOCX are extracted locally — no upload anywhere),
-//! splits the text into overlapping chunks, and indexes them in a
-//! dedicated SQLite database (`$BOOM_HOME/knowledge.db`) with an FTS5
-//! full-text index. `search_knowledge` answers with BM25-ranked excerpts
-//! plus the document title and source path, so a bot can ground answers
-//! in the user's own documents and cite them.
+//! CSV/JSON/YAML, DOCX and PDF are extracted locally — no upload
+//! anywhere), splits the text into overlapping chunks, and indexes
+//! them in a dedicated SQLite database (`$BOOM_HOME/knowledge.db`)
+//! with an FTS5 full-text index. `search_knowledge` answers with
+//! BM25-ranked excerpts plus the document title and source path, so
+//! a bot can ground answers in the user's own documents and cite them.
 //!
 //! v1 scope, honestly: one shared knowledge base for all bots (no
-//! per-bot collections yet), and PDF text extraction is NOT supported
-//! (PDFs are reported as skipped during ingest, never silently
-//! half-read). The FTS5 index uses the trigram tokenizer, which works
+//! per-bot collections yet). PDF support reads the embedded text
+//! layer only: scanned/image-only PDFs (no text layer to read) and
+//! encrypted PDFs are reported as skipped during ingest, never
+//! silently half-read. The FTS5 index uses the trigram tokenizer, which works
 //! for scripts without word spaces (Chinese, Japanese) as well as
 //! space-separated ones; Vietnamese diacritics stay significant, so
 //! search with the wording (and diacritics) the documents themselves
@@ -250,6 +251,71 @@ pub(crate) fn docx_to_text(bytes: &[u8]) -> Result<String, ToolError> {
     Ok(xml_to_text(&xml))
 }
 
+/// Per-page cap on decompressed content when reading PDFs: the files
+/// are the user's own, but a damaged or hostile "zip bomb in a PDF"
+/// must not inflate without bound in memory.
+const MAX_PDF_PAGE_CONTENT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Extract plain text from a PDF's bytes via the pure-Rust `lopdf`
+/// parser, page by page; pages are joined with a blank line so the
+/// chunker sees a paragraph break at each page boundary.
+///
+/// Honest limits: this reads the PDF's embedded *text layer*.
+/// Scanned or image-only PDFs have no text layer and are reported as
+/// having no extractable text (OCR is not implemented); encrypted
+/// PDFs are skipped with that reason rather than failing the ingest.
+/// Extraction follows content-stream order, so multi-column layouts
+/// can interleave, and fonts with exotic encodings may lose glyphs.
+pub(crate) fn pdf_to_text(bytes: &[u8]) -> Result<String, ToolError> {
+    let doc = lopdf::Document::load_mem(bytes).map_err(|e| {
+        let msg = e.to_string();
+        let lower = msg.to_lowercase();
+        if lower.contains("encrypt") || lower.contains("password") {
+            ToolError::Other(
+                "PDF is encrypted (password-protected) and cannot be read".to_string(),
+            )
+        } else {
+            ToolError::Other(format!("PDF could not be read: {msg}"))
+        }
+    })?;
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    if pages.is_empty() {
+        return Err(ToolError::Other("PDF has no pages".to_string()));
+    }
+    let chunks = doc.extract_text_chunks_with_limit(&pages, MAX_PDF_PAGE_CONTENT_BYTES);
+    let mut page_texts: Vec<String> = Vec::new();
+    let mut failed_pages = 0usize;
+    for chunk in chunks {
+        match chunk {
+            Ok(t) => {
+                let t = t.trim();
+                if !t.is_empty() {
+                    page_texts.push(t.to_string());
+                }
+            }
+            Err(_) => failed_pages += 1,
+        }
+    }
+    if page_texts.is_empty() {
+        if failed_pages > 0 && doc.is_encrypted() {
+            return Err(ToolError::Other(
+                "PDF is encrypted (password-protected) and cannot be read".to_string(),
+            ));
+        }
+        if failed_pages == pages.len() {
+            return Err(ToolError::Other(
+                "PDF text could not be extracted from any page".to_string(),
+            ));
+        }
+        return Err(ToolError::Other(
+            "no extractable text (the PDF has no text layer — scanned/image-only \
+             PDFs need OCR, which is not supported)"
+                .to_string(),
+        ));
+    }
+    Ok(page_texts.join("\n\n"))
+}
+
 fn xml_to_text(xml: &str) -> String {
     let with_breaks = xml.replace("</w:p>", "\n");
     let mut out = String::new();
@@ -282,7 +348,8 @@ fn extract_file_text(path: &Path) -> Result<String, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("read failed: {e}"))?;
         docx_to_text(&bytes).map_err(|e| e.to_string())?
     } else if ext == "pdf" {
-        return Err("PDF text extraction is not supported yet".to_string());
+        let bytes = std::fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+        pdf_to_text(&bytes).map_err(|e| e.to_string())?
     } else {
         return Err(format!("unsupported file type '.{ext}'"));
     };
@@ -518,8 +585,10 @@ impl Tool for IngestKnowledge {
     }
     fn description(&self) -> &str {
         "Ingest a document file or a whole folder into the shared knowledge base so it can be \
-         searched later with `search_knowledge`. Supported: Markdown, plain text, CSV, JSON, YAML \
-         and DOCX (extracted locally). PDFs are NOT supported yet and are reported as skipped. \
+         searched later with `search_knowledge`. Supported: Markdown, plain text, CSV, JSON, YAML, \
+         DOCX and PDF (extracted locally; a PDF contributes its embedded text layer — \
+         scanned/image-only PDFs have no text layer and are reported as skipped, as are \
+         password-protected PDFs). \
          Re-ingesting the same path replaces the old copy. Use when the user asks to 'load', \
          'index' or 'remember' documents for future questions — not for reading one file once \
          (use the file tools for that)."
@@ -686,6 +755,94 @@ mod tests {
         assert_eq!(fts_query("项目代号"), "\"项目代号\"");
     }
 
+    /// Build a tiny valid PDF in memory with lopdf: one page per
+    /// entry of `pages`, each holding its lines as Tj text in Courier.
+    fn sample_pdf_bytes(pages: &[&[&str]]) -> Vec<u8> {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{dictionary, Document, Object, Stream};
+
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Courier",
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        });
+        let mut kids = Vec::new();
+        for lines in pages {
+            let mut ops = vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 14.into()]),
+                Operation::new("Td", vec![40.into(), 800.into()]),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                if i > 0 {
+                    ops.push(Operation::new("Td", vec![0.into(), (-20).into()]));
+                }
+                ops.push(Operation::new("Tj", vec![Object::string_literal(*line)]));
+            }
+            ops.push(Operation::new("ET", vec![]));
+            let content = Content { operations: ops };
+            let content_id =
+                doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "Contents" => content_id,
+            });
+            kids.push(page_id.into());
+        }
+        let pages_dict = dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => pages.len() as i64,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn pdf_to_text_reads_generated_pdf() {
+        let bytes = sample_pdf_bytes(&[
+            &["Quartz memo page one", "The password is ZEPHYR-5 banana"],
+            &["Second page about lederhosen"],
+        ]);
+        let text = pdf_to_text(&bytes).unwrap();
+        assert!(text.contains("Quartz memo page one"), "got: {text}");
+        assert!(text.contains("ZEPHYR-5 banana"), "got: {text}");
+        assert!(text.contains("Second page about lederhosen"), "got: {text}");
+    }
+
+    #[test]
+    fn pdf_to_text_rejects_pdf_without_text_layer() {
+        // A page whose content stream draws nothing stands in for a
+        // scanned/image-only PDF: no text layer to extract.
+        let bytes = sample_pdf_bytes(&[&[]]);
+        let err = pdf_to_text(&bytes).unwrap_err();
+        assert!(
+            err.to_string().contains("no extractable text"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn pdf_to_text_rejects_non_pdf_bytes() {
+        let err = pdf_to_text(b"%PDF-1.4 fake").unwrap_err();
+        assert!(err.to_string().contains("PDF"), "got: {err}");
+    }
+
     #[test]
     fn ingest_search_delete_roundtrip() {
         let _g = KB_LOCK.lock().unwrap();
@@ -702,29 +859,70 @@ mod tests {
             "# Ghi chú vàng\n\nGiá vàng SJC mua vào là 141 triệu đồng mỗi lượng theo ghi chú nội bộ ZEPHYR-42.\n",
         )
         .unwrap();
-        std::fs::write(docs_dir.join("skip.pdf"), "%PDF-1.4 fake").unwrap();
+        std::fs::write(
+            docs_dir.join("report.pdf"),
+            sample_pdf_bytes(&[&[
+                "Banana pricing ledger",
+                "Internal memo PDFMEMO-9: bananas cost 42 credits per crate.",
+            ]]),
+        )
+        .unwrap();
 
         let report = ingest_path(&docs_dir.to_string_lossy()).unwrap();
-        assert_eq!(report.ingested.len(), 1);
-        assert_eq!(report.skipped.len(), 1);
-        assert!(report.skipped[0].reason.contains("PDF"));
+        assert_eq!(report.ingested.len(), 2);
+        assert_eq!(report.skipped.len(), 0);
 
         let docs = list_knowledge().unwrap();
-        assert_eq!(docs.len(), 1);
-        assert_eq!(docs[0].title, "Ghi chú vàng");
+        assert_eq!(docs.len(), 2);
+        assert!(docs.iter().any(|d| d.title == "Ghi chú vàng"));
+        let pdf_doc = docs
+            .iter()
+            .find(|d| d.source.ends_with("report.pdf"))
+            .expect("pdf doc listed");
+        assert!(pdf_doc.title.contains("Banana"), "title: {}", pdf_doc.title);
 
         let hits = search_knowledge("vàng SJC ZEPHYR-42", 5).unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].excerpt.contains("141"));
 
+        // The PDF's text layer is searchable too.
+        let pdf_hits = search_knowledge("banana pricing PDFMEMO-9", 5).unwrap();
+        assert_eq!(pdf_hits.len(), 1);
+        assert!(pdf_hits[0].excerpt.contains("banana"));
+        assert!(pdf_hits[0].source.ends_with("report.pdf"));
+
         // Re-ingest replaces, never duplicates.
         let report2 = ingest_path(&docs_dir.to_string_lossy()).unwrap();
-        assert_eq!(report2.ingested.len(), 1);
-        assert_eq!(list_knowledge().unwrap().len(), 1);
+        assert_eq!(report2.ingested.len(), 2);
+        assert_eq!(list_knowledge().unwrap().len(), 2);
 
-        assert!(delete_knowledge_doc(docs[0].id).unwrap());
+        for d in list_knowledge().unwrap() {
+            assert!(delete_knowledge_doc(d.id).unwrap());
+        }
         assert!(list_knowledge().unwrap().is_empty());
         assert!(search_knowledge("vàng", 5).unwrap().is_empty());
+        assert!(search_knowledge("banana", 5).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ingest_skips_corrupt_pdf_with_reason() {
+        let _g = KB_LOCK.lock().unwrap();
+        let home = std::env::temp_dir().join(format!("boom-kb-pdfskip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: serialized by KB_LOCK within this module.
+        unsafe { std::env::set_var("BOOM_HOME", &home) };
+
+        let docs_dir = home.join("docs");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(docs_dir.join("bad.pdf"), "%PDF-1.4 fake").unwrap();
+
+        let report = ingest_path(&docs_dir.to_string_lossy()).unwrap();
+        assert_eq!(report.ingested.len(), 0);
+        assert_eq!(report.skipped.len(), 1);
+        assert!(report.skipped[0].reason.contains("PDF"));
 
         let _ = std::fs::remove_dir_all(&home);
     }

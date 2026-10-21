@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use super::{opt_bool, opt_str, opt_u64, req_str, schema_of, Tool, ToolError};
+use crate::server::state::boom_home_dir;
 
 /// Allowed root for all file operations.
 pub(crate) fn tools_root() -> PathBuf {
@@ -421,8 +422,84 @@ impl Tool for FileInfo {
 }
 
 // ---------------------------------------------------------------------------
-// file_delete
+// file_delete — trash by default (recoverable), permanent on request
 // ---------------------------------------------------------------------------
+
+/// Trash area for recoverable deletes: `$BOOM_HOME/trash` (same home
+/// resolution as the other tools: `boom_home_dir()`).
+fn trash_dir() -> PathBuf {
+    boom_home_dir().join("trash")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Pick a free name inside the trash dir: `<unix ts>-<original name>`,
+/// with a `-2`, `-3`, ... suffix while the name is already taken.
+fn unique_trash_name(trash: &Path, file_name: &str, ts: u64) -> String {
+    let base = format!("{ts}-{file_name}");
+    if !trash.join(&base).exists() {
+        return base;
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if !trash.join(&candidate).exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Move `src` to `dst`. A plain rename is tried first; when it fails
+/// (the expected case is EXDEV — the trash under `$BOOM_HOME` can live
+/// on a different filesystem than the tool root) fall back to
+/// copy-then-remove. Returns how the move happened: "rename" or "copy".
+fn move_path(src: &Path, dst: &Path, is_dir: bool) -> Result<&'static str, ToolError> {
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok("rename");
+    }
+    if is_dir {
+        copy_dir_all(src, dst)?;
+        std::fs::remove_dir_all(src).map_err(ToolError::Io)?;
+    } else {
+        std::fs::copy(src, dst).map_err(ToolError::Io)?;
+        std::fs::remove_file(src).map_err(ToolError::Io)?;
+    }
+    Ok("copy")
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), ToolError> {
+    std::fs::create_dir_all(dst).map_err(ToolError::Io)?;
+    for entry in std::fs::read_dir(src).map_err(ToolError::Io)? {
+        let entry = entry.map_err(ToolError::Io)?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().map_err(ToolError::Io)?.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(ToolError::Io)?;
+        }
+    }
+    Ok(())
+}
+
+/// Append one JSON line describing a trashed item to
+/// `$BOOM_HOME/trash/manifest.jsonl` — enough to find and restore it.
+fn append_trash_manifest(trash: &Path, entry: &Value) -> Result<(), ToolError> {
+    use std::io::Write;
+    let mut fh = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(trash.join("manifest.jsonl"))
+        .map_err(ToolError::Io)?;
+    writeln!(fh, "{entry}").map_err(ToolError::Io)?;
+    Ok(())
+}
 
 pub struct FileDelete;
 #[async_trait]
@@ -431,9 +508,12 @@ impl Tool for FileDelete {
         "file_delete"
     }
     fn description(&self) -> &str {
-        "Delete a file from disk. Directories require recursive=true. \
+        "Delete a file or directory. By default the target is moved into \
+         $BOOM_HOME/trash (and logged in trash/manifest.jsonl) so it can be recovered; \
+         pass permanent=true to erase it from disk irreversibly instead. \
+         Directories require recursive=true. \
          Use only when the user explicitly asked to remove something, or to clean up temp files you created. \
-         Do NOT use speculatively -- deletion is irreversible. When unsure, ask first. \
+         Do NOT use speculatively. When unsure, ask first. \
          `path` is required."
     }
     fn schema(&self) -> Value {
@@ -441,6 +521,7 @@ impl Tool for FileDelete {
             &[
                 ("path", "string", "Path to delete"),
                 ("recursive", "boolean", "Allow deleting directories recursively (default false)"),
+                ("permanent", "boolean", "Erase permanently instead of moving to trash (default false)"),
             ],
             &["path"],
         )
@@ -448,21 +529,62 @@ impl Tool for FileDelete {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let path = req_str(&args, "path")?;
         let recursive = opt_bool(&args, "recursive", false);
+        let permanent = opt_bool(&args, "permanent", false);
         let target = resolve_safe(&path)?;
         if !target.exists() {
             return Err(ToolError::NotFound(format!("not found: '{path}'")));
         }
-        if target.is_dir() {
-            if !recursive {
-                return Err(ToolError::InvalidArgs(
-                    "refusing to delete a directory without recursive=true".to_string(),
-                ));
-            }
-            std::fs::remove_dir_all(&target).map_err(ToolError::Io)?;
-        } else {
-            std::fs::remove_file(&target).map_err(ToolError::Io)?;
+        let is_dir = target.is_dir();
+        if is_dir && !recursive {
+            return Err(ToolError::InvalidArgs(
+                "refusing to delete a directory without recursive=true".to_string(),
+            ));
         }
-        Ok(serde_json::json!({"ok": true, "path": target.to_string_lossy()}))
+        if permanent {
+            // Escape hatch: the old irreversible behavior.
+            if is_dir {
+                std::fs::remove_dir_all(&target).map_err(ToolError::Io)?;
+            } else {
+                std::fs::remove_file(&target).map_err(ToolError::Io)?;
+            }
+            return Ok(serde_json::json!({
+                "ok": true,
+                "path": target.to_string_lossy(),
+                "trashed": false,
+                "permanent": true,
+                "message": "permanently deleted (not recoverable)",
+            }));
+        }
+        // Default: move into the trash and record where it came from.
+        let trash = trash_dir();
+        std::fs::create_dir_all(&trash).map_err(ToolError::Io)?;
+        let deleted_at = unix_now();
+        let file_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "unnamed".to_string());
+        let trashed_name = unique_trash_name(&trash, &file_name, deleted_at);
+        let trash_path = trash.join(&trashed_name);
+        let moved_via = move_path(&target, &trash_path, is_dir)?;
+        append_trash_manifest(
+            &trash,
+            &serde_json::json!({
+                "trashed_name": trashed_name,
+                "original_path": target.to_string_lossy(),
+                "deleted_at": deleted_at,
+                "is_dir": is_dir,
+            }),
+        )?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "path": target.to_string_lossy(),
+            "trashed": true,
+            "permanent": false,
+            "trash_path": trash_path.to_string_lossy(),
+            "trashed_name": trashed_name,
+            "moved_via": moved_via,
+            "message": "moved to trash (recoverable); pass permanent=true to erase irreversibly",
+        }))
     }
 }
 
@@ -848,6 +970,46 @@ mod tests {
         tool.execute(args).await.expect("tool failed")
     }
 
+    /// RAII guard: point `$BOOM_HOME` at a fresh temp dir for the test
+    /// (restored on drop), so trash tests never touch the real home.
+    /// Only used while the `TestRoot` lock is held, which serializes
+    /// these tests against each other.
+    struct TestHome {
+        prev: Option<String>,
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let prev = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            let path = dir.path().to_path_buf();
+            Self { prev, _dir: dir, path }
+        }
+
+        fn trash(&self) -> PathBuf {
+            self.path.join("trash")
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    fn read_trash_manifest(trash: &Path) -> Vec<Value> {
+        let text = std::fs::read_to_string(trash.join("manifest.jsonl")).unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
     #[tokio::test]
     async fn traversal_is_blocked() {
         let _t = TestRoot::new();
@@ -910,6 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn info_delete_copy_move_exists() {
         let _t = TestRoot::new();
+        let _h = TestHome::new();
         run(FileWrite, serde_json::json!({"path": "f.txt", "content": "abc"})).await;
         let out = run(FileInfo, serde_json::json!({"path": "f.txt"})).await;
         assert_eq!(out["exists"], true);
@@ -933,6 +1096,114 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::NotFound(_)));
+    }
+
+    #[tokio::test]
+    async fn delete_moves_file_to_trash_with_manifest() {
+        let _t = TestRoot::new();
+        let home = TestHome::new();
+        run(FileWrite, serde_json::json!({"path": "note.txt", "content": "keep me"})).await;
+        let out = run(FileDelete, serde_json::json!({"path": "note.txt"})).await;
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["trashed"], true);
+        assert_eq!(out["permanent"], false);
+        // Gone from the origin.
+        let check = run(FileExists, serde_json::json!({"path": "note.txt"})).await;
+        assert_eq!(check["exists"], false);
+        // Present in trash, content intact, named <ts>-note.txt.
+        let trashed_name = out["trashed_name"].as_str().unwrap().to_string();
+        assert!(trashed_name.ends_with("-note.txt"), "got: {trashed_name}");
+        let trash_file = home.trash().join(&trashed_name);
+        assert_eq!(std::fs::read_to_string(&trash_file).unwrap(), "keep me");
+        assert_eq!(
+            out["trash_path"].as_str().unwrap(),
+            trash_file.to_string_lossy()
+        );
+        // Manifest line records everything needed to restore.
+        let lines = read_trash_manifest(&home.trash());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["trashed_name"], trashed_name);
+        assert!(
+            lines[0]["original_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("note.txt")
+        );
+        assert!(lines[0]["deleted_at"].as_u64().unwrap() > 0);
+        assert_eq!(lines[0]["is_dir"], false);
+    }
+
+    #[tokio::test]
+    async fn delete_permanent_skips_trash() {
+        let _t = TestRoot::new();
+        let home = TestHome::new();
+        run(FileWrite, serde_json::json!({"path": "gone.txt", "content": "x"})).await;
+        let out = run(
+            FileDelete,
+            serde_json::json!({"path": "gone.txt", "permanent": true}),
+        )
+        .await;
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["permanent"], true);
+        assert_eq!(out["trashed"], false);
+        let check = run(FileExists, serde_json::json!({"path": "gone.txt"})).await;
+        assert_eq!(check["exists"], false);
+        // Nothing was moved to trash — the trash area was never created.
+        assert!(!home.trash().exists());
+    }
+
+    #[tokio::test]
+    async fn delete_moves_directory_to_trash() {
+        let _t = TestRoot::new();
+        let home = TestHome::new();
+        run(
+            FileWrite,
+            serde_json::json!({"path": "proj/src/main.rs", "content": "fn main() {}"}),
+        )
+        .await;
+        // Directories still require recursive=true on the trash path too.
+        let err = FileDelete
+            .execute(serde_json::json!({"path": "proj"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("recursive"));
+        let out = run(
+            FileDelete,
+            serde_json::json!({"path": "proj", "recursive": true}),
+        )
+        .await;
+        assert_eq!(out["trashed"], true);
+        let check = run(FileExists, serde_json::json!({"path": "proj"})).await;
+        assert_eq!(check["exists"], false);
+        // The whole directory landed in trash with its contents.
+        let trashed_name = out["trashed_name"].as_str().unwrap().to_string();
+        let inner = home.trash().join(&trashed_name).join("src").join("main.rs");
+        assert_eq!(std::fs::read_to_string(&inner).unwrap(), "fn main() {}");
+        let lines = read_trash_manifest(&home.trash());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["trashed_name"], trashed_name);
+        assert_eq!(lines[0]["is_dir"], true);
+    }
+
+    #[tokio::test]
+    async fn delete_trash_name_collision_gets_unique_name() {
+        let _t = TestRoot::new();
+        let home = TestHome::new();
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            run(FileWrite, serde_json::json!({"path": "dup.txt", "content": "d"})).await;
+            let out = run(FileDelete, serde_json::json!({"path": "dup.txt"})).await;
+            names.push(out["trashed_name"].as_str().unwrap().to_string());
+        }
+        // Both copies survive under different trash names.
+        assert_ne!(names[0], names[1]);
+        for name in &names {
+            assert!(home.trash().join(name).is_file(), "missing {name}");
+        }
+        let lines = read_trash_manifest(&home.trash());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["trashed_name"], names[0]);
+        assert_eq!(lines[1]["trashed_name"], names[1]);
     }
 
     #[tokio::test]

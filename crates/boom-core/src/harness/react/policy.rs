@@ -31,13 +31,17 @@ pub struct ToolGroup {
 /// Every name here (and in the groups below) must exist in the real
 /// tool catalog: `select` silently skips unknown names, so a stale
 /// entry would quietly shrink the visible set instead of failing
-/// loudly. There is no runtime tool-discovery escape hatch — if
-/// pruning hides a needed tool, the fix is to correct these lists.
+/// loudly. `search_tools` is the runtime tool-discovery escape hatch:
+/// it sits in the core set precisely so that when pruning hides a
+/// tool the model needs, the model can search the full builtin
+/// catalog, read the missing tool's input schema from the result,
+/// and call it by name — no list here has to be corrected first.
 const CORE_TOOLS: &[&str] = &[
     "remember_fact",
     "session_search",
     "learn_from_conversation",
     "spawn_subagent",
+    "search_tools",
 ];
 
 /// Fallback when no keyword matches: core + the most commonly useful tools.

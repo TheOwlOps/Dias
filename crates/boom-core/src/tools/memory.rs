@@ -14,7 +14,7 @@
 //! the turn routes around every bot turn) — outside a bot turn the
 //! tools refuse to run rather than guessing whose memory it is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -178,6 +178,139 @@ fn fact_json(f: &MemoryFact) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Ranked recall
+//
+// `recall_facts` used to filter facts by a raw substring `contains()`
+// of the whole query, so a multi-word query only matched a fact that
+// contained the exact string. Ranking instead tokenizes query and
+// facts, scores token overlap weighted by inverse document frequency
+// (computed over this bot's own fact set — it is small, so an
+// in-memory pass is fine), adds a bonus for an exact phrase hit, and
+// returns matches best-first.
+// ---------------------------------------------------------------------------
+
+/// Fold one char for tokenization: Latin letters with diacritics
+/// collapse to their base letter, so an undiacritized query ("ca
+/// phe") matches diacritized fact text ("cà phê") and vice versa.
+/// Vietnamese is covered in both its single-diacritic letters
+/// (ă/â/ê/ô/ơ/ư/đ) and the precomposed two-mark vowels, which live in
+/// the Latin Extended Additional block organized by vowel
+/// (U+1EA0–1EB7 = a, 1EB8–1EC7 = e, 1EC8–1ECB = i, 1ECC–1EE3 = o,
+/// 1EE4–1EF1 = u, 1EF2–1EF9 = y). Decomposed text needs no folding:
+/// combining marks are non-alphanumeric, so the tokenizer splits
+/// them off and the base letters still tokenize together.
+fn fold_char(c: char) -> char {
+    match c {
+        'à'..='å' => 'a',
+        'è'..='ë' => 'e',
+        'ì'..='ï' => 'i',
+        'ò'..='ö' => 'o',
+        'ù'..='ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        // (â/ê/ô already fall inside the Latin-1 ranges above.)
+        'ă' => 'a',
+        'ơ' => 'o',
+        'ư' => 'u',
+        'đ' => 'd',
+        'ç' => 'c',
+        'ñ' => 'n',
+        '\u{1ea0}'..='\u{1eb7}' => 'a',
+        '\u{1eb8}'..='\u{1ec7}' => 'e',
+        '\u{1ec8}'..='\u{1ecb}' => 'i',
+        '\u{1ecc}'..='\u{1ee3}' => 'o',
+        '\u{1ee4}'..='\u{1ef1}' => 'u',
+        '\u{1ef2}'..='\u{1ef9}' => 'y',
+        _ => c,
+    }
+}
+
+fn fold_text(text: &str) -> String {
+    text.to_lowercase().chars().map(fold_char).collect()
+}
+
+/// Search tokens for `text`: folded, split on non-alphanumerics,
+/// tokens shorter than 2 chars dropped (initials, stray letters).
+fn tokenize(text: &str) -> Vec<String> {
+    fold_text(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Bonus added when a fact contains the whole (folded) query phrase.
+const PHRASE_BONUS: f64 = 0.25;
+
+/// A fact paired with its relevance score for one query.
+pub(crate) struct ScoredFact {
+    pub fact: MemoryFact,
+    pub score: f64,
+}
+
+/// Rank `facts` against `query`: score is the IDF-weighted share of
+/// distinct query tokens present in the fact (0..=1), plus
+/// [`PHRASE_BONUS`] for an exact phrase hit. Only facts scoring > 0
+/// are returned, ordered by score desc, then recency (created_at)
+/// desc. An empty/tokenless query matches nothing.
+pub(crate) fn rank_facts(facts: &[MemoryFact], query: &str) -> Vec<ScoredFact> {
+    let query_tokens: Vec<String> = {
+        let mut seen = HashSet::new();
+        tokenize(query)
+            .into_iter()
+            .filter(|t| seen.insert(t.clone()))
+            .collect()
+    };
+    if query_tokens.is_empty() || facts.is_empty() {
+        return Vec::new();
+    }
+    let fact_tokens: Vec<HashSet<String>> = facts
+        .iter()
+        .map(|f| tokenize(&f.text).into_iter().collect())
+        .collect();
+    let n = facts.len() as f64;
+    // Robertson IDF over this fact set: tokens appearing in many
+    // facts ("user", "likes") weigh less than rare ones.
+    let idf = |t: &str| -> f64 {
+        let df = fact_tokens.iter().filter(|s| s.contains(t)).count() as f64;
+        (1.0 + (n - df + 0.5) / (df + 0.5)).ln().max(0.0)
+    };
+    let total_weight: f64 = query_tokens.iter().map(|t| idf(t)).sum();
+    if total_weight <= 0.0 {
+        return Vec::new();
+    }
+    let folded_query = fold_text(query.trim());
+    let mut scored: Vec<ScoredFact> = facts
+        .iter()
+        .zip(fact_tokens.iter())
+        .filter_map(|(fact, tokens)| {
+            let matched: f64 = query_tokens
+                .iter()
+                .filter(|t| tokens.contains(t.as_str()))
+                .map(|t| idf(t))
+                .sum();
+            if matched <= 0.0 {
+                return None;
+            }
+            let mut score = matched / total_weight;
+            if !folded_query.is_empty() && fold_text(&fact.text).contains(&folded_query) {
+                score += PHRASE_BONUS;
+            }
+            Some(ScoredFact {
+                fact: fact.clone(),
+                score,
+            })
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.fact.created_at.cmp(&a.fact.created_at))
+    });
+    scored
+}
+
+// ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
 
@@ -217,21 +350,31 @@ impl Tool for RecallFacts {
         "recall_facts"
     }
     fn description(&self) -> &str {
-        "List the facts in your long-term memory (optionally filtered by a `query` \
-         substring). Your newest facts are also injected automatically at the start of \
-         every conversation — use this when you need the full list or a specific detail."
+        "List the facts in your long-term memory, optionally searched with a `query`: \
+         matching facts come back ranked by relevance (token overlap, rarer words \
+         weigh more, diacritics-insensitive), each with a `score`. Your newest facts \
+         are also injected automatically at the start of every conversation — use this \
+         when you need the full list or a specific detail."
     }
     fn schema(&self) -> Value {
-        schema_of(&[("query", "string", "Optional substring filter")], &[])
+        schema_of(&[("query", "string", "Optional search query (ranked match)")], &[])
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let bot_id = current_bot_id()?;
-        let query = opt_str(&args, "query", "").to_lowercase();
-        let facts: Vec<Value> = facts_for(&bot_id)
-            .iter()
-            .filter(|f| query.is_empty() || f.text.to_lowercase().contains(&query))
-            .map(fact_json)
-            .collect();
+        let query = opt_str(&args, "query", "");
+        let all = facts_for(&bot_id);
+        let facts: Vec<Value> = if query.trim().is_empty() {
+            all.iter().map(fact_json).collect()
+        } else {
+            rank_facts(&all, &query)
+                .into_iter()
+                .map(|s| {
+                    let mut v = fact_json(&s.fact);
+                    v["score"] = serde_json::json!((s.score * 10_000.0).round() / 10_000.0);
+                    v
+                })
+                .collect()
+        };
         Ok(serde_json::json!({ "count": facts.len(), "facts": facts }))
     }
 }

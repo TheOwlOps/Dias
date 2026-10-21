@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub mod channels;
 pub mod data;
+pub mod discovery;
 pub mod bot_admin;
 pub mod dm;
 pub mod fs;
@@ -180,7 +181,46 @@ impl ToolRegistry {
         reg.register("artifacts", pages::CreatePage);
         // Channel operations (Telegram, Discord, Messenger, Slack)
         channels::register_all(&mut reg);
+        // Tool discovery LAST: `search_tools` searches a snapshot of
+        // the catalog built so far (plus its own entry), so it can only
+        // be registered once every other builtin exists. The snapshot
+        // can never go stale: the builtin catalog is fixed when this
+        // constructor returns — the registry is Arc-wrapped and never
+        // mutated again (dynamic MCP tools are served separately and
+        // are not builtins).
+        let mut catalog = reg.catalog_infos();
+        catalog.push(discovery::SearchTools::self_info());
+        catalog.sort_by(|a, b| a.name.cmp(&b.name));
+        reg.register(
+            discovery::TOOLSET,
+            discovery::SearchTools::new(Arc::new(catalog)),
+        );
         reg
+    }
+
+    /// Snapshot of the builtin catalog as discovery entries
+    /// (name / toolset / description / input schema), sorted by name.
+    /// Each tool registers under exactly one toolset, so the reverse
+    /// map is a clean bijection (first wins defensively).
+    fn catalog_infos(&self) -> Vec<discovery::CatalogTool> {
+        let mut toolset_of: HashMap<&str, &str> = HashMap::new();
+        for (toolset, names) in &self.toolsets {
+            for name in names {
+                toolset_of.entry(name.as_str()).or_insert(toolset.as_str());
+            }
+        }
+        let mut infos: Vec<discovery::CatalogTool> = self
+            .tools
+            .values()
+            .map(|t| discovery::CatalogTool {
+                name: t.name().to_string(),
+                toolset: toolset_of.get(t.name()).copied().unwrap_or("").to_string(),
+                description: t.description().to_string(),
+                input_schema: t.schema(),
+            })
+            .collect();
+        infos.sort_by(|a, b| a.name.cmp(&b.name));
+        infos
     }
 
     /// Register one tool under a toolset name.
@@ -507,23 +547,64 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 89);
+        assert_eq!(reg.tool_names().len(), 90);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
+    }
+
+    #[tokio::test]
+    async fn search_tools_registry_finds_session_search_by_description() {
+        // The escape hatch, end to end through registry dispatch: a
+        // description-worded query (the model does not know the tool
+        // name — that is the point) must surface `session_search` with
+        // its toolset and full input schema.
+        let reg = ToolRegistry::with_builtins();
+        let out = reg
+            .dispatch(
+                "search_tools",
+                serde_json::json!({"query": "search past conversations"}),
+            )
+            .await;
+        let tools = out["tools"].as_array().expect("tools array in result");
+        assert!(out["count"].as_u64().unwrap() > 0);
+        let hit = tools
+            .iter()
+            .find(|t| t["name"] == "session_search")
+            .expect("session_search must be discoverable by description");
+        assert_eq!(hit["toolset"], "memory");
+        assert_eq!(hit["input_schema"]["type"], "object");
+        assert!(hit["input_schema"]["properties"].get("query").is_some());
+    }
+
+    #[tokio::test]
+    async fn search_tools_registry_finds_itself_and_nonsense_is_empty() {
+        let reg = ToolRegistry::with_builtins();
+        let out = reg
+            .dispatch("search_tools", serde_json::json!({"query": "search_tools"}))
+            .await;
+        let tools = out["tools"].as_array().expect("tools array in result");
+        assert_eq!(tools[0]["name"], "search_tools");
+        assert_eq!(tools[0]["toolset"], "discovery");
+
+        let out = reg
+            .dispatch("search_tools", serde_json::json!({"query": "zxqwv ukjplm"}))
+            .await;
+        assert_eq!(out["count"], 0);
+        assert_eq!(out["tools"].as_array().unwrap().len(), 0);
     }
 
     #[tokio::test]
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 89);
+        assert_eq!(defs.len(), 90);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 89);
+        assert_eq!(reg.tool_names().len(), 90);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");
