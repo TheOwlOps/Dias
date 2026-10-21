@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::super::{
     normalize_str_list,
-    state::{AppState, Bot, BotGroup, TurnRequest},
+    state::{AppState, Bot, BotGroup, ProviderOverride, TurnRequest},
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
@@ -217,6 +217,17 @@ pub async fn remove_bot_from_group(
     }
 }
 
+/// Per-bot provider/model override with exactly the 1:1 semantics (see
+/// `run_bot_message_turn` in routes::bots): a bot with its own
+/// `provider_id` calls that provider (with its pinned model) instead of
+/// the global active one; `None` when the bot has no provider of its own.
+fn bot_provider_override(bot: &Bot) -> Option<ProviderOverride> {
+    bot.provider_id.as_ref().map(|pid| ProviderOverride {
+        provider_id: pid.clone(),
+        model: bot.model.clone(),
+    })
+}
+
 /// Run one harness turn as `bot` inside `group_id`, with an (already
 /// augmented) system prompt. Uses the per-bot-per-group session
 /// `botmsg_<group>_<bot>` so each bot keeps isolated memory.
@@ -228,6 +239,7 @@ async fn run_group_bot_turn(
     system_prompt: Option<String>,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
+    mode: Option<&str>,
 ) -> Result<String, ApiError> {
     let (_, tools) = resolve_bot_context(state, Some(&bot.id), None)?;
     let session_id = format!("botmsg_{group_id}_{}", bot.id);
@@ -265,8 +277,8 @@ async fn run_group_bot_turn(
         system_prompt,
         tools,
         progress: turn_progress,
-            provider_override: None,
-        mode: None,
+        provider_override: bot_provider_override(bot),
+        mode: mode.map(str::to_string),
         bot_id: Some(bot.id.clone()),
         images: images.to_vec(),
     };
@@ -338,7 +350,10 @@ async fn run_dm_bot_turn(
         system_prompt,
         tools,
         progress: None,
-            provider_override: None,
+        provider_override: bot_provider_override(bot),
+        // A DM turn is an internal sub-turn of another bot's turn, not a
+        // user composer turn — it keeps mode None (auto) instead of
+        // inheriting any mode the outer group message carried.
         mode: None,
         bot_id: Some(bot.id.clone()),
         images: Vec::new(),
@@ -709,6 +724,7 @@ async fn invoke_handoff(
     sender_name: &str,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
+    mode: Option<&str>,
 ) -> Result<(Value, Vec<crate::groups::Handoff>), ApiError> {
     let bot = state
         .storage
@@ -726,7 +742,7 @@ async fn invoke_handoff(
         "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
     let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
-        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress, images).await
+        run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress, images, mode).await
     })
     .await?;
     let nested = parse_handoffs(&raw);
@@ -754,7 +770,7 @@ async fn invoke_handoff(
 /// in group order (legacy behavior), each with the team roster in context
 /// so they can hand off via `[HANDOFF:@name]` (one level deep).
 ///
-/// Body `{text, from_bot_id?}` → 200 `{ok: true, replies: [...],
+/// Body `{text, from_bot_id?, mode?}` → 200 `{ok: true, replies: [...],
 /// chief_reply?}`. Blank `text` → 400, unknown group/sender → 404, no LLM
 /// provider → 503, agent busy → 429, failed turn → 500. Replies are never
 /// faked.
@@ -793,6 +809,13 @@ pub async fn post_group_message(
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(ApiError::bad_request("from_bot_id must be a string")),
+    };
+    // Composer mode with exactly the 1:1 route's semantics: only
+    // "chat" / "cowork" are honored; anything else (or absent) means
+    // auto. Every bot turn this message triggers shares the mode.
+    let mode = match body.get("mode").and_then(|v| v.as_str()) {
+        Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
+        _ => None,
     };
     // Validate the sender up front; an unknown bot id is a 404 even when
     // it is not a group member (the sender may be an external bot).
@@ -862,6 +885,7 @@ pub async fn post_group_message(
         let task_from = from_bot_id.clone();
         let task_sender = sender_name.clone();
         let task_images = images.clone();
+        let task_mode = mode.clone();
         tokio::spawn(async move {
             let _guard = guard;
             let outcome = dispatch_group_message(
@@ -872,6 +896,7 @@ pub async fn post_group_message(
                 &task_sender,
                 Some(progress),
                 &task_images,
+                task_mode.as_deref(),
             )
             .await;
             match outcome {
@@ -909,6 +934,7 @@ pub async fn post_group_message(
         &sender_name,
         None,
         &images,
+        mode.as_deref(),
     )
     .await?;
     attach_new_dms(&state, &group.id, &dm_before, &mut payload);
@@ -947,6 +973,7 @@ async fn dispatch_group_message(
     sender_name: &str,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
+    mode: Option<&str>,
 ) -> Result<Value, ApiError> {
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
@@ -960,9 +987,9 @@ async fn dispatch_group_message(
             .collect();
         let mentioned = crate::groups::parse_mentions(text, &roster_pairs);
         if !mentioned.is_empty() {
-            return mentioned_flow(state, group, text, &mentioned, progress, images).await;
+            return mentioned_flow(state, group, text, &mentioned, progress, images, mode).await;
         }
-        return chief_triage_flow(state, group, text, progress, images).await;
+        return chief_triage_flow(state, group, text, progress, images, mode).await;
     }
 
     // Legacy fan-out: a member bot spoke; every other member replies in
@@ -990,7 +1017,7 @@ async fn dispatch_group_message(
             group.name, sender_name, text, PERSONALITY_RULE, lang_rule
         );
         let raw = with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
-            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, progress.clone(), images).await
+            run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
         .await?;
         // One level of handoff: a replier may delegate to a teammate.
@@ -1016,7 +1043,7 @@ async fn dispatch_group_message(
                             "detail": format!("{} -> {}", bot.name, h.target_name) }),
                 );
                 let (rj, _) = invoke_handoff(
-                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, progress.clone(), images,
+                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, progress.clone(), images, mode,
                 )
                 .await?;
                 replies.push(rj);
@@ -1037,6 +1064,7 @@ async fn mentioned_flow(
     mentioned_ids: &[String],
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
+    mode: Option<&str>,
 ) -> Result<Value, ApiError> {
     use crate::storage::BotGroupStore;
 
@@ -1063,7 +1091,7 @@ async fn mentioned_flow(
             group.name, bot.name, text, PERSONALITY_RULE, lang_rule
         );
         let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
-            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone(), images).await
+            run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
         .await?;
         // A mentioned bot may still hand off to a teammate (one level).
@@ -1089,7 +1117,7 @@ async fn mentioned_flow(
                             "detail": format!("{} -> {}", bot.name, h.target_name) }),
                 );
                 let (rj, _) = invoke_handoff(
-                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, progress.clone(), images,
+                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, progress.clone(), images, mode,
                 )
                 .await?;
                 replies.push(rj);
@@ -1108,6 +1136,7 @@ async fn chief_triage_flow(
     text: &str,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
+    mode: Option<&str>,
 ) -> Result<Value, ApiError> {
     use crate::storage::BotGroupStore;
 
@@ -1142,6 +1171,7 @@ async fn chief_triage_flow(
             Some(chief_prompt),
             progress.clone(),
             images,
+            mode,
         )
         .await
     })
@@ -1166,7 +1196,7 @@ async fn chief_triage_flow(
                     "detail": format!("{} -> {}", chief.name, h.target_name) }),
         );
         let (rj, _nested) = invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, "user", progress.clone(), images,
+            state, group, &chief_id, &target_id, &h.task, "user", progress.clone(), images, mode,
         )
         .await?;
         if let (Some(name), Some(reply)) = (
@@ -1202,6 +1232,7 @@ async fn chief_triage_flow(
                 base_prompt,
                 progress.clone(),
                 images,
+                mode,
             )
             .await
         })

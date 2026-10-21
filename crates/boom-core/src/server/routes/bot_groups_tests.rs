@@ -719,6 +719,277 @@ async fn group_message_images_persist_in_history_and_reattach() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Per-bot provider override + composer mode on group turns
+// ---------------------------------------------------------------------------
+
+/// One captured harness turn: which bot spoke, with which provider
+/// override and which composer mode the route handed the harness.
+#[derive(Clone, Debug, PartialEq)]
+struct CapturedTurn {
+    bot_id: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    mode: Option<String>,
+}
+
+/// Harness double that records the routing fields of every
+/// TurnRequest. When `delegate` is set, a chief triage prompt is
+/// answered with a handoff to "Two" (same convention as the
+/// HandoffHarness in `chief_delegates_via_handoff`).
+struct TurnCaptureHarness {
+    turns: Arc<Mutex<Vec<CapturedTurn>>>,
+    delegate: bool,
+}
+
+impl Harness for TurnCaptureHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.turns.lock().unwrap().push(CapturedTurn {
+            bot_id: req.bot_id.clone(),
+            provider_id: req
+                .provider_override
+                .as_ref()
+                .map(|p| p.provider_id.clone()),
+            model: req
+                .provider_override
+                .as_ref()
+                .and_then(|p| p.model.clone()),
+            mode: req.mode.clone(),
+        });
+        let reply = if self.delegate && req.prompt.contains("Triage this now") {
+            "I'll have Two handle it.\n[HANDOFF:@Two] do the task".to_string()
+        } else if req.prompt.contains("consolidated final answer") {
+            "Final: done.".to_string()
+        } else {
+            "turn reply".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+fn bot_with_provider(name: &str, provider: Option<(&str, &str)>) -> NewBot {
+    let mut nb = new_bot(name);
+    if let Some((pid, model)) = provider {
+        nb.provider_id = Some(pid.to_string());
+        nb.model = Some(model.to_string());
+    }
+    nb
+}
+
+/// Group of "One" (chief — first member) + "Two", each with an
+/// optional own provider/model.
+fn provider_group_state(
+    harness: Arc<dyn Harness>,
+    one_provider: Option<(&str, &str)>,
+    two_provider: Option<(&str, &str)>,
+) -> (AppState, String, String, String) {
+    let state = test_state(harness);
+    let b1 = state
+        .storage
+        .create_bot(bot_with_provider("One", one_provider))
+        .unwrap();
+    let b2 = state
+        .storage
+        .create_bot(bot_with_provider("Two", two_provider))
+        .unwrap();
+    let g = state
+        .storage
+        .create_bot_group("Team", vec![b1.id.clone(), b2.id.clone()])
+        .unwrap();
+    (state, b1.id, b2.id, g.id)
+}
+
+#[tokio::test]
+async fn group_chief_turn_honors_provider_override() {
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(TurnCaptureHarness {
+        turns: turns.clone(),
+        delegate: false,
+    });
+    let (state, b1, _b2, gid) =
+        provider_group_state(harness, Some(("prov-one", "model-one")), None);
+
+    // Chief flow (user message, no mentions): the chief's turn must
+    // carry the chief's own provider/model — group turns used to drop
+    // it and silently run on the global active provider.
+    let resp = post_msg(&state, &gid, body(&[("text", json!("hello team"))]))
+        .await
+        .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    {
+        let turns = turns.lock().unwrap();
+        assert_eq!(turns.len(), 1, "turns: {turns:?}");
+        assert_eq!(turns[0].bot_id.as_deref(), Some(b1.as_str()));
+        assert_eq!(turns[0].provider_id.as_deref(), Some("prov-one"));
+        assert_eq!(turns[0].model.as_deref(), Some("model-one"));
+        // No mode in the body → None (auto), exactly as before.
+        assert!(turns[0].mode.is_none(), "turns: {turns:?}");
+    }
+
+    // An unrecognized mode value is ignored (auto), same as the 1:1
+    // route; the provider override is unaffected.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("again")), ("mode", json!("bogus"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    let turns = turns.lock().unwrap();
+    assert_eq!(turns.len(), 2, "turns: {turns:?}");
+    assert!(turns[1].mode.is_none(), "turns: {turns:?}");
+    assert_eq!(turns[1].provider_id.as_deref(), Some("prov-one"));
+}
+
+#[tokio::test]
+async fn group_turns_share_mode_and_specialist_override() {
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(TurnCaptureHarness {
+        turns: turns.clone(),
+        delegate: true,
+    });
+    // Chief "One" has no provider of its own; specialist "Two" does.
+    let (state, b1, b2, gid) =
+        provider_group_state(harness, None, Some(("prov-two", "model-two")));
+
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[
+            ("text", json!("please do the thing")),
+            ("mode", json!("cowork")),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+
+    let turns = turns.lock().unwrap();
+    assert_eq!(turns.len(), 3, "triage + specialist + synthesis: {turns:?}");
+    // Triage (chief): no own provider → no override.
+    assert_eq!(turns[0].bot_id.as_deref(), Some(b1.as_str()));
+    assert!(turns[0].provider_id.is_none(), "turns: {turns:?}");
+    // Specialist: the delegated bot's own provider/model.
+    assert_eq!(turns[1].bot_id.as_deref(), Some(b2.as_str()));
+    assert_eq!(turns[1].provider_id.as_deref(), Some("prov-two"));
+    assert_eq!(turns[1].model.as_deref(), Some("model-two"));
+    // Synthesis (chief again): still no override.
+    assert_eq!(turns[2].bot_id.as_deref(), Some(b1.as_str()));
+    assert!(turns[2].provider_id.is_none(), "turns: {turns:?}");
+    // Every turn of this one message shares the requested mode.
+    assert!(
+        turns.iter().all(|t| t.mode.as_deref() == Some("cowork")),
+        "turns: {turns:?}"
+    );
+}
+
+#[tokio::test]
+async fn group_mention_turn_honors_mentioned_bots_override() {
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(TurnCaptureHarness {
+        turns: turns.clone(),
+        delegate: false,
+    });
+    let (state, _b1, b2, gid) =
+        provider_group_state(harness, None, Some(("prov-two", "model-two")));
+
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[
+            ("text", json!("@Two cho mình hỏi")),
+            ("mode", json!("chat")),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    let turns = turns.lock().unwrap();
+    assert_eq!(turns.len(), 1, "turns: {turns:?}");
+    assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
+    assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
+    assert_eq!(turns[0].model.as_deref(), Some("model-two"));
+    assert_eq!(turns[0].mode.as_deref(), Some("chat"));
+}
+
+#[tokio::test]
+async fn group_fanout_turn_honors_override_and_mode() {
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(TurnCaptureHarness {
+        turns: turns.clone(),
+        delegate: false,
+    });
+    let (state, b1, b2, gid) =
+        provider_group_state(harness, None, Some(("prov-two", "model-two")));
+
+    // Fan-out flow: a member bot spoke, so only "Two" replies.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[
+            ("text", json!("mọi người xem giúp")),
+            ("from_bot_id", json!(b1)),
+            ("mode", json!("cowork")),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    let turns = turns.lock().unwrap();
+    assert_eq!(turns.len(), 1, "turns: {turns:?}");
+    assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
+    assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
+    assert_eq!(turns[0].model.as_deref(), Some("model-two"));
+    assert_eq!(turns[0].mode.as_deref(), Some("cowork"));
+}
+
+#[tokio::test]
+async fn group_dm_recipient_turn_honors_recipient_override() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(TurnCaptureHarness {
+        turns: turns.clone(),
+        delegate: false,
+    });
+    let (state, b1, b2, gid) =
+        provider_group_state(harness, None, Some(("prov-two", "model-two")));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+
+    let turns = turns.lock().unwrap();
+    // Exactly one harness turn ran: the DM recipient's.
+    assert_eq!(turns.len(), 1, "turns: {turns:?}");
+    assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
+    assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
+    assert_eq!(turns[0].model.as_deref(), Some("model-two"));
+    // A DM turn is an internal sub-turn: mode stays None (auto).
+    assert!(turns[0].mode.is_none(), "turns: {turns:?}");
+}
+
 /// Test double for auto-compact: the compaction turn (its session id
 /// is `compact_<session>`) answers with a fixed summary; every other
 /// turn answers with a fixed reply. Records every prompt received.
