@@ -34,7 +34,7 @@ const SPILL_ABOVE_CHARS: usize = 128 * 1024;
 const SPILL_HEAD_TAIL_LINES: usize = 100;
 
 /// The command argument, accepting both `cmd` (canonical) and `command`
-/// (what LLM function-calling specs emit — e.g. the Brain heuristic path).
+/// (what LLM function-calling specs often emit instead).
 fn cmd_arg(args: &Value) -> Option<&Value> {
     args.get("cmd").or_else(|| args.get("command"))
 }

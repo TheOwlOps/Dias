@@ -6,15 +6,14 @@
 //! |---|---|
 //! | [`react`] | `agent/src/loop/react.py`, `tool_selector.py`, `smart_turns.py` |
 //! | [`trajectory`] | `agent/src/loop/trajectory.py` |
-//! | [`dag`] | `agent/src/orchestration/dag.py` |
-//! | [`brain`] | `agent/src/orchestration/brain.py`, `roles.py` |
-//! | [`reasoning`] | `agent/src/reasoning/cot.py`, `verify.py`, `self_consistency.py` |
 //! | [`types`] | shared data types + the `LlmClient` / `ToolExecutor` seams |
+//!
+//! (A planner/DAG/reasoning layer ported from the Python
+//! `orchestration/` + `reasoning/` packages was removed on
+//! 2026-10-21: it was never wired into the runtime — every turn has
+//! always run through [`react`] via the wiring layer.)
 
-pub mod brain;
-pub mod dag;
 pub mod react;
-pub mod reasoning;
 pub mod subagent;
 pub mod trajectory;
 pub mod types;

@@ -25,7 +25,7 @@ use thiserror::Error;
 /// - turn-level failures (`max_turns`, token budget) become
 ///   [`TurnResult`] with `success: false`,
 /// - transport failures (the model or executor itself blew up) are returned
-///   as `Err(AgentError)` so the caller (`Brain`) can record them honestly.
+///   as `Err(AgentError)` so the caller (the wired harness) can record them honestly.
 #[derive(Debug, Error)]
 pub enum AgentError {
     /// The model call itself failed (network, auth, provider error).

@@ -609,9 +609,10 @@ fn schemas_for_registry(
 /// config files or environment variables.
 ///
 /// Notes / deliberate limits:
-/// - Every strategy (`auto`, `react`, `dag`, `mass`) currently runs the
-///   ReAct loop; the result is labelled `"react"` honestly. DAG/MASS wiring
-///   is future work (see [`crate::harness::dag`]).
+/// - Every strategy (`auto`, `react`, `dag`, `mass`) runs the
+///   ReAct loop; the result is labelled `"react"` honestly. (The
+///   DAG/Brain orchestration layer was removed on 2026-10-21 — it
+///   was never wired into this path.)
 /// - Turns are stateless across calls: a fresh [`ReActLoop`] is built per
 ///   turn (the server already serializes turns with its turn lock, and
 ///   session restore is the storage worker's job).

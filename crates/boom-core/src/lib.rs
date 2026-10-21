@@ -4,7 +4,7 @@
 //! The desktop Tauri shell uses this crate in-process; Python remains for mobile.
 //!
 //! Modules:
-//! - [`harness`] — agent execution (ReAct loop, DAG scheduler, Brain, reasoning)
+//! - [`harness`] — agent execution (ReAct loop, subagents, trajectory)
 //! - [`tools`] — 30 essential tools (fs, shell, http, web, data, system)
 //! - [`providers`] — LLM clients (OpenAI/compatible, Anthropic, Gemini)
 //! - [`server`] — Axum HTTP server exposing the v1 API (port of `gateway/api.py`)
