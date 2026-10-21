@@ -30,6 +30,7 @@ pub mod system;
 pub mod crawl;
 pub mod github;
 pub mod image;
+pub mod knowledge;
 pub mod memory;
 pub mod plan;
 pub mod research;
@@ -127,6 +128,10 @@ impl ToolRegistry {
         reg.register("web", crawl::WebCrawl);
         reg.register("media", image::GenerateImage);
         reg.register("planning", plan::UpdatePlan);
+        reg.register("knowledge", knowledge::IngestKnowledge);
+        reg.register("knowledge", knowledge::SearchKnowledge);
+        reg.register("knowledge", knowledge::ListKnowledge);
+        reg.register("knowledge", knowledge::DeleteKnowledgeDoc);
         reg.register("memory", memory::RememberFact);
         reg.register("memory", memory::RecallFacts);
         reg.register("memory", memory::ForgetFact);
@@ -159,7 +164,9 @@ impl ToolRegistry {
         reg.register("skills", skills::LearnFromConversation);
         reg.register("skills", skills::ViewSkill);
         reg.register("skills", skills::InstallSkill);
+        reg.register("skills", skills::InstallSkillPack);
         reg.register("skills", skills::ApproveSkill);
+        reg.register("skills", skills::ApproveAllStagedSkills);
         reg.register("skills", skills::RejectSkill);
         reg.register("skills", skills::SearchSkills);
         reg.register("skills", skills::PublishSkill);
@@ -495,7 +502,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 80);
+        assert_eq!(reg.tool_names().len(), 86);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -504,14 +511,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 80);
+        assert_eq!(defs.len(), 86);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 80);
+        assert_eq!(reg.tool_names().len(), 86);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

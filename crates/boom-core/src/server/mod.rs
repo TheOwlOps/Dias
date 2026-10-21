@@ -292,6 +292,14 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         )
         .route("/api/skills", get(misc::list_skills))
         .route("/api/skills/install", post(misc::skill_install))
+        .route("/api/skills/install-pack", post(misc::skill_install_pack))
+        .route(
+            "/api/skills/staging/approve-all",
+            post(misc::skill_staging_approve_all),
+        )
+        .route("/api/knowledge", get(misc::knowledge_list))
+        .route("/api/knowledge/ingest", post(misc::knowledge_ingest))
+        .route("/api/knowledge/{id}", axum::routing::delete(misc::knowledge_delete))
         .route("/api/skills/{name}/readme", get(misc::skill_readme))
         .route("/api/skills/registry", get(misc::skill_registry))
         .route("/api/skills/registry/publish", post(misc::skill_registry_publish))

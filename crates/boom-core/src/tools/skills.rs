@@ -1394,3 +1394,264 @@ impl Tool for RateSkill {
 #[cfg(test)]
 #[path = "skills_tests.rs"]
 mod tests;
+
+// ---------------------------------------------------------------------------
+// Skill packs: stage MANY skills from one source + batch approval
+// ---------------------------------------------------------------------------
+
+/// Discover every skill directory inside a fetched pack root: the root
+/// itself, its direct subdirectories, and `skills/<name>/` — the three
+/// layouts real-world packs use. Directories without a `SKILL.md` are
+/// ignored. Sorted for deterministic processing; capped at 64.
+pub fn discover_skill_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if root.join("SKILL.md").is_file() {
+        out.push(root.to_path_buf());
+    }
+    for base in [root.to_path_buf(), root.join("skills")] {
+        if let Ok(entries) = std::fs::read_dir(&base) {
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && p.join("SKILL.md").is_file())
+                .collect();
+            dirs.sort();
+            for d in dirs {
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out.truncate(64);
+    out
+}
+
+/// One pack member that could not be staged, with the reason.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PackSkip {
+    pub dir: String,
+    pub reason: String,
+}
+
+/// Outcome of staging a whole pack: what is now awaiting approval and
+/// what was skipped (invalid, dangerous, duplicate…) and why.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PackStageReport {
+    pub staged: Vec<StagedMeta>,
+    pub skipped: Vec<PackSkip>,
+}
+
+/// Stage EVERY skill found in `source` (a git URL or a local directory)
+/// for approval. Each member runs the exact single-skill pipeline
+/// (validate → security scan → stage); a member that fails — including
+/// a `dangerous` verdict — is skipped with its reason and never aborts
+/// the rest of the pack. Nothing is installed: the user still approves
+/// (individually, or all at once via [`approve_all_staged_skills`]).
+pub fn stage_skill_pack(source: &str) -> Result<PackStageReport, ToolError> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(ToolError::InvalidArgs("source is required".to_string()));
+    }
+
+    // Fetch the pack root (mirrors stage_skill's fetch).
+    let tmp_base = std::env::temp_dir().join(format!("boom-pack-{}", now_secs()));
+    let tmp = tmp_base.with_extension(format!("{}", std::process::id()));
+    // The clone's commit SHA is not recorded per member — pack member
+    // metas carry the pack source + member path as their provenance.
+    let (root, _commit_sha): (PathBuf, Option<String>) = if is_git_url(source) {
+        if tmp.exists() {
+            remove_dir_tree(&tmp);
+        }
+        std::fs::create_dir_all(&tmp)?;
+        let out = std::process::Command::new("git")
+            .args(["clone", "--depth", "1", source, &tmp.to_string_lossy()])
+            .output()
+            .map_err(|e| {
+                remove_dir_tree(&tmp);
+                ToolError::Other(format!("git clone failed to start: {e}"))
+            })?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            remove_dir_tree(&tmp);
+            return Err(ToolError::Other(format!(
+                "git clone failed: {}",
+                err.chars().take(300).collect::<String>()
+            )));
+        }
+        let sha = std::process::Command::new("git")
+            .args(["-C", &tmp.to_string_lossy(), "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .chars()
+                    .take(40)
+                    .collect::<String>()
+            });
+        (tmp.clone(), sha)
+    } else {
+        let p = PathBuf::from(source);
+        if !p.is_dir() {
+            return Err(ToolError::NotFound(format!(
+                "local source is not a directory: '{source}'"
+            )));
+        }
+        (p, None)
+    };
+    let dirs = discover_skill_dirs(&root);
+    if dirs.is_empty() {
+        if is_git_url(source) {
+            remove_dir_tree(&tmp);
+        }
+        return Err(ToolError::NotFound(format!(
+            "no skills found in '{source}' (looked for SKILL.md at the root, in subfolders, and under skills/)"
+        )));
+    }
+
+    let mut report = PackStageReport {
+        staged: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for dir in &dirs {
+        let rel = dir
+            .strip_prefix(&root)
+            .map(|r| r.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let label = if rel.is_empty() {
+            source.to_string()
+        } else {
+            format!("{source}#{rel}")
+        };
+        match stage_skill(&dir.to_string_lossy(), None) {
+            Ok(mut meta) => {
+                // stage_skill recorded the member's fetch path as the
+                // source; rewrite it to the real pack provenance.
+                if meta.source != label {
+                    meta.source = label;
+                    let meta_path = staging_dir().join(&meta.name).join(".boom-meta.json");
+                    let _ = std::fs::write(
+                        &meta_path,
+                        serde_json::to_string_pretty(&meta).unwrap_or_default(),
+                    );
+                }
+                report.staged.push(meta);
+            }
+            Err(e) => report.skipped.push(PackSkip {
+                dir: if rel.is_empty() {
+                    dir.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "(root)".to_string())
+                } else {
+                    rel
+                },
+                reason: e.to_string(),
+            }),
+        }
+    }
+    if is_git_url(source) {
+        remove_dir_tree(&tmp);
+    }
+    Ok(report)
+}
+
+/// Approve EVERY staged skill at once. Returns (installed, failed) —
+/// a staged skill whose scan verdict is `dangerous` can never be
+/// approved (the single-approve path refuses it), so it lands in
+/// `failed` with the refusal reason rather than being silently dropped.
+pub fn approve_all_staged_skills() -> (Vec<SkillInfo>, Vec<(String, String)>) {
+    let mut installed = Vec::new();
+    let mut failed = Vec::new();
+    for meta in list_staged_skills() {
+        match approve_staged_skill(&meta.name) {
+            Ok(info) => installed.push(info),
+            Err(e) => failed.push((meta.name.clone(), e.to_string())),
+        }
+    }
+    (installed, failed)
+}
+
+pub struct InstallSkillPack;
+
+#[async_trait]
+impl Tool for InstallSkillPack {
+    fn name(&self) -> &str {
+        "install_skill_pack"
+    }
+    fn description(&self) -> &str {
+        "Stage a whole PACK of skills from one source: a git repo or local folder that contains \
+         many skills (at its root, in subfolders, or under a skills/ folder). Every skill found is \
+         validated and security-scanned, then STAGED for approval — nothing is installed yet, and \
+         one bad or dangerous skill is skipped without blocking the rest. Use when the user wants \
+         to import a collection; use `install_skill` for a single skill. The user approves the \
+         staged skills (approve_all_staged_skills, approve_skill, or the UI) before they install."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[(
+                "source",
+                "string",
+                "Git URL (https://…) or local directory path of the pack",
+            )],
+            &["source"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let source = req_str(&args, "source")?;
+        let report = stage_skill_pack(&source)?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "staged": true,
+            "needs_approval": true,
+            "staged_skills": report.staged.iter().map(|m| serde_json::json!({
+                "name": m.name,
+                "scan_verdict": m.scan_verdict,
+            })).collect::<Vec<_>>(),
+            "skipped": report.skipped.iter().map(|s| serde_json::json!({
+                "dir": s.dir,
+                "reason": s.reason,
+            })).collect::<Vec<_>>(),
+            "message": format!(
+                "{} skill(s) STAGED from the pack, {} skipped. NONE are installed yet — the user must approve them first.",
+                report.staged.len(),
+                report.skipped.len()
+            ),
+        }))
+    }
+}
+
+pub struct ApproveAllStagedSkills;
+
+#[async_trait]
+impl Tool for ApproveAllStagedSkills {
+    fn name(&self) -> &str {
+        "approve_all_staged_skills"
+    }
+    fn description(&self) -> &str {
+        "Approve and install EVERY skill currently staged (from install_skill / install_skill_pack). \
+         Only call this when the user explicitly asked to approve everything waiting. Skills with a \
+         'dangerous' scan verdict are refused and reported, never installed. For approving one skill, \
+         use `approve_skill`."
+    }
+    fn schema(&self) -> Value {
+        schema_of(&[], &[])
+    }
+    async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
+        let (installed, failed) = approve_all_staged_skills();
+        Ok(serde_json::json!({
+            "ok": true,
+            "installed": installed.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            "failed": failed.iter().map(|(n, r)| serde_json::json!({
+                "name": n,
+                "reason": r,
+            })).collect::<Vec<_>>(),
+            "message": format!(
+                "{} skill(s) installed, {} refused.",
+                installed.len(),
+                failed.len()
+            ),
+        }))
+    }
+}

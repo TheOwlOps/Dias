@@ -342,3 +342,71 @@ fn shortlist_is_deterministic_on_ties() {
     assert_eq!(top[0].name, "alpha-skill");
     assert_eq!(top[1].name, "zeta-skill");
 }
+
+// -- skill packs -------------------------------------------------------------
+
+fn write_pack_skill(dir: &Path, name: &str, description: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let md = format!(
+        "---\nname: {name}\ndescription: \"{description}\"\nversion: 1.0.0\n---\n\n# {name}\n\nFollow these steps carefully when the task matches.\n"
+    );
+    std::fs::write(dir.join("SKILL.md"), md).unwrap();
+}
+
+#[test]
+fn discover_skill_dirs_finds_all_layouts() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("boom-pack-disc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    write_pack_skill(&root.join("skills/alpha"), "alpha", "Alpha skill.");
+    write_pack_skill(&root.join("skills/beta"), "beta", "Beta skill.");
+    write_pack_skill(&root.join("gamma"), "gamma", "Gamma skill.");
+    std::fs::create_dir_all(root.join("junk")).unwrap();
+    let found = discover_skill_dirs(&root);
+    let names: Vec<String> = found
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.contains(&"alpha".to_string()));
+    assert!(names.contains(&"beta".to_string()));
+    assert!(names.contains(&"gamma".to_string()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stage_pack_stages_valid_skips_invalid_then_approve_all() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let home = setup_boom_home("pack");
+    let root = std::env::temp_dir().join(format!("boom-pack-src-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    write_pack_skill(&root.join("skills/pack-one"), "pack-one", "First pack skill.");
+    write_pack_skill(&root.join("skills/pack-two"), "pack-two", "Second pack skill.");
+    // Invalid member: no description in frontmatter.
+    let bad = root.join("skills/pack-bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("SKILL.md"), "---\nname: pack-bad\n---\n\nNo description.\n").unwrap();
+
+    let report = stage_skill_pack(&root.to_string_lossy()).unwrap();
+    assert_eq!(report.staged.len(), 2, "skipped: {:?}", report.skipped);
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].dir, "skills/pack-bad");
+    // Pack provenance is recorded, not the temp fetch path.
+    assert!(report
+        .staged
+        .iter()
+        .all(|m| m.source.contains("#skills/")));
+    assert_eq!(list_staged_skills().len(), 2);
+
+    let (installed, failed) = approve_all_staged_skills();
+    assert_eq!(installed.len(), 2);
+    assert!(failed.is_empty(), "failed: {failed:?}");
+    for name in ["pack-one", "pack-two"] {
+        assert!(
+            home.join("skills").join(name).join("SKILL.md").is_file(),
+            "{name} should be installed under BOOM_HOME/skills"
+        );
+    }
+    assert!(list_staged_skills().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

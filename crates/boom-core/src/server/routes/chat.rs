@@ -185,6 +185,16 @@ pub(crate) fn resolve_bot_context(
         Some(base) => Some(format!("{base}\n\n{memory_block}")),
         None => Some(memory_block),
     };
+    // Knowledge base: when documents are indexed, bots learn they exist
+    // and that search_knowledge reads them (block absent when empty).
+    let system_prompt = match (
+        system_prompt,
+        crate::tools::knowledge::knowledge_prompt_block(),
+    ) {
+        (Some(base), Some(kb)) => Some(format!("{base}\n\n{kb}")),
+        (base, None) => base,
+        (None, Some(kb)) => Some(kb),
+    };
     Ok((system_prompt, tools))
 }
 

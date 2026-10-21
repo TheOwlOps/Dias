@@ -539,6 +539,127 @@ pub async fn skill_install(
     }
 }
 
+/// `POST /api/skills/install-pack` — body `{source}` → stages EVERY skill
+/// found in a git repo or local folder (root, subfolders, or `skills/`)
+/// for approval. Per-member failures (invalid, dangerous, duplicates)
+/// are reported in `skipped`, never fatal to the rest of the pack.
+pub async fn skill_install_pack(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    use crate::tools::skills::stage_skill_pack;
+    let source = body
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if source.is_empty() {
+        return Err(ApiError::bad_request("source is required"));
+    }
+    match stage_skill_pack(&source) {
+        Ok(report) => Ok(Json(json!({
+            "ok": true,
+            "staged": true,
+            "needs_approval": true,
+            "staged_skills": report.staged.iter().map(|m| json!({
+                "name": m.name,
+                "source": m.source,
+                "scan_verdict": m.scan_verdict,
+                "scan_findings": m.scan_findings,
+            })).collect::<Vec<_>>(),
+            "skipped": report.skipped.iter().map(|s| json!({
+                "dir": s.dir,
+                "reason": s.reason,
+            })).collect::<Vec<_>>(),
+            "staged_count": report.staged.len(),
+            "skipped_count": report.skipped.len(),
+        }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// `POST /api/skills/staging/approve-all` → installs every staged skill.
+/// `dangerous` verdicts are refused and reported in `failed`.
+pub async fn skill_staging_approve_all(
+    State(_state): State<AppState>,
+) -> Json<Value> {
+    use crate::tools::skills::approve_all_staged_skills;
+    let (installed, failed) = approve_all_staged_skills();
+    Json(json!({
+        "ok": true,
+        "installed": installed.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        "failed": failed.iter().map(|(n, r)| json!({
+            "name": n,
+            "reason": r,
+        })).collect::<Vec<_>>(),
+        "installed_count": installed.len(),
+        "failed_count": failed.len(),
+    }))
+}
+
+/// `GET /api/knowledge` → `{documents: [{id, title, source, chunks,
+/// added_at}], count}` — what the knowledge base currently holds.
+pub async fn knowledge_list(State(_state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    match crate::tools::knowledge::list_knowledge() {
+        Ok(docs) => {
+            let documents: Vec<Value> = docs
+                .iter()
+                .map(|d| {
+                    json!({
+                        "id": d.id,
+                        "title": d.title,
+                        "source": d.source,
+                        "chunks": d.chunks,
+                        "added_at": d.added_at,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "documents": documents, "count": documents.len() })))
+        }
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// `POST /api/knowledge/ingest` — body `{path}` → indexes a document
+/// file or a whole folder into the knowledge base (same pipeline as the
+/// `ingest_knowledge` tool). Re-ingesting a path replaces its old copy.
+pub async fn knowledge_ingest(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if path.is_empty() {
+        return Err(ApiError::bad_request("path is required"));
+    }
+    match crate::tools::knowledge::ingest_path(&path) {
+        Ok(report) => Ok(Json(json!({
+            "ok": true,
+            "ingested": report.ingested,
+            "skipped": report.skipped,
+            "ingested_count": report.ingested.len(),
+            "skipped_count": report.skipped.len(),
+        }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
+/// `DELETE /api/knowledge/{id}` → removes one document and its chunks.
+pub async fn knowledge_delete(
+    State(_state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    match crate::tools::knowledge::delete_knowledge_doc(id) {
+        Ok(removed) => Ok(Json(json!({ "ok": true, "removed": removed }))),
+        Err(e) => Err(skill_tool_error(e)),
+    }
+}
+
 /// Map a skill [`ToolError`] to an [`ApiError`] with the right status.
 fn skill_tool_error(e: crate::tools::ToolError) -> ApiError {
     use crate::tools::ToolError as TE;
