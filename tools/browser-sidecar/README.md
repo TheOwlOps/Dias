@@ -163,6 +163,48 @@ rehydrates it — context restored from the saved state, page reopened
 at its last URL. A bot that never opened anything gets an honest
 `NO_PAGE` error.
 
+## Memory watchdog (v3)
+
+Caps bound the *number* of live bots and idle timeouts reclaim idle
+memory, but neither measures actual memory: a pathological page or
+slow Chromium growth inside a long-lived shard would be unbounded.
+So shards are spawned **directly** (the pool owns an exact root PID
+and kill handle) and attached with `chromium.connectOverCDP`;
+Playwright's `launch()` does not expose the browser PID. Each
+shard's profile dir is pool scratch (`$BOOM_HOME/browser-pool/
+shard-<n>`, wiped at startup) — bot identity still lives only in
+the per-bot storageState profiles, and bots always get fresh
+isolated contexts, never the browser's default context. (A CDP
+`browser.close()` only disconnects, so teardown also kills the
+process tree if it lingers.)
+
+Every sweep takes **one** process-table read (Linux: `/proc`
+`VmRSS`; macOS: `ps`; Windows: one PowerShell CIM query) and sums
+each shard's process-tree RSS. The pure decision function then
+recycles **at most one shard per sweep**, by priority:
+
+1. a shard over `BOOM_BROWSER_SHARD_RSS_CAP_MB` (default 600) —
+   reason `shard_rss_cap`;
+2. the pool over `BOOM_BROWSER_POOL_RSS_BUDGET_MB` (default 25% of
+   RAM, floor 800) — the fattest shard, reason `pool_rss_budget`;
+3. a shard older than `BOOM_BROWSER_SHARD_MAX_AGE_MS` (default 2h)
+   with no hot bots — reason `shard_max_age`.
+
+A shard hosting a bot a human is **driving** (control held) or
+**watching** (active view) is never recycled. Recycling saves each
+bot's state first (the same save as cooling), kills the tree, and
+drops the shard; bots reopen lazily from profile + last URL, so a
+recycle is invisible except a page reload. Where the process table
+cannot be read, the watchdog stays inert and RSS reports as `null`
+— it never guesses.
+
+`status` exposes the measurements: `shard_details` (per shard:
+`pid`, `rss_mb`, `age_ms`, `bots`; top-level `shards` stays a plain
+count), `pool_rss_mb`, `pool_rss_budget_mb`, and `recycles`
+(`total`, `last_at_ms`, `last_reason`). Note RSS is not PSS:
+shared pages are counted once per process that maps them, so tree
+RSS overstates unique memory — it is a bound, not an audit.
+
 ## v2 limits
 
 - One page per bot — no tabs, no parallel sessions per bot.
@@ -177,7 +219,7 @@ at its last URL. A bot that never opened anything gets an honest
 
 ## Tests
 
-`npm test` runs two integration suites against the real sidecar
+`npm test` runs three integration suites against the real sidecar
 and local test pages. `tests/pool.test.mjs` proves per-bot
 isolation, cold-tier persistence to the on-disk profile, and state
 restoration after eviction. `tests/view.test.mjs` proves the v2
@@ -187,6 +229,12 @@ barrier refuses bot actions with `CONTROL_HELD` while human
 and clear on control release; `fill_login` fills a form whose
 submit carries the values, while the password never appears in any
 sidecar output line; downloads are saved per bot and a
-`download: deny` policy flips the next one to denied. Both suites
-need a Chromium from the cache above; if none can launch they
-print a loud SKIP banner instead of passing vacuously.
+`download: deny` policy flips the next one to denied.
+`tests/watchdog.test.mjs` proves the v3 layer in two scenarios:
+with default caps, `status` shows a real per-shard pid + RSS
+measurement; with a 1 MB shard cap, an over-cap shard is recycled
+(reason recorded, bot state restored on reopen), a held bot's
+shard is NOT recycled across multiple sweeps, and releasing
+control lets the next sweeps recycle again. All suites need a
+Chromium from the cache above; if none can launch they print a
+loud SKIP banner instead of passing vacuously.

@@ -79,6 +79,28 @@
 // $BOOM_HOME/bots/<bot_id>/downloads/. Outcomes are recorded and
 // surfaced as `downloads` in `status`.
 //
+// v3 (memory hardening): shard processes are spawned DIRECTLY (exact
+// root PID known) and attached with chromium.connectOverCDP —
+// playwright's launch() does not expose the browser PID, and without
+// a PID there is no honest memory accounting. The sweep measures
+// each shard's process-tree RSS (one process-table read per sweep:
+// /proc on Linux, `ps` on macOS, a CIM query on Windows; where
+// measurement is unavailable the watchdog stays inert and status
+// reports rss_mb: null — it never guesses). Caps bound the NUMBER of
+// live bots and idleness reclaims idle memory, but a pathological
+// page or slow Chromium growth inside a long-lived shard is only
+// bounded by actually measuring it: a shard over its RSS cap
+// (BOOM_BROWSER_SHARD_RSS_CAP_MB, default 600), a pool over its
+// budget (BOOM_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
+// floor 800MB), or a shard older than BOOM_BROWSER_SHARD_MAX_AGE_MS
+// (default 2h) with no hot bots gets RECYCLED — bot state saved
+// first, process tree killed, shard dropped; bots reopen lazily
+// from profile + last URL, so a recycle is invisible except a page
+// reload. A shard hosting a bot a human is driving (control held)
+// or watching (active view) is never recycled. At most one shard is
+// recycled per sweep. Status carries per-shard details (pid, rss_mb,
+// age, bots), the pool RSS + budget, and the recycle counters.
+//
 // Snapshot refs (e1, e2, ...) are assigned per snapshot and the live
 // element handles are stored page-side on window.__boomRefs, so a ref
 // stays valid until the next snapshot or navigation — per bot, since
@@ -99,6 +121,7 @@ import dns from "node:dns";
 import http from "node:http";
 import readline from "node:readline";
 import { createHash } from "node:crypto";
+import { spawn as spawnChild, execFile } from "node:child_process";
 import { chromium } from "playwright-core";
 
 const MAX_TEXT_CHARS = 8000;
@@ -135,6 +158,17 @@ const CAPS = deriveCaps();
 const HOT_IDLE_MS = envInt("BOOM_BROWSER_HOT_IDLE_MS", 2 * 60_000);
 const WARM_IDLE_MS = envInt("BOOM_BROWSER_WARM_IDLE_MS", 5 * 60_000);
 const SWEEP_MS = envInt("BOOM_BROWSER_SWEEP_MS", 20_000);
+
+// Watchdog knobs. The recycle decisions themselves are pure
+// functions (planRecycle below) over per-sweep measurements.
+const SHARD_RSS_CAP_MB = envInt("BOOM_BROWSER_SHARD_RSS_CAP_MB", 600);
+const POOL_RSS_BUDGET_MB = envInt(
+  "BOOM_BROWSER_POOL_RSS_BUDGET_MB",
+  Math.max(800, Math.floor((os.totalmem() / 2 ** 20) * 0.25))
+);
+const SHARD_MAX_AGE_MS = envInt("BOOM_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000);
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class RpcError extends Error {
   constructor(rpcCode, dataCode, message) {
@@ -400,7 +434,10 @@ function stateFile(botId) {
 // no entry — its profile persists on disk. `lastUrls` survives cooling
 // for the life of the process so a rehydrated bot reopens where it was.
 // ---------------------------------------------------------------------------
-const shards = []; // { browser, botIds: Set<botId> }
+const shards = []; // { browser, botIds: Set<botId>, pid, proc, userDataDir, startedAt, rssMb }
+let shardSeq = 0;
+const recycleStats = { total: 0, last_at_ms: null, last_reason: null };
+let lastPoolRssMb = null; // pool tree RSS at the last measured sweep
 const bots = new Map(); // botId -> { shard, context, page|null, usedAt, cdp, cdpPage, viewing }
 const lastUrls = new Map(); // botId -> last known http(s) URL
 const saveTimers = new Map(); // botId -> debounce Timeout
@@ -443,35 +480,292 @@ function liveBot(botId) {
   return b;
 }
 
+// ---------------------------------------------------------------------------
+// Process-table measurement (the watchdog's eyes). One read per sweep
+// serves every shard: pid -> { ppid, rssKb }. Returns null when the
+// platform's table cannot be read — the watchdog then stays inert
+// and status reports rss_mb: null. It never guesses.
+// ---------------------------------------------------------------------------
+async function readProcessTable() {
+  try {
+    if (process.platform === "linux") {
+      const table = new Map();
+      for (const name of await fs.promises.readdir("/proc")) {
+        if (!/^\d+$/.test(name)) continue;
+        const pid = Number(name);
+        try {
+          const stat = await fs.promises.readFile(`/proc/${pid}/stat`, "utf8");
+          // comm (field 2) may contain spaces/parens: fields after
+          // the LAST ')' are state, ppid, ... in order.
+          const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          const ppid = Number(rest[1]);
+          const status = await fs.promises.readFile(`/proc/${pid}/status`, "utf8");
+          const m = /^VmRSS:\s+(\d+)\s*kB/m.exec(status);
+          table.set(pid, { ppid, rssKb: m ? Number(m[1]) : 0 });
+        } catch {
+          // The process exited mid-read; skip it.
+        }
+      }
+      return table;
+    }
+    if (process.platform === "darwin") {
+      const out = await new Promise((resolve, reject) => {
+        execFile("ps", ["-axo", "pid=,ppid=,rss="], { maxBuffer: 16 * 2 ** 20 }, (e, stdout) =>
+          e ? reject(e) : resolve(stdout)
+        );
+      });
+      const table = new Map();
+      for (const line of String(out).split("\n")) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length !== 3) continue;
+        const [pid, ppid, rss] = parts.map(Number);
+        if (Number.isFinite(pid)) table.set(pid, { ppid, rssKb: rss || 0 });
+      }
+      return table;
+    }
+    if (process.platform === "win32") {
+      const out = await new Promise((resolve, reject) => {
+        execFile(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize | ConvertTo-Json -Compress",
+          ],
+          { maxBuffer: 32 * 2 ** 20 },
+          (e, stdout) => (e ? reject(e) : resolve(stdout))
+        );
+      });
+      const parsed = JSON.parse(String(out));
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      const table = new Map();
+      for (const r of rows) {
+        const pid = Number(r && r.ProcessId);
+        if (!Number.isFinite(pid)) continue;
+        table.set(pid, {
+          ppid: Number(r.ParentProcessId) || 0,
+          rssKb: Math.round((Number(r.WorkingSetSize) || 0) / 1024),
+        });
+      }
+      return table;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+// Descendant pids of rootPid (root included), from a table snapshot.
+function subtreePids(table, rootPid) {
+  const children = new Map();
+  for (const [pid, info] of table) {
+    const list = children.get(info.ppid);
+    if (list) list.push(pid);
+    else children.set(info.ppid, [pid]);
+  }
+  const out = [];
+  const stack = [rootPid];
+  while (stack.length) {
+    const pid = stack.pop();
+    out.push(pid);
+    for (const c of children.get(pid) || []) stack.push(c);
+  }
+  return out;
+}
+
+// Total RSS (MB, 1 decimal) of rootPid's process tree; null when the
+// root is absent from the table (it already exited — no measurement,
+// not zero).
+function subtreeRssMb(table, rootPid) {
+  if (!table.has(rootPid)) return null;
+  let kb = 0;
+  for (const pid of subtreePids(table, rootPid)) {
+    const info = table.get(pid);
+    if (info) kb += info.rssKb;
+  }
+  return Math.round((kb / 1024) * 10) / 10;
+}
+
+// The watchdog decision, pure like the eviction helpers: given
+// per-shard measurements, pick AT MOST ONE shard to recycle this
+// sweep (plus the reason), or null. Priority: a shard over its own
+// RSS cap (fattest first) -> the pool over budget (fattest shard)
+// -> an over-age shard with no hot bots (oldest). Protected shards
+// (a human is driving or watching one of their bots) are invisible
+// to every rule.
+function planRecycle(infos, cfg) {
+  const open = infos.filter((i) => !i.protected);
+  const over = open.filter((i) => i.rssMb != null && i.rssMb > cfg.shardCapMb);
+  if (over.length) {
+    return { info: over.reduce((a, b) => (b.rssMb > a.rssMb ? b : a)), reason: "shard_rss_cap" };
+  }
+  const total = infos.reduce((n, i) => n + (i.rssMb || 0), 0);
+  if (total > cfg.poolBudgetMb) {
+    const fat = open.filter((i) => i.rssMb != null);
+    if (fat.length) {
+      return { info: fat.reduce((a, b) => (b.rssMb > a.rssMb ? b : a)), reason: "pool_rss_budget" };
+    }
+  }
+  const stale = open.filter((i) => i.ageMs > cfg.maxAgeMs && i.hotCount === 0);
+  if (stale.length) {
+    return { info: stale.reduce((a, b) => (b.ageMs > a.ageMs ? b : a)), reason: "shard_max_age" };
+  }
+  return null;
+}
+
+function processAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return Boolean(e && e.code === "EPERM");
+  }
+}
+
+// Kill a whole process tree (used for recycles and teardown when the
+// browser does not exit on its own: browser.close() on a CDP-attached
+// browser only disconnects — the spawned process keeps running).
+async function killProcessTree(rootPid) {
+  if (!rootPid) return;
+  if (process.platform === "win32") {
+    await new Promise((resolve) => {
+      execFile("taskkill", ["/PID", String(rootPid), "/T", "/F"], () => resolve());
+    });
+    return;
+  }
+  const table = await readProcessTable();
+  const pids = table ? subtreePids(table, rootPid) : [rootPid];
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  await sleepMs(1_200);
+  for (const pid of pids) {
+    if (processAlive(pid)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shard lifecycle. Shards are spawned directly (not via
+// chromium.launch) so the pool owns an exact root PID + kill handle;
+// Playwright then attaches over CDP. Chromium writes the chosen
+// debugging port to <user-data-dir>/DevToolsActivePort (spawned with
+// --remote-debugging-port=0), which is what connectOverCDP dials.
+// The user-data-dir is pool scratch under $BOOM_HOME/browser-pool/
+// (wiped at startup below) — bot identity lives in the per-bot
+// storageState profiles; bots always get fresh isolated contexts,
+// never the browser's default context.
+// ---------------------------------------------------------------------------
+function poolScratchDir() {
+  return path.join(boomHome(), "browser-pool");
+}
+
 async function launchShard() {
   const executablePath = findChromium();
-  const launchOpts = {
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
-  };
-  if (executablePath) launchOpts.executablePath = executablePath;
-  const proxyOpt = await getProxyOption();
-  if (proxyOpt) launchOpts.proxy = { server: proxyOpt.server };
-  let browser;
-  try {
-    browser = await chromium.launch(launchOpts);
-  } catch (e) {
+  if (!executablePath) {
     throw new RpcError(
       -32001,
       "CHROMIUM_NOT_FOUND",
       "could not launch a Chromium/Chrome executable " +
         `(looked at BOOM_CHROMIUM_PATH, the Playwright cache at ${playwrightCacheDir()}, ` +
-        `and system Chrome/Chromium installs): ${String(e).slice(0, 300)}`
+        "and system Chrome/Chromium installs)"
     );
   }
-  const shard = { browser, botIds: new Set() };
+  const isShell = /headless/i.test(executablePath);
+  const userDataDir = path.join(poolScratchDir(), `shard-${++shardSeq}`);
+  fs.mkdirSync(userDataDir, { recursive: true });
+  const args = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--no-first-run",
+    "--mute-audio",
+    "--window-size=1280,900",
+    `--user-data-dir=${userDataDir}`,
+    "--remote-debugging-port=0",
+  ];
+  // The headless-shell binary is headless-only; a full Chromium
+  // needs the flag.
+  if (!isShell) args.push("--headless=new");
+  const proxyOpt = await getProxyOption();
+  if (proxyOpt && proxyOpt.server) {
+    // The egress-proxy case: the auth relay (or the plain proxy)
+    // becomes a spawn flag, and cert acceptance moves to the flag
+    // too (contexts keep ignoreHTTPSErrors as before).
+    args.push(`--proxy-server=${proxyOpt.server}`, "--ignore-certificate-errors");
+  }
+  args.push("about:blank");
+  const proc = spawnChild(executablePath, args, {
+    stdio: ["ignore", "ignore", "pipe"],
+    windowsHide: true,
+  });
+  // Chromium's stderr is drained and discarded: Playwright's launch
+  // path kept it out of the sidecar's stderr too (only the sidecar's
+  // own log lines belong there).
+  if (proc.stderr) proc.stderr.on("data", () => {});
+  const fail = (detail) => {
+    try {
+      proc.kill("SIGKILL");
+    } catch {}
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {}
+    return new RpcError(
+      -32001,
+      "CHROMIUM_NOT_FOUND",
+      `could not launch a Chromium/Chrome executable (${executablePath}): ${detail}`
+    );
+  };
+  let exited = false;
+  proc.once("exit", () => {
+    exited = true;
+  });
+  proc.on("error", () => {
+    exited = true;
+  });
+  let port = 0;
+  const portDeadline = Date.now() + 20_000;
+  while (!port && Date.now() < portDeadline) {
+    if (exited) throw fail("the process exited before opening its DevTools port");
+    try {
+      const content = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8");
+      port = Number(content.split("\n")[0]) || 0;
+    } catch {
+      await sleepMs(100);
+    }
+  }
+  if (!port) throw fail("timed out waiting for DevToolsActivePort");
+  let browser;
+  try {
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 20_000 });
+  } catch (e) {
+    throw fail(`CDP attach failed: ${String(e).slice(0, 300)}`);
+  }
+  const shard = {
+    browser,
+    botIds: new Set(),
+    pid: proc.pid || null,
+    proc,
+    userDataDir,
+    startedAt: Date.now(),
+    rssMb: null,
+  };
   shards.push(shard);
   return shard;
 }
 
 async function pickShard() {
-  for (let i = shards.length - 1; i >= 0; i--) {
-    if (!shards[i].browser.isConnected()) shards.splice(i, 1);
+  for (const s of [...shards]) {
+    if (!s.browser.isConnected() || (s.proc && s.proc.exitCode !== null)) {
+      await destroyShard(s);
+    }
   }
   for (const s of shards) {
     if (s.botIds.size < MAX_CONTEXTS_PER_SHARD) return s;
@@ -479,13 +773,33 @@ async function pickShard() {
   return launchShard();
 }
 
-async function maybeCloseShard(shard) {
-  if (shard.botIds.size > 0) return;
+// Full teardown of one shard: detach/close the browser, kill the
+// process tree if it lingers (a CDP browser.close() only
+// disconnects), and drop the scratch profile dir.
+async function destroyShard(shard) {
   const i = shards.indexOf(shard);
   if (i !== -1) shards.splice(i, 1);
   try {
     await shard.browser.close();
   } catch {}
+  if (shard.pid && processAlive(shard.pid)) {
+    await killProcessTree(shard.pid);
+  }
+  if (shard.userDataDir) {
+    try {
+      await fs.promises.rm(shard.userDataDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 200,
+      });
+    } catch {}
+  }
+}
+
+async function maybeCloseShard(shard) {
+  if (shard.botIds.size > 0) return;
+  await destroyShard(shard);
 }
 
 function countWhere(pred) {
@@ -927,6 +1241,98 @@ function coldBotIds() {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Shard recycling (the watchdog's hands). A shard is PROTECTED while
+// any of its bots is being driven by a human (control held) or
+// watched (active view): recycling would yank the browser out from
+// under them, so such shards are skipped entirely.
+// ---------------------------------------------------------------------------
+function shardProtection(shard) {
+  for (const botId of shard.botIds) {
+    if (controlHeld.get(botId)) return "control";
+    const b = bots.get(botId);
+    if (b && b.viewing) return "view";
+  }
+  return null;
+}
+
+async function recycleShard(shard, reason) {
+  // Every bot on the shard is cooled to disk first (same state save
+  // as cooling), so each reopens lazily on its next use with profile
+  // + last URL intact: a recycle is invisible except a page reload.
+  for (const botId of [...shard.botIds]) {
+    const b = bots.get(botId);
+    if (!b) {
+      shard.botIds.delete(botId);
+      continue;
+    }
+    try {
+      await stopViewQuiet(b);
+      if (pageOpen(b)) {
+        const url = safeUrl(b.page);
+        if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
+      }
+      await saveBotState(botId);
+      try {
+        await b.context.close();
+      } catch {}
+    } catch {}
+    const timer = saveTimers.get(botId);
+    if (timer) {
+      clearTimeout(timer);
+      saveTimers.delete(botId);
+    }
+    bots.delete(botId);
+    shard.botIds.delete(botId);
+  }
+  await destroyShard(shard);
+  recycleStats.total += 1;
+  recycleStats.last_at_ms = Date.now();
+  recycleStats.last_reason = reason;
+  console.error(
+    `browser: recycled shard (pid ${shard.pid}) — ${reason}; pool recycles=${recycleStats.total}`
+  );
+}
+
+// One watchdog pass: measure every shard's tree RSS from ONE
+// process-table read, then recycle at most one shard per the pure
+// planRecycle decision. No table (unsupported platform / read
+// failure) -> inert, and status keeps reporting rss_mb: null.
+async function runWatchdog() {
+  if (!shards.length) return;
+  const table = await readProcessTable();
+  if (!table) return;
+  const now = Date.now();
+  let poolRss = 0;
+  let measured = false;
+  const infos = shards.map((s) => {
+    s.rssMb = s.pid ? subtreeRssMb(table, s.pid) : null;
+    if (s.rssMb != null) {
+      poolRss += s.rssMb;
+      measured = true;
+    }
+    let hotCount = 0;
+    for (const botId of s.botIds) {
+      const b = bots.get(botId);
+      if (b && pageOpen(b)) hotCount += 1;
+    }
+    return {
+      shard: s,
+      rssMb: s.rssMb,
+      ageMs: now - s.startedAt,
+      hotCount,
+      protected: Boolean(shardProtection(s)),
+    };
+  });
+  lastPoolRssMb = measured ? Math.round(poolRss * 10) / 10 : null;
+  const plan = planRecycle(infos, {
+    shardCapMb: SHARD_RSS_CAP_MB,
+    poolBudgetMb: POOL_RSS_BUDGET_MB,
+    maxAgeMs: SHARD_MAX_AGE_MS,
+  });
+  if (plan) await recycleShard(plan.info.shard, plan.reason);
+}
+
 async function closeAll() {
   for (const botId of [...bots.keys()]) {
     try {
@@ -935,7 +1341,7 @@ async function closeAll() {
   }
   for (const s of [...shards]) {
     try {
-      await s.browser.close();
+      await destroyShard(s);
     } catch {}
   }
   shards.length = 0;
@@ -960,6 +1366,9 @@ async function runSweep() {
       await coolToWarm(botId);
     }
   }
+  // Measurement + recycling run after tier transitions, so the
+  // watchdog sees (and its totals reflect) the post-cooling pool.
+  await runWatchdog();
 }
 
 // ---------------------------------------------------------------------------
@@ -1405,6 +1814,23 @@ const handlers = {
       control_held_bots: [...controlHeld.keys()],
       downloads: downloadRecords.slice(),
       shards: shards.length,
+      // Per-shard memory/identity detail (the top-level `shards`
+      // stays a plain count for existing consumers). rss_mb is the
+      // shard's process-tree RSS at the last measured sweep, or
+      // null where measurement is unavailable.
+      shard_details: shards.map((s) => ({
+        pid: s.pid,
+        rss_mb: s.rssMb != null ? s.rssMb : null,
+        age_ms: Date.now() - s.startedAt,
+        bots: [...s.botIds],
+      })),
+      pool_rss_mb: lastPoolRssMb,
+      pool_rss_budget_mb: POOL_RSS_BUDGET_MB,
+      recycles: {
+        total: recycleStats.total,
+        last_at_ms: recycleStats.last_at_ms,
+        last_reason: recycleStats.last_reason,
+      },
       caps: { hot: CAPS.hot, warm: CAPS.warm },
       counts: { hot, warm, cold: cold.length, live: live.length },
     };
@@ -1469,6 +1895,27 @@ function handleLine(line) {
     }
   });
 }
+
+// Pool scratch from a previous incarnation is stale by definition:
+// one sidecar owns the pool at a time, and bot profiles (the durable
+// state) live under bots/<id>/, not in browser-pool/.
+try {
+  fs.rmSync(poolScratchDir(), { recursive: true, force: true });
+} catch {}
+
+// Abrupt-exit insurance: the graceful paths (stdin close, SIGTERM)
+// cool every bot and destroy every shard properly. On a hard exit,
+// at least SIGKILL the shard roots — a dying browser takes its
+// process tree down with it — rather than orphaning Chromium.
+process.on("exit", () => {
+  for (const s of shards) {
+    if (s.pid) {
+      try {
+        process.kill(s.pid, "SIGKILL");
+      } catch {}
+    }
+  }
+});
 
 const sweepTimer = setInterval(() => enqueue(runSweep), SWEEP_MS);
 if (sweepTimer.unref) sweepTimer.unref();
