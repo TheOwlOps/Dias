@@ -28,6 +28,15 @@ const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("ms", "Malay"),
 ];
 
+/// Distinctively Vietnamese whole words whose letters carry only
+/// SHARED Latin marks (or none), so the character-level rules cannot
+/// claim them: "chào", "không", "gì"… None of these is a word in
+/// fr/de/es/pt, so a whole-token match is high-precision. (Carefully
+/// excludes collisions like "là", which is also a French word.)
+const VI_WORDS: &[&str] = &[
+    "chào", "không", "này", "gì", "nhé", "vâng", "mà", "thì", "và", "có", "cho", "sao",
+];
+
 /// Returns the English name for an ISO 639-1 code, or the code itself.
 pub fn language_name(code: &str) -> &str {
     let base = code.split(['-', '_']).next().unwrap_or(code).to_lowercase();
@@ -47,9 +56,17 @@ pub fn language_name(code: &str) -> &str {
 /// - Hiragana/Katakana → "ja"
 /// - Hangul → "ko"
 /// - Thai block → "th"
-/// - Vietnamese diacritics (ă â đ ê ô ơ ư + tone marks) → "vi"
+/// - Vietnamese-ONLY marks → "vi": the double-diacritic precomposed
+///   block (U+1EA0–U+1EF9), ơ/ư, ă/đ and combining tone marks. Plain
+///   single-diacritic vowels (à á â è é ê í ó ô õ ú…) are shared with
+///   French/Spanish/Portuguese, so they must NOT count as Vietnamese —
+///   "você" or "café" is not Vietnamese.
 /// - Cyrillic → "ru"
-/// - Latin without diacritics → None (ambiguous, could be en/fr/de/...)
+/// - Latin scripts are then separated by characteristic-mark scoring
+///   (ß → de, ñ/¿/¡ → es, ã/õ → pt, è/ê/ç clusters → fr); a language
+///   must score >= 2 with a unique maximum, else the text stays
+///   ambiguous.
+/// - Latin without any marks → "en" only for substantial text.
 ///
 /// This is intentionally conservative: false positives are worse than
 /// falling back to metadata.
@@ -58,9 +75,15 @@ pub fn detect_language(text: &str) -> Option<String> {
     let mut hiragana_katakana = 0;
     let mut hangul = 0;
     let mut thai = 0;
-    let mut vietnamese_diacritic = 0;
+    let mut vietnamese_unique = 0;
     let mut cyrillic = 0;
     let mut latin_letters = 0;
+    // Characteristic-mark scores for the Latin-script languages that
+    // share the same base alphabet.
+    let mut score_fr = 0;
+    let mut score_de = 0;
+    let mut score_es = 0;
+    let mut score_pt = 0;
 
     for ch in text.chars() {
         match ch {
@@ -74,31 +97,37 @@ pub fn detect_language(text: &str) -> Option<String> {
             '\u{0E00}'..='\u{0E7F}' => thai += 1,
             // Cyrillic
             '\u{0400}'..='\u{04FF}' => cyrillic += 1,
-            // Vietnamese-specific characters: ă â đ ê ô ơ ư + all tone variants
-            // à á ạ ả ã â ầ ấ ậ ẩ ẫ ă ằ ắ ặ ẳ ẵ
-            // è é ẹ ẻ ẽ ê ề ế ệ ể ễ
-            // ì í ị ỉ ĩ
-            // ò ó ọ ỏ õ ô ồ ố ộ ổ ỗ ơ ờ ớ ợ ở ỡ
-            // ù ú ụ ủ ũ ư ừ ứ ự ử ữ
-            // ỳ ý ỵ ỷ ỹ
-            // đ
-            'ă' | 'â' | 'đ' | 'ê' | 'ô' | 'ơ' | 'ư' | 'Ă' | 'Â' | 'Đ' | 'Ê' | 'Ô' | 'Ơ' | 'Ư'
-            | 'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ằ' | 'ắ' | 'ặ' | 'ẳ' | 'ẵ'
-            | 'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ'
-            | 'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ'
-            | 'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ờ' | 'ớ' | 'ợ' | 'ở' | 'ỡ'
-            | 'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ'
-            | 'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ'
-            | 'À' | 'Á' | 'Ạ' | 'Ả' | 'Ã' | 'Ằ' | 'Ắ' | 'Ặ' | 'Ẳ' | 'Ẵ'
-            | 'È' | 'É' | 'Ẹ' | 'Ẻ' | 'Ẽ' | 'Ề' | 'Ế' | 'Ệ' | 'Ể' | 'Ễ'
-            | 'Ì' | 'Í' | 'Ị' | 'Ỉ' | 'Ĩ'
-            | 'Ò' | 'Ó' | 'Ọ' | 'Ỏ' | 'Õ' | 'Ồ' | 'Ố' | 'Ộ' | 'Ổ' | 'Ỗ' | 'Ờ' | 'Ớ' | 'Ợ' | 'Ở' | 'Ỡ'
-            | 'Ù' | 'Ú' | 'Ụ' | 'Ủ' | 'Ũ' | 'Ừ' | 'Ứ' | 'Ự' | 'Ử' | 'Ữ'
-            | 'Ỳ' | 'Ý' | 'Ỵ' | 'Ỷ' | 'Ỹ' => {
-                vietnamese_diacritic += 1
+            // Vietnamese-only: precomposed double-diacritic block
+            // (ạ ả ấ ầ … ự ỳ ỵ ỷ ỹ) — no other language uses these.
+            '\u{1EA0}'..='\u{1EF9}' => vietnamese_unique += 1,
+            // Vietnamese-only letters (ă/đ also exist in Romanian and
+            // Croatian Latin, neither of which is a supported reply
+            // language here; ơ/ư are Vietnamese-exclusive).
+            'ơ' | 'Ơ' | 'ư' | 'Ư' | 'ă' | 'Ă' | 'đ' | 'Đ' => vietnamese_unique += 1,
+            // Combining marks: in Latin text these are overwhelmingly
+            // Vietnamese tone marks written in decomposed form.
+            '\u{0300}'..='\u{036F}' => vietnamese_unique += 1,
+            // --- Latin-script separation marks ---
+            'ß' | 'ẞ' => score_de += 3,
+            'ñ' | 'Ñ' => score_es += 3,
+            '¿' | '¡' => score_es += 2,
+            'ã' | 'Ã' | 'õ' | 'Õ' => score_pt += 2,
+            'ä' | 'Ä' | 'ö' | 'Ö' | 'ü' | 'Ü' => score_de += 1,
+            'à' | 'À' | 'è' | 'È' | 'ù' | 'Ù' | 'ë' | 'Ë' | 'ï' | 'Ï' | 'î' | 'Î' => {
+                score_fr += 1
             }
-            // Combining tone marks often used in Vietnamese
-            '\u{0300}'..='\u{036F}' => vietnamese_diacritic += 1,
+            'ê' | 'Ê' | 'â' | 'Â' | 'ô' | 'Ô' => {
+                score_fr += 1;
+                score_pt += 1;
+            }
+            'ç' | 'Ç' => {
+                score_fr += 1;
+                score_pt += 1;
+            }
+            'á' | 'Á' | 'é' | 'É' | 'í' | 'Í' | 'ó' | 'Ó' | 'ú' | 'Ú' => {
+                score_es += 1;
+                score_pt += 1;
+            }
             'a'..='z' | 'A'..='Z' => latin_letters += 1,
             _ => {}
         }
@@ -114,7 +143,17 @@ pub fn detect_language(text: &str) -> Option<String> {
     if thai >= 2 {
         return Some("th".to_string());
     }
-    if vietnamese_diacritic >= 1 {
+    if vietnamese_unique >= 1 {
+        return Some("vi".to_string());
+    }
+    // Vietnamese function words: catches natural Vietnamese written
+    // with only shared marks ("Xin chào", "Không sao") before the
+    // Latin-language scoring below can claim its vowels.
+    let has_vi_word = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| VI_WORDS.contains(&w));
+    if has_vi_word {
         return Some("vi".to_string());
     }
     if cyrillic >= 3 {
@@ -124,7 +163,26 @@ pub fn detect_language(text: &str) -> Option<String> {
     if cjk >= 2 {
         return Some("zh".to_string());
     }
-    // Pure Latin without diacritics: ambiguous (en/fr/de/es/...)
+    // Latin-script separation: the strongest characteristic-mark score
+    // wins, but only when it is confident (>= 2) and unambiguous.
+    let latin_scores = [
+        ("fr", score_fr),
+        ("de", score_de),
+        ("es", score_es),
+        ("pt", score_pt),
+    ];
+    let best = latin_scores.iter().map(|(_, s)| *s).max().unwrap_or(0);
+    if best >= 2 {
+        let winners: Vec<&str> = latin_scores
+            .iter()
+            .filter(|(_, s)| *s == best)
+            .map(|(c, _)| *c)
+            .collect();
+        if winners.len() == 1 {
+            return Some(winners[0].to_string());
+        }
+    }
+    // Pure Latin without diacritics: ambiguous (en/fr/de/...)
     // Require substantial text before guessing English
     if latin_letters >= 20 && cjk == 0 && hiragana_katakana == 0 {
         return Some("en".to_string());
@@ -199,6 +257,57 @@ mod tests {
     #[test]
     fn detects_korean() {
         assert_eq!(detect_language("안녕하세요"), Some("ko".to_string()));
+    }
+
+    #[test]
+    fn detects_portuguese_not_vietnamese() {
+        // ê/ã/á are shared marks: the old heuristic called this
+        // Vietnamese. ã (pt +2) and the shared vowels make pt win.
+        assert_eq!(
+            detect_language("Você não está bem hoje"),
+            Some("pt".to_string())
+        );
+    }
+
+    #[test]
+    fn detects_spanish_strong_marks() {
+        // ¿ (es +2) plus shared acute vowels.
+        assert_eq!(
+            detect_language("¿Cómo estás hoy? Muy bien, gracias"),
+            Some("es".to_string())
+        );
+    }
+
+    #[test]
+    fn detects_german_strong_marks() {
+        // ß (de +3) plus ü.
+        assert_eq!(
+            detect_language("Grüße aus München, wie geht es dir?"),
+            Some("de".to_string())
+        );
+    }
+
+    #[test]
+    fn detects_french_mark_cluster() {
+        // è/à are fr-only marks; ê/ô/ç are shared with pt but the
+        // fr-only marks tip the unique maximum to fr.
+        assert_eq!(
+            detect_language("La fenêtre est à côté de l'hôtel, très bien"),
+            Some("fr".to_string())
+        );
+    }
+
+    #[test]
+    fn vietnamese_function_words_still_detect() {
+        // Only shared marks (à, ô) — the function-word signal claims it.
+        assert_eq!(detect_language("Xin chào"), Some("vi".to_string()));
+        assert_eq!(detect_language("Không sao đâu"), Some("vi".to_string()));
+    }
+
+    #[test]
+    fn single_shared_mark_stays_ambiguous() {
+        // One é is used by fr/es/pt alike — not enough to claim any.
+        assert_eq!(detect_language("Café"), None);
     }
 
     #[test]
