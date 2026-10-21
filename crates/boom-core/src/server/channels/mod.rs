@@ -78,6 +78,20 @@ struct StoredChannel {
     bot_username: Option<String>,
     #[serde(default)]
     connected_at: String,
+    /// Bot bound to this channel for auto-replies (owner opt-in; set
+    /// by hand in this file in v1 — there is no settings UI yet).
+    /// Only meaningful together with `auto_reply`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot_id: Option<String>,
+    /// Auto-reply runner opt-in: when true (and `bot_id` names a bot),
+    /// the channel runner polls this channel and answers inbound
+    /// messages as that bot. Absent/false = the pre-runner behavior.
+    #[serde(default, skip_serializing_if = "is_false")]
+    auto_reply: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl std::fmt::Debug for StoredChannel {
@@ -86,6 +100,8 @@ impl std::fmt::Debug for StoredChannel {
             .field("token", &"<redacted>")
             .field("bot_username", &self.bot_username)
             .field("connected_at", &self.connected_at)
+            .field("bot_id", &self.bot_id)
+            .field("auto_reply", &self.auto_reply)
             .finish()
     }
 }
@@ -647,12 +663,18 @@ impl ChannelRegistry for FileChannelRegistry {
             let _guard = self.write_lock.lock().map_err(|_| {
                 ChannelError::new(500, "failed to save channel config")
             })?;
+            // A reconnect rewrites this file: carry the auto-reply
+            // binding over so re-pasting a token never silently
+            // unbinds the owner's bot.
+            let existing = self.load_channel(&id);
             self.save_channel(
                 &id,
                 &StoredChannel {
                     token,
                     bot_username: username.clone(),
                     connected_at: now_iso(),
+                    bot_id: existing.as_ref().and_then(|s| s.bot_id.clone()),
+                    auto_reply: existing.as_ref().map(|s| s.auto_reply).unwrap_or(false),
                 },
             )
             .map_err(|e| ChannelError::new(500, e))?;
@@ -996,6 +1018,24 @@ impl ChannelRegistry for FileChannelRegistry {
     /// Returns a ChannelError when not connected.
     fn channel_token(&self, id: &str) -> Result<String, ChannelError> {
         Ok(self.stored_token(id)?.token)
+    }
+
+    fn auto_reply_binding(&self, id: &str) -> Option<AutoReplyBinding> {
+        let stored = self.load_channel(id)?;
+        if !stored.auto_reply {
+            return None;
+        }
+        let bot_id = stored.bot_id.as_deref()?.trim().to_string();
+        if bot_id.is_empty() {
+            return None;
+        }
+        Some(AutoReplyBinding {
+            bot_id,
+            own_sender: stored
+                .bot_username
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+        })
     }
 
     /// API base override for a channel (used by bot tools).

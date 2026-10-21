@@ -18,6 +18,22 @@
 //! }
 //! ```
 //!
+//! A server may instead speak Streamable HTTP when it sets
+//! `"transport": "http"` with an endpoint `url` and optional `headers`
+//! (sent only to that origin — they may carry API keys):
+//!
+//! ```json
+//! {
+//!   "mcpServers": {
+//!     "remote": {
+//!       "transport": "http",
+//!       "url": "https://mcp.example.com/mcp",
+//!       "headers": {"Authorization": "Bearer …"}
+//!     }
+//!   }
+//! }
+//! ```
+//!
 //! Lifecycle: servers spawn lazily (first tool list/call) and stay alive;
 //! a dead server is respawned on next use. [`McpManager::refresh`] (re)lists
 //! every enabled server's tools into an in-memory cache that
@@ -44,7 +60,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a single `tools/call` may run.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// One configured MCP server (stdio transport).
+/// One configured MCP server. Default transport is stdio (spawn
+/// `command` as a subprocess); `"transport": "http"` switches to
+/// Streamable HTTP against `url`, with `headers` on every request.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct McpServerConfig {
     #[serde(default)]
@@ -55,6 +73,26 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub disabled: bool,
+    /// `"http"` for Streamable HTTP; absent means stdio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// Endpoint URL (HTTP transport only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// Extra headers for the HTTP transport (may carry API keys —
+    /// names are reported in statuses, values never leave the backend).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub headers: HashMap<String, String>,
+}
+
+impl McpServerConfig {
+    /// True when this entry uses the Streamable HTTP transport.
+    pub fn is_http(&self) -> bool {
+        self.transport
+            .as_deref()
+            .map(|t| t.trim().eq_ignore_ascii_case("http"))
+            .unwrap_or(false)
+    }
 }
 
 /// Whole `$BOOM_HOME/mcp.json` file.
@@ -83,6 +121,10 @@ pub struct McpServerStatus {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
+    /// `"stdio"` or `"http"`.
+    pub transport: String,
+    /// Endpoint URL for HTTP servers (empty for stdio).
+    pub url: String,
     /// Env var NAMES only — values may hold secrets and never leave the backend.
     pub env_keys: Vec<String>,
     pub disabled: bool,
@@ -101,14 +143,14 @@ fn boom_tool_name(server: &str, tool: &str) -> String {
 }
 
 /// A live server subprocess with paired JSON-RPC request/response.
-struct RunningServer {
+struct StdioServer {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     stdout: BufReader<tokio::process::ChildStdout>,
     next_id: u64,
 }
 
-impl RunningServer {
+impl StdioServer {
     /// Send one JSON-RPC request and wait for the matching `id` response.
     /// Server notifications / unrelated messages are skipped.
     async fn rpc(
@@ -180,7 +222,7 @@ impl RunningServer {
 /// Spawn the server process and run the MCP handshake.
 /// Bare `node`/`npx`/`npm` commands are transparently rewritten to the
 /// bundled portable runtime when installed (see [`node_runtime`]).
-async fn spawn_server(cfg: &McpServerConfig) -> Result<RunningServer, ToolError> {
+async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, ToolError> {
     if cfg.command.trim().is_empty() {
         return Err(ToolError::InvalidArgs(
             "mcp: server command is empty".to_string(),
@@ -235,7 +277,7 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<RunningServer, ToolError>
         });
     }
 
-    let mut srv = RunningServer {
+    let mut srv = StdioServer {
         child,
         stdin,
         stdout: BufReader::new(stdout),
@@ -256,11 +298,352 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<RunningServer, ToolError>
     Ok(srv)
 }
 
-/// Owns MCP server subprocesses and their tool definitions.
+/// Why one HTTP attempt failed, distinguishing a dead session (worth a
+/// re-initialize + one retry) from a plain tool error.
+enum RpcFailure {
+    /// HTTP 404 on a request that carried an `Mcp-Session-Id`: the
+    /// server has forgotten the session (restart, expiry, …).
+    StaleSession,
+    Tool(ToolError),
+}
+
+impl From<ToolError> for RpcFailure {
+    fn from(e: ToolError) -> Self {
+        RpcFailure::Tool(e)
+    }
+}
+
+/// A connected MCP server over Streamable HTTP.
+///
+/// HTTP is stateless per request, so unlike the stdio transport there
+/// is no process to keep alive: "running" means an `initialize`
+/// handshake has completed against the endpoint, and "restart" means
+/// dropping the cached session id (and, at the manager level, the tool
+/// list) and re-initializing on next use. Session handling follows the
+/// Streamable HTTP spec: an `Mcp-Session-Id` returned by the server is
+/// echoed on every later request, and a 404 for a request carrying a
+/// session id means the session is gone — re-initialize once and retry
+/// the call once.
+struct HttpServer {
+    client: reqwest::Client,
+    url: String,
+    /// Configured extra headers (reserved protocol headers filtered
+    /// out). Values may be API keys: they are only ever sent to the
+    /// configured origin and never logged.
+    headers: Vec<(String, String)>,
+    session_id: Option<String>,
+    next_id: u64,
+    initialized: bool,
+}
+
+impl HttpServer {
+    /// One HTTP round trip: POST `payload`, adopt any `Mcp-Session-Id`
+    /// the server returns, and read the body. Returns
+    /// (status, content-type, body text).
+    async fn post(
+        &mut self,
+        payload: &Value,
+        timeout: Duration,
+    ) -> Result<(reqwest::StatusCode, String, String), ToolError> {
+        let mut req = self
+            .client
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .timeout(timeout)
+            .json(payload);
+        for (k, v) in &self.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(sid) = &self.session_id {
+            req = req.header("Mcp-Session-Id", sid.as_str());
+        }
+        let resp = req.send().await.map_err(|e| http_send_error(e, timeout))?;
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        if let Some(sid) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            self.session_id = Some(sid.to_string());
+        }
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| http_send_error(e, timeout))?;
+        Ok((status, content_type, text))
+    }
+
+    /// One JSON-RPC attempt, without the stale-session retry.
+    async fn rpc_attempt(
+        &mut self,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcFailure> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let carried_session = self.session_id.is_some();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let (status, content_type, text) = self.post(&body, timeout).await?;
+        if status == reqwest::StatusCode::NOT_FOUND && carried_session {
+            return Err(RpcFailure::StaleSession);
+        }
+        if !status.is_success() {
+            let excerpt: String = text.chars().take(200).collect();
+            return Err(ToolError::Other(format!(
+                "mcp: server returned HTTP {status}: {excerpt}"
+            ))
+            .into());
+        }
+        let msg = if content_type.contains("text/event-stream") {
+            sse_message_for_id(&text, id).ok_or_else(|| {
+                RpcFailure::Tool(ToolError::Other(
+                    "mcp: no response with a matching id in the event stream".to_string(),
+                ))
+            })?
+        } else {
+            serde_json::from_str::<Value>(&text).map_err(|e| {
+                RpcFailure::Tool(ToolError::Other(format!(
+                    "mcp: invalid JSON response from server: {e}"
+                )))
+            })?
+        };
+        if let Some(err) = msg.get("error") {
+            return Err(ToolError::Other(format!(
+                "mcp: server error: {}",
+                err.get("message").and_then(Value::as_str).unwrap_or("unknown")
+            ))
+            .into());
+        }
+        Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Send one JSON-RPC request and wait for the matching `id`
+    /// response — same contract as [`StdioServer::rpc`], plus the
+    /// spec's stale-session recovery: on a 404 for a request that
+    /// carried a session id, re-initialize once and retry once.
+    async fn rpc(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ToolError> {
+        match self.rpc_attempt(method, &params, timeout).await {
+            Ok(v) => Ok(v),
+            Err(RpcFailure::StaleSession) => {
+                self.initialize().await?;
+                match self.rpc_attempt(method, &params, timeout).await {
+                    Ok(v) => Ok(v),
+                    Err(RpcFailure::StaleSession) => Err(ToolError::Other(
+                        "mcp: server dropped the session again right after \
+                         re-initialize (HTTP 404)"
+                            .to_string(),
+                    )),
+                    Err(RpcFailure::Tool(e)) => Err(e),
+                }
+            }
+            Err(RpcFailure::Tool(e)) => Err(e),
+        }
+    }
+
+    /// Fire-and-forget JSON-RPC notification (no `id`; the spec answer
+    /// is 202 Accepted with no body — any 2xx is fine).
+    async fn notify(&mut self, method: &str) -> Result<(), ToolError> {
+        let body = json!({"jsonrpc": "2.0", "method": method});
+        let (status, _, _) = self.post(&body, HANDSHAKE_TIMEOUT).await?;
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(ToolError::Other(format!(
+                "mcp: notification '{method}' rejected: HTTP {status}"
+            )))
+        }
+    }
+
+    /// The `initialize` + `notifications/initialized` handshake, with
+    /// the same parameters and error shape as the stdio path.
+    async fn initialize(&mut self) -> Result<(), ToolError> {
+        self.session_id = None;
+        self.initialized = false;
+        let params = json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "boom", "version": env!("CARGO_PKG_VERSION")},
+        });
+        match self.rpc_attempt("initialize", &params, HANDSHAKE_TIMEOUT).await {
+            Ok(_) => {}
+            Err(RpcFailure::Tool(e)) => {
+                return Err(ToolError::Other(format!("mcp: initialize failed: {e}")));
+            }
+            Err(RpcFailure::StaleSession) => {
+                return Err(ToolError::Other(
+                    "mcp: initialize failed: server returned HTTP 404".to_string(),
+                ));
+            }
+        }
+        self.notify("notifications/initialized").await?;
+        self.initialized = true;
+        Ok(())
+    }
+}
+
+/// Map a reqwest failure onto the stdio path's error shapes: a
+/// deadline is [`ToolError::Timeout`], anything else is `Other`.
+/// reqwest error text never contains request headers, so configured
+/// secrets cannot leak through it.
+fn http_send_error(e: reqwest::Error, timeout: Duration) -> ToolError {
+    if e.is_timeout() {
+        ToolError::Timeout(timeout.as_secs())
+    } else {
+        ToolError::Other(format!("mcp: HTTP request failed: {e}"))
+    }
+}
+
+/// Headers the transport itself owns; a configured copy would corrupt
+/// the protocol, so configs cannot override them.
+fn is_reserved_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "accept"
+            | "content-type"
+            | "content-length"
+            | "host"
+            | "connection"
+            | "mcp-session-id"
+    )
+}
+
+/// Pull the JSON-RPC message with `id` out of an SSE body. Events are
+/// separated by blank lines and each event's `data:` lines
+/// concatenate; notifications and responses to other ids are ignored,
+/// mirroring the stdio reader.
+fn sse_message_for_id(text: &str, id: u64) -> Option<Value> {
+    let want = json!(id);
+    let check = |data: &str| -> Option<Value> {
+        let msg: Value = serde_json::from_str(data).ok()?;
+        if msg.get("id") == Some(&want) {
+            Some(msg)
+        } else {
+            None
+        }
+    };
+    let mut data = String::new();
+    for line in text.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            if let Some(m) = check(&data) {
+                return Some(m);
+            }
+            data.clear();
+        } else if let Some(d) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(d.strip_prefix(' ').unwrap_or(d));
+        }
+    }
+    check(&data)
+}
+
+/// Connect to an HTTP MCP server and run the handshake.
+async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, ToolError> {
+    if cfg.url.trim().is_empty() {
+        return Err(ToolError::InvalidArgs(
+            "mcp: server url is empty".to_string(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        // MCP endpoints are operator-configured (very often localhost).
+        // Ignoring the env proxy keeps configured auth headers
+        // end-to-end with the origin and makes localhost servers
+        // reachable in proxied environments.
+        .no_proxy()
+        .build()
+        .map_err(|e| ToolError::Other(format!("mcp: failed to build HTTP client: {e}")))?;
+    let mut headers: Vec<(String, String)> = cfg
+        .headers
+        .iter()
+        .filter(|(k, _)| !is_reserved_header(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    headers.sort();
+    let mut srv = HttpServer {
+        client,
+        url: cfg.url.clone(),
+        headers,
+        session_id: None,
+        next_id: 0,
+        initialized: false,
+    };
+    srv.initialize().await?;
+    Ok(srv)
+}
+
+/// One connected MCP server, over either transport. The JSON-RPC
+/// layer (methods, ids, result/error unwrapping, timeouts) is shared;
+/// only the wire differs.
+enum ServerConnection {
+    Stdio(StdioServer),
+    Http(HttpServer),
+}
+
+impl ServerConnection {
+    async fn rpc(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ToolError> {
+        match self {
+            ServerConnection::Stdio(s) => s.rpc(method, params, timeout).await,
+            ServerConnection::Http(s) => s.rpc(method, params, timeout).await,
+        }
+    }
+
+    fn is_alive(&mut self) -> bool {
+        match self {
+            ServerConnection::Stdio(s) => s.is_alive(),
+            // No process to die; "alive" = handshake completed. An
+            // endpoint that later drops the session is healed by the
+            // rpc layer's re-initialize-on-404, and a dead endpoint
+            // errors on the next call exactly like a dead stdio
+            // process does.
+            ServerConnection::Http(s) => s.initialized,
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        match self {
+            ServerConnection::Stdio(s) => {
+                let _ = s.child.kill().await;
+            }
+            // Stateless: dropping the cached session id IS the
+            // shutdown; the next use re-initializes from scratch.
+            ServerConnection::Http(s) => {
+                s.session_id = None;
+                s.initialized = false;
+            }
+        }
+    }
+}
+
+/// Owns MCP server connections (stdio subprocesses and HTTP sessions)
+/// and their tool definitions.
 pub struct McpManager {
     config_path: PathBuf,
     config: RwLock<McpConfig>,
-    servers: RwLock<HashMap<String, Arc<Mutex<RunningServer>>>>,
+    servers: RwLock<HashMap<String, Arc<Mutex<ServerConnection>>>>,
     tools_cache: RwLock<Vec<McpToolDef>>,
     last_error: RwLock<HashMap<String, String>>,
     refresh_lock: Mutex<()>,
@@ -307,10 +690,18 @@ impl McpManager {
                     "mcp: server name must not be blank".to_string(),
                 ));
             }
-            if !srv.disabled && srv.command.trim().is_empty() {
-                return Err(ToolError::InvalidArgs(format!(
-                    "mcp: server '{name}' needs a command"
-                )));
+            if !srv.disabled {
+                if srv.is_http() {
+                    if srv.url.trim().is_empty() {
+                        return Err(ToolError::InvalidArgs(format!(
+                            "mcp: server '{name}' needs a url"
+                        )));
+                    }
+                } else if srv.command.trim().is_empty() {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "mcp: server '{name}' needs a command"
+                    )));
+                }
             }
         }
         // Merge: an empty env value means "keep the stored secret".
@@ -321,6 +712,15 @@ impl McpManager {
                     for (k, v) in srv.env.iter_mut() {
                         if v.is_empty() {
                             if let Some(kept) = prev.env.get(k) {
+                                *v = kept.clone();
+                            }
+                        }
+                    }
+                    // Same keep-the-stored-secret rule for HTTP
+                    // headers, which may carry API keys.
+                    for (k, v) in srv.headers.iter_mut() {
+                        if v.is_empty() {
+                            if let Some(kept) = prev.headers.get(k) {
                                 *v = kept.clone();
                             }
                         }
@@ -369,12 +769,12 @@ impl McpManager {
         Ok(true)
     }
 
-    /// Kill every running server and clear the tool cache.
+    /// Shut down every connected server (kill stdio processes, drop
+    /// HTTP sessions) and clear the tool cache.
     async fn stop_all(&self) {
         let mut servers = self.servers.write().await;
         for (_, srv) in servers.drain() {
-            let mut s = srv.lock().await;
-            let _ = s.child.kill().await;
+            srv.lock().await.shutdown().await;
         }
         self.tools_cache.write().await.clear();
     }
@@ -384,15 +784,21 @@ impl McpManager {
         &self,
         name: &str,
         cfg: &McpServerConfig,
-    ) -> Result<Arc<Mutex<RunningServer>>, ToolError> {
+    ) -> Result<Arc<Mutex<ServerConnection>>, ToolError> {
         // Fast path: already running.
         if let Some(srv) = self.servers.read().await.get(name) {
             if srv.lock().await.is_alive() {
                 return Ok(srv.clone());
             }
         }
-        // Slow path: spawn.
-        let running = spawn_server(cfg).await.map_err(|e| {
+        // Slow path: connect — spawn a subprocess or run the HTTP
+        // handshake, per the configured transport.
+        let started = if cfg.is_http() {
+            connect_http(cfg).await.map(ServerConnection::Http)
+        } else {
+            spawn_server(cfg).await.map(ServerConnection::Stdio)
+        };
+        let running = started.map_err(|e| {
             ToolError::Other(format!("mcp: server '{name}' failed to start: {e}"))
         })?;
         let arc = Arc::new(Mutex::new(running));
@@ -545,6 +951,12 @@ impl McpManager {
                 name: name.clone(),
                 command: srv_cfg.command.clone(),
                 args: srv_cfg.args.clone(),
+                transport: if srv_cfg.is_http() {
+                    "http".to_string()
+                } else {
+                    "stdio".to_string()
+                },
+                url: srv_cfg.url.clone(),
                 env_keys,
                 disabled: srv_cfg.disabled,
                 running,
@@ -733,6 +1145,7 @@ mod tests {
                     args: vec!["-y".to_string(), "srv".to_string()],
                     env: [("K".to_string(), "V".to_string())].into_iter().collect(),
                     disabled: false,
+                    ..Default::default()
                 },
             )]
             .into_iter()
@@ -802,6 +1215,7 @@ for line in sys.stdin:
                     args: vec!["-c".to_string(), script.to_string()],
                     env: HashMap::new(),
                     disabled: false,
+                    ..Default::default()
                 },
             )]
             .into_iter()
@@ -863,6 +1277,7 @@ for line in sys.stdin:
             args: vec!["-c".to_string(), script.to_string()],
             env: HashMap::new(),
             disabled: false,
+            ..Default::default()
         };
         let mut srv = spawn_server(&cfg).await.expect("spawn fake server");
         let listed = srv
@@ -880,5 +1295,343 @@ for line in sys.stdin:
             .expect("tools/call");
         assert_eq!(called["content"][0]["text"], "echo:hi");
         let _ = srv.child.kill().await;
+    }
+
+    #[test]
+    fn http_config_roundtrip() {
+        let text = r#"{"mcp_servers":{"remote":{"transport":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer k"}}}}"#;
+        let cfg: McpConfig = serde_json::from_str(text).unwrap();
+        let srv = &cfg.mcp_servers["remote"];
+        assert!(srv.is_http());
+        assert_eq!(srv.url, "https://mcp.example.com/mcp");
+        assert_eq!(srv.headers["Authorization"], "Bearer k");
+        // A stdio entry stays stdio, and serializing one does not grow
+        // the http-only fields.
+        let stdio_cfg: McpConfig =
+            serde_json::from_str(r#"{"mcp_servers":{"s":{"command":"npx"}}}"#).unwrap();
+        assert!(!stdio_cfg.mcp_servers["s"].is_http());
+        let out = serde_json::to_string(&stdio_cfg).unwrap();
+        assert!(!out.contains("transport"), "stdio config stays clean: {out}");
+        assert!(!out.contains("\"url\""), "stdio config stays clean: {out}");
+    }
+
+    #[test]
+    fn sse_message_picks_matching_id() {
+        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n\
+                    event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n\
+                    event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}\n\n";
+        let msg = sse_message_for_id(body, 7).expect("matching message");
+        assert_eq!(msg["result"], json!({"ok": true}));
+        assert!(sse_message_for_id(body, 42).is_none());
+        // Multi-line data and CRLF endings still parse.
+        let crlf = "data: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":3,\"result\":1}\r\n\r\n";
+        let msg = sse_message_for_id(crlf, 3).expect("crlf message");
+        assert_eq!(msg["result"], json!(1));
+    }
+
+    // -- mock Streamable-HTTP MCP server --------------------------------
+    // Raw TCP, one request per connection (responses say
+    // `Connection: close`), canned JSON-RPC answers, every raw request
+    // recorded for header assertions — same raw-socket approach as the
+    // connector mock servers.
+
+    #[derive(Clone, Copy, Default)]
+    struct MockHttpBehavior {
+        /// Answer tools/list + tools/call as `text/event-stream`.
+        sse: bool,
+        /// Answer the first tools/call with HTTP 404 (dead session).
+        stale_first_call: bool,
+    }
+
+    struct MockHttpMcp {
+        url: String,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        inits: Arc<std::sync::atomic::AtomicUsize>,
+        _handle: tokio::task::JoinHandle<()>,
+    }
+
+    /// Shape one JSON-RPC result as plain JSON or as an SSE stream
+    /// (an unrelated notification and a stale-id response ride along —
+    /// the client must pick exactly the matching message).
+    fn mock_shape(result: Value, id: &Value, sse: bool) -> (String, String) {
+        let msg = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        if sse {
+            let body = format!(
+                "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progress\":1}}}}\n\nevent: message\ndata: {msg}\n\nevent: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":9999,\"result\":{{\"stale\":true}}}}\n\n"
+            );
+            ("text/event-stream".to_string(), body)
+        } else {
+            ("application/json".to_string(), msg.to_string())
+        }
+    }
+
+    /// (status, content-type, extra headers, body) for one request.
+    fn mock_mcp_response(
+        method: &str,
+        req: &Value,
+        behavior: &MockHttpBehavior,
+        inits: &std::sync::atomic::AtomicUsize,
+        calls: &std::sync::atomic::AtomicUsize,
+    ) -> (u16, String, String, String) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        match method {
+            "initialize" => {
+                inits.fetch_add(1, SeqCst);
+                let body = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": {"name": "fake-http"},
+                    },
+                })
+                .to_string();
+                (
+                    200,
+                    "application/json".to_string(),
+                    "Mcp-Session-Id: test-session-123\r\n".to_string(),
+                    body,
+                )
+            }
+            "notifications/initialized" => {
+                (202, "application/json".to_string(), String::new(), String::new())
+            }
+            "tools/list" => {
+                let result = json!({"tools": [{
+                    "name": "echo",
+                    "description": "echoes",
+                    "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                }]});
+                let (ct, body) = mock_shape(result, &id, behavior.sse);
+                (200, ct, String::new(), body)
+            }
+            "tools/call" => {
+                let n = calls.fetch_add(1, SeqCst);
+                if behavior.stale_first_call && n == 0 {
+                    let body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32000, "message": "session not found"},
+                    })
+                    .to_string();
+                    return (404, "application/json".to_string(), String::new(), body);
+                }
+                let text = req
+                    .pointer("/params/arguments/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let result = json!({"content": [{"type": "text", "text": format!("echo:{text}")}]});
+                let (ct, body) = mock_shape(result, &id, behavior.sse);
+                (200, ct, String::new(), body)
+            }
+            _ => {
+                let body = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": "method not found"},
+                })
+                .to_string();
+                (200, "application/json".to_string(), String::new(), body)
+            }
+        }
+    }
+
+    async fn start_mock_http_mcp(behavior: MockHttpBehavior) -> MockHttpMcp {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock http mcp");
+        let addr = listener.local_addr().expect("local addr");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (reqs2, inits2, calls2) = (requests.clone(), inits.clone(), calls.clone());
+        let handle = tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(p) => p,
+                    Err(_) => break,
+                };
+                let mut raw: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break None,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if let Some(p) =
+                                raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+                            {
+                                break Some(p);
+                            }
+                        }
+                    }
+                };
+                let Some(hend) = header_end else { continue };
+                let head = String::from_utf8_lossy(&raw[..hend]).into_owned();
+                let content_len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < hend + content_len {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                reqs2
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&raw).into_owned());
+                let req: Value =
+                    serde_json::from_str(&String::from_utf8_lossy(&raw[hend..])).unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let (status, ctype, extra, body) =
+                    mock_mcp_response(method, &req, &behavior, &inits2, &calls2);
+                let reason = match status {
+                    200 => "OK",
+                    202 => "Accepted",
+                    404 => "Not Found",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        MockHttpMcp {
+            url: format!("http://{addr}"),
+            requests,
+            inits,
+            _handle: handle,
+        }
+    }
+
+    fn http_cfg(mock: &MockHttpMcp) -> McpConfig {
+        McpConfig {
+            mcp_servers: [(
+                "fakehttp".to_string(),
+                McpServerConfig {
+                    transport: Some("http".to_string()),
+                    url: mock.url.clone(),
+                    headers: [("Authorization".to_string(), "Bearer test-key".to_string())]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    /// Full HTTP stack: manager → handshake → tools/list → tools/call,
+    /// with session-id echo and configured headers verified at the mock.
+    #[tokio::test]
+    async fn http_server_roundtrip_session_and_headers() {
+        let mock = start_mock_http_mcp(MockHttpBehavior::default()).await;
+        let mgr = McpManager::new();
+        mgr.set_config_for_test(http_cfg(&mock)).await;
+        let n = mgr.refresh().await.expect("refresh over http");
+        assert_eq!(n, 1);
+        let def = mgr
+            .get_tool_def("mcp_fakehttp_echo")
+            .expect("tool cached under its mcp_ name");
+        assert_eq!(def.tool, "echo");
+
+        let out = mgr
+            .call_tool("fakehttp", "echo", json!({"text": "hello"}))
+            .await
+            .expect("tools/call over http");
+        assert_eq!(out, json!("echo:hello"));
+
+        let reqs = mock.requests.lock().unwrap().clone();
+        let find = |m: &str| {
+            reqs.iter()
+                .find(|r| r.contains(&format!("\"method\":\"{m}\"")))
+                .unwrap_or_else(|| panic!("request for {m} recorded"))
+                .clone()
+        };
+        let init_req = find("initialize");
+        assert!(
+            !init_req.to_lowercase().contains("mcp-session-id"),
+            "initialize must not carry a session id: {init_req}"
+        );
+        for m in ["tools/list", "tools/call"] {
+            let r = find(m);
+            let low = r.to_lowercase();
+            assert!(
+                low.contains("mcp-session-id: test-session-123"),
+                "{m} must echo the session id: {r}"
+            );
+            assert!(
+                low.contains("authorization: bearer test-key"),
+                "{m} must carry the configured headers: {r}"
+            );
+        }
+
+        // Status snapshot knows the transport.
+        let statuses = mgr.statuses().await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].transport, "http");
+        assert_eq!(statuses[0].url, mock.url);
+        assert!(statuses[0].running);
+        assert_eq!(statuses[0].tool_count, 1);
+    }
+
+    /// SSE-shaped responses: the client must pick the message whose id
+    /// matches out of a stream that also carries notifications and a
+    /// stale-id response.
+    #[tokio::test]
+    async fn http_server_sse_responses_are_parsed() {
+        let mock = start_mock_http_mcp(MockHttpBehavior {
+            sse: true,
+            stale_first_call: false,
+        })
+        .await;
+        let mgr = McpManager::new();
+        mgr.set_config_for_test(http_cfg(&mock)).await;
+        assert_eq!(mgr.refresh().await.expect("refresh over SSE"), 1);
+        let out = mgr
+            .call_tool("fakehttp", "echo", json!({"text": "streamed"}))
+            .await
+            .expect("tools/call over SSE");
+        assert_eq!(out, json!("echo:streamed"));
+    }
+
+    /// A 404 on a session-carrying call means the server forgot the
+    /// session: the client re-initializes exactly once and retries.
+    #[tokio::test]
+    async fn http_server_stale_session_reinitializes_once() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mock = start_mock_http_mcp(MockHttpBehavior {
+            sse: false,
+            stale_first_call: true,
+        })
+        .await;
+        let mgr = McpManager::new();
+        mgr.set_config_for_test(http_cfg(&mock)).await;
+        assert_eq!(mgr.refresh().await.expect("refresh"), 1);
+        assert_eq!(mock.inits.load(SeqCst), 1);
+        let out = mgr
+            .call_tool("fakehttp", "echo", json!({"text": "back"}))
+            .await
+            .expect("call survives a dropped session");
+        assert_eq!(out, json!("echo:back"));
+        assert_eq!(
+            mock.inits.load(SeqCst),
+            2,
+            "exactly one re-initialize after the 404"
+        );
     }
 }

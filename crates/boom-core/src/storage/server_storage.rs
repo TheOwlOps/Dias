@@ -813,6 +813,55 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn channel_seen_ids(&self, channel: &str) -> Vec<String> {
+        // kv key `channels.runner_seen.<channel>`: JSON array of
+        // claimed inbound message ids, oldest first. Missing or
+        // corrupt = nothing claimed yet.
+        self.db
+            .kv()
+            .get(&format!("channels.runner_seen.{channel}"))
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn set_channel_seen_ids(&self, channel: &str, ids: Vec<String>) -> Result<(), ApiError> {
+        let raw = serde_json::to_string(&ids).map_err(|e| {
+            ApiError::Internal(format!("failed to serialize channel seen ids: {e}"))
+        })?;
+        self.db
+            .kv()
+            .set(&format!("channels.runner_seen.{channel}"), &raw)
+            .map_err(api_error)
+    }
+
+    fn channel_pause_until(&self, channel: &str, chat_id: &str) -> Option<i64> {
+        // kv key `channels.runner_pause.<channel>.<chat_id>`: decimal
+        // epoch seconds. Missing or corrupt = not paused.
+        self.db
+            .kv()
+            .get(&format!("channels.runner_pause.{channel}.{chat_id}"))
+            .ok()
+            .flatten()
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+    }
+
+    fn set_channel_pause_until(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        until: i64,
+    ) -> Result<(), ApiError> {
+        self.db
+            .kv()
+            .set(
+                &format!("channels.runner_pause.{channel}.{chat_id}"),
+                &until.to_string(),
+            )
+            .map_err(api_error)
+    }
+
     // -- marketplace --
 
     fn plugins(&self) -> Vec<ApiPluginMeta> {

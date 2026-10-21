@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use super::super::{
     normalize_str_list,
     state::{
-        normalize_avatar_color, normalize_avatar_variant, AppState, NewBot, ProviderOverride,
-        TurnRequest,
+        normalize_avatar_color, normalize_avatar_variant, AppState, Bot, NewBot,
+        ProviderOverride, TurnRequest,
     },
     ApiError, JsonBody, StorageError,
 };
@@ -250,20 +250,6 @@ pub async fn message_bot(
         Some(_) => return Err(ApiError::bad_request("from_name must be a string")),
     };
 
-    if !state.harness.is_configured() {
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            NOT_CONFIGURED_MESSAGE,
-        ));
-    }
-    // Serialize against other turns OF THIS BOT: a second concurrent
-    // turn gets 429; other bots and groups proceed in parallel.
-    let _guard = state
-        .turn
-        .try_acquire(&format!("bot:{bot_id}"))
-        .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
-
-    let (system_prompt, tools) = resolve_bot_context(&state, Some(&bot_id), Some(&text))?;
     // Session isolation: the client may request a session variant (for /new
     // and /resume), but it MUST be namespaced under this bot — otherwise a
     // crafted request could read/write another bot's history.
@@ -279,25 +265,86 @@ pub async fn message_bot(
         }
         None => default_session.clone(),
     };
-    state.storage.touch_session(&session_id);
+    let mode = match body.get("mode").and_then(|v| v.as_str()) {
+        Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
+        _ => None,
+    };
+    let reply = run_bot_message_turn(&state, &bot, &text, &from_name, &session_id, mode)
+        .await
+        .map_err(|e| match e {
+            BotTurnError::NotConfigured => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                NOT_CONFIGURED_MESSAGE,
+            ),
+            BotTurnError::Busy => {
+                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy")
+            }
+            BotTurnError::Failed(msg) => {
+                state.api_log(format!("bot chat turn failed: {msg}"));
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    friendly_turn_error(&msg),
+                )
+            }
+        })?;
+    Ok(Json(json!({ "ok": true, "bot_id": bot.id, "reply": reply })))
+}
+
+/// Why a programmatic bot turn did not run. The HTTP route maps these
+/// to status codes; the cron scheduler logs and skips.
+#[derive(Debug)]
+pub(crate) enum BotTurnError {
+    /// No LLM provider configured (route: 503).
+    NotConfigured,
+    /// Another turn for this bot is already running (route: 429).
+    Busy,
+    /// The harness turn itself failed (route: 500).
+    Failed(String),
+}
+
+/// Run ONE real harness turn as `bot` with `text` as the incoming
+/// message, on session `session_id`, persisting both sides of the
+/// exchange. This is the shared dispatch behind
+/// `POST /api/bots/{id}/message` AND the cron scheduler (which fires
+/// it without any HTTP request, on session `cron_<job_id>`): per-bot
+/// turn lock, the bot's own system prompt/tool allowlist/provider,
+/// auto-compact, history injection and the bot-factory scope all
+/// behave exactly as for a user-sent message.
+pub(crate) async fn run_bot_message_turn(
+    state: &AppState,
+    bot: &Bot,
+    text: &str,
+    from_name: &str,
+    session_id: &str,
+    mode: Option<String>,
+) -> Result<String, BotTurnError> {
+    if !state.harness.is_configured() {
+        return Err(BotTurnError::NotConfigured);
+    }
+    // Serialize against other turns OF THIS BOT: a second concurrent
+    // turn is refused; other bots and groups proceed in parallel.
+    let _guard = state
+        .turn
+        .try_acquire(&format!("bot:{}", bot.id))
+        .ok_or_else(|| BotTurnError::Busy)?;
+
+    let (system_prompt, tools) = resolve_bot_context(state, Some(&bot.id), Some(text))
+        .map_err(|e| BotTurnError::Failed(e.message().to_string()))?;
+    state.storage.touch_session(session_id);
     // Auto-compact (Hermes-style): if the stored history outgrew the
     // budget, summarize it in place first so the injected window keeps
     // the summary instead of silently dropping the oldest context.
     // Runs before this turn's message is persisted so the in-flight
     // message is never folded into the summary. Best-effort — never
     // fails the turn.
-    super::misc::maybe_auto_compact(&state, &session_id).await;
+    super::misc::maybe_auto_compact(state, session_id).await;
     // Persist the user message (P1: chat history). Best-effort.
-    state
-        .storage
-        .append_session_message(&session_id, "user", &text);
+    state.storage.append_session_message(session_id, "user", text);
     // Sliding window: inject the recent conversation so the bot remembers.
-    // Session IDs are namespaced per bot (`botmsg_<bot_id>`), so a bot can
-    // only ever see its own history here.
-    let history = state.storage.list_session_messages(&session_id);
+    let history = state.storage.list_session_messages(session_id);
     let history_block = build_history_block(&history, 20);
     // Multilingual: resolve reply language (text detection; no metadata for 1:1)
-    let lang = crate::server::language::resolve_language(&text, None);
+    let lang = crate::server::language::resolve_language(text, None);
     let lang_rule = crate::server::language::language_directive(lang.as_deref());
     // Per-bot provider/model: this bot calls its own provider instead of the
     // global active one. `None` = fall back to the global active provider.
@@ -308,41 +355,29 @@ pub async fn message_bot(
     let req = TurnRequest {
         prompt: format!("{history_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
         strategy: "auto".to_string(),
-        session_id: session_id.clone(),
+        session_id: session_id.to_string(),
         system_prompt,
         tools,
         progress: None,
         provider_override,
-        mode: match body.get("mode").and_then(|v| v.as_str()) {
-            Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
-            _ => None,
-        },
+        mode,
         bot_id: Some(bot.id.clone()),
         images: Vec::new(),
     };
-    let result = with_bot_factory_scope(&state, None, &bot.id, &bot.name, async {
+    let result = with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
         state.harness.run_turn(req).await
     })
     .await
     .map_err(|e| match e {
-        TurnError::NotConfigured => ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            NOT_CONFIGURED_MESSAGE,
-        ),
-        TurnError::Failed(msg) => {
-            state.api_log(format!("bot chat turn failed: {msg}"));
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                friendly_turn_error(&msg),
-            )
-        }
+        TurnError::NotConfigured => BotTurnError::NotConfigured,
+        TurnError::Failed(msg) => BotTurnError::Failed(msg),
     })?;
     drop(_guard);
     // Persist the assistant reply (P1: chat history). Best-effort.
     state
         .storage
-        .append_session_message(&session_id, "assistant", &result.reply);
-    Ok(Json(json!({ "ok": true, "bot_id": bot.id, "reply": result.reply })))
+        .append_session_message(session_id, "assistant", &result.reply);
+    Ok(result.reply)
 }
 
 /// Build the conversation-history block for prompt injection (sliding

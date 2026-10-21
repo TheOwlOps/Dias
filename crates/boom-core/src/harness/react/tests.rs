@@ -874,6 +874,161 @@ async fn subagent_depth_limit_enforced() {
     assert!(obs.contains("depth limit"), "got: {obs}");
 }
 
+/// Content-routing LLM fake for background-subagent tests: the
+/// shared script queue of [`RecordingLlm`] cannot express the
+/// parent/subagent interleaving of a detached job, so this fake
+/// decides by looking at the messages. Subagent turns (their system
+/// prompt gives them away) answer directly; the parent's first call
+/// delegates with `background: true`; the parent's next call — its
+/// messages now carry the job-handle observation — wraps up.
+struct BgRouteLlm;
+
+#[async_trait]
+impl LlmClient for BgRouteLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        let text: String = messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.contains("You are a SUBAGENT") {
+            return Ok(resp("background worker report: 7 widgets counted", vec![]));
+        }
+        if text.contains("subagent_id") {
+            return Ok(resp("Parent received the job handle.", vec![]));
+        }
+        Ok(resp(
+            "",
+            vec![tc(
+                "c1",
+                "spawn_subagent",
+                json!({"task": "Count the widgets in the inventory file", "background": true}),
+            )],
+        ))
+    }
+}
+
+#[tokio::test]
+async fn subagent_background_returns_handle_and_job_completes() {
+    let mut h = ReActLoop::new(
+        Arc::new(BgRouteLlm) as Arc<dyn LlmClient>,
+        Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("spawn_subagent")],
+    );
+    let r = h
+        .run_turn("Delegate the widget count in the background.")
+        .await
+        .unwrap();
+    assert!(r.success);
+    // The parent did NOT block: it finished from the handle alone.
+    assert_eq!(r.final_answer, "Parent received the job handle.");
+    let obs = r.steps[0].observation.clone().expect("spawn observation");
+    let payload: serde_json::Value =
+        serde_json::from_str(&obs).expect("background spawn returns a JSON handle");
+    assert_eq!(payload["status"], "running");
+    let job_id = payload["subagent_id"].as_str().unwrap().to_string();
+    assert!(job_id.starts_with("subjob_"), "unexpected job id: {job_id}");
+
+    // The detached job runs the same subagent routine to completion.
+    let mut job = subagent::job_snapshot(&job_id);
+    for _ in 0..200 {
+        match &job {
+            Some(j) if j.status == subagent::JobStatus::Running => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                job = subagent::job_snapshot(&job_id);
+            }
+            _ => break,
+        }
+    }
+    let job = job.expect("background job must be registered");
+    assert_eq!(
+        job.status,
+        subagent::JobStatus::Done,
+        "job failed instead: {:?}",
+        job.error
+    );
+    assert!(
+        job.result.as_deref().unwrap_or("").contains("7 widgets counted"),
+        "unexpected job result: {:?}",
+        job.result
+    );
+
+    // Later turns read the same outcome through the result tool.
+    use crate::tools::Tool as _;
+    let out = subagent::SubagentResult
+        .execute(json!({"id": job_id}))
+        .await
+        .unwrap();
+    assert_eq!(out["status"], "done");
+    assert!(out["result"].as_str().unwrap().contains("7 widgets counted"));
+}
+
+#[tokio::test]
+async fn subagent_background_depth_limit_refused_synchronously() {
+    // At max depth, background=true must fail the call itself — a
+    // detached job must never smuggle work past the depth cap.
+    let llm = RecordingLlm::new(vec![resp("done", vec![])]);
+    let shared = Shared {
+        llm: llm as Arc<dyn LlmClient>,
+        tools: Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 })
+            as Arc<dyn ToolExecutor>,
+        config: HarnessConfig::default(),
+        selector: None,
+        policy: None,
+        tool_schemas: vec![schema("spawn_subagent")],
+        subagent_depth: subagent::MAX_SUBAGENT_DEPTH,
+    };
+    let parsed = ParsedToolCall {
+        id: "c1".into(),
+        name: "spawn_subagent".into(),
+        arguments: json!({"task": "A very concrete subtask description here", "background": true}),
+        args_error: None,
+        thought_signature: None,
+    };
+    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    assert!(is_error);
+    assert!(obs.contains("depth limit"), "got: {obs}");
+    // And no job was registered for the refused request.
+    assert!(subagent::list_jobs()
+        .iter()
+        .all(|j| !j.task_digest.contains("very concrete subtask")));
+}
+
+#[tokio::test]
+async fn subagent_background_vague_task_refused_without_job() {
+    let llm = RecordingLlm::new(vec![resp("done", vec![])]);
+    let shared = Shared {
+        llm: llm as Arc<dyn LlmClient>,
+        tools: Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 })
+            as Arc<dyn ToolExecutor>,
+        config: HarnessConfig::default(),
+        selector: None,
+        policy: None,
+        tool_schemas: vec![schema("spawn_subagent")],
+        subagent_depth: 0,
+    };
+    let parsed = ParsedToolCall {
+        id: "c1".into(),
+        name: "spawn_subagent".into(),
+        arguments: json!({"task": "help me", "background": true}),
+        args_error: None,
+        thought_signature: None,
+    };
+    let (_call, obs, is_error) = execute_one(&shared, &parsed).await;
+    assert!(is_error);
+    assert!(obs.contains("too vague"), "got: {obs}");
+    assert!(subagent::list_jobs().iter().all(|j| j.task_digest != "help me"));
+}
+
 #[tokio::test]
 async fn subagent_summary_truncated() {
     let long_answer = "z".repeat(subagent::MAX_SUMMARY_CHARS + 500);

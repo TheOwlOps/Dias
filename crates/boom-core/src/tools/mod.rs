@@ -29,6 +29,7 @@ pub mod shell;
 pub mod skills;
 pub mod system;
 pub mod crawl;
+pub mod cron;
 pub mod github;
 pub mod image;
 pub mod knowledge;
@@ -40,7 +41,7 @@ pub mod session_search;
 pub mod vision;
 pub mod web;
 
-use crate::harness::subagent::SpawnSubagent;
+use crate::harness::subagent::{SpawnSubagent, SubagentList, SubagentResult, SubagentStatus};
 
 /// Errors a tool can return. Mirrors the failure envelopes the Python tools
 /// produce (`{"error": ...}`) but as a typed enum.
@@ -133,6 +134,10 @@ impl ToolRegistry {
         reg.register("media", image::GenerateImage);
         reg.register("media", vision::AnalyzeImage);
         reg.register("planning", plan::UpdatePlan);
+        // Scheduled jobs for bots (fired by the server cron scheduler)
+        reg.register("cron", cron::CronAdd);
+        reg.register("cron", cron::CronList);
+        reg.register("cron", cron::CronRemove);
         reg.register("knowledge", knowledge::IngestKnowledge);
         reg.register("knowledge", knowledge::SearchKnowledge);
         reg.register("knowledge", knowledge::ListKnowledge);
@@ -164,6 +169,12 @@ impl ToolRegistry {
         // Real execution is intercepted by the ReAct loop; the registry copy
         // exists for schema discovery and refuses direct dispatch honestly.
         reg.register("subagent", SpawnSubagent);
+        // Background subagent jobs: poll/list tools over the job store.
+        // Unlike spawn_subagent these execute for real through the
+        // registry — they only read process-wide job state.
+        reg.register("subagent", SubagentStatus);
+        reg.register("subagent", SubagentResult);
+        reg.register("subagent", SubagentList);
         // Skills: install/list/view/approve/reject + open registry
         // (search/publish/rate). Staged skills always need user approval.
         reg.register("skills", skills::ListSkills);
@@ -547,7 +558,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 90);
+        assert_eq!(reg.tool_names().len(), 96);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -597,14 +608,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 90);
+        assert_eq!(defs.len(), 96);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 90);
+        assert_eq!(reg.tool_names().len(), 96);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

@@ -211,6 +211,11 @@ struct MemoryInner {
     /// Per-session auto-compact watermarks (newest message id covered
     /// by the last compaction attempt).
     compact_watermarks: HashMap<String, i64>,
+    /// Channel auto-reply runner: claimed inbound message ids per
+    /// channel (oldest first), and per-chat pause deadlines
+    /// (`(channel, chat_id)` → epoch seconds).
+    channel_seen: HashMap<String, Vec<String>>,
+    channel_pauses: HashMap<(String, String), i64>,
     next_bot_group: u64,
     next_bot_group_msg: u64,
     next_bot_dm: u64,
@@ -872,6 +877,54 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.compact_watermarks.insert(session_id.to_string(), message_id);
+        Ok(())
+    }
+
+    fn channel_seen_ids(&self, channel: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.channel_seen.get(channel).cloned().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    fn set_channel_seen_ids(
+        &self,
+        channel: &str,
+        ids: Vec<String>,
+    ) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.channel_seen.insert(channel.to_string(), ids);
+        Ok(())
+    }
+
+    fn channel_pause_until(&self, channel: &str, chat_id: &str) -> Option<i64> {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .channel_pauses
+                    .get(&(channel.to_string(), chat_id.to_string()))
+                    .copied()
+            })
+            .unwrap_or_default()
+    }
+
+    fn set_channel_pause_until(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        until: i64,
+    ) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner
+            .channel_pauses
+            .insert((channel.to_string(), chat_id.to_string()), until);
         Ok(())
     }
 

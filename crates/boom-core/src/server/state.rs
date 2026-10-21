@@ -645,6 +645,42 @@ pub trait Storage: Send + Sync {
         Ok(())
     }
 
+    // -- channel auto-reply runner state --
+    /// Inbound message ids the channel auto-reply runner has already
+    /// claimed for one channel (oldest first, capped by the runner).
+    /// Backed by the `channels.runner_seen.<channel>` kv key (JSON
+    /// array). Claiming an id BEFORE dispatch is what makes a crash
+    /// mid-turn safe: the message is never answered twice. Default:
+    /// empty (backends that do not persist it re-derive nothing — the
+    /// runner then relies on its in-memory cursor alone).
+    fn channel_seen_ids(&self, _channel: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Replace one channel's seen-id list. Default no-op.
+    fn set_channel_seen_ids(
+        &self,
+        _channel: &str,
+        _ids: Vec<String>,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+    /// Auto-reply pause deadline (epoch seconds) for one channel chat,
+    /// set when the account owner takes over the conversation (human
+    /// handoff). Backed by the `channels.runner_pause.<channel>.<chat>`
+    /// kv key. Default `None` (never paused).
+    fn channel_pause_until(&self, _channel: &str, _chat_id: &str) -> Option<i64> {
+        None
+    }
+    /// Persist the pause deadline for one channel chat. Default no-op.
+    fn set_channel_pause_until(
+        &self,
+        _channel: &str,
+        _chat_id: &str,
+        _until: i64,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     // -- marketplace --
     fn plugins(&self) -> Vec<PluginMeta>;
     fn enable_plugin(&self, name: &str) -> Result<(), StorageError>;
@@ -753,6 +789,20 @@ pub struct InboundMessage {
 pub struct ChannelConnectInfo {
     pub bot_username: Option<String>,
     pub message: String,
+}
+
+/// Auto-reply binding for one channel: the owner opted in by adding
+/// `"auto_reply": true` and `"bot_id": "<id>"` to the channel's config
+/// file (`$BOOM_HOME/channels/<id>.json`). The channel runner polls the
+/// channel and drives turns as this bot.
+#[derive(Clone, Debug)]
+pub struct AutoReplyBinding {
+    /// The bot that answers inbound messages on this channel.
+    pub bot_id: String,
+    /// The channel account's own sender label (the stored
+    /// `bot_username`), so the runner can recognize messages sent by
+    /// the account itself (self-echo / human handoff signal).
+    pub own_sender: Option<String>,
 }
 
 /// Channel failure carrying the HTTP status the route should return.
@@ -910,6 +960,13 @@ pub trait ChannelRegistry: Send + Sync {
     /// rejecting would break existing working setups. Default: `None`.
     fn webhook_app_secret(&self, id: &str) -> Option<String> {
         let _ = id;
+        None
+    }
+    /// The auto-reply binding for a channel, when the owner opted in
+    /// (`"auto_reply": true` + `"bot_id"` in the channel config file).
+    /// `None` → the channel behaves exactly as before (no background
+    /// polling, no automatic replies). Default: `None`.
+    fn auto_reply_binding(&self, _id: &str) -> Option<AutoReplyBinding> {
         None
     }
     /// Raw stored token for a channel (for operation dispatch by bot

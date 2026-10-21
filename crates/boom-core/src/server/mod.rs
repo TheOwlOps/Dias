@@ -30,7 +30,9 @@ pub mod approvals;
 
 /// Port for OAuth callbacks (must match the redirect URIs registered).
 pub const OAUTH_CALLBACK_PORT: u16 = 18081;
+pub mod channel_runner;
 pub mod channels;
+pub mod cron;
 pub mod defaults;
 pub mod provider_defs;
 pub mod file_providers;
@@ -46,7 +48,7 @@ pub use channels::FileChannelRegistry;
 pub use file_providers::FileProviderRegistry;
 pub use state::{
     channel_credential_hint, epoch_to_iso, normalize_str_list, now_epoch, now_iso, parse_ts_iso,
-    split_marketplace_id, AppState, Bot, BotGroup, BotGroupMessage, BotTools, BoxFuture, ChannelConnectInfo,
+    split_marketplace_id, AppState, AutoReplyBinding, Bot, BotGroup, BotGroupMessage, BotTools, BoxFuture, ChannelConnectInfo,
     ChannelError, ChannelInfo, ChannelRegistry, DagNode, Group, Harness, LogEntry,
     MarketplaceError, NewBot, OllamaStatus, PluginMeta, ProviderConfig, ProviderConfigError,
     ProviderMeta, ProviderRegistry, SessionSummary, Storage, StorageError, ToolInfo, ToolRegistry, TurnError,
@@ -101,6 +103,11 @@ impl ApiError {
 
     pub fn status(&self) -> StatusCode {
         self.status
+    }
+
+    /// The human-readable error message (the `{"error": ...}` body).
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -596,6 +603,13 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     let mut state = state;
     state.api_port = port;
     crate::connectors::set_bound_api_port(port);
+    // Cron scheduler for bot jobs — only from the real serve paths,
+    // never from AppState construction (tests build states freely).
+    crate::server::cron::start_scheduler(state.clone());
+    // Channel auto-reply runner — same real-serve-path gating. The
+    // handle is dropped on purpose: the loop is detached and lives
+    // for the process lifetime (this path serves until exit anyway).
+    let _runner = crate::server::channel_runner::spawn(state.clone());
     let app = router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -685,6 +699,13 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // Best-effort: a failed write only weakens adoption checks, it must not
     // stop the server.
     let instance_id = state.instance_id.clone();
+    // Cron scheduler for bot jobs — same real-serve-path gating as
+    // `serve_on_port`.
+    crate::server::cron::start_scheduler(state.clone());
+    // Channel auto-reply runner — same gating. Detached like the cron
+    // scheduler: when the embedder drops the ServerHandle the whole
+    // process is going away, and the task dies with it.
+    let _runner = crate::server::channel_runner::spawn(state.clone());
     let app = router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)

@@ -7,6 +7,8 @@ fn stored_channel_debug_redacts_token() {
         token: "shh-bot-token".to_string(),
         bot_username: Some("testbot".to_string()),
         connected_at: "2026-10-18T00:00:00".to_string(),
+        bot_id: None,
+        auto_reply: false,
     };
     let dbg = format!("{ch:?}");
     assert!(!dbg.contains("shh-bot-token"), "token leaked: {dbg}");

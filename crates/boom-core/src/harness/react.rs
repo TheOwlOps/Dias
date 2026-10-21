@@ -647,6 +647,10 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
 /// own system prompt, and an isolated session id. The parent's history,
 /// tool results, and system prompt never cross over. Only a short summary
 /// returns; every intermediate step stays inside the subagent's context.
+///
+/// With `background: true` the validated run is detached into a job
+/// (see [`spawn_subagent_background`]) and the call returns the job
+/// handle immediately instead of the summary.
 /// Boxed future: breaks the async-recursion type cycle
 /// (`execute_one` → `execute_subagent` → `ReActLoop::run_turn` →
 /// `execute_calls` → `execute_one`). The `dyn` indirection means the
@@ -656,8 +660,6 @@ fn execute_subagent<'a>(
     parsed: &'a ParsedToolCall,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ToolCall, String, bool)> + Send + 'a>> {
     Box::pin(async move {
-        use std::time::Duration;
-
         let call = ToolCall {
             id: parsed.id.clone(),
             name: parsed.name.clone(),
@@ -680,79 +682,198 @@ fn execute_subagent<'a>(
             .and_then(Value::as_str)
             .unwrap_or("");
 
+        let background = parsed
+            .arguments
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        // Validation (depth cap included) runs synchronously in both
+        // modes: a bad request fails the call itself instead of
+        // quietly becoming a failed job nobody polls.
         let context = match subagent::validate_subagent_request(shared.subagent_depth, &task, context_raw) {
             Ok(c) => c,
             Err(reason) => return fail(reason),
         };
 
-        // Fresh, isolated turn: new session id, small turn budget, the subagent
-        // system prompt (NOT the parent's), and no progress sink — the
-        // subagent runs silently, the parent only gets the summary.
-        let mut sub_config = shared.config.clone();
-        sub_config.session_id = subagent::subagent_session_id(&shared.config.session_id);
-        sub_config.max_turns = subagent::SUBAGENT_MAX_TURNS;
-        sub_config.system_prompt = Some(subagent::subagent_system_prompt());
-        sub_config.progress = None;
-        // Never let token-budget state leak across: the subagent gets its own.
-        sub_config.token_budget = None;
-
-        // Hide the tool from the subagent's own schemas at max depth (defense
-        // in depth — the validator above already refuses, this keeps the model
-        // from even trying).
-        let mut sub_schemas = shared.tool_schemas.clone();
-        if shared.subagent_depth + 1 >= subagent::MAX_SUBAGENT_DEPTH {
-            sub_schemas.retain(|s| s.name != subagent::TOOL_NAME);
+        if background {
+            return spawn_subagent_background(shared, &call, &task, &context);
         }
 
-        let mut sub_loop = ReActLoop::new(
-            shared.llm.clone(),
-            shared.tools.clone(),
-            sub_config,
-            sub_schemas,
-        )
-        .with_subagent_depth(shared.subagent_depth + 1);
-        if let Some(selector) = &shared.selector {
-            sub_loop = sub_loop.with_selector(selector.clone());
-        }
-        if let Some(policy) = &shared.policy {
-            sub_loop = sub_loop.with_policy(policy.clone());
-        }
-
-        let context_block = if context.trim().is_empty() {
-            String::new()
-        } else {
-            format!("\n\nBackground context:\n{context}")
-        };
-        let prompt = format!("Task:\n{task}{context_block}");
-
-        // Real phase for the Thoughts timeline: the parent is delegating.
-        emit_phase(
-            &shared.config.progress,
-            TurnPhase::with_detail("subagent", &format!("depth {}", shared.subagent_depth + 1)),
-        );
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(subagent::SUBAGENT_TIMEOUT_SECS),
-            sub_loop.run_turn(&prompt),
-        )
-        .await;
-
-        match outcome {
-            Err(_) => {
-                let summary = subagent::summarize_subagent_result("", true, true);
-                (call, summary, true)
-            }
-            Ok(Err(e)) => {
-                let summary =
-                    subagent::summarize_subagent_result(&format!("turn error: {e}"), false, false);
-                (call, summary, true)
-            }
-            Ok(Ok(turn)) => {
-                let summary = subagent::summarize_subagent_result(&turn.final_answer, turn.success, false);
-                (call, summary, !turn.success)
-            }
-        }
-
+        let (summary, is_error) = run_subagent_turn(shared, &task, &context).await;
+        (call, summary, is_error)
     })
+}
+
+/// Run ONE isolated subagent turn and map its outcome to the
+/// `(summary, is_error)` pair a `spawn_subagent` call observes. This
+/// is the single routine behind both the blocking path and the
+/// background-job path: fresh session id, small turn budget, the
+/// subagent system prompt (NOT the parent's), no progress sink of its
+/// own, and the shared 120s deadline.
+async fn run_subagent_turn(shared: &Shared, task: &str, context: &str) -> (String, bool) {
+    use std::time::Duration;
+
+    // Fresh, isolated turn: new session id, small turn budget, the subagent
+    // system prompt (NOT the parent's), and no progress sink — the
+    // subagent runs silently, the parent only gets the summary.
+    let mut sub_config = shared.config.clone();
+    sub_config.session_id = subagent::subagent_session_id(&shared.config.session_id);
+    sub_config.max_turns = subagent::SUBAGENT_MAX_TURNS;
+    sub_config.system_prompt = Some(subagent::subagent_system_prompt());
+    sub_config.progress = None;
+    // Never let token-budget state leak across: the subagent gets its own.
+    sub_config.token_budget = None;
+
+    // Hide the tool from the subagent's own schemas at max depth (defense
+    // in depth — the validator above already refuses, this keeps the model
+    // from even trying).
+    let mut sub_schemas = shared.tool_schemas.clone();
+    if shared.subagent_depth + 1 >= subagent::MAX_SUBAGENT_DEPTH {
+        sub_schemas.retain(|s| s.name != subagent::TOOL_NAME);
+    }
+
+    let mut sub_loop = ReActLoop::new(
+        shared.llm.clone(),
+        shared.tools.clone(),
+        sub_config,
+        sub_schemas,
+    )
+    .with_subagent_depth(shared.subagent_depth + 1);
+    if let Some(selector) = &shared.selector {
+        sub_loop = sub_loop.with_selector(selector.clone());
+    }
+    if let Some(policy) = &shared.policy {
+        sub_loop = sub_loop.with_policy(policy.clone());
+    }
+
+    let context_block = if context.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n\nBackground context:\n{context}")
+    };
+    let prompt = format!("Task:\n{task}{context_block}");
+
+    // Real phase for the Thoughts timeline: the parent is delegating.
+    emit_phase(
+        &shared.config.progress,
+        TurnPhase::with_detail("subagent", &format!("depth {}", shared.subagent_depth + 1)),
+    );
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(subagent::SUBAGENT_TIMEOUT_SECS),
+        sub_loop.run_turn(&prompt),
+    )
+    .await;
+
+    match outcome {
+        Err(_) => {
+            let summary = subagent::summarize_subagent_result("", true, true);
+            (summary, true)
+        }
+        Ok(Err(e)) => {
+            let summary =
+                subagent::summarize_subagent_result(&format!("turn error: {e}"), false, false);
+            (summary, true)
+        }
+        Ok(Ok(turn)) => {
+            let summary = subagent::summarize_subagent_result(&turn.final_answer, turn.success, false);
+            (summary, !turn.success)
+        }
+    }
+}
+
+/// Per-turn task-locals snapshotted before crossing a `tokio::spawn`
+/// boundary. Task-locals do NOT propagate into spawned tasks, so a
+/// detached subagent would silently lose the plan context, the
+/// deep-research LLM factory, and (in bot/group turns) the bot-factory
+/// and DM contexts — its tools would refuse to run or target the wrong
+/// session. The group routes solve the same problem by re-scoping
+/// freshly-built contexts inside the new boundary; here the parent
+/// turn's live values are cloned out via `try_with` and re-scoped
+/// around the detached run.
+struct CapturedContexts {
+    plan: Option<crate::tools::plan::PlanContext>,
+    research: Option<Arc<crate::tools::research::ResearchLlmFactory>>,
+    bot_factory: Option<crate::groups::bot_factory::BotFactoryContext>,
+    dm: Option<crate::groups::dm::DmContext>,
+}
+
+impl CapturedContexts {
+    /// Snapshot whichever task-locals the current turn has installed.
+    /// Absent contexts stay absent — the detached run then behaves
+    /// exactly like a turn that never had them.
+    fn capture() -> Self {
+        Self {
+            plan: crate::tools::plan::PLAN_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
+            research: crate::tools::research::RESEARCH_LLM
+                .try_with(|f| f.clone())
+                .ok(),
+            bot_factory: crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
+            dm: crate::groups::dm::DM_CONTEXT.try_with(|c| c.clone()).ok(),
+        }
+    }
+
+    /// Run `fut` with every captured context re-scoped around it.
+    async fn scope_around<F>(self, fut: F) -> (String, bool)
+    where
+        F: std::future::Future<Output = (String, bool)> + Send,
+    {
+        let mut boxed: std::pin::Pin<
+            Box<dyn std::future::Future<Output = (String, bool)> + Send>,
+        > = Box::pin(fut);
+        if let Some(ctx) = self.plan {
+            boxed = Box::pin(crate::tools::plan::PLAN_CONTEXT.scope(ctx, boxed));
+        }
+        if let Some(factory) = self.research {
+            boxed = Box::pin(crate::tools::research::RESEARCH_LLM.scope(factory, boxed));
+        }
+        if let Some(ctx) = self.bot_factory {
+            boxed = Box::pin(crate::groups::bot_factory::BOT_FACTORY_CONTEXT.scope(ctx, boxed));
+        }
+        if let Some(ctx) = self.dm {
+            boxed = Box::pin(crate::groups::dm::DM_CONTEXT.scope(ctx, boxed));
+        }
+        boxed.await
+    }
+}
+
+/// Launch a validated `spawn_subagent` request as a detached
+/// background job: register it, snapshot the turn's task-locals, spawn
+/// the run, and return the job handle immediately. The job runs the
+/// exact same [`run_subagent_turn`] (same depth, timeout and budget
+/// rules) and records its terminal summary in the job store.
+fn spawn_subagent_background(
+    shared: &Shared,
+    call: &ToolCall,
+    task: &str,
+    context: &str,
+) -> (ToolCall, String, bool) {
+    let job_id = subagent::register_job(task);
+    let caps = CapturedContexts::capture();
+    let shared_bg = shared.clone();
+    let task_bg = task.to_string();
+    let context_bg = context.to_string();
+    let job_id_bg = job_id.clone();
+    tokio::spawn(async move {
+        let (summary, is_error) = caps
+            .scope_around(async move {
+                run_subagent_turn(&shared_bg, &task_bg, &context_bg).await
+            })
+            .await;
+        subagent::finish_job(&job_id_bg, summary, is_error);
+    });
+    let payload = serde_json::json!({
+        "subagent_id": job_id,
+        "status": "running",
+        "note": "Subagent detached and running in the background. Do NOT wait idly: \
+                 continue other work, then poll subagent_status and fetch the final \
+                 summary with subagent_result using this subagent_id.",
+    });
+    (call.clone(), payload.to_string(), false)
 }
 
 /// Execute one assistant turn's tool calls, returning

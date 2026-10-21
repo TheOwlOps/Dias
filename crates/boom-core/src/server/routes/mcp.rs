@@ -5,6 +5,8 @@
 //! `PUT /api/mcp/servers` — body `{mcp_servers: {name: {command, args,
 //! env, disabled}}}` → `{ok: true}`. An empty env value keeps the stored
 //! secret, so the UI can round-trip configs without seeing secrets.
+//! HTTP-transport entries instead carry `{transport: "http", url,
+//! headers}`; an empty header value likewise keeps the stored secret.
 //! `DELETE /api/mcp/servers/{name}` → `{ok: true}`.
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
@@ -73,11 +75,32 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
         .get("disabled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let transport = obj
+        .get("transport")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let url = obj
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let headers = obj
+        .get("headers")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(McpServerConfig {
         command,
         args,
         env,
         disabled,
+        transport,
+        url,
+        headers,
     })
 }
 

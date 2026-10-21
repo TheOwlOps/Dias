@@ -1,0 +1,560 @@
+//! Channel auto-reply runner: inbound channel messages drive bot
+//! turns and the replies go back to the channel.
+//!
+//! Before this module existed, the channel adapters could poll and
+//! the bot tools could send, but nothing connected the two: inbound
+//! messages were only ever surfaced when the UI polled them by hand.
+//!
+//! ## Opt-in (per channel)
+//!
+//! A channel is runner-managed only when its config file
+//! (`$BOOM_HOME/channels/<id>.json`) carries `"auto_reply": true` and
+//! `"bot_id": "<id>"` (see [`super::state::AutoReplyBinding`]). Every
+//! other channel behaves exactly as before — the runner never polls
+//! it, never sends to it.
+//!
+//! ## Per-message pipeline
+//!
+//! 1. **Dedupe** — the message id is claimed in persistent storage
+//!    (kv `channels.runner_seen.<channel>`, newest ~5000 kept) BEFORE
+//!    dispatch, so a crash mid-turn can never produce a double reply.
+//!    Replies the runner itself sends are claimed too (their platform
+//!    ids come back through Discord-style polls).
+//! 2. **Self-echo / human handoff** — a message whose sender is the
+//!    channel account itself (and which the runner did not just send,
+//!    see 1) means the owner is typing as the account: the message is
+//!    not answered and auto-replies for that chat pause for an hour
+//!    (kv `channels.runner_pause.<channel>.<chat>`, persisted). Most
+//!    adapters pre-filter true echoes (Messenger `is_echo`, Telegram
+//!    never delivers the bot's own messages), so in practice this
+//!    fires where an owner can post as the account (e.g. Discord).
+//! 3. **Dispatch** — one harness turn as the bound bot, through the
+//!    same machinery as `POST /api/bots/{id}/message` (per-session
+//!    turn lock, `resolve_bot_context`, history block + sliding
+//!    window, auto-compact, per-bot provider override), with session
+//!    id `chan_<channel>_<chat_id>`. The bot-factory task-local is
+//!    re-scoped inside the runner task (spawned tasks do not inherit
+//!    task-locals), exactly like the group DM executor does.
+//! 4. **Reply** — the turn's reply text is sent through the adapter's
+//!    own `send_text`. Group chats are answered exactly like DMs: the
+//!    owner explicitly bound this bot to this channel, so a group
+//!    message is a message to the bot; the reply is posted plainly,
+//!    with no @-mention fabricated (the send functions take raw text).
+//!
+//! ## v1 limits
+//!
+//! - Replies are sent as ONE message (no chunking of long replies)
+//!   and are not streamed into the channel (no typing indicators).
+//! - Discord is not polled: its poll entry needs explicit channel
+//!   ids and the binding config carries none. Slack has no poll at
+//!   all (the adapter honestly returns 501) and is skipped quietly.
+//! - Bindings are edited in the channel JSON file by hand; there is
+//!   no settings UI or route for them yet.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use tokio::{sync::Semaphore, task::JoinSet};
+
+use super::{
+    channels::{discord, line, messenger, slack, telegram, whatsapp, zalo},
+    routes::{
+        bots::{build_history_block, with_bot_factory_scope},
+        chat::{resolve_bot_context, PERSONALITY_RULE},
+        misc::maybe_auto_compact,
+    },
+    state::{
+        now_epoch, AppState, AutoReplyBinding, Bot, InboundMessage, ProviderOverride, Storage,
+        TurnError, TurnRequest,
+    },
+};
+
+/// Supervisor poll cadence: every bound channel is polled once per
+/// cycle through the registry's existing `poll_updates` entry point
+/// (Telegram `getUpdates`, webhook channels drain their queue).
+const POLL_INTERVAL_SECS: u64 = 5;
+/// How long auto-replies pause for a chat after the account owner
+/// posts as the account (human handoff).
+const HANDOFF_PAUSE_SECS: i64 = 3600;
+/// Cap on the persisted seen-id list per channel (newest kept).
+const MAX_SEEN_IDS: usize = 5000;
+/// Turn budget for one channel turn (same leash as background DMs).
+const TURN_TIMEOUT_SECS: u64 = 180;
+/// Concurrent channel turns across ALL channels.
+const MAX_CONCURRENT_TURNS: usize = 4;
+
+/// Per-process runner bookkeeping (never persisted): the Telegram
+/// poll cursor per channel (the persistent seen-set is the real
+/// dedupe across restarts) and channels whose adapter cannot be
+/// polled (marked once, so a broken channel does not spam the log
+/// every cycle).
+#[derive(Default)]
+pub(crate) struct RunnerBook {
+    cursors: Mutex<HashMap<String, String>>,
+    disabled: Mutex<HashSet<String>>,
+}
+
+impl RunnerBook {
+    fn cursor(&self, channel: &str) -> Option<String> {
+        self.cursors
+            .lock()
+            .ok()
+            .and_then(|m| m.get(channel).cloned())
+    }
+
+    fn set_cursor(&self, channel: &str, value: String) {
+        if let Ok(mut m) = self.cursors.lock() {
+            m.insert(channel.to_string(), value);
+        }
+    }
+
+    fn is_disabled(&self, channel: &str) -> bool {
+        self.disabled
+            .lock()
+            .map(|s| s.contains(channel))
+            .unwrap_or(false)
+    }
+
+    /// Mark a channel unpollable. Returns true the first time only.
+    fn disable(&self, channel: &str) -> bool {
+        self.disabled
+            .lock()
+            .map(|mut s| s.insert(channel.to_string()))
+            .unwrap_or(false)
+    }
+}
+
+/// Start the runner as a background task. Called ONLY from the real
+/// serve paths (`serve_on_port` / `spawn_server`) — never from
+/// `AppState` construction, so tests and embedders that build state
+/// by hand get no background polling. The loop never dies: a failing
+/// poll or turn is logged and the cycle continues.
+pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let book = RunnerBook::default();
+        let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+        loop {
+            run_cycle(&state, &book, &sem).await;
+            tokio::time::sleep(Duration::from_secs(POLL_INTERVAL_SECS)).await;
+        }
+    })
+}
+
+/// One pass over every channel: poll + process the ones with an
+/// auto-reply binding, skip everything else silently.
+async fn run_cycle(state: &AppState, book: &RunnerBook, sem: &Arc<Semaphore>) {
+    for channel in state.channels.channel_ids() {
+        let Some(binding) = state.channels.auto_reply_binding(&channel) else {
+            continue;
+        };
+        if book.is_disabled(&channel) {
+            continue;
+        }
+        if let Err(e) = process_channel(state, book, sem, &channel, &binding).await {
+            state.api_log(format!("channel runner: {e}"));
+        }
+    }
+}
+
+/// Poll one bound channel once and process the whole batch. Messages
+/// are grouped by chat: turns within one chat run sequentially (the
+/// conversation stays coherent), different chats run in parallel
+/// under the shared semaphore.
+pub(crate) async fn process_channel(
+    state: &AppState,
+    book: &RunnerBook,
+    sem: &Arc<Semaphore>,
+    channel: &str,
+    binding: &AutoReplyBinding,
+) -> Result<(), String> {
+    // Discord's poll entry requires explicit channel ids (it has no
+    // "all channels" ingress) and the binding config carries none —
+    // skip it quietly instead of erroring every cycle.
+    if channel == "discord" {
+        if book.disable(channel) {
+            state.api_log(
+                "channel runner: discord auto-reply is not supported in v1 \
+                 (polling needs channel ids) — skipping",
+            );
+        }
+        return Ok(());
+    }
+    let after = book.cursor(channel);
+    let msgs = match state
+        .channels
+        .poll_updates(channel, None, after.as_deref())
+        .await
+    {
+        Ok(m) => m,
+        Err(e) if e.status == 501 => {
+            // The adapter has no poll at all (Slack) — skip quietly.
+            if book.disable(channel) {
+                state.api_log(format!(
+                    "channel runner: {channel} has no inbound poll — auto-reply disabled for it"
+                ));
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(format!("poll {channel} failed: {}", e.message)),
+    };
+    if channel == "telegram" {
+        // Advance the in-memory cursor past everything just seen so
+        // Telegram stops re-delivering it; the persisted seen-set
+        // remains the dedupe of record across restarts.
+        if let Some(max) = msgs
+            .iter()
+            .filter_map(|m| m.id.parse::<i64>().ok())
+            .max()
+        {
+            book.set_cursor(channel, max.to_string());
+        }
+    }
+    // Group by chat, preserving arrival order inside each chat.
+    let mut order: Vec<String> = Vec::new();
+    let mut by_chat: HashMap<String, Vec<InboundMessage>> = HashMap::new();
+    for msg in msgs {
+        if !by_chat.contains_key(&msg.chat_id) {
+            order.push(msg.chat_id.clone());
+        }
+        by_chat.entry(msg.chat_id.clone()).or_default().push(msg);
+    }
+    let mut set = JoinSet::new();
+    for chat_id in order {
+        let group = by_chat.remove(&chat_id).unwrap_or_default();
+        let state = state.clone();
+        let sem = sem.clone();
+        let channel = channel.to_string();
+        let binding = binding.clone();
+        set.spawn(async move {
+            // The semaphore is never closed; an Err here is a bug,
+            // not a runtime condition — fall through and process.
+            let _permit = sem.acquire().await.ok();
+            for msg in group {
+                handle_message(&state, &channel, &binding, msg, now_epoch()).await;
+            }
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Err(e) = res {
+            state.api_log(format!("channel runner: dispatch task failed: {e}"));
+        }
+    }
+    Ok(())
+}
+
+/// What the runner decided to do with one inbound message (also the
+/// test surface for the pipeline).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Turn ran and the reply was sent to the channel.
+    Replied,
+    /// Turn ran but produced an empty reply — nothing sent.
+    NoReply,
+    /// Already claimed earlier (dedupe).
+    Seen,
+    /// Sent by the channel account itself — skipped, chat paused.
+    SelfEcho,
+    /// Chat is inside a human-handoff pause window.
+    Paused,
+    /// No text and no images — nothing to answer.
+    Empty,
+    /// The bound bot no longer exists.
+    BotMissing,
+    /// No LLM provider configured.
+    NotConfigured,
+    /// The harness turn failed or timed out.
+    TurnFailed,
+    /// The turn ran but the adapter send failed.
+    SendFailed,
+}
+
+/// The dedupe + handoff gate, in one place so it is unit-testable
+/// without a live adapter. Side effects: claims the message id in
+/// persistent storage, and (for self-echoes) sets the chat's pause.
+enum Gate {
+    Proceed,
+    Seen,
+    SelfEcho,
+    Paused,
+}
+
+fn gate(
+    storage: &dyn Storage,
+    channel: &str,
+    binding: &AutoReplyBinding,
+    msg: &InboundMessage,
+    now: i64,
+) -> Gate {
+    // Seen first: ids the runner claimed itself — including replies
+    // it sent, claimed at send time — are dropped silently and must
+    // NOT trip the handoff pause below.
+    if storage
+        .channel_seen_ids(channel)
+        .iter()
+        .any(|id| id == &msg.id)
+    {
+        return Gate::Seen;
+    }
+    if is_self_echo(msg, binding.own_sender.as_deref()) {
+        mark_seen(storage, channel, &msg.id);
+        let _ = storage.set_channel_pause_until(
+            channel,
+            &msg.chat_id,
+            now + HANDOFF_PAUSE_SECS,
+        );
+        return Gate::SelfEcho;
+    }
+    // Claim BEFORE dispatch: a crash mid-turn cannot double-reply.
+    mark_seen(storage, channel, &msg.id);
+    if is_paused(storage, channel, &msg.chat_id, now) {
+        return Gate::Paused;
+    }
+    Gate::Proceed
+}
+
+/// Claim one message id for a channel (idempotent), keeping only the
+/// newest [`MAX_SEEN_IDS`] ids.
+fn mark_seen(storage: &dyn Storage, channel: &str, id: &str) {
+    let mut ids = storage.channel_seen_ids(channel);
+    if ids.iter().any(|x| x == id) {
+        return;
+    }
+    ids.push(id.to_string());
+    if ids.len() > MAX_SEEN_IDS {
+        let excess = ids.len() - MAX_SEEN_IDS;
+        ids.drain(..excess);
+    }
+    let _ = storage.set_channel_seen_ids(channel, ids);
+}
+
+fn is_paused(storage: &dyn Storage, channel: &str, chat_id: &str, now: i64) -> bool {
+    storage
+        .channel_pause_until(channel, chat_id)
+        .map(|until| until > now)
+        .unwrap_or(false)
+}
+
+/// True when the message was sent by the channel account itself.
+/// Sender labels vary per adapter (`"@name"` on Telegram/Discord,
+/// raw ids elsewhere); the stored account label is `bot_username`,
+/// so compare leniently: trimmed, `@`-stripped, case-insensitive.
+/// Adapters that fully pre-filter their own messages (Messenger
+/// echoes, Telegram) make this a no-op for them; where no identity
+/// is stored, self-echo is undetectable and this returns false.
+fn is_self_echo(msg: &InboundMessage, own_sender: Option<&str>) -> bool {
+    let (Some(sender), Some(own)) = (msg.sender.as_deref(), own_sender) else {
+        return false;
+    };
+    let norm = |s: &str| s.trim().trim_start_matches('@').to_lowercase();
+    let (a, b) = (norm(sender), norm(own));
+    !a.is_empty() && a == b
+}
+
+/// Process one inbound message end to end: gate → bot turn → reply.
+/// Never panics and never propagates errors; every failure mode is
+/// an [`Outcome`] plus a log line.
+pub(crate) async fn handle_message(
+    state: &AppState,
+    channel: &str,
+    binding: &AutoReplyBinding,
+    msg: InboundMessage,
+    now: i64,
+) -> Outcome {
+    match gate(state.storage.as_ref(), channel, binding, &msg, now) {
+        Gate::Seen => return Outcome::Seen,
+        Gate::SelfEcho => {
+            state.api_log(format!(
+                "channel runner: {channel}/{}: owner is typing as the account — \
+                 auto-replies paused for 1h",
+                msg.chat_id
+            ));
+            return Outcome::SelfEcho;
+        }
+        Gate::Paused => return Outcome::Paused,
+        Gate::Proceed => {}
+    }
+    if msg.text.trim().is_empty() && msg.images.is_empty() {
+        return Outcome::Empty;
+    }
+    let Some(bot) = state.storage.get_bot(&binding.bot_id) else {
+        state.api_log(format!(
+            "channel runner: {channel}: bound bot {} no longer exists — skipping",
+            binding.bot_id
+        ));
+        return Outcome::BotMissing;
+    };
+    if !state.harness.is_configured() {
+        state.api_log(format!(
+            "channel runner: {channel}: no LLM provider configured — cannot answer"
+        ));
+        return Outcome::NotConfigured;
+    }
+    let reply = match tokio::time::timeout(
+        Duration::from_secs(TURN_TIMEOUT_SECS),
+        dispatch_turn(state, &bot, channel, &msg),
+    )
+    .await
+    {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(e)) => {
+            state.api_log(format!(
+                "channel runner: {channel}/{}: turn failed: {e}",
+                msg.chat_id
+            ));
+            return Outcome::TurnFailed;
+        }
+        Err(_) => {
+            state.api_log(format!(
+                "channel runner: {channel}/{}: turn timed out after {TURN_TIMEOUT_SECS}s",
+                msg.chat_id
+            ));
+            return Outcome::TurnFailed;
+        }
+    };
+    if reply.trim().is_empty() {
+        return Outcome::NoReply;
+    }
+    match send_reply(state, channel, &msg.chat_id, &reply).await {
+        Ok(sent_id) => {
+            // Claim our own reply's platform id: when it comes back
+            // through a poll (Discord), the seen gate drops it before
+            // it can look like an owner takeover.
+            if let Some(id) = sent_id {
+                mark_seen(state.storage.as_ref(), channel, &id);
+            }
+            Outcome::Replied
+        }
+        Err(e) => {
+            state.api_log(format!(
+                "channel runner: {channel}/{}: send failed: {e}",
+                msg.chat_id
+            ));
+            Outcome::SendFailed
+        }
+    }
+}
+
+/// Run one harness turn as `bot` for a channel message. Mirrors
+/// `POST /api/bots/{id}/message` (`routes::bots::message_bot`): the
+/// per-session turn lock, bot context, session persistence with a
+/// sliding history window, auto-compact, language directive and the
+/// per-bot provider override all behave the same as a UI-driven bot
+/// chat. Session id: `chan_<channel>_<chat_id>`.
+async fn dispatch_turn(
+    state: &AppState,
+    bot: &Bot,
+    channel: &str,
+    msg: &InboundMessage,
+) -> Result<String, String> {
+    let session_id = format!("chan_{channel}_{}", msg.chat_id);
+    // Per-session turn lock (routes answer 429 on contention; the
+    // runner retries briefly — a previous cycle for this same chat
+    // may still be winding down — then gives up on this message).
+    let mut guard = None;
+    for _ in 0..20 {
+        if let Some(g) = state.turn.try_acquire(&format!("chat:{session_id}")) {
+            guard = Some(g);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let _guard = guard.ok_or_else(|| "agent busy".to_string())?;
+
+    let (system_prompt, tools) = resolve_bot_context(state, Some(&bot.id), Some(&msg.text))
+        .map_err(|e| e.message().to_string())?;
+    state.storage.touch_session(&session_id);
+    // Auto-compact, same as the bot message route: summarize an
+    // overgrown history in place before this turn. Best-effort.
+    maybe_auto_compact(state, &session_id).await;
+    state
+        .storage
+        .append_session_message(&session_id, "user", &msg.text);
+    let history = state.storage.list_session_messages(&session_id);
+    let history_block = build_history_block(&history, 20);
+    let from_name = msg.sender.as_deref().unwrap_or("user");
+    let lang = crate::server::language::resolve_language(&msg.text, msg.language_code.as_deref());
+    let lang_rule = crate::server::language::language_directive(lang.as_deref());
+    let provider_override = bot.provider_id.as_ref().map(|pid| ProviderOverride {
+        provider_id: pid.clone(),
+        model: bot.model.clone(),
+    });
+    let req = TurnRequest {
+        prompt: format!(
+            "{history_block}{from_name} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}",
+            msg.text
+        ),
+        strategy: "auto".to_string(),
+        session_id: session_id.clone(),
+        system_prompt,
+        tools,
+        progress: None,
+        provider_override,
+        mode: None,
+        bot_id: Some(bot.id.clone()),
+        images: msg.images.clone(),
+    };
+    // The runner lives in a spawned task: task-locals set by the
+    // original request (there is none) do not exist here, so the
+    // bot-factory scope the `create_bot` tool needs is established
+    // explicitly — the same re-scoping the group DM executor does
+    // for its background turns.
+    let result = with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+        state.harness.run_turn(req).await
+    })
+    .await
+    .map_err(|e| match e {
+        TurnError::NotConfigured => "no LLM provider configured".to_string(),
+        TurnError::Failed(msg) => msg,
+    })?;
+    state
+        .storage
+        .append_session_message(&session_id, "assistant", &result.reply);
+    Ok(result.reply)
+}
+
+/// Send the reply through the channel adapter's own `send_text`
+/// (the same functions the channel tools and the registry self-test
+/// use), with the credential + API base from the registry. `Ok`
+/// carries the platform message id when the adapter returns one.
+async fn send_reply(
+    state: &AppState,
+    channel: &str,
+    chat_id: &str,
+    text: &str,
+) -> Result<Option<String>, String> {
+    let token = state
+        .channels
+        .channel_token(channel)
+        .map_err(|e| e.message)?;
+    let api = state.channels.channel_api_base(channel);
+    match channel {
+        "telegram" => telegram::send_text(&api, &token, chat_id, text)
+            .await
+            .map(|id| Some(id.to_string())),
+        "discord" => discord::send_text(&api, &token, chat_id, text)
+            .await
+            .map(Some),
+        "messenger" => messenger::send_text(&api, &token, chat_id, text)
+            .await
+            .map(Some),
+        "slack" => slack::send_text(&api, &token, chat_id, text)
+            .await
+            .map(Some),
+        "whatsapp" => whatsapp::send_text(&api, &token, chat_id, text)
+            .await
+            .map(Some),
+        "line" => line::send_text(&api, &token, chat_id, text)
+            .await
+            .map(|_| None),
+        "zalo" => zalo::send_text(&api, &token, chat_id, text)
+            .await
+            .map(Some),
+        other => Err(format!("no send function for channel {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests;

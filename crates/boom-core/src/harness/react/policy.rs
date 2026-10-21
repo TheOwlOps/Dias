@@ -133,6 +133,15 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                  "spotify_current", "spotify_play", "spotify_pause"],
     },
     ToolGroup {
+        name: "cron",
+        keywords: &["cron", "schedule", "lich trinh", "hen gio", "remind",
+                    "nhac viec", "nhac toi", "daily", "hang ngay", "moi ngay",
+                    "every day", "every morning", "recurring", "dinh ky",
+                    "tu dong chay", "periodic"],
+        prefixes: &["cron_"],
+        tools: &["cron_add", "cron_list", "cron_remove"],
+    },
+    ToolGroup {
         name: "artifacts",
         keywords: &["artifact", "document", "tai lieu", "markdown", "html",
                     "csv", "json", "report", "bao cao", "goal", "muc tieu",
