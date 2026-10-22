@@ -39,7 +39,14 @@ fn prompt_block_lists_newest_first_and_caps() {
     add_fact_at(&path, "bot_x", "first fact").unwrap();
     add_fact_at(&path, "bot_x", "second fact").unwrap();
     let block = memory_prompt_block_at(&path, "bot_x").unwrap();
-    assert!(block.contains("long-term memory"));
+    // F1: the block is explicitly labeled as recalled from earlier
+    // sessions, not actions performed in this turn.
+    assert!(block.contains("Điều bạn nhớ từ các phiên trước"));
+    assert!(block.contains("không phải việc bạn vừa làm trong lượt này"));
+    // F2: the honesty rule rides with the block — recall must be
+    // disclosed, never narrated as a just-performed action.
+    assert!(block.contains("đang nhớ lại"));
+    assert!(block.contains("vừa thực hiện trong lượt này"));
     assert!(block.find("second fact").unwrap() < block.find("first fact").unwrap());
     let _ = std::fs::remove_file(&path);
 }

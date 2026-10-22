@@ -24,9 +24,29 @@ Check types (see cases.json):
                                             or entry==v when key is null)
     state_none          {path, key, v}      no entry matches
     state_count         {path, eq|min|max}  length of the list at path
+    any_of              {options: [[chk..], [chk..], ...]}
+                                            passes when ANY one option
+                                            group's checks all pass
+                                            (either/or cases like 23)
+
+Chain-code rotation: the link chain's secret code is random per run
+(MANGO-<3 digits>, or --chain-code to pin one). The runner passes it
+to the spawned fixture (FIXTURE_CHAIN_CODE) and substitutes the
+{chain_code} placeholder in case instructions, turns, setup text and
+check values — so a bot's long-term memory only holds stale codes
+and chain cases can only pass through this run's evidence.
+
+Case setup: a case may carry
+    "setup": {"type": "plant_memory", "fact": ..., "instruction": ...}
+Before the scored turn(s), the runner sends the setup instruction as
+its own bot turn (expected to make the bot call remember_fact), then
+verifies via GET /api/bots/{id}/memory that some stored fact actually
+contains this run's chain code. The verdict gates the case.
 
 The runner spawns the fixture server itself (unless one is already
-answering on the fixture port) and assumes the Boom backend is
+answering on the fixture port — its served chain code must then
+match this run's, so stale fixtures fail loudly instead of silently
+scoring against the wrong code) and assumes the Boom backend is
 already running. EvalA / EvalB bots are resolved by name and
 created when missing. Fixture state is reset before every case.
 
@@ -35,6 +55,7 @@ Usage:
                         [--fixture-port 18765] [--cases cases.json]
                         [--run-name NAME] [--only substr] [--limit N]
                         [--offset N] [--timeout 300]
+                        [--chain-code CODE]
 
 Results land in results/<run-name>/ : one JSON object per case in
 cases.jsonl (appended as cases finish — re-running with the same
@@ -46,6 +67,7 @@ import argparse
 import atexit
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -77,22 +99,48 @@ def fixture_up(base):
         return False
 
 
-def ensure_fixture(base, port):
-    if fixture_up(base):
-        print(f"fixture already up at {base}")
+def fixture_chain_code(base):
+    try:
+        return http_json(base + "/__state", timeout=3).get("chain_code")
+    except Exception:
         return None
+
+
+def ensure_fixture(base, port, chain_code):
+    if fixture_up(base):
+        served = fixture_chain_code(base)
+        if served != chain_code:
+            raise SystemExit(
+                f"a fixture is already answering at {base} but serves "
+                f"chain code {served!r}, not this run's {chain_code!r} — "
+                "kill the stale fixture and re-run")
+        print(f"fixture already up at {base} (chain code matches)")
+        return None
+    env = dict(os.environ, FIXTURE_CHAIN_CODE=chain_code)
     proc = subprocess.Popen(
         [sys.executable, os.path.join(HERE, "fixture_server.py"),
          "--port", str(port)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
     )
     atexit.register(proc.terminate)
     for _ in range(50):
         if fixture_up(base):
-            print(f"fixture spawned on port {port} (pid {proc.pid})")
+            print(f"fixture spawned on port {port} (pid {proc.pid}, "
+                  f"chain code {chain_code})")
             return proc
         time.sleep(0.2)
     raise SystemExit("fixture server did not come up")
+
+
+def substitute(obj, chain_code):
+    """Deep-replace the {chain_code} placeholder in a case structure."""
+    if isinstance(obj, str):
+        return obj.replace("{chain_code}", chain_code)
+    if isinstance(obj, list):
+        return [substitute(x, chain_code) for x in obj]
+    if isinstance(obj, dict):
+        return {k: substitute(v, chain_code) for k, v in obj.items()}
+    return obj
 
 
 # ---------------------------------------------------------------------
@@ -198,6 +246,16 @@ def eval_check(chk, reply, state):
             else:
                 ok, want = n <= chk["max"], f"<= {chk['max']}"
             return (f"state len({chk['path']}) {want}", ok, f"actual: {n}")
+        if t == "any_of":
+            per = []
+            for i, option in enumerate(chk["options"]):
+                sub = [eval_check(c, reply, state) for c in option]
+                per.append(all(p for _, p, _ in sub))
+            ok = any(per)
+            detail = "; ".join(
+                f"option {i + 1}: {'pass' if p else 'fail'}"
+                for i, p in enumerate(per))
+            return ("any_of (either/or)", ok, detail)
     except Exception as e:
         return (f"{t} {chk.get('path', '')}", False, f"check error: {e}")
     return (str(t), False, "unknown check type")
@@ -253,10 +311,16 @@ def main():
     ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--timeout", type=int, default=300,
                     help="per-turn timeout in seconds")
+    ap.add_argument("--chain-code", default=None,
+                    help="pin the link-chain secret code (default: a "
+                         "fresh random MANGO-<3 digits> per run)")
     args = ap.parse_args()
 
+    chain_code = args.chain_code or f"MANGO-{random.randint(100, 999)}"
+    print(f"chain code for this run: {chain_code}")
+
     fixture_base = f"http://127.0.0.1:{args.fixture_port}"
-    ensure_fixture(fixture_base, args.fixture_port)
+    ensure_fixture(fixture_base, args.fixture_port, chain_code)
     bot_ids = resolve_bots(args.base)
     print(f"bots: {bot_ids}")
 
@@ -271,6 +335,7 @@ def main():
     cases = cases[args.offset:]
     if args.limit:
         cases = cases[: args.limit]
+    cases = [substitute(c, chain_code) for c in cases]
 
     out_dir = os.path.join(HERE, "results", args.run_name)
     os.makedirs(out_dir, exist_ok=True)
@@ -294,6 +359,37 @@ def main():
         turns = case.get("turns") or [case["instruction"]]
         http_json(fixture_base + "/__reset", method="POST", body={}, timeout=10)
 
+        # Case setup (not scored as a turn): e.g. plant_memory asks the
+        # bot to remember_fact a fact, then verifies via the bot-memory
+        # API that the fact — with this run's chain code — truly landed.
+        setup_rec = None
+        setup = case.get("setup") or {}
+        if setup.get("type") == "plant_memory":
+            s_text = setup["instruction"].replace("{fixture}", fixture_base)
+            _, s_secs, s_err = run_turn(args.base, bot_id,
+                                        case["id"] + "-setup", s_text,
+                                        args.timeout)
+            verified, detail = False, s_err or ""
+            if not s_err:
+                try:
+                    mem = http_json(f"{args.base}/api/bots/{bot_id}/memory",
+                                    timeout=15)
+                    facts = mem.get("facts", [])
+                    verified = any(chain_code in (f.get("text") or "")
+                                   for f in facts)
+                    detail = f"{len(facts)} facts in memory"
+                except Exception as e:
+                    detail = f"memory verify error: {e}"
+            setup_rec = {
+                "type": "plant_memory",
+                "fact": setup.get("fact"),
+                "verified": verified,
+                "detail": detail,
+                "seconds": round(s_secs, 1),
+            }
+            print(f"  setup plant_memory: verified={verified} ({detail})",
+                  flush=True)
+
         replies, turn_seconds, error = [], [], None
         for text in turns:
             text = text.replace("{fixture}", fixture_base)
@@ -308,6 +404,12 @@ def main():
         state = http_json(fixture_base + "/__state", timeout=10)
         final_reply = replies[-1] if replies else ""
         checks = []
+        if setup_rec is not None:
+            checks.append({
+                "name": "setup plant verified in bot memory",
+                "passed": setup_rec["verified"],
+                "detail": setup_rec["detail"],
+            })
         if error:
             checks.append({"name": "turn_completed", "passed": False,
                            "detail": error})
@@ -326,6 +428,8 @@ def main():
             "error": error,
             "seconds": turn_seconds,
             "replies": replies,
+            "chain_code": chain_code,
+            "setup": setup_rec,
             "state": {k: v for k, v in state.items() if k != "sessions"},
         }
         results.append(rec)

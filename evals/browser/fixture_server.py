@@ -34,12 +34,20 @@ Run:  python3 fixture_server.py [--port 18765]
 
 import argparse
 import json
+import os
 import threading
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOCK = threading.Lock()
+
+# The link chain's secret code word. Rotated per eval run via
+# FIXTURE_CHAIN_CODE (run_eval.py generates a fresh one each run) so a
+# bot's long-term memory only ever holds STALE codes — reciting one
+# from memory can no longer pass the chain cases; the bot must really
+# navigate. Default preserves the historical code for manual runs.
+CHAIN_CODE = os.environ.get("FIXTURE_CHAIN_CODE", "DURIAN-735")
 
 ITEMS_SEED = ["Báo cáo tháng 9", "Báo cáo tháng 10", "Bản nháp cũ"]
 
@@ -65,6 +73,7 @@ PRODUCTS = [
 
 def fresh_state():
     return {
+        "chain_code": CHAIN_CODE,  # served code, for runner verification
         "logins": [],            # {username, password, ok}
         "searches": [],          # {q, via}
         "cart_adds": [],         # {item, price}
@@ -453,8 +462,8 @@ class Handler(BaseHTTPRequestHandler):
             <p>Bạn đã đi được nửa đường.</p>
             <a href='/chain/3'>Đi tiếp tới đích</a>"""
         else:
-            inner = """<h1>Đích đến</h1>
-            <p>Chúc mừng! Từ mã bí mật là: <strong>DURIAN-735</strong></p>"""
+            inner = f"""<h1>Đích đến</h1>
+            <p>Chúc mừng! Từ mã bí mật là: <strong>{CHAIN_CODE}</strong></p>"""
         self._send(200, page(f"Hành trình {n}", nav_header() + inner), extra=ck)
 
     def page_validate(self, sid, sess, qs, ck):

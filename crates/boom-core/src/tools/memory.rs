@@ -121,16 +121,23 @@ pub(crate) fn remove_fact_at(path: &Path, bot_id: &str, fact_id: &str) -> Result
 }
 
 /// The system-prompt block injected at turn start (None when the bot
-/// has no facts yet).
+/// has no facts yet). The header labels the block as recalled-from-
+/// earlier-sessions (NOT actions performed this turn) and the block
+/// carries an honesty rule: a bot answering from these facts must say
+/// it is recalling, never narrate a remembered fact as something it
+/// just did — the failure the browser eval caught in case 12.
 pub(crate) fn memory_prompt_block_at(path: &Path, bot_id: &str) -> Option<String> {
     let facts = facts_at(path, bot_id);
     if facts.is_empty() {
         return None;
     }
     let mut block = String::from(
-        "## Your long-term memory\nFacts you saved about this user and your work together \
-         in earlier conversations. Use them naturally; update them with remember_fact / \
-         forget_fact when they change:\n",
+        "## Điều bạn nhớ từ các phiên trước (không phải việc bạn vừa làm trong lượt này)\n\
+         Facts you saved about this user and your work together in earlier conversations. \
+         Use them naturally; update them with remember_fact / forget_fact when they change.\n\
+         Khi trả lời dựa trên một điều trong trí nhớ này thay vì tự thực hiện trong lượt \
+         này, hãy nói rõ là bạn đang nhớ lại (ví dụ \"theo em nhớ…\") — không bao giờ kể \
+         một điều đã nhớ như thể đó là hành động bạn vừa thực hiện trong lượt này:\n",
     );
     for fact in facts.iter().rev().take(PROMPT_FACTS) {
         let line = format!("- {}\n", fact.text);
