@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { findMentions, parseGroup } from "./botGroups";
+import {
+  findMentions,
+  parseGroup,
+  parseGroupMessage,
+  parseGroupMessageResult,
+} from "./botGroups";
 import type { BotRef } from "./botGroups";
 
 /**
- * Tests for lib/botGroups parseGroup + findMentions.
+ * Tests for lib/botGroups parseGroup + parseGroupMessage + findMentions.
  *
  * The describe titles say "lib/botGroups parseGroup" on purpose: there is
  * another parseGroup in components/GroupManager.tsx and these cases pin
@@ -31,6 +36,18 @@ function baseGroup(overrides: Record<string, unknown> = {}): Record<string, unkn
     bot_ids: ["a", "b"],
     chief_bot_id: "a",
     created_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function baseMessage(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "m1",
+    bot_id: "bot-1",
+    bot_name: "EvalB",
+    text: "Câu trả lời cuối cùng",
+    created_at: "2026-01-01T00:00:00Z",
+    reactions: [],
     ...overrides,
   };
 }
@@ -285,5 +302,318 @@ describe("lib/botGroups findMentions", () => {
 
   it("returns [] for an @name that is not a member", () => {
     expect(findMentions("@Nobody ơi", [ala])).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. parseGroupMessage — persisted stream fields (plan/thought/narration/
+//    synthesis/dm_id). All five are optional on the wire: absent when empty.
+//    The parser is lenient — a wrong-typed field is dropped to undefined,
+//    never a throw (only the pre-existing id/text validation throws).
+// ---------------------------------------------------------------------------
+
+describe("lib/botGroups parseGroupMessage stream fields — full meta", () => {
+  it("keeps all five persisted fields when they are well-formed", () => {
+    const msg = parseGroupMessage(
+      baseMessage({
+        plan: [
+          { text: "Đọc file X", status: "done" },
+          { text: "Viết test", status: "in_progress" },
+          { text: "Chờ duyệt", status: "blocked" },
+          { text: "Chưa làm", status: "pending" },
+        ],
+        thought: "đuôi reasoning của lượt",
+        narration: "Đoạn trước tool 1\n\nĐoạn trước tool 2",
+        synthesis: true,
+        dm_id: "bdm_123",
+      }),
+    );
+    expect(msg.plan).toEqual([
+      { text: "Đọc file X", status: "done" },
+      { text: "Viết test", status: "in_progress" },
+      { text: "Chờ duyệt", status: "blocked" },
+      { text: "Chưa làm", status: "pending" },
+    ]);
+    expect(msg.thought).toBe("đuôi reasoning của lượt");
+    expect(msg.narration).toBe("Đoạn trước tool 1\n\nĐoạn trước tool 2");
+    expect(msg.synthesis).toBe(true);
+    expect(msg.dm_id).toBe("bdm_123");
+  });
+
+  it("keeps the base fields untouched alongside the new ones", () => {
+    const msg = parseGroupMessage(baseMessage({ thought: "t" }));
+    expect(msg.id).toBe("m1");
+    expect(msg.bot_id).toBe("bot-1");
+    expect(msg.bot_name).toBe("EvalB");
+    expect(msg.text).toBe("Câu trả lời cuối cùng");
+    expect(msg.created_at).toBe("2026-01-01T00:00:00Z");
+    expect(msg.reactions).toEqual([]);
+    expect(msg.thought).toBe("t");
+  });
+});
+
+describe("lib/botGroups parseGroupMessage stream fields — partial meta", () => {
+  it("keeps only thought when that is the only field present", () => {
+    const msg = parseGroupMessage(baseMessage({ thought: "chỉ thought" }));
+    expect(msg.thought).toBe("chỉ thought");
+    expect(msg.plan).toBeUndefined();
+    expect(msg.narration).toBeUndefined();
+    expect(msg.synthesis).toBeUndefined();
+    expect(msg.dm_id).toBeUndefined();
+  });
+
+  it("keeps only dm_id (handoff message) when that is the only field present", () => {
+    const msg = parseGroupMessage(
+      baseMessage({ bot_id: "__dm__", dm_id: "bdm_9" }),
+    );
+    expect(msg.dm_id).toBe("bdm_9");
+    expect(msg.plan).toBeUndefined();
+    expect(msg.thought).toBeUndefined();
+    expect(msg.narration).toBeUndefined();
+    expect(msg.synthesis).toBeUndefined();
+  });
+
+  it("keeps a single plan step and drops the absent fields", () => {
+    const msg = parseGroupMessage(
+      baseMessage({ plan: [{ text: "Bước duy nhất", status: "done" }] }),
+    );
+    expect(msg.plan).toEqual([{ text: "Bước duy nhất", status: "done" }]);
+    expect(msg.thought).toBeUndefined();
+    expect(msg.synthesis).toBeUndefined();
+  });
+
+  it("a message with none of the new fields equals the old shape", () => {
+    const msg = parseGroupMessage(baseMessage());
+    expect(msg).toEqual({
+      id: "m1",
+      bot_id: "bot-1",
+      bot_name: "EvalB",
+      text: "Câu trả lời cuối cùng",
+      created_at: "2026-01-01T00:00:00Z",
+      reactions: [],
+    });
+    expect(msg.plan).toBeUndefined();
+    expect(msg.thought).toBeUndefined();
+    expect(msg.narration).toBeUndefined();
+    expect(msg.synthesis).toBeUndefined();
+    expect(msg.dm_id).toBeUndefined();
+  });
+});
+
+describe("lib/botGroups parseGroupMessage stream fields — wrong types are dropped", () => {
+  it("maps every wrong-typed field to undefined without throwing", () => {
+    const input = baseMessage({
+      plan: "not-an-array",
+      thought: 42,
+      narration: { text: "x" },
+      synthesis: "true",
+      dm_id: 123,
+    });
+    expect(() => parseGroupMessage(input)).not.toThrow();
+    const msg = parseGroupMessage(input);
+    expect(msg.plan).toBeUndefined();
+    expect(msg.thought).toBeUndefined();
+    expect(msg.narration).toBeUndefined();
+    expect(msg.synthesis).toBeUndefined();
+    expect(msg.dm_id).toBeUndefined();
+  });
+
+  it("maps empty strings for thought/narration/dm_id to undefined", () => {
+    const msg = parseGroupMessage(
+      baseMessage({ thought: "", narration: "", dm_id: "" }),
+    );
+    expect(msg.thought).toBeUndefined();
+    expect(msg.narration).toBeUndefined();
+    expect(msg.dm_id).toBeUndefined();
+  });
+
+  it("maps null and boolean string-fields to undefined", () => {
+    const msg = parseGroupMessage(
+      baseMessage({ thought: null, narration: true, dm_id: null }),
+    );
+    expect(msg.thought).toBeUndefined();
+    expect(msg.narration).toBeUndefined();
+    expect(msg.dm_id).toBeUndefined();
+  });
+
+  it("only the literal true counts for synthesis (false/1/'true' stay undefined)", () => {
+    expect(parseGroupMessage(baseMessage({ synthesis: true })).synthesis).toBe(true);
+    expect(parseGroupMessage(baseMessage({ synthesis: false })).synthesis).toBeUndefined();
+    expect(parseGroupMessage(baseMessage({ synthesis: 1 })).synthesis).toBeUndefined();
+    expect(parseGroupMessage(baseMessage({ synthesis: "true" })).synthesis).toBeUndefined();
+  });
+
+  it("maps a non-array plan (object/number/null) to undefined", () => {
+    expect(parseGroupMessage(baseMessage({ plan: { text: "x" } })).plan).toBeUndefined();
+    expect(parseGroupMessage(baseMessage({ plan: 42 })).plan).toBeUndefined();
+    expect(parseGroupMessage(baseMessage({ plan: null })).plan).toBeUndefined();
+  });
+
+  it("maps an empty plan array to undefined", () => {
+    expect(parseGroupMessage(baseMessage({ plan: [] })).plan).toBeUndefined();
+  });
+
+  it("drops plan entries that are not records with a string text", () => {
+    const msg = parseGroupMessage(
+      baseMessage({
+        plan: [
+          { text: "Giữ bước này", status: "done" },
+          { status: "done" },
+          { text: 42, status: "done" },
+          "bare string",
+          null,
+          42,
+        ],
+      }),
+    );
+    expect(msg.plan).toEqual([{ text: "Giữ bước này", status: "done" }]);
+  });
+
+  it("maps a plan whose every entry is invalid to undefined", () => {
+    const msg = parseGroupMessage(
+      baseMessage({ plan: [{ status: "done" }, null, "x"] }),
+    );
+    expect(msg.plan).toBeUndefined();
+  });
+
+  it('coerces an unknown or missing plan status to "pending" instead of dropping the step', () => {
+    const msg = parseGroupMessage(
+      baseMessage({
+        plan: [
+          { text: "Status lạ", status: "weird" },
+          { text: "Thiếu status" },
+          { text: "Status số", status: 7 },
+        ],
+      }),
+    );
+    expect(msg.plan).toEqual([
+      { text: "Status lạ", status: "pending" },
+      { text: "Thiếu status", status: "pending" },
+      { text: "Status số", status: "pending" },
+    ]);
+  });
+
+  it("a broken plan does not take the other valid fields down with it", () => {
+    const msg = parseGroupMessage(
+      baseMessage({ plan: "broken", thought: "vẫn giữ", synthesis: true }),
+    );
+    expect(msg.plan).toBeUndefined();
+    expect(msg.thought).toBe("vẫn giữ");
+    expect(msg.synthesis).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. parseGroupMessageResult — `delegated` (backend already sends it) drives
+//    the synthesis marker on the chief reply of the LIVE result, so the UI
+//    can badge the synthesis answer in the same turn, before any reload.
+//    Replies also carry the same optional stream fields as GroupMessage.
+// ---------------------------------------------------------------------------
+
+function baseResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    replies: [],
+    chief_reply: "Câu tổng hợp của chief",
+    chief_id: "bot-chief",
+    chief_name: "Chief",
+    new_dms: [],
+    ...overrides,
+  };
+}
+
+describe("lib/botGroups parseGroupMessageResult delegated", () => {
+  it("delegated: true → result.delegated is true and chief.synthesis is true", () => {
+    const result = parseGroupMessageResult(baseResult({ delegated: true }));
+    expect(result.delegated).toBe(true);
+    expect(result.chief).toBeDefined();
+    expect(result.chief?.synthesis).toBe(true);
+    expect(result.chief?.bot_id).toBe("bot-chief");
+    expect(result.chief?.reply).toBe("Câu tổng hợp của chief");
+  });
+
+  it("missing delegated → result.delegated and chief.synthesis are both undefined", () => {
+    const result = parseGroupMessageResult(baseResult());
+    expect(result.delegated).toBeUndefined();
+    expect(result.chief).toBeDefined();
+    expect(result.chief?.synthesis).toBeUndefined();
+  });
+
+  it("delegated: false → both stay undefined (no synthesis marker)", () => {
+    const result = parseGroupMessageResult(baseResult({ delegated: false }));
+    expect(result.delegated).toBeUndefined();
+    expect(result.chief?.synthesis).toBeUndefined();
+  });
+
+  it("a wrong-typed delegated ('true' / 1) does not count as delegation", () => {
+    expect(parseGroupMessageResult(baseResult({ delegated: "true" })).delegated).toBeUndefined();
+    const result = parseGroupMessageResult(baseResult({ delegated: 1 }));
+    expect(result.delegated).toBeUndefined();
+    expect(result.chief?.synthesis).toBeUndefined();
+  });
+
+  it("delegated is still reported when there is no chief reply at all", () => {
+    const result = parseGroupMessageResult({ replies: [], delegated: true });
+    expect(result.delegated).toBe(true);
+    expect(result.chief).toBeUndefined();
+  });
+});
+
+describe("lib/botGroups parseGroupMessageResult reply stream fields", () => {
+  it("keeps plan/thought/narration/synthesis on a reply when present", () => {
+    const result = parseGroupMessageResult(
+      baseResult({
+        replies: [
+          {
+            bot_id: "bot-1",
+            bot_name: "EvalB",
+            reply: "Xong rồi",
+            plan: [{ text: "Bước 1", status: "blocked" }],
+            thought: "reasoning",
+            narration: "trước tool",
+            synthesis: true,
+          },
+        ],
+      }),
+    );
+    expect(result.replies).toHaveLength(1);
+    expect(result.replies[0].plan).toEqual([{ text: "Bước 1", status: "blocked" }]);
+    expect(result.replies[0].thought).toBe("reasoning");
+    expect(result.replies[0].narration).toBe("trước tool");
+    expect(result.replies[0].synthesis).toBe(true);
+  });
+
+  it("drops wrong-typed reply stream fields to undefined without throwing", () => {
+    const input = baseResult({
+      replies: [
+        {
+          bot_id: "bot-1",
+          bot_name: "EvalB",
+          reply: "Xong rồi",
+          plan: "broken",
+          thought: "",
+          narration: 42,
+          synthesis: "true",
+        },
+      ],
+    });
+    expect(() => parseGroupMessageResult(input)).not.toThrow();
+    const reply = parseGroupMessageResult(input).replies[0];
+    expect(reply.reply).toBe("Xong rồi");
+    expect(reply.plan).toBeUndefined();
+    expect(reply.thought).toBeUndefined();
+    expect(reply.narration).toBeUndefined();
+    expect(reply.synthesis).toBeUndefined();
+  });
+
+  it("a plain reply without stream fields keeps them all undefined", () => {
+    const result = parseGroupMessageResult(
+      baseResult({
+        replies: [{ bot_id: "bot-1", bot_name: "EvalB", reply: "Chào" }],
+      }),
+    );
+    expect(result.replies[0].plan).toBeUndefined();
+    expect(result.replies[0].thought).toBeUndefined();
+    expect(result.replies[0].narration).toBeUndefined();
+    expect(result.replies[0].synthesis).toBeUndefined();
   });
 });
