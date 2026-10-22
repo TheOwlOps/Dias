@@ -7,7 +7,7 @@
  * - `GroupMessageBody`: renders message text with `@name` mention pills and
  *   `> ` blockquote lines (reply quotes) styled.
  */
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -47,17 +47,78 @@ function escapeRegExp(s: string): string {
 }
 
 /**
+ * Everything derived from a `members` array that mention matching
+ * needs: the regex source (names escaped, longest first so "@ala list"
+ * wins over "@ala") and the case-insensitive name -> member lookup.
+ *
+ * Building these used to happen on EVERY `tokenizeMentions` call —
+ * i.e. once per rendered line of every message in the list, on every
+ * keystroke / stream frame that re-rendered the list. They are now
+ * built once per `members` array and cached at module level.
+ *
+ * The cache is a WeakMap keyed by the array reference itself:
+ * `GroupChatView` derives `members` with `useMemo`, so one array
+ * serves the whole list and stays identical across re-renders until
+ * the roster actually changes (a new array simply misses the cache
+ * and builds a fresh entry; the old entry is GC'd with its array).
+ * This assumes callers treat the array as immutable — the same
+ * assumption `useMemo`/`React.memo` already make everywhere here.
+ * Mutating an array in place would keep serving its cached pattern,
+ * exactly as a mutated memo prop would keep serving stale output.
+ *
+ * The cached values replicate the previous per-call construction
+ * byte-for-byte, duplicate names included: `byName` is built from
+ * `members` in its original order, so for two members whose names
+ * lowercase to the same key the LAST one in the array wins, just as
+ * `new Map(members.map(...))` behaved before.
+ */
+interface MentionPattern {
+  /** Regex source string (no flags); see `mentionRegex` for why a
+   * fresh `RegExp` is constructed from it on every call. */
+  source: string;
+  byName: Map<string, BotRef>;
+}
+
+const mentionPatternCache = new WeakMap<BotRef[], MentionPattern | null>();
+
+function mentionPattern(members: BotRef[]): MentionPattern | null {
+  if (mentionPatternCache.has(members)) {
+    return mentionPatternCache.get(members) ?? null;
+  }
+  let pattern: MentionPattern | null = null;
+  if (members.length > 0) {
+    const sorted = [...members].sort((a, b) => b.name.length - a.name.length);
+    const alt = sorted.map((m) => escapeRegExp(m.name)).join("|");
+    if (alt) {
+      pattern = {
+        // Boundary: start/whitespace/open-punct before; whitespace,
+        // punctuation or end after. No lookbehind (Safari-safe); the
+        // prefix char is captured.
+        source: `(^|[\\s(\\["'@])@(${alt})(?=[\\s.,!?;:)"'\\]}]|$)`,
+        byName: new Map(members.map((m) => [m.name.toLowerCase(), m])),
+      };
+    }
+  }
+  mentionPatternCache.set(members, pattern);
+  return pattern;
+}
+
+/**
  * Build a mention-matching regex for the given members, longest name
  * first so "@ala list" wins over "@ala".
+ *
+ * Deliberately returns a FRESH `RegExp` on every call, built from the
+ * cached pattern source: a global regex carries mutable `lastIndex`,
+ * and callers drive the returned regex with both `matchAll` and
+ * `exec`, so handing out one shared instance would let one caller's
+ * progress corrupt another's match. The expensive parts (sorting,
+ * escaping, joining, the `byName` map) are what the cache saves —
+ * `new RegExp(source, "giu")` from a ready source is the cheap part.
  */
 function mentionRegex(members: BotRef[]): RegExp | null {
-  if (members.length === 0) return null;
-  const sorted = [...members].sort((a, b) => b.name.length - a.name.length);
-  const alt = sorted.map((m) => escapeRegExp(m.name)).join("|");
-  if (!alt) return null;
-  // Boundary: start/whitespace/open-punct before; whitespace, punctuation
-  // or end after. No lookbehind (Safari-safe); the prefix char is captured.
-  return new RegExp(`(^|[\\s(\\["'@])@(${alt})(?=[\\s.,!?;:)"'\\]}]|$)`, "giu");
+  const pattern = mentionPattern(members);
+  if (!pattern) return null;
+  return new RegExp(pattern.source, "giu");
 }
 
 export interface MentionToken {
@@ -68,9 +129,12 @@ export interface MentionToken {
 
 /** Split text into plain / @mention tokens. */
 export function tokenizeMentions(text: string, members: BotRef[]): MentionToken[] {
-  const re = mentionRegex(members);
-  if (!re) return [{ type: "text", text }];
-  const byName = new Map(members.map((m) => [m.name.toLowerCase(), m]));
+  const pattern = mentionPattern(members);
+  if (!pattern) return [{ type: "text", text }];
+  // Fresh instance per call (see `mentionRegex`): a shared global
+  // regex would leak `lastIndex` between overlapping tokenizations.
+  const re = new RegExp(pattern.source, "giu");
+  const byName = pattern.byName;
   const tokens: MentionToken[] = [];
   let last = 0;
   for (const m of text.matchAll(re)) {
@@ -92,8 +156,22 @@ export function tokenizeMentions(text: string, members: BotRef[]): MentionToken[
   return tokens.filter((t) => t.text.length > 0);
 }
 
-/** Render text with @mention pills highlighted. */
-export function RichText({ text, members }: { text: string; members: BotRef[] }) {
+/**
+ * Render text with @mention pills highlighted.
+ *
+ * `React.memo`: props are per-message data — `text` is a string and
+ * `members` is the list-wide `useMemo` array from `GroupChatView` —
+ * so an unchanged line skips re-tokenizing and re-rendering when a
+ * sibling message streams in or the composer re-renders the view.
+ * The component uses no hooks/context, so memo changes nothing else.
+ */
+export const RichText = memo(function RichText({
+  text,
+  members,
+}: {
+  text: string;
+  members: BotRef[];
+}) {
   const tokens = tokenizeMentions(text, members);
   return (
     <>
@@ -108,13 +186,23 @@ export function RichText({ text, members }: { text: string; members: BotRef[] })
       )}
     </>
   );
-}
+});
 
 /**
  * Message body: `> ` quote lines render as a quote block, everything else
  * as rich text with mention pills.
+ *
+ * `React.memo`: one instance per message in the list, called (in
+ * `GroupChatView`) with that message's `text`, the shared `useMemo`
+ * `members` array and a per-message `markdown` boolean — all stable
+ * for a completed message, so it (and its markdown parse / per-line
+ * tokenization) is skipped on re-renders driven by other messages
+ * streaming or by composer keystrokes. The one message whose `text`
+ * is actively streaming still re-renders, as it must. No hooks or
+ * context are used here (`PageLinkCards` is likewise a pure function
+ * of `text`), so memoizing the wrapper changes no behaviour.
  */
-export function GroupMessageBody({
+export const GroupMessageBody = memo(function GroupMessageBody({
   text,
   members,
   markdown = false,
@@ -171,7 +259,7 @@ export function GroupMessageBody({
       <PageLinkCards text={text} />
     </>
   );
-}
+});
 
 /* ------------------------------------------------------------------ */
 /* Shared mention helpers (composer)                                   */
