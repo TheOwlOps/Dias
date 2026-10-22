@@ -1,5 +1,10 @@
 //! Tests for the speech tools: a raw-TCP mock of an OpenAI-compatible
 //! audio endpoint + providers.json fixtures in a temp `$BOOM_HOME`.
+//! Beyond the happy paths, the scripted mock drives the real tools
+//! through the failure shapes a live provider produces — 401/429
+//! error mapping, malformed success bodies, oversized audio in both
+//! directions — and pins that the API key never appears in any
+//! error the tools produce.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -71,16 +76,84 @@ struct MockAudio {
     _handle: tokio::task::JoinHandle<()>,
 }
 
-/// Minimal HTTP/1.1 mock: records each raw request, answers
-/// /audio/speech with fake MP3 bytes and /audio/transcriptions with
-/// a JSON transcript — mirroring the raw-TcpListener mock in mcp.rs.
-async fn start_mock_audio() -> MockAudio {
+/// One scripted response of the mock audio server.
+struct Scripted {
+    status: u16,
+    content_type: &'static str,
+    extra_headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    /// Send no `Content-Length` (body delimited by connection
+    /// close) — exercises the client's streaming read path.
+    omit_content_length: bool,
+}
+
+impl Scripted {
+    fn new(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            content_type,
+            extra_headers: Vec::new(),
+            body,
+            omit_content_length: false,
+        }
+    }
+
+    fn header(mut self, name: &str, value: &str) -> Self {
+        self.extra_headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    fn no_content_length(mut self) -> Self {
+        self.omit_content_length = true;
+        self
+    }
+}
+
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+/// The happy-path behavior the original mock had: fake MP3 for
+/// /audio/speech, a JSON transcript for /audio/transcriptions.
+fn happy_responder(raw: &str) -> Scripted {
+    if raw.contains("/audio/speech") {
+        Scripted::new(200, "audio/mpeg", FAKE_MP3.to_vec())
+    } else if raw.contains("/audio/transcriptions") {
+        Scripted::new(
+            200,
+            "application/json",
+            serde_json::to_vec(&json!({ "text": FAKE_TRANSCRIPT })).unwrap(),
+        )
+    } else {
+        Scripted::new(404, "text/plain", b"not found".to_vec())
+    }
+}
+
+/// Minimal HTTP/1.1 mock: records each raw request and answers
+/// with whatever `responder` scripts for it — mirroring the
+/// raw-TcpListener mock in mcp.rs, generalized so error scenarios
+/// (401/429/malformed/oversized) can be driven against the REAL
+/// tools over a real loopback socket.
+async fn start_mock_audio_with<F>(responder: F) -> MockAudio
+where
+    F: Fn(&str) -> Scripted + Send + Sync + 'static,
+{
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock audio server");
     let addr = listener.local_addr().expect("local addr");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let reqs2 = requests.clone();
+    let responder = Arc::new(responder);
     let handle = tokio::spawn(async move {
         loop {
             let (mut sock, _) = match listener.accept().await {
@@ -120,27 +193,24 @@ async fn start_mock_audio() -> MockAudio {
                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                 }
             }
-            reqs2
-                .lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&raw).into_owned());
-            let (status, ctype, body): (u16, &str, Vec<u8>) = if head.contains("/audio/speech") {
-                (200, "audio/mpeg", FAKE_MP3.to_vec())
-            } else if head.contains("/audio/transcriptions") {
-                (
-                    200,
-                    "application/json",
-                    serde_json::to_vec(&json!({ "text": FAKE_TRANSCRIPT })).unwrap(),
-                )
-            } else {
-                (404, "text/plain", b"not found".to_vec())
-            };
-            let resp = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
+            let raw_text = String::from_utf8_lossy(&raw).into_owned();
+            reqs2.lock().unwrap().push(raw_text.clone());
+            let r = responder(&raw_text);
+            let mut resp = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\n",
+                r.status,
+                reason_phrase(r.status),
+                r.content_type
             );
+            if !r.omit_content_length {
+                resp.push_str(&format!("Content-Length: {}\r\n", r.body.len()));
+            }
+            for (k, v) in &r.extra_headers {
+                resp.push_str(&format!("{k}: {v}\r\n"));
+            }
+            resp.push_str("Connection: close\r\n\r\n");
             let _ = sock.write_all(resp.as_bytes()).await;
-            let _ = sock.write_all(&body).await;
+            let _ = sock.write_all(&r.body).await;
         }
     });
     MockAudio {
@@ -148,6 +218,10 @@ async fn start_mock_audio() -> MockAudio {
         requests,
         _handle: handle,
     }
+}
+
+async fn start_mock_audio() -> MockAudio {
+    start_mock_audio_with(happy_responder).await
 }
 
 fn recorded(mock: &MockAudio) -> Vec<String> {
@@ -309,4 +383,208 @@ async fn missing_providers_file_is_a_clear_error() {
         .await
         .expect_err("no providers.json must error");
     assert!(err.to_string().contains("providers.json"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// Hardening battery: scripted failure shapes of a live-shaped server.
+// Every test uses a distinctive key and asserts it never appears in
+// the produced error — the key may only ever travel in the
+// Authorization header.
+// ---------------------------------------------------------------------------
+
+const LEAK_KEY: &str = "sk-SECRET-do-not-leak-42";
+
+fn openai_error_body(message: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "error": { "message": message, "type": "invalid_request_error", "code": "mock" }
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn speak_401_is_a_clear_auth_error_and_leaks_no_key() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(
+            401,
+            "application/json",
+            openai_error_body("Incorrect API key provided"),
+        )
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+
+    let err = SpeechSpeak
+        .execute(json!({ "text": "hi" }))
+        .await
+        .expect_err("401 must fail");
+    let msg = err.to_string();
+    assert!(matches!(err, ToolError::Http(_)), "{err}");
+    assert!(msg.contains("authentication rejected"), "names the condition: {msg}");
+    assert!(msg.contains("401"), "names the status: {msg}");
+    assert!(msg.contains("'custom'"), "names the provider: {msg}");
+    assert!(
+        msg.contains("Incorrect API key provided"),
+        "keeps the provider's own explanation: {msg}"
+    );
+    assert!(!msg.contains(LEAK_KEY), "key must never leak into errors: {msg}");
+    assert!(
+        !home.path.join("audio").exists(),
+        "a failed synthesis writes no output file"
+    );
+}
+
+#[tokio::test]
+async fn speak_429_is_a_rate_limit_error_with_retry_after() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(429, "application/json", openai_error_body("Rate limit reached"))
+            .header("Retry-After", "7")
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+
+    let err = SpeechSpeak
+        .execute(json!({ "text": "hi" }))
+        .await
+        .expect_err("429 must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("rate limited"), "names the condition: {msg}");
+    assert!(msg.contains("429"), "names the status: {msg}");
+    assert!(msg.contains("retry after 7s"), "surfaces Retry-After: {msg}");
+    assert!(!msg.contains(LEAK_KEY), "key must never leak into errors: {msg}");
+}
+
+#[tokio::test]
+async fn transcribe_401_and_429_map_to_the_same_clear_errors() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let audio = home.path.join("voice.mp3");
+    std::fs::write(&audio, b"FAKE-AUDIO").unwrap();
+
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(401, "application/json", openai_error_body("bad key"))
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect_err("401 must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("authentication rejected"), "{msg}");
+    assert!(msg.contains("transcription"), "{msg}");
+    assert!(!msg.contains(LEAK_KEY), "{msg}");
+
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(429, "application/json", openai_error_body("slow down"))
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect_err("429 must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("rate limited"), "{msg}");
+    assert!(!msg.contains(LEAK_KEY), "{msg}");
+}
+
+#[tokio::test]
+async fn transcribe_malformed_success_body_is_a_decode_error() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let audio = home.path.join("voice.mp3");
+    std::fs::write(&audio, b"FAKE-AUDIO").unwrap();
+
+    // 200 with a body that is not JSON at all.
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(200, "application/json", b"this is not json{".to_vec())
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect_err("malformed JSON must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("transcription response parse"), "decode error: {msg}");
+    assert!(!msg.contains(LEAK_KEY), "{msg}");
+
+    // 200 with valid JSON but no `text` field.
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(
+            200,
+            "application/json",
+            serde_json::to_vec(&json!({ "duration": 1.5 })).unwrap(),
+        )
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect_err("missing text field must fail");
+    assert!(err.to_string().contains("no 'text' field"), "{err}");
+}
+
+#[tokio::test]
+async fn speak_oversized_response_is_refused_and_writes_no_file() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let target = home.path.join("big.mp3");
+
+    // Declared Content-Length over the cap: refused up front.
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(200, "audio/mpeg", vec![7u8; MAX_TTS_RESPONSE_BYTES + 1])
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    let err = SpeechSpeak
+        .execute(json!({ "text": "hi", "output_path": target.to_string_lossy() }))
+        .await
+        .expect_err("oversized declared body must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("audio cap"), "{msg}");
+    assert!(!msg.contains(LEAK_KEY), "{msg}");
+    assert!(!target.exists(), "no file may be written for a refused body");
+
+    // No Content-Length (close-delimited): the streaming read must
+    // abort as soon as the running total passes the cap.
+    let mock = start_mock_audio_with(|_| {
+        Scripted::new(200, "audio/mpeg", vec![7u8; MAX_TTS_RESPONSE_BYTES + 4096])
+            .no_content_length()
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    let err = SpeechSpeak
+        .execute(json!({ "text": "hi", "output_path": target.to_string_lossy() }))
+        .await
+        .expect_err("oversized streamed body must be refused");
+    assert!(err.to_string().contains("audio cap"), "{err}");
+    assert!(!target.exists(), "no file may be written for a refused body");
+}
+
+#[tokio::test]
+async fn transcribe_oversized_file_is_refused_before_any_http() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let mock = start_mock_audio().await;
+    home.write_providers(&providers_doc("custom", LEAK_KEY, &mock.base_url));
+    // Sparse file: metadata reports cap+1 bytes without writing
+    // 25 MB of real data.
+    let big = home.path.join("big.mp3");
+    let f = std::fs::File::create(&big).unwrap();
+    f.set_len((MAX_AUDIO_BYTES + 1) as u64).unwrap();
+    drop(f);
+
+    let err = SpeechTranscribe
+        .execute(json!({ "path": big.to_string_lossy() }))
+        .await
+        .expect_err("oversized upload must be refused");
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "{err}");
+    assert!(err.to_string().contains("at most"), "{err}");
+    assert_eq!(recorded(&mock).len(), 0, "no HTTP call for a refused upload");
 }
