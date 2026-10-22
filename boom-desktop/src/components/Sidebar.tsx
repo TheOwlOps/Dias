@@ -382,7 +382,10 @@ const GroupRow = memo(function GroupRow({
   const chief = group.chief_bot_id
     ? bots.find((b) => b.id === group.chief_bot_id)
     : undefined;
-  const previewText = preview?.text.trim() || `${group.bot_ids.length} ${group.bot_ids.length === 1 ? t("sidebar.memberSingular") : t("sidebar.memberPlural")}`;
+  const previewText =
+    preview?.kind === "photo"
+      ? t("sidebar.photoPreview")
+      : preview?.text.trim() || `${group.bot_ids.length} ${group.bot_ids.length === 1 ? t("sidebar.memberSingular") : t("sidebar.memberPlural")}`;
   const time = preview ? formatSmartTime(preview.created_at) : "";
   const ariaLabel = time
     ? `${group.name} — ${previewText} — ${time}`

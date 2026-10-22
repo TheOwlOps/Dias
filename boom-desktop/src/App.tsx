@@ -10,7 +10,8 @@ import {
   type BotGroup,
   type GroupPreview,
   getGroups,
-  getGroupPreview,
+  getGroupPreviewLegacy,
+  previewFromGroup,
 } from "./lib/botGroups";
 import UpdateChecker from "./components/UpdateChecker";
 import { LanguageProvider } from "./lib/language";
@@ -163,11 +164,24 @@ export default function App() {
     try {
       const list = await getGroups();
       setGroups(list);
-      // Last-message previews, best-effort per group.
-      const previews = await Promise.all(list.map((g) => getGroupPreview(g.id)));
+      // Last-message previews come embedded in the list response
+      // (`last_message`) — one fetch total on a current backend.
       const map: Record<string, GroupPreview> = {};
-      for (const pv of previews) {
-        if (pv) map[pv.groupId] = pv;
+      const legacy: BotGroup[] = [];
+      for (const g of list) {
+        if (g.last_message === undefined) {
+          // Pre-feature backend: field absent → legacy fallback (§4.4).
+          legacy.push(g);
+          continue;
+        }
+        const pv = previewFromGroup(g);
+        if (pv) map[g.id] = pv;
+      }
+      if (legacy.length > 0) {
+        const fetched = await Promise.all(
+          legacy.map((g) => getGroupPreviewLegacy(g.id)),
+        );
+        for (const pv of fetched) if (pv) map[pv.groupId] = pv;
       }
       setGroupPreviews(map);
     } catch {

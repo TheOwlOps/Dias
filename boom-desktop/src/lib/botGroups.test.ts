@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { findMentions, parseGroup } from "./botGroups";
-import type { BotRef } from "./botGroups";
+import { findMentions, parseGroup, previewFromGroup } from "./botGroups";
+import type { BotGroup, BotRef } from "./botGroups";
 
 /**
  * Tests for lib/botGroups parseGroup + findMentions.
@@ -168,7 +168,7 @@ describe("lib/botGroups parseGroup id/name validation", () => {
     expect(parseGroup(baseGroup({ name: "" })).name).toBe("");
   });
 
-  it("returns exactly the 5 BotGroup keys, ignoring unknown extra fields", () => {
+  it("returns exactly the 6 BotGroup keys, ignoring unknown extra fields", () => {
     const group = parseGroup(
       baseGroup({ extra_field: "ignored", another: 123 }),
     );
@@ -178,8 +178,9 @@ describe("lib/botGroups parseGroup id/name validation", () => {
       bot_ids: ["a", "b"],
       chief_bot_id: "a",
       created_at: "2026-01-01T00:00:00Z",
+      last_message: undefined,
     });
-    expect(Object.keys(group)).toHaveLength(5);
+    expect(Object.keys(group)).toHaveLength(6);
   });
 });
 
@@ -234,6 +235,226 @@ describe("lib/botGroups parseGroup non-record input and created_at", () => {
     expect(
       parseGroup(baseGroup({ created_at: "2026-10-23T01:00:00Z" })).created_at,
     ).toBe("2026-10-23T01:00:00Z");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4b. parseGroup — last_message (khoan dung: hỏng → null, vắng → undefined)
+// ---------------------------------------------------------------------------
+
+describe("lib/botGroups parseGroup last_message", () => {
+  it("maps a missing last_message to undefined (pre-feature backend)", () => {
+    const group = parseGroup(baseGroup());
+    expect(group.last_message).toBeUndefined();
+    expect(Object.keys(group)).toContain("last_message");
+  });
+
+  it("maps an explicit null last_message to null", () => {
+    expect(parseGroup(baseGroup({ last_message: null })).last_message).toBeNull();
+  });
+
+  it("parses a full last_message with a string created_at unchanged", () => {
+    const group = parseGroup(
+      baseGroup({
+        last_message: {
+          id: "bmsg_1",
+          bot_id: "bot-coder",
+          bot_name: "Coder",
+          text: "hello",
+          created_at: "2026-01-02T03:04:05.000Z",
+        },
+      }),
+    );
+    expect(group.last_message).toEqual({
+      id: "bmsg_1",
+      bot_id: "bot-coder",
+      bot_name: "Coder",
+      text: "hello",
+      created_at: "2026-01-02T03:04:05.000Z",
+    });
+  });
+
+  it("converts an epoch-seconds numeric created_at to ISO", () => {
+    const group = parseGroup(
+      baseGroup({
+        last_message: {
+          id: "bmsg_2",
+          bot_id: "",
+          bot_name: "user",
+          text: "hi",
+          created_at: 1790000000,
+        },
+      }),
+    );
+    expect(group.last_message?.created_at).toBe(
+      new Date(1790000000 * 1000).toISOString(),
+    );
+  });
+
+  it('maps a non-positive / non-finite epoch created_at to ""', () => {
+    const mk = (created_at: unknown) =>
+      parseGroup(
+        baseGroup({
+          last_message: { id: "m", bot_id: "", bot_name: "", text: "x", created_at },
+        }),
+      ).last_message?.created_at;
+    expect(mk(0)).toBe("");
+    expect(mk(-5)).toBe("");
+    expect(mk(Number.NaN)).toBe("");
+    expect(mk(null)).toBe("");
+  });
+
+  it("fills missing id/bot_id/bot_name with empty strings", () => {
+    const group = parseGroup(baseGroup({ last_message: { text: "only text" } }));
+    expect(group.last_message).toEqual({
+      id: "",
+      bot_id: "",
+      bot_name: "",
+      text: "only text",
+      created_at: "",
+    });
+  });
+
+  it("maps malformed last_message values to null without throwing", () => {
+    const bad: unknown[] = [
+      "x",
+      42,
+      true,
+      [],
+      { text: 42 },
+      { id: "m" },
+      { text: null },
+    ];
+    for (const v of bad) {
+      expect(() => parseGroup(baseGroup({ last_message: v }))).not.toThrow();
+      expect(parseGroup(baseGroup({ last_message: v })).last_message).toBeNull();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4c. previewFromGroup — hàm thuần, chuẩn hoá hiển thị (§5)
+// ---------------------------------------------------------------------------
+
+function groupWithLast(
+  last: Record<string, unknown> | null | undefined,
+): BotGroup {
+  return parseGroup(baseGroup({ last_message: last }));
+}
+
+describe("lib/botGroups previewFromGroup", () => {
+  it("returns null when last_message is null", () => {
+    expect(previewFromGroup(groupWithLast(null))).toBeNull();
+  });
+
+  it("returns null when last_message is absent (undefined)", () => {
+    expect(previewFromGroup(groupWithLast(undefined))).toBeNull();
+    expect(previewFromGroup(parseGroup(baseGroup()))).toBeNull();
+  });
+
+  it("collapses whitespace/newlines and strips ** for a normal message", () => {
+    const pv = previewFromGroup(
+      groupWithLast({
+        id: "m1",
+        bot_id: "bot-a",
+        bot_name: "Ala",
+        text: "  **Bold** move\nnext\t line  ",
+        created_at: 1790000000,
+      }),
+    );
+    expect(pv).toEqual({
+      groupId: "g1",
+      text: "Bold move next line",
+      created_at: new Date(1790000000 * 1000).toISOString(),
+      kind: "text",
+      bot_id: "bot-a",
+      bot_name: "Ala",
+    });
+  });
+
+  it("formats a DM handoff marker as '<route>: <task>' with no [dm: left", () => {
+    const pv = previewFromGroup(
+      groupWithLast({
+        id: "m2",
+        bot_id: "__dm__",
+        bot_name: "🤖 Coder → Writer",
+        text: "[dm:dm_1] 💬 Private DM (depth 1): Dịch chương 3 sang tiếng Anh",
+        created_at: "2026-01-02T00:00:00.000Z",
+      }),
+    );
+    expect(pv?.kind).toBe("dm");
+    expect(pv?.text).toBe("Coder → Writer: Dịch chương 3 sang tiếng Anh");
+    expect(pv?.text).not.toContain("[dm:");
+  });
+
+  it("detects a DM by the [dm: prefix even without the __dm__ bot_id", () => {
+    const pv = previewFromGroup(
+      groupWithLast({
+        id: "m3",
+        bot_id: "bot-x",
+        bot_name: "🤖 Ala → Bee",
+        text: "[dm:dm_9] Private DM (depth 2): Tóm tắt file",
+        created_at: "",
+      }),
+    );
+    expect(pv?.kind).toBe("dm");
+    expect(pv?.text).toBe("Ala → Bee: Tóm tắt file");
+  });
+
+  it("falls back to the bare route when the DM task is empty", () => {
+    const pv = previewFromGroup(
+      groupWithLast({
+        id: "m4",
+        bot_id: "__dm__",
+        bot_name: "🤖 Coder → Writer",
+        text: "[dm:dm_2] 💬 Private DM (depth 1): ",
+        created_at: "",
+      }),
+    );
+    expect(pv?.kind).toBe("dm");
+    expect(pv?.text).toBe("Coder → Writer");
+  });
+
+  it("returns null for a DM marker with an empty route", () => {
+    expect(
+      previewFromGroup(
+        groupWithLast({
+          id: "m5",
+          bot_id: "__dm__",
+          bot_name: "🤖 ",
+          text: "[dm:dm_3] 💬 Private DM (depth 1): việc gì đó",
+          created_at: "",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("marks the image-only placeholder as kind photo and keeps raw text", () => {
+    const pv = previewFromGroup(
+      groupWithLast({
+        id: "m6",
+        bot_id: "bot-a",
+        bot_name: "Ala",
+        text: "[đính kèm hình ảnh]",
+        created_at: "",
+      }),
+    );
+    expect(pv?.kind).toBe("photo");
+    expect(pv?.text).toBe("[đính kèm hình ảnh]");
+  });
+
+  it("returns null for a whitespace-only message", () => {
+    expect(
+      previewFromGroup(
+        groupWithLast({
+          id: "m7",
+          bot_id: "bot-a",
+          bot_name: "Ala",
+          text: "  \n\t ",
+          created_at: "",
+        }),
+      ),
+    ).toBeNull();
   });
 });
 

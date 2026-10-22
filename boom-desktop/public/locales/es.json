@@ -271,7 +271,8 @@
     "deleteBot": "Eliminar bot",
     "memberSingular": "miembro",
     "memberPlural": "miembros",
-    "templateBots": "Bots iniciales"
+    "templateBots": "Bots iniciales",
+    "photoPreview": "📷 Foto"
   },
   "group": {
     "active": "activo",
