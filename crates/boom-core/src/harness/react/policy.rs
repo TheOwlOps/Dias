@@ -119,10 +119,10 @@ const TOOL_GROUPS: &[ToolGroup] = &[
         name: "memory",
         keywords: &["memory", "nho", "remember", "quen", "learn", "hoc",
                     "recall", "person", "nguoi", "contact", "lien he",
-                    "note", "ghi chu", "ban be"],
+                    "note", "ghi chu", "ban be", "brief", "vai tro"],
         prefixes: &[],
         tools: &["remember_fact", "session_search", "learn_from_conversation",
-                 "recall_facts", "forget_fact"],
+                 "recall_facts", "forget_fact", "bot_brief"],
     },
     ToolGroup {
         name: "integrations",

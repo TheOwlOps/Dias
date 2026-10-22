@@ -17,6 +17,7 @@ pub mod data;
 pub mod discovery;
 pub mod documents;
 pub mod bot_admin;
+pub mod brief;
 pub mod dm;
 pub mod fs;
 pub mod http;
@@ -152,6 +153,10 @@ impl ToolRegistry {
         reg.register("memory", memory::RememberFact);
         reg.register("memory", memory::RecallFacts);
         reg.register("memory", memory::ForgetFact);
+        // Standing per-bot brief (BRIEF.md): injected into every turn
+        // like the memory block; bots maintain it with this tool
+        // because the file tools cannot reach $BOOM_HOME.
+        reg.register("memory", brief::BotBrief);
         reg.register("memory", session_search::SessionSearch);
         // Document generation (DOCX/XLSX full Unicode; PDF WinAnsi-only)
         reg.register("documents", documents::CreateDocx);
@@ -582,7 +587,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 109);
+        assert_eq!(reg.tool_names().len(), 110);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -674,14 +679,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 109);
+        assert_eq!(defs.len(), 110);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 109);
+        assert_eq!(reg.tool_names().len(), 110);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");
