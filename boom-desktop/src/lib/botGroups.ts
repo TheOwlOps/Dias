@@ -17,6 +17,7 @@
  * shapes throw instead of rendering garbage.
  */
 import { API_BASE } from "./api";
+import type { PlanStep } from "./types";
 
 /* ------------------------------------------------------------------ types */
 
@@ -39,6 +40,16 @@ export interface GroupMessage {
   reactions: MessageReaction[];
   /** Attached images as data URLs (local echo of a just-sent message). */
   images?: string[];
+  /** Plan steps of the turn that produced this message (persisted). */
+  plan?: PlanStep[];
+  /** Tail of the bot's reasoning for this turn (persisted). */
+  thought?: string;
+  /** Sealed pre-tool narration segments of this turn (persisted). */
+  narration?: string;
+  /** True when this is the chief's consolidated synthesis answer. */
+  synthesis?: boolean;
+  /** DM conversation id, present only on DM-handoff messages. */
+  dm_id?: string;
 }
 
 /** One emoji reaction aggregate on a group message. */
@@ -53,6 +64,14 @@ export interface GroupReply {
   bot_id: string;
   bot_name: string;
   reply: string;
+  /** Plan steps of the turn that produced this reply, when sent. */
+  plan?: PlanStep[];
+  /** Tail of the bot's reasoning for this turn, when sent. */
+  thought?: string;
+  /** Sealed pre-tool narration segments of this turn, when sent. */
+  narration?: string;
+  /** True when this reply is the chief's consolidated synthesis answer. */
+  synthesis?: boolean;
 }
 
 /** Slim bot reference: only what the group UI needs. */
@@ -92,6 +111,41 @@ function stringList(v: unknown): string[] {
   return v.filter((x): x is string => typeof x === "string");
 }
 
+/**
+ * Lenient optional-string parser for persisted trace fields: only a
+ * non-empty string is kept; anything else becomes undefined so the field
+ * stays absent (unlike optString, which would surface "").
+ */
+function optNonEmptyString(v: unknown): string | undefined {
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+const PLAN_STEP_STATUSES: readonly PlanStep["status"][] = [
+  "pending",
+  "in_progress",
+  "blocked",
+  "done",
+];
+
+/**
+ * Lenient plan parser for persisted messages: a non-array becomes
+ * undefined; entries that are not records with a string `text` are
+ * dropped; an unknown status is coerced to "pending" rather than
+ * dropping the step; an empty result becomes undefined.
+ */
+function parsePlanSteps(v: unknown): PlanStep[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const steps: PlanStep[] = [];
+  for (const entry of v) {
+    if (!isRecord(entry) || typeof entry.text !== "string") continue;
+    const status = PLAN_STEP_STATUSES.includes(entry.status as PlanStep["status"])
+      ? (entry.status as PlanStep["status"])
+      : "pending";
+    steps.push({ text: entry.text, status });
+  }
+  return steps.length > 0 ? steps : undefined;
+}
+
 export function parseGroup(v: unknown): BotGroup {
   if (!isRecord(v)) throw new Error("malformed response: bot group entry");
   return {
@@ -112,7 +166,7 @@ function parseReaction(v: unknown): MessageReaction {
   };
 }
 
-function parseGroupMessage(v: unknown): GroupMessage {
+export function parseGroupMessage(v: unknown): GroupMessage {
   if (!isRecord(v)) throw new Error("malformed response: group message entry");
   return {
     id: reqString(v.id, "message.id"),
@@ -124,6 +178,11 @@ function parseGroupMessage(v: unknown): GroupMessage {
     images: Array.isArray(v.images)
       ? v.images.filter((x): x is string => typeof x === "string")
       : undefined,
+    plan: parsePlanSteps(v.plan),
+    thought: optNonEmptyString(v.thought),
+    narration: optNonEmptyString(v.narration),
+    synthesis: v.synthesis === true ? true : undefined,
+    dm_id: optNonEmptyString(v.dm_id),
   };
 }
 
@@ -133,6 +192,10 @@ function parseGroupReply(v: unknown): GroupReply {
     bot_id: reqString(v.bot_id, "reply.bot_id"),
     bot_name: optString(v.bot_name),
     reply: reqString(v.reply, "reply.reply"),
+    plan: parsePlanSteps(v.plan),
+    thought: optNonEmptyString(v.thought),
+    narration: optNonEmptyString(v.narration),
+    synthesis: v.synthesis === true ? true : undefined,
   };
 }
 
@@ -285,22 +348,34 @@ export interface GroupMessageResult {
   chief?: GroupReply;
   /** Bot-to-bot DMs created during this turn. */
   newDms: BotDM[];
+  /** True when the chief delegated to specialists this turn. */
+  delegated?: boolean;
 }
 
-function parseGroupMessageResult(body: unknown): GroupMessageResult {
+export function parseGroupMessageResult(body: unknown): GroupMessageResult {
   if (!isRecord(body) || !Array.isArray(body.replies)) {
     throw new Error("malformed response: POST /api/bot-groups/:id/message");
   }
-  const chief =
+  const delegated = body.delegated === true ? true : undefined;
+  const chief: GroupReply | undefined =
     typeof body.chief_reply === "string" &&
     typeof body.chief_id === "string" &&
     typeof body.chief_name === "string"
-      ? { bot_id: body.chief_id, bot_name: body.chief_name, reply: body.chief_reply }
+      ? {
+          bot_id: body.chief_id,
+          bot_name: body.chief_name,
+          reply: body.chief_reply,
+          // A delegated chief turn ends in a synthesis answer, so the
+          // live result carries the same marker the persisted message
+          // will have after reload.
+          synthesis: delegated,
+        }
       : undefined;
   return {
     replies: body.replies.map(parseGroupReply),
     chief,
     newDms: Array.isArray(body.new_dms) ? (body.new_dms as BotDM[]) : [],
+    delegated,
   };
 }
 
