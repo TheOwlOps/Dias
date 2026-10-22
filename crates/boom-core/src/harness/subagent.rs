@@ -813,6 +813,14 @@ impl JobStore {
         };
         let now = now_secs();
         let mut jobs = jobs;
+        // Bound the records that were ALREADY terminal on disk before
+        // relabeling stranded ones: an interrupt marking is a status
+        // correction, not a new finished job, so it must not evict the
+        // oldest real result to make room for itself. The cap bites
+        // again at the next insert/finish.
+        let len_before = jobs.len();
+        prune_finished(&mut jobs);
+        let pruned = jobs.len() != len_before;
         let mut marked = false;
         for job in jobs.iter_mut() {
             if job.status == JobStatus::Running {
@@ -829,13 +837,10 @@ impl JobStore {
         };
         // Persist the boot-time truth (interrupt markings + pruning)
         // so the file itself no longer claims dead jobs are running.
-        let mut guard = store.lock();
-        let len_before = guard.len();
-        prune_finished(&mut guard);
-        if marked || guard.len() != len_before {
+        if marked || pruned {
+            let guard = store.lock();
             store.persist_locked(&guard);
         }
-        drop(guard);
         store
     }
 
