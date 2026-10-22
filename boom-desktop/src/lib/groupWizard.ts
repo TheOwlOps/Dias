@@ -1,0 +1,56 @@
+/**
+ * groupWizard — pure validity for the NewGroupModal wizard.
+ *
+ * Extracted verbatim from the inline definitions that used to live in
+ * NewGroupModal (components/BotGroupManager.tsx): same expressions, same
+ * thresholds. Pure and React-free so the wizard rules can be unit-tested
+ * without rendering the modal.
+ *
+ * Deliberately NOT covered here (they stay in the component):
+ *  - toggle()'s own cap guard and the header's "({selected.length}/6)"
+ *    label — they keep their literal 6;
+ *  - the chief-invariant effect (deselecting the chief falls back to the
+ *    first selection) — this function only judges the state it is given,
+ *    including a transient stale chief;
+ *  - goNext()'s name-error side effect at step 1.
+ */
+
+export const GROUP_MIN_MEMBERS = 2;
+export const GROUP_MAX_MEMBERS = 6;
+
+export interface GroupWizardValidity {
+  membersValid: boolean;
+  nameValid: boolean;
+  chiefValid: boolean;
+  atCap: boolean;
+  canProceed: boolean;
+  canSubmit: boolean;
+}
+
+export function groupWizardValidity(input: {
+  step: number;
+  name: string;
+  selected: string[]; // bot ids, theo thứ tự chọn
+  chiefId: string | null;
+}): GroupWizardValidity {
+  const membersValid =
+    input.selected.length >= GROUP_MIN_MEMBERS &&
+    input.selected.length <= GROUP_MAX_MEMBERS;
+  const nameValid = input.name.trim().length > 0;
+  const chiefValid = input.chiefId !== null && input.selected.includes(input.chiefId);
+  return {
+    membersValid,
+    nameValid,
+    chiefValid,
+    atCap: input.selected.length >= GROUP_MAX_MEMBERS,
+    canProceed:
+      input.step === 0
+        ? membersValid
+        : input.step === 1
+          ? nameValid
+          : input.step === 2
+            ? chiefValid
+            : false,
+    canSubmit: membersValid && nameValid && chiefValid,
+  };
+}

@@ -55,6 +55,7 @@ import { BotAvatar } from "./BotAvatar";
 import { ChiefPicker } from "./group-create/ChiefPicker";
 import { GroupCreatePreview } from "./group-create/GroupCreatePreview";
 import { useLanguage } from "../lib/language";
+import { groupWizardValidity } from "../lib/groupWizard";
 
 /* ------------------------------------------------------------ shared modal */
 
@@ -235,13 +236,8 @@ export function NewGroupModal({
     return bots.filter((b) => b.name.toLowerCase().includes(q));
   }, [bots, query]);
 
-  const atCap = selected.length >= 6;
-  const nameValid = name.trim().length > 0;
-  const membersValid = selected.length >= 2 && selected.length <= 6;
-  const chiefValid = chiefId !== null && selected.includes(chiefId);
-  const canProceed =
-    step === 0 ? membersValid : step === 1 ? nameValid : step === 2 ? chiefValid : false;
-  const canSubmit = membersValid && nameValid && chiefValid;
+  const { atCap, nameValid, membersValid, chiefValid, canProceed, canSubmit } =
+    groupWizardValidity({ step, name, selected, chiefId });
 
   const toggle = (botId: string) => {
     setSelected((prev) => {
