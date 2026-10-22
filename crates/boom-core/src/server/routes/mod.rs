@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod browser;
 pub mod bot_groups;
 pub mod bot_templates;
+pub mod bot_template_store;
 pub mod mcp;
 pub mod channels;
 pub mod connectors;

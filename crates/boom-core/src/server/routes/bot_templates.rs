@@ -12,6 +12,8 @@ use axum::Json;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::bot_template_store::UserBotTemplate;
+
 /// One starter bot recipe.
 #[derive(Clone, Debug, Serialize)]
 pub struct BotTemplate {
@@ -23,6 +25,9 @@ pub struct BotTemplate {
     pub avatar_color: &'static str,
     pub allowed_tools: &'static [&'static str],
     pub skill_names: &'static [&'static str],
+    pub author: &'static str,
+    pub category: &'static str,
+    pub featured: bool,
 }
 
 /// Tool parity rule for templates (keep when adding/editing templates):
@@ -53,6 +58,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
             "update_plan", "remember_fact", "recall_facts", "forget_fact",
         ],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Engineering",
+        featured: true,
     },
     BotTemplate {
         key: "researcher",
@@ -63,6 +71,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#3b82f6",
         allowed_tools: &["web_search", "web_fetch", "web_scrape", "web_map", "web_crawl", "github_trending", "http_get", "create_page", "spawn_subagent", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Research",
+        featured: true,
     },
     BotTemplate {
         key: "writer",
@@ -73,6 +84,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#f97316",
         allowed_tools: &["file_read", "file_write", "file_edit", "file_append", "create_page", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Writing",
+        featured: false,
     },
     BotTemplate {
         key: "translator",
@@ -83,6 +97,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#22c55e",
         allowed_tools: &["web_search", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Writing",
+        featured: false,
     },
     BotTemplate {
         key: "email",
@@ -93,6 +110,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#a855f7",
         allowed_tools: &["email_inbox", "email_read", "email_send", "gmail_search", "gmail_read", "gmail_send", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Communication",
+        featured: true,
     },
     BotTemplate {
         key: "devops",
@@ -103,6 +123,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#8b5a2b",
         allowed_tools: &["shell_run", "shell_bg", "file_read", "file_info", "dir_list", "grep", "glob", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &["git-workflow"],
+        author: "Boom Team",
+        category: "Operations",
+        featured: false,
     },
     BotTemplate {
         key: "reviewer",
@@ -113,6 +136,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#ffffff",
         allowed_tools: &["file_read", "dir_list", "glob", "grep", "file_info", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &["code-review", "security-audit"],
+        author: "Boom Team",
+        category: "Engineering",
+        featured: false,
     },
     BotTemplate {
         key: "tester",
@@ -123,6 +149,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#eab308",
         allowed_tools: &["shell_run", "shell_bg", "file_read", "file_write", "file_edit", "glob", "grep", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &["test-writer"],
+        author: "Boom Team",
+        category: "Engineering",
+        featured: false,
     },
     BotTemplate {
         key: "media",
@@ -133,6 +162,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#ec4899",
         allowed_tools: &["web_search", "web_fetch", "file_read", "file_write", "create_page", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Media",
+        featured: false,
     },
     BotTemplate {
         key: "assistant",
@@ -143,12 +175,77 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_color: "#14b8a6",
         allowed_tools: &[],
         skill_names: &[],
+        author: "Boom Team",
+        category: "Personal",
+        featured: true,
     },
 ];
 
+/// Unified marketplace view of a builtin template.
+pub fn builtin_view(t: &BotTemplate, install_count: u64) -> Value {
+    json!({
+        "key": t.key,
+        "name": t.name,
+        "description": t.description,
+        "system_prompt": t.system_prompt,
+        "instructions": t.system_prompt,
+        "avatar_variant": t.avatar_variant,
+        "avatar_color": t.avatar_color,
+        "allowed_tools": t.allowed_tools,
+        "skill_names": t.skill_names,
+        "author": t.author,
+        "category": t.category,
+        "featured": t.featured,
+        "install_count": install_count,
+        "source": "builtin",
+    })
+}
+
+/// Unified marketplace view of a user-published template.
+pub fn user_view(t: &UserBotTemplate, install_count: u64) -> Value {
+    json!({
+        "key": t.key,
+        "name": t.name,
+        "description": t.description,
+        "system_prompt": t.instructions,
+        "instructions": t.instructions,
+        "avatar_variant": t.avatar_variant,
+        "avatar_color": t.avatar_color,
+        "allowed_tools": t.allowed_tools,
+        "skill_names": t.skill_names,
+        "author": t.author,
+        "category": t.category,
+        "featured": false,
+        "install_count": install_count,
+        "source": "user",
+    })
+}
+
+/// Merge builtins (in static order) with user templates (in stored
+/// order) into unified views, applying per-key install counts.
+pub fn merged_template_views(
+    users: Vec<UserBotTemplate>,
+    counts: &std::collections::HashMap<String, u64>,
+) -> Vec<Value> {
+    let mut views: Vec<Value> = Vec::with_capacity(BOT_TEMPLATES.len() + users.len());
+    for t in BOT_TEMPLATES {
+        views.push(builtin_view(t, counts.get(t.key).copied().unwrap_or(0)));
+    }
+    for t in &users {
+        views.push(user_view(
+            t,
+            counts.get(t.key.as_str()).copied().unwrap_or(0),
+        ));
+    }
+    views
+}
+
 /// `GET /api/bot-templates` → `{templates, count}`.
 pub async fn list_bot_templates() -> Json<Value> {
-    Json(json!({ "templates": BOT_TEMPLATES, "count": BOT_TEMPLATES.len() }))
+    let index = super::bot_template_store::load_index();
+    let templates = merged_template_views(index.templates, &index.install_counts);
+    let count = templates.len();
+    Json(json!({ "templates": templates, "count": count }))
 }
 
 #[cfg(test)]
@@ -274,5 +371,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn merged_views_include_user_templates_and_counts() {
+        let user = UserBotTemplate {
+            key: "my-custom".to_string(),
+            name: "My Custom".to_string(),
+            description: "A user template".to_string(),
+            instructions: "Custom instructions.".to_string(),
+            avatar_variant: "blob".to_string(),
+            avatar_color: "#6b7280".to_string(),
+            allowed_tools: vec!["file_read".to_string()],
+            skill_names: vec![],
+            author: "Son".to_string(),
+            category: "Personal".to_string(),
+            created_at: "2026-10-23T00:00:00Z".to_string(),
+        };
+        let mut counts = std::collections::HashMap::new();
+        counts.insert("coder".to_string(), 42u64);
+        counts.insert("my-custom".to_string(), 5u64);
+
+        let views = merged_template_views(vec![user], &counts);
+        assert_eq!(views.len(), 11, "10 builtins + 1 user template");
+
+        // Builtins keep static order.
+        for (i, t) in BOT_TEMPLATES.iter().enumerate() {
+            assert_eq!(views[i]["key"], t.key, "builtin order changed at {i}");
+            assert_eq!(views[i]["source"], "builtin");
+        }
+        // A builtin's install_count comes from the map.
+        assert_eq!(views[0]["key"], "coder");
+        assert_eq!(views[0]["install_count"], 42);
+        // Builtins without a count default to 0.
+        assert_eq!(views[1]["install_count"], 0);
+
+        // The user entry is last, marked as user source, with its count.
+        let last = &views[10];
+        assert_eq!(last["key"], "my-custom");
+        assert_eq!(last["source"], "user");
+        assert_eq!(last["install_count"], 5);
+        assert_eq!(last["featured"], false);
+        assert_eq!(last["system_prompt"], "Custom instructions.");
+        assert_eq!(last["instructions"], "Custom instructions.");
     }
 }
