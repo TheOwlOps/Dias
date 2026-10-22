@@ -185,6 +185,17 @@ pub(crate) fn resolve_bot_context(
         Some(base) => Some(format!("{base}\n\n{memory_block}")),
         None => Some(memory_block),
     };
+    // Standing brief: the bot's own BRIEF.md (per-bot standing
+    // instructions, AGENTS.md-style) rides along when it exists —
+    // absent file, no block, no noise.
+    let system_prompt = match (
+        system_prompt,
+        crate::tools::brief::brief_prompt_block(bot_id),
+    ) {
+        (Some(base), Some(brief)) => Some(format!("{base}\n\n{brief}")),
+        (base, None) => base,
+        (None, Some(brief)) => Some(brief),
+    };
     // Knowledge base: when documents are indexed, bots learn they exist
     // and that search_knowledge reads them (block absent when empty).
     let system_prompt = match (
