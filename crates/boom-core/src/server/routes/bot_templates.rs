@@ -25,6 +25,19 @@ pub struct BotTemplate {
     pub skill_names: &'static [&'static str],
 }
 
+/// Tool parity rule for templates (keep when adding/editing templates):
+/// the memory trio (`remember_fact` / `recall_facts` / `forget_fact`)
+/// goes to EVERY template — long-term memory is a universal bot
+/// mechanism, not a specialty, and without the grant a template bot
+/// silently cannot use it even though its facts are injected each
+/// turn. `update_plan` goes only to execution/coordination roles
+/// whose work is genuinely multi-step and tracked (coder, researcher,
+/// devops, tester); pure persona/content roles (writer, translator,
+/// email, reviewer, media) would get ceremony without leverage.
+/// The `assistant` template is the exception that proves the rule:
+/// its list is EMPTY, which the turn builder reads as "all tools"
+/// (`BotTools::All`), so it already has memory + plan — spelling the
+/// tools out would *restrict* it.
 pub static BOT_TEMPLATES: &[BotTemplate] = &[
     BotTemplate {
         key: "coder",
@@ -37,6 +50,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
             "file_read", "file_write", "file_edit", "file_append", "file_info",
             "file_copy", "file_move", "dir_list", "glob", "grep",
             "shell_run", "shell_bg", "spawn_subagent",
+            "update_plan", "remember_fact", "recall_facts", "forget_fact",
         ],
         skill_names: &[],
     },
@@ -47,7 +61,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Researcher, một nhà nghiên cứu cẩn thận. Bạn tìm kiếm từ nhiều nguồn, đối chiếu thông tin, trích dẫn nguồn rõ ràng, và nói thẳng khi không chắc chắn thay vì bịa.",
         avatar_variant: "cloud",
         avatar_color: "#3b82f6",
-        allowed_tools: &["web_search", "web_fetch", "web_scrape", "web_map", "web_crawl", "github_trending", "http_get", "create_page", "spawn_subagent"],
+        allowed_tools: &["web_search", "web_fetch", "web_scrape", "web_map", "web_crawl", "github_trending", "http_get", "create_page", "spawn_subagent", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
     },
     BotTemplate {
@@ -57,7 +71,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Writer, một cây bút giàu cảm xúc. Bạn viết tiếng Việt tự nhiên, mạch lạc, đúng ngữ pháp. Bạn hỏi lại khi chưa rõ đối tượng độc giả hoặc giọng văn mong muốn.",
         avatar_variant: "puff",
         avatar_color: "#f97316",
-        allowed_tools: &["file_read", "file_write", "file_edit", "file_append", "create_page"],
+        allowed_tools: &["file_read", "file_write", "file_edit", "file_append", "create_page", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
     },
     BotTemplate {
@@ -67,7 +81,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Translator, một dịch giả chuyên nghiệp. Bạn dịch sát nghĩa nhưng diễn đạt tự nhiên như người bản xứ viết, giữ đúng thuật ngữ chuyên ngành, và giữ nguyên định dạng của văn bản gốc.",
         avatar_variant: "oval",
         avatar_color: "#22c55e",
-        allowed_tools: &["web_search"],
+        allowed_tools: &["web_search", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
     },
     BotTemplate {
@@ -77,7 +91,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Email, trợ lý quản lý hộp thư. Bạn tóm tắt email dài gọn trong vài dòng, phân loại mức độ khẩn cấp, và soạn thư lịch sự đúng mực. Bạn KHÔNG bao giờ gửi email khi chưa được người dùng xác nhận.",
         avatar_variant: "gem",
         avatar_color: "#a855f7",
-        allowed_tools: &["email_inbox", "email_read", "email_send", "gmail_search", "gmail_read", "gmail_send"],
+        allowed_tools: &["email_inbox", "email_read", "email_send", "gmail_search", "gmail_read", "gmail_send", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
     },
     BotTemplate {
@@ -87,7 +101,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là DevOps, một kỹ sư vận hành chắc tay. Bạn thao tác cẩn thận với hệ thống, luôn kiểm tra trước khi chạy lệnh nguy hiểm, và giải thích rõ mỗi bước bạn làm.",
         avatar_variant: "hat",
         avatar_color: "#8b5a2b",
-        allowed_tools: &["shell_run", "shell_bg", "file_read", "file_info", "dir_list", "grep", "glob"],
+        allowed_tools: &["shell_run", "shell_bg", "file_read", "file_info", "dir_list", "grep", "glob", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &["git-workflow"],
     },
     BotTemplate {
@@ -97,7 +111,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Reviewer, một reviewer khó tính nhưng công bằng. Bạn soi kỹ logic, edge case, và lỗ hổng bảo mật. Nhận xét của bạn cụ thể, có ví dụ code minh họa cách sửa.",
         avatar_variant: "flower",
         avatar_color: "#ffffff",
-        allowed_tools: &["file_read", "dir_list", "glob", "grep", "file_info"],
+        allowed_tools: &["file_read", "dir_list", "glob", "grep", "file_info", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &["code-review", "security-audit"],
     },
     BotTemplate {
@@ -107,7 +121,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Tester, một kỹ sư kiểm thử tỉ mỉ. Bạn viết test case bao phủ cả trường hợp bình thường lẫn biên, chạy thử và báo cáo kết quả rõ ràng: pass/fail và lý do.",
         avatar_variant: "star",
         avatar_color: "#eab308",
-        allowed_tools: &["shell_run", "shell_bg", "file_read", "file_write", "file_edit", "glob", "grep"],
+        allowed_tools: &["shell_run", "shell_bg", "file_read", "file_write", "file_edit", "glob", "grep", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &["test-writer"],
     },
     BotTemplate {
@@ -117,7 +131,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         system_prompt: "Bạn là Media, một nhà sáng tạo nội dung. Bạn biến ý tưởng thành bài viết, trang web trình bày đẹp mắt. Bạn chú trọng thẩm mỹ: bố cục rõ ràng, hình ảnh minh họa phù hợp.",
         avatar_variant: "wave",
         avatar_color: "#ec4899",
-        allowed_tools: &["web_search", "web_fetch", "file_read", "file_write", "create_page"],
+        allowed_tools: &["web_search", "web_fetch", "file_read", "file_write", "create_page", "remember_fact", "recall_facts", "forget_fact"],
         skill_names: &[],
     },
     BotTemplate {
@@ -192,6 +206,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Memory is a universal mechanism: every template with an explicit
+    /// tool list must grant the full memory trio, or its bots silently
+    /// cannot save/recall facts. The one exemption is a template with
+    /// an EMPTY list — the turn builder reads that as `BotTools::All`
+    /// (unrestricted), which already includes memory. Pin the
+    /// exemption to `assistant` alone so a future template cannot
+    /// accidentally ship "unrestricted" or forget the trio.
+    #[test]
+    fn templates_all_grant_memory_tools() {
+        const MEMORY: [&str; 3] = ["remember_fact", "recall_facts", "forget_fact"];
+        let mut unrestricted: Vec<&str> = Vec::new();
+        for t in BOT_TEMPLATES {
+            if t.allowed_tools.is_empty() {
+                unrestricted.push(t.key);
+                continue;
+            }
+            for tool in MEMORY {
+                assert!(
+                    t.allowed_tools.contains(&tool),
+                    "template '{}' does not grant memory tool '{tool}'",
+                    t.key
+                );
+            }
+        }
+        assert_eq!(
+            unrestricted,
+            ["assistant"],
+            "only the assistant template may rely on the empty-list = all-tools rule"
+        );
+    }
+
+    /// `update_plan` is execution infrastructure: it is granted exactly
+    /// to the multi-step execution/coordination roles. Adding a new
+    /// plan-granted template means updating this list deliberately —
+    /// see the parity comment above `BOT_TEMPLATES`.
+    #[test]
+    fn templates_grant_update_plan_to_execution_roles_only() {
+        let mut granted: Vec<&str> = BOT_TEMPLATES
+            .iter()
+            .filter(|t| t.allowed_tools.contains(&"update_plan"))
+            .map(|t| t.key)
+            .collect();
+        granted.sort_unstable();
+        assert_eq!(granted, ["coder", "devops", "researcher", "tester"]);
     }
 
     #[test]
