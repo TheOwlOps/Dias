@@ -34,13 +34,25 @@
 //! }
 //! ```
 //!
+//! HTTP servers may also push messages on the optional standalone GET
+//! stream (server-initiated SSE): after the handshake the client opens
+//! it in the background and handles `notifications/tools/list_changed`
+//! (marks the cached tool list dirty for the next refresh),
+//! `notifications/message` (kept in a bounded per-server log buffer,
+//! visible in [`McpServerStatus`]) and server-initiated requests
+//! (`ping` is answered; anything else gets a method-not-found error
+//! reply). The stream reconnects a bounded number of times with the
+//! last event id (`Last-Event-ID`); a server without a stream (405)
+//! or a stream that stays down simply degrades to plain
+//! request/response — tool calls never depend on it.
+//!
 //! Lifecycle: servers spawn lazily (first tool list/call) and stay alive;
 //! a dead server is respawned on next use. [`McpManager::refresh`] (re)lists
 //! every enabled server's tools into an in-memory cache that
 //! [`ToolRegistry`](super::ToolRegistry) consults for `mcp_*` names, so the
 //! model sees MCP tools in function definitions without any restart.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -131,6 +143,16 @@ pub struct McpServerStatus {
     pub running: bool,
     pub tool_count: usize,
     pub error: Option<String>,
+    /// Whether the server-initiated SSE GET stream is currently
+    /// connected (HTTP transport only; `false` for stdio and for
+    /// servers that offer no stream).
+    pub stream_connected: bool,
+    /// A `notifications/tools/list_changed` arrived on the stream
+    /// since the last successful `tools/list` refresh.
+    pub tools_dirty: bool,
+    /// Recent `notifications/message` log lines pushed by the server
+    /// (oldest first, tail of the bounded buffer).
+    pub recent_log: Vec<String>,
 }
 
 /// `mcp_<server>_<tool>`, lowercased, non-alphanumerics → `_`.
@@ -331,9 +353,21 @@ struct HttpServer {
     /// out). Values may be API keys: they are only ever sent to the
     /// configured origin and never logged.
     headers: Vec<(String, String)>,
-    session_id: Option<String>,
+    /// State shared with the server-initiated SSE stream task, which
+    /// lives outside the connection mutex (it is a long-lived read):
+    /// session id, last event id, list-changed flag, log buffer.
+    shared: Arc<HttpShared>,
+    /// Signals the stream task to stop (shutdown / drop).
+    stream_stop: tokio::sync::watch::Sender<bool>,
     next_id: u64,
     initialized: bool,
+}
+
+impl Drop for HttpServer {
+    fn drop(&mut self) {
+        // The connection is gone; its stream task must not linger.
+        let _ = self.stream_stop.send(true);
+    }
 }
 
 impl HttpServer {
@@ -354,7 +388,7 @@ impl HttpServer {
         for (k, v) in &self.headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        if let Some(sid) = &self.session_id {
+        if let Some(sid) = self.shared.session_id() {
             req = req.header("Mcp-Session-Id", sid.as_str());
         }
         let resp = req.send().await.map_err(|e| http_send_error(e, timeout))?;
@@ -370,7 +404,7 @@ impl HttpServer {
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
         {
-            self.session_id = Some(sid.to_string());
+            self.shared.set_session_id(Some(sid.to_string()));
         }
         let text = resp
             .text()
@@ -388,7 +422,7 @@ impl HttpServer {
     ) -> Result<Value, RpcFailure> {
         self.next_id += 1;
         let id = self.next_id;
-        let carried_session = self.session_id.is_some();
+        let carried_session = self.shared.session_id().is_some();
         let body = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -474,7 +508,7 @@ impl HttpServer {
     /// The `initialize` + `notifications/initialized` handshake, with
     /// the same parameters and error shape as the stdio path.
     async fn initialize(&mut self) -> Result<(), ToolError> {
-        self.session_id = None;
+        self.shared.set_session_id(None);
         self.initialized = false;
         let params = json!({
             "protocolVersion": "2024-11-05",
@@ -556,6 +590,414 @@ fn sse_message_for_id(text: &str, id: u64) -> Option<Value> {
     check(&data)
 }
 
+/// Cap on the per-server `notifications/message` log buffer.
+const MAX_STREAM_LOG_LINES: usize = 100;
+/// How many log lines a status snapshot carries.
+const STATUS_LOG_LINES: usize = 10;
+/// Reconnect attempts for a dropped GET stream before the client
+/// gives up and degrades to plain request/response.
+const MAX_STREAM_RECONNECTS: u32 = 3;
+/// Backoff between stream reconnect attempts (indexed by the
+/// consecutive-failure count, clamped at the last step); a server
+/// `retry:` field overrides it within [`MIN_STREAM_RETRY_MS`]..=
+/// [`MAX_STREAM_RETRY_MS`].
+const STREAM_RECONNECT_BACKOFF_MS: [u64; 3] = [250, 1_000, 4_000];
+const MIN_STREAM_RETRY_MS: u64 = 100;
+const MAX_STREAM_RETRY_MS: u64 = 30_000;
+/// Timeout for POSTing a reply to a server-initiated request, so a
+/// hung endpoint can never wedge the stream task.
+const STREAM_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// State shared between an [`HttpServer`] (the request/response
+/// path, behind the connection mutex) and its server-initiated SSE
+/// stream task (a long-lived read that cannot hold that mutex).
+/// Everything the stream needs or produces goes through here;
+/// locks are plain `std` ones because contention is negligible and
+/// the stream task must never await on connection state.
+struct HttpShared {
+    /// Current `Mcp-Session-Id`, mirrored from the connection so the
+    /// stream and its replies ride the same session as POSTs.
+    session_id: std::sync::RwLock<Option<String>>,
+    /// Last SSE event id seen on the stream; sent as `Last-Event-ID`
+    /// when the stream reconnects (Streamable HTTP resumability).
+    last_event_id: std::sync::RwLock<Option<String>>,
+    /// Reconnect delay (ms) asked for by the server's `retry:` field.
+    retry_hint_ms: std::sync::RwLock<Option<u64>>,
+    /// Set by `notifications/tools/list_changed`; consumed (cleared)
+    /// by the next successful `tools/list` refresh.
+    tools_dirty: std::sync::atomic::AtomicBool,
+    /// Bounded ring of `notifications/message` log lines, oldest first.
+    log: std::sync::Mutex<VecDeque<String>>,
+    /// Whether the GET stream is connected right now.
+    stream_connected: std::sync::atomic::AtomicBool,
+}
+
+impl HttpShared {
+    fn new() -> Self {
+        Self {
+            session_id: std::sync::RwLock::new(None),
+            last_event_id: std::sync::RwLock::new(None),
+            retry_hint_ms: std::sync::RwLock::new(None),
+            tools_dirty: std::sync::atomic::AtomicBool::new(false),
+            log: std::sync::Mutex::new(VecDeque::new()),
+            stream_connected: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn session_id(&self) -> Option<String> {
+        self.session_id.read().ok().and_then(|g| g.clone())
+    }
+
+    fn set_session_id(&self, sid: Option<String>) {
+        if let Ok(mut g) = self.session_id.write() {
+            *g = sid;
+        }
+    }
+
+    fn last_event_id(&self) -> Option<String> {
+        self.last_event_id.read().ok().and_then(|g| g.clone())
+    }
+
+    fn set_last_event_id(&self, id: String) {
+        if let Ok(mut g) = self.last_event_id.write() {
+            *g = Some(id);
+        }
+    }
+
+    fn take_retry_hint(&self) -> Option<u64> {
+        self.retry_hint_ms.write().ok().and_then(|mut g| g.take())
+    }
+
+    fn set_retry_hint(&self, ms: u64) {
+        if let Ok(mut g) = self.retry_hint_ms.write() {
+            *g = Some(ms.clamp(MIN_STREAM_RETRY_MS, MAX_STREAM_RETRY_MS));
+        }
+    }
+
+    fn push_log(&self, line: String) {
+        if let Ok(mut g) = self.log.lock() {
+            if g.len() >= MAX_STREAM_LOG_LINES {
+                g.pop_front();
+            }
+            g.push_back(line);
+        }
+    }
+
+    fn log_snapshot(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// One parsed SSE event from the server-initiated stream.
+struct SseEvent {
+    /// The stream's last event id at dispatch time (SSE semantics:
+    /// an `id:` field updates it for every following event).
+    id: Option<String>,
+    data: String,
+    retry_ms: Option<u64>,
+}
+
+/// Incremental SSE parser over raw bytes. Lines are extracted only
+/// once their `\n` arrives, so a multi-byte character split across
+/// chunks is always whole by the time its line is decoded.
+struct SseParser {
+    buf: Vec<u8>,
+    data: String,
+    retry_ms: Option<u64>,
+    last_id: Option<String>,
+}
+
+impl SseParser {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            data: String::new(),
+            retry_ms: None,
+            last_id: None,
+        }
+    }
+
+    /// Feed one chunk; returns the events completed by it.
+    fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+            let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if line.is_empty() {
+                // Blank line: dispatch the pending event, if any.
+                if !self.data.is_empty() {
+                    out.push(SseEvent {
+                        id: self.last_id.clone(),
+                        data: std::mem::take(&mut self.data),
+                        retry_ms: self.retry_ms.take(),
+                    });
+                } else {
+                    self.retry_ms = None;
+                }
+                continue;
+            }
+            if line.starts_with(':') {
+                continue; // comment / keep-alive
+            }
+            let (field, value) = match line.split_once(':') {
+                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+                None => (line, ""),
+            };
+            match field {
+                "data" => {
+                    if !self.data.is_empty() {
+                        self.data.push('\n');
+                    }
+                    self.data.push_str(value);
+                }
+                "id" => {
+                    if !value.contains('\0') {
+                        self.last_id = Some(value.to_string());
+                    }
+                }
+                "retry" => {
+                    if let Ok(ms) = value.parse::<u64>() {
+                        self.retry_ms = Some(ms);
+                    }
+                }
+                _ => {} // `event:` and unknown fields need no handling:
+                        // every MCP stream event is a JSON message.
+            }
+        }
+        out
+    }
+}
+
+/// How one GET-stream attempt ended.
+enum StreamOutcome {
+    /// Stop signalled (shutdown / connection dropped).
+    Stopped,
+    /// The server offers no standalone stream (405, or a non-SSE
+    /// answer): never retry — request/response is unaffected.
+    NoStream,
+    /// The stream ended or failed: worth a bounded reconnect.
+    Ended,
+}
+
+/// Open the standalone GET stream for server-initiated messages in
+/// the background. Fire-and-forget by design: any failure degrades
+/// to today's request/response behavior and never surfaces as a
+/// tool error.
+fn spawn_server_stream(
+    client: reqwest::Client,
+    url: String,
+    headers: Vec<(String, String)>,
+    shared: Arc<HttpShared>,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    tokio::spawn(async move {
+        // Bounded reconnect: at most MAX_STREAM_RECONNECTS re-opens
+        // after a stream ends/fails, then the task ends quietly and
+        // the connection carries on request/response-only. A fresh
+        // connection (reconnect/restart at the manager level) spawns
+        // a fresh task with a fresh budget.
+        let mut failures: u32 = 0;
+        loop {
+            if *stop_rx.borrow() {
+                break;
+            }
+            let outcome =
+                run_stream_once(&client, &url, &headers, &shared, &mut stop_rx).await;
+            shared.stream_connected.store(false, SeqCst);
+            match outcome {
+                StreamOutcome::Stopped | StreamOutcome::NoStream => break,
+                StreamOutcome::Ended => {
+                    failures += 1;
+                    if failures > MAX_STREAM_RECONNECTS {
+                        break; // give up quietly
+                    }
+                    let backoff = shared.take_retry_hint().unwrap_or_else(|| {
+                        STREAM_RECONNECT_BACKOFF_MS[(failures.min(3) - 1) as usize]
+                    });
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(backoff)) => {}
+                        _ = stop_rx.changed() => break,
+                    }
+                }
+            }
+        }
+        shared.stream_connected.store(false, SeqCst);
+    });
+}
+
+/// One GET-stream attempt: connect, then dispatch events until the
+/// stream ends, fails, or a stop is signalled.
+async fn run_stream_once(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    shared: &Arc<HttpShared>,
+    stop_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> StreamOutcome {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut req = client
+        .get(url)
+        .header("Accept", "text/event-stream");
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(sid) = shared.session_id() {
+        req = req.header("Mcp-Session-Id", sid.as_str());
+    }
+    if let Some(eid) = shared.last_event_id() {
+        req = req.header("Last-Event-ID", eid.as_str());
+    }
+    let mut resp = tokio::select! {
+        r = req.send() => match r {
+            Ok(r) => r,
+            Err(_) => return StreamOutcome::Ended,
+        },
+        _ = stop_rx.changed() => return StreamOutcome::Stopped,
+    };
+    if resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+        return StreamOutcome::NoStream;
+    }
+    if !resp.status().is_success() {
+        return StreamOutcome::Ended;
+    }
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !content_type.contains("text/event-stream") {
+        // The endpoint answered the GET as a plain request: no
+        // standalone stream is offered.
+        return StreamOutcome::NoStream;
+    }
+    shared.stream_connected.store(true, SeqCst);
+    let mut parser = SseParser::new();
+    loop {
+        let chunk = tokio::select! {
+            c = resp.chunk() => match c {
+                Ok(Some(c)) => c,
+                Ok(None) => return StreamOutcome::Ended, // server closed the stream
+                Err(_) => return StreamOutcome::Ended,
+            },
+            _ = stop_rx.changed() => return StreamOutcome::Stopped,
+        };
+        for event in parser.feed(&chunk) {
+            if let Some(id) = &event.id {
+                shared.set_last_event_id(id.clone());
+            }
+            if let Some(ms) = event.retry_ms {
+                shared.set_retry_hint(ms);
+            }
+            handle_stream_message(client, url, headers, shared, &event.data).await;
+        }
+    }
+}
+
+/// Dispatch one JSON-RPC message received on the GET stream:
+/// notifications update shared state, server-initiated requests
+/// get a reply POST (`ping` answered, anything else a
+/// method-not-found error), responses are ignored (the client
+/// never issues requests the server would answer here).
+async fn handle_stream_message(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    shared: &Arc<HttpShared>,
+    data: &str,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let msg: Value = match serde_json::from_str(data) {
+        Ok(m) => m,
+        Err(_) => return, // not JSON — nothing actionable
+    };
+    let method = msg.get("method").and_then(Value::as_str);
+    let id = msg.get("id").cloned();
+    match (method, id) {
+        (Some("ping"), Some(id)) => {
+            post_stream_reply(
+                client,
+                url,
+                headers,
+                shared,
+                &json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            )
+            .await;
+        }
+        (Some(m), Some(id)) => {
+            post_stream_reply(
+                client,
+                url,
+                headers,
+                shared,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": format!("method not found: {m}")},
+                }),
+            )
+            .await;
+        }
+        (Some("notifications/tools/list_changed"), None) => {
+            shared.tools_dirty.store(true, SeqCst);
+        }
+        (Some("notifications/message"), None) => {
+            let params = msg.get("params");
+            let level = params
+                .and_then(|p| p.get("level"))
+                .and_then(Value::as_str)
+                .unwrap_or("info");
+            let logger = params
+                .and_then(|p| p.get("logger"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let data = params.and_then(|p| p.get("data"));
+            let text = match data {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            };
+            let line = if logger.is_empty() {
+                format!("[{level}] {text}")
+            } else {
+                format!("[{level}] {logger}: {text}")
+            };
+            shared.push_log(line);
+        }
+        _ => {} // other notifications / stray responses: nothing to do
+    }
+}
+
+/// POST a reply to a server-initiated request, on the same session
+/// as every other request. Best-effort: a failed reply is dropped,
+/// never propagated — the stream must not break over it.
+async fn post_stream_reply(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    shared: &Arc<HttpShared>,
+    payload: &Value,
+) {
+    let mut req = client
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .timeout(STREAM_REPLY_TIMEOUT)
+        .json(payload);
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(sid) = shared.session_id() {
+        req = req.header("Mcp-Session-Id", sid.as_str());
+    }
+    let _ = req.send().await;
+}
+
 /// Connect to an HTTP MCP server and run the handshake.
 async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, ToolError> {
     if cfg.url.trim().is_empty() {
@@ -578,15 +1020,22 @@ async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, ToolError> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     headers.sort();
+    let shared = Arc::new(HttpShared::new());
+    let (stream_stop, stop_rx) = tokio::sync::watch::channel(false);
     let mut srv = HttpServer {
-        client,
+        client: client.clone(),
         url: cfg.url.clone(),
-        headers,
-        session_id: None,
+        headers: headers.clone(),
+        shared: shared.clone(),
+        stream_stop,
         next_id: 0,
         initialized: false,
     };
     srv.initialize().await?;
+    // The handshake is done and the session id (if any) is in the
+    // shared state: open the server-initiated GET stream alongside.
+    // It is strictly opportunistic — see spawn_server_stream.
+    spawn_server_stream(client, cfg.url.clone(), headers, shared, stop_rx);
     Ok(srv)
 }
 
@@ -630,10 +1079,20 @@ impl ServerConnection {
             }
             // Stateless: dropping the cached session id IS the
             // shutdown; the next use re-initializes from scratch.
+            // The GET stream task is told to stop as well.
             ServerConnection::Http(s) => {
-                s.session_id = None;
+                s.shared.set_session_id(None);
                 s.initialized = false;
+                let _ = s.stream_stop.send(true);
             }
+        }
+    }
+
+    /// Shared stream state for HTTP connections (`None` for stdio).
+    fn http_shared(&self) -> Option<Arc<HttpShared>> {
+        match self {
+            ServerConnection::Http(s) => Some(s.shared.clone()),
+            ServerConnection::Stdio(_) => None,
         }
     }
 }
@@ -802,7 +1261,19 @@ impl McpManager {
             ToolError::Other(format!("mcp: server '{name}' failed to start: {e}"))
         })?;
         let arc = Arc::new(Mutex::new(running));
-        self.servers.write().await.insert(name.to_string(), arc.clone());
+        // A replaced entry was by definition not alive (the fast
+        // path would have returned it); shut it down properly so
+        // its stream task stops instead of lingering.
+        if let Some(old) = self
+            .servers
+            .write()
+            .await
+            .insert(name.to_string(), arc.clone())
+        {
+            if !Arc::ptr_eq(&old, &arc) {
+                old.lock().await.shutdown().await;
+            }
+        }
         Ok(arc)
     }
 
@@ -837,6 +1308,13 @@ impl McpManager {
                     continue;
                 }
             };
+            // The list is fresh as of now: consume any pending
+            // `notifications/tools/list_changed` dirty flag.
+            if let Some(shared) = running.lock().await.http_shared() {
+                shared
+                    .tools_dirty
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
             let tools = result
                 .get("tools")
                 .and_then(Value::as_array)
@@ -940,13 +1418,33 @@ impl McpManager {
         let cache = self.tools_cache.read().await;
         let mut out: Vec<McpServerStatus> = Vec::new();
         for (name, srv_cfg) in &cfg.mcp_servers {
-            let running = match servers.get(name) {
-                Some(s) => s.lock().await.is_alive(),
-                None => false,
+            let (running, shared) = match servers.get(name) {
+                Some(s) => {
+                    let mut conn = s.lock().await;
+                    (conn.is_alive(), conn.http_shared())
+                }
+                None => (false, None),
             };
             let tool_count = cache.iter().filter(|d| &d.server == name).count();
             let mut env_keys: Vec<String> = srv_cfg.env.keys().cloned().collect();
             env_keys.sort();
+            let (stream_connected, tools_dirty, recent_log) = match &shared {
+                Some(sh) => {
+                    use std::sync::atomic::Ordering::SeqCst;
+                    let log = sh.log_snapshot();
+                    let tail = log
+                        .iter()
+                        .skip(log.len().saturating_sub(STATUS_LOG_LINES))
+                        .cloned()
+                        .collect();
+                    (
+                        sh.stream_connected.load(SeqCst),
+                        sh.tools_dirty.load(SeqCst),
+                        tail,
+                    )
+                }
+                None => (false, false, Vec::new()),
+            };
             out.push(McpServerStatus {
                 name: name.clone(),
                 command: srv_cfg.command.clone(),
@@ -962,10 +1460,24 @@ impl McpManager {
                 running,
                 tool_count,
                 error: errors.get(name).cloned(),
+                stream_connected,
+                tools_dirty,
+                recent_log,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
+    }
+
+    /// The full `notifications/message` log buffer for one server
+    /// (oldest first), as pushed over its server-initiated stream.
+    /// `None` when the server is unknown or has no live HTTP
+    /// connection; an empty vec means "connected, nothing logged".
+    pub async fn server_log(&self, name: &str) -> Option<Vec<String>> {
+        let servers = self.servers.read().await;
+        let conn = servers.get(name)?;
+        let shared = conn.lock().await.http_shared()?;
+        Some(shared.log_snapshot())
     }
 
     /// Portable Node.js runtime status (for the one-click installer UI).
@@ -1633,5 +2145,448 @@ for line in sys.stdin:
             2,
             "exactly one re-initialize after the 404"
         );
+    }
+
+    // -- server-initiated SSE stream (standalone GET) --------------------
+    //
+    // A second mock flavor: per-connection tasks, canned POST answers,
+    // and a scripted GET stream — the first connection announces a
+    // tools/list change once the test opens the gate, then drops; the
+    // reconnect sends a ping, an unknown request and a log
+    // notification, then stays open.
+
+    #[test]
+    fn sse_parser_handles_split_chunks_ids_and_retry() {
+        let mut p = SseParser::new();
+        assert!(p.feed(b": keep-alive\nid: ev-1\ndata: {\"a\":").is_empty());
+        let events = p.feed(b"1}\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "{\"a\":1}");
+        assert_eq!(events[0].id.as_deref(), Some("ev-1"));
+        // Multi-line data joins with \n; retry parses; the id persists
+        // across events until replaced (SSE semantics).
+        let events = p.feed(b"retry: 1500\ndata: line1\ndata: line2\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "line1\nline2");
+        assert_eq!(events[0].retry_ms, Some(1500));
+        assert_eq!(events[0].id.as_deref(), Some("ev-1"));
+    }
+
+    #[test]
+    fn stream_log_buffer_is_bounded() {
+        let shared = HttpShared::new();
+        for i in 0..(MAX_STREAM_LOG_LINES + 25) {
+            shared.push_log(format!("line {i}"));
+        }
+        let snap = shared.log_snapshot();
+        assert_eq!(snap.len(), MAX_STREAM_LOG_LINES);
+        assert_eq!(snap[0], "line 25");
+        assert_eq!(
+            snap[MAX_STREAM_LOG_LINES - 1],
+            format!("line {}", MAX_STREAM_LOG_LINES + 24)
+        );
+    }
+
+    #[derive(Clone)]
+    struct MockSseState {
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        get_count: Arc<std::sync::atomic::AtomicUsize>,
+        get_last_event_ids: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        /// tools/list generation: 1 → [echo], 2 → [echo, shout].
+        generation: Arc<std::sync::atomic::AtomicUsize>,
+        /// Opened by the test: the first GET then announces the list
+        /// change (and flips the generation) and drops the stream.
+        announce: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct MockSseMcp {
+        url: String,
+        state: MockSseState,
+        _handle: tokio::task::JoinHandle<()>,
+    }
+
+    fn mock_sse_post_response(req: &Value, state: &MockSseState) -> (u16, String, String) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        match method {
+            "initialize" => (
+                200,
+                "Mcp-Session-Id: stream-session-7\r\n".to_string(),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": {"name": "fake-sse"},
+                    },
+                })
+                .to_string(),
+            ),
+            "notifications/initialized" => (202, String::new(), String::new()),
+            "tools/list" => {
+                let mut tools = vec![json!({
+                    "name": "echo",
+                    "description": "echoes",
+                    "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                })];
+                if state.generation.load(SeqCst) >= 2 {
+                    tools.push(json!({
+                        "name": "shout",
+                        "description": "shouts",
+                        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+                    }));
+                }
+                (
+                    200,
+                    String::new(),
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
+                        .to_string(),
+                )
+            }
+            "tools/call" => {
+                let text = req
+                    .pointer("/params/arguments/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                (
+                    200,
+                    String::new(),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"content": [{"type": "text", "text": format!("echo:{text}")}]},
+                    })
+                    .to_string(),
+                )
+            }
+            // Replies to server-initiated requests land here too; the
+            // tests assert on the recorded raw requests, so a bare
+            // 202 is all they need.
+            _ => (202, String::new(), String::new()),
+        }
+    }
+
+    /// Read one HTTP request (head + body) from a mock socket.
+    async fn mock_read_request(sock: &mut tokio::net::TcpStream) -> Option<(String, String)> {
+        use tokio::io::AsyncReadExt;
+        let mut raw: Vec<u8> = Vec::new();
+        let mut buf = vec![0u8; 8192];
+        let header_end = loop {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(p) =
+                        raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+                    {
+                        break p;
+                    }
+                }
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let content_len = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while raw.len() < header_end + content_len {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            }
+        }
+        Some((head, String::from_utf8_lossy(&raw[header_end..]).into_owned()))
+    }
+
+    async fn start_mock_sse_mcp(stream_offered: bool) -> MockSseMcp {
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock sse mcp");
+        let addr = listener.local_addr().expect("local addr");
+        let state = MockSseState {
+            requests: Arc::new(std::sync::Mutex::new(Vec::new())),
+            get_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            get_last_event_ids: Arc::new(std::sync::Mutex::new(Vec::new())),
+            generation: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+            announce: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let st = state.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(p) => p,
+                    Err(_) => break,
+                };
+                let st2 = st.clone();
+                tokio::spawn(async move {
+                    let Some((head, body)) = mock_read_request(&mut sock).await else {
+                        return;
+                    };
+                    let first_line = head.lines().next().unwrap_or("").to_string();
+                    st2.requests
+                        .lock()
+                        .unwrap()
+                        .push(format!("{head}\r\n{body}"));
+                    if first_line.starts_with("GET ") {
+                        let n = st2.get_count.fetch_add(1, SeqCst) + 1;
+                        let leid = head.lines().find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("last-event-id")
+                                .then(|| v.trim().to_string())
+                        });
+                        st2.get_last_event_ids.lock().unwrap().push(leid);
+                        if !stream_offered {
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                            return;
+                        }
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        if n == 1 {
+                            // Wait for the test's gate, announce the
+                            // list change, then drop the stream so the
+                            // client must reconnect with Last-Event-ID.
+                            for _ in 0..400 {
+                                if st2.announce.load(SeqCst) {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                            st2.generation.store(2, SeqCst);
+                            let _ = sock
+                                .write_all(
+                                    b"id: ev-1\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+                                )
+                                .await;
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            // Dropping the socket ends the stream.
+                        } else {
+                            let _ = sock
+                                .write_all(
+                                    b"id: ev-2\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n\nid: ev-3\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"resources/list\"}\n\nid: ev-4\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\",\"logger\":\"mock\",\"data\":\"hello from server\"}}\n\n",
+                                )
+                                .await;
+                            // Stay open (the stream is live) until the
+                            // client goes away.
+                            let mut sink = [0u8; 64];
+                            use tokio::io::AsyncReadExt;
+                            let _ = sock.read(&mut sink).await;
+                        }
+                        return;
+                    }
+                    // POST (or anything else): canned JSON-RPC answer.
+                    let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let (status, extra, resp_body) = mock_sse_post_response(&req, &st2);
+                    let reason = match status {
+                        200 => "OK",
+                        202 => "Accepted",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        MockSseMcp {
+            url: format!("http://{addr}"),
+            state,
+            _handle: handle,
+        }
+    }
+
+    fn sse_cfg(mock: &MockSseMcp) -> McpConfig {
+        McpConfig {
+            mcp_servers: [(
+                "ssehttp".to_string(),
+                McpServerConfig {
+                    transport: Some("http".to_string()),
+                    url: mock.url.clone(),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    /// Poll a sync condition every 50ms (10s budget).
+    fn wait_until<F: FnMut() -> bool>(mut cond: F, what: &str) {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    /// Poll the manager's status snapshot until `pred` holds (10s).
+    async fn wait_for_status(
+        mgr: &Arc<McpManager>,
+        what: &str,
+        pred: impl Fn(&McpServerStatus) -> bool,
+    ) {
+        for _ in 0..200 {
+            if let Some(st) = mgr.statuses().await.into_iter().next() {
+                if pred(&st) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    /// Poll the mock's recorded requests until one contains `needle`.
+    async fn wait_for_request(state: &MockSseState, needle: &str) -> String {
+        for _ in 0..200 {
+            if let Some(r) = state
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|r| r.contains(needle))
+                .cloned()
+            {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for a request containing: {needle}");
+    }
+
+    /// The full server-initiated-stream flow against the scripted
+    /// mock: list_changed marks the tool list dirty and the next
+    /// refresh re-fetches it (the new tool appears, the flag clears);
+    /// the dropped stream reconnects carrying `Last-Event-ID`; a
+    /// server `ping` is answered, an unknown server request gets a
+    /// -32601 reply POST; a `notifications/message` lands in the
+    /// per-server log buffer and on the status surface. Tool calls
+    /// work throughout.
+    #[tokio::test]
+    async fn http_server_initiated_stream_full_flow() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mock = start_mock_sse_mcp(true).await;
+        let mgr = McpManager::new();
+        mgr.set_config_for_test(sse_cfg(&mock)).await;
+
+        // Baseline: generation 1 has exactly one tool.
+        assert_eq!(mgr.refresh().await.expect("initial refresh"), 1);
+        assert!(mgr.get_tool_def("mcp_ssehttp_shout").is_none());
+
+        // The stream opens right after the handshake.
+        wait_until(|| mock.state.get_count.load(SeqCst) >= 1, "stream GET opened");
+        wait_for_status(&mgr, "stream connected", |st| st.stream_connected).await;
+        wait_for_status(&mgr, "not dirty yet", |st| !st.tools_dirty).await;
+
+        // Announce the list change: the dirty flag goes up...
+        mock.state.announce.store(true, SeqCst);
+        wait_for_status(&mgr, "tools dirty after list_changed", |st| st.tools_dirty)
+            .await;
+
+        // ...the dropped stream reconnects with Last-Event-ID...
+        wait_until(|| mock.state.get_count.load(SeqCst) >= 2, "stream reconnected");
+        {
+            let ids = mock.state.get_last_event_ids.lock().unwrap().clone();
+            assert_eq!(ids.len(), 2);
+            assert_eq!(ids[0], None, "first GET has nothing to resume");
+            assert_eq!(
+                ids[1].as_deref(),
+                Some("ev-1"),
+                "reconnect resumes from the last event id"
+            );
+        }
+
+        // ...the server ping is answered with an empty result, and
+        // the unknown request with a -32601 error reply.
+        let pong = wait_for_request(&mock.state, "\"id\":99").await;
+        assert!(pong.contains("\"result\":{}"), "ping reply is a result: {pong}");
+        let err = wait_for_request(&mock.state, "\"id\":100").await;
+        assert!(err.contains("-32601"), "unknown request gets -32601: {err}");
+        // Both replies rode the same session as every POST.
+        for r in [&pong, &err] {
+            assert!(
+                r.to_lowercase().contains("mcp-session-id: stream-session-7"),
+                "stream reply carries the session id: {r}"
+            );
+        }
+
+        // The message notification lands in the log buffer (manager
+        // accessor and status tail agree).
+        wait_for_status(&mgr, "log line on the status surface", |st| {
+            st.recent_log.iter().any(|l| l.contains("hello from server"))
+        })
+        .await;
+        let log = mgr.server_log("ssehttp").await.expect("log buffer exists");
+        assert!(
+            log.iter().any(|l| l.contains("[info] mock: hello from server")),
+            "formatted log line recorded: {log:?}"
+        );
+
+        // The next refresh re-fetches the list: the new tool appears
+        // and the dirty flag is consumed.
+        assert_eq!(mgr.refresh().await.expect("refresh after list_changed"), 2);
+        assert!(mgr.get_tool_def("mcp_ssehttp_shout").is_some());
+        wait_for_status(&mgr, "dirty flag cleared by refresh", |st| !st.tools_dirty)
+            .await;
+
+        // Request/response never depended on the stream.
+        let out = mgr
+            .call_tool("ssehttp", "echo", json!({"text": "still here"}))
+            .await
+            .expect("tools/call after stream events");
+        assert_eq!(out, json!("echo:still here"));
+    }
+
+    /// A server that answers the GET with 405 offers no stream: the
+    /// client must not retry it, and request/response works exactly
+    /// as it did before the stream existed.
+    #[tokio::test]
+    async fn http_server_without_stream_degrades_to_request_response() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mock = start_mock_sse_mcp(false).await;
+        let mgr = McpManager::new();
+        mgr.set_config_for_test(sse_cfg(&mock)).await;
+        assert_eq!(mgr.refresh().await.expect("refresh"), 1);
+        let out = mgr
+            .call_tool("ssehttp", "echo", json!({"text": "plain"}))
+            .await
+            .expect("tools/call without a stream");
+        assert_eq!(out, json!("echo:plain"));
+
+        wait_until(|| mock.state.get_count.load(SeqCst) >= 1, "stream GET attempted");
+        // Longer than the first two reconnect backoffs (250ms + 1s
+        // would still be < this window at the second retry): a 405
+        // must end the stream task, not feed the retry loop.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(
+            mock.state.get_count.load(SeqCst),
+            1,
+            "no stream retries after a 405"
+        );
+        let st = mgr.statuses().await;
+        assert!(st[0].running);
+        assert!(!st[0].stream_connected);
+        assert!(!st[0].tools_dirty);
     }
 }
