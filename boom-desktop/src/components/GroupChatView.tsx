@@ -619,7 +619,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       <header className="tc-header group-command-header">
         <div className="group-command-identity">
           <div className="group-command-avatar">
-            <MemberAvatarStack bots={members} size={38} />
+            <MemberAvatarStack bots={members} size={38} chiefId={group?.chief_bot_id ?? undefined} />
           </div>
           <div className="tc-header-meta group-command-meta">
             <div className="group-command-title-row">

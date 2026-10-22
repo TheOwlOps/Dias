@@ -398,7 +398,7 @@ const GroupRow = memo(function GroupRow({
       aria-label={ariaLabel}
     >
       <span className="teammate-avatar-wrap">
-        <MemberAvatarStack bots={members} size={40} />
+        <MemberAvatarStack bots={members} size={40} layout="grid" chiefId={group.chief_bot_id ?? undefined} />
       </span>
       <span className="teammate-meta">
         <span className="teammate-name-row">
@@ -671,7 +671,7 @@ export default function Sidebar({
                 title={g.name}
                 aria-label={g.name}
               >
-                <MemberAvatarStack bots={groupMembers(g, bots)} size={36} />
+                <MemberAvatarStack bots={groupMembers(g, bots)} size={36} layout="grid" chiefId={g.chief_bot_id ?? undefined} />
               </button>
             ))}
           </div>
