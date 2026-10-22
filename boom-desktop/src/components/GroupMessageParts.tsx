@@ -174,6 +174,54 @@ export function GroupMessageBody({
 }
 
 /* ------------------------------------------------------------------ */
+/* Shared mention helpers (composer)                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Single source of truth for filtering mention candidates by query.
+ * Mirrors the inline filter in `MentionDropdown` below exactly: the
+ * query is trimmed + lowercased, an empty query returns `members`
+ * itself (same array reference, as the dropdown does today), and a
+ * non-empty query keeps members whose lowercased name contains it.
+ */
+export function filterMentionMembers(members: BotRef[], query: string): BotRef[] {
+  const q = query.trim().toLowerCase();
+  return q ? members.filter((m) => m.name.toLowerCase().includes(q)) : members;
+}
+
+/**
+ * Clamp a mention highlight index into `[0, length - 1]`.
+ * An empty (or non-positive-length) list has no selectable row, so the
+ * only safe index is 0; NaN / negative indexes also collapse to 0.
+ */
+export function clampMentionIndex(index: number, length: number): number {
+  if (!(length > 0) || Number.isNaN(index)) return 0;
+  return Math.min(Math.max(index, 0), length - 1);
+}
+
+/**
+ * Remove the FIRST occurrence of `@<member.name>` from `text`, using
+ * the same boundaries as `tokenizeMentions`: the match is built by
+ * `mentionRegex([member])`, so the member's full name is matched as
+ * one longest unit (removing `Ala List` never clips it to `@Ala`) and
+ * an `@` inside a word (e.g. an email) never counts. The separator
+ * char captured before the `@` is kept, and at most one space right
+ * after the removed mention is consumed so the sentence is not left
+ * with a double space. No occurrence -> `text` unchanged.
+ */
+export function removeMentionOccurrence(text: string, member: BotRef): string {
+  const re = mentionRegex([member]);
+  if (!re) return text;
+  const m = re.exec(text);
+  if (!m) return text;
+  const idx = m.index ?? 0;
+  const start = idx + m[1].length;
+  let end = idx + m[0].length;
+  if (text[end] === " ") end += 1;
+  return text.slice(0, start) + text.slice(end);
+}
+
+/* ------------------------------------------------------------------ */
 /* Mention autocomplete dropdown                                       */
 /* ------------------------------------------------------------------ */
 
