@@ -19,4 +19,5 @@ pub mod providers;
 pub mod oauth;
 pub mod usage;
 pub mod proxy;
+pub mod speech;
 pub mod tools;

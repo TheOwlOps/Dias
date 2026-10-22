@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, FileUp, FolderUp, Mic, Plus } from "lucide-react";
+import { Check, ChevronDown, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX } from "lucide-react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import { speakText, transcribeAudio, useSpeechStatus } from "../lib/speech";
 
 interface ProviderInfo {
   id: string;
@@ -235,32 +236,272 @@ export function ComposerModeChips({
   );
 }
 
+/** Longest dictation clip: the upload stays small (opus ≈ 16 KB/s)
+ * and Whisper-style endpoints cap at 25 MB anyway. */
+const MAX_RECORD_MS = 120_000;
+
 /**
- * Voice button — reserved slot for a future voice model (Son will wire
- * one later). Honest placeholder: clicking explains it's not connected
- * yet instead of pretending to record.
+ * Voice button — click-to-toggle dictation wired to the core's
+ * speech tools (`POST /api/speech/transcribe`). The transcript is
+ * dispatched as a `boom:voice-transcript` window event (the same
+ * channel the "+" menu's file picker uses for images); ChatView
+ * appends it to the draft — editable, never auto-sent.
+ *
+ * Honest gating: when `/api/speech/status` says no speech-capable
+ * provider is active, the button renders dimmed and clicking only
+ * explains why (Settings → Providers) instead of recording.
  */
 export function ComposerVoiceButton() {
-  const [showHint, setShowHint] = useState(false);
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
+  const status = useSpeechStatus();
+  const [phase, setPhase] = useState<"idle" | "recording" | "transcribing">("idle");
+  const [hint, setHint] = useState<string | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const stopTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (!showHint) return;
-    const id = setTimeout(() => setShowHint(false), 2600);
+    if (!hint) return;
+    const id = setTimeout(() => setHint(null), 4500);
     return () => clearTimeout(id);
-  }, [showHint]);
+  }, [hint]);
+
+  const stopStream = () => {
+    streamRef.current?.getTracks().forEach((tr) => tr.stop());
+    streamRef.current = null;
+  };
+
+  // Release the mic if the composer unmounts mid-recording.
+  useEffect(
+    () => () => {
+      if (stopTimerRef.current !== null) window.clearTimeout(stopTimerRef.current);
+      try {
+        if (recorderRef.current?.state === "recording") recorderRef.current.stop();
+      } catch {
+        // recorder already stopped
+      }
+      stopStream();
+    },
+    [],
+  );
+
+  const finishRecording = async (mimeType: string) => {
+    stopStream();
+    if (stopTimerRef.current !== null) {
+      window.clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+    const blob = new Blob(chunksRef.current, { type: mimeType || "audio/webm" });
+    chunksRef.current = [];
+    if (blob.size === 0) {
+      setPhase("idle");
+      return;
+    }
+    setPhase("transcribing");
+    try {
+      const text = (await transcribeAudio(blob, locale)).trim();
+      if (text) {
+        window.dispatchEvent(
+          new CustomEvent("boom:voice-transcript", { detail: { text } }),
+        );
+      }
+    } catch (err) {
+      setHint(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPhase("idle");
+    }
+  };
+
+  const startRecording = async () => {
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setHint(t("composer.voiceUnsupported"));
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setHint(t("composer.voiceMicDenied"));
+      return;
+    }
+    streamRef.current = stream;
+    const mime = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/ogg;codecs=opus",
+      "audio/mp4",
+    ].find((m) => MediaRecorder.isTypeSupported(m));
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    chunksRef.current = [];
+    rec.ondataavailable = (e) => {
+      if (e.data.size > 0) chunksRef.current.push(e.data);
+    };
+    rec.onstop = () => {
+      void finishRecording(rec.mimeType);
+    };
+    recorderRef.current = rec;
+    rec.start();
+    setPhase("recording");
+    stopTimerRef.current = window.setTimeout(() => {
+      if (recorderRef.current?.state === "recording") recorderRef.current.stop();
+    }, MAX_RECORD_MS);
+  };
+
+  const unavailable = status !== null && !status.available;
+
+  const onClick = () => {
+    if (phase === "transcribing") return;
+    if (unavailable) {
+      setHint((h) => (h ? null : t("composer.voiceUnavailable")));
+      return;
+    }
+    if (phase === "recording") {
+      recorderRef.current?.stop();
+      return;
+    }
+    void startRecording();
+  };
+
+  const label =
+    phase === "recording"
+      ? t("composer.voiceStop")
+      : phase === "transcribing"
+        ? t("composer.voiceTranscribing")
+        : unavailable
+          ? t("composer.voiceUnavailable")
+          : t("composer.voice");
+
   return (
     <div className="relative flex shrink-0 items-center">
       <button
         type="button"
-        className="gc-voice-btn"
-        onClick={() => setShowHint((v) => !v)}
-        aria-label={t("composer.voice")}
-        title={t("composer.voice")}
+        className={`gc-voice-btn${phase === "recording" ? " gc-voice-rec" : ""}${unavailable ? " gc-voice-off" : ""}`}
+        onClick={onClick}
+        aria-label={label}
+        aria-pressed={phase === "recording"}
+        aria-disabled={unavailable}
+        title={label}
       >
-        <Mic size={16} aria-hidden="true" />
+        {phase === "transcribing" ? (
+          <Loader2 size={16} aria-hidden="true" className="animate-spin" />
+        ) : phase === "recording" ? (
+          <Square size={14} aria-hidden="true" />
+        ) : unavailable ? (
+          <VolumeX size={16} aria-hidden="true" />
+        ) : (
+          <Mic size={16} aria-hidden="true" />
+        )}
       </button>
-      {showHint && <div className="gc-voice-hint">{t("composer.voiceSoon")}</div>}
+      {hint && <div className="gc-voice-hint">{hint}</div>}
     </div>
+  );
+}
+
+/**
+ * Read-aloud button for one bot message (rendered in ChatView's
+ * message-actions toolbar). Plays the core's TTS (`POST
+ * /api/speech/speak`) for the message text; clicking again stops.
+ * Starting playback anywhere stops every other message's playback
+ * (the `boom:speak-stop` broadcast). When no speech provider is
+ * configured the button is disabled with the reason as its tooltip.
+ */
+export function MessageSpeakButton({ text }: { text: string }) {
+  const { t } = useLanguage();
+  const status = useSpeechStatus();
+  const [state, setState] = useState<"idle" | "loading" | "playing">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const stop = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    setState("idle");
+  };
+
+  // Another message started playing: stop ours.
+  useEffect(() => {
+    const onStopOthers = () => stop();
+    window.addEventListener("boom:speak-stop", onStopOthers);
+    return () => window.removeEventListener("boom:speak-stop", onStopOthers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!error) return;
+    const id = setTimeout(() => setError(null), 4500);
+    return () => clearTimeout(id);
+  }, [error]);
+
+  if (status !== null && !status.available) {
+    return (
+      <button
+        type="button"
+        className="gc-action-btn"
+        disabled
+        aria-label={t("composer.voiceSpeak")}
+        title={t("composer.voiceUnavailable")}
+      >
+        <VolumeX size={13} aria-hidden="true" />
+      </button>
+    );
+  }
+
+  const onClick = async () => {
+    if (state !== "idle") {
+      stop();
+      return;
+    }
+    // Stop any other message's playback before ours starts.
+    window.dispatchEvent(new CustomEvent("boom:speak-stop"));
+    setError(null);
+    setState("loading");
+    try {
+      const url = await speakText(text);
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => {
+        if (audioRef.current === audio) stop();
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) stop();
+      };
+      await audio.play();
+      if (audioRef.current === audio) setState("playing");
+    } catch (err) {
+      stop();
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const label =
+    state === "idle" ? t("composer.voiceSpeak") : t("composer.voiceSpeakStop");
+  return (
+    <span className="relative inline-flex">
+      <button
+        type="button"
+        className="gc-action-btn"
+        onClick={() => void onClick()}
+        aria-label={label}
+        title={label}
+      >
+        {state === "loading" ? (
+          <Loader2 size={13} aria-hidden="true" className="animate-spin" />
+        ) : state === "playing" ? (
+          <Square size={13} aria-hidden="true" />
+        ) : (
+          <Volume2 size={13} aria-hidden="true" />
+        )}
+      </button>
+      {error && <div className="gc-voice-hint">{error}</div>}
+    </span>
   );
 }
 
