@@ -980,6 +980,7 @@
       "instructions": "指令",
       "skills": "包含的技能",
       "noSkills": "未包含技能",
+      "noTools": "未包含工具",
       "tools": "工具",
       "author": "作者",
       "category": "分类",

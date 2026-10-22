@@ -980,6 +980,7 @@
       "instructions": "指示",
       "skills": "含まれるスキル",
       "noSkills": "スキルは含まれていません",
+      "noTools": "ツールは含まれていません",
       "tools": "ツール",
       "author": "作者",
       "category": "カテゴリ",

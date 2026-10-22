@@ -980,6 +980,7 @@
       "instructions": "지침",
       "skills": "포함된 스킬",
       "noSkills": "포함된 스킬 없음",
+      "noTools": "포함된 도구 없음",
       "tools": "도구",
       "author": "제작자",
       "category": "카테고리",

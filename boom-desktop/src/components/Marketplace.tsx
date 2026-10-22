@@ -554,11 +554,11 @@ export function Marketplace(props: MarketplaceProps) {
               )}
             </section>
 
-            {selectedTemplate.allowed_tools.length > 0 && (
-              <section>
-                <h4 className="mb-2 text-sm font-semibold uppercase tracking-wide text-[var(--text)]">
-                  {t("marketplace.detail.tools")}
-                </h4>
+            <section>
+              <h4 className="mb-2 text-sm font-semibold uppercase tracking-wide text-[var(--text)]">
+                {t("marketplace.detail.tools")}
+              </h4>
+              {selectedTemplate.allowed_tools.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {selectedTemplate.allowed_tools.map((tool) => (
                     <span
@@ -569,8 +569,10 @@ export function Marketplace(props: MarketplaceProps) {
                     </span>
                   ))}
                 </div>
-              </section>
-            )}
+              ) : (
+                <p className="text-sm text-[var(--muted)]">{t("marketplace.detail.noTools")}</p>
+              )}
+            </section>
 
             <div className="flex items-center gap-3">
               <button

@@ -261,7 +261,6 @@ pub async fn list_bot_templates() -> Json<Value> {
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 
-use super::bot_template_store::UserBotTemplate;
 use crate::server::state::{AppState, Bot, NewBot};
 use crate::server::{ApiError, JsonBody, StorageError};
 
@@ -349,26 +348,10 @@ pub fn snapshot_template(
     }
 }
 
-/// JSON view of a user template (same shape as builtin template views,
-/// plus `instructions` mirroring `system_prompt`, `source: "user"`
-/// and the live `install_count`).
+/// JSON view of a user template — identical to [`user_view`]; kept as a
+/// thin alias so the publish handler reads naturally at its call site.
 pub fn user_template_view(template: &UserBotTemplate, install_count: u64) -> Value {
-    json!({
-        "key": template.key,
-        "name": template.name,
-        "description": template.description,
-        "system_prompt": template.instructions,
-        "instructions": template.instructions,
-        "avatar_variant": template.avatar_variant,
-        "avatar_color": template.avatar_color,
-        "allowed_tools": template.allowed_tools,
-        "skill_names": template.skill_names,
-        "author": template.author,
-        "category": template.category,
-        "featured": false,
-        "install_count": install_count,
-        "source": "user",
-    })
+    user_view(template, install_count)
 }
 
 /// A resolved template recipe, unified over builtin and user templates.
