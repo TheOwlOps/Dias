@@ -5,12 +5,31 @@
 //! shows them, `cron_remove` deletes one. Jobs persist at
 //! `$BOOM_HOME/crons.json`:
 //! `{ "jobs": [{id, bot_id, prompt, schedule, enabled, created_at,
-//! last_run_at, next_run_at}] }` (times are epoch seconds).
+//! last_run_at, next_run_at, deliver_to?, consecutive_failures,
+//! disabled_reason?, history}] }` (times are epoch seconds).
 //!
 //! Exactly two schedule kinds in v1:
 //! `{ "kind": "every_minutes", "minutes": N }` and
 //! `{ "kind": "daily_at", "time": "HH:MM" }` (server-local wall time).
 //! No cron-expression syntax, no per-job timezone.
+//!
+//! Guardrails (borrowed from the OpenBot study):
+//! * intervals below [`MIN_INTERVAL_MINUTES`] are rejected at add
+//!   time — a bot must not hammer its provider every minute;
+//! * at most [`MAX_ACTIVE_JOBS_PER_BOT`] enabled jobs per bot;
+//! * after [`MAX_CONSECUTIVE_FAILURES`] failed runs in a row a job
+//!   auto-disables itself, with the reason recorded on the job.
+//!
+//! Every fired run records a [`CronOutcome`] (status, duration,
+//! reply excerpt / error, delivery result) in the job's bounded
+//! `history` (last [`MAX_OUTCOME_HISTORY`] runs), so `cron_list`
+//! shows what a job has actually been doing — not just its schedule.
+//!
+//! A job may carry `deliver_to` (`"<channel>:<chat_id>"`, e.g.
+//! `"telegram:12345"`): after a successful run the reply is also
+//! sent to that channel chat through the channel runner's send
+//! path. An unresolvable target is recorded in the outcome, never
+//! treated as a crash.
 //!
 //! The firing loop itself lives in `crate::server::cron` (it needs the
 //! server state to run bot turns). This module owns the data model,
@@ -34,6 +53,68 @@ use crate::storage::Storage;
 /// itself stays the cross-restart source of truth.
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Minimum `every_minutes` interval accepted at add time.
+pub const MIN_INTERVAL_MINUTES: u32 = 5;
+/// Maximum enabled jobs for one bot; adds beyond this are rejected.
+pub const MAX_ACTIVE_JOBS_PER_BOT: usize = 10;
+/// Failed runs in a row after which a job auto-disables itself.
+pub const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+/// Outcomes kept per job (newest last); older ones drop off.
+pub const MAX_OUTCOME_HISTORY: usize = 20;
+/// Reply excerpts stored in an outcome are cut to this many chars.
+pub const REPLY_EXCERPT_CHARS: usize = 200;
+
+/// Channels a `deliver_to` target may name — exactly the set the
+/// channel runner's send path can deliver through.
+pub const DELIVERABLE_CHANNELS: &[&str] = &[
+    "telegram",
+    "discord",
+    "messenger",
+    "slack",
+    "whatsapp",
+    "line",
+    "zalo",
+];
+
+/// How one fired run ended.
+///
+/// `Busy` (the bot was mid-turn) and `Skipped` (no provider
+/// configured) are *neutral* for the consecutive-failure counter:
+/// they neither increment it (the job itself did nothing wrong)
+/// nor reset it (nothing succeeded). A run whose bot was deleted
+/// is recorded as `Error` instead, so orphan jobs count toward
+/// auto-disable and clean themselves up.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CronOutcomeStatus {
+    Ok,
+    Error,
+    Busy,
+    Skipped,
+}
+
+/// One recorded run of a job, persisted in the job's `history`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CronOutcome {
+    /// Epoch seconds when the run finished.
+    pub at: i64,
+    pub status: CronOutcomeStatus,
+    /// Wall-clock duration of the bot turn, in milliseconds.
+    pub duration_ms: u64,
+    /// Start of the bot's reply (Ok runs only), cut to
+    /// [`REPLY_EXCERPT_CHARS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_excerpt: Option<String>,
+    /// Failure / skip detail (Error, Busy, Skipped runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Delivery result when the job has `deliver_to`: `"sent"`,
+    /// `"failed: …"` or `"skipped: …"`. Absent when the job has no
+    /// target or the turn produced no reply to deliver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CronSchedule {
@@ -55,6 +136,23 @@ pub struct CronJob {
     pub last_run_at: Option<i64>,
     /// Epoch seconds of the next scheduled fire.
     pub next_run_at: i64,
+    /// Optional delivery target `"<channel>:<chat_id>"`: after a
+    /// successful run the reply is also sent to that channel chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_to: Option<String>,
+    /// Failed runs in a row (reset by a success; Busy/Skipped runs
+    /// are neutral). Reaching [`MAX_CONSECUTIVE_FAILURES`]
+    /// auto-disables the job.
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    /// Why the job was auto-disabled, when it was. Cleared never —
+    /// the job stays disabled until a human removes/re-adds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_reason: Option<String>,
+    /// Bounded run history, oldest first, capped at
+    /// [`MAX_OUTCOME_HISTORY`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<CronOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -162,10 +260,11 @@ fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
                 .ok_or_else(|| {
                     ToolError::InvalidArgs("schedule.minutes is required".into())
                 })?;
-            if minutes < 1 {
-                return Err(ToolError::InvalidArgs(
-                    "schedule.minutes must be at least 1".into(),
-                ));
+            if minutes < u64::from(MIN_INTERVAL_MINUTES) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "schedule.minutes must be at least {MIN_INTERVAL_MINUTES} \
+                     (minimum cron interval)"
+                )));
             }
             let minutes = u32::try_from(minutes).map_err(|_| {
                 ToolError::InvalidArgs("schedule.minutes is too large".into())
@@ -192,6 +291,37 @@ fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
     }
 }
 
+/// Split a `deliver_to` target into `(channel, chat_id)`. Pure
+/// shape check only — whether the channel is actually configured
+/// is decided at delivery time (and recorded in the outcome).
+pub fn parse_deliver_target(target: &str) -> Option<(&str, &str)> {
+    let (channel, chat_id) = target.trim().split_once(':')?;
+    if channel.is_empty() || chat_id.trim().is_empty() {
+        return None;
+    }
+    Some((channel, chat_id))
+}
+
+/// Validate a `deliver_to` argument for storage: must be
+/// `"<channel>:<chat_id>"` with a channel the send path supports.
+/// Returns the trimmed target to persist.
+fn validate_deliver_to(raw: &str) -> Result<String, ToolError> {
+    let target = raw.trim();
+    let (channel, _) = parse_deliver_target(target).ok_or_else(|| {
+        ToolError::InvalidArgs(format!(
+            "deliver_to must look like '<channel>:<chat_id>' (e.g. 'telegram:12345'), \
+             got '{raw}'"
+        ))
+    })?;
+    if !DELIVERABLE_CHANNELS.contains(&channel) {
+        return Err(ToolError::InvalidArgs(format!(
+            "deliver_to channel '{channel}' is not supported (one of: {})",
+            DELIVERABLE_CHANNELS.join(", ")
+        )));
+    }
+    Ok(target.to_string())
+}
+
 /// Does this bot exist in the store the routes use? Reads the same
 /// SQLite database (`$BOOM_HOME/boom.db`) via [`Storage`], exactly
 /// like `session_search`. A missing database means no bots exist.
@@ -216,15 +346,45 @@ fn new_job_id() -> String {
 
 /// Create + persist a job for an existing bot. `now` is injected so
 /// tests (and the scheduler) control the clock.
+///
+/// Enforces the guardrails for every caller (not just the tool):
+/// the interval floor, the per-bot active-job cap, and a
+/// well-formed `deliver_to` when one is given.
 pub fn add_job_at(
     home: &Path,
     bot_id: &str,
     prompt: &str,
     schedule: CronSchedule,
+    deliver_to: Option<&str>,
     now: i64,
 ) -> Result<CronJob, ToolError> {
+    if let CronSchedule::EveryMinutes { minutes } = &schedule {
+        if *minutes < MIN_INTERVAL_MINUTES {
+            return Err(ToolError::InvalidArgs(format!(
+                "schedule.minutes must be at least {MIN_INTERVAL_MINUTES} \
+                 (minimum cron interval)"
+            )));
+        }
+    }
+    let deliver_to = match deliver_to {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_deliver_to(raw)?),
+        _ => None,
+    };
     if !bot_exists(home, bot_id)? {
         return Err(ToolError::NotFound(format!("unknown bot_id: '{bot_id}'")));
+    }
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let active = jobs
+        .iter()
+        .filter(|j| j.bot_id == bot_id && j.enabled)
+        .count();
+    if active >= MAX_ACTIVE_JOBS_PER_BOT {
+        return Err(ToolError::InvalidArgs(format!(
+            "bot '{bot_id}' already has {active} active cron jobs \
+             (max {MAX_ACTIVE_JOBS_PER_BOT} per bot) — remove one first"
+        )));
     }
     let job = CronJob {
         id: new_job_id(),
@@ -235,10 +395,11 @@ pub fn add_job_at(
         enabled: true,
         created_at: now,
         last_run_at: None,
+        deliver_to,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        history: Vec::new(),
     };
-    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let path = home.join("crons.json");
-    let mut jobs = load_jobs_at(&path);
     jobs.push(job.clone());
     save_jobs_at(&path, &jobs)?;
     Ok(job)
@@ -289,6 +450,58 @@ pub fn take_due_jobs_at(path: &Path, now: i64) -> Result<Vec<CronJob>, ToolError
     Ok(due)
 }
 
+/// Record the outcome of one fired run on its job: append to the
+/// bounded history, update the consecutive-failure counter, and
+/// auto-disable the job when the counter reaches
+/// [`MAX_CONSECUTIVE_FAILURES`]. Returns the updated job, or `None`
+/// when the job no longer exists (removed mid-run — the outcome is
+/// dropped, which is fine: there is nothing left to report on).
+pub fn record_outcome_at(
+    path: &Path,
+    job_id: &str,
+    outcome: CronOutcome,
+) -> Result<Option<CronJob>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut jobs = load_jobs_at(path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    match outcome.status {
+        CronOutcomeStatus::Ok => job.consecutive_failures = 0,
+        CronOutcomeStatus::Error => {
+            job.consecutive_failures = job.consecutive_failures.saturating_add(1);
+            if job.enabled && job.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+                job.enabled = false;
+                job.disabled_reason = Some(format!(
+                    "auto-disabled after {} consecutive failed runs (last error: {})",
+                    job.consecutive_failures,
+                    outcome.error.as_deref().unwrap_or("unknown error"),
+                ));
+            }
+        }
+        // Neutral outcomes: the job did nothing wrong and nothing
+        // succeeded — the streak stands as it was.
+        CronOutcomeStatus::Busy | CronOutcomeStatus::Skipped => {}
+    }
+    job.history.push(outcome);
+    if job.history.len() > MAX_OUTCOME_HISTORY {
+        let excess = job.history.len() - MAX_OUTCOME_HISTORY;
+        job.history.drain(..excess);
+    }
+    let updated = job.clone();
+    save_jobs_at(path, &jobs)?;
+    Ok(Some(updated))
+}
+
+/// Cut a reply down to its stored excerpt form.
+pub fn reply_excerpt(reply: &str) -> String {
+    let mut excerpt: String = reply.chars().take(REPLY_EXCERPT_CHARS).collect();
+    if reply.chars().count() > REPLY_EXCERPT_CHARS {
+        excerpt.push('…');
+    }
+    excerpt
+}
+
 fn job_json(job: &CronJob) -> Value {
     serde_json::to_value(job).unwrap_or(Value::Null)
 }
@@ -307,10 +520,14 @@ impl Tool for CronAdd {
     fn description(&self) -> &str {
         "Schedule a recurring job for a bot: at each scheduled time the bot runs the given \
          prompt as a turn in its own `cron_<job_id>` session, with no human message needed. \
-         Two schedule kinds: {\"kind\":\"every_minutes\",\"minutes\":N} (N >= 1) and \
-         {\"kind\":\"daily_at\",\"time\":\"HH:MM\"} (server-local time). Use for reminders, \
-         periodic checks and digests a bot should do on its own. The bot must already exist. \
-         Missed runs collapse: if the server was off, the job fires once, not once per miss."
+         Two schedule kinds: {\"kind\":\"every_minutes\",\"minutes\":N} (N >= 5 — shorter \
+         intervals are rejected) and {\"kind\":\"daily_at\",\"time\":\"HH:MM\"} (server-local \
+         time). A bot may have at most 10 active jobs. Optional `deliver_to` \
+         (\"<channel>:<chat_id>\", e.g. \"telegram:12345\") also sends each run's reply to \
+         that channel chat. Use for reminders, periodic checks and digests a bot should do \
+         on its own. The bot must already exist. Missed runs collapse: if the server was \
+         off, the job fires once, not once per miss. A job that fails 5 runs in a row \
+         disables itself (see cron_list for the recorded reason and run history)."
     }
     fn schema(&self) -> Value {
         serde_json::json!({
@@ -335,7 +552,7 @@ impl Tool for CronAdd {
                         },
                         "minutes": {
                             "type": "integer",
-                            "description": "Interval in minutes (>= 1), for kind=every_minutes"
+                            "description": "Interval in minutes (>= 5), for kind=every_minutes"
                         },
                         "time": {
                             "type": "string",
@@ -343,6 +560,11 @@ impl Tool for CronAdd {
                         }
                     },
                     "required": ["kind"]
+                },
+                "deliver_to": {
+                    "type": "string",
+                    "description": "Optional delivery target '<channel>:<chat_id>' (e.g. \
+                        'telegram:12345'): each run's reply is also sent to that channel chat"
                 }
             },
             "required": ["bot_id", "prompt", "schedule"]
@@ -358,7 +580,15 @@ impl Tool for CronAdd {
             .get("schedule")
             .ok_or_else(|| ToolError::InvalidArgs("missing required argument 'schedule'".into()))?;
         let schedule = parse_schedule(schedule_raw)?;
-        let job = add_job_at(&boom_home_dir(), &bot_id, prompt.trim(), schedule, now_epoch())?;
+        let deliver_to = args.get("deliver_to").and_then(Value::as_str);
+        let job = add_job_at(
+            &boom_home_dir(),
+            &bot_id,
+            prompt.trim(),
+            schedule,
+            deliver_to,
+            now_epoch(),
+        )?;
         Ok(serde_json::json!({ "ok": true, "job": job_json(&job) }))
     }
 }
@@ -373,7 +603,9 @@ impl Tool for CronList {
     fn description(&self) -> &str {
         "List scheduled bot jobs (cron jobs), optionally filtered to one bot. \
          Shows each job's id, bot, prompt, schedule, enabled flag and next run time \
-         (epoch seconds)."
+         (epoch seconds), plus its recent run history (last 20 outcomes with status, \
+         duration, reply excerpt or error, and delivery result), its consecutive-failure \
+         count, and — for auto-disabled jobs — the recorded disabled_reason."
     }
     fn schema(&self) -> Value {
         serde_json::json!({

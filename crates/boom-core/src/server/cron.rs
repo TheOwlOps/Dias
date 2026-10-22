@@ -14,12 +14,22 @@
 //! ([`super::routes::bots::run_bot_message_turn`]), on the job's own
 //! session `cron_<job_id>`. A failing turn is logged via `api_log`
 //! and never kills the loop.
+//!
+//! Every run also records a [`cron_tools::CronOutcome`] on the job
+//! (status, duration, reply excerpt / error, delivery result) via
+//! [`cron_tools::record_outcome_at`], which maintains the
+//! consecutive-failure auto-disable guardrail. When the job carries
+//! `deliver_to`, a successful run's reply is additionally sent to
+//! that channel chat through the channel runner's send path
+//! ([`super::channel_runner::send_reply`]); a delivery failure is
+//! recorded in the outcome and logged, never treated as a crash.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use super::channel_runner;
 use super::routes::bots::{run_bot_message_turn, BotTurnError};
 use super::state::{now_epoch, AppState};
-use crate::tools::cron::{self as cron_tools, CronJob};
+use crate::tools::cron::{self as cron_tools, CronJob, CronOutcome, CronOutcomeStatus};
 
 const TICK_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -55,40 +65,169 @@ async fn tick(state: &AppState) {
     }
 }
 
-/// Run one claimed job as a bot turn and log the outcome.
+/// Run one claimed job as a bot turn, log the outcome, record it on
+/// the job, and deliver the reply when the job has a `deliver_to`.
 async fn fire(state: &AppState, job: &CronJob) {
+    let started = Instant::now();
     let bot = match state.storage.get_bot(&job.bot_id) {
         Some(bot) => bot,
         None => {
+            let msg = format!("bot '{}' no longer exists", job.bot_id);
             state.api_log(format!(
-                "cron {}: bot '{}' no longer exists — run skipped (job stays scheduled)",
-                job.id, job.bot_id
+                "cron {}: {msg} — run recorded as failed (job stays scheduled \
+                 until the failure guardrail disables it)",
+                job.id
             ));
+            record(
+                state,
+                job,
+                CronOutcomeStatus::Error,
+                started,
+                None,
+                Some(msg),
+                None,
+            );
             return;
         }
     };
     let session_id = format!("cron_{}", job.id);
     match run_bot_message_turn(state, &bot, &job.prompt, "scheduler", &session_id, None, Vec::new()).await {
-        Ok(_) => {
+        Ok(reply) => {
             state.api_log(format!(
                 "cron {}: ran job for bot '{}'",
                 job.id, job.bot_id
             ));
+            let delivery = deliver(state, job, &reply).await;
+            record(
+                state,
+                job,
+                CronOutcomeStatus::Ok,
+                started,
+                Some(cron_tools::reply_excerpt(&reply)),
+                None,
+                delivery,
+            );
         }
         Err(BotTurnError::NotConfigured) => {
             state.api_log(format!(
                 "cron {}: skipped — no LLM provider configured",
                 job.id
             ));
+            record(
+                state,
+                job,
+                CronOutcomeStatus::Skipped,
+                started,
+                None,
+                Some("no LLM provider configured".to_string()),
+                None,
+            );
         }
         Err(BotTurnError::Busy) => {
             state.api_log(format!(
                 "cron {}: skipped — bot '{}' is mid-turn",
                 job.id, job.bot_id
             ));
+            record(
+                state,
+                job,
+                CronOutcomeStatus::Busy,
+                started,
+                None,
+                Some(format!("bot '{}' is mid-turn", job.bot_id)),
+                None,
+            );
         }
         Err(BotTurnError::Failed(msg)) => {
             state.api_log(format!("cron {}: turn failed: {msg}", job.id));
+            record(
+                state,
+                job,
+                CronOutcomeStatus::Error,
+                started,
+                None,
+                Some(msg),
+                None,
+            );
+        }
+    }
+}
+
+/// Persist one run's outcome on the job. Recording is bookkeeping,
+/// not part of the run: a failure here is logged, never propagated.
+/// When the record trips the auto-disable guardrail, that is logged
+/// too so the disable is visible in the api log, not only in
+/// `cron_list`.
+#[allow(clippy::too_many_arguments)]
+fn record(
+    state: &AppState,
+    job: &CronJob,
+    status: CronOutcomeStatus,
+    started: Instant,
+    reply_excerpt: Option<String>,
+    error: Option<String>,
+    delivery: Option<String>,
+) {
+    let outcome = CronOutcome {
+        at: now_epoch(),
+        status,
+        duration_ms: started.elapsed().as_millis() as u64,
+        reply_excerpt,
+        error,
+        delivery,
+    };
+    let path = cron_tools::crons_path();
+    match cron_tools::record_outcome_at(&path, &job.id, outcome) {
+        Ok(Some(updated)) => {
+            if !updated.enabled {
+                if let Some(reason) = &updated.disabled_reason {
+                    state.api_log(format!("cron {}: {reason}", job.id));
+                }
+            }
+        }
+        Ok(None) => {
+            state.api_log(format!(
+                "cron {}: job was removed mid-run — outcome not recorded",
+                job.id
+            ));
+        }
+        Err(e) => {
+            state.api_log(format!(
+                "cron {}: recording run outcome failed: {e}",
+                job.id
+            ));
+        }
+    }
+}
+
+/// Deliver a successful run's reply to the job's `deliver_to`
+/// target through the channel runner's send path. Returns the
+/// outcome's `delivery` field: `None` when the job has no target,
+/// otherwise `"sent"`, `"failed: …"` or `"skipped: …"`. An
+/// unresolvable target (malformed value, unconfigured channel) is
+/// a recorded delivery failure — never an error of the run itself.
+async fn deliver(state: &AppState, job: &CronJob, reply: &str) -> Option<String> {
+    let target = job.deliver_to.as_deref()?;
+    let Some((channel, chat_id)) = cron_tools::parse_deliver_target(target) else {
+        return Some(format!("failed: malformed deliver_to '{target}'"));
+    };
+    if reply.trim().is_empty() {
+        return Some("skipped: reply was empty".to_string());
+    }
+    match channel_runner::send_reply(state, channel, chat_id, reply).await {
+        Ok(_) => {
+            state.api_log(format!(
+                "cron {}: delivered reply to {target}",
+                job.id
+            ));
+            Some("sent".to_string())
+        }
+        Err(e) => {
+            state.api_log(format!(
+                "cron {}: delivery to {target} failed: {e}",
+                job.id
+            ));
+            Some(format!("failed: {e}"))
         }
     }
 }
