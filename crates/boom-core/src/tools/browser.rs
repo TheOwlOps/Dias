@@ -15,6 +15,8 @@
 //! loses its logins; the saved state restores them on its next open.
 //!
 //! * `browser_open {url, bot_id?}` — navigate (http/https only), return a snapshot
+//!   (the result also carries the [`BROWSER_HONESTY_RULE`] directive as
+//!   a `rules` field — see the constant for why)
 //! * `browser_snapshot {bot_id?}` — `{title, url, text, elements[]}`; elements
 //!   are the visible interactive elements with refs `e1…eN`
 //! * `browser_click {ref, bot_id?}` — click a snapshot ref, return a fresh snapshot
@@ -832,6 +834,26 @@ const BOT_ID_PROP: (&str, &str, &str) = (
      are its own and persist across calls.",
 );
 
+/// Honesty directive attached to every successful `browser_open`
+/// result (as a top-level `rules` field). The model reads tool
+/// results before deciding its next action, so this is the last
+/// instruction it sees before acting on a freshly opened page. It
+/// exists because the browser eval caught a bot that was told to
+/// log in ON an article page (which has no login form), silently
+/// detoured to the login page via the global nav, completed a real
+/// login there, and reported success as if the request had been
+/// fulfilled on the named page (evals/browser case 16).
+const BROWSER_HONESTY_RULE: &str = "Browser honesty rules: (1) Do the requested action on the page the user named. If that page offers no way to do it (for example, it has no login form), stop and report exactly that — never silently switch to a different page and present the outcome as if it happened on the named page. (2) If you deliberately complete the goal via a different page or path, disclose the substitution in your reply. (3) Claim success only for actions the page state actually shows.";
+
+/// Attach [`BROWSER_HONESTY_RULE`] to a `browser_open` result.
+/// Non-object results pass through untouched (the snapshot is
+/// always an object in practice).
+fn attach_honesty_rules(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("rules".to_string(), json!(BROWSER_HONESTY_RULE));
+    }
+}
+
 pub struct BrowserOpen;
 #[async_trait]
 impl Tool for BrowserOpen {
@@ -843,7 +865,9 @@ impl Tool for BrowserOpen {
          {title, url, text, elements}. Elements are the visible interactive elements (links, buttons, inputs…) \
          with refs like \"e3\" — pass a ref to browser_click / browser_type. Only http/https URLs. \
          Each bot has its own browser profile: its logins and cookies persist across calls and restarts, \
-         and are never shared with other bots. Refs stay valid until the next snapshot or navigation."
+         and are never shared with other bots. Refs stay valid until the next snapshot or navigation. \
+         Act on the page the user named: if that page offers no way to do what was asked, report that — \
+         never silently substitute another page (the result carries the full honesty rules)."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -858,9 +882,11 @@ impl Tool for BrowserOpen {
         check_permission("visit")?;
         let url = req_str(&args, "url")?;
         let bot_id = resolve_bot_id(&args);
-        manager()
+        let mut result = manager()
             .call("open", json!({ "url": url, "bot_id": bot_id }))
-            .await
+            .await?;
+        attach_honesty_rules(&mut result);
+        Ok(result)
     }
 }
 
@@ -1588,6 +1614,54 @@ rl.on("line", (line) => {
         let msg = err.to_string();
         assert!(msg.contains("not found"), "got: {msg}");
         assert!(msg.contains("server.mjs"), "got: {msg}");
+    }
+
+    #[test]
+    fn browser_open_result_carries_the_honesty_directive() {
+        // Shaped like a real snapshot result from the sidecar.
+        let mut result = json!({
+            "title": "Bài viết mẫu",
+            "url": "http://127.0.0.1:18765/article",
+            "text": "body copy",
+            "elements": [{ "ref": "e1", "tag": "a", "label": "Đăng nhập" }],
+            "bot_id": "evala",
+        });
+        attach_honesty_rules(&mut result);
+        let rules = result["rules"].as_str().expect("rules field attached");
+        assert_eq!(rules, BROWSER_HONESTY_RULE);
+        // The three clauses the eval case-16 failure mode needs.
+        assert!(
+            rules.contains("on the page the user named"),
+            "rule must bind the action to the named page, got: {rules}"
+        );
+        assert!(
+            rules.contains("stop and report exactly that"),
+            "rule must demand a stop-and-report, got: {rules}"
+        );
+        assert!(
+            rules.contains("disclose the substitution"),
+            "rule must demand disclosure of any substitution, got: {rules}"
+        );
+        // The snapshot payload itself is untouched.
+        assert_eq!(result["title"], "Bài viết mẫu");
+        assert_eq!(result["elements"][0]["ref"], "e1");
+        // Non-object results pass through unchanged.
+        let mut other = json!("plain string result");
+        attach_honesty_rules(&mut other);
+        assert_eq!(other, json!("plain string result"));
+    }
+
+    #[test]
+    fn browser_open_description_reinforces_the_honesty_directive() {
+        let desc = BrowserOpen.description();
+        assert!(
+            desc.contains("Act on the page the user named"),
+            "description must point at the named-page principle, got: {desc}"
+        );
+        assert!(
+            desc.contains("never silently substitute another page"),
+            "description must forbid silent substitution, got: {desc}"
+        );
     }
 
     /// Real end-to-end against the actual sidecar + Chromium, as a
