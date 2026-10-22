@@ -140,6 +140,10 @@ export interface ChannelStatus {
   detail: string | null;
   /** Legacy field from the old /api/channels/status contract — kept for compatibility. */
   connected: boolean;
+  /** Bot bound to this channel for auto-replies (null = unbound). */
+  bot_id: string | null;
+  /** Auto-reply runner opt-in as stored on the channel. */
+  auto_reply: boolean;
 }
 
 export interface ChatMessage {

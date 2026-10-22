@@ -10,9 +10,15 @@ import ChannelLogo from "./ChannelLogo";
 import ChannelConnectDialog from "./ChannelConnectDialog";
 import MessengerOAuthConnect from "./MessengerOAuthConnect";
 import ZaloPersonalConnect from "./ZaloPersonalConnect";
-import { disconnectChannel, getChannels, testChannel } from "../lib/api";
+import {
+  disconnectChannel,
+  getChannels,
+  listBots,
+  setChannelBinding,
+  testChannel,
+} from "../lib/api";
 import { useLanguage } from "../lib/language";
-import type { ChannelState, ChannelStatus } from "../lib/types";
+import type { Bot, ChannelState, ChannelStatus } from "../lib/types";
 
 // Channel brand logos come from ChannelLogo (official Simple Icons paths).
 // Unknown channel ids fall back to an initial letter chip.
@@ -68,6 +74,73 @@ function stateLabel(state: ChannelState, t: (key: string) => string): string {
 const btnCls =
   "inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--text))] disabled:opacity-50";
 
+const selectCls =
+  "min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1.5 text-xs text-[var(--text)] disabled:opacity-50";
+
+/**
+ * Auto-reply binding controls for one connected channel: which bot
+ * answers inbound messages + the runner opt-in toggle. Changes save
+ * immediately through POST /api/channels/:id/binding.
+ */
+function ChannelBindingControls({
+  channel,
+  bots,
+  busy,
+  onBindingChange,
+}: {
+  channel: ChannelStatus;
+  bots: Bot[];
+  busy: boolean;
+  onBindingChange(botId: string | null, autoReply: boolean): void;
+}) {
+  const { t } = useLanguage();
+  const boundBotMissing =
+    channel.bot_id !== null && !bots.some((b) => b.id === channel.bot_id);
+  return (
+    <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+      <label
+        htmlFor={`binding-bot-${channel.id}`}
+        className="text-xs font-medium text-[var(--text)]"
+      >
+        {t("channels.binding.label")}
+      </label>
+      <select
+        id={`binding-bot-${channel.id}`}
+        className={selectCls}
+        value={channel.bot_id ?? ""}
+        disabled={busy}
+        onChange={(e) => {
+          const next = e.target.value === "" ? null : e.target.value;
+          // Unbinding forces auto-reply off (the runner needs a bot).
+          onBindingChange(next, next ? channel.auto_reply : false);
+        }}
+      >
+        <option value="">{t("channels.binding.none")}</option>
+        {boundBotMissing && (
+          <option value={channel.bot_id ?? ""}>{channel.bot_id}</option>
+        )}
+        {bots.map((b) => (
+          <option key={b.id} value={b.id}>
+            {b.name}
+          </option>
+        ))}
+      </select>
+      <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
+        <input
+          type="checkbox"
+          checked={channel.auto_reply}
+          disabled={busy || channel.bot_id === null}
+          onChange={(e) => onBindingChange(channel.bot_id, e.target.checked)}
+        />
+        {t("channels.binding.autoReply")}
+      </label>
+      {channel.bot_id === null && (
+        <p className="text-xs text-[var(--muted)]">{t("channels.binding.needBot")}</p>
+      )}
+    </div>
+  );
+}
+
 /** One channel accordion row — compact Providers style. */
 function ChannelRow({
   channel,
@@ -76,9 +149,11 @@ function ChannelRow({
   busy,
   rowError,
   testNote,
+  bots,
   onDisconnect,
   onTest,
   onConnect,
+  onBindingChange,
   onMessengerConnected,
   onZaloPersonalConnected,
 }: {
@@ -88,9 +163,11 @@ function ChannelRow({
   busy: boolean;
   rowError: string | undefined;
   testNote: string | undefined;
+  bots: Bot[];
   onDisconnect(): void;
   onTest(): void;
   onConnect(): void;
+  onBindingChange(botId: string | null, autoReply: boolean): void;
   onMessengerConnected(): void;
   onZaloPersonalConnected(): void;
 }) {
@@ -172,6 +249,14 @@ function ChannelRow({
               )}
             </div>
           )}
+          {connected && !isZaloPersonal && (
+            <ChannelBindingControls
+              channel={channel}
+              bots={bots}
+              busy={busy}
+              onBindingChange={onBindingChange}
+            />
+          )}
           {(rowError || testNote) && (
             <p className="text-xs text-[var(--muted)]" role={rowError ? "alert" : undefined}>
               {rowError ?? testNote}
@@ -192,6 +277,7 @@ const REFRESH_MS = 30_000;
 export default function ChannelAccordion({ query }: { query: string }) {
   const { t } = useLanguage();
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
+  const [bots, setBots] = useState<Bot[]>([]);
   const [failed, setFailed] = useState(false);
   /** Single-open expanded channel id. */
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -215,6 +301,13 @@ export default function ChannelAccordion({ query }: { query: string }) {
       setFailed(false);
     } catch {
       setFailed(true);
+    }
+    // Bots feed the binding picker; a failure just leaves the
+    // previous list in place.
+    try {
+      setBots(await listBots());
+    } catch {
+      /* keep previous list */
     }
   }, []);
 
@@ -242,6 +335,26 @@ export default function ChannelAccordion({ query }: { query: string }) {
       setRowErrors((prev) => ({
         ...prev,
         [c.id]: e instanceof Error ? e.message : t("channels.disconnectFailed"),
+      }));
+    } finally {
+      markBusy(c.id, false);
+    }
+  }
+
+  async function handleBindingChange(
+    c: ChannelStatus,
+    botId: string | null,
+    autoReply: boolean,
+  ) {
+    markBusy(c.id, true);
+    setRowErrors((prev) => ({ ...prev, [c.id]: "" }));
+    try {
+      await setChannelBinding(c.id, botId, autoReply);
+      await load();
+    } catch (e) {
+      setRowErrors((prev) => ({
+        ...prev,
+        [c.id]: e instanceof Error ? e.message : t("channels.binding.saveFailed"),
       }));
     } finally {
       markBusy(c.id, false);
@@ -278,6 +391,9 @@ export default function ChannelAccordion({ query }: { query: string }) {
       state: zaloPersonalConnected ? "connected" : "not-configured",
       detail: t("channels.zaloPersonalDetail"),
       connected: zaloPersonalConnected,
+      // The bridge has no backend channel config — no runner binding.
+      bot_id: null,
+      auto_reply: false,
     };
     const all = [...(channels ?? []), zaloPersonal];
     if (!q) return all;
@@ -310,9 +426,13 @@ export default function ChannelAccordion({ query }: { query: string }) {
             busy={busyIds.has(c.id)}
             rowError={rowErrors[c.id] || undefined}
             testNote={testNotes[c.id] || undefined}
+            bots={bots}
             onDisconnect={() => void handleDisconnect(c)}
             onTest={() => void handleTest(c)}
             onConnect={() => setConnecting(c)}
+            onBindingChange={(botId, autoReply) =>
+              void handleBindingChange(c, botId, autoReply)
+            }
             onMessengerConnected={() => void load()}
             onZaloPersonalConnected={() => setZaloPersonalConnected(true)}
           />

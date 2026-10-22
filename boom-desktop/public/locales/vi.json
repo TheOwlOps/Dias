@@ -579,6 +579,13 @@
     "testFailed": "Kiểm tra thất bại",
     "testPassed": "Kiểm tra thành công",
     "zaloPersonalDetail": "Tài khoản Zalo cá nhân — đăng nhập bằng QR (bridge Python riêng).",
+    "binding": {
+      "label": "Bot trả lời tự động",
+      "none": "Chưa gắn bot",
+      "autoReply": "Tự động trả lời",
+      "needBot": "Chọn một bot để bật tự động trả lời.",
+      "saveFailed": "Lưu gắn bot thất bại"
+    },
     "backendUnreachable": "Không kết nối được backend",
     "loadingChannels": "Đang tải channels",
     "emptyTitle": "Chưa có kênh nào",

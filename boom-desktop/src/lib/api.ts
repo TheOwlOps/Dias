@@ -186,6 +186,9 @@ function parseChannelEntry(c: unknown): ChannelStatus {
     detail: cleanChannelDetail(nullableString(c.detail ?? null, 'channel.detail')),
     // Legacy compat: mirror the old boolean so older consumers keep working.
     connected: state === 'connected' || (typeof c.connected === 'boolean' ? c.connected : false),
+    // Auto-reply binding (absent on the legacy contract → unbound/off).
+    bot_id: typeof c.bot_id === 'string' && c.bot_id.trim() !== '' ? c.bot_id : null,
+    auto_reply: c.auto_reply === true,
   };
 }
 
@@ -260,6 +263,39 @@ export function disconnectChannel(id: string): Promise<void> {
 /** Send a test message through a channel: POST /api/channels/:id/test. */
 export function testChannel(id: string): Promise<ChannelTestResult> {
   return sendJson('POST', `/api/channels/${encodeURIComponent(id)}/test`, parseChannelTestResult);
+}
+
+/** Result of POST /api/channels/:id/binding — the binding as stored. */
+export interface ChannelBindingResult {
+  bot_id: string | null;
+  auto_reply: boolean;
+}
+
+function parseChannelBinding(v: unknown): ChannelBindingResult {
+  if (!isRecord(v)) throw new Error('malformed response: /api/channels/:id/binding');
+  return {
+    bot_id: typeof v.bot_id === 'string' && v.bot_id.trim() !== '' ? v.bot_id : null,
+    auto_reply: v.auto_reply === true,
+  };
+}
+
+/**
+ * Replace a channel's auto-reply binding: POST /api/channels/:id/binding,
+ * body { bot_id, auto_reply }. The backend preserves the channel's
+ * stored credential — this only edits which bot answers and whether
+ * the runner is on. Non-2xx throws with the server's real message.
+ */
+export function setChannelBinding(
+  id: string,
+  botId: string | null,
+  autoReply: boolean,
+): Promise<ChannelBindingResult> {
+  return sendJson(
+    'POST',
+    `/api/channels/${encodeURIComponent(id)}/binding`,
+    parseChannelBinding,
+    { bot_id: botId, auto_reply: autoReply },
+  );
 }
 
 /* ---------------- Messenger Facebook OAuth ------------------------------ */

@@ -805,6 +805,19 @@ pub struct AutoReplyBinding {
     pub own_sender: Option<String>,
 }
 
+/// The raw auto-reply binding stored on one channel, as shown and
+/// edited by the settings UI: which bot answers (if any) and whether
+/// the runner is opted in. Unlike [`AutoReplyBinding`] (the runner's
+/// effective view), this reflects the stored values even when the
+/// pair is incomplete — e.g. a bot chosen but auto-reply still off.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ChannelBinding {
+    /// Bot bound to this channel (`None` = unbound).
+    pub bot_id: Option<String>,
+    /// Auto-reply runner opt-in flag as stored.
+    pub auto_reply: bool,
+}
+
 /// Channel failure carrying the HTTP status the route should return.
 #[derive(Clone, Debug)]
 pub struct ChannelError {
@@ -968,6 +981,25 @@ pub trait ChannelRegistry: Send + Sync {
     /// polling, no automatic replies). Default: `None`.
     fn auto_reply_binding(&self, _id: &str) -> Option<AutoReplyBinding> {
         None
+    }
+    /// The stored auto-reply binding for a channel, as the settings
+    /// UI shows it (raw stored values, possibly incomplete). Default:
+    /// unbound.
+    fn binding(&self, _id: &str) -> ChannelBinding {
+        ChannelBinding::default()
+    }
+    /// Replace a channel's stored auto-reply binding. Must preserve
+    /// the channel's credential and every other stored field — a
+    /// binding write never clobbers the connection. Default: unsupported.
+    fn set_binding(
+        &self,
+        _id: &str,
+        _bot_id: Option<&str>,
+        _auto_reply: bool,
+    ) -> Result<ChannelBinding, ChannelError> {
+        Err(ChannelError::bad_request(
+            "channel binding is not supported by this registry",
+        ))
     }
     /// Raw stored token for a channel (for operation dispatch by bot
     /// tools). `Err` when the channel is not connected.

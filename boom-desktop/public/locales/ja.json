@@ -579,6 +579,13 @@
     "testFailed": "テストに失敗しました",
     "testPassed": "テスト成功",
     "zaloPersonalDetail": "個人用 Zalo アカウント — QR ログイン（別の Python ブリッジ）。",
+    "binding": {
+      "label": "自動返信ボット",
+      "none": "ボット未設定",
+      "autoReply": "自動返信",
+      "needBot": "自動返信を有効にするにはボットを選択してください。",
+      "saveFailed": "ボットの設定を保存できませんでした"
+    },
     "backendUnreachable": "バックエンドに接続できませんでした",
     "loadingChannels": "チャネルを読み込み中",
     "emptyTitle": "チャネルが設定されていません",

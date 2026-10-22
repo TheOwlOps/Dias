@@ -43,11 +43,13 @@ fn channel_error(e: ChannelError) -> ApiError {
 }
 
 /// `GET /api/channels` →
-/// `{channels: [{id, name, status, supported, detail}], count}`.
+/// `{channels: [{id, name, status, supported, detail, bot_id,
+/// auto_reply}], count}`.
 ///
 /// `status` is one of `connected`, `not-configured`, `unsupported`
 /// (Telegram additionally reports its bot username in `detail` when
-/// connected).
+/// connected). `bot_id`/`auto_reply` are the channel's stored
+/// auto-reply binding (`bot_id` is `null` when unbound).
 pub async fn list_channels(State(state): State<AppState>) -> Json<Value> {
     let channels: Vec<Value> = state
         .channels
@@ -55,16 +57,72 @@ pub async fn list_channels(State(state): State<AppState>) -> Json<Value> {
         .iter()
         .map(|id| {
             let info = state.channels.info(id);
+            let binding = state.channels.binding(id);
             json!({
                 "id": info.id,
                 "name": info.name,
                 "status": info.status,
                 "supported": info.supported,
                 "detail": info.detail,
+                "bot_id": binding.bot_id,
+                "auto_reply": binding.auto_reply,
             })
         })
         .collect();
     Json(json!({ "channels": channels, "count": channels.len() }))
+}
+
+/// `POST /api/channels/{id}/binding` — body `{bot_id?, auto_reply?}` →
+/// 200 `{ok: true, id, bot_id, auto_reply}`.
+///
+/// Replaces the channel's auto-reply binding (the settings UI always
+/// sends the full desired state): `bot_id` null/absent/empty unbinds,
+/// `auto_reply` defaults to false. The write preserves the channel's
+/// stored credential — binding a bot never touches the connection.
+/// A `bot_id` naming a nonexistent bot → 400; `auto_reply: true`
+/// without a bot → 400; unknown channel → 404; unsupported → 400;
+/// unconnected channel → 400.
+pub async fn set_channel_binding(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let bot_id = match body.get("bot_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        }
+        Some(_) => return Err(ApiError::bad_request("bot_id must be a string or null")),
+    };
+    let auto_reply = match body.get("auto_reply") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ApiError::bad_request("auto_reply must be a boolean")),
+    };
+    if let Some(bid) = bot_id.as_deref() {
+        if state.storage.get_bot(bid).is_none() {
+            return Err(ApiError::bad_request(format!("unknown bot: {bid}")));
+        }
+    }
+    if auto_reply && bot_id.is_none() {
+        return Err(ApiError::bad_request(
+            "auto_reply cần một bot_id — hãy chọn bot trước khi bật tự động trả lời",
+        ));
+    }
+    match state.channels.set_binding(&id, bot_id.as_deref(), auto_reply) {
+        Ok(binding) => Ok(Json(json!({
+            "ok": true,
+            "id": id,
+            "bot_id": binding.bot_id,
+            "auto_reply": binding.auto_reply,
+        }))),
+        Err(e) => Err(channel_error(e)),
+    }
 }
 
 /// `POST /api/channels/{id}/connect` — body `{token}` →

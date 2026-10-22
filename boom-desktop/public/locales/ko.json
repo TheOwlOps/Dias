@@ -579,6 +579,13 @@
     "testFailed": "테스트 실패",
     "testPassed": "테스트 통과",
     "zaloPersonalDetail": "개인 Zalo 계정 — QR 로그인 (별도 Python 브리지).",
+    "binding": {
+      "label": "자동 답장 봇",
+      "none": "봇 없음",
+      "autoReply": "자동 답장",
+      "needBot": "자동 답장을 켜려면 봇을 선택하세요.",
+      "saveFailed": "봇 연결 저장에 실패했습니다"
+    },
     "backendUnreachable": "백엔드에 연결할 수 없습니다",
     "loadingChannels": "채널 로딩 중",
     "emptyTitle": "구성된 채널이 없습니다",
