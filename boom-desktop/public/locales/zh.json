@@ -271,7 +271,8 @@
     "deleteBot": "删除机器人",
     "memberSingular": "位成员",
     "memberPlural": "位成员",
-    "templateBots": "预设机器人"
+    "templateBots": "预设机器人",
+    "photoPreview": "📷 照片"
   },
   "group": {
     "active": "活跃",

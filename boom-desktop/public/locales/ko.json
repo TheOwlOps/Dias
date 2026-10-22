@@ -271,7 +271,8 @@
     "deleteBot": "봇 삭제",
     "memberSingular": "명",
     "memberPlural": "명",
-    "templateBots": "스타터 봇"
+    "templateBots": "스타터 봇",
+    "photoPreview": "📷 사진"
   },
   "group": {
     "active": "활동 중",

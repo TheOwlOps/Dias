@@ -21,6 +21,16 @@ import type { PlanStep } from "./types";
 
 /* ------------------------------------------------------------------ types */
 
+/** Last persisted message of a group, embedded by GET list/detail. */
+export interface BotGroupLastMessage {
+  id: string;
+  bot_id: string;
+  bot_name: string;
+  text: string;
+  /** Normalized ISO string (backend sends epoch seconds — see parse). */
+  created_at: string;
+}
+
 /** One bot group. */
 export interface BotGroup {
   id: string;
@@ -28,6 +38,13 @@ export interface BotGroup {
   bot_ids: string[];
   chief_bot_id?: string | null;
   created_at: string;
+  /**
+   * undefined = field absent (pre-feature backend) → legacy fallback;
+   * null      = backend computed it: group has no messages (or the
+   *             value came from a non-authoritative response);
+   * object    = last message.
+   */
+  last_message?: BotGroupLastMessage | null;
 }
 
 /** One message in a group conversation. */
@@ -83,11 +100,19 @@ export interface BotRef {
   avatar_color?: string | null;
 }
 
+export type GroupPreviewKind = "text" | "dm" | "photo";
+
 /** Last-message preview for a sidebar group row. */
 export interface GroupPreview {
   groupId: string;
+  /** Display-ready text (normalized per §5) — except kind "photo", where
+   *  the raw text is kept and the row renders a localized label instead. */
   text: string;
+  /** ISO string, already normalized by the parser. */
   created_at: string;
+  kind: GroupPreviewKind;
+  bot_id: string;
+  bot_name: string;
 }
 
 /* ------------------------------------------------------- runtime validation */
@@ -144,6 +169,26 @@ function parsePlanSteps(v: unknown): PlanStep[] | undefined {
     steps.push({ text: entry.text, status });
   }
   return steps.length > 0 ? steps : undefined;
+function epochOrIsoToIso(v: unknown): string {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0)
+    return new Date(v * 1000).toISOString();
+  if (typeof v === "string") return v;
+  return "";
+}
+
+function parseLastMessage(
+  v: unknown,
+): BotGroupLastMessage | null | undefined {
+  if (v === undefined) return undefined;
+  if (!isRecord(v)) return null;
+  if (typeof v.text !== "string") return null;
+  return {
+    id: optString(v.id),
+    bot_id: optString(v.bot_id),
+    bot_name: optString(v.bot_name),
+    text: v.text,
+    created_at: epochOrIsoToIso(v.created_at),
+  };
 }
 
 export function parseGroup(v: unknown): BotGroup {
@@ -154,6 +199,7 @@ export function parseGroup(v: unknown): BotGroup {
     bot_ids: stringList(v.bot_ids),
     chief_bot_id: typeof v.chief_bot_id === "string" ? v.chief_bot_id : null,
     created_at: optString(v.created_at),
+    last_message: parseLastMessage(v.last_message),
   };
 }
 
@@ -562,17 +608,121 @@ export function findMentions(text: string, members: BotRef[]): BotRef[] {
   return out;
 }
 
+/* ------------------------------------------------------- preview mapping */
+
+/** Backend placeholder persisted for an image-only group message. */
+const PHOTO_PLACEHOLDER = "[đính kèm hình ảnh]";
+
 /**
- * Last-message preview for one group. Returns null when the group has no
- * messages or the detail fetch fails — callers render a member-based
- * fallback instead.
+ * Plain-text cleanup shared by normal and DM previews (§5.3): newlines
+ * collapse to single spaces and `**` bold markers are stripped. Nothing
+ * else is stripped and the text is never truncated in JS — the sidebar
+ * CSS ellipsis handles overflow.
  */
-export async function getGroupPreview(groupId: string): Promise<GroupPreview | null> {
+function cleanPreviewText(raw: string): string {
+  return raw
+    .replace(/\r?\n/g, " ")
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Build a display preview from a raw last message. Returns null when
+ * there is nothing displayable (blank text, or a DM marker with no
+ * route) — callers render a member-based fallback instead.
+ */
+function previewFromParts(
+  groupId: string,
+  botId: string,
+  botName: string,
+  text: string,
+  createdAt: string,
+): GroupPreview | null {
+  // Image-only message: keep the raw text; GroupRow renders the
+  // localized sidebar.photoPreview label for kind "photo".
+  if (text.trim() === PHOTO_PLACEHOLDER) {
+    return {
+      groupId,
+      text,
+      created_at: createdAt,
+      kind: "photo",
+      bot_id: botId,
+      bot_name: botName,
+    };
+  }
+  // DM handoff marker — reuse DmHandoffCard's two strip regexes so the
+  // sidebar and the transcript card read identically: drop the
+  // "[dm:<id>]" marker, then the "💬 Private DM (depth N):" prefix, and
+  // take the route from bot_name ("🤖 Coder → Writer").
+  if (botId === "__dm__" || text.startsWith("[dm:")) {
+    const stripped = text
+      .replace(/^\[dm:[^\]]+\]\s*/, "")
+      .replace(/^\s*(?:💬\s*)?Private DM \(depth \d+\):\s*/i, "");
+    const task = cleanPreviewText(stripped);
+    const route = botName.replace(/^🤖\s*/, "").trim();
+    if (!route) return null;
+    return {
+      groupId,
+      text: task ? `${route}: ${task}` : route,
+      created_at: createdAt,
+      kind: "dm",
+      bot_id: botId,
+      bot_name: botName,
+    };
+  }
+  const cleaned = cleanPreviewText(text);
+  if (!cleaned) return null;
+  return {
+    groupId,
+    text: cleaned,
+    created_at: createdAt,
+    kind: "text",
+    bot_id: botId,
+    bot_name: botName,
+  };
+}
+
+/**
+ * Map thuần, không I/O: BotGroup (đã parse) → preview cho sidebar.
+ * Returns null when the group carries no last message (`null` or
+ * `undefined`) or its text normalizes to nothing.
+ */
+export function previewFromGroup(group: BotGroup): GroupPreview | null {
+  const last = group.last_message;
+  if (last === null || last === undefined) return null;
+  return previewFromParts(
+    group.id,
+    last.bot_id,
+    last.bot_name,
+    last.text,
+    last.created_at,
+  );
+}
+
+/**
+ * LEGACY fallback for backends that predate `last_message` (§4.4 of the
+ * preview design). Fetches full detail — never call per-group when the
+ * list response already carries `last_message`. Only invoked when the
+ * field is absent (`undefined`); a present `null` never triggers it.
+ * Removal condition: delete this function and its App.tsx branch once
+ * no pre-feature backend is supported anymore (a release containing
+ * both sides has shipped).
+ */
+export async function getGroupPreviewLegacy(
+  groupId: string,
+): Promise<GroupPreview | null> {
   try {
     const { messages } = await apiGetGroupDetail(groupId);
     if (messages.length === 0) return null;
     const last = messages[messages.length - 1];
-    return { groupId, text: last.text, created_at: last.created_at };
+    return previewFromParts(
+      groupId,
+      last.bot_id,
+      last.bot_name,
+      last.text,
+      last.created_at,
+    );
   } catch {
     return null;
   }

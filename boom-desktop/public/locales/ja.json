@@ -271,7 +271,8 @@
     "deleteBot": "ボットを削除",
     "memberSingular": "メンバー",
     "memberPlural": "メンバー",
-    "templateBots": "スターターボット"
+    "templateBots": "スターターボット",
+    "photoPreview": "📷 写真"
   },
   "group": {
     "active": "アクティブ",

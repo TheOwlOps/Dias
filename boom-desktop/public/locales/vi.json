@@ -271,7 +271,8 @@
     "deleteBot": "Xóa bot",
     "memberSingular": "thành viên",
     "memberPlural": "thành viên",
-    "templateBots": "Bot mẫu"
+    "templateBots": "Bot mẫu",
+    "photoPreview": "📷 Ảnh"
   },
   "group": {
     "active": "đang hoạt động",
