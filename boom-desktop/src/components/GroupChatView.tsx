@@ -689,7 +689,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           : audience.kind === "fanout"
             ? t("group.audienceFanout")
             : null;
-  const mentionsIgnored = audienceHasIgnoredMentions(audience, input, members);
+  // Memoised: without this, audienceHasIgnoredMentions (and its
+  // findMentions scan, in the fan-out branch) re-ran on every render —
+  // including every streamed-frame flush — even when audience/input/
+  // members were unchanged.
+  const mentionsIgnored = useMemo(
+    () => audienceHasIgnoredMentions(audience, input, members),
+    [audience, input, members],
+  );
 
   // The option the textarea points at via aria-activedescendant — same
   // filter + clamp the dropdown itself uses, so they never disagree.
