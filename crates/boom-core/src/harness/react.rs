@@ -933,7 +933,17 @@ fn spawn_subagent_background(
     context: &str,
     deliverable: Option<String>,
 ) -> (ToolCall, String, bool) {
-    let job_id = subagent::register_job(task);
+    // Record the spawning parent on the job record (it persists):
+    // the parent turn's session, plus the requesting bot when this
+    // turn runs inside a bot/group context.
+    let parent_bot_id = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+        .try_with(|c| c.requester_bot_id.clone())
+        .ok();
+    let job_id = subagent::register_job_with_parent(
+        task,
+        Some(shared.config.session_id.clone()),
+        parent_bot_id,
+    );
     let caps = CapturedContexts::capture();
     let shared_bg = shared.clone();
     let task_bg = task.to_string();

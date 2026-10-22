@@ -26,14 +26,21 @@
 //! detached into a tokio task and tracked in the process-wide
 //! [`JobStore`]; the parent gets `{subagent_id, status: "running"}`
 //! immediately and polls with the `subagent_status` / `subagent_result`
-//! / `subagent_list` tools. v1 limits: jobs are IN-MEMORY ONLY (they
-//! die with the process) and there is no steer/resume — a job runs to
-//! its timeout-bounded conclusion or not at all.
+//! / `subagent_list` tools. Job records PERSIST to
+//! `$BOOM_HOME/subjobs.json`: finished jobs (and their result
+//! contracts) stay queryable across server restarts. A job still
+//! `running` when the process dies is marked `interrupted` at the
+//! next boot — background jobs are NEVER resumed after a restart,
+//! and the record says so plainly instead of pretending the work
+//! continued. There is still no steer/cancel — a job runs to its
+//! timeout-bounded conclusion or not at all.
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::tools::{req_str, schema_of, Tool, ToolError};
@@ -534,9 +541,11 @@ pub fn subagent_session_id(parent_session: &str) -> String {
 
 /// How many jobs [`list_jobs`] returns at most (newest first).
 pub const MAX_LISTED_JOBS: usize = 50;
-/// Storage bound: when the registry grows past this, the oldest
-/// FINISHED jobs are pruned on insert (running jobs are kept).
-const MAX_STORED_JOBS: usize = 200;
+/// Storage bound for FINISHED jobs: when more than this many
+/// terminal records accumulate, the oldest are pruned (running jobs
+/// are never pruned). Bounds both the in-memory registry and the
+/// persisted `subjobs.json`.
+const MAX_STORED_FINISHED_JOBS: usize = 200;
 /// Chars of the task kept as the job's human-readable digest.
 const MAX_DIGEST_CHARS: usize = 80;
 
@@ -546,6 +555,11 @@ pub enum JobStatus {
     Running,
     Done,
     Failed,
+    /// The process died while the job was running. Terminal: the job
+    /// was NOT resumed after the restart and never will be — the
+    /// record exists so the parent learns the outcome honestly
+    /// instead of polling a ghost `running` forever.
+    Interrupted,
 }
 
 impl JobStatus {
@@ -554,6 +568,24 @@ impl JobStatus {
             JobStatus::Running => "running",
             JobStatus::Done => "done",
             JobStatus::Failed => "failed",
+            JobStatus::Interrupted => "interrupted",
+        }
+    }
+
+    /// Terminal states: the job will never change again.
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self, JobStatus::Running)
+    }
+
+    /// Parse a persisted status string. Unknown values (written by a
+    /// newer build, or hand-edited) map to `Failed` — terminal, so a
+    /// foreign record can never resurrect as a fake `running`.
+    fn from_record_str(s: &str) -> Self {
+        match s {
+            "running" => JobStatus::Running,
+            "done" => JobStatus::Done,
+            "interrupted" => JobStatus::Interrupted,
+            _ => JobStatus::Failed,
         }
     }
 }
@@ -567,8 +599,17 @@ pub struct SubagentJob {
     pub status: JobStatus,
     /// One-line digest of the task (whitespace-folded, truncated).
     pub task_digest: String,
+    /// The parent turn's session id, when the spawn happened inside
+    /// a session (persisted so a post-restart listing still shows
+    /// which conversation a job belonged to).
+    pub parent_session: Option<String>,
+    /// The bot that spawned the job, when known.
+    pub parent_bot_id: Option<String>,
     /// Unix seconds when the job was registered.
     pub started_at: i64,
+    /// Unix seconds of the last state change (register / finish /
+    /// boot-interrupt marking).
+    pub updated_at: i64,
     /// Unix seconds when the job reached a terminal state.
     pub finished_at: Option<i64>,
     pub result: Option<String>,
@@ -577,16 +618,24 @@ pub struct SubagentJob {
 
 impl SubagentJob {
     /// The status/list wire shape: identity, status, digest, times.
-    /// `finished_at` is omitted while the job is still running.
+    /// `finished_at` is omitted while the job is still running;
+    /// parent fields appear only when known.
     pub fn status_json(&self) -> Value {
         let mut obj = serde_json::json!({
             "subagent_id": self.id,
             "status": self.status.as_str(),
             "task": self.task_digest,
             "started_at": self.started_at,
+            "updated_at": self.updated_at,
         });
         if let Some(finished) = self.finished_at {
             obj["finished_at"] = serde_json::json!(finished);
+        }
+        if let Some(session) = &self.parent_session {
+            obj["parent_session"] = serde_json::json!(session);
+        }
+        if let Some(bot) = &self.parent_bot_id {
+            obj["parent_bot_id"] = serde_json::json!(bot);
         }
         obj
     }
@@ -602,6 +651,72 @@ impl SubagentJob {
             Some(value)
         } else {
             None
+        }
+    }
+}
+
+/// The `error` recorded on a job found still `running` at boot: the
+/// run is gone and will not be resumed — the parent is told exactly
+/// that instead of being left to poll a job that can never finish.
+pub const INTERRUPTED_NOTE: &str = "interrupted: the server restarted while this job was \
+    still running. Background subagent jobs are NOT resumed after a restart, so no \
+    result will ever arrive for this job. Re-run the task if it is still needed.";
+
+/// One job as stored in `$BOOM_HOME/subjobs.json` (a pretty-printed
+/// JSON array of these records). `result` / `error` hold the result
+/// contract JSON exactly as the poll tools serve it, so a finished
+/// job's contract survives a restart byte-for-byte.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobRecord {
+    id: String,
+    #[serde(default)]
+    parent_session: Option<String>,
+    #[serde(default)]
+    parent_bot_id: Option<String>,
+    /// The task digest (one line, capped) — the record keeps the
+    /// excerpt, not the full task text.
+    task: String,
+    status: String,
+    created_at: i64,
+    updated_at: i64,
+    #[serde(default)]
+    finished_at: Option<i64>,
+    #[serde(default)]
+    result: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+impl From<&SubagentJob> for JobRecord {
+    fn from(job: &SubagentJob) -> Self {
+        Self {
+            id: job.id.clone(),
+            parent_session: job.parent_session.clone(),
+            parent_bot_id: job.parent_bot_id.clone(),
+            task: job.task_digest.clone(),
+            status: job.status.as_str().to_string(),
+            created_at: job.started_at,
+            updated_at: job.updated_at,
+            finished_at: job.finished_at,
+            result: job.result.clone(),
+            error: job.error.clone(),
+        }
+    }
+}
+
+impl From<JobRecord> for SubagentJob {
+    fn from(rec: JobRecord) -> Self {
+        Self {
+            id: rec.id,
+            status: JobStatus::from_record_str(&rec.status),
+            task_digest: rec.task,
+            parent_session: rec.parent_session,
+            parent_bot_id: rec.parent_bot_id,
+            started_at: rec.created_at,
+            updated_at: rec.updated_at,
+            finished_at: rec.finished_at,
+            result: rec.result,
+            error: rec.error,
         }
     }
 }
@@ -634,21 +749,94 @@ fn task_digest(task: &str) -> String {
     }
 }
 
+/// Enforce the finished-jobs storage bound: drop the OLDEST
+/// terminal records while more than [`MAX_STORED_FINISHED_JOBS`]
+/// exist. Running jobs are never pruned — dropping one would orphan
+/// a live detached task.
+fn prune_finished(jobs: &mut Vec<SubagentJob>) {
+    loop {
+        let finished = jobs.iter().filter(|j| j.status.is_terminal()).count();
+        if finished <= MAX_STORED_FINISHED_JOBS {
+            return;
+        }
+        match jobs.iter().position(|j| j.status.is_terminal()) {
+            Some(pos) => {
+                jobs.remove(pos);
+            }
+            None => return,
+        }
+    }
+}
+
 /// The job store behind the process-wide registry. A plain struct (not
 /// just free functions over a static) so tests can exercise the store
 /// in isolation without touching global state.
 ///
-/// v1: purely in-memory. Jobs are lost when the process exits; there
-/// is deliberately no persistence, steering, or resume.
+/// With a persistence `path` (the process-wide store), every mutation
+/// rewrites the file while the store mutex is held — single-writer by
+/// construction — via a tmp file + rename, so a crash mid-write
+/// leaves either the old or the new file, never a torn one. Without
+/// a path the store is purely in-memory (unit tests).
 struct JobStore {
     jobs: Mutex<Vec<SubagentJob>>,
+    path: Option<PathBuf>,
 }
 
 impl JobStore {
     const fn new() -> Self {
         Self {
             jobs: Mutex::new(Vec::new()),
+            path: None,
         }
+    }
+
+    /// Load the store from `path` (a missing or corrupt file yields
+    /// an empty store — the registry must never brick a boot).
+    /// Records found in `running` state belong to a process that
+    /// died mid-job: they are marked `interrupted` (terminal, with
+    /// [`INTERRUPTED_NOTE`] as the error) and the file is rewritten,
+    /// so the next boot sees the truth too. The jobs themselves are
+    /// NEVER resumed — the detached tasks died with the old process.
+    fn load_from(path: PathBuf) -> Self {
+        let jobs: Vec<SubagentJob> = match std::fs::read_to_string(&path) {
+            Ok(body) => match serde_json::from_str::<Vec<JobRecord>>(&body) {
+                Ok(records) => records.into_iter().map(SubagentJob::from).collect(),
+                Err(e) => {
+                    eprintln!(
+                        "[subagent-jobs] ignoring corrupt job store at {}: {e}",
+                        path.display()
+                    );
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        let now = now_secs();
+        let mut jobs = jobs;
+        let mut marked = false;
+        for job in jobs.iter_mut() {
+            if job.status == JobStatus::Running {
+                job.status = JobStatus::Interrupted;
+                job.finished_at = Some(now);
+                job.updated_at = now;
+                job.error = Some(INTERRUPTED_NOTE.to_string());
+                marked = true;
+            }
+        }
+        let store = Self {
+            jobs: Mutex::new(jobs),
+            path: Some(path),
+        };
+        // Persist the boot-time truth (interrupt markings + pruning)
+        // so the file itself no longer claims dead jobs are running.
+        let mut guard = store.lock();
+        let len_before = guard.len();
+        prune_finished(&mut guard);
+        if marked || guard.len() != len_before {
+            store.persist_locked(&guard);
+        }
+        drop(guard);
+        store
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<SubagentJob>> {
@@ -657,28 +845,67 @@ impl JobStore {
         self.jobs.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Rewrite the persistence file from `jobs`. The caller must
+    /// hold the store lock (hence the name): the mutex is the
+    /// single-writer discipline, and the tmp + rename swap keeps the
+    /// on-disk file whole even if the process dies mid-write.
+    /// Failures are logged, never fatal — a full disk must not wedge
+    /// the live registry.
+    fn persist_locked(&self, jobs: &[SubagentJob]) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let records: Vec<JobRecord> = jobs.iter().map(JobRecord::from).collect();
+        let body = match serde_json::to_string_pretty(&records) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[subagent-jobs] cannot encode job store: {e}");
+                return;
+            }
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, &body) {
+            eprintln!("[subagent-jobs] cannot write {}: {e}", tmp.display());
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            eprintln!("[subagent-jobs] cannot replace {}: {e}", path.display());
+        }
+    }
+
     /// Register a fresh Running job for `task`; returns its id.
     fn insert(&self, task: &str) -> String {
+        self.insert_with_parent(task, None, None)
+    }
+
+    /// Register a fresh Running job, recording the spawning parent
+    /// (session / bot) when known; returns its id.
+    fn insert_with_parent(
+        &self,
+        task: &str,
+        parent_session: Option<String>,
+        parent_bot_id: Option<String>,
+    ) -> String {
         let id = new_job_id();
+        let now = now_secs();
         let mut jobs = self.lock();
-        // Prune the oldest finished jobs once past the storage bound.
-        while jobs.len() >= MAX_STORED_JOBS {
-            match jobs.iter().position(|j| j.status != JobStatus::Running) {
-                Some(pos) => {
-                    jobs.remove(pos);
-                }
-                None => break,
-            }
-        }
         jobs.push(SubagentJob {
             id: id.clone(),
             status: JobStatus::Running,
             task_digest: task_digest(task),
-            started_at: now_secs(),
+            parent_session,
+            parent_bot_id,
+            started_at: now,
+            updated_at: now,
             finished_at: None,
             result: None,
             error: None,
         });
+        prune_finished(&mut jobs);
+        self.persist_locked(&jobs);
         id
     }
 
@@ -689,18 +916,26 @@ impl JobStore {
     /// Unknown ids are ignored (the job may have been pruned).
     fn finish(&self, id: &str, summary: String, is_error: bool) {
         let mut jobs = self.lock();
+        let mut changed = false;
         if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
             job.status = if is_error {
                 JobStatus::Failed
             } else {
                 JobStatus::Done
             };
-            job.finished_at = Some(now_secs());
+            let now = now_secs();
+            job.finished_at = Some(now);
+            job.updated_at = now;
             if is_error {
                 job.error = Some(summary);
             } else {
                 job.result = Some(summary);
             }
+            changed = true;
+        }
+        if changed {
+            prune_finished(&mut jobs);
+            self.persist_locked(&jobs);
         }
     }
 
@@ -719,28 +954,50 @@ impl JobStore {
     }
 }
 
-static JOB_STORE: JobStore = JobStore::new();
+static JOB_STORE: OnceLock<JobStore> = OnceLock::new();
+
+/// Where the process-wide job store persists its records.
+fn subjobs_path() -> PathBuf {
+    crate::server::state::boom_home_dir().join("subjobs.json")
+}
+
+/// The process-wide job store, loaded from disk on first use: jobs
+/// finished before a restart are still here; jobs that were running
+/// come back `interrupted` (see [`JobStore::load_from`]).
+fn global_store() -> &'static JobStore {
+    JOB_STORE.get_or_init(|| JobStore::load_from(subjobs_path()))
+}
 
 /// Register a background job (status `running`) and return its id.
 /// Called by the ReAct loop when `spawn_subagent` runs with
 /// `background: true`.
 pub fn register_job(task: &str) -> String {
-    JOB_STORE.insert(task)
+    global_store().insert(task)
+}
+
+/// Register a background job, recording the spawning parent's
+/// session / bot id when known.
+pub fn register_job_with_parent(
+    task: &str,
+    parent_session: Option<String>,
+    parent_bot_id: Option<String>,
+) -> String {
+    global_store().insert_with_parent(task, parent_session, parent_bot_id)
 }
 
 /// Record the terminal outcome of a background job.
 pub fn finish_job(id: &str, summary: String, is_error: bool) {
-    JOB_STORE.finish(id, summary, is_error)
+    global_store().finish(id, summary, is_error)
 }
 
 /// Snapshot of one job, if it exists.
 pub fn job_snapshot(id: &str) -> Option<SubagentJob> {
-    JOB_STORE.get(id)
+    global_store().get(id)
 }
 
 /// Recent jobs, newest first (at most [`MAX_LISTED_JOBS`]).
 pub fn list_jobs() -> Vec<SubagentJob> {
-    JOB_STORE.list()
+    global_store().list()
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +1034,10 @@ impl Tool for SpawnSubagent {
          Max nesting depth 2; each subagent times out after 120s. \
          With `background: true` the call returns immediately with {subagent_id, status: \"running\"} \
          and the subagent works detached — poll `subagent_status` and fetch the same \
-         contract with `subagent_result` (or rediscover the id via `subagent_list`). Default is blocking."
+         contract with `subagent_result` (or rediscover the id via `subagent_list`). \
+         Finished background jobs are persisted, so their contracts stay fetchable after \
+         a server restart; a job still running when the server stops comes back as \
+         \"interrupted\" and is NOT resumed. Default is blocking."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -841,7 +1101,8 @@ impl Tool for SubagentStatus {
     }
     fn description(&self) -> &str {
         "Check one background subagent job (started with spawn_subagent background=true): \
-         its status — running, done or failed — plus start/finish timestamps. \
+         its status — running, done, failed or interrupted (server restarted mid-job; \
+         never resumed) — plus start/finish timestamps. \
          Once the job has finished, the result contract is included under `report`. \
          Cheap: poll this instead of blocking. Use subagent_result for the full outcome."
     }
@@ -876,7 +1137,9 @@ impl Tool for SubagentResult {
     }
     fn description(&self) -> &str {
         "Fetch the outcome of a background subagent job: {status: \"running\"} while it is \
-         still working; once finished, the subagent's result contract under `report` \
+         still working; {status: \"interrupted\"} (with the reason in `error`) when the \
+         server restarted mid-job — such jobs are never resumed. Once finished, the \
+         subagent's result contract under `report` \
          ({status, summary, evidence: [{claim, verified}], errors}) — the same contract a \
          blocking spawn_subagent returns. `verified` is true/false only for local-path \
          evidence claims the harness checked on disk; null means unchecked. The raw \
@@ -1226,6 +1489,160 @@ mod tests {
         // Newest first: the last inserted job leads the list.
         assert_eq!(listed[0].id, *ids.last().unwrap());
         assert_eq!(listed[MAX_LISTED_JOBS - 1].id, ids[ids.len() - MAX_LISTED_JOBS]);
+    }
+
+    /// A unique temp subjobs.json path for one persistence test.
+    fn temp_subjobs_path(tag: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!("boom_subjobs_{}_{}", tag, uuid::Uuid::new_v4().simple()))
+            .join("subjobs.json")
+    }
+
+    #[test]
+    fn job_store_persists_finished_jobs_across_restart() {
+        let path = temp_subjobs_path("roundtrip");
+        let contract = build_subagent_report(
+            "done\n```json\n{\"status\": \"completed\", \"summary\": \"persisted result\", \
+             \"evidence\": [], \"errors\": []}\n```",
+            true,
+            false,
+        )
+        .to_wire();
+        let id = {
+            let store = JobStore::load_from(path.clone());
+            let id = store.insert_with_parent(
+                "A persistence probe task that will finish",
+                Some("session_parent_1".to_string()),
+                Some("bot_parent_1".to_string()),
+            );
+            // The create was persisted immediately: the record is on
+            // disk while the job is still running.
+            let on_disk = std::fs::read_to_string(&path).unwrap();
+            assert!(on_disk.contains(&id), "disk: {on_disk}");
+            assert!(on_disk.contains("\"status\": \"running\""), "disk: {on_disk}");
+            store.finish(&id, contract.clone(), false);
+            id
+            // Store dropped here — the "process" ends.
+        };
+        // Simulated restart: a fresh store over the same file.
+        let store = JobStore::load_from(path.clone());
+        let job = store.get(&id).expect("finished job must survive restart");
+        assert_eq!(job.status, JobStatus::Done);
+        assert_eq!(job.result.as_deref(), Some(contract.as_str()));
+        assert_eq!(job.parent_session.as_deref(), Some("session_parent_1"));
+        assert_eq!(job.parent_bot_id.as_deref(), Some("bot_parent_1"));
+        assert!(job.finished_at.is_some());
+        assert!(job.updated_at >= job.started_at);
+        assert!(store.list().iter().any(|j| j.id == id));
+        // The result contract is retrievable through the same
+        // accessor the poll tools use (`SubagentJob::report_json`).
+        let report = job.report_json().expect("contract must parse after reload");
+        assert_eq!(report["status"], "completed");
+        assert_eq!(report["summary"], "persisted result");
+        // The tmp file never lingers after the atomic rename.
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn job_store_marks_running_jobs_interrupted_at_boot() {
+        let path = temp_subjobs_path("interrupted");
+        let (running_id, done_id) = {
+            let store = JobStore::load_from(path.clone());
+            let running = store.insert("A job that will be mid-flight at shutdown");
+            let done = store.insert("A job that finished before the shutdown");
+            store.finish(&done, "wrapped up".to_string(), false);
+            (running, done)
+            // Dropped with `running` still Running on disk.
+        };
+        let store = JobStore::load_from(path.clone());
+        let interrupted = store.get(&running_id).unwrap();
+        assert_eq!(interrupted.status, JobStatus::Interrupted);
+        assert!(interrupted.finished_at.is_some());
+        let note = interrupted.error.as_deref().unwrap_or("");
+        assert!(note.contains("restarted"), "note: {note}");
+        assert!(note.contains("NOT resumed"), "note: {note}");
+        assert!(interrupted.result.is_none());
+        // An interrupted job is terminal and exposes no fake contract.
+        assert!(interrupted.report_json().is_none());
+        // The finished job is untouched by the marking.
+        let done = store.get(&done_id).unwrap();
+        assert_eq!(done.status, JobStatus::Done);
+        assert_eq!(done.result.as_deref(), Some("wrapped up"));
+        // A second boot is a no-op for the terminal record (the
+        // marking was itself persisted): same finish time.
+        let boot_mark = interrupted.finished_at;
+        drop(store);
+        let store = JobStore::load_from(path.clone());
+        let again = store.get(&running_id).unwrap();
+        assert_eq!(again.status, JobStatus::Interrupted);
+        assert_eq!(again.finished_at, boot_mark);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn job_store_prunes_oldest_finished_past_cap() {
+        let path = temp_subjobs_path("prune");
+        let store = JobStore::load_from(path.clone());
+        let total = MAX_STORED_FINISHED_JOBS + 5;
+        let mut ids = Vec::new();
+        for i in 0..total {
+            let id = store.insert(&format!("Finished probe job number {i} for the prune test"));
+            store.finish(&id, format!("result {i}"), false);
+            ids.push(id);
+        }
+        // One running job on top: never a prune victim.
+        let running_id = store.insert("A still-running probe job for the prune test");
+
+        let (finished_count, total_count) = {
+            let jobs = store.lock();
+            (
+                jobs.iter().filter(|j| j.status.is_terminal()).count(),
+                jobs.len(),
+            )
+        };
+        assert_eq!(finished_count, MAX_STORED_FINISHED_JOBS);
+        assert_eq!(total_count, MAX_STORED_FINISHED_JOBS + 1);
+        // The five oldest finished jobs were pruned; the rest remain.
+        for pruned in &ids[..5] {
+            assert!(store.get(pruned).is_none(), "oldest should be pruned: {pruned}");
+        }
+        for kept in &ids[5..] {
+            assert!(store.get(kept).is_some(), "should be kept: {kept}");
+        }
+        assert_eq!(store.get(&running_id).unwrap().status, JobStatus::Running);
+
+        // The cap holds on disk too: a reload sees the same finished
+        // set (and honestly marks the still-running job interrupted).
+        let reloaded = JobStore::load_from(path.clone());
+        let done_on_disk = reloaded
+            .lock()
+            .iter()
+            .filter(|j| j.status == JobStatus::Done)
+            .count();
+        assert_eq!(done_on_disk, MAX_STORED_FINISHED_JOBS);
+        assert_eq!(
+            reloaded.get(&running_id).unwrap().status,
+            JobStatus::Interrupted
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn job_store_load_tolerates_corrupt_file() {
+        let path = temp_subjobs_path("corrupt");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ this is not a job store").unwrap();
+        let store = JobStore::load_from(path.clone());
+        assert!(store.list().is_empty());
+        // The store still works, and the next write heals the file.
+        let id = store.insert("A probe job after a corrupt store file");
+        store.finish(&id, "recovered".to_string(), false);
+        let reloaded = JobStore::load_from(path.clone());
+        let job = reloaded.get(&id).unwrap();
+        assert_eq!(job.status, JobStatus::Done);
+        assert_eq!(job.result.as_deref(), Some("recovered"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
