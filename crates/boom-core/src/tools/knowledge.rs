@@ -278,22 +278,58 @@ pub(crate) fn pdf_to_text(bytes: &[u8]) -> Result<String, ToolError> {
             ToolError::Other(format!("PDF could not be read: {msg}"))
         }
     })?;
-    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    let page_map = doc.get_pages();
+    let pages: Vec<u32> = page_map.keys().copied().collect();
     if pages.is_empty() {
         return Err(ToolError::Other("PDF has no pages".to_string()));
     }
-    let chunks = doc.extract_text_chunks_with_limit(&pages, MAX_PDF_PAGE_CONTENT_BYTES);
+    // If any page's fonts carry a ToUnicode CMap (the Type0/CID
+    // regime `create_pdf` embeds for non-WinAnsi text), lopdf's
+    // extractor garbles the whole document — it does not apply
+    // ToUnicode at all. Such documents are extracted page by page
+    // through the CMaps instead (extract_text_chunks also returns
+    // unlabelled fragments, so the two paths cannot be mixed per
+    // page). Documents without any ToUnicode font keep lopdf's
+    // extraction, unchanged.
+    let page_font_maps: Vec<Option<PdfFontMaps>> = pages
+        .iter()
+        .map(|no| page_map.get(no).and_then(|oid| resolve_page_font_maps(&doc, *oid)))
+        .collect();
+    let cid_regime = page_font_maps
+        .iter()
+        .flatten()
+        .any(|m| m.values().any(|v| v.is_some()));
     let mut page_texts: Vec<String> = Vec::new();
     let mut failed_pages = 0usize;
-    for chunk in chunks {
-        match chunk {
-            Ok(t) => {
-                let t = t.trim();
-                if !t.is_empty() {
-                    page_texts.push(t.to_string());
+    if cid_regime {
+        for (i, page_no) in pages.iter().enumerate() {
+            match (page_map.get(page_no), &page_font_maps[i]) {
+                (Some(oid), Some(maps)) => {
+                    match extract_page_with_font_maps(&doc, *oid, maps) {
+                        Some(t) => {
+                            let t = t.trim();
+                            if !t.is_empty() {
+                                page_texts.push(t.to_string());
+                            }
+                        }
+                        None => failed_pages += 1,
+                    }
                 }
+                _ => failed_pages += 1,
             }
-            Err(_) => failed_pages += 1,
+        }
+    } else {
+        let chunks = doc.extract_text_chunks_with_limit(&pages, MAX_PDF_PAGE_CONTENT_BYTES);
+        for chunk in chunks {
+            match chunk {
+                Ok(t) => {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        page_texts.push(t.to_string());
+                    }
+                }
+                Err(_) => failed_pages += 1,
+            }
         }
     }
     if page_texts.is_empty() {
@@ -314,6 +350,412 @@ pub(crate) fn pdf_to_text(bytes: &[u8]) -> Result<String, ToolError> {
         ));
     }
     Ok(page_texts.join("\n\n"))
+}
+
+/// One lexical token of a PDF content stream or CMap. String
+/// operands arrive already decoded to raw bytes (literal-string
+/// escapes resolved, hex strings unpacked).
+enum PdfTok {
+    Name(Vec<u8>),
+    Num,
+    Str(Vec<u8>),
+    Word(Vec<u8>),
+    LBracket,
+    RBracket,
+}
+
+fn pdf_is_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        0 | 9 | 10 | 12 | 13 | 32 | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/'
+            | b'%'
+    )
+}
+
+/// Tokenize PDF stream bytes just far enough for text-showing
+/// operators and CMap tables. Malformed tails degrade to fewer
+/// tokens instead of an error — extraction is best-effort.
+fn pdf_tokens(data: &[u8]) -> Vec<PdfTok> {
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    let n = data.len();
+    while i < n {
+        let b = data[i];
+        if matches!(b, 0 | 9 | 10 | 12 | 13 | 32) {
+            i += 1;
+            continue;
+        }
+        if b == b'%' {
+            while i < n && data[i] != b'\n' && data[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' {
+            let start = i + 1;
+            let mut j = start;
+            while j < n && !pdf_is_delimiter(data[j]) {
+                j += 1;
+            }
+            toks.push(PdfTok::Name(data[start..j].to_vec()));
+            i = j;
+            continue;
+        }
+        if b == b'(' {
+            // Literal string: balanced nested parens, backslash
+            // escapes (named, octal, line continuation).
+            let mut out: Vec<u8> = Vec::new();
+            let mut depth = 1usize;
+            i += 1;
+            while i < n && depth > 0 {
+                let c = data[i];
+                i += 1;
+                match c {
+                    b'\\' => {
+                        if i >= n {
+                            break;
+                        }
+                        let e = data[i];
+                        i += 1;
+                        match e {
+                            b'n' => out.push(b'\n'),
+                            b'r' => out.push(b'\r'),
+                            b't' => out.push(b'\t'),
+                            b'b' => out.push(8),
+                            b'f' => out.push(12),
+                            b'(' | b')' | b'\\' => out.push(e),
+                            b'\n' => {}
+                            b'\r' => {
+                                if i < n && data[i] == b'\n' {
+                                    i += 1;
+                                }
+                            }
+                            b'0'..=b'7' => {
+                                let mut v = (e - b'0') as u32;
+                                for _ in 0..2 {
+                                    if i < n && (b'0'..=b'7').contains(&data[i]) {
+                                        v = v * 8 + (data[i] - b'0') as u32;
+                                        i += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                out.push(v as u8);
+                            }
+                            _ => out.push(e),
+                        }
+                    }
+                    b'(' => {
+                        depth += 1;
+                        out.push(c);
+                    }
+                    b')' => {
+                        depth -= 1;
+                        if depth > 0 {
+                            out.push(c);
+                        }
+                    }
+                    _ => out.push(c),
+                }
+            }
+            toks.push(PdfTok::Str(out));
+            continue;
+        }
+        if b == b'<' {
+            if i + 1 < n && data[i + 1] == b'<' {
+                toks.push(PdfTok::Word(b"<<".to_vec()));
+                i += 2;
+                continue;
+            }
+            let mut digits: Vec<u8> = Vec::new();
+            i += 1;
+            while i < n && data[i] != b'>' {
+                if data[i].is_ascii_hexdigit() {
+                    digits.push(data[i]);
+                }
+                i += 1;
+            }
+            i += 1; // consume '>' (or run off the end)
+            if digits.len() % 2 == 1 {
+                digits.push(b'0');
+            }
+            let mut out = Vec::with_capacity(digits.len() / 2);
+            for pair in digits.chunks_exact(2) {
+                let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
+                let lo = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
+                out.push(hi * 16 + lo);
+            }
+            toks.push(PdfTok::Str(out));
+            continue;
+        }
+        if b == b'>' && i + 1 < n && data[i + 1] == b'>' {
+            toks.push(PdfTok::Word(b">>".to_vec()));
+            i += 2;
+            continue;
+        }
+        if b == b'[' {
+            toks.push(PdfTok::LBracket);
+            i += 1;
+            continue;
+        }
+        if b == b']' {
+            toks.push(PdfTok::RBracket);
+            i += 1;
+            continue;
+        }
+        // A run of regular characters: a number or an operator word.
+        let start = i;
+        while i < n && !pdf_is_delimiter(data[i]) {
+            i += 1;
+        }
+        if i == start {
+            i += 1; // stray delimiter like '{' — skip it
+            continue;
+        }
+        let word = &data[start..i];
+        let is_num = {
+            let s = String::from_utf8_lossy(word);
+            !s.is_empty() && s.parse::<f64>().is_ok()
+        };
+        if is_num {
+            toks.push(PdfTok::Num);
+        } else {
+            toks.push(PdfTok::Word(word.to_vec()));
+        }
+    }
+    toks
+}
+
+/// Big-endian value of a CMap source code (1–4 bytes).
+fn cmap_code(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0u32, |acc, b| (acc << 8) | *b as u32)
+}
+
+/// ToUnicode destinations are UTF-16BE code units.
+fn utf16be_string(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|p| u16::from_be_bytes([p[0], p[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Parse a ToUnicode CMap stream into code → Unicode text,
+/// covering bfchar pairs and bfrange triples (single-destination
+/// and array forms).
+fn parse_tounicode_cmap(data: &[u8]) -> std::collections::HashMap<u32, String> {
+    let toks = pdf_tokens(data);
+    let mut map = std::collections::HashMap::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        let is_word = |t: &PdfTok, w: &[u8]| matches!(t, PdfTok::Word(x) if x == w);
+        if is_word(&toks[i], b"beginbfchar") {
+            i += 1;
+            while i + 1 < toks.len() && !is_word(&toks[i], b"endbfchar") {
+                if let (PdfTok::Str(src), PdfTok::Str(dst)) = (&toks[i], &toks[i + 1]) {
+                    map.insert(cmap_code(src), utf16be_string(dst));
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if is_word(&toks[i], b"beginbfrange") {
+            i += 1;
+            while i < toks.len() && !is_word(&toks[i], b"endbfrange") {
+                let (Some(PdfTok::Str(lo)), Some(PdfTok::Str(hi))) =
+                    (toks.get(i), toks.get(i + 1))
+                else {
+                    break;
+                };
+                let lo = lo.clone();
+                let hi = hi.clone();
+                let lo_c = cmap_code(&lo);
+                let hi_c = cmap_code(&hi);
+                match toks.get(i + 2) {
+                    Some(PdfTok::Str(dst)) => {
+                        let mut units: Vec<u16> = dst
+                            .chunks_exact(2)
+                            .map(|p| u16::from_be_bytes([p[0], p[1]]))
+                            .collect();
+                        let mut code = lo_c;
+                        loop {
+                            map.insert(code, String::from_utf16_lossy(&units));
+                            if code >= hi_c {
+                                break;
+                            }
+                            code += 1;
+                            if let Some(last) = units.last_mut() {
+                                *last = last.wrapping_add(1);
+                            }
+                        }
+                        i += 3;
+                    }
+                    Some(PdfTok::LBracket) => {
+                        let mut code = lo_c;
+                        let mut j = i + 3;
+                        while j < toks.len() {
+                            match &toks[j] {
+                                PdfTok::Str(dst) => {
+                                    map.insert(code, utf16be_string(dst));
+                                    code += 1;
+                                    j += 1;
+                                }
+                                PdfTok::RBracket => {
+                                    j += 1;
+                                    break;
+                                }
+                                _ => j += 1,
+                            }
+                        }
+                        i = j;
+                    }
+                    _ => break,
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    map
+}
+
+fn pdf_resolve_dict<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a lopdf::Dictionary> {
+    match obj {
+        lopdf::Object::Dictionary(d) => Some(d),
+        lopdf::Object::Reference(id) => doc.get_dictionary(*id).ok(),
+        _ => None,
+    }
+}
+
+/// A page's font resources resolved to their ToUnicode CMaps:
+/// font resource name → parsed CMap (`None` for fonts without
+/// one, whose showed strings decode byte-per-char).
+type PdfFontMaps =
+    std::collections::HashMap<Vec<u8>, Option<std::collections::HashMap<u32, String>>>;
+
+/// Resolve a page's fonts to their ToUnicode CMaps; `None` when
+/// the page exposes no fonts at all. Uses lopdf's `get_page_fonts`,
+/// which follows inherited resources and references — a page's
+/// own dictionary often carries neither (lopdf's writer puts
+/// `/Resources` on the Pages root).
+fn resolve_page_font_maps(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> Option<PdfFontMaps> {
+    let fonts = doc.get_page_fonts(page_id).ok()?;
+    if fonts.is_empty() {
+        return None;
+    }
+    let mut font_maps: PdfFontMaps = std::collections::HashMap::new();
+    for (name, fdict) in fonts.iter() {
+        let mut parsed = None;
+        {
+            if let Ok(tu) = fdict.get(b"ToUnicode") {
+                let stream = match tu {
+                    lopdf::Object::Stream(s) => Some(s.clone()),
+                    lopdf::Object::Reference(id) => match doc.get_object(*id) {
+                        Ok(lopdf::Object::Stream(s)) => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(stream) = stream {
+                    if let Ok(data) =
+                        stream.decompressed_content_with_limit(MAX_PDF_PAGE_CONTENT_BYTES)
+                    {
+                        let m = parse_tounicode_cmap(&data);
+                        if !m.is_empty() {
+                            parsed = Some(m);
+                        }
+                    }
+                }
+            }
+        }
+        font_maps.insert(name.clone(), parsed);
+    }
+    Some(font_maps)
+}
+
+/// Extract a page's text by walking its content stream: showed
+/// strings in CMap-carrying fonts decode as 2-byte codes looked
+/// up in the ToUnicode map; strings in unmapped fonts decode
+/// byte-per-char (the ASCII/WinAnsi range). Line structure comes
+/// from the text-positioning operators — approximate, in stream
+/// order, like every plain-text PDF extraction.
+fn extract_page_with_font_maps(
+    doc: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+    font_maps: &PdfFontMaps,
+) -> Option<String> {
+    let content = doc
+        .get_page_content_with_limit(page_id, MAX_PDF_PAGE_CONTENT_BYTES)
+        .ok()?;
+    let toks = pdf_tokens(&content);
+    let mut out = String::new();
+    let mut cur_font: Option<Vec<u8>> = None;
+    let mut pending: Vec<PdfTok> = Vec::new();
+    let mut show = |bytes: &[u8],
+                    cur_font: &Option<Vec<u8>>,
+                    font_maps: &std::collections::HashMap<
+                        Vec<u8>,
+                        Option<std::collections::HashMap<u32, String>>,
+                    >,
+                    out: &mut String| {
+        match cur_font.as_ref().and_then(|f| font_maps.get(f)) {
+            Some(Some(map)) => {
+                for pair in bytes.chunks_exact(2) {
+                    let code = u16::from_be_bytes([pair[0], pair[1]]) as u32;
+                    if let Some(s) = map.get(&code) {
+                        out.push_str(s);
+                    }
+                }
+            }
+            _ => {
+                for b in bytes {
+                    out.push(*b as char);
+                }
+            }
+        }
+    };
+    for tok in toks {
+        match tok {
+            PdfTok::Word(op) => {
+                match op.as_slice() {
+                    b"Tf" => {
+                        if let Some(PdfTok::Name(n)) =
+                            pending.iter().find(|t| matches!(t, PdfTok::Name(_)))
+                        {
+                            cur_font = Some(n.clone());
+                        }
+                    }
+                    b"Tj" | b"'" | b"\"" => {
+                        if op.as_slice() != b"Tj" {
+                            out.push('\n');
+                        }
+                        if let Some(PdfTok::Str(s)) =
+                            pending.iter().rev().find(|t| matches!(t, PdfTok::Str(_)))
+                        {
+                            show(s, &cur_font, &font_maps, &mut out);
+                        }
+                        out.push('\n');
+                    }
+                    b"TJ" => {
+                        for t in &pending {
+                            if let PdfTok::Str(s) = t {
+                                show(s, &cur_font, &font_maps, &mut out);
+                            }
+                        }
+                        out.push('\n');
+                    }
+                    b"Td" | b"TD" | b"T*" | b"ET" => out.push('\n'),
+                    _ => {}
+                }
+                pending.clear();
+            }
+            other => pending.push(other),
+        }
+    }
+    Some(out)
 }
 
 fn xml_to_text(xml: &str) -> String {
