@@ -1551,3 +1551,84 @@ fn summarize_tool_args_picks_the_informative_field() {
     assert_eq!(summarize_tool_args(&json!({"count": 3})), None);
     assert_eq!(summarize_tool_args(&json!({})), None);
 }
+
+// -- parallel tool calls keep the turn's task-local contexts --------
+
+struct NoFactory;
+
+#[async_trait]
+impl crate::groups::bot_factory::BotFactoryExecutor for NoFactory {
+    async fn create_bot(
+        &self,
+        _ctx: &crate::groups::bot_factory::BotFactoryContext,
+        _req: &crate::groups::bot_factory::CreateBotRequest,
+    ) -> Result<crate::groups::bot_factory::CreatedBot, String> {
+        Err("not available in tests".to_string())
+    }
+}
+
+/// Executor that reports the bot-factory identity it can see, so the
+/// test can tell whether the turn's context actually reached a tool.
+struct ContextProbe;
+
+#[async_trait]
+impl ToolExecutor for ContextProbe {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        let seen = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+            .try_with(|c| c.requester_bot_id.clone())
+            .unwrap_or_else(|_| "<none>".to_string());
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output: format!("identity={seen}"),
+            is_error: false,
+        })
+    }
+}
+
+/// Regression: when one assistant message carries 2+ tool calls, the
+/// calls run in spawned JoinSet tasks — and task-locals do NOT cross
+/// spawn boundaries. Before the fix, identity-sensitive tools in such
+/// turns silently lost the bot's identity (browser_* fell back to the
+/// shared "default" context; remember_fact/goal_* had no bot at all).
+/// Both parallel calls must observe the scoped identity.
+#[tokio::test]
+async fn parallel_tool_calls_keep_bot_factory_context() {
+    let ctx = crate::groups::bot_factory::BotFactoryContext {
+        executor: Arc::new(NoFactory),
+        group_id: None,
+        requester_bot_id: "bot-probe".to_string(),
+        requester_bot_name: "Probe".to_string(),
+    };
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp(
+                "",
+                vec![
+                    tc("c1", "probe_a", json!({})),
+                    tc("c2", "probe_b", json!({})),
+                ],
+            ),
+            resp("done", vec![]),
+        ]),
+        Arc::new(ContextProbe),
+        HarnessConfig::default(),
+        vec![schema("probe_a"), schema("probe_b")],
+    );
+    let r = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+        .scope(ctx, async { h.run_turn("go").await })
+        .await
+        .unwrap();
+    assert!(r.success);
+    let tool_msgs: Vec<&str> = h
+        .messages()
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(tool_msgs.len(), 2, "both parallel calls ran: {tool_msgs:?}");
+    assert!(
+        tool_msgs.iter().all(|c| *c == "identity=bot-probe"),
+        "parallel tool calls must see the turn's bot identity, got {tool_msgs:?}"
+    );
+}

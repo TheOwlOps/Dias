@@ -871,6 +871,7 @@ async fn run_subagent_turn(
 /// freshly-built contexts inside the new boundary; here the parent
 /// turn's live values are cloned out via `try_with` and re-scoped
 /// around the detached run.
+#[derive(Clone)]
 struct CapturedContexts {
     plan: Option<crate::tools::plan::PlanContext>,
     research: Option<Arc<crate::tools::research::ResearchLlmFactory>>,
@@ -898,12 +899,13 @@ impl CapturedContexts {
     }
 
     /// Run `fut` with every captured context re-scoped around it.
-    async fn scope_around<F>(self, fut: F) -> (String, bool)
+    async fn scope_around<F>(self, fut: F) -> F::Output
     where
-        F: std::future::Future<Output = (String, bool)> + Send,
+        F: std::future::Future + Send,
+        F::Output: Send,
     {
         let mut boxed: std::pin::Pin<
-            Box<dyn std::future::Future<Output = (String, bool)> + Send>,
+            Box<dyn std::future::Future<Output = F::Output> + Send>,
         > = Box::pin(fut);
         if let Some(ctx) = self.plan {
             boxed = Box::pin(crate::tools::plan::PLAN_CONTEXT.scope(ctx, boxed));
@@ -1051,11 +1053,26 @@ async fn execute_calls(
         return out;
     }
 
+    // Parallel execution crosses a spawn boundary per call, and
+    // task-locals do not propagate into spawned tasks: without
+    // re-scoping, identity-sensitive tools in a multi-call turn
+    // silently lost the turn's contexts (browser_* fell back to the
+    // shared "default" bot, remember_fact/goal_* had no identity,
+    // deep_research lost its LLM). Snapshot the contexts once and
+    // re-scope them inside every spawned task — the same treatment
+    // background subagents already get.
+    let caps = CapturedContexts::capture();
     let mut set: JoinSet<(usize, (ToolCall, String, bool))> = JoinSet::new();
     for (i, pc) in parsed_calls.iter().enumerate() {
         let shared = shared.clone();
         let pc = pc.clone();
-        set.spawn(async move { (i, execute_one(&shared, &pc).await) });
+        let caps = caps.clone();
+        set.spawn(async move {
+            let outcome = caps
+                .scope_around(async move { execute_one(&shared, &pc).await })
+                .await;
+            (i, outcome)
+        });
     }
     let mut ordered: Vec<Option<(ToolCall, String, bool)>> =
         (0..parsed_calls.len()).map(|_| None).collect();
