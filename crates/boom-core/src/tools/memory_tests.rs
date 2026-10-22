@@ -184,3 +184,93 @@ fn rejects_empty_and_overlong_facts() {
     assert!(add_fact_at(&path, "bot_y", &"x".repeat(MAX_FACT_CHARS + 1)).is_err());
     let _ = std::fs::remove_file(&path);
 }
+
+// -- batch extraction store (post-compact memory promotion) ----------
+
+#[test]
+fn extracted_facts_skip_exact_folded_and_whitespace_duplicates() {
+    let path = temp_path("extract-exact");
+    let _ = std::fs::remove_file(&path);
+    add_fact_at(&path, "bot_a", "Người dùng thích cà phê đen").unwrap();
+    let stored = add_extracted_facts_at(
+        &path,
+        "bot_a",
+        &[
+            "Người dùng thích cà phê đen".to_string(), // exact
+            "nguoi dung thich ca phe den".to_string(), // diacritic-folded exact
+            "Người dùng thích   cà phê đen".to_string(), // whitespace variant
+            "Người dùng đang xây dự án Boom".to_string(), // genuinely new
+        ],
+        5,
+    );
+    assert_eq!(stored, 1);
+    let facts = facts_at(&path, "bot_a");
+    assert_eq!(facts.len(), 2);
+    assert!(facts.iter().any(|f| f.text.contains("Boom")));
+    // Dedupe is per-bot: the same candidate is new for another bot.
+    let stored_b = add_extracted_facts_at(
+        &path,
+        "bot_b",
+        &["Người dùng thích cà phê đen".to_string()],
+        5,
+    );
+    assert_eq!(stored_b, 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn extracted_facts_skip_near_duplicates_but_keep_new_detail() {
+    let path = temp_path("extract-near");
+    let _ = std::fs::remove_file(&path);
+    add_fact_at(
+        &path,
+        "bot_a",
+        "User prefers black coffee without sugar in the morning",
+    )
+    .unwrap();
+    let stored = add_extracted_facts_at(
+        &path,
+        "bot_a",
+        &[
+            // One token changed in a 9-token fact: Jaccard 8/10 ≥ 0.75.
+            "User prefers black coffee without sugar in the evening".to_string(),
+            // Same topic words, genuinely different fact: Jaccard 0.5.
+            "User prefers tea in the morning".to_string(),
+        ],
+        5,
+    );
+    assert_eq!(stored, 1);
+    let facts = facts_at(&path, "bot_a");
+    assert_eq!(facts.len(), 2);
+    assert!(facts.iter().any(|f| f.text.contains("tea")));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn extracted_facts_dedupe_within_batch_respect_cap_and_reject_junk() {
+    let path = temp_path("extract-batch");
+    let _ = std::fs::remove_file(&path);
+    // Dup-heavy batch (an eager extractor repeating itself), plus
+    // blank/overlong junk, plus enough distinct facts to hit the cap.
+    let candidates: Vec<String> = vec![
+        "User likes green tea".to_string(),
+        "User likes green tea".to_string(),
+        "user likes green tea".to_string(),
+        "   ".to_string(),
+        "x".repeat(MAX_FACT_CHARS + 1),
+        "The project roadmap ships in March".to_string(),
+        "Anna leads the design team".to_string(),
+        "Deployments happen every Friday afternoon".to_string(),
+        "The office is in District 1".to_string(),
+        "Budget reviews are quarterly events".to_string(),
+    ];
+    let stored = add_extracted_facts_at(&path, "bot_a", &candidates, 5);
+    assert_eq!(stored, 5, "3 dups + blank + overlong skipped, cap 5");
+    assert_eq!(facts_at(&path, "bot_a").len(), 5);
+    // A second identical batch stores only the one fact that
+    // missed the cap the first time — everything else is now a dup.
+    let again = add_extracted_facts_at(&path, "bot_a", &candidates, 5);
+    assert_eq!(again, 1);
+    assert_eq!(facts_at(&path, "bot_a").len(), 6);
+    let _ = std::fs::remove_file(&path);
+}
