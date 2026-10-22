@@ -36,7 +36,6 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
 use serde_json::Value;
 
 use super::state::*;
