@@ -104,7 +104,10 @@
 }
 
 .dm-handoff-card .dm-handoff-label {
-  flex: 0 0 64px;
+  /* auto basis: a fixed 64px column clipped the last character of
+     uppercase labels (letter-spacing + nowrap); keep 64px as the
+     floor and let the label take its full text width. */
+  flex: 0 0 auto;
   min-width: 64px;
   padding-top: 1px;
   color: var(--muted);
@@ -131,6 +134,13 @@
 }
 
 .dm-handoff-card .dm-handoff-meta {
+  /* Flex with a real gap: JSX strips the newline whitespace between
+     the spans, so without this the route and depth texts render glued
+     together ("EvalA → EvalBĐộ sâu: 1"). */
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;

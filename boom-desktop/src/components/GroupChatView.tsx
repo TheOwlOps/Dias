@@ -281,7 +281,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         // the local list (the old behavior resurfaced every message on
         // reload).
         void apiClearGroupMessages(groupId)
-          .then(() => setMessages([]))
+          .then(() => {
+            setMessages([]);
+            // The sidebar preview reads the group's last message —
+            // without this it keeps showing the wiped text.
+            onChanged?.();
+          })
           .catch(() => {
             setMessages((prev) => [...prev, sysEntry(t("slash.clearFailed"))]);
           });
@@ -532,34 +537,42 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     [input, autoresize],
   );
 
+  // The filtered + clamped mention list, shared by the keyboard
+  // handler, the dropdown and the textarea's aria-activedescendant —
+  // one source of truth so they can never disagree about which bot is
+  // highlighted (the keyboard handler used to run its own inline
+  // filter with an unclamped index: it could insert a different bot
+  // than the one announced, or fall through to send() — wave-2 M5).
+  const mentionFiltered = mention ? filterMentionMembers(members, mention.query) : [];
+  const activeMention =
+    mention && mentionFiltered.length > 0
+      ? mentionFiltered[clampMentionIndex(mention.index, mentionFiltered.length)]
+      : undefined;
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Mention dropdown navigation takes over Enter/Tab/Escape/Arrows.
     if (mention) {
-      const q = mention.query.trim().toLowerCase();
-      const filtered = q
-        ? members.filter((m) => m.name.toLowerCase().includes(q))
-        : members;
-      if (e.key === "ArrowDown") {
+      const len = mentionFiltered.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setMention({ ...mention, index: (mention.index + 1) % Math.max(filtered.length, 1) });
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setMention({
-          ...mention,
-          index:
-            (mention.index - 1 + Math.max(filtered.length, 1)) % Math.max(filtered.length, 1),
-        });
+        if (len > 0) {
+          const cur = clampMentionIndex(mention.index, len);
+          const next =
+            e.key === "ArrowDown" ? (cur + 1) % len : (cur - 1 + len) % len;
+          setMention({ ...mention, index: next });
+        }
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
-        const pick = filtered[mention.index];
-        if (pick) {
-          e.preventDefault();
-          insertMention(pick);
-          return;
+        e.preventDefault();
+        if (activeMention) {
+          insertMention(activeMention);
+        } else {
+          // Picker open but nothing matches: dismiss it — never fall
+          // through to send() with the unfinished "@…" text.
+          setMention(null);
         }
+        return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
@@ -579,6 +592,20 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const syncMention = (value: string, caret: number) => {
     const found = getMentionQuery(value, caret);
     if (found && members.length > 0) {
+      // A query ending in whitespace whose trimmed text is exactly a
+      // member's name is a COMPLETED mention, not a picker to (re)open:
+      // after insertMention restores the caret behind "@Name ", the
+      // select event lands here and the query regex (which allows
+      // spaces) matched the finished token again — the dropdown
+      // reopened and never closed (wave-2 baseline bug B).
+      const trimmed = found.query.trim().toLowerCase();
+      if (
+        /\s$/.test(found.query) &&
+        members.some((m) => m.name.toLowerCase() === trimmed)
+      ) {
+        setMention(null);
+        return;
+      }
       setMention((prev) => ({
         query: found.query,
         start: found.start,
@@ -697,14 +724,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     () => audienceHasIgnoredMentions(audience, input, members),
     [audience, input, members],
   );
-
-  // The option the textarea points at via aria-activedescendant — same
-  // filter + clamp the dropdown itself uses, so they never disagree.
-  const mentionFiltered = mention ? filterMentionMembers(members, mention.query) : [];
-  const activeMention =
-    mention && mentionFiltered.length > 0
-      ? mentionFiltered[clampMentionIndex(mention.index, mentionFiltered.length)]
-      : undefined;
 
   return (
     <section className="chat-view group-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
@@ -1147,9 +1166,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             disabled={sending}
             aria-label={t("group.messageInput")}
             role="combobox"
-            aria-expanded={mention !== null}
+            aria-expanded={activeMention !== undefined}
             aria-autocomplete="list"
-            aria-controls={mention ? "group-mention-listbox" : undefined}
+            aria-controls={activeMention ? "group-mention-listbox" : undefined}
             aria-activedescendant={
               mention && activeMention ? `group-mention-listbox-option-${activeMention.id}` : undefined
             }
@@ -1158,7 +1177,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <MentionDropdown
               members={members}
               query={mention.query}
-              selectedIndex={mention.index}
+              selectedIndex={clampMentionIndex(
+                mention.index,
+                Math.max(mentionFiltered.length, 1),
+              )}
               chiefId={group?.chief_bot_id}
               onSelect={insertMention}
               onHover={(i) => setMention({ ...mention, index: i })}
