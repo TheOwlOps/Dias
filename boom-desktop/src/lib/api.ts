@@ -390,16 +390,28 @@ function parseBot(v: unknown): Bot {
 
 function parseBotTemplate(v: unknown): BotTemplate {
   if (!isRecord(v)) throw new Error('malformed response: bot template entry');
+  const systemPrompt = typeof v.system_prompt === 'string' ? v.system_prompt : '';
   return {
     key: reqString(v.key, 'template.key'),
     name: reqString(v.name, 'template.name'),
     description: typeof v.description === 'string' ? v.description : '',
-    system_prompt: typeof v.system_prompt === 'string' ? v.system_prompt : '',
+    system_prompt: systemPrompt,
     avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : 'blob',
     avatar_color: typeof v.avatar_color === 'string' ? v.avatar_color : '#6b7280',
     allowed_tools: isStringArray(v.allowed_tools) ? v.allowed_tools : [],
     skill_names: isStringArray(v.skill_names) ? v.skill_names : [],
+    author: typeof v.author === 'string' ? v.author : '',
+    category: typeof v.category === 'string' ? v.category : '',
+    featured: v.featured === true,
+    instructions: typeof v.instructions === 'string' && v.instructions !== '' ? v.instructions : systemPrompt,
+    install_count: typeof v.install_count === 'number' ? v.install_count : 0,
+    source: typeof v.source === 'string' && v.source !== '' ? v.source : 'builtin',
   };
+}
+
+function parsePublishBotTemplateBody(v: unknown): BotTemplate {
+  if (!isRecord(v) || !isRecord(v.template)) throw new Error('malformed response: POST /api/bot-templates/publish');
+  return parseBotTemplate(v.template);
 }
 
 function parseBotTemplates(v: unknown): BotTemplate[] {
@@ -535,6 +547,25 @@ export function setActiveBot(id: string): Promise<void> {
 
 export function listBotTemplates(): Promise<BotTemplate[]> {
   return getJson('/api/bot-templates', parseBotTemplates);
+}
+
+/** Publish one of the user's bots as a marketplace template: POST /api/bot-templates/publish. */
+export function publishBotTemplate(botId: string, name: string, category: string): Promise<BotTemplate> {
+  return sendJson(
+    'POST',
+    '/api/bot-templates/publish',
+    parsePublishBotTemplateBody,
+    { bot_id: botId, name, category },
+  );
+}
+
+/** Add a bot from a marketplace template: POST /api/bot-templates/{key}/use → the created bot. */
+export function useBotTemplate(key: string): Promise<Bot> {
+  return sendJson(
+    'POST',
+    `/api/bot-templates/${encodeURIComponent(key)}/use`,
+    (v) => parseBotBody(v, 'POST /api/bot-templates/:key/use'),
+  );
 }
 
 /* ---------------- MCP servers ------------------------------------------- */
