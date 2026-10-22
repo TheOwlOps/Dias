@@ -12,7 +12,7 @@ use crate::server::channels::FileChannelRegistry;
 use crate::server::defaults::{
     EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, NoZalo, StaticProviderRegistry,
 };
-use crate::server::state::{NewBot, TurnResult};
+use crate::server::state::{GroupMessageMeta, NewBot, TurnResult};
 use crate::server::{BoxFuture, Harness};
 
 /// Test double: configured, answers every turn with a canned echo.
@@ -227,7 +227,7 @@ async fn get_group_returns_group_and_messages() {
     let (state, _, _, gid) = state_with_group(Arc::new(NoHarness));
     state
         .storage
-        .add_bot_group_message(&gid, "", "user", "hi")
+        .add_bot_group_message(&gid, "", "user", "hi", &GroupMessageMeta::default())
         .unwrap();
     let Json(resp) = get_bot_group(State(state), Path(gid.clone())).await.unwrap();
     assert_eq!(resp["ok"], json!(true));
@@ -250,7 +250,7 @@ async fn delete_group_removes_it_and_its_messages() {
     let (state, _, _, gid) = state_with_group(Arc::new(NoHarness));
     state
         .storage
-        .add_bot_group_message(&gid, "", "user", "hi")
+        .add_bot_group_message(&gid, "", "user", "hi", &GroupMessageMeta::default())
         .unwrap();
     let Json(resp) = delete_bot_group(State(state.clone()), Path(gid.clone()))
         .await

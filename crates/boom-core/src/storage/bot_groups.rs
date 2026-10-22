@@ -92,6 +92,15 @@ impl<'a> BotGroupStore<'a> {
             text: row.get(4)?,
             created_at: row.get(5)?,
             reactions: Vec::new(),
+            // persist-memory slice: compile-only default for the new
+            // flat trace fields on BotGroupMessage. The persist-sqlite
+            // slice replaces this constructor with `record_from_row`,
+            // which reads the real trace columns (indexes 6..=10).
+            plan: Vec::new(),
+            thought: None,
+            narration: None,
+            synthesis: false,
+            dm_id: None,
         })
     }
 
@@ -294,6 +303,15 @@ impl<'a> BotGroupStore<'a> {
                         text: text.to_string(),
                         created_at,
                         reactions: Vec::new(),
+                        // persist-memory slice: compile-only default —
+                        // see message_from_row above. The sqlite slice's
+                        // add_message_with_meta returns the real meta in
+                        // its GroupMessageRecord instead.
+                        plan: Vec::new(),
+                        thought: None,
+                        narration: None,
+                        synthesis: false,
+                        dm_id: None,
                     })
                 }
                 Err(e) if is_constraint_violation(&e) => last_err = Some(e),

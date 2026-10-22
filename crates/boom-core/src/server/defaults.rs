@@ -667,6 +667,7 @@ impl Storage for MemoryStorage {
         bot_id: &str,
         bot_name: &str,
         text: &str,
+        meta: &GroupMessageMeta,
     ) -> Result<BotGroupMessage, StorageError> {
         let mut inner = self.inner.lock().map_err(|_| {
             StorageError::Internal("failed to add bot group message".to_string())
@@ -677,7 +678,13 @@ impl Storage for MemoryStorage {
             )));
         }
         inner.next_bot_group_msg += 1;
-        let msg = BotGroupMessage {
+        // Persist the turn trace with the message (persist-design §2.3d):
+        // the flat fields on BotGroupMessage ARE the storage here, so
+        // list_bot_group_messages returns them unchanged — parity with
+        // the SQLite backend, whose columns map 1-1 onto these fields.
+        // apply_meta normalizes at the boundary (§1.2), exactly like the
+        // SQLite write path.
+        let mut msg = BotGroupMessage {
             id: format!("bmsg_{}_{}", now_epoch(), inner.next_bot_group_msg),
             group_id: group_id.to_string(),
             bot_id: bot_id.to_string(),
@@ -685,7 +692,13 @@ impl Storage for MemoryStorage {
             text: text.to_string(),
             created_at: now_epoch(),
             reactions: Vec::new(),
+            plan: Vec::new(),
+            thought: None,
+            narration: None,
+            synthesis: false,
+            dm_id: None,
         };
+        msg.apply_meta(meta);
         inner
             .bot_group_messages
             .entry(group_id.to_string())
@@ -1810,5 +1823,160 @@ mod tests {
         if let Some(dir) = default_skills_dir() {
             assert!(dir.is_dir(), "resolved skills dir must exist: {dir:?}");
         }
+    }
+
+    // -- group message turn trace (persist-design §1/§2, MemoryStorage
+    // parity with the SQLite backend) ------------------------------------
+
+    fn memory_group() -> (MemoryStorage, String, String) {
+        let storage = MemoryStorage::new();
+        let bot = storage
+            .create_bot(NewBot {
+                name: "EvalB".to_string(),
+                description: String::new(),
+                system_prompt: "You are EvalB.".to_string(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: None,
+                denied_tools: None,
+                channel_bindings: None,
+                skill_names: Vec::new(),
+                provider_id: None,
+                model: None,
+            })
+            .expect("create bot");
+        let group = storage
+            .create_bot_group("Team", vec![bot.id.clone()])
+            .expect("create group");
+        (storage, group.id, bot.id)
+    }
+
+    fn full_meta() -> GroupMessageMeta {
+        GroupMessageMeta {
+            plan: vec![
+                GroupPlanStep {
+                    text: "Đọc file X".to_string(),
+                    status: "done".to_string(),
+                },
+                GroupPlanStep {
+                    text: "Viết test".to_string(),
+                    status: "in_progress".to_string(),
+                },
+            ],
+            thought: Some("đuôi reasoning của lượt".to_string()),
+            narration: Some("Đoạn mở đầu trước tool 1\n\nĐoạn trước tool 2".to_string()),
+            synthesis: true,
+            dm_id: None,
+        }
+    }
+
+    #[test]
+    fn memory_group_message_meta_round_trip_full() {
+        let (storage, gid, bot_id) = memory_group();
+        let meta = full_meta();
+        let written = storage
+            .add_bot_group_message(&gid, &bot_id, "EvalB", "Câu tổng hợp", &meta)
+            .expect("add with meta");
+        // The returned message carries the meta that was persisted.
+        assert_eq!(written.meta(), meta);
+        assert_eq!(written.plan.len(), 2);
+        assert_eq!(written.plan[1].status, "in_progress");
+        assert!(written.synthesis);
+
+        // A handoff marker message carries only dm_id.
+        let handoff_meta = GroupMessageMeta {
+            dm_id: Some("bdm_1_2_3".to_string()),
+            ..Default::default()
+        };
+        storage
+            .add_bot_group_message(
+                &gid,
+                "__dm__",
+                "🤖 Chief → EvalB",
+                "[dm:bdm_1_2_3] 💬 Private DM (depth 1): việc riêng",
+                &handoff_meta,
+            )
+            .expect("add handoff");
+
+        let messages = storage.list_bot_group_messages(&gid);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].meta(), meta);
+        assert_eq!(messages[0].thought.as_deref(), Some("đuôi reasoning của lượt"));
+        assert_eq!(
+            messages[0].narration.as_deref(),
+            Some("Đoạn mở đầu trước tool 1\n\nĐoạn trước tool 2")
+        );
+        assert_eq!(messages[1].meta(), handoff_meta);
+        assert_eq!(messages[1].dm_id.as_deref(), Some("bdm_1_2_3"));
+    }
+
+    #[test]
+    fn memory_group_message_without_meta_reads_back_empty_and_serializes_without_trace_fields() {
+        let (storage, gid, _) = memory_group();
+        storage
+            .add_bot_group_message(&gid, "", "user", "hi team", &GroupMessageMeta::default())
+            .expect("add plain");
+
+        let messages = storage.list_bot_group_messages(&gid);
+        assert_eq!(messages.len(), 1);
+        let m = &messages[0];
+        assert!(m.meta().is_empty(), "meta must be empty, got {:?}", m.meta());
+        assert!(m.plan.is_empty());
+        assert_eq!(m.thought, None);
+        assert_eq!(m.narration, None);
+        assert!(!m.synthesis);
+        assert_eq!(m.dm_id, None);
+
+        // §1.2: a trace-free message serializes byte-identically to the
+        // pre-trace shape — none of the five fields may appear.
+        let v: Value = serde_json::to_value(m).expect("serialize message");
+        let obj = v.as_object().expect("message is an object");
+        for field in ["plan", "thought", "narration", "synthesis", "dm_id"] {
+            assert!(!obj.contains_key(field), "field {field} must be absent: {v}");
+        }
+
+        // And a message WITH a trace exposes all five flat fields.
+        let (storage2, gid2, bot_id2) = memory_group();
+        storage2
+            .add_bot_group_message(&gid2, &bot_id2, "EvalB", "reply", &full_meta())
+            .expect("add with meta");
+        let m2 = storage2.list_bot_group_messages(&gid2).remove(0);
+        let v2: Value = serde_json::to_value(&m2).expect("serialize traced message");
+        assert_eq!(v2["plan"][0]["text"], serde_json::json!("Đọc file X"));
+        assert_eq!(v2["plan"][0]["status"], serde_json::json!("done"));
+        assert_eq!(v2["thought"], serde_json::json!("đuôi reasoning của lượt"));
+        assert_eq!(v2["synthesis"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn memory_group_message_meta_is_normalized_at_the_write_boundary() {
+        let (storage, gid, bot_id) = memory_group();
+        // Empty/blank strings must persist as absent (§1.2) and an
+        // out-of-enum plan status must coerce to `pending` — the same
+        // normalization the SQLite write path applies.
+        let meta = GroupMessageMeta {
+            plan: vec![GroupPlanStep {
+                text: "Bước lạ".to_string(),
+                status: "bogus".to_string(),
+            }],
+            thought: Some(String::new()),
+            narration: Some("   ".to_string()),
+            synthesis: false,
+            dm_id: Some(String::new()),
+        };
+        storage
+            .add_bot_group_message(&gid, &bot_id, "EvalB", "reply", &meta)
+            .expect("add");
+
+        let messages = storage.list_bot_group_messages(&gid);
+        assert_eq!(messages.len(), 1);
+        let got = messages[0].meta();
+        assert_eq!(got.thought, None);
+        assert_eq!(got.narration, None);
+        assert_eq!(got.dm_id, None);
+        assert!(!got.synthesis);
+        assert_eq!(got.plan.len(), 1);
+        assert_eq!(got.plan[0].status, "pending");
     }
 }

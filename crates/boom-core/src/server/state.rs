@@ -413,9 +413,115 @@ pub struct BotGroup {
     pub created_at: i64,
 }
 
+/// One step of a bot's plan snapshot, persisted with the message the turn
+/// produced (persist-design §1.1/§2.3a). Same shape as `tools::plan::PlanStep`
+/// and as `crate::storage::GroupPlanStep` (defined by the persist-sqlite
+/// slice in `storage/bot_groups.rs`); defined here so the server layer does
+/// not depend on the tools layer. `status` is locked to the `update_plan`
+/// enum — `pending` | `in_progress` | `blocked` | `done` — and normalized
+/// on the way in and out (unknown values coerce to `pending`, mirroring
+/// `tools::plan::normalize_steps`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupPlanStep {
+    pub text: String,
+    pub status: String,
+}
+
+/// The persisted turn trace attached to one group message
+/// (persist-design §1/§2): the final plan snapshot of the turn, the
+/// reasoning tail (`thought`), the pre-tool narration segments, whether
+/// this message is the chief's synthesis reply, and — for `__dm__`
+/// handoff marker messages — the id of the `bot_dms` row.
+///
+/// This is the server-trait twin of `crate::storage::GroupMessageMeta`
+/// (persist-sqlite slice, `storage/bot_groups.rs`): identical field
+/// names, types, serde rules and normalization, so the two unify into a
+/// single type at integration (see REPORT-persist-memory.md).
+///
+/// Serialization follows the §1.2 omit-when-empty rule: an empty meta
+/// serializes to `{}`, so a message without a trace stays byte-identical
+/// to the pre-trace shape.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMessageMeta {
+    /// Final plan snapshot of the turn; empty when the turn had no plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<GroupPlanStep>,
+    /// Reasoning tail (server-captured, capped upstream); `None` when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    /// Pre-tool narration segments joined by the capture layer; `None`
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narration: Option<String>,
+    /// `true` only on the chief's synthesis reply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthesis: bool,
+    /// The `bot_dms` row id; only on `__dm__` handoff marker messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_id: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Coerce a plan-step status to the locked `update_plan` enum
+/// (persist-design §1.1): anything outside
+/// `pending | in_progress | blocked | done` becomes `pending` — the same
+/// coercion `tools::plan::normalize_steps` (and the storage twin) applies.
+fn normalize_plan_status(status: &str) -> String {
+    match status {
+        "in_progress" | "blocked" | "done" => status.to_string(),
+        _ => "pending".to_string(),
+    }
+}
+
+/// §1.2 boundary normalization: an empty (or whitespace-only) string is
+/// "absent", never a persisted value.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}
+
+impl GroupMessageMeta {
+    /// Normalized copy for the write boundary (§1.2): empty strings become
+    /// `None` and every plan step's status is coerced to the locked enum,
+    /// so what lands in storage always matches the contract. Mirrors
+    /// `crate::storage::GroupMessageMeta::normalized` exactly.
+    pub fn normalized(&self) -> Self {
+        GroupMessageMeta {
+            plan: self
+                .plan
+                .iter()
+                .map(|s| GroupPlanStep {
+                    text: s.text.clone(),
+                    status: normalize_plan_status(&s.status),
+                })
+                .collect(),
+            thought: non_empty(self.thought.clone()),
+            narration: non_empty(self.narration.clone()),
+            synthesis: self.synthesis,
+            dm_id: non_empty(self.dm_id.clone()),
+        }
+    }
+
+    /// True when the meta carries no trace at all (serializes to `{}`).
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_empty()
+            && self.thought.is_none()
+            && self.narration.is_none()
+            && !self.synthesis
+            && self.dm_id.is_none()
+    }
+}
+
 /// One persisted message in a bot group's log: either an incoming message
 /// (from a member bot, or from the user when `bot_id` is empty) or a bot's
 /// harness-generated reply.
+///
+/// The last five fields are the flat persisted turn trace
+/// (persist-design §1.1/§1.2): all optional, omitted from the JSON when
+/// empty/false, so a trace-free message serializes byte-identically to
+/// the pre-trace shape. They mirror [`GroupMessageMeta`] field-for-field.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BotGroupMessage {
     pub id: String,
@@ -429,6 +535,48 @@ pub struct BotGroupMessage {
     /// the user added it). Defaults to empty for old rows.
     #[serde(default)]
     pub reactions: Vec<MessageReaction>,
+    /// Final plan snapshot of the turn that produced this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<GroupPlanStep>,
+    /// Reasoning tail of the turn; absent when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    /// Pre-tool narration segments of the turn; absent when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narration: Option<String>,
+    /// `true` only on the chief's synthesis reply; absent (= false) else.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthesis: bool,
+    /// The `bot_dms` row id; only on `__dm__` handoff marker messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_id: Option<String>,
+}
+
+impl BotGroupMessage {
+    /// The message's persisted turn trace as a [`GroupMessageMeta`]
+    /// (normalized: statuses coerced, blank strings dropped).
+    pub fn meta(&self) -> GroupMessageMeta {
+        GroupMessageMeta {
+            plan: self.plan.clone(),
+            thought: self.thought.clone(),
+            narration: self.narration.clone(),
+            synthesis: self.synthesis,
+            dm_id: self.dm_id.clone(),
+        }
+        .normalized()
+    }
+
+    /// Replace the message's trace fields with `meta` (normalized at the
+    /// boundary, §1.2). Used by both storage backends when constructing /
+    /// returning a message so the flat fields and the meta never drift.
+    pub fn apply_meta(&mut self, meta: &GroupMessageMeta) {
+        let meta = meta.normalized();
+        self.plan = meta.plan;
+        self.thought = meta.thought;
+        self.narration = meta.narration;
+        self.synthesis = meta.synthesis;
+        self.dm_id = meta.dm_id;
+    }
 }
 
 /// One emoji reaction aggregate on a group message.
@@ -537,13 +685,17 @@ pub trait Storage: Send + Sync {
     /// Designate the Chief-of-Staff bot for a group. `NotFound` for an
     /// unknown group or when the bot is not a member.
     fn set_group_chief(&self, group_id: &str, bot_id: &str) -> Result<BotGroup, StorageError>;
-    /// Persist one message in a group's log. `NotFound` for an unknown group.
+    /// Persist one message in a group's log, together with its persisted
+    /// turn trace (`meta`, persist-design §2.3a; pass
+    /// `&GroupMessageMeta::default()` for trace-free messages).
+    /// `NotFound` for an unknown group.
     fn add_bot_group_message(
         &self,
         group_id: &str,
         bot_id: &str,
         bot_name: &str,
         text: &str,
+        meta: &GroupMessageMeta,
     ) -> Result<BotGroupMessage, StorageError>;
     /// All messages in a group, oldest first. Empty for unknown groups.
     fn list_bot_group_messages(&self, group_id: &str) -> Vec<BotGroupMessage>;

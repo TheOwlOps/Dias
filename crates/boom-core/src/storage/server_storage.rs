@@ -34,6 +34,7 @@ use crate::server::state::{
     epoch_to_iso, normalize_avatar_color, normalize_avatar_variant, normalize_str_list, now_epoch, now_iso,
     Bot as ApiBot,
     BotGroup as ApiBotGroup, BotGroupMessage as ApiBotGroupMessage, Group as ApiGroup,
+    GroupMessageMeta as ApiGroupMessageMeta,
     MessageReaction as ApiMessageReaction, NewBot as ApiNewBot, PluginMeta as ApiPluginMeta,
     SessionMessage as ApiSessionMessage, SessionSummary as ApiSessionSummary, Storage as ApiStorage, StorageError as ApiError,
 };
@@ -188,6 +189,34 @@ impl SqliteStorage {
         format!("bot_{}_{}_{}", now_epoch(), std::process::id(), n)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Turn-trace mapping note (persist-design §2.3c, persist-memory slice)
+//
+// The server trait now carries `&GroupMessageMeta`
+// (`crate::server::state::GroupMessageMeta`). The SQLite store's twin
+// type — `crate::storage::GroupMessageMeta` with
+// `BotGroupStore::add_message_with_meta(.., meta: &GroupMessageMeta)
+//   -> Result<GroupMessageRecord>` and
+// `BotGroupStore::list_messages_with_meta(..)
+//   -> Result<Vec<GroupMessageRecord>>` — lands with the persist-sqlite
+// slice (`worker/w2-persist-sqlite @fd7594d`) and does NOT exist on this
+// branch's base (`main @190a48f`), whose store only has the legacy
+// `add_message(..) -> Result<BotGroupMessage>` /
+// `list_messages(..) -> Result<Vec<BotGroupMessage>>`.
+//
+// So on this branch `add_bot_group_message` / `list_bot_group_messages`
+// below keep calling the legacy entry points and re-attach the meta to
+// the returned message in memory via `BotGroupMessage::apply_meta`
+// (write return value is contract-correct; DB persistence of the five
+// columns is the sqlite slice's part). At integration, the two marked
+// call sites swap to `add_message_with_meta` /
+// `list_messages_with_meta` with a field-for-field conversion between
+// the twin metas (they are identical in names/types/serde rules) —
+// exact snippet in REPORT-persist-memory.md, "lệch cần integrator xử
+// lý". Once the twins are unified into one type the conversion is a
+// plain pass-through.
+// ---------------------------------------------------------------------------
 
 impl ApiStorage for SqliteStorage {
     // -- bots --
@@ -593,6 +622,7 @@ impl ApiStorage for SqliteStorage {
         bot_id: &str,
         bot_name: &str,
         text: &str,
+        meta: &ApiGroupMessageMeta,
     ) -> Result<ApiBotGroupMessage, ApiError> {
         if self
             .db
@@ -605,13 +635,26 @@ impl ApiStorage for SqliteStorage {
                 "bot group not found: '{group_id}'"
             )));
         }
-        self.db
+        // INTEGRATOR (persist-sqlite merge): swap the legacy call below
+        // for `.add_message_with_meta(group_id, bot_id, bot_name, text,
+        // &api_meta_to_store_meta(meta))` and take `.message` off the
+        // returned GroupMessageRecord (then apply_meta is a no-op
+        // safeguard). See the mapping note above this impl block.
+        let mut msg = self
+            .db
             .bot_groups()
             .add_message(group_id, bot_id, bot_name, text)
-            .map_err(api_error)
+            .map_err(api_error)?;
+        msg.apply_meta(meta);
+        Ok(msg)
     }
 
     fn list_bot_group_messages(&self, group_id: &str) -> Vec<ApiBotGroupMessage> {
+        // INTEGRATOR (persist-sqlite merge): swap for
+        // `list_messages_with_meta` and fold each record's meta into its
+        // message via `record.message.apply_meta(&store_meta_to_api(&record.meta))`.
+        // On this branch the store rows carry no trace columns yet, so
+        // the legacy list already yields trace-free messages.
         self.db.bot_groups().list_messages(group_id).unwrap_or_default()
     }
 

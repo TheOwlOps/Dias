@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::super::{
     normalize_str_list,
-    state::{AppState, Bot, BotGroup, ProviderOverride, TurnRequest},
+    state::{AppState, Bot, BotGroup, GroupMessageMeta, ProviderOverride, TurnRequest},
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
@@ -342,7 +342,9 @@ fn persist_reply(
 ) -> Result<Value, ApiError> {
     state
         .storage
-        .add_bot_group_message(group_id, &bot.id, &bot.name, text)
+        // meta: persist-routes sẽ nạp — trace thật của lượt bot sẽ thay
+        // GroupMessageMeta::default() tại đây (persist-design §3.4).
+        .add_bot_group_message(group_id, &bot.id, &bot.name, text, &GroupMessageMeta::default())
         .map_err(storage_error)?;
     Ok(json!({
         "bot_id": bot.id,
@@ -509,11 +511,14 @@ impl GroupDmExecutor {
             let task_preview: String = task.trim().chars().take(120).collect();
             // The `[dm:<id>]` prefix lets the frontend fetch the full DM
             // record (task / reply / status) when the user expands the card.
+            // meta: persist-routes sẽ nạp — dm_id: Some(dm.id) thuộc về
+            // lát routes (persist-design §3.4 điểm 7); lát này truyền rỗng.
             let _ = self.state.storage.add_bot_group_message(
                 gid,
                 DM_TRANSCRIPT_MARKER,
                 &format!("🤖 {} → {}", ctx.from_bot_name, to_bot_name_real),
                 &format!("[dm:{}] 💬 Private DM (depth {dm_depth}): {task_preview}", dm.id),
+                &GroupMessageMeta::default(),
             );
         }
 
@@ -867,7 +872,9 @@ pub async fn post_group_message(
     // Persist the incoming message now that the turn is actually running.
     let persisted = state
         .storage
-        .add_bot_group_message(&group.id, &sender_id, &sender_name, &text)
+        // meta: persist-routes sẽ nạp — message gốc không có harness
+        // turn nên meta rỗng là đúng cả về sau (persist-design §3.4 #1).
+        .add_bot_group_message(&group.id, &sender_id, &sender_name, &text, &GroupMessageMeta::default())
         .map_err(storage_error)?;
     // Keep this message's own images with it (group history shows them)
     // and as the group's latest batch (the re-attach source above).
