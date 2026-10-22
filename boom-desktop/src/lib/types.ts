@@ -180,7 +180,7 @@ export interface ComboDef {
 /** One step of an agent plan (see the update_plan tool). */
 export interface PlanStep {
   text: string;
-  status: "pending" | "in_progress" | "done";
+  status: "pending" | "in_progress" | "blocked" | "done";
 }
 
 /**

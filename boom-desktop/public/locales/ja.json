@@ -105,7 +105,8 @@
     "ph2": "コードを書かせてみましょう…",
     "ph3": "翻訳、要約、作成…",
     "ph4": "サイドバーのスターターボットを試してみましょう…",
-    "noProvider": "プロバイダーが設定されていません — 設定 → プロバイダーから接続してください"
+    "noProvider": "プロバイダーが設定されていません — 設定 → プロバイダーから接続してください",
+    "planBlocked": "ブロック中"
   },
   "common": {
     "cancel": "キャンセル",
@@ -240,7 +241,6 @@
     "createGroup": "ボットグループを作成",
     "groups": "グループ",
     "newChat": "新しいチャット",
-    "noGroups": "まだグループがありません。作成すると複数のボットと一度にチャットできます。",
     "noTeammates": "まだチームメイトがいません",
     "noTeammatesDesc": "チームメイトはここに表示されます。Boomi に挨拶して始めましょう。",
     "search": "検索",
@@ -257,11 +257,8 @@
     "searchAria": "チームメイトとグループを検索",
     "loadingTeammates": "チームメイトを読み込み中",
     "noMatchingTeammates": "一致するチームメイトがいません",
-    "createBotAria": "新しいボットを作成",
     "createFailed": "ボットの作成に失敗しました",
     "botNamePlaceholder": "ボット名…",
-    "newBotAria": "新しいボット名",
-    "enterToCreate": "Enterで作成 · Escでキャンセル",
     "rename": "名前を変更",
     "renameFailed": "名前の変更に失敗しました",
     "renameInputAria": "ボットの新しい名前",
@@ -329,7 +326,6 @@
     "member": "メンバー",
     "members": "メンバー",
     "mentionABot": "ボットをメンション",
-    "mentionHint": "（@ を入力してメンション）",
     "messageActions": "メッセージの操作",
     "messageInput": "メッセージ入力",
     "messageTheGroup": "グループにメッセージ",
@@ -409,10 +405,37 @@
     "missionReady": "次のミッションの準備完了",
     "missionWorking": "チームが作業中です",
     "overviewTitle": "チーム概要",
-    "quickActions": "クイックアクション",
     "teamWorkspace": "AIチームワークスペース",
     "workingNow": "作業中",
-    "ready": "準備完了"
+    "ready": "準備完了",
+    "create": {
+      "stepMembers": "メンバー",
+      "stepName": "グループ名",
+      "stepChief": "チーフ",
+      "stepReview": "確認",
+      "clearSelection": "選択をクリア",
+      "noBotMatches": "検索に一致するボットがありません。"
+    },
+    "onboard": {
+      "step1Title": "チームにタスクを渡そう",
+      "step1Desc": "下に入力するかサンプルをタップ — グループ全員に見えます。",
+      "step2Title": "チーフが調整します",
+      "step2Desc": "チーフが仕事を分解し、適切なボットに割り振ります。",
+      "step3Title": "連携を見守ろう",
+      "step3Desc": "ボット同士が仕事を引き継ぎ、ここに報告します。",
+      "samplesNote": "チームの動きを見るには、まずこれらを試してください:",
+      "needBots": "グループには最低2体のボットが必要です — 現在 {count}/2。",
+      "needsOneMoreTitle": "あと1体必要です",
+      "sample1": "自己紹介して、仕事の分担方法を決めてください。",
+      "sample2": "テーマを一緒に調べて、要点をまとめてください。",
+      "sample3": "小さなプロジェクトの立ち上げ計画を段階的に下書きしてください。"
+    },
+    "audienceChief": "{name} が受け取り、チームを調整します",
+    "audienceMentions": "{names} のみに返信を求めます",
+    "audienceFanout": "ボットとして送信中 — 他の全メンバーが返信します",
+    "audienceIgnoredMentions": "ボットとして送信する場合、メンションは無視されます。",
+    "mentionResultsCount": "{count} 件の候補",
+    "mentionNoResults": "一致するボットがありません。"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添付ファイルを追加、またはモデルを変更",
@@ -882,7 +905,8 @@
     "resumeTitle": "このボットのセッション：",
     "resumeEmpty": "他のセッションはまだありません。",
     "resumeHint": "/resume <session_id> と入力して開きます。",
-    "resuming": "セッションを開いています..."
+    "resuming": "セッションを開いています...",
+    "clearFailed": "この会話をクリアできませんでした。もう一度お試しください。"
   },
   "appearance": {
     "desc": "クライアント側のみ — 即座に適用され、このブラウザに保存されます。",

@@ -67,22 +67,6 @@
   transform: scale(1.05);
 }
 
-/* Thinking: avatar does a subtle pulse while the bot works.
-   (No vertical bounce — translateY made the avatar look shifted up
-   relative to the bubble.) */
-.gc-avatar-thinking {
-  animation: gc-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes gc-pulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.08); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gc-avatar-thinking { animation: none; }
-}
-
 .gc-main {
   display: flex;
   flex-direction: column;
@@ -221,19 +205,6 @@
 /* -- Thinking indicator ---------------------------------------------- */
 /* Bot-side row: bouncing avatar + bubble with playful dots + status. */
 
-.gc-thinking-bubble {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 22px;
-  border-top-left-radius: 8px;
-  padding: 11px 18px;
-}
-
-/* Playful 3-dot dance — bigger personality than a plain spinner. */
-.gc-dots { display: inline-flex; align-items: flex-end; gap: 5px; height: 18px; }
 
 .gc-dots span {
   width: 8px;
@@ -255,19 +226,6 @@
   .gc-dots span { animation: none; opacity: 0.8; }
 }
 
-.gc-thinking-label {
-  font-size: 13.5px;
-  color: var(--muted);
-  font-style: italic;
-  animation: gc-label-swap 0.4s ease;
-}
-
-@keyframes gc-label-swap {
-  from { opacity: 0; transform: translateX(-4px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
-/* Slim "replying…" strip above the composer while waiting. */
 .gc-sending {
   display: flex;
   align-items: center;

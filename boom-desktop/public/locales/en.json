@@ -105,7 +105,8 @@
     "ph2": "Have me write code…",
     "ph3": "Translate, summarize, create…",
     "ph4": "Try a starter bot from the sidebar…",
-    "noProvider": "No provider configured — open Settings → Providers to connect"
+    "noProvider": "No provider configured — open Settings → Providers to connect",
+    "planBlocked": "blocked"
   },
   "common": {
     "cancel": "Cancel",
@@ -240,7 +241,6 @@
     "createGroup": "Create bot group",
     "groups": "Groups",
     "newChat": "New chat",
-    "noGroups": "No groups yet — create one to chat with several bots at once.",
     "noTeammates": "No teammates yet",
     "noTeammatesDesc": "Your teammates will appear here. Say hello to Boomi to get started.",
     "search": "Search",
@@ -257,11 +257,8 @@
     "searchAria": "Search teammates and groups",
     "loadingTeammates": "Loading teammates",
     "noMatchingTeammates": "No matching teammates",
-    "createBotAria": "Create a new bot",
     "createFailed": "Failed to create bot",
     "botNamePlaceholder": "Bot name…",
-    "newBotAria": "New bot name",
-    "enterToCreate": "Enter to create · Esc to cancel",
     "rename": "Rename",
     "renameFailed": "Failed to rename",
     "renameInputAria": "New name for the bot",
@@ -321,7 +318,7 @@
     "groupOne": "group",
     "groupWord": "group",
     "groupsTitle": "Groups",
-    "lastActive": "active",
+    "lastActive": "last active",
     "loadFailed": "Failed to load group",
     "loadGroupsFailed": "failed to load groups",
     "loadingGroups": "Loading groups",
@@ -329,7 +326,6 @@
     "member": "member",
     "members": "Members",
     "mentionABot": "Mention a bot",
-    "mentionHint": "(type @ to mention)",
     "messageActions": "Message actions",
     "messageInput": "Message input",
     "messageTheGroup": "Message the group",
@@ -409,10 +405,37 @@
     "missionReady": "Ready for the next mission",
     "missionWorking": "The team is working",
     "overviewTitle": "Team overview",
-    "quickActions": "Quick actions",
     "teamWorkspace": "AI team workspace",
     "workingNow": "working now",
-    "ready": "Ready"
+    "ready": "Ready",
+    "create": {
+      "stepMembers": "Members",
+      "stepName": "Group name",
+      "stepChief": "Chief",
+      "stepReview": "Review",
+      "clearSelection": "Clear selection",
+      "noBotMatches": "No bots match your search."
+    },
+    "onboard": {
+      "step1Title": "Give the team a task",
+      "step1Desc": "Type below or tap a sample — the whole group sees it.",
+      "step2Title": "The chief coordinates",
+      "step2Desc": "Your chief breaks the work down and delegates to the right bots.",
+      "step3Title": "Watch them collaborate",
+      "step3Desc": "Bots hand work to each other and report back here.",
+      "samplesNote": "Try one of these to see the team in action:",
+      "needBots": "You need at least 2 bots to start a group — {count}/2 so far.",
+      "needsOneMoreTitle": "One more bot needed",
+      "sample1": "Introduce yourselves and agree on how you'll split the work.",
+      "sample2": "Research a topic together and summarize the key points.",
+      "sample3": "Draft a plan for launching a small project, step by step."
+    },
+    "audienceChief": "{name} will receive this and coordinate the team",
+    "audienceMentions": "Only {names} will be asked to reply",
+    "audienceFanout": "Sending as a bot — every other member will reply",
+    "audienceIgnoredMentions": "Mentions are ignored when sending as a bot.",
+    "mentionResultsCount": "{count} suggestions",
+    "mentionNoResults": "No bots match."
   },
   "composer": {
     "addAttachmentOrChangeModel": "Add attachment or change model",
@@ -882,7 +905,8 @@
     "resumeTitle": "Sessions for this bot:",
     "resumeEmpty": "No other sessions yet.",
     "resumeHint": "Type /resume <session_id> to open.",
-    "resuming": "Opening session..."
+    "resuming": "Opening session...",
+    "clearFailed": "Could not clear this conversation. Please try again."
   },
   "appearance": {
     "desc": "Client-side only — applied immediately and stored in this browser.",

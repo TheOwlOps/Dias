@@ -182,13 +182,11 @@ export function NewGroupModal({
   onCreated(group: BotGroup): void;
 }) {
   const { t } = useLanguage();
-  // Step labels reuse the closest existing keys — dedicated
-  // group.create.step* keys do not exist yet (see REPORT-create-wizard.md).
   const stepKeys = [
-    "group.members",
-    "group.groupName",
-    "group.chief",
-    "group.createGroup",
+    "group.create.stepMembers",
+    "group.create.stepName",
+    "group.create.stepChief",
+    "group.create.stepReview",
   ] as const;
   const [step, setStep] = useState(0);
   const [name, setName] = useState("");
@@ -389,8 +387,8 @@ export function NewGroupModal({
                 type="button"
                 onClick={() => setSelected([])}
                 disabled={saving}
-                aria-label={t("group.cancel")}
-                title={t("group.cancel")}
+                aria-label={t("group.create.clearSelection")}
+                title={t("group.create.clearSelection")}
                 className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:opacity-50"
               >
                 <X size={14} />
@@ -450,6 +448,11 @@ export function NewGroupModal({
                     );
                   })}
                 </ul>
+                {filteredBots.length === 0 && (
+                  <p className="px-3 py-3 text-sm italic text-[var(--muted)]">
+                    {t("group.create.noBotMatches")}
+                  </p>
+                )}
               </div>
               {atCap && (
                 <p className="mt-2 text-xs text-[var(--muted)]">{t("group.sizeRule")}</p>
@@ -1170,7 +1173,7 @@ function GroupDetailView({
         ) : (
           <ul className="space-y-3">
             {messages.map((m) => {
-              const isYou = m.bot_id === "" || m.bot_name === "You";
+              const isYou = m.bot_id === "";
               const ref = botById.get(m.bot_id);
               return (
                 <li key={m.id} className={`flex min-w-0 gap-2 ${isYou ? "flex-row-reverse" : ""}`}>                  {!isYou && (

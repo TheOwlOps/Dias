@@ -105,7 +105,8 @@
     "ph2": "Code schreiben lassen …",
     "ph3": "Übersetzen, zusammenfassen, erstellen …",
     "ph4": "Starter-Bot aus der Seitenleiste testen …",
-    "noProvider": "Kein Anbieter konfiguriert — öffnen Sie Einstellungen → Providers, um eine Verbindung herzustellen"
+    "noProvider": "Kein Anbieter konfiguriert — öffnen Sie Einstellungen → Providers, um eine Verbindung herzustellen",
+    "planBlocked": "blockiert"
   },
   "common": {
     "cancel": "Abbrechen",
@@ -240,7 +241,6 @@
     "createGroup": "Bot-Gruppe erstellen",
     "groups": "Gruppen",
     "newChat": "Neuer Chat",
-    "noGroups": "Noch keine Gruppen — erstellen Sie eine, um mit mehreren Bots gleichzeitig zu chatten.",
     "noTeammates": "Noch keine Teammitglieder",
     "noTeammatesDesc": "Ihre Teammitglieder erscheinen hier. Sagen Sie Hallo zu Boomi, um loszulegen.",
     "search": "Suchen",
@@ -257,11 +257,8 @@
     "searchAria": "Teammitglieder und Gruppen durchsuchen",
     "loadingTeammates": "Teammitglieder werden geladen",
     "noMatchingTeammates": "Keine passenden Teammitglieder",
-    "createBotAria": "Neuen Bot erstellen",
     "createFailed": "Bot konnte nicht erstellt werden",
     "botNamePlaceholder": "Bot-Name …",
-    "newBotAria": "Name des neuen Bots",
-    "enterToCreate": "Enter zum Erstellen · Esc zum Abbrechen",
     "rename": "Umbenennen",
     "renameFailed": "Umbenennen fehlgeschlagen",
     "renameInputAria": "Neuer Name für den Bot",
@@ -321,7 +318,7 @@
     "groupOne": "Gruppe",
     "groupWord": "Gruppe",
     "groupsTitle": "Gruppen",
-    "lastActive": "aktiv",
+    "lastActive": "zuletzt aktiv",
     "loadFailed": "Gruppe konnte nicht geladen werden",
     "loadGroupsFailed": "Gruppen konnten nicht geladen werden",
     "loadingGroups": "Gruppen werden geladen",
@@ -329,7 +326,6 @@
     "member": "Mitglied",
     "members": "Mitglieder",
     "mentionABot": "Bot erwähnen",
-    "mentionHint": "(@ eingeben zum Erwähnen)",
     "messageActions": "Nachrichtenaktionen",
     "messageInput": "Nachrichteneingabe",
     "messageTheGroup": "Nachricht an die Gruppe",
@@ -409,10 +405,37 @@
     "missionReady": "Bereit für die nächste Aufgabe",
     "missionWorking": "Das Team arbeitet gerade",
     "overviewTitle": "Teamübersicht",
-    "quickActions": "Schnellaktionen",
     "teamWorkspace": "KI-Team-Arbeitsbereich",
     "workingNow": "arbeitet gerade",
-    "ready": "Bereit"
+    "ready": "Bereit",
+    "create": {
+      "stepMembers": "Mitglieder",
+      "stepName": "Gruppenname",
+      "stepChief": "Leitung",
+      "stepReview": "Überprüfen",
+      "clearSelection": "Auswahl löschen",
+      "noBotMatches": "Keine Bots entsprechen deiner Suche."
+    },
+    "onboard": {
+      "step1Title": "Gib dem Team eine Aufgabe",
+      "step1Desc": "Tippe unten oder tippe auf ein Beispiel — die ganze Gruppe sieht es.",
+      "step2Title": "Die Leitung koordiniert",
+      "step2Desc": "Die Leitung zerlegt die Arbeit und delegiert an die richtigen Bots.",
+      "step3Title": "Zusammenarbeit live erleben",
+      "step3Desc": "Bots übergeben sich Arbeit und berichten hier zurück.",
+      "samplesNote": "Probiere eines davon aus:",
+      "needBots": "Du brauchst mindestens 2 Bots für eine Gruppe — bisher {count}/2.",
+      "needsOneMoreTitle": "Noch ein Bot nötig",
+      "sample1": "Stellt euch vor und einigt euch, wie ihr die Arbeit aufteilt.",
+      "sample2": "Recherchiert gemeinsam ein Thema und fasst die Kernpunkte zusammen.",
+      "sample3": "Entwirf Schritt für Schritt einen Plan für ein kleines Projekt."
+    },
+    "audienceChief": "{name} empfängt dies und koordiniert das Team",
+    "audienceMentions": "Nur {names} werden um eine Antwort gebeten",
+    "audienceFanout": "Senden als Bot — alle anderen Mitglieder antworten",
+    "audienceIgnoredMentions": "Erwähnungen werden beim Senden als Bot ignoriert.",
+    "mentionResultsCount": "{count} Vorschläge",
+    "mentionNoResults": "Keine übereinstimmenden Bots."
   },
   "composer": {
     "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",
@@ -882,7 +905,8 @@
     "resumeTitle": "Sitzungen für diesen Bot:",
     "resumeEmpty": "Noch keine weiteren Sitzungen.",
     "resumeHint": "Geben Sie /resume <session_id> ein, um sie zu öffnen.",
-    "resuming": "Sitzung wird geöffnet …"
+    "resuming": "Sitzung wird geöffnet …",
+    "clearFailed": "Dieses Gespräch konnte nicht geleert werden. Bitte erneut versuchen."
   },
   "appearance": {
     "desc": "Nur clientseitig — wird sofort angewendet und in diesem Browser gespeichert.",

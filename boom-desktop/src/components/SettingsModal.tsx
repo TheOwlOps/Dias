@@ -7,13 +7,13 @@
  * and the main content area rendering the corresponding component.
  *
  * Sections:
- *   - General: theme, font size, backend, notifications, about (SettingsPage)
- *   - Groups: GroupManager
+ *   - Appearance / Notifications / About: SettingsPage
+ *   - Plugins (Providers + Tools): ToolManager
  *   - Activity: ActivityFeed
- *   - Bots: BotManager
- *   - Bot Groups: BotGroupManager
- *   - Tools: ToolManager (includes the Channels subsection at the top)
+ *   - Approvals: ApprovalsPanel
  *   - Skills: SkillList
+ *   - Usage: UsageCost
+ *   - Browser logins: BrowserLoginsSettings
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -41,7 +41,6 @@ import { ApprovalsPanel } from "./ApprovalsPanel";
 import { UsageCost } from "./UsageCost";
 import { ShortcutHint } from "./ShortcutHint";
 import ComboSettings from "./ComboSettings";
-import GroupManager from "./GroupManager";
 import SettingsPage from "./SettingsPage";
 import SkillList from "./SkillList";
 import ToolManager from "./ToolManager";

@@ -221,6 +221,14 @@ export async function apiDeleteGroup(id: string): Promise<void> {
   await parseJsonBody(res, "DELETE /api/bot-groups/:id");
 }
 
+/** Wipe a group's message history server-side (the group itself stays). */
+export async function apiClearGroupMessages(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}/messages`, {
+    method: "DELETE",
+  });
+  await parseJsonBody(res, "DELETE /api/bot-groups/:id/messages");
+}
+
 export async function apiAddBotToGroup(groupId: string, botId: string): Promise<BotGroup> {
   const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/bots`, {
     method: "POST",

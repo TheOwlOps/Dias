@@ -105,7 +105,8 @@
     "ph2": "让我写代码…",
     "ph3": "翻译、总结、创作…",
     "ph4": "从侧边栏试试模板机器人…",
-    "noProvider": "尚未配置服务商 — 打开设置 → 服务商进行连接"
+    "noProvider": "尚未配置服务商 — 打开设置 → 服务商进行连接",
+    "planBlocked": "受阻"
   },
   "common": {
     "cancel": "取消",
@@ -240,7 +241,6 @@
     "createGroup": "创建机器人群组",
     "groups": "群组",
     "newChat": "新对话",
-    "noGroups": "还没有群组——创建一个群组以同时与多个机器人聊天。",
     "noTeammates": "还没有队友",
     "noTeammatesDesc": "您的队友将显示在这里。向 Boomi 问好以开始。",
     "search": "搜索",
@@ -257,11 +257,8 @@
     "searchAria": "搜索队友和群组",
     "loadingTeammates": "正在加载队友",
     "noMatchingTeammates": "没有匹配的队友",
-    "createBotAria": "创建新机器人",
     "createFailed": "创建机器人失败",
     "botNamePlaceholder": "机器人名称…",
-    "newBotAria": "新机器人名称",
-    "enterToCreate": "Enter 创建 · Esc 取消",
     "rename": "重命名",
     "renameFailed": "重命名失败",
     "renameInputAria": "机器人的新名称",
@@ -321,7 +318,7 @@
     "groupOne": "群组",
     "groupWord": "群组",
     "groupsTitle": "群组",
-    "lastActive": "活跃",
+    "lastActive": "最后活跃",
     "loadFailed": "加载群组失败",
     "loadGroupsFailed": "加载群组失败",
     "loadingGroups": "正在加载群组",
@@ -329,7 +326,6 @@
     "member": "成员",
     "members": "成员",
     "mentionABot": "提及机器人",
-    "mentionHint": "（输入 @ 提及）",
     "messageActions": "消息操作",
     "messageInput": "消息输入框",
     "messageTheGroup": "给群组发消息",
@@ -409,10 +405,37 @@
     "missionReady": "已准备好执行下一项任务",
     "missionWorking": "团队正在工作",
     "overviewTitle": "团队概览",
-    "quickActions": "快捷操作",
     "teamWorkspace": "AI 团队工作区",
     "workingNow": "正在工作",
-    "ready": "就绪"
+    "ready": "就绪",
+    "create": {
+      "stepMembers": "成员",
+      "stepName": "群组名称",
+      "stepChief": "负责人",
+      "stepReview": "确认",
+      "clearSelection": "清除选择",
+      "noBotMatches": "没有符合搜索的机器人。"
+    },
+    "onboard": {
+      "step1Title": "给团队派个任务",
+      "step1Desc": "在下方输入或点一个示例——全组都能看到。",
+      "step2Title": "负责人来协调",
+      "step2Desc": "负责人会拆分工作并分派给合适的机器人。",
+      "step3Title": "看它们协作",
+      "step3Desc": "机器人之间互相交接工作，并在这里汇报。",
+      "samplesNote": "试试这些示例，看看团队如何工作：",
+      "needBots": "建群至少需要 2 个机器人——目前 {count}/2。",
+      "needsOneMoreTitle": "还差一个机器人",
+      "sample1": "请各自介绍一下，并商量如何分工。",
+      "sample2": "一起研究一个主题，并总结要点。",
+      "sample3": "为一个小项目起草一份分步上线计划。"
+    },
+    "audienceChief": "{name} 将接收并协调团队",
+    "audienceMentions": "仅会请 {names} 回复",
+    "audienceFanout": "以机器人身份发送——其他所有成员都会回复",
+    "audienceIgnoredMentions": "以机器人身份发送时，@提及会被忽略。",
+    "mentionResultsCount": "{count} 个建议",
+    "mentionNoResults": "没有匹配的机器人。"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添加附件或更改模型",
@@ -882,7 +905,8 @@
     "resumeTitle": "此机器人的会话：",
     "resumeEmpty": "还没有其他会话。",
     "resumeHint": "输入 /resume <session_id> 打开。",
-    "resuming": "正在打开会话..."
+    "resuming": "正在打开会话...",
+    "clearFailed": "无法清空此对话，请重试。"
   },
   "appearance": {
     "desc": "仅客户端 — 立即应用并存储在此浏览器中。",

@@ -27,7 +27,8 @@ import {
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
-import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
+import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
+import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
 import { useLanguage } from "../lib/language";
 import {
   type BotGroup,
@@ -43,11 +44,12 @@ import {
   apiMessageGroupStream,
   type GroupStreamStatus,
   apiToggleReaction,
+  apiClearGroupMessages,
   findMentions,
   getBotsRef,
 } from "../lib/botGroups";
 import { BotAvatar } from "./BotAvatar";
-import { BoomiEmptyState } from "./BoomiEmptyState";
+import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
 import { ThinkingDots } from "./ThinkingDots";
@@ -57,6 +59,8 @@ import {
   MentionDropdown,
   GroupMessageBody,
   getMentionQuery,
+  filterMentionMembers,
+  clampMentionIndex,
 } from "./GroupMessageParts";
 import "../styles/effects.css";
 import "../styles/teamchat.css";
@@ -262,7 +266,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         reactions: [],
       });
       if (cmd.name === "help") {
-        const lines = SLASH_COMMANDS.map(
+        const lines = GROUP_SLASH_COMMANDS.map(
           (c) => "`" + t(c.usageKey) + "` \u2014 " + t(c.descKey),
         );
         setMessages((prev) => [
@@ -270,7 +274,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           sysEntry(t("slash.helpTitle") + "\n" + lines.join("\n")),
         ]);
       } else if (cmd.name === "new" || cmd.name === "clear") {
-        setMessages([]);
+        // Real clear: wipe the group's history on the server, not just
+        // the local list (the old behavior resurfaced every message on
+        // reload).
+        void apiClearGroupMessages(groupId)
+          .then(() => setMessages([]))
+          .catch(() => {
+            setMessages((prev) => [...prev, sysEntry(t("slash.clearFailed"))]);
+          });
       } else {
         setMessages((prev) => [...prev, sysEntry(t("slash.unknown"))]);
       }
@@ -293,7 +304,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     const userEntry: GroupMessage = {
       id: uid(),
       bot_id: fromBotId,
-      bot_name: fromBotId ? (botById.get(fromBotId)?.name ?? "You") : "You",
+      bot_name: fromBotId ? (botById.get(fromBotId)?.name ?? "") : "You",
       text: fullText,
       created_at: nowIso,
       reactions: [],
@@ -613,6 +624,42 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
   const canSend = !sending && (input.trim().length > 0 || attachments.length > 0);
 
+  // Who will actually receive the current draft, mirroring the backend's
+  // dispatch order (send-as fan-out > @mentions > chief triage). Shown as
+  // a hint above the composer so routing is never a surprise.
+  const audience = useMemo(
+    () =>
+      deriveGroupAudience({
+        fromBotId: fromBotId || null,
+        text: input,
+        members,
+        chiefBotId: group?.chief_bot_id,
+      }),
+    [fromBotId, input, members, group],
+  );
+  const audienceHint =
+    !input.trim() && !fromBotId
+      ? null
+      : audience.kind === "chief"
+        ? t("group.audienceChief").replace("{name}", audience.chief.name)
+        : audience.kind === "mentions"
+          ? t("group.audienceMentions").replace(
+              "{names}",
+              audience.targets.map((x) => x.name).join(", "),
+            )
+          : audience.kind === "fanout"
+            ? t("group.audienceFanout")
+            : null;
+  const mentionsIgnored = audienceHasIgnoredMentions(audience, input, members);
+
+  // The option the textarea points at via aria-activedescendant — same
+  // filter + clamp the dropdown itself uses, so they never disagree.
+  const mentionFiltered = mention ? filterMentionMembers(members, mention.query) : [];
+  const activeMention =
+    mention && mentionFiltered.length > 0
+      ? mentionFiltered[clampMentionIndex(mention.index, mentionFiltered.length)]
+      : undefined;
+
   return (
     <section className="chat-view group-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
       {/* Command header: identity, coordinator and live mission state. */}
@@ -699,11 +746,23 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         )}
 
         {!loading && !error && messages.length === 0 && (
-          <BoomiEmptyState
-            animation="waving"
-            size={112}
-            title={group ? `${t("group.welcomeTo")} ${group.name}` : t("group.chat")}
-            description={t("group.emptyChatDesc")}
+          <GroupOnboardingEmpty
+            variant="empty-chat"
+            groupName={group?.name}
+            members={members}
+            chiefBotId={group?.chief_bot_id}
+            botCount={members.length}
+            onSamplePrompt={(text) => {
+              setInput(text);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+            samples={[t("group.onboard.sample1"), t("group.onboard.sample2"), t("group.onboard.sample3")]}
+            steps={[
+              { title: t("group.onboard.step1Title"), desc: t("group.onboard.step1Desc") },
+              { title: t("group.onboard.step2Title"), desc: t("group.onboard.step2Desc") },
+              { title: t("group.onboard.step3Title"), desc: t("group.onboard.step3Desc") },
+            ]}
+            samplesNote={t("group.onboard.samplesNote")}
           />
         )}
 
@@ -716,7 +775,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               </div>
             );
           }
-          const isYou = m.bot_id === "" || m.bot_name === "You";
+          const isYou = m.bot_id === "";
           const ref = botById.get(m.bot_id);
           const ts = formatSmartTime(m.created_at);
           const fullTs = formatFullTime(m.created_at);
@@ -730,7 +789,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   className="msg-action-btn"
                   title={`${t("group.replyTo")} ${targetName}`}
                   aria-label={`${t("group.replyTo")} ${targetName}`}
-                  onClick={() => startReply(isYou ? "You" : m.bot_name, m.text)}
+                  onClick={() => startReply(isYou ? t("group.you") : m.bot_name, m.text)}
                 >
                   <MessageSquareReply size={13} />
                 </button>
@@ -898,6 +957,15 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
       {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
       <div className="tc-composer-wrap">
+        {audienceHint && (
+          <div className="group-audience-hint" role="status">
+            <SendHorizonal size={12} aria-hidden="true" />
+            <span>{audienceHint}</span>
+            {mentionsIgnored && (
+              <span className="group-audience-warning">{t("group.audienceIgnoredMentions")}</span>
+            )}
+          </div>
+        )}
         {replyTo && (
           <div className="tc-quote-bar" role="note" aria-label={t("group.replyingToLabel")}>
             <div className="tc-quote-bar-main">
@@ -993,8 +1061,13 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             placeholder={sending ? t("group.composerSending") : rotatingPh.text || `${t("group.messageTo")} ${group?.name ?? t("group.groupWord")}…`}
             disabled={sending}
             aria-label={t("group.messageInput")}
+            role="combobox"
             aria-expanded={mention !== null}
             aria-autocomplete="list"
+            aria-controls={mention ? "group-mention-listbox" : undefined}
+            aria-activedescendant={
+              mention && activeMention ? `group-mention-listbox-option-${activeMention.id}` : undefined
+            }
           />
           {mention && (
             <MentionDropdown
@@ -1223,7 +1296,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                       <span className="group-activity-dot" aria-hidden="true" />
                       <div>
                         <div className="group-activity-meta">
-                          <strong>{m.bot_id === "" || m.bot_name === "You" ? t("group.you") : m.bot_name}</strong>
+                          <strong>{m.bot_id === "" ? t("group.you") : m.bot_name}</strong>
                           {m.created_at && <time>{formatSmartTime(m.created_at)}</time>}
                         </div>
                         <p>

@@ -1361,3 +1361,23 @@
   background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
+
+.group-audience-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 12px 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.group-audience-hint svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.group-audience-warning {
+  color: var(--text);
+  font-weight: 650;
+}

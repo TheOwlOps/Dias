@@ -105,7 +105,8 @@
     "ph2": "Nhờ tôi viết code…",
     "ph3": "Dịch, tóm tắt, sáng tạo…",
     "ph4": "Thử tạo bot mẫu từ sidebar…",
-    "noProvider": "Chưa cấu hình provider — mở Settings → Providers để kết nối"
+    "noProvider": "Chưa cấu hình provider — mở Settings → Providers để kết nối",
+    "planBlocked": "bị chặn"
   },
   "common": {
     "cancel": "Hủy",
@@ -240,7 +241,6 @@
     "createGroup": "Tạo nhóm bot",
     "groups": "Nhóm",
     "newChat": "Chat mới",
-    "noGroups": "Chưa có nhóm — tạo một nhóm để chat với nhiều bot cùng lúc.",
     "noTeammates": "Chưa có teammate",
     "noTeammatesDesc": "Teammate sẽ hiện ở đây. Chào Boomi để bắt đầu.",
     "search": "Tìm kiếm",
@@ -257,11 +257,8 @@
     "searchAria": "Tìm teammate và nhóm",
     "loadingTeammates": "Đang tải teammate",
     "noMatchingTeammates": "Không có teammate phù hợp",
-    "createBotAria": "Tạo bot mới",
     "createFailed": "Không tạo được bot",
     "botNamePlaceholder": "Tên bot…",
-    "newBotAria": "Tên bot mới",
-    "enterToCreate": "Enter để tạo · Esc để hủy",
     "rename": "Đổi tên",
     "renameFailed": "Không đổi tên được",
     "renameInputAria": "Tên mới của bot",
@@ -321,7 +318,7 @@
     "groupOne": "nhóm",
     "groupWord": "nhóm",
     "groupsTitle": "Nhóm",
-    "lastActive": "hoạt động",
+    "lastActive": "hoạt động lần cuối",
     "loadFailed": "Không tải được nhóm",
     "loadGroupsFailed": "tải danh sách nhóm thất bại",
     "loadingGroups": "Đang tải danh sách nhóm",
@@ -329,7 +326,6 @@
     "member": "thành viên",
     "members": "Thành viên",
     "mentionABot": "Nhắc đến bot",
-    "mentionHint": "(gõ @ để nhắc đến)",
     "messageActions": "Thao tác tin nhắn",
     "messageInput": "Ô nhập tin nhắn",
     "messageTheGroup": "Nhắn tin cho nhóm",
@@ -409,10 +405,37 @@
     "missionReady": "Sẵn sàng cho nhiệm vụ tiếp theo",
     "missionWorking": "Đội đang làm việc",
     "overviewTitle": "Tổng quan đội",
-    "quickActions": "Thao tác nhanh",
     "teamWorkspace": "Không gian đội AI",
     "workingNow": "đang làm việc",
-    "ready": "Sẵn sàng"
+    "ready": "Sẵn sàng",
+    "create": {
+      "stepMembers": "Thành viên",
+      "stepName": "Tên nhóm",
+      "stepChief": "Trưởng nhóm",
+      "stepReview": "Xem lại",
+      "clearSelection": "Xoá lựa chọn",
+      "noBotMatches": "Không có bot nào khớp tìm kiếm."
+    },
+    "onboard": {
+      "step1Title": "Giao việc cho cả đội",
+      "step1Desc": "Gõ ở dưới hoặc chạm một mẫu — cả nhóm đều thấy.",
+      "step2Title": "Trưởng nhóm điều phối",
+      "step2Desc": "Trưởng nhóm chia nhỏ công việc và phân cho đúng bot chuyên trách.",
+      "step3Title": "Xem đội phối hợp",
+      "step3Desc": "Các bot chuyển việc cho nhau và báo cáo lại ngay tại đây.",
+      "samplesNote": "Thử một mẫu để xem đội làm việc:",
+      "needBots": "Cần ít nhất 2 bot để lập nhóm — hiện có {count}/2.",
+      "needsOneMoreTitle": "Cần thêm một bot nữa",
+      "sample1": "Hãy giới thiệu bản thân và thống nhất cách chia việc.",
+      "sample2": "Cùng nghiên cứu một chủ đề và tóm tắt các ý chính.",
+      "sample3": "Phác thảo kế hoạch ra mắt một dự án nhỏ, từng bước một."
+    },
+    "audienceChief": "{name} sẽ tiếp nhận và điều phối cả đội",
+    "audienceMentions": "Chỉ {names} được yêu cầu trả lời",
+    "audienceFanout": "Đang gửi với tư cách bot — mọi thành viên khác sẽ trả lời",
+    "audienceIgnoredMentions": "Khi gửi với tư cách bot, phần nhắc tên sẽ bị bỏ qua.",
+    "mentionResultsCount": "{count} gợi ý",
+    "mentionNoResults": "Không có bot nào khớp."
   },
   "composer": {
     "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",
@@ -882,7 +905,8 @@
     "resumeTitle": "Sessions của bot này:",
     "resumeEmpty": "Chưa có session nào khác.",
     "resumeHint": "Gõ /resume <session_id> để mở.",
-    "resuming": "Đang mở session..."
+    "resuming": "Đang mở session...",
+    "clearFailed": "Không xoá được cuộc trò chuyện. Vui lòng thử lại."
   },
   "appearance": {
     "desc": "Chỉ phía máy khách — áp dụng ngay và lưu trong trình duyệt này.",

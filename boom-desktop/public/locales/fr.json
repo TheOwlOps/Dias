@@ -105,7 +105,8 @@
     "ph2": "Demandez-moi d'écrire du code…",
     "ph3": "Traduire, résumer, créer…",
     "ph4": "Essayez un bot de démarrage dans la barre latérale…",
-    "noProvider": "Aucun fournisseur configuré — ouvrez les Paramètres → Fournisseurs pour vous connecter"
+    "noProvider": "Aucun fournisseur configuré — ouvrez les Paramètres → Fournisseurs pour vous connecter",
+    "planBlocked": "bloqué"
   },
   "common": {
     "cancel": "Annuler",
@@ -240,7 +241,6 @@
     "createGroup": "Créer un groupe de bots",
     "groups": "Groupes",
     "newChat": "Nouveau chat",
-    "noGroups": "Aucun groupe pour le moment — créez-en un pour discuter avec plusieurs bots à la fois.",
     "noTeammates": "Aucun collègue pour le moment",
     "noTeammatesDesc": "Vos collègues apparaîtront ici. Dites bonjour à Boomi pour commencer.",
     "search": "Rechercher",
@@ -257,11 +257,8 @@
     "searchAria": "Rechercher des collègues et des groupes",
     "loadingTeammates": "Chargement des collègues",
     "noMatchingTeammates": "Aucun collègue correspondant",
-    "createBotAria": "Créer un nouveau bot",
     "createFailed": "Échec de la création du bot",
     "botNamePlaceholder": "Nom du bot…",
-    "newBotAria": "Nom du nouveau bot",
-    "enterToCreate": "Entrée pour créer · Échap pour annuler",
     "rename": "Renommer",
     "renameFailed": "Échec du renommage",
     "renameInputAria": "Nouveau nom du bot",
@@ -321,7 +318,7 @@
     "groupOne": "groupe",
     "groupWord": "groupe",
     "groupsTitle": "Groupes",
-    "lastActive": "actif",
+    "lastActive": "dernière activité",
     "loadFailed": "Échec du chargement du groupe",
     "loadGroupsFailed": "échec du chargement des groupes",
     "loadingGroups": "Chargement des groupes",
@@ -329,7 +326,6 @@
     "member": "membre",
     "members": "Membres",
     "mentionABot": "Mentionner un bot",
-    "mentionHint": "(tapez @ pour mentionner)",
     "messageActions": "Actions du message",
     "messageInput": "Saisie du message",
     "messageTheGroup": "Écrire au groupe",
@@ -409,10 +405,37 @@
     "missionReady": "Prêt pour la prochaine mission",
     "missionWorking": "L'équipe travaille",
     "overviewTitle": "Vue d'ensemble de l'équipe",
-    "quickActions": "Actions rapides",
     "teamWorkspace": "Espace d'équipe IA",
     "workingNow": "en train de travailler",
-    "ready": "Prêt"
+    "ready": "Prêt",
+    "create": {
+      "stepMembers": "Membres",
+      "stepName": "Nom du groupe",
+      "stepChief": "Chef",
+      "stepReview": "Vérifier",
+      "clearSelection": "Effacer la sélection",
+      "noBotMatches": "Aucun bot ne correspond à votre recherche."
+    },
+    "onboard": {
+      "step1Title": "Confiez une tâche à l'équipe",
+      "step1Desc": "Écrivez ci-dessous ou touchez un exemple — tout le groupe le verra.",
+      "step2Title": "Le chef coordonne",
+      "step2Desc": "Le chef découpe le travail et le délègue aux bons bots.",
+      "step3Title": "Regardez-les collaborer",
+      "step3Desc": "Les bots se transmettent le travail et rendent compte ici.",
+      "samplesNote": "Essayez l'un de ces exemples :",
+      "needBots": "Il faut au moins 2 bots pour un groupe — {count}/2 pour le moment.",
+      "needsOneMoreTitle": "Encore un bot nécessaire",
+      "sample1": "Présentez-vous et convenez de la répartition du travail.",
+      "sample2": "Étudiez un sujet ensemble et résumez les points clés.",
+      "sample3": "Ébauchez un plan, étape par étape, pour lancer un petit projet."
+    },
+    "audienceChief": "{name} le recevra et coordonnera l'équipe",
+    "audienceMentions": "Seuls {names} seront invités à répondre",
+    "audienceFanout": "Envoi en tant que bot — tous les autres membres répondront",
+    "audienceIgnoredMentions": "Les mentions sont ignorées lors d'un envoi en tant que bot.",
+    "mentionResultsCount": "{count} suggestions",
+    "mentionNoResults": "Aucun bot correspondant."
   },
   "composer": {
     "addAttachmentOrChangeModel": "Ajouter une pièce jointe ou changer de modèle",
@@ -882,7 +905,8 @@
     "resumeTitle": "Sessions de ce bot :",
     "resumeEmpty": "Aucune autre session pour le moment.",
     "resumeHint": "Tapez /resume <session_id> pour ouvrir.",
-    "resuming": "Ouverture de la session..."
+    "resuming": "Ouverture de la session...",
+    "clearFailed": "Impossible d'effacer cette conversation. Réessayez."
   },
   "appearance": {
     "desc": "Côté client uniquement — appliqué immédiatement et enregistré dans ce navigateur.",

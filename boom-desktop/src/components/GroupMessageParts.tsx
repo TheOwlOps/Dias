@@ -337,10 +337,7 @@ export function MentionDropdown({
 }: MentionDropdownProps) {
   const { t } = useLanguage();
   const listRef = useRef<HTMLDivElement>(null);
-  const q = query.trim().toLowerCase();
-  const filtered = q
-    ? members.filter((m) => m.name.toLowerCase().includes(q))
-    : members;
+  const filtered = filterMentionMembers(members, query);
   // The caller owns `selectedIndex`, which can point past the end once
   // the query narrows the list (or before the start). Clamp it here and
   // use the clamped value everywhere so the visual highlight, the
@@ -359,25 +356,25 @@ export function MentionDropdown({
   }, [effectiveIndex]);
 
   if (filtered.length === 0) {
-    // No visible dropdown, but keep an (empty) live region mounted so
-    // the empty state has a status node instead of a bare `null`. It
-    // carries no text yet: en.json has no "no matching bots" key and a
-    // new string must not be hardcoded — see REPORT-a11y-mention.md.
-    // `sr-only` is absolutely positioned at 1px, so this adds no box,
-    // no flow height and no layout shift inside `.tc-input-wrap`.
-    return <span className="sr-only" role="status" />;
+    // No visible dropdown, but keep a live region mounted so the empty
+    // state announces itself instead of a bare `null`. `sr-only` is
+    // absolutely positioned at 1px, so this adds no box, no flow height
+    // and no layout shift inside `.tc-input-wrap`.
+    return (
+      <span className="sr-only" role="status">
+        {t("group.mentionNoResults")}
+      </span>
+    );
   }
 
   const titleId = `${listboxId}-title`;
 
   return (
     <>
-      {/* Live-region announcement for the open picker. There is no
-          i18n key for a suggestion count yet, so this announces the
-          existing picker label rather than a hardcoded count string —
-          see REPORT-a11y-mention.md for the key that is still needed. */}
+      {/* Live-region announcement for the open picker: how many
+          suggestions are available right now. */}
       <span className="sr-only" role="status">
-        {t("group.mentionABot")}
+        {t("group.mentionResultsCount").replace("{count}", String(filtered.length))}
       </span>
       <div
         ref={listRef}

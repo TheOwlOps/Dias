@@ -1110,7 +1110,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       </div>
 
       {/* Slim "replying…" strip above the composer while waiting. Hidden once
-          the live phase indicator (BotThinking + Thoughts timeline) is showing,
+          the live phase indicator (Thoughts timeline) is showing,
           otherwise the same "reasoning…" status appears three times at once. */}
       {sending && !phase && (
         <div className="gc-sending" role="status" aria-live="polite">

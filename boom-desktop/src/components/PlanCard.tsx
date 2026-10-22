@@ -23,7 +23,7 @@ function stepIcon(status: PlanStep["status"]) {
   if (status === "done") return <CheckCircle2 size={13} />;
   if (status === "in_progress")
     return <Loader2 size={13} className="thoughts-spin" />;
-  if ((status as string) === "blocked") return <Ban size={13} />;
+  if (status === "blocked") return <Ban size={13} />;
   return <Circle size={13} />;
 }
 
@@ -42,17 +42,12 @@ export function PlanCard({
   const { t } = useLanguage();
   if (steps.length === 0) return null;
   const done = steps.filter((s) => s.status === "done").length;
-  const blocked = steps.filter(
-    (s) => (s.status as string) === "blocked",
-  ).length;
+  const blocked = steps.filter((s) => s.status === "blocked").length;
   const baseProgress = t("chat.planProgress")
     .replace("{done}", String(done))
     .replace("{total}", String(steps.length));
-  // No i18n key exists yet for a "blocked" label (proposed:
-  // `chat.planBlocked`, for the main agent to add), so when any step is
-  // blocked the count is appended as a plain number only.
   const progress =
-    blocked > 0 ? `${baseProgress} · ${blocked}` : baseProgress;
+    blocked > 0 ? `${baseProgress} · ${blocked} ${t("chat.planBlocked")}` : baseProgress;
   return (
     <div
       className={`plan-card${compact ? " plan-card-compact" : ""}${live ? " plan-card-live" : ""}`}

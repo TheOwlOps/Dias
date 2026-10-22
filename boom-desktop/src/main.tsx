@@ -1,6 +1,19 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+
+// Apply the saved theme before first paint. SettingsPage applies it only
+// when the settings UI mounts, so a saved light theme used to stay dark
+// on cold start until the user opened Settings.
+try {
+  const savedTheme: unknown = JSON.parse(window.localStorage.getItem("boom.theme") ?? "null");
+  if (savedTheme === "light") {
+    document.documentElement.classList.add("light");
+    document.documentElement.dataset.theme = "light";
+  }
+} catch {
+  /* invalid stored value — the default dark theme applies */
+}
 // Order matters: design tokens first, then shared animation vocabulary,
 // then semantic component styles (which reference both).
 import "./tokens/theme.css";

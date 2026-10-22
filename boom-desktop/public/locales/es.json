@@ -105,7 +105,8 @@
     "ph2": "Pídeme que escriba código…",
     "ph3": "Traduce, resume, crea…",
     "ph4": "Prueba un bot inicial de la barra lateral…",
-    "noProvider": "Ningún proveedor configurado: abre Ajustes → Proveedores para conectar"
+    "noProvider": "Ningún proveedor configurado: abre Ajustes → Proveedores para conectar",
+    "planBlocked": "bloqueado"
   },
   "common": {
     "cancel": "Cancelar",
@@ -240,7 +241,6 @@
     "createGroup": "Crear grupo de bots",
     "groups": "Grupos",
     "newChat": "Nuevo chat",
-    "noGroups": "Aún no hay grupos: crea uno para chatear con varios bots a la vez.",
     "noTeammates": "Aún no hay compañeros",
     "noTeammatesDesc": "Tus compañeros aparecerán aquí. Saluda a Boomi para empezar.",
     "search": "Buscar",
@@ -257,11 +257,8 @@
     "searchAria": "Buscar compañeros y grupos",
     "loadingTeammates": "Cargando compañeros",
     "noMatchingTeammates": "Ningún compañero coincide",
-    "createBotAria": "Crear un bot nuevo",
     "createFailed": "No se pudo crear el bot",
     "botNamePlaceholder": "Nombre del bot…",
-    "newBotAria": "Nombre del bot nuevo",
-    "enterToCreate": "Enter para crear · Esc para cancelar",
     "rename": "Renombrar",
     "renameFailed": "No se pudo renombrar",
     "renameInputAria": "Nombre nuevo para el bot",
@@ -321,7 +318,7 @@
     "groupOne": "grupo",
     "groupWord": "grupo",
     "groupsTitle": "Grupos",
-    "lastActive": "activo",
+    "lastActive": "última actividad",
     "loadFailed": "No se pudo cargar el grupo",
     "loadGroupsFailed": "no se pudieron cargar los grupos",
     "loadingGroups": "Cargando grupos",
@@ -329,7 +326,6 @@
     "member": "miembro",
     "members": "Miembros",
     "mentionABot": "Mencionar a un bot",
-    "mentionHint": "(escribe @ para mencionar)",
     "messageActions": "Acciones del mensaje",
     "messageInput": "Entrada de mensaje",
     "messageTheGroup": "Escribir al grupo",
@@ -409,10 +405,37 @@
     "missionReady": "Listo para la siguiente misión",
     "missionWorking": "El equipo está trabajando",
     "overviewTitle": "Resumen del equipo",
-    "quickActions": "Acciones rápidas",
     "teamWorkspace": "Espacio de equipo de IA",
     "workingNow": "trabajando ahora",
-    "ready": "Listo"
+    "ready": "Listo",
+    "create": {
+      "stepMembers": "Miembros",
+      "stepName": "Nombre del grupo",
+      "stepChief": "Líder",
+      "stepReview": "Revisar",
+      "clearSelection": "Borrar selección",
+      "noBotMatches": "Ningún bot coincide con tu búsqueda."
+    },
+    "onboard": {
+      "step1Title": "Asigna una tarea al equipo",
+      "step1Desc": "Escribe abajo o toca un ejemplo: todo el grupo lo verá.",
+      "step2Title": "El líder coordina",
+      "step2Desc": "El líder divide el trabajo y lo delega a los bots adecuados.",
+      "step3Title": "Mira cómo colaboran",
+      "step3Desc": "Los bots se pasan el trabajo y reportan aquí.",
+      "samplesNote": "Prueba uno de estos ejemplos:",
+      "needBots": "Necesitas al menos 2 bots para un grupo: {count}/2 por ahora.",
+      "needsOneMoreTitle": "Falta un bot más",
+      "sample1": "Presentaos y acordad cómo repartiréis el trabajo.",
+      "sample2": "Investigad un tema juntos y resumid los puntos clave.",
+      "sample3": "Esboza un plan paso a paso para lanzar un proyecto pequeño."
+    },
+    "audienceChief": "{name} lo recibirá y coordinará al equipo",
+    "audienceMentions": "Solo se pedirá responder a {names}",
+    "audienceFanout": "Enviando como bot: responderán todos los demás miembros",
+    "audienceIgnoredMentions": "Las menciones se ignoran al enviar como bot.",
+    "mentionResultsCount": "{count} sugerencias",
+    "mentionNoResults": "Ningún bot coincide."
   },
   "composer": {
     "addAttachmentOrChangeModel": "Añadir un adjunto o cambiar de modelo",
@@ -882,7 +905,8 @@
     "resumeTitle": "Sesiones de este bot:",
     "resumeEmpty": "Aún no hay otras sesiones.",
     "resumeHint": "Escribe /resume <session_id> para abrirla.",
-    "resuming": "Abriendo la sesión..."
+    "resuming": "Abriendo la sesión...",
+    "clearFailed": "No se pudo vaciar esta conversación. Inténtalo de nuevo."
   },
   "appearance": {
     "desc": "Solo del cliente: se aplica de inmediato y se guarda en este navegador.",
