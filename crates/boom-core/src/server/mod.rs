@@ -17,7 +17,7 @@
 //!        /api/providers/test  /api/marketplace/install
 //!        /api/marketplace/uninstall
 //!        /api/channels/{id}/connect  /api/channels/{id}/disconnect
-//!        /api/channels/{id}/test
+//!        /api/channels/{id}/test  /api/channels/{id}/binding
 //!        /api/channels/zalo-personal/login  /api/channels/zalo-personal/logout
 //! PUT    /api/bots/{id}
 //! DELETE /api/bots/{id}  /api/bot-groups/{id}
@@ -337,6 +337,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/channels/{id}/test",
             post(routes::channels::test_channel),
+        )
+        .route(
+            "/api/channels/{id}/binding",
+            post(routes::channels::set_channel_binding),
         )
         .route(
             "/api/channels/{id}/updates",

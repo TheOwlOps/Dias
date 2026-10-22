@@ -40,6 +40,159 @@ fn test_registry(api_base: &str) -> (tempfile::TempDir, FileChannelRegistry) {
     (dir, reg)
 }
 
+/// Write a raw per-channel config file into a test registry's base dir.
+fn write_channel_file(dir: &tempfile::TempDir, id: &str, text: &str) {
+    let channels_dir = dir.path().join("channels");
+    std::fs::create_dir_all(&channels_dir).expect("channels dir");
+    std::fs::write(channels_dir.join(format!("{id}.json")), text).expect("write channel file");
+}
+
+fn read_channel_json(dir: &tempfile::TempDir, id: &str) -> serde_json::Value {
+    let raw = std::fs::read_to_string(
+        dir.path().join("channels").join(format!("{id}.json")),
+    )
+    .expect("channel file exists");
+    serde_json::from_str(&raw).expect("channel file is JSON")
+}
+
+#[test]
+fn binding_write_preserves_credentials_and_unknown_fields() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    write_channel_file(
+        &dir,
+        "telegram",
+        r#"{"token":"123456:SECRET","bot_username":"boomi_bot","connected_at":"2026-10-21T00:00:00","custom_note":"keep me"}"#,
+    );
+    let saved = reg
+        .set_binding("telegram", Some("bot_1"), true)
+        .expect("binding write succeeds");
+    assert_eq!(saved.bot_id.as_deref(), Some("bot_1"));
+    assert!(saved.auto_reply);
+    // The runner's effective view sees the new binding immediately
+    // (it re-reads the file every cycle — no restart, no cache).
+    let effective = reg
+        .auto_reply_binding("telegram")
+        .expect("runner binding present");
+    assert_eq!(effective.bot_id, "bot_1");
+    // No-clobber: token, identity, timestamp and even a field this
+    // build doesn't model all survive the binding write untouched.
+    let after = read_channel_json(&dir, "telegram");
+    assert_eq!(after["token"], "123456:SECRET");
+    assert_eq!(after["bot_username"], "boomi_bot");
+    assert_eq!(after["connected_at"], "2026-10-21T00:00:00");
+    assert_eq!(after["custom_note"], "keep me");
+    assert_eq!(after["bot_id"], "bot_1");
+    assert_eq!(after["auto_reply"], true);
+}
+
+#[test]
+fn binding_unbind_clears_keys_but_keeps_token() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    write_channel_file(
+        &dir,
+        "telegram",
+        r#"{"token":"123456:SECRET","bot_id":"bot_1","auto_reply":true}"#,
+    );
+    let saved = reg
+        .set_binding("telegram", None, false)
+        .expect("unbind succeeds");
+    assert_eq!(saved.bot_id, None);
+    assert!(!saved.auto_reply);
+    assert!(reg.auto_reply_binding("telegram").is_none());
+    let after = read_channel_json(&dir, "telegram");
+    assert_eq!(after["token"], "123456:SECRET");
+    assert!(after.get("bot_id").is_none(), "bot_id key removed: {after}");
+    assert!(
+        after.get("auto_reply").is_none(),
+        "auto_reply key removed: {after}"
+    );
+}
+
+#[test]
+fn binding_write_requires_a_connection() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg
+        .set_binding("telegram", Some("bot_1"), true)
+        .expect_err("unconnected channel must refuse a binding");
+    assert_eq!(err.status, 400, "message: {}", err.message);
+}
+
+#[test]
+fn binding_write_validates_channel_and_pair() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    write_channel_file(&dir, "telegram", r#"{"token":"123456:SECRET"}"#);
+    // Unknown channel → 404.
+    let err = reg
+        .set_binding("nope", Some("bot_1"), true)
+        .expect_err("unknown channel");
+    assert_eq!(err.status, 404);
+    // Known but unsupported in this build → 400.
+    let err = reg
+        .set_binding("feishu", Some("bot_1"), true)
+        .expect_err("unsupported channel");
+    assert_eq!(err.status, 400);
+    // auto_reply without a bot → 400 (the runner would ignore it).
+    let err = reg
+        .set_binding("telegram", None, true)
+        .expect_err("auto_reply without bot");
+    assert_eq!(err.status, 400);
+    let err = reg
+        .set_binding("telegram", Some("  "), true)
+        .expect_err("blank bot id with auto_reply");
+    assert_eq!(err.status, 400);
+    // A bot bound with auto-reply off is a valid stored state.
+    let saved = reg
+        .set_binding("telegram", Some("bot_9"), false)
+        .expect("bound but off is valid");
+    assert_eq!(saved.bot_id.as_deref(), Some("bot_9"));
+    assert!(!saved.auto_reply);
+    assert!(reg.auto_reply_binding("telegram").is_none());
+    let shown = reg.binding("telegram");
+    assert_eq!(shown.bot_id.as_deref(), Some("bot_9"));
+}
+
+#[test]
+fn binding_write_migrates_legacy_config_preserving_token() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    std::fs::write(
+        dir.path().join("channels.json"),
+        r#"{"channels":{"telegram":{"token":"123456:LEGACY","bot_username":"old_bot","connected_at":"2026-01-01T00:00:00"}}}"#,
+    )
+    .expect("write legacy file");
+    let saved = reg
+        .set_binding("telegram", Some("bot_2"), true)
+        .expect("legacy binding write succeeds");
+    assert_eq!(saved.bot_id.as_deref(), Some("bot_2"));
+    // Migrated into the per-channel file with the credential intact.
+    let after = read_channel_json(&dir, "telegram");
+    assert_eq!(after["token"], "123456:LEGACY");
+    assert_eq!(after["bot_username"], "old_bot");
+    assert_eq!(after["bot_id"], "bot_2");
+    assert_eq!(after["auto_reply"], true);
+    // Legacy entry scrubbed (one-way migration, as with connect).
+    let legacy_raw =
+        std::fs::read_to_string(dir.path().join("channels.json")).expect("legacy file");
+    assert!(
+        !legacy_raw.contains("LEGACY"),
+        "legacy credential scrubbed after migration: {legacy_raw}"
+    );
+}
+
+#[test]
+fn binding_write_refuses_unparseable_config() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    let garbage = "{not json, token might be in here";
+    write_channel_file(&dir, "telegram", garbage);
+    let err = reg
+        .set_binding("telegram", Some("bot_1"), true)
+        .expect_err("unparseable config must be refused, not overwritten");
+    assert_eq!(err.status, 500);
+    // The file is byte-for-byte untouched.
+    let after = std::fs::read_to_string(dir.path().join("channels/telegram.json"))
+        .expect("file still there");
+    assert_eq!(after, garbage);
+}
+
 fn test_registry_all(base: &str) -> (tempfile::TempDir, FileChannelRegistry) {
     let dir = tempfile::tempdir().expect("tempdir");
     let reg = FileChannelRegistry::with_base_dir_and_apis(

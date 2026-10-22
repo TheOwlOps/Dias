@@ -579,6 +579,13 @@
     "testFailed": "Test failed",
     "testPassed": "Test passed",
     "zaloPersonalDetail": "Personal Zalo account — QR login (separate Python bridge).",
+    "binding": {
+      "label": "Auto-reply bot",
+      "none": "No bot",
+      "autoReply": "Auto-reply",
+      "needBot": "Pick a bot to enable auto-reply.",
+      "saveFailed": "Failed to save bot binding"
+    },
     "backendUnreachable": "Couldn't reach backend",
     "loadingChannels": "Loading channels",
     "emptyTitle": "No channels configured",

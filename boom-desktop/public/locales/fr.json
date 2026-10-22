@@ -579,6 +579,13 @@
     "testFailed": "Échec du test",
     "testPassed": "Test réussi",
     "zaloPersonalDetail": "Compte Zalo personnel — connexion par QR (bridge Python séparé).",
+    "binding": {
+      "label": "Bot de réponse automatique",
+      "none": "Aucun bot",
+      "autoReply": "Réponse automatique",
+      "needBot": "Choisissez un bot pour activer la réponse automatique.",
+      "saveFailed": "Échec de l'enregistrement du bot"
+    },
     "backendUnreachable": "Impossible de joindre le backend",
     "loadingChannels": "Chargement des canaux",
     "emptyTitle": "Aucun canal configuré",

@@ -78,9 +78,9 @@ struct StoredChannel {
     bot_username: Option<String>,
     #[serde(default)]
     connected_at: String,
-    /// Bot bound to this channel for auto-replies (owner opt-in; set
-    /// by hand in this file in v1 — there is no settings UI yet).
-    /// Only meaningful together with `auto_reply`.
+    /// Bot bound to this channel for auto-replies (owner opt-in;
+    /// edited via `POST /api/channels/{id}/binding` / the settings
+    /// UI). Only meaningful together with `auto_reply`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot_id: Option<String>,
     /// Auto-reply runner opt-in: when true (and `bot_id` names a bot),
@@ -1036,6 +1036,147 @@ impl ChannelRegistry for FileChannelRegistry {
                 .clone()
                 .filter(|s| !s.trim().is_empty()),
         })
+    }
+
+    fn binding(&self, id: &str) -> ChannelBinding {
+        match self.load_channel(id) {
+            Some(stored) => ChannelBinding {
+                bot_id: stored
+                    .bot_id
+                    .map(|b| b.trim().to_string())
+                    .filter(|b| !b.is_empty()),
+                auto_reply: stored.auto_reply,
+            },
+            None => ChannelBinding::default(),
+        }
+    }
+
+    fn set_binding(
+        &self,
+        id: &str,
+        bot_id: Option<&str>,
+        auto_reply: bool,
+    ) -> Result<ChannelBinding, ChannelError> {
+        if !KNOWN_CHANNELS.contains(&id) {
+            return Err(ChannelError::not_found(format!("unknown channel: {id}")));
+        }
+        if !Self::is_supported(id) {
+            return Err(ChannelError::bad_request(format!(
+                "{} chưa hỗ trợ trong bản này",
+                display_name(id)
+            )));
+        }
+        let bot_id = bot_id.map(str::trim).filter(|s| !s.is_empty());
+        if auto_reply && bot_id.is_none() {
+            return Err(ChannelError::bad_request(
+                "auto_reply cần một bot_id — hãy chọn bot trước khi bật tự động trả lời",
+            ));
+        }
+        let _guard = self.write_lock.lock().map_err(|_| {
+            ChannelError::new(500, "failed to save channel config")
+        })?;
+
+        // Path 1: the per-channel file is the effective config (the
+        // common case — everything `connect` writes). Merge at the
+        // raw-JSON level and touch ONLY the two binding keys, so the
+        // token and every other field — including keys this build
+        // doesn't model — survive byte-for-byte in value.
+        if let Some(path) = self.channel_path(id) {
+            match fs::read_to_string(&path) {
+                Ok(raw) => {
+                    // A file we cannot parse might still hold the
+                    // only copy of a credential: refuse rather than
+                    // overwrite it.
+                    let mut value: Value = serde_json::from_str(&raw).map_err(|_| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not valid JSON — refusing to overwrite it",
+                        )
+                    })?;
+                    let obj = value.as_object_mut().ok_or_else(|| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not a JSON object — refusing to overwrite it",
+                        )
+                    })?;
+                    let file_has_token = obj
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .map(|t| !t.trim().is_empty())
+                        .unwrap_or(false);
+                    if file_has_token {
+                        match bot_id {
+                            Some(b) => {
+                                obj.insert(
+                                    "bot_id".to_string(),
+                                    Value::String(b.to_string()),
+                                );
+                            }
+                            None => {
+                                obj.remove("bot_id");
+                            }
+                        }
+                        if auto_reply {
+                            obj.insert("auto_reply".to_string(), Value::Bool(true));
+                        } else {
+                            obj.remove("auto_reply");
+                        }
+                        let text =
+                            serde_json::to_string_pretty(&value).map_err(|e| {
+                                ChannelError::new(
+                                    500,
+                                    format!("failed to serialize channel config: {e}"),
+                                )
+                            })?;
+                        let filename = safe_filename(id).ok_or_else(|| {
+                            ChannelError::new(500, format!("invalid channel id: {id}"))
+                        })?;
+                        atomic_write_secret(&self.channels_dir, &filename, &text)
+                            .map_err(|e| {
+                                ChannelError::new(
+                                    500,
+                                    format!("failed to save channel config: {e}"),
+                                )
+                            })?;
+                        return Ok(ChannelBinding {
+                            bot_id: bot_id.map(str::to_string),
+                            auto_reply,
+                        });
+                    }
+                    // File exists but carries no usable token — it is
+                    // not the effective config; fall through to the
+                    // legacy source below.
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(ChannelError::new(
+                        500,
+                        format!("failed to read channel config: {e}"),
+                    ));
+                }
+            }
+        }
+
+        // Path 2: the effective config lives in the legacy single
+        // file. Round-trip the loaded struct (token included) through
+        // `save_channel`, which migrates it into the per-channel file
+        // and scrubs the legacy entry.
+        match self.load_channel(id) {
+            Some(mut stored) => {
+                stored.bot_id = bot_id.map(str::to_string);
+                stored.auto_reply = auto_reply;
+                self.save_channel(id, &stored)
+                    .map_err(|e| ChannelError::new(500, e))?;
+                Ok(ChannelBinding {
+                    bot_id: stored.bot_id.clone(),
+                    auto_reply: stored.auto_reply,
+                })
+            }
+            None => Err(ChannelError::bad_request(format!(
+                "{} chưa được kết nối — hãy connect trước khi gắn bot",
+                display_name(id)
+            ))),
+        }
     }
 
     /// API base override for a channel (used by bot tools).

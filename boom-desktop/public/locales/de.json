@@ -579,6 +579,13 @@
     "testFailed": "Test fehlgeschlagen",
     "testPassed": "Test bestanden",
     "zaloPersonalDetail": "Persönliches Zalo-Konto — QR-Anmeldung (separate Python-Bridge).",
+    "binding": {
+      "label": "Auto-Antwort-Bot",
+      "none": "Kein Bot",
+      "autoReply": "Automatisch antworten",
+      "needBot": "Wähle einen Bot, um die automatische Antwort zu aktivieren.",
+      "saveFailed": "Bot-Zuordnung konnte nicht gespeichert werden"
+    },
     "backendUnreachable": "Backend nicht erreichbar",
     "loadingChannels": "Kanäle werden geladen",
     "emptyTitle": "Keine Kanäle konfiguriert",
