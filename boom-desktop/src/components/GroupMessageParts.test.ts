@@ -13,7 +13,7 @@
  *    token texts does NOT always reproduce the input (see "@ala" case).
  */
 import { describe, expect, it } from "vitest";
-import { getMentionQuery, tokenizeMentions } from "./GroupMessageParts";
+import { getMentionQuery, planStepGlyph, tokenizeMentions } from "./GroupMessageParts";
 import type { MentionToken } from "./GroupMessageParts";
 import type { BotRef } from "../lib/botGroups";
 
@@ -93,6 +93,26 @@ describe("getMentionQuery", () => {
 
   it("returns null for @ followed by a space (query cannot start blank)", () => {
     expect(getMentionQuery("@ ", 2)).toBeNull();
+  });
+});
+
+describe("planStepGlyph", () => {
+  // Glyphs mirror the live stream bubble in GroupChatView, plus the
+  // blocked branch that bubble's inline map swallows into "·".
+  it("maps done to a check mark", () => {
+    expect(planStepGlyph("done")).toBe("✓");
+  });
+
+  it("maps in_progress to a right-pointing triangle", () => {
+    expect(planStepGlyph("in_progress")).toBe("▸");
+  });
+
+  it("maps blocked to the no-entry glyph (not the pending dot)", () => {
+    expect(planStepGlyph("blocked")).toBe("⊘");
+  });
+
+  it("maps pending to the middle dot, like the stream bubble", () => {
+    expect(planStepGlyph("pending")).toBe("·");
   });
 });
 

@@ -165,6 +165,22 @@
   min-width: 0;
 }
 
+/* System rows (handoff notices, local slash-command output): a quiet
+   centered line, not a bot bubble — no avatar/name/toolbar (the render
+   slice in GroupChatView owns that markup). The modifier may sit on
+   the .tc-msg row or on the body itself; both placements are covered. */
+.tc-msg--system {
+  justify-content: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+.tc-msg--system .tc-msg-body {
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
 .tc-user-text {
   white-space: pre-wrap;
 }
@@ -1117,6 +1133,24 @@
   /* Stronger muted token: --muted on --surface-2 is 4.29:1 in light (< 4.5 AA);
      --muted-strong reaches 5.98:1 (light-design §1.4/§2.4). */
   color: var(--muted-strong);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+/* Badge on a persisted chief synthesis answer in the message head
+   (rendered by GroupChatView when message.synthesis is set). Same pill
+   structure as .group-chief-badge — no new colors. */
+.group-synthesis-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
   font-size: 9.5px;
   font-weight: 700;
   text-transform: uppercase;

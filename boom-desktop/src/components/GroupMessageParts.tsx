@@ -11,7 +11,8 @@ import { memo, useEffect, useRef } from "react";
 import { Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { BotRef } from "../lib/botGroups";
+import type { BotRef, GroupMessage } from "../lib/botGroups";
+import type { PlanStep } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { PageLinkCards } from "./PageCard";
 import { mdComponents } from "./MessageParts";
@@ -257,6 +258,93 @@ export const GroupMessageBody = memo(function GroupMessageBody({
         ),
       )}
       <PageLinkCards text={text} />
+    </>
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/* Persisted stream extras (plan / thought / narration)                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The persisted stream fields of a group message: the turn's plan
+ * steps, the tail of its reasoning and its sealed narration segments.
+ *
+ * Declared as an intersection with `GroupMessage` (rather than read off
+ * `GroupMessage` directly) so this file compiles whether or not the
+ * `streamfe-lib` slice that adds these fields to `GroupMessage` has
+ * landed yet: every field is optional, so a plain `GroupMessage` is
+ * assignable either way, and after that slice lands the intersection
+ * is the same shape the parser produces.
+ */
+export interface GroupStreamExtrasFields {
+  /** Plan steps of the turn that produced this message (persisted). */
+  plan?: PlanStep[];
+  /** Tail of the bot's reasoning for this turn (persisted). */
+  thought?: string;
+  /** Sealed pre-tool narration segments of this turn (persisted). */
+  narration?: string;
+}
+
+/**
+ * Status glyph for one plan step, mirroring the live stream bubble in
+ * `GroupChatView` (done "✓" / in_progress "▸" / everything else "·")
+ * and adding the branch that bubble's inline map swallows: a `blocked`
+ * step shows "⊘" instead of collapsing into the pending dot.
+ */
+export function planStepGlyph(status: PlanStep["status"]): string {
+  switch (status) {
+    case "done":
+      return "✓";
+    case "in_progress":
+      return "▸";
+    case "blocked":
+      return "⊘";
+    default:
+      return "·";
+  }
+}
+
+/**
+ * The plan / thought / narration blocks of a message that has already
+ * been persisted, rendered above its body (the render slice in
+ * `GroupChatView` mounts this inside `.tc-msg-body`, just before
+ * `GroupMessageBody`).
+ *
+ * Markup deliberately reuses the live stream bubble's classes
+ * (`gc-stream-plan`, `gc-stream-thought`, `gc-stream-narration`) in the
+ * same order — plan → thought → narration → text — so a turn keeps the
+ * exact same layout when the streaming bubble is replaced by the
+ * persisted message. Thought reuses `.gc-stream-thought`, whose CSS is
+ * tail-anchored, so a persisted thought tail shows its newest lines
+ * just like the live one.
+ *
+ * `React.memo`: same reasoning as `GroupMessageBody` — one instance per
+ * completed message, whose props are immutable once persisted, so list
+ * re-renders driven by streaming siblings or composer keystrokes skip
+ * it entirely. Renders nothing when the message carries no stream
+ * fields (every message persisted before the backend stored them).
+ */
+export const GroupMessageStreamExtras = memo(function GroupMessageStreamExtras({
+  message,
+}: {
+  message: GroupMessage & GroupStreamExtrasFields;
+}) {
+  const { plan, thought, narration } = message;
+  if ((!plan || plan.length === 0) && !thought && !narration) return null;
+  return (
+    <>
+      {plan && plan.length > 0 && (
+        <div className="gc-stream-plan">
+          {plan.map((s, i) => (
+            <div key={i} className={`gc-stream-plan-step is-${s.status}`}>
+              <span aria-hidden="true">{planStepGlyph(s.status)}</span> {s.text}
+            </div>
+          ))}
+        </div>
+      )}
+      {thought && <div className="gc-stream-thought">{thought}</div>}
+      {narration && <div className="gc-stream-narration">{narration}</div>}
     </>
   );
 });
