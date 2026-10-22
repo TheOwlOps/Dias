@@ -31,8 +31,18 @@
 }
 
 .teammate-item.active {
-  background: var(--surface-2);
-  box-shadow: inset 2px 0 0 var(--text);
+  background: color-mix(in srgb, var(--text) 8%, var(--surface-2));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.teammate-item.active .teammate-name {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.teammate-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .teammate-avatar-wrap {
@@ -116,52 +126,9 @@
   box-shadow: inset 2px 0 0 var(--text);
 }
 
-/* Groups section (bot groups as Grokbot-style chat list). */
-.sidebar-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px 4px;
-  flex-shrink: 0;
-}
-
-.sidebar-section-title {
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.sidebar-section-count {
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--surface-2);
-  color: var(--text);
-  border-radius: var(--radius-pill);
-  padding: 1px 7px;
-  text-transform: none;
-  letter-spacing: 0;
-}
-
 .icon-btn-sm {
   width: 26px;
   height: 26px;
-}
-
-.group-list {
-  flex: 0 1 auto;
-  max-height: 38%;
-}
-
-.sidebar-empty-note {
-  padding: 8px 12px;
-  font-size: 12.5px;
-  color: var(--muted);
-  line-height: 1.5;
 }
 
 .teammate-name-row {
@@ -184,6 +151,32 @@
   font-weight: 400;
 }
 
+/* Chief (trưởng nhóm) badge — markup contract from the sidebar TSX worker:
+   a pill span inside the teammate row (icon + label). Ellipsis-safe so a
+   long/localised label clips instead of pushing the row layout. */
+.teammate-chief-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teammate-chief-badge svg {
+  flex-shrink: 0;
+}
+
 /* ---- Inline bot create / rename / delete ---- */
 
 .teammate-item-editing {
@@ -192,18 +185,6 @@
 
 .teammate-item-editing:hover {
   background: transparent;
-}
-
-.teammate-avatar-new {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-pill);
-  border: 1.5px dashed var(--muted);
-  color: var(--muted);
-  flex-shrink: 0;
 }
 
 .teammate-name-input {
@@ -332,10 +313,15 @@
   cursor: default;
 }
 
-/* Drag-to-reorder feedback for the unified sidebar list. */
+/* Drag-to-reorder feedback for the unified sidebar list.
+   The drag row is the [data-sidebar-key] wrapper rendered by Sidebar.tsx
+   (it also carries .sidebar-dragging while a drag is in flight), so the
+   grab/grabbing affordance lives on that wrapper. */
 .teammate-list [data-sidebar-key] {
   border-radius: var(--radius-control);
+  cursor: grab;
 }
 .teammate-list .sidebar-dragging {
   opacity: 0.55;
+  cursor: grabbing;
 }
