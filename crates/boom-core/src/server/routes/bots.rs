@@ -571,6 +571,24 @@ impl BotFactoryExecutor for StorageBotFactory {
     }
 }
 
+/// Build the per-turn bot-factory context: the storage-backed
+/// executor plus the requesting bot's identity, which the
+/// identity-sensitive tools (browser_*, remember_fact, goal_*,
+/// bot_brief, create_bot) read to know whose turn this is.
+pub(crate) fn bot_factory_context(
+    state: &AppState,
+    group_id: Option<String>,
+    requester_bot_id: &str,
+    requester_bot_name: &str,
+) -> BotFactoryContext {
+    BotFactoryContext {
+        executor: std::sync::Arc::new(StorageBotFactory::new(state.clone())),
+        group_id,
+        requester_bot_id: requester_bot_id.to_string(),
+        requester_bot_name: requester_bot_name.to_string(),
+    }
+}
+
 /// Run `f` with the bot-factory context set for this turn, so the
 /// `create_bot` tool can reach the store. Used by 1:1 bot turns here
 /// and by group turns in `bot_groups.rs`.
@@ -584,12 +602,7 @@ pub(crate) async fn with_bot_factory_scope<F, T>(
 where
     F: std::future::Future<Output = T>,
 {
-    let ctx = BotFactoryContext {
-        executor: std::sync::Arc::new(StorageBotFactory::new(state.clone())),
-        group_id,
-        requester_bot_id: requester_bot_id.to_string(),
-        requester_bot_name: requester_bot_name.to_string(),
-    };
+    let ctx = bot_factory_context(state, group_id, requester_bot_id, requester_bot_name);
     BOT_FACTORY_CONTEXT.scope(ctx, f).await
 }
 

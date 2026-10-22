@@ -31,6 +31,7 @@ use super::super::{
     state::{now_epoch, AppState, BotTools, TurnRequest, TurnResult},
     ApiError, JsonBody,
 };
+use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
 use crate::server::{TurnError, CHAT_STRATEGIES};
 
 /// The single 503 message used both by the pre-turn `is_configured()`
@@ -278,6 +279,24 @@ pub async fn chat(
     let (bot_system_prompt, bot_tools) =
         resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
 
+    // Identity scope for the turn: when a bot is selected, its
+    // identity-sensitive tools (browser_*, remember_fact, goal_*,
+    // bot_brief, create_bot) must run as THAT bot — the same
+    // scoping the bot-message route, group turns and the channel
+    // runner all apply. This route missed it, so a desktop chat's
+    // browser work silently landed in the shared "default" browser
+    // context (the selected bot's own live view stayed blank) and
+    // its memory/goal writes had no bot identity at all.
+    let factory_ctx = bot_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| {
+            state
+                .storage
+                .get_bot(id)
+                .map(|bot| super::bots::bot_factory_context(&state, None, id, &bot.name))
+        });
+
     // -- session + brain ---------------------------------------------------
     state
         .harness
@@ -353,10 +372,15 @@ pub async fn chat(
         .unwrap_or(false);
 
     if wants_sse {
-        let stream = ChatSseStream::new(state, guard, req, session_id, strategy);
+        let stream = ChatSseStream::new(state, guard, req, session_id, strategy, factory_ctx);
         Ok(Sse::new(stream).into_response())
     } else {
-        let result = state.harness.run_turn(req).await.map_err(|e| match e {
+        let run = state.harness.run_turn(req);
+        let result = match &factory_ctx {
+            Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx.clone(), run).await,
+            None => run.await,
+        };
+        let result = result.map_err(|e| match e {
             TurnError::NotConfigured => ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 NOT_CONFIGURED_MESSAGE,
@@ -433,6 +457,7 @@ impl ChatSseStream {
         mut req: TurnRequest,
         session_id: String,
         strategy: String,
+        factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
     ) -> Self {
         let harness = state.harness.clone();
         let storage = state.storage.clone();
@@ -442,6 +467,14 @@ impl ChatSseStream {
         req.progress = Some(tx);
         let turn = Box::pin(async move { harness.run_turn(req).await })
             as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
+        // The stream polls this boxed future, so scoping it here
+        // installs the selected bot's identity on every poll — for
+        // the whole turn — exactly like an .await-scoped call.
+        let turn = match factory_ctx {
+            Some(ctx) => Box::pin(BOT_FACTORY_CONTEXT.scope(ctx, turn))
+                as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>,
+            None => turn,
+        };
         Self {
             started: false,
             finished: false,
