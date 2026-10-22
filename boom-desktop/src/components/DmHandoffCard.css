@@ -196,7 +196,12 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-pill, 999px);
   background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
-  color: var(--muted);
+  /* --muted-strong, not --muted: in light, --muted on this surface-2 mix
+     (#f2f2f2) is 4.49:1 — just under WCAG AA 4.5 for 12px text — while
+     --muted-strong (#595959 in light) reaches 6.26:1. The status rules
+     below set their own colour and are unaffected: pending keeps
+     --muted on its lighter background (4.77:1), the rest use --text. */
+  color: var(--muted-strong);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.5;
