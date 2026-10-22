@@ -69,6 +69,13 @@ Results land in results/<run-name>/ : one JSON object per case in
 cases.jsonl (appended as cases finish — re-running with the same
 --run-name skips finished cases) and summary.md, regenerated after
 every case.
+
+Eval sessions are namespaced by run name
+(botmsg_<bot>_eval-<run-name>-<case-id>): each run starts from
+fresh conversation history, so a prior run's turns cannot leak
+into this run's injected history block. Resuming a run reuses
+that run's sessions. (The bots' long-term memory is per-bot and
+still accumulates across runs — by design; see the case notes.)
 """
 
 import argparse
@@ -76,6 +83,7 @@ import atexit
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -173,13 +181,22 @@ def resolve_bots(base):
     return ids
 
 
-def run_turn(base, bot_id, case_id, text, timeout):
+def run_turn(base, bot_id, case_id, text, timeout, run_tag=""):
     """One bot message turn. Returns (reply, seconds, error)."""
+    # The run tag is part of the session id so each RUN gets fresh eval
+    # sessions: a prior run's conversation (which may contain that run's
+    # full traversal + answer) must not leak into this run's history
+    # block — that leak is the session-history carrier of the
+    # recitation trap and it made runs impossible to attribute.
+    # Resuming the SAME run name reuses the same sessions, which is
+    # what resumability within a run means.
+    tag = re.sub(r"[^A-Za-z0-9_-]+", "-", run_tag).strip("-")
+    suffix = f"{tag}-{case_id}" if tag else case_id
     payload = {
         "text": text,
         "mode": "cowork",
         # the route requires session ids of the form botmsg_<bot>[_...]
-        "session_id": f"botmsg_{bot_id}_eval-{case_id}",
+        "session_id": f"botmsg_{bot_id}_eval-{suffix}",
     }
     t0 = time.time()
     try:
@@ -412,7 +429,7 @@ def main():
                                                       fixture_base)
                 _, s_secs, s_err = run_turn(
                     args.base, bot_id, f"{case['id']}-setup{j + 1}",
-                    s_text, args.timeout)
+                    s_text, args.timeout, args.run_name)
                 total_secs += s_secs
                 if s_err:
                     break
@@ -440,7 +457,7 @@ def main():
         for text in turns:
             text = text.replace("{fixture}", fixture_base)
             reply, secs, err = run_turn(args.base, bot_id, case["id"],
-                                        text, args.timeout)
+                                        text, args.timeout, args.run_name)
             replies.append(reply)
             turn_seconds.append(round(secs, 1))
             if err:

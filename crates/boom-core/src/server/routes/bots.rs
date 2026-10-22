@@ -412,6 +412,14 @@ pub(crate) async fn run_bot_message_turn(
 /// window). Takes the last `limit` messages; skips the just-persisted user
 /// message (it's already in the prompt). Returns empty string when there is
 /// no prior history.
+///
+/// The block is LABELED as prior conversation — things said and done in
+/// earlier turns, not actions performed in the current turn — and carries
+/// one imperative rule against reciting an earlier turn's actions as this
+/// turn's (the session-history carrier of the recitation trap; the
+/// long-term-memory carrier is labeled the same way in
+/// `tools::memory::memory_prompt_block_at`). Each message is prefixed
+/// with when it was said, the way the memory block labels facts.
 pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessage], limit: usize) -> String {
     if history.len() <= 1 {
         return String::new();
@@ -427,7 +435,11 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
     if prior.is_empty() {
         return String::new();
     }
-    let mut out = String::from("Previous conversation (for context; do not repeat verbatim):\n");
+    let mut out = String::from(
+        "## Lịch sử cuộc trò chuyện trước (những lượt đã qua — không phải hành động bạn thực hiện trong lượt này)\n\
+         Earlier turns of this conversation, each prefixed with when it was said. Use them as context; do not repeat them verbatim.\n\
+         Khi người dùng lặp lại hoặc tiếp tục một yêu cầu, đừng kể hành động của một lượt trước như thể bạn vừa thực hiện trong lượt này — hoặc thực hiện lại ngay bây giờ, hoặc nói rõ là bạn đang nhắc lại lượt trước:\n",
+    );
     for m in prior {
         let who = match m.role.as_str() {
             "assistant" => "You",
@@ -436,10 +448,28 @@ pub(crate) fn build_history_block(history: &[crate::server::state::SessionMessag
         };
         // Cap each message to keep the prompt bounded.
         let content: String = m.content.chars().take(2000).collect();
-        out.push_str(&format!("{who}: {content}\n"));
+        match history_time_label(m.created_at) {
+            Some(label) => out.push_str(&format!("[{label}] {who}: {content}\n")),
+            None => out.push_str(&format!("{who}: {content}\n")),
+        }
     }
     out.push_str("\n---\n\n");
     out
+}
+
+/// `[YYYY-MM-DD HH:MM]` local-time label for a stored message — the same
+/// format the memory block uses for facts. `None` when the row carries no
+/// usable timestamp (created_at <= 0: test fixtures, legacy rows); the
+/// line then renders without a label rather than with a fake date.
+fn history_time_label(created_at: i64) -> Option<String> {
+    if created_at <= 0 {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(created_at, 0).map(|utc| {
+        utc.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -556,4 +586,90 @@ where
         requester_bot_name: requester_bot_name.to_string(),
     };
     BOT_FACTORY_CONTEXT.scope(ctx, f).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: i64, role: &str, content: &str, created_at: i64) -> crate::server::state::SessionMessage {
+        crate::server::state::SessionMessage {
+            id,
+            role: role.to_string(),
+            content: content.to_string(),
+            created_at,
+        }
+    }
+
+    #[test]
+    fn history_block_empty_without_prior_turns() {
+        assert!(build_history_block(&[], 20).is_empty());
+        let one = vec![msg(1, "user", "hi", 1_761_145_200)];
+        assert!(build_history_block(&one, 20).is_empty());
+    }
+
+    #[test]
+    fn history_block_opens_with_source_header_and_rule() {
+        let history = vec![
+            msg(1, "user", "mở trang ví dụ", 1_761_145_200),
+            msg(2, "assistant", "đã mở xong", 1_761_145_260),
+            msg(3, "user", "làm lại đi", 1_761_145_320),
+        ];
+        let block = build_history_block(&history, 20);
+        // Source header: prior turns, NOT actions of the current turn.
+        assert!(block.contains("## Lịch sử cuộc trò chuyện trước"));
+        assert!(block.contains("không phải hành động bạn thực hiện trong lượt này"));
+        // The imperative anti-recitation rule.
+        assert!(block.contains("đừng kể hành động của một lượt trước"));
+        assert!(block.contains("hoặc nói rõ là bạn đang nhắc lại lượt trước"));
+        // The unlabeled English header is gone.
+        assert!(!block.contains("Previous conversation"));
+    }
+
+    #[test]
+    fn history_block_drops_current_turn_and_labels_times() {
+        let history = vec![
+            msg(1, "user", "câu cũ", 1_761_145_200),
+            msg(2, "assistant", "trả lời cũ", 0),
+            msg(3, "user", "câu hiện tại", 1_761_145_320),
+        ];
+        let block = build_history_block(&history, 20);
+        // The just-persisted current turn is not part of the block.
+        assert!(!block.contains("câu hiện tại"));
+        let lines: Vec<&str> = block.lines().collect();
+        let user_line = lines.iter().find(|l| l.contains("câu cũ")).expect("prior user line");
+        // [YYYY-MM-DD HH:MM] label: 16 chars inside brackets, then the role.
+        assert!(user_line.starts_with('['), "line: {user_line}");
+        let label = &user_line[1..17];
+        assert_eq!(label.len(), 16);
+        assert_eq!(&label[4..5], "-");
+        assert_eq!(&label[7..8], "-");
+        assert_eq!(&label[10..11], " ");
+        assert_eq!(&label[13..14], ":");
+        assert!(user_line[17..].starts_with("] User: câu cũ"), "line: {user_line}");
+        // created_at = 0 renders without a (fake) date label.
+        let asst_line = lines.iter().find(|l| l.contains("trả lời cũ")).expect("prior assistant line");
+        assert!(asst_line.starts_with("You: trả lời cũ"), "line: {asst_line}");
+    }
+
+    #[test]
+    fn history_block_respects_limit_and_content_cap() {
+        let mut history: Vec<_> = (1..=30)
+            .map(|i| msg(i, "user", &format!("m{i}"), 1_761_145_200 + i))
+            .collect();
+        history.push(msg(31, "user", "current", 1_761_145_500));
+        let block = build_history_block(&history, 5);
+        // Only the 5 most recent PRIOR messages survive (m26..=m30).
+        assert!(block.contains("m30"));
+        assert!(!block.contains("m25\n"));
+        assert!(!block.contains("current"));
+        // Per-message content cap (2000 chars) still applies.
+        let long = vec![
+            msg(1, "user", &"x".repeat(5000), 1_761_145_200),
+            msg(2, "user", "now", 1_761_145_260),
+        ];
+        let block = build_history_block(&long, 20);
+        assert!(block.contains(&"x".repeat(2000)));
+        assert!(!block.contains(&"x".repeat(2001)));
+    }
 }
