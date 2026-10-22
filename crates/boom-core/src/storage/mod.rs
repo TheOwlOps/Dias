@@ -22,7 +22,7 @@ mod providers;
 pub mod server_storage;
 mod sessions;
 
-pub use bot_groups::BotGroupStore;
+pub use bot_groups::{BotGroupStore, GroupMessageMeta, GroupMessageRecord, GroupPlanStep};
 pub use bot_memories::{BotMemory, BotMemoryStore};
 pub use bots::{Bot, BotPatch, BotStore, NewBot};
 pub use kv::KvStore;
@@ -179,6 +179,13 @@ impl Storage {
             }
         }
 
+        // Turn-trace columns on bot_group_messages (persist-design §2.2):
+        // same additive pattern as `chief_bot_id` above — probe the
+        // existing columns once, then ALTER in each missing one. Old rows
+        // read back with NULL trace columns / is_synthesis = 0, i.e. an
+        // empty GroupMessageMeta. Idempotent; runs on every open.
+        migrate_bot_group_message_columns(&conn);
+
         #[cfg(unix)]
         {
             // Belt and suspenders on top of the 0700 directory: the DB file
@@ -239,6 +246,39 @@ impl Storage {
     /// Generic key-value store (marketplace installs, group policy/mute, settings).
     pub fn kv(&self) -> KvStore<'_> {
         KvStore::new(&self.conn)
+    }
+}
+
+/// Additive migration for the `bot_group_messages` turn-trace columns
+/// (persist-design §2.2). Probes `PRAGMA table_info` once and issues one
+/// `ALTER TABLE … ADD COLUMN` per missing column; failures are ignored
+/// (`let _ =`, same as the `chief_bot_id` migration) so a hiccup here can
+/// never block opening the database.
+fn migrate_bot_group_message_columns(conn: &Connection) {
+    /// (column name, column definition for ADD COLUMN) — persist-design §2.1.
+    const TRACE_COLUMNS: [(&str, &str); 5] = [
+        ("plan_json", "TEXT"),
+        ("thought", "TEXT"),
+        ("narration", "TEXT"),
+        ("is_synthesis", "INTEGER NOT NULL DEFAULT 0"),
+        ("dm_id", "TEXT"),
+    ];
+    let existing: Vec<String> = conn
+        .prepare("PRAGMA table_info(bot_group_messages)")
+        .and_then(|mut stmt| {
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(cols)
+        })
+        .unwrap_or_default();
+    for (name, decl) in TRACE_COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            let _ = conn.execute(
+                &format!("ALTER TABLE bot_group_messages ADD COLUMN {name} {decl}"),
+                [],
+            );
+        }
     }
 }
 
