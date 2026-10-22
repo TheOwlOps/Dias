@@ -973,6 +973,17 @@ fn global_store() -> &'static JobStore {
     JOB_STORE.get_or_init(|| JobStore::load_from(subjobs_path()))
 }
 
+/// Load the global job store NOW instead of lazily at the first job
+/// tool call, so the boot housekeeping inside [`JobStore::load_from`]
+/// — relabeling jobs the previous process left `running` as
+/// `interrupted` and persisting that verdict — happens at server
+/// startup. Found live (2026-10-23): after a kill -9 + restart, the
+/// on-disk record still claimed `running` until some turn happened to
+/// call a job tool, because nothing at boot touched the store.
+pub fn warm_global_store() {
+    let _ = global_store();
+}
+
 /// Register a background job (status `running`) and return its id.
 /// Called by the ReAct loop when `spawn_subagent` runs with
 /// `background: true`.

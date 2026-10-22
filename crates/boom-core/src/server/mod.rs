@@ -638,6 +638,9 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Cron scheduler for bot jobs — only from the real serve paths,
     // never from AppState construction (tests build states freely).
     crate::server::cron::start_scheduler(state.clone());
+    // Job store boot housekeeping (leftover `running` jobs become
+    // `interrupted`) — same real-serve-path gating.
+    crate::harness::subagent::warm_global_store();
     // Channel auto-reply runner — same real-serve-path gating. The
     // handle is dropped on purpose: the loop is detached and lives
     // for the process lifetime (this path serves until exit anyway).
@@ -734,6 +737,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // Cron scheduler for bot jobs — same real-serve-path gating as
     // `serve_on_port`.
     crate::server::cron::start_scheduler(state.clone());
+    crate::harness::subagent::warm_global_store();
     // Channel auto-reply runner — same gating. Detached like the cron
     // scheduler: when the embedder drops the ServerHandle the whole
     // process is going away, and the task dies with it.
