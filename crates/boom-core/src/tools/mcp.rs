@@ -2429,13 +2429,32 @@ for line in sys.stdin:
         }
     }
 
-    /// Poll a sync condition every 50ms (10s budget).
+    /// Poll a sync condition every 50ms (10s budget). ONLY for
+    /// conditions that are already true or become true without the
+    /// tokio runtime making progress: this blocks the thread, and
+    /// `#[tokio::test]` runs a current-thread runtime — a condition
+    /// that needs a background task to advance (a reconnect, a
+    /// stream dispatch) can NEVER become true while this loop
+    /// sleeps. For those, use [`wait_until_async`].
     fn wait_until<F: FnMut() -> bool>(mut cond: F, what: &str) {
         for _ in 0..200 {
             if cond() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    /// Async sibling of [`wait_until`]: yields to the runtime
+    /// between polls so background tasks (the stream task, the
+    /// mock server) can make the condition true.
+    async fn wait_until_async<F: FnMut() -> bool>(mut cond: F, what: &str) {
+        for _ in 0..200 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("timed out waiting for: {what}");
     }
@@ -2495,7 +2514,8 @@ for line in sys.stdin:
         assert!(mgr.get_tool_def("mcp_ssehttp_shout").is_none());
 
         // The stream opens right after the handshake.
-        wait_until(|| mock.state.get_count.load(SeqCst) >= 1, "stream GET opened");
+        wait_until_async(|| mock.state.get_count.load(SeqCst) >= 1, "stream GET opened")
+            .await;
         wait_for_status(&mgr, "stream connected", |st| st.stream_connected).await;
         wait_for_status(&mgr, "not dirty yet", |st| !st.tools_dirty).await;
 
@@ -2505,7 +2525,11 @@ for line in sys.stdin:
             .await;
 
         // ...the dropped stream reconnects with Last-Event-ID...
-        wait_until(|| mock.state.get_count.load(SeqCst) >= 2, "stream reconnected");
+        wait_until_async(
+            || mock.state.get_count.load(SeqCst) >= 2,
+            "stream reconnected",
+        )
+        .await;
         {
             let ids = mock.state.get_last_event_ids.lock().unwrap().clone();
             assert_eq!(ids.len(), 2);
@@ -2574,7 +2598,8 @@ for line in sys.stdin:
             .expect("tools/call without a stream");
         assert_eq!(out, json!("echo:plain"));
 
-        wait_until(|| mock.state.get_count.load(SeqCst) >= 1, "stream GET attempted");
+        wait_until_async(|| mock.state.get_count.load(SeqCst) >= 1, "stream GET attempted")
+            .await;
         // Longer than the first two reconnect backoffs (250ms + 1s
         // would still be < this window at the second retry): a 405
         // must end the stream task, not feed the retry loop.
