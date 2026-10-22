@@ -161,7 +161,7 @@ function ModalShell({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`max-h-[90vh] w-full overflow-y-auto rounded-lg bg-[var(--surface)] p-5 ${maxWidth}`}
+        className={`mx-auto max-h-[90vh] w-full min-w-0 overflow-y-auto rounded-lg bg-[var(--surface)] p-4 sm:p-5 ${maxWidth}`}
         onClick={(e) => e.stopPropagation()}
       >
         {children}
@@ -333,13 +333,13 @@ export function NewGroupModal({
 
   return (
     <ModalShell label={t("group.newBotGroup")} maxWidth="max-w-2xl" onClose={handleClose}>
-      <div className="mb-4 flex items-center justify-between">
-        <h3 className="font-semibold text-[var(--text)]">{t("group.newBotGroup")}</h3>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="min-w-0 flex-1 font-semibold text-[var(--text)]">{t("group.newBotGroup")}</h3>
         <button
           onClick={handleClose}
           disabled={saving}
           aria-label={t("group.close")}
-          className="text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
+          className="shrink-0 text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
         >
           <X size={18} />
         </button>
@@ -635,8 +635,8 @@ export function DeleteGroupModal({
 
   return (
     <ModalShell label={`${t("group.deleteGroupTitle")} ${group.name}`} maxWidth="max-w-sm" onClose={onClose}>
-      <h3 className="mb-2 font-semibold text-[var(--text)]">{t("group.deleteGroupQuestion")}</h3>
-      <p className="mb-3 text-sm text-[var(--muted)]">
+      <h3 className="mb-2 break-words font-semibold text-[var(--text)]">{t("group.deleteGroupQuestion")}</h3>
+      <p className="mb-3 break-words text-sm text-[var(--muted)]">
         {t("group.deleteGroupPrefix")} <span className="font-medium text-[var(--text)]">{group.name}</span>{" "}
         {t("group.deleteGroupSuffix")}
       </p>
@@ -645,7 +645,7 @@ export function DeleteGroupModal({
           {deleteError}
         </p>
       )}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         <button
           onClick={onClose}
           disabled={deleting}
@@ -780,10 +780,10 @@ function GroupListView({
   const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
   const header = (
-    <div className="mb-4 flex items-center gap-2">
-      <div className="flex flex-1 items-center gap-2 text-[var(--muted)]">
-        <Users size={16} />
-        <span className="text-sm">
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 text-[var(--muted)]">
+        <Users size={16} className="shrink-0" />
+        <span className="min-w-0 break-words text-sm">
           {groups.length === 0
             ? t("group.noGroups")
             : `${groups.length} ${groups.length === 1 ? t("group.groupOne") : t("group.groupMany")}`}
@@ -792,13 +792,13 @@ function GroupListView({
       <button
         onClick={onReload}
         aria-label={t("group.reloadGroups")}
-        className="rounded border border-[var(--border)] px-2.5 py-2 text-[var(--text)] hover:bg-[var(--surface-2)]"
+        className="shrink-0 rounded border border-[var(--border)] px-2.5 py-2 text-[var(--text)] hover:bg-[var(--surface-2)]"
       >
         <RefreshCw size={14} />
       </button>
       <button
         onClick={onNew}
-        className="flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)]"
+        className="flex shrink-0 items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)]"
       >
         <Plus size={14} /> {t("group.newGroup")}
       </button>
@@ -807,9 +807,9 @@ function GroupListView({
 
   if (loading) {
     return (
-      <div>
+      <div className="min-w-0">
         {header}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {Array.from({ length: 4 }, (_, i) => (
             <div key={i} className="animate-pulse rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
               <div className="mb-2 h-4 w-1/2 rounded bg-[var(--surface-2)]" />
@@ -822,15 +822,15 @@ function GroupListView({
   }
 
   return (
-    <div>
+    <div className="min-w-0">
       {header}
 
       {error && (
-        <div className="mb-4 flex items-center justify-between rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2">
-          <p className="text-sm text-[var(--text)]">{error}</p>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2">
+          <p className="min-w-0 flex-1 break-words text-sm text-[var(--text)]">{error}</p>
           <button
             onClick={onReload}
-            className="rounded border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]"
+            className="shrink-0 rounded border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]"
           >
             {t("group.retry")}
           </button>
@@ -846,7 +846,7 @@ function GroupListView({
           onAction={onNew}
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {groups.map((g) => {
             const members = g.bot_ids
               .map((id) => botById.get(id))
@@ -854,7 +854,7 @@ function GroupListView({
             return (
               <article
                 key={g.id}
-                className="cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 hover:bg-[color-mix(in_srgb,var(--surface-2)_40%,transparent)]"
+                className="min-w-0 cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 hover:bg-[color-mix(in_srgb,var(--surface-2)_40%,transparent)]"
                 onClick={() => onOpen(g.id)}
                 role="button"
                 tabIndex={0}
@@ -864,7 +864,7 @@ function GroupListView({
                 aria-label={`${t("group.openGroup")} ${g.name}`}
               >
                 <div className="mb-2 flex items-start justify-between gap-2">
-                  <h3 className="font-semibold text-[var(--text)]">{g.name}</h3>
+                  <h3 className="min-w-0 flex-1 break-words font-semibold text-[var(--text)]">{g.name}</h3>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -872,14 +872,14 @@ function GroupListView({
                     }}
                     aria-label={`${t("group.deleteGroupTitle")} ${g.name}`}
                     title={t("group.deleteGroup")}
-                    className="rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
+                    className="shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
                   >
                     <Trash2 size={14} />
                   </button>
                 </div>
-                <div className="mb-3 flex items-center gap-3">
+                <div className="mb-3 flex flex-wrap items-center gap-3">
                   <MemberAvatarStack bots={members} />
-                  <span className="text-xs text-[var(--muted)]">
+                  <span className="min-w-0 break-words text-xs text-[var(--muted)]">
                     {g.bot_ids.length} {g.bot_ids.length === 1 ? t("group.member") : t("group.members")}
                   </span>
                 </div>
@@ -1027,8 +1027,8 @@ function GroupDetailView({
 
   if (loading) {
     return (
-      <div className="animate-pulse">
-        <div className="mb-4 h-5 w-40 rounded bg-[var(--surface-2)]" />
+      <div className="min-w-0 animate-pulse">
+        <div className="mb-4 h-5 w-40 max-w-full rounded bg-[var(--surface-2)]" />
         <div className="space-y-2">
           {[0, 1, 2].map((i) => (
             <div key={i} className="h-12 w-3/4 rounded-lg bg-[var(--surface-2)]" />
@@ -1040,15 +1040,15 @@ function GroupDetailView({
 
   if (error || !group) {
     return (
-      <div>
+      <div className="min-w-0">
         <button
           onClick={onBack}
-          className="mb-4 flex items-center gap-1 text-sm text-[var(--muted)] hover:text-[var(--text)]"
+          className="mb-4 flex flex-wrap items-center gap-1 text-sm text-[var(--muted)] hover:text-[var(--text)]"
         >
           <ChevronLeft size={16} /> {t("group.backToGroups")}
         </button>
         <div className="rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-4 text-center">
-          <p className="mb-2 text-sm text-[var(--text)]">{error ?? t("group.notFound")}</p>
+          <p className="mb-2 break-words text-sm text-[var(--text)]">{error ?? t("group.notFound")}</p>
           <button
             onClick={() => void load()}
             className="rounded border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]"
@@ -1066,19 +1066,19 @@ function GroupDetailView({
   const addableBots = bots.filter((b) => !group.bot_ids.includes(b.id));
 
   return (
-    <div>
+    <div className="min-w-0">
       {/* Header */}
-      <div className="mb-4 flex items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <button
           onClick={onBack}
           aria-label={t("group.backToGroups")}
-          className="rounded border border-[var(--border)] p-1.5 text-[var(--text)] hover:bg-[var(--surface-2)]"
+          className="shrink-0 rounded border border-[var(--border)] p-1.5 text-[var(--text)] hover:bg-[var(--surface-2)]"
         >
           <ChevronLeft size={16} />
         </button>
-        <div className="flex-1">
-          <h3 className="font-semibold text-[var(--text)]">{group.name}</h3>
-          <p className="text-xs text-[var(--muted)]">
+        <div className="min-w-0 flex-1">
+          <h3 className="break-words font-semibold text-[var(--text)]">{group.name}</h3>
+          <p className="break-words text-xs text-[var(--muted)]">
             {group.bot_ids.length} {group.bot_ids.length === 1 ? t("group.member") : t("group.members")}
             {group.created_at && (
               <span title={formatFullTime(group.created_at)}>
@@ -1091,31 +1091,31 @@ function GroupDetailView({
           onClick={() => setConfirmDelete(true)}
           aria-label={`${t("group.deleteGroupTitle")} ${group.name}`}
           title={t("group.deleteGroup")}
-          className="rounded border border-[var(--border)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
+          className="shrink-0 rounded border border-[var(--border)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
         >
           <Trash2 size={12} />
         </button>
       </div>
 
       {/* Members */}
-      <div className="mb-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-medium text-[var(--muted)]">{t("group.members").toUpperCase()}</span>
+      <div className="mb-4 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 break-words text-xs font-medium text-[var(--muted)]">{t("group.members").toUpperCase()}</span>
         </div>
         {members.length === 0 ? (
           <p className="mb-2 text-sm italic text-[var(--muted)]">{t("group.noMembersYet")}</p>
         ) : (
           <ul className="mb-2 space-y-1">
             {members.map((m) => (
-              <li key={m.id} className="flex items-center gap-2">
+              <li key={m.id} className="flex min-w-0 items-center gap-2">
                 <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
-                <span className="flex-1 text-sm text-[var(--text)]">{m.name}</span>
+                <span className="min-w-0 flex-1 break-words text-sm text-[var(--text)]">{m.name}</span>
                 <button
                   onClick={() => void removeBot(m.id)}
                   disabled={removingId !== null}
                   aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
                   title={`${t("group.removePrefix")} ${m.name}`}
-                  className="rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] disabled:opacity-50"
+                  className="shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] disabled:opacity-50"
                 >
                   {removingId === m.id ? (
                     <RefreshCw size={14} className="animate-spin" />
@@ -1128,12 +1128,12 @@ function GroupDetailView({
           </ul>
         )}
         {addableBots.length > 0 && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <select
               value={addBotId}
               onChange={(e) => setAddBotId(e.target.value)}
               aria-label={t("group.botToAdd")}
-              className="flex-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-sm text-[var(--text)]"
+              className="min-w-0 flex-1 basis-40 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-sm text-[var(--text)]"
             >
               <option value="">{t("group.addABot")}</option>
               {addableBots.map((b) => (
@@ -1145,7 +1145,7 @@ function GroupDetailView({
             <button
               onClick={() => void addBot()}
               disabled={!addBotId || adding}
-              className="flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              className="flex shrink-0 items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               {adding ? t("group.adding") : (
                 <>
@@ -1158,7 +1158,7 @@ function GroupDetailView({
       </div>
 
       {/* Messages */}
-      <div className="mb-4 max-h-[40vh] min-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+      <div className="mb-4 max-h-[40vh] min-h-40 min-w-0 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
         {messages.length === 0 ? (
           <div className="flex h-40 flex-col items-center justify-center text-center">
             <MessageSquare size={24} className="mb-2 text-[var(--muted)]" />
@@ -1173,7 +1173,7 @@ function GroupDetailView({
               const isYou = m.bot_id === "" || m.bot_name === "You";
               const ref = botById.get(m.bot_id);
               return (
-                <li key={m.id} className={`flex gap-2 ${isYou ? "flex-row-reverse" : ""}`}>                  {!isYou && (
+                <li key={m.id} className={`flex min-w-0 gap-2 ${isYou ? "flex-row-reverse" : ""}`}>                  {!isYou && (
                     <BotAvatar
                       botId={m.bot_id} avatarVariant={ref?.avatar_variant} color={ref?.avatar_color ?? undefined}
                       name={m.bot_name}
@@ -1182,8 +1182,8 @@ function GroupDetailView({
                       status="idle"
                     />
                   )}
-                  <div className={`max-w-[80%] ${isYou ? "text-right" : ""}`}>
-                    <div className="mb-0.5 text-xs text-[var(--muted)]" title={formatFullTime(m.created_at)}>
+                  <div className={`min-w-0 max-w-[85%] sm:max-w-[80%] ${isYou ? "text-right" : ""}`}>
+                    <div className="mb-0.5 break-words text-xs text-[var(--muted)]" title={formatFullTime(m.created_at)}>
                       {isYou ? t("group.you") : m.bot_name}
                       {formatSmartTime(m.created_at) && ` · ${formatSmartTime(m.created_at)}`}
                     </div>
@@ -1211,14 +1211,14 @@ function GroupDetailView({
           {sendError}
         </p>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         {members.length > 0 && (
           <select
             value={fromBotId}
             onChange={(e) => setFromBotId(e.target.value)}
             aria-label={t("group.sendAs")}
             title={t("group.sendAsTitle")}
-            className="max-w-36 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-sm text-[var(--text)]"
+            className="w-full min-w-0 max-w-full rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-sm text-[var(--text)] sm:w-auto sm:max-w-36"
           >
             <option value="">{t("group.everyone")}</option>
             {members.map((m) => (
@@ -1236,13 +1236,13 @@ function GroupDetailView({
           }}
           placeholder={`${t("group.messageTo")} ${group.name}…`}
           aria-label={t("group.messageTheGroup")}
-          className="flex-1 rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
+          className="min-w-0 flex-1 basis-40 rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
         />
         <button
           onClick={() => void send()}
           disabled={sending || !input.trim()}
           aria-label={t("group.sendMessage")}
-          className="rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+          className="shrink-0 rounded bg-[var(--accent)] px-3 py-2 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
         >
           {sending ? <RefreshCw size={16} className="animate-spin" /> : <Send size={16} />}
         </button>
@@ -1303,7 +1303,7 @@ export default function BotGroupManager() {
   };
 
   return (
-    <div>
+    <div className="min-w-0">
       {openId ? (
         <GroupDetailView
           groupId={openId}
