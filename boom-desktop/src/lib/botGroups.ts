@@ -169,6 +169,8 @@ function parsePlanSteps(v: unknown): PlanStep[] | undefined {
     steps.push({ text: entry.text, status });
   }
   return steps.length > 0 ? steps : undefined;
+}
+
 function epochOrIsoToIso(v: unknown): string {
   if (typeof v === "number" && Number.isFinite(v) && v > 0)
     return new Date(v * 1000).toISOString();
