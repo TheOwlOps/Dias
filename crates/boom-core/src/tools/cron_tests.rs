@@ -131,6 +131,7 @@ fn add_list_remove_roundtrip_with_fake_bot() {
         "bot_cron_1",
         "Summarize the news",
         CronSchedule::EveryMinutes { minutes: 30 },
+        None,
         now,
     )
     .unwrap();
@@ -171,6 +172,7 @@ fn add_daily_job_computes_next_from_now() {
         "bot_cron_2",
         "Morning brief",
         CronSchedule::DailyAt { time: "09:30".into() },
+        None,
         base,
     )
     .unwrap();
@@ -189,6 +191,7 @@ fn add_rejects_unknown_bot() {
         "bot_ghost",
         "Boo",
         CronSchedule::EveryMinutes { minutes: 5 },
+        None,
         1_700_000_000,
     )
     .unwrap_err();
@@ -205,6 +208,7 @@ fn add_rejects_any_bot_when_no_database_exists() {
         "bot_anything",
         "Boo",
         CronSchedule::EveryMinutes { minutes: 5 },
+        None,
         1_700_000_000,
     )
     .unwrap_err();
@@ -261,6 +265,7 @@ fn take_due_jobs_fires_once_and_reschedules_from_now() {
         "bot_cron_3",
         "Daily check",
         CronSchedule::DailyAt { time: "07:15".into() },
+        None,
         created,
     )
     .unwrap();
@@ -283,6 +288,426 @@ fn take_due_jobs_fires_once_and_reschedules_from_now() {
     std::fs::remove_dir_all(&home).ok();
 }
 
+// -- guardrails: interval floor -----------------------------------------
+
+#[test]
+fn parse_schedule_rejects_intervals_below_the_floor() {
+    for minutes in [1, 3, 4] {
+        let v = serde_json::json!({"kind": "every_minutes", "minutes": minutes});
+        let err = parse_schedule(&v).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    }
+    // Exactly at the floor is accepted.
+    let v = serde_json::json!({"kind": "every_minutes", "minutes": 5});
+    assert_eq!(
+        parse_schedule(&v).unwrap(),
+        CronSchedule::EveryMinutes { minutes: 5 }
+    );
+}
+
+#[test]
+fn add_rejects_interval_below_floor_even_when_called_directly() {
+    // add_job_at re-checks the floor itself, so a schedule built
+    // without parse_schedule cannot sneak a 1-minute job in.
+    let home = tmp_home("floor");
+    seed_bot(&home, "bot_floor");
+    let err = add_job_at(
+        &home,
+        "bot_floor",
+        "Too eager",
+        CronSchedule::EveryMinutes { minutes: 2 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    assert_eq!(list_jobs_at(&home, None).len(), 0);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+// -- guardrails: per-bot cap ----------------------------------------------
+
+#[test]
+fn add_enforces_per_bot_active_job_cap() {
+    let home = tmp_home("cap");
+    seed_bot(&home, "bot_capped");
+    seed_bot(&home, "bot_other");
+    let now = 1_700_000_000;
+    for i in 0..MAX_ACTIVE_JOBS_PER_BOT {
+        add_job_at(
+            &home,
+            "bot_capped",
+            &format!("Job {i}"),
+            CronSchedule::EveryMinutes { minutes: 30 },
+            None,
+            now,
+        )
+        .unwrap();
+    }
+    // The (cap + 1)th active job for the same bot is rejected.
+    let err = add_job_at(
+        &home,
+        "bot_capped",
+        "One too many",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    assert_eq!(list_jobs_at(&home, Some("bot_capped")).len(), MAX_ACTIVE_JOBS_PER_BOT);
+    // The cap is per bot: another bot is unaffected.
+    add_job_at(
+        &home,
+        "bot_other",
+        "Fine",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn disabled_jobs_do_not_count_toward_the_cap() {
+    // Fill the cap, auto-disable one job via failures, then a new
+    // add fits again — the cap counts *active* (enabled) jobs.
+    let home = tmp_home("capdisabled");
+    seed_bot(&home, "bot_capd");
+    let now = 1_700_000_000;
+    let mut first = None;
+    for i in 0..MAX_ACTIVE_JOBS_PER_BOT {
+        let job = add_job_at(
+            &home,
+            "bot_capd",
+            &format!("Job {i}"),
+            CronSchedule::EveryMinutes { minutes: 30 },
+            None,
+            now,
+        )
+        .unwrap();
+        if i == 0 {
+            first = Some(job);
+        }
+    }
+    let path = home.join("crons.json");
+    let first = first.unwrap();
+    for _ in 0..MAX_CONSECUTIVE_FAILURES {
+        record_outcome_at(&path, &first.id, err_outcome(now, "boom")).unwrap();
+    }
+    assert!(!list_jobs_at(&home, None)[0].enabled);
+    add_job_at(
+        &home,
+        "bot_capd",
+        "Replacement",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&home).ok();
+}
+
+// -- deliver_to -------------------------------------------------------------
+
+#[test]
+fn add_validates_and_stores_deliver_to() {
+    let home = tmp_home("deliver");
+    seed_bot(&home, "bot_deliver");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_deliver",
+        "Digest",
+        CronSchedule::EveryMinutes { minutes: 60 },
+        Some("telegram:12345"),
+        now,
+    )
+    .unwrap();
+    assert_eq!(job.deliver_to.as_deref(), Some("telegram:12345"));
+    // Persisted + visible via list (what cron_list renders).
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored[0].deliver_to.as_deref(), Some("telegram:12345"));
+    let raw = std::fs::read_to_string(home.join("crons.json")).unwrap();
+    let file: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(file["jobs"][0]["deliver_to"], "telegram:12345");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn add_rejects_malformed_deliver_to() {
+    let home = tmp_home("deliverbad");
+    seed_bot(&home, "bot_deliver2");
+    let now = 1_700_000_000;
+    for bad in [
+        "telegram",          // no chat id at all
+        "telegram:",         // empty chat id
+        ":12345",            // empty channel
+        "carrierpigeon:42",  // channel the send path cannot deliver through
+    ] {
+        let err = add_job_at(
+            &home,
+            "bot_deliver2",
+            "Digest",
+            CronSchedule::EveryMinutes { minutes: 60 },
+            Some(bad),
+            now,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)), "'{bad}' got {err:?}");
+    }
+    assert_eq!(list_jobs_at(&home, None).len(), 0);
+    // Blank means "no delivery", not an error.
+    let job = add_job_at(
+        &home,
+        "bot_deliver2",
+        "Digest",
+        CronSchedule::EveryMinutes { minutes: 60 },
+        Some("  "),
+        now,
+    )
+    .unwrap();
+    assert_eq!(job.deliver_to, None);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn parse_deliver_target_splits_channel_and_chat() {
+    assert_eq!(parse_deliver_target("telegram:12345"), Some(("telegram", "12345")));
+    assert_eq!(parse_deliver_target("telegram:-100999"), Some(("telegram", "-100999")));
+    assert_eq!(parse_deliver_target("telegram"), None);
+    assert_eq!(parse_deliver_target("telegram:"), None);
+    assert_eq!(parse_deliver_target(":123"), None);
+    assert_eq!(parse_deliver_target(""), None);
+}
+
+// -- outcome records ---------------------------------------------------------
+
+fn err_outcome(at: i64, msg: &str) -> CronOutcome {
+    CronOutcome {
+        at,
+        status: CronOutcomeStatus::Error,
+        duration_ms: 42,
+        reply_excerpt: None,
+        error: Some(msg.to_string()),
+        delivery: None,
+    }
+}
+
+#[test]
+fn record_outcome_persists_history_with_all_fields() {
+    let home = tmp_home("outcomes");
+    seed_bot(&home, "bot_out");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_out",
+        "Check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+
+    let ok = CronOutcome {
+        at: now + 60,
+        status: CronOutcomeStatus::Ok,
+        duration_ms: 1234,
+        reply_excerpt: Some("All quiet.".to_string()),
+        error: None,
+        delivery: Some("sent".to_string()),
+    };
+    let updated = record_outcome_at(&path, &job.id, ok.clone()).unwrap().unwrap();
+    assert_eq!(updated.history, vec![ok.clone()]);
+    assert_eq!(updated.consecutive_failures, 0);
+
+    // The record survives a reload from disk (it is in the file,
+    // not just in memory), with every field intact.
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored[0].history, vec![ok]);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let file: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(file["jobs"][0]["history"][0]["status"], "ok");
+    assert_eq!(file["jobs"][0]["history"][0]["duration_ms"], 1234);
+    assert_eq!(file["jobs"][0]["history"][0]["reply_excerpt"], "All quiet.");
+    assert_eq!(file["jobs"][0]["history"][0]["delivery"], "sent");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn record_outcome_history_is_bounded_to_the_last_runs() {
+    let home = tmp_home("bounded");
+    seed_bot(&home, "bot_bounded");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_bounded",
+        "Check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    for i in 0..(MAX_OUTCOME_HISTORY + 5) {
+        record_outcome_at(&path, &job.id, err_outcome(now + i as i64, "x")).unwrap();
+        // Interleave successes so the failure guardrail never trips
+        // and the job stays enabled for all 25 records.
+        if i % 2 == 0 {
+            let ok = CronOutcome {
+                status: CronOutcomeStatus::Ok,
+                ..err_outcome(now + i as i64, "")
+            };
+            record_outcome_at(&path, &job.id, ok).unwrap();
+        }
+    }
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored[0].history.len(), MAX_OUTCOME_HISTORY);
+    // The oldest records dropped off: the first retained outcome is
+    // not the first one recorded (at == now).
+    assert!(stored[0].history[0].at > now);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn record_outcome_for_unknown_job_is_a_noop() {
+    let home = tmp_home("ghost");
+    seed_bot(&home, "bot_ghost2");
+    let path = home.join("crons.json");
+    let gone = record_outcome_at(&path, "cron_missing", err_outcome(1, "x")).unwrap();
+    assert!(gone.is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+// -- auto-disable guardrail ----------------------------------------------------
+
+#[test]
+fn five_consecutive_failures_auto_disable_with_reason() {
+    let home = tmp_home("autodisable");
+    seed_bot(&home, "bot_fail");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_fail",
+        "Fragile check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+
+    // Four failures: still enabled, counter visible.
+    for i in 0..(MAX_CONSECUTIVE_FAILURES - 1) {
+        let updated = record_outcome_at(&path, &job.id, err_outcome(now + i as i64, "provider 500"))
+            .unwrap()
+            .unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.consecutive_failures, i + 1);
+        assert_eq!(updated.disabled_reason, None);
+    }
+    // The fifth consecutive failure disables the job, with the
+    // reason (including the last error) recorded on it.
+    let updated = record_outcome_at(&path, &job.id, err_outcome(now + 99, "provider 500"))
+        .unwrap()
+        .unwrap();
+    assert!(!updated.enabled);
+    assert_eq!(updated.consecutive_failures, MAX_CONSECUTIVE_FAILURES);
+    let reason = updated.disabled_reason.clone().unwrap();
+    assert!(reason.contains("auto-disabled"), "reason: {reason}");
+    assert!(reason.contains("provider 500"), "reason: {reason}");
+
+    // Persisted, and the scheduler no longer claims the job even
+    // when its next_run_at is in the past.
+    let stored = list_jobs_at(&home, None);
+    assert!(!stored[0].enabled);
+    assert_eq!(stored[0].disabled_reason.as_deref(), Some(reason.as_str()));
+    assert!(take_due_jobs_at(&path, now + 10_000_000).unwrap().is_empty());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn success_resets_the_failure_streak() {
+    let home = tmp_home("streakreset");
+    seed_bot(&home, "bot_streak");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_streak",
+        "Flaky check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    for i in 0..(MAX_CONSECUTIVE_FAILURES - 1) {
+        record_outcome_at(&path, &job.id, err_outcome(now + i as i64, "x")).unwrap();
+    }
+    let ok = CronOutcome {
+        status: CronOutcomeStatus::Ok,
+        reply_excerpt: Some("fine".to_string()),
+        ..err_outcome(now + 50, "")
+    };
+    let updated = record_outcome_at(&path, &job.id, ok).unwrap().unwrap();
+    assert_eq!(updated.consecutive_failures, 0);
+    // A fresh streak of (max - 1) failures after the success must
+    // not disable the job — the streak really restarted.
+    for i in 0..(MAX_CONSECUTIVE_FAILURES - 1) {
+        record_outcome_at(&path, &job.id, err_outcome(now + 100 + i as i64, "x")).unwrap();
+    }
+    let stored = list_jobs_at(&home, None);
+    assert!(stored[0].enabled);
+    assert_eq!(stored[0].consecutive_failures, MAX_CONSECUTIVE_FAILURES - 1);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn busy_and_skipped_outcomes_are_neutral_for_the_streak() {
+    let home = tmp_home("neutral");
+    seed_bot(&home, "bot_neutral");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_neutral",
+        "Check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    for i in 0..(MAX_CONSECUTIVE_FAILURES - 1) {
+        record_outcome_at(&path, &job.id, err_outcome(now + i as i64, "x")).unwrap();
+    }
+    for status in [CronOutcomeStatus::Busy, CronOutcomeStatus::Skipped] {
+        let neutral = CronOutcome {
+            status,
+            error: Some("neutral".to_string()),
+            ..err_outcome(now + 60, "")
+        };
+        let updated = record_outcome_at(&path, &job.id, neutral).unwrap().unwrap();
+        // Neither incremented (would have disabled) nor reset.
+        assert_eq!(updated.consecutive_failures, MAX_CONSECUTIVE_FAILURES - 1);
+        assert!(updated.enabled);
+    }
+    // One more real error completes the streak and disables.
+    record_outcome_at(&path, &job.id, err_outcome(now + 70, "x")).unwrap();
+    assert!(!list_jobs_at(&home, None)[0].enabled);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn reply_excerpt_truncates_long_replies() {
+    let long = "x".repeat(REPLY_EXCERPT_CHARS + 50);
+    let excerpt = reply_excerpt(&long);
+    assert_eq!(excerpt.chars().count(), REPLY_EXCERPT_CHARS + 1); // + the ellipsis
+    assert!(excerpt.ends_with('…'));
+    assert_eq!(reply_excerpt("short"), "short");
+}
+
 #[test]
 fn take_due_jobs_skips_future_and_disabled() {
     let home = tmp_home("notdue");
@@ -293,6 +718,7 @@ fn take_due_jobs_skips_future_and_disabled() {
         "bot_cron_4",
         "Later",
         CronSchedule::EveryMinutes { minutes: 60 },
+        None,
         now,
     )
     .unwrap();

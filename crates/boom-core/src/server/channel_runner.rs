@@ -519,7 +519,9 @@ async fn dispatch_turn(
 /// (the same functions the channel tools and the registry self-test
 /// use), with the credential + API base from the registry. `Ok`
 /// carries the platform message id when the adapter returns one.
-async fn send_reply(
+/// Shared with the cron scheduler, which delivers job replies to a
+/// job's `deliver_to` target through this same path.
+pub(crate) async fn send_reply(
     state: &AppState,
     channel: &str,
     chat_id: &str,
