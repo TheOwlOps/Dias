@@ -1,10 +1,10 @@
 import { useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Bot as BotIcon, Users, X, Pencil, Sparkles } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Bot as BotIcon, Users, X, Pencil, Sparkles, Crown } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
 import { BotTemplatePicker } from "./BotTemplatePicker";
-import { type BotGroup, type GroupPreview } from "../lib/botGroups";
+import { type BotGroup, type BotRef, type GroupPreview } from "../lib/botGroups";
 import { formatSmartTime } from "../lib/formatTime";
 import { MemberAvatarStack } from "./BotGroupManager";
 import { ChannelMonitor } from "./ChannelMonitor";
@@ -305,6 +305,25 @@ function TeammateRow({
   );
 }
 
+/**
+ * Resolve a group's member bots to BotRefs for MemberAvatarStack.
+ * Keeps the full avatar styling fields (avatar_variant + avatar_color) —
+ * dropping them made every member fall back to its id-hash avatar instead
+ * of the avatar the user actually picked for that bot.
+ */
+function groupMembers(group: BotGroup, bots: Bot[]): BotRef[] {
+  return group.bot_ids
+    .map((id) => bots.find((b) => b.id === id))
+    .filter((b): b is Bot => b !== undefined)
+    .map((b) => ({
+      id: b.id,
+      name: b.name,
+      avatar_emoji: b.avatar_emoji ?? "",
+      avatar_variant: b.avatar_variant ?? null,
+      avatar_color: b.avatar_color ?? null,
+    }));
+}
+
 function GroupRow({
   group,
   bots,
@@ -319,12 +338,15 @@ function GroupRow({
   onSelect(id: string): void;
 }) {
   const { t } = useLanguage();
-  const members = group.bot_ids
-    .map((id) => bots.find((b) => b.id === id))
-    .filter((b): b is Bot => b !== undefined)
-    .map((b) => ({ id: b.id, name: b.name, avatar_emoji: b.avatar_emoji ?? "" }));
+  const members = groupMembers(group, bots);
+  const chief = group.chief_bot_id
+    ? bots.find((b) => b.id === group.chief_bot_id)
+    : undefined;
   const previewText = preview?.text.trim() || `${group.bot_ids.length} ${group.bot_ids.length === 1 ? t("sidebar.memberSingular") : t("sidebar.memberPlural")}`;
   const time = preview ? formatSmartTime(preview.created_at) : "";
+  const ariaLabel = time
+    ? `${group.name} — ${previewText} — ${time}`
+    : `${group.name} — ${previewText}`;
   return (
     <button
       type="button"
@@ -333,6 +355,7 @@ function GroupRow({
       title={group.name}
       role="option"
       aria-selected={active}
+      aria-label={ariaLabel}
     >
       <span className="teammate-avatar-wrap">
         <MemberAvatarStack bots={members} size={40} />
@@ -340,6 +363,12 @@ function GroupRow({
       <span className="teammate-meta">
         <span className="teammate-name-row">
           <span className="teammate-name">{group.name}</span>
+          {chief && (
+            <span className="teammate-chief-badge" title={t("group.chiefTitle")}>
+              <Crown size={10} aria-hidden="true" />
+              {chief.name}
+            </span>
+          )}
           {time && <span className="teammate-time">{time}</span>}
         </span>
         <span className="teammate-preview">{previewText}</span>
@@ -561,9 +590,9 @@ export default function Sidebar({
             </button>
           ))}
         </div>
-        {groups.length > 0 && (
+        {filteredGroups.length > 0 && (
           <div className="teammate-rail" aria-label={t("sidebar.groups")}>
-            {groups.map((g) => (
+            {filteredGroups.map((g) => (
               <button
                 key={g.id}
                 type="button"
@@ -572,9 +601,7 @@ export default function Sidebar({
                 title={g.name}
                 aria-label={g.name}
               >
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--muted)]">
-                  <Users size={18} />
-                </span>
+                <MemberAvatarStack bots={groupMembers(g, bots)} size={36} />
               </button>
             ))}
           </div>
@@ -632,7 +659,10 @@ export default function Sidebar({
 
       <nav className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
         {/* Groups first, then individual bots — single unified list like Grok. */}
+        {/* Group skeleton only while groups are loading AND no group data yet —
+            existing entries must never vanish just because a source reloads. */}
         {loadingGroups &&
+          filteredGroups.length === 0 &&
           Array.from({ length: 2 }).map((_, i) => (
             <div key={`gsk-${i}`} className="sk-row" style={{ padding: "8px 12px" }} aria-hidden="true">
               <SkeletonAvatar size={40} />
@@ -643,9 +673,10 @@ export default function Sidebar({
             </div>
           ))}
 
-        {!loadingGroups &&
-          !loadingBots &&
-          orderedEntries.map((e) => (
+        {/* Always render whatever entries we already have: gating this on
+            both loadings hid existing groups whenever bots were still
+            loading (and vice versa). Skeletons below cover the gaps. */}
+        {orderedEntries.map((e) => (
             <div
               key={e.key}
               data-sidebar-key={e.key}
@@ -671,7 +702,7 @@ export default function Sidebar({
               )}
             </div>
           ))}
-        {loadingBots && (
+        {loadingBots && filtered.length === 0 && (
           <div
             className="sk-stack"
             style={{ padding: "4px 2px" }}
@@ -703,7 +734,9 @@ export default function Sidebar({
           </div>
         )}
 
-        {!loadingBots && filtered.length === 0 && (
+        {/* Empty only when BOTH sources settled and the unified list
+            (groups + bots) is truly empty — a group alone is not empty. */}
+        {!loadingBots && !loadingGroups && orderedEntries.length === 0 && (
           <BoomiEmptyState
             animation="sleeping"
             size={48}
