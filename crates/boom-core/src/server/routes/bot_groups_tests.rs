@@ -1642,3 +1642,72 @@ async fn dm_marker_message_persists_dm_id_and_keeps_text_marker() {
     );
     assert!(marker.plan.is_empty() && !marker.synthesis);
 }
+
+// -- last_message preview (preview-design §2/§7): the field flows through
+// the BotGroup struct, so both GET handlers carry it with 0 route code --
+
+#[tokio::test]
+async fn list_and_detail_carry_last_message_with_exact_shape() {
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    state
+        .storage
+        .add_bot_group_message(&gid, "", "user", "hi team", &GroupMessageMeta::default())
+        .unwrap();
+    let last = state
+        .storage
+        .add_bot_group_message(&gid, &b1, "One", "latest reply", &GroupMessageMeta::default())
+        .unwrap();
+
+    // GET list (runs on MemoryStorage): groups[0].last_message is the
+    // exact object shape the frontend parses, created_at a NUMBER
+    // (epoch seconds).
+    let Json(list) = list_bot_groups(State(state.clone())).await;
+    assert_eq!(list["count"], json!(1));
+    let groups = list["groups"].as_array().unwrap();
+    let g = groups.iter().find(|g| g["id"] == json!(gid)).expect("group in list");
+    let lm = &g["last_message"];
+    assert!(lm.is_object(), "last_message must be an object: {lm}");
+    assert_eq!(lm["id"], json!(last.id));
+    assert_eq!(lm["bot_id"], json!(b1));
+    assert_eq!(lm["bot_name"], json!("One"));
+    assert_eq!(lm["text"], json!("latest reply"));
+    assert!(
+        lm["created_at"].is_number(),
+        "created_at must be a JSON number (epoch seconds): {}",
+        lm["created_at"]
+    );
+    assert_eq!(lm["created_at"], json!(last.created_at));
+
+    // GET detail carries the same field on the embedded group object.
+    let Json(detail) = get_bot_group(State(state.clone()), Path(gid.clone()))
+        .await
+        .unwrap();
+    let dlm = &detail["group"]["last_message"];
+    assert_eq!(dlm["id"], json!(last.id));
+    assert_eq!(dlm["text"], json!("latest reply"));
+    assert!(dlm["created_at"].is_number());
+    assert_eq!(dlm["created_at"], json!(last.created_at));
+}
+
+#[tokio::test]
+async fn list_and_detail_empty_group_last_message_is_null() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+
+    // The key is present and explicitly null (not absent) on both GETs,
+    // so the frontend never falls back to a full-history fetch.
+    let Json(list) = list_bot_groups(State(state.clone())).await;
+    let g = &list["groups"][0];
+    assert_eq!(g["id"], json!(gid));
+    assert!(
+        g.as_object().unwrap().contains_key("last_message"),
+        "last_message key must be present: {g}"
+    );
+    assert_eq!(g["last_message"], Value::Null);
+
+    let Json(detail) = get_bot_group(State(state), Path(gid)).await.unwrap();
+    assert!(detail["group"]
+        .as_object()
+        .unwrap()
+        .contains_key("last_message"));
+    assert_eq!(detail["group"]["last_message"], Value::Null);
+}

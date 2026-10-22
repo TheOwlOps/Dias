@@ -256,6 +256,43 @@ impl Default for MemoryStorage {
     }
 }
 
+/// The last message of a group for the embedded `last_message` preview
+/// (preview-design §2.3 parity). MemoryStorage stores messages in
+/// insertion order and `list_bot_group_messages` returns them unsorted,
+/// so `.last()` on the stored vec would be "last inserted", NOT the
+/// last element under the `(created_at ASC, id ASC)` sort that defines
+/// the preview invariant. Taking the maximum by `(created_at, id)`
+/// yields exactly the sorted-last element — the same semantics the
+/// SQLite probe (`ORDER BY created_at DESC, id DESC LIMIT 1`) has.
+fn bot_group_last_message(messages: &[BotGroupMessage]) -> Option<BotGroupLastMessage> {
+    messages
+        .iter()
+        .max_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .map(|m| BotGroupLastMessage {
+            id: m.id.clone(),
+            bot_id: m.bot_id.clone(),
+            bot_name: m.bot_name.clone(),
+            text: m.text.clone(),
+            created_at: m.created_at,
+        })
+}
+
+/// Recompute a group's embedded `last_message` from its stored messages.
+/// The value stored inside `bot_groups` is not authoritative (messages
+/// are appended without touching the group row), so `list_bot_groups` /
+/// `get_bot_group` always refresh it here.
+fn with_last_message(inner: &MemoryInner, mut group: BotGroup) -> BotGroup {
+    group.last_message = inner
+        .bot_group_messages
+        .get(&group.id)
+        .and_then(|msgs| bot_group_last_message(msgs));
+    group
+}
+
 impl Storage for MemoryStorage {
     fn list_bots(&self) -> Vec<Bot> {
         let inner = match self.inner.lock() {
@@ -539,6 +576,8 @@ impl Storage for MemoryStorage {
             bot_ids,
             chief_bot_id,
             created_at: now,
+            // A brand-new group has no messages yet.
+            last_message: None,
         };
         inner.bot_groups.insert(id, group.clone());
         Ok(group)
@@ -549,7 +588,11 @@ impl Storage for MemoryStorage {
             Ok(g) => g,
             Err(_) => return Vec::new(),
         };
-        let mut groups: Vec<BotGroup> = inner.bot_groups.values().cloned().collect();
+        let mut groups: Vec<BotGroup> = inner
+            .bot_groups
+            .values()
+            .map(|g| with_last_message(&inner, g.clone()))
+            .collect();
         groups.sort_by(|a, b| {
             a.created_at
                 .cmp(&b.created_at)
@@ -559,7 +602,11 @@ impl Storage for MemoryStorage {
     }
 
     fn get_bot_group(&self, id: &str) -> Option<BotGroup> {
-        self.inner.lock().ok()?.bot_groups.get(id).cloned()
+        let inner = self.inner.lock().ok()?;
+        inner
+            .bot_groups
+            .get(id)
+            .map(|g| with_last_message(&inner, g.clone()))
     }
 
     fn delete_bot_group(&self, id: &str) -> bool {
@@ -1978,5 +2025,94 @@ mod tests {
         assert!(!got.synthesis);
         assert_eq!(got.plan.len(), 1);
         assert_eq!(got.plan[0].status, "pending");
+    }
+
+    // -- last_message preview parity (preview-design §2.3) ---------------
+
+    #[test]
+    fn memory_last_message_matches_sorted_last_and_empty_is_none() {
+        let (storage, gid, bot_id) = memory_group();
+
+        // Empty group: null on both the list and the get path.
+        let created = storage.get_bot_group(&gid).expect("group exists");
+        assert_eq!(created.last_message, None);
+        let listed = storage.list_bot_groups();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].last_message, None);
+
+        storage
+            .add_bot_group_message(&gid, "", "user", "first", &GroupMessageMeta::default())
+            .expect("add first");
+        let last = storage
+            .add_bot_group_message(&gid, &bot_id, "EvalB", "second reply", &GroupMessageMeta::default())
+            .expect("add second");
+
+        // Invariant: preview == sorted-last message ((created_at, id)).
+        let mut sorted = storage.list_bot_group_messages(&gid);
+        sorted.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        assert_eq!(sorted.last().expect("has messages").id, last.id);
+
+        let fetched = storage.get_bot_group(&gid).expect("group exists");
+        let lm = fetched.last_message.as_ref().expect("preview");
+        assert_eq!(lm.id, last.id);
+        assert_eq!(lm.bot_id, bot_id);
+        assert_eq!(lm.bot_name, "EvalB");
+        assert_eq!(lm.text, "second reply");
+        assert_eq!(lm.created_at, last.created_at);
+
+        let listed = storage.list_bot_groups();
+        assert_eq!(
+            listed[0].last_message.as_ref().map(|m| &m.id),
+            Some(&last.id)
+        );
+
+        // After a clear the preview returns to null.
+        assert!(storage.clear_bot_group_messages(&gid));
+        assert_eq!(storage.get_bot_group(&gid).expect("exists").last_message, None);
+        assert_eq!(storage.list_bot_groups()[0].last_message, None);
+    }
+
+    #[test]
+    fn memory_last_message_tie_uses_sort_order_not_insertion_order() {
+        // Same trap as the SQLite audit (§3.3): two messages with the
+        // same created_at, counter 2 inserted BEFORE counter 10.
+        // Sorted by (created_at, id) the last is counter 2 ('1' < '2'
+        // lexicographically), even though counter 10 was inserted last.
+        // MemoryStorage must therefore take the max by (created_at, id),
+        // not the vec's insertion `.last()`.
+        let (storage, gid, _) = memory_group();
+        let mk = |id: &str, text: &str| BotGroupMessage {
+            id: id.to_string(),
+            group_id: gid.clone(),
+            bot_id: "bot-a".to_string(),
+            bot_name: "A".to_string(),
+            text: text.to_string(),
+            created_at: 200,
+            reactions: Vec::new(),
+            plan: Vec::new(),
+            thought: None,
+            narration: None,
+            synthesis: false,
+            dm_id: None,
+        };
+        {
+            let mut inner = storage.inner.lock().expect("lock");
+            let msgs = inner.bot_group_messages.entry(gid.clone()).or_default();
+            msgs.push(mk("bmsg_100_1_2", "tie-counter-2"));
+            msgs.push(mk("bmsg_100_1_10", "tie-counter-10-lex-smaller"));
+        }
+        let fetched = storage.get_bot_group(&gid).expect("group exists");
+        let lm = fetched.last_message.as_ref().expect("preview");
+        assert_eq!(lm.id, "bmsg_100_1_2");
+        assert_eq!(lm.text, "tie-counter-2");
+        let listed = storage.list_bot_groups();
+        assert_eq!(
+            listed[0].last_message.as_ref().map(|m| m.id.as_str()),
+            Some("bmsg_100_1_2")
+        );
     }
 }
