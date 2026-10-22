@@ -418,7 +418,9 @@ pub async fn dag_status(State(state): State<AppState>) -> Json<Value> {
 // GET /api/skills
 // ---------------------------------------------------------------------------
 
-/// `GET /api/skills` → `{skills: [{name, description, version, author, path}], count}`.
+/// `GET /api/skills` → `{skills: [{name, description, version, author, category, path}], count}`.
+/// `category` is the folder name for a nested skill
+/// (`<dir>/<category>/<name>/SKILL.md`) and `null` for a flat one.
 /// Merged across the shipped skills dir and `$BOOM_HOME/skills` (user
 /// installs win on name conflicts), read fresh every call — hot-reload.
 pub async fn list_skills(State(_state): State<AppState>) -> Json<Value> {
@@ -443,6 +445,7 @@ pub async fn list_skills(State(_state): State<AppState>) -> Json<Value> {
                 "description": s.description,
                 "version": s.version,
                 "author": s.author,
+                "category": s.category,
                 "path": path,
             })
         })

@@ -10,6 +10,10 @@
 //! Layout:
 //! * Built-in skills: `<repo>/skills/<name>/SKILL.md` (read-only).
 //! * User-installed skills: `$BOOM_HOME/skills/<name>/SKILL.md`.
+//! * Nested skills: `<dir>/<category>/<name>/SKILL.md` — a directory
+//!   without its own `SKILL.md` is a category folder, and discovery
+//!   descends exactly one level into it. On a name collision inside one
+//!   search dir the flat skill wins and the nested one is skipped.
 //! * Staging area: `$BOOM_HOME/skills-staging/<name>/` + `.boom-meta.json`
 //!   (provenance: source URL, commit SHA, scan verdict).
 //! * Registry index: `$BOOM_HOME/skill-index.json` (local-first; a shared
@@ -44,6 +48,9 @@ pub struct SkillInfo {
     pub description: String,
     pub version: String,
     pub author: String,
+    /// Category folder for a nested skill (`<dir>/<category>/<name>`),
+    /// `None` for a flat skill directly under a search dir.
+    pub category: Option<String>,
 }
 
 /// A skill name is safe for use as a single path component.
@@ -122,6 +129,8 @@ pub fn read_skill_info(dir: &Path) -> Option<SkillInfo> {
         description: fm.get("description").cloned().unwrap_or_default(),
         version: fm.get("version").cloned().unwrap_or_default(),
         author: fm.get("author").cloned().unwrap_or_default(),
+        // Set by the discovery layer, which knows the relative layout.
+        category: None,
     })
 }
 
@@ -151,42 +160,147 @@ pub fn staging_dir() -> PathBuf {
     boom_home_dir().join("skills-staging")
 }
 
-/// List every installed skill, merged across search dirs (user dir wins on
-/// name conflicts). Reads the filesystem fresh every call — hot-reload.
-pub fn list_installed_skills() -> Vec<SkillInfo> {
-    let mut by_name: HashMap<String, SkillInfo> = HashMap::new();
-    for dir in skill_search_dirs() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let mut names: Vec<_> = entries.filter_map(|e| e.ok()).collect();
-        names.sort_by_key(|e| e.file_name());
-        for entry in names {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
+/// One skill directory discovered inside a search dir.
+#[derive(Debug)]
+struct DiscoveredSkill {
+    /// Path of the directory holding the `SKILL.md`.
+    dir: PathBuf,
+    /// Directory name of the skill — the merge key (existing semantics).
+    key: String,
+    /// Category folder name for a nested skill, `None` for a flat one.
+    category: Option<String>,
+}
+
+/// Subdirectories of `dir` in deterministic (name-sorted) order.
+fn sorted_subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+    let mut subs: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
+        .collect();
+    subs.sort();
+    subs
+}
+
+/// Discover every skill directory inside one search dir: flat
+/// `<dir>/<name>/SKILL.md` plus nested `<dir>/<category>/<name>/SKILL.md`
+/// (depth 2, no deeper). A directory is a skill iff it contains a
+/// `SKILL.md`; a directory without one is a category folder whose
+/// children are scanned — and a directory WITH one is a skill, so its
+/// children are never scanned. Names failing [`sanitize_skill_name`]
+/// (hidden dirs, traversal attempts…) are skipped at both levels.
+/// Deterministic order: flat skills first (sorted by name), then nested
+/// (sorted by category, then name).
+fn discover_in_search_dir(dir: &Path) -> Vec<DiscoveredSkill> {
+    let mut flat = Vec::new();
+    let mut categories: Vec<(String, PathBuf)> = Vec::new();
+    for (name, path) in sorted_subdirs(dir) {
+        if sanitize_skill_name(&name).is_err() {
+            continue;
+        }
+        if path.join("SKILL.md").is_file() {
+            flat.push(DiscoveredSkill {
+                dir: path,
+                key: name,
+                category: None,
+            });
+        } else {
+            categories.push((name, path));
+        }
+    }
+    let mut out = flat;
+    for (category, cat_path) in categories {
+        for (name, path) in sorted_subdirs(&cat_path) {
             if sanitize_skill_name(&name).is_err() {
                 continue;
             }
-            if let Some(info) = read_skill_info(&entry.path()) {
-                by_name.insert(name, info);
+            if path.join("SKILL.md").is_file() {
+                out.push(DiscoveredSkill {
+                    dir: path,
+                    key: name,
+                    category: Some(category.clone()),
+                });
             }
         }
+    }
+    out
+}
+
+/// List every installed skill, merged across search dirs (user dir wins on
+/// name conflicts). Reads the filesystem fresh every call — hot-reload.
+/// Within one search dir, a flat skill wins a name collision against a
+/// nested one (the nested skill is skipped with a log line); two nested
+/// skills with the same name resolve to the first category in sorted
+/// order.
+pub fn list_installed_skills() -> Vec<SkillInfo> {
+    let mut by_name: HashMap<String, SkillInfo> = HashMap::new();
+    for dir in skill_search_dirs() {
+        let discovered = discover_in_search_dir(&dir);
+        let flat_keys: std::collections::HashSet<&str> = discovered
+            .iter()
+            .filter(|d| d.category.is_none())
+            .map(|d| d.key.as_str())
+            .collect();
+        let mut local: HashMap<String, SkillInfo> = HashMap::new();
+        for d in &discovered {
+            if let Some(category) = &d.category {
+                if flat_keys.contains(d.key.as_str()) {
+                    eprintln!(
+                        "[boom-core] skipping nested skill '{}' in category '{category}' of {}: \
+                         a flat skill with the same name wins",
+                        d.key,
+                        dir.display()
+                    );
+                    continue;
+                }
+                if local.contains_key(&d.key) {
+                    eprintln!(
+                        "[boom-core] skipping nested skill '{}' in category '{category}' of {}: \
+                         another category already provides this name",
+                        d.key,
+                        dir.display()
+                    );
+                    continue;
+                }
+            }
+            if let Some(mut info) = read_skill_info(&d.dir) {
+                info.category = d.category.clone();
+                local.insert(d.key.clone(), info);
+            }
+        }
+        // Later search dirs win on name conflicts (existing semantics).
+        by_name.extend(local);
     }
     let mut out: Vec<SkillInfo> = by_name.into_values().collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
-/// Find an installed skill's directory by name.
+/// Find an installed skill's directory by name. Search dirs are checked
+/// in reverse priority order (user dir first); within one dir the flat
+/// layout is checked before nested categories, matching the
+/// flat-wins collision rule of [`list_installed_skills`].
 pub fn find_skill_dir(name: &str) -> Option<PathBuf> {
     let name = sanitize_skill_name(name).ok()?;
     for dir in skill_search_dirs().into_iter().rev() {
-        let candidate = dir.join(&name);
-        if candidate.join("SKILL.md").is_file() {
-            return Some(candidate);
+        let flat = dir.join(&name);
+        if flat.join("SKILL.md").is_file() {
+            return Some(flat);
+        }
+        // Nested: <dir>/<category>/<name>/SKILL.md. Categories are the
+        // subdirectories WITHOUT their own SKILL.md, in sorted order.
+        for (category, cat_path) in sorted_subdirs(&dir) {
+            if sanitize_skill_name(&category).is_err() || cat_path.join("SKILL.md").is_file() {
+                continue;
+            }
+            let candidate = cat_path.join(&name);
+            if candidate.join("SKILL.md").is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -1113,6 +1227,7 @@ impl Tool for ListSkills {
                     "description": s.description,
                     "version": s.version,
                     "author": s.author,
+                    "category": s.category,
                 })
             })
             .collect();
@@ -1400,25 +1515,52 @@ mod tests;
 // ---------------------------------------------------------------------------
 
 /// Discover every skill directory inside a fetched pack root: the root
-/// itself, its direct subdirectories, and `skills/<name>/` — the three
-/// layouts real-world packs use. Directories without a `SKILL.md` are
-/// ignored. Sorted for deterministic processing; capped at 64.
+/// itself, its direct subdirectories, `skills/<name>/`, and the nested
+/// category layout `<base>/<category>/<name>/` under either base — the
+/// layouts real-world packs use. A directory is a skill iff it contains
+/// a `SKILL.md`; a directory without one is treated as a category
+/// folder and searched one level deeper (never more). Sorted for
+/// deterministic processing; capped at 64. Every directory returned
+/// here is staged through the exact single-skill pipeline (validate →
+/// security scan → stage) by [`stage_skill_pack`].
 pub fn discover_skill_dirs(root: &Path) -> Vec<PathBuf> {
+    // Skill dirs directly under `base`, sorted.
+    let direct_skills = |base: &Path| -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = match std::fs::read_dir(base) {
+            Ok(entries) => entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && p.join("SKILL.md").is_file())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        dirs.sort();
+        dirs
+    };
     let mut out: Vec<PathBuf> = Vec::new();
     if root.join("SKILL.md").is_file() {
         out.push(root.to_path_buf());
     }
     for base in [root.to_path_buf(), root.join("skills")] {
+        for d in direct_skills(&base) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        // Category level: subdirectories of `base` that are NOT skills
+        // themselves may hold skills one level down.
         if let Ok(entries) = std::fs::read_dir(&base) {
-            let mut dirs: Vec<PathBuf> = entries
+            let mut categories: Vec<PathBuf> = entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|p| p.is_dir() && p.join("SKILL.md").is_file())
+                .filter(|p| p.is_dir() && !p.join("SKILL.md").is_file())
                 .collect();
-            dirs.sort();
-            for d in dirs {
-                if !out.contains(&d) {
-                    out.push(d);
+            categories.sort();
+            for cat in categories {
+                for d in direct_skills(&cat) {
+                    if !out.contains(&d) {
+                        out.push(d);
+                    }
                 }
             }
         }
