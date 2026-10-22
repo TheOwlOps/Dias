@@ -2,8 +2,9 @@
 
 Tài liệu này mô tả **lớp kỷ luật vận hành** của bot Boom sau chương trình
 "work like Muse" (2026-10-22): cách bot uỷ quyền, ghi nhớ, tự kiểm chứng và
-giữ việc dài hạn. Đây không phải danh sách tool (xem `docs/TOOLS.md`) — đây là
-lớp *cách làm việc* nằm trên harness, quanh `ReActLoop`.
+giữ việc dài hạn — và, từ đợt group (2026-10-23), cách nhiều bot làm việc như
+một đội trong group chat. Đây không phải danh sách tool (xem `docs/TOOLS.md`)
+— đây là lớp *cách làm việc* nằm trên harness, quanh `ReActLoop`.
 
 Quy ước trạng thái trong tài liệu này — đọc trước khi tin bất kỳ mục nào:
 
@@ -14,12 +15,16 @@ Quy ước trạng thái trong tài liệu này — đọc trước khi tin bấ
 | ⏳ KẾ HOẠCH | Đã có thiết kế trong bản rà soát, **chưa có code** |
 
 > **Lưu ý phát hành:** "ĐÃ SHIP" nghĩa là đã lên `main`, *không* có nghĩa đã nằm
-> trong bản release chính thức. Toàn bộ chương trình này (qua commit `30d6b5c`)
-> chưa được phát hành — bản release mới nhất vẫn là **v0.19.8**, ra đời trước
-> chương trình.
+> trong bản release chính thức. Đánh số phát hành đã **restart**: toàn bộ
+> release/tag pre-1.0 cũ (tới v0.19.8) đã bị xoá và mốc hiện hành là **v0.1.0**
+> tại commit `24308f6` (tag `v0.1.0`). Các cơ chế §1–§7 trong tài liệu này đều
+> là ancestor của `24308f6`, tức thuộc cây của v0.1.0. Riêng chương trình
+> group/team workspace ở §8 (`44c68ae` … `190a48f`) nằm **sau** mốc đó: đã lên
+> `main`, nhưng **chưa có release nào chứa nó** tính tới `190a48f`.
 >
 > Nguồn đối chiếu: bản rà soát `boom-orchestration-gap-vs-muse-2026-10-22.md`
-> (mục "Trạng thái triển khai" ở cuối tài liệu đó map từng hạng mục O1–O11).
+> (mục "Trạng thái triển khai" ở cuối tài liệu đó map từng hạng mục O1–O11);
+> với §8, xem thêm `docs/group-ui-integration-notes.md`.
 
 Nguyên tắc chung của cả chương trình:
 
@@ -74,12 +79,29 @@ bằng một **hợp đồng kết quả** dạng JSON, cho cả đường đồ
 - Job nền: `subagent_result` / `subagent_status` phơi cùng hợp đồng dưới
   trường `report` (bên cạnh các trường text thô cũ giữ để tương thích).
 
+### Job nền nay bền qua restart ✅ ĐÃ SHIP (`91fdd46`)
+
+Job nền trước đây chỉ sống trong bộ nhớ: server restart là job đang chạy mất
+dấu và kết quả đã xong cũng biến mất. Nay JobStore ghi xuống
+`$BOOM_HOME/subjobs.json` (ghi khi tạo job / khi job kết thúc / khi boot đánh
+dấu, luôn dưới mutex của store, qua file tạm + rename để crash giữa chừng
+không xé file):
+
+- Job đã xong vẫn truy vấn được sau restart (`subagent_list` /
+  `subagent_result` đọc lại hợp đồng kết quả từ đĩa); trần lưu 200 job đã
+  xong, cũ nhất bị cắt trước, job đang chạy không bao giờ bị cắt.
+- Job tìm thấy ở trạng thái `running` lúc boot được đánh dấu `interrupted`
+  kèm lỗi giải thích, và việc đánh dấu đó cũng được ghi xuống đĩa. Job đang
+  chạy **không** được chạy tiếp (không resume) — giới hạn này ghi ngay trong
+  module docs và mô tả tool, không giả vờ khôi phục.
+
 ### Nằm ở đâu trong code
 
 - `crates/boom-core/src/harness/subagent.rs` — `subagent_system_prompt()`
   (luật báo cáo + kỷ luật bằng chứng), `build_subagent_report()` (điểm lắp ráp
   duy nhất cho cả hai đường chạy), `extract_raw_report()`,
-  `check_evidence_claim_in()`.
+  `check_evidence_claim_in()`; cùng file này giữ JobStore và đường ghi
+  `subjobs.json`.
 - `crates/boom-core/src/harness/react.rs` — luồng chạy bot con, gắn
   `deliverable` vào prompt con, đường nền `spawn_subagent_background`.
 - Trần an toàn: evidence ≤ 10 mục / 300 ký tự mỗi mục, errors ≤ 10 / 500 ký tự,
@@ -91,7 +113,9 @@ Hợp đồng vẫn là **model tự báo cáo**: status, summary và chính cá
 là lời của bot con. Phần cơ học duy nhất là *sự tồn tại của file* — harness
 chứng minh được file có/không có trên đĩa, không chứng minh được nội dung file
 khớp với summary, test "đã pass" có thật sự chạy, hay một "completed" có xứng
-đáng không. Claim dạng URL/giá trị để `null` là có chủ đích.
+đáng không. Claim dạng URL/giá trị để `null` là có chủ đích. JobStore bền hoá
+*bản ghi* của job, không bền hoá *việc đang chạy dở*: restart giữa job nền là
+mất việc đó, chỉ còn dấu vết `interrupted` trung thực.
 
 ---
 
@@ -157,37 +181,47 @@ người chọn — nhãn chỉ giúp việc chọn đó có căn cứ.
 
 ---
 
-## 3. Cổng hoàn thành plan + tiêm lại plan đang mở 🔶 ĐANG TRIỂN KHAI (sóng 3)
+## 3. Cổng hoàn thành plan + tiêm lại plan đang mở ✅ ĐÃ SHIP (`21b5775`)
 
-### Thiết kế (đang được viết, chưa commit)
+### Nó làm gì
 
-Plan hiện tại (`update_plan`, lưu `$BOOM_HOME/plans.json` theo session) có hai
-lỗ hổng đã xác minh trong bản rà soát: trạng thái từng bước do chính model tự
-khai, và plan **không bao giờ được nạp lại vào lượt sau** — `load_plan` chỉ có
-đúng một nơi đọc là route hiển thị cho người xem. Sóng 3 đóng cả hai:
+Plan (`update_plan`, lưu `$BOOM_HOME/plans.json` theo session) trước đây có
+hai lỗ hổng đã xác minh trong bản rà soát: trạng thái từng bước do chính model
+tự khai, và plan **không bao giờ được nạp lại vào lượt sau** — `load_plan` chỉ
+có đúng một nơi đọc là route hiển thị cho người xem. Commit `21b5775` đóng cả
+hai, đúng như thiết kế sóng 3 đã mô tả:
 
 - **Tiêm lại plan đang mở:** ở đầu mỗi lượt, nếu plan của session còn bước
   chưa xong, một khối rút gọn (chỉ các bước mở, kèm trạng thái) được gắn vào
   ngữ cảnh, cùng dòng chỉ dẫn: tiếp tục từ các bước mở, cập nhật plan khi
   bước hoàn thành, không âm thầm làm lại từ đầu. Không có plan hoặc plan đã
-  xong hết → không gắn gì (không gây nhiễu).
+  xong hết → không gắn gì (prompt giữ nguyên từng byte khi không có plan mở).
+  Đường tiêm phủ cả ba đường lượt: chat, bot (DM + cron) và channel runner.
 - **Cổng hoàn thành ở cuối lượt:** theo đúng khuôn mẫu của chốt echo sẵn có
   trong `ReActLoop` — khi model định kết thúc lượt (trả lời không gọi tool)
-  mà plan vẫn còn bước mở, harness chặn **một lần**: chèn ghi chú hệ thống
-  liệt kê nguyên văn các bước chưa xong, buộc model hoặc (a) làm tiếp ngay,
-  hoặc (b) khai rõ trước user bước nào chưa xong và vì sao. Câu trả lời tiếp
-  theo được chấp nhận vô điều kiện — cổng chỉ ép *đối diện*, không giữ lượt
-  chạy làm con tin. Cổng ăn khớp với lượt tổng hợp ép buộc khi hết ngân sách bước:
-  trong trường hợp đó lối thoát (b) là kết quả đúng kỳ vọng.
+  mà plan vẫn còn bước chưa xong, harness chặn **một lần**: chèn ghi chú hệ
+  thống liệt kê nguyên văn các bước chưa xong, buộc model hoặc (a) làm tiếp
+  ngay, hoặc (b) khai rõ trước user bước nào chưa xong và vì sao. Câu trả lời
+  tiếp theo được chấp nhận vô điều kiện — cổng chỉ ép *đối diện*, không giữ
+  lượt chạy làm con tin. Cổng đọc lại plan tại thời điểm trả lời (không dùng
+  bản chụp đầu lượt) và ăn khớp với lượt tổng hợp ép buộc khi hết ngân sách
+  bước: trong trường hợp đó lối thoát (b) là kết quả đúng kỳ vọng. Lượt
+  subagent được miễn cổng (cổng của bot cha kiểm lại khi bot con trả về).
+- **Bước `blocked` được phân biệt:** kho plan có `open_steps` và
+  `unfinished_steps` riêng; bước blocked vẫn hiện trong khối tiêm lại nhưng
+  **không** nuôi cổng — bot kẹt vì lý do ngoài tầm tay không bị cổng nảy lại
+  vô ích.
 
-### Nằm ở đâu trong code (khi hoàn thành)
+### Nằm ở đâu trong code
 
-`crates/boom-core/src/tools/plan.rs` (kho plan + đọc plan đang mở theo
-session), `crates/boom-core/src/harness/react.rs` (cổng trong vòng lặp),
-điểm lắp ráp ngữ cảnh đầu lượt trong `server/routes/` (cùng khu vực với khối
-trí nhớ và khối lịch sử ở mục 2).
+- `crates/boom-core/src/tools/plan.rs` (kho plan + đọc plan đang mở theo
+  session, kèm `plan_tests.rs`).
+- `crates/boom-core/src/harness/react.rs` (cổng trong vòng lặp).
+- Điểm lắp ráp ngữ cảnh đầu lượt trong `server/routes/` (`chat.rs`,
+  `bots.rs`) và `server/channel_runner.rs` — cùng khu vực với khối trí nhớ
+  và khối lịch sử ở mục 2.
 
-### Giới hạn thật (theo thiết kế)
+### Giới hạn thật
 
 Cổng ép model đối diện với bước chưa xong, **không ép được việc hoàn thành**:
 khai báo dang dở một cách trung thực là một lối thoát hợp lệ của cổng — và đó
@@ -197,78 +231,126 @@ thành sự thật đã kiểm chứng.
 
 ---
 
-## 4. Cron: ghi kết quả + rào chắn an toàn ⏳ KẾ HOẠCH (sóng 4)
+## 4. Cron: ghi kết quả, rào chắn an toàn + `deliver_to` ✅ ĐÃ SHIP (`08a2a9c`)
 
-### Trạng thái hiện tại (đã ship ở `3847f42`)
+### Nó làm gì
 
-Bot có cron thật: job bền trong `$BOOM_HOME/crons.json` (lịch
-`every_minutes` ≥ 1 hoặc `daily_at` "HH:MM"), claim-before-fire, run trễ gộp
+Nền cron đã có từ trước (`3847f42`): job bền trong `$BOOM_HOME/crons.json`
+(lịch `every_minutes` hoặc `daily_at` "HH:MM"), claim-before-fire, run trễ gộp
 một lần, bắn qua đúng đường lượt bot (`run_bot_message_turn`) trên session
-riêng `cron_<job_id>`. Nhưng `CronJob` hiện chỉ là một **prompt tĩnh**: kết
-quả lần chạy chỉ vào `api_log`, job không lưu outcome, không đếm lần thất
-bại liên tiếp, không có sàn khoảng cách tối thiểu, không `deliver_to`.
+riêng `cron_<job_id>`. Bản kế hoạch cũ ghi job "chỉ là một prompt tĩnh" — điều
+đó đã ngược lại sau `08a2a9c` (qua merge `494b330`):
 
-### Kế hoạch
+- **Ghi kết quả lên chính job:** mỗi lần bắn ghi một `CronOutcome` lên job —
+  trạng thái `ok` / `error` / `busy` / `skipped`, thời lượng, trích đoạn trả
+  lời (trần 200 ký tự), lỗi, và kết quả giao hàng (xem dưới) — giữ lịch sử
+  20 lần gần nhất, bền trong `crons.json`, xem được qua `cron_list`.
+- **Rào chắn (guardrails):** sàn khoảng cách cho lịch `every_minutes` là
+  **5 phút**, ép ở cả hai tầng (parse lịch và thêm job trực tiếp); trần
+  **10 job đang bật cho mỗi bot** (job đã tắt không tính); **5 outcome
+  `error` liên tiếp** thì job tự vô hiệu hoá và ghi `disabled_reason`. Outcome
+  `ok` reset bộ đếm; `busy` / `skipped` là trung tính. Job mà bot đã bị xoá
+  ghi `error` để tự vô hiệu hoá thay vì cháy âm thầm.
+- **`deliver_to`:** job có thể mang đích giao `"<channel>:<chat_id>"`, được
+  kiểm hợp lệ ngay lúc thêm job (kênh phải thuộc tập kênh đường gửi hỗ trợ).
+  Sau một lần chạy thành công, câu trả lời cũng được gửi tới đích đó qua
+  `send_reply` của channel runner. Đích không phân giải được hoặc kênh chưa
+  cấu hình được ghi vào trường `delivery` của outcome dạng `"failed: …"` —
+  ghi nhận, không crash.
 
-- Ghi `last_outcome` lên chính job sau mỗi lần bắn: tóm tắt một dòng +
-  thành công/thất bại.
-- Bộ đếm thất bại liên tiếp → tự vô hiệu hoá job sau ngưỡng (bài học vận hành
-  từ OpenBot: routine hỏng không được phép cháy âm thầm mãi).
-- Rào chắn: sàn khoảng cách tối thiểu giữa hai lần chạy và trần số job — rẻ,
-  và là tiền đề để mọi hành vi chủ động dài hạn (mục 6–7) đứng lên được.
+### Nằm ở đâu trong code
 
-### Nằm ở đâu trong code (khi làm)
+- `crates/boom-core/src/tools/cron.rs` (định nghĩa job, outcome, rào chắn,
+  kiểm `deliver_to`; kèm `cron_tests.rs`).
+- `crates/boom-core/src/server/cron.rs` (scheduler tick 30s, `fire()` là điểm
+  ghi outcome).
 
-`crates/boom-core/src/tools/cron.rs` (định nghĩa job + tool) và
-`crates/boom-core/src/server/cron.rs` (scheduler tick 30s, `fire()` là điểm
-ghi outcome tự nhiên).
+### Giới hạn thật
 
----
-
-## 5. File brief theo workspace ⏳ KẾ HOẠCH (sóng 4)
-
-### Trạng thái hiện tại
-
-**Không tồn tại.** Grep toàn core không có loader nào cho `BRIEF.md` /
-`AGENTS.md` / brief file: quy ước làm việc của một project hiện chỉ sống được
-trong system prompt cấu hình tay của từng bot, hoặc trong skill.
-
-### Kế hoạch
-
-Quy ước một file brief (ví dụ `BRIEF.md` trong thư mục làm việc của phiên,
-hoặc `$BOOM_HOME/workspaces/<tên>/BRIEF.md`) được nạp vào ngữ cảnh đầu lượt
-trong `resolve_bot_context`, sau khối skill — cho bot một "bản giao việc
-thường trực" theo project giống cách `AGENTS.md` vận hành với agent lập
-trình, thay vì phải nhồi vào prompt của từng bot.
-
-### Giới hạn dự kiến
-
-File brief là văn bản user viết — nó là ngữ cảnh, không phải cơ chế kiểm
-chứng; nội dung sai thời thì bot làm sai theo, và việc giữ nó tươi là việc
-của vòng curation ở mục 7 (cũng đang là kế hoạch).
+Outcome ghi lại *lượt chạy có thành công và trả lời gì*, không phán xét chất
+lượng nội dung câu trả lời. Việc tự vô hiệu hoá chỉ đếm `error` liên tiếp theo
+đúng định nghĩa trên; một job chạy "thành công" về mặt kỹ thuật nhưng trả lời
+sai vẫn đếm là `ok`. Giao hàng `deliver_to` là best-effort sau khi lượt chạy
+đã xong: lỗi giao được ghi vào outcome, không chạy lại lượt.
 
 ---
 
-## 6. Mục tiêu dài hạn (goals) ⏳ KẾ HOẠCH (P2)
+## 5. File brief thường trực — theo bot, không theo workspace ✅ ĐÃ SHIP (`88e4671`)
 
-### Trạng thái hiện tại
+### Nó làm gì — và khác bản kế hoạch cũ ở đâu
 
-**Không tồn tại khái niệm goal/objective trong core.** Thứ gần nhất là tổ
-hợp thủ công user tự ghép: cron nhắc việc + fact trong trí nhớ + plan trong
-phiên. Hệ quả đã nêu trong bản rà soát: bot không "giữ một việc lớn qua
-nhiều ngày" theo nghĩa hệ thống được — việc làm dở sáng nay không tự mở lại
-đúng chỗ dở đó vào tối nay kèm bằng chứng đã làm đến đâu.
+Bản kế hoạch cũ dự kiến brief *theo workspace/project* (`BRIEF.md` trong thư
+mục làm việc của phiên). **Bản đã ship khác hẳn:** brief là **theo bot** —
+mỗi bot có một `BRIEF.md` thường trực của riêng nó:
 
-### Kế hoạch (hạng mục O9 của bản rà soát, phụ thuộc mục 3 + mục 4)
+- File sống tại `$BOOM_HOME/bots/<bot_id>/BRIEF.md` (tên thư mục khớp cách
+  sanitize id của browser sidecar, nên brief ở chung thư mục trên đĩa của
+  bot). `resolve_bot_context` tiêm nội dung brief vào ngữ cảnh đầu mỗi lượt,
+  sau khối trí nhớ, dưới header "Brief thường trực của bot này (BRIEF.md)";
+  trần tiêm 4.000 ký tự kèm dấu hiệu cắt rõ ràng khi file dài hơn. File vắng
+  mặt hoặc rỗng → không tiêm gì.
+- Vì file tools bị gốc hoá ở thư mục làm việc của tiến trình và không với tới
+  `$BOOM_HOME`, bot tự duy trì brief qua tool riêng **`bot_brief`** (`get` /
+  `set`; `set` rỗng là xoá; nội dung quá dài bị từ chối), đăng ký trong nhóm
+  tool memory.
 
-- Kho `goals.json` theo bot: `{objective, status, milestones: [{text, done}],
-  updated_at}`.
-- Tool `update_goal` cùng họ với `update_plan`; goal đang mở được tiêm rút
-  gọn vào ngữ cảnh đầu lượt; cron outcome (mục 4) là nhịp rà soát định kỳ.
+### Nằm ở đâu trong code
+
+- `crates/boom-core/src/tools/brief.rs` (+ `brief_tests.rs`) — đường dẫn,
+  trần ký tự, khối tiêm, tool `bot_brief`.
+- `crates/boom-core/src/server/routes/chat.rs` — điểm nối vào
+  `resolve_bot_context`.
+
+### Giới hạn thật
+
+Brief là văn bản do bot/user duy trì — nó là ngữ cảnh, không phải cơ chế kiểm
+chứng; nội dung sai thời thì bot làm sai theo, và chưa có vòng curation nào tự
+giữ nó tươi (xem mục 7). Thiết kế theo-workspace trong bản kế hoạch cũ **không**
+được triển khai: hai bot làm cùng một project không tự chia sẻ brief qua cơ
+chế này.
 
 ---
 
-## 7. Tự cải thiện: trích xuất trí nhớ, curation & digest ⏳ KẾ HOẠCH (O5/O10)
+## 6. Mục tiêu dài hạn (goals) theo bot ✅ ĐÃ SHIP (`6cd4a12`)
+
+### Nó làm gì
+
+Trước chương trình này core không có khái niệm goal/objective; thứ gần nhất
+là tổ hợp thủ công user tự ghép (cron nhắc việc + fact + plan trong phiên).
+Commit `6cd4a12` thêm kho goal bền theo bot:
+
+- Goal sống tại `$BOOM_HOME/goals.json`, theo bot: `{id, title, detail,
+  status: active | done | dropped, steps: [{text, done}], progress notes có
+  timestamp, created_at, updated_at}`. **Mỗi bot tối đa một goal `active` ở
+  v1:** `goal_set` từ chối khi đã có goal đang active và lỗi nêu rõ cách xử
+  lý (đóng goal cũ qua `goal_progress` trước).
+- Họ tool thật (khác tên dự kiến `update_goal` trong bản kế hoạch — dùng tên
+  này khi tra code): **`goal_set`** (đặt goal + các bước), **`goal_progress`**
+  (đánh dấu bước xong theo chỉ số 1-based — kiểm hợp lệ trước khi ghi nên
+  không có cập nhật dở dang — thêm bước, thêm ghi chú, đóng goal),
+  **`goal_get`** (goal đang active + lịch sử đã đóng, mới nhất trước).
+- **Tiêm goal đang mở:** goal active được tiêm rút gọn vào ngữ cảnh đầu lượt
+  qua `resolve_bot_context` (tiêu đề, chi tiết, checklist bước kèm dấu xong,
+  chỉ ghi chú gần nhất; khối tiêm trần 1.600 ký tự) — chính việc tiêm này làm
+  goal sống qua các lượt và các phiên. Trần khác: tiêu đề 200 ký tự, 20 bước,
+  giữ 10 ghi chú gần nhất.
+
+### Nằm ở đâu trong code
+
+- `crates/boom-core/src/tools/goals.rs` (kho + ba tool).
+- `crates/boom-core/src/server/routes/chat.rs` (điểm nối tiêm vào
+  `resolve_bot_context`).
+
+### Giới hạn thật
+
+Tiến độ goal vẫn do model tự khai qua `goal_progress` — kho goal bền hoá *ý
+định và lời khai tiến độ*, không kiểm chứng cơ học bước nào đã thật sự xong.
+Một goal mỗi bot là giới hạn v1 có chủ đích; việc rà soát goal định kỳ vẫn là
+việc user/cron khơi lên, chưa có pass hệ thống nào tự mở lại goal dang dở.
+
+---
+
+## 7. Tự cải thiện: trích xuất trí nhớ, curation & digest 🔶 MỘT PHẦN
 
 ### Hạt giống đã có thật (ship từ trước chương trình)
 
@@ -279,38 +361,195 @@ nhiều ngày" theo nghĩa hệ thống được — việc làm dở sáng nay 
 - Lời nhắc dùng `remember_fact` (`MEMORY_EMPTY_HINT` + description của tool).
 
 Cả hai đều **do model tự khởi xướng** — không trigger nào gắn chúng với việc
-vừa hoàn thành.
+vừa hoàn thành. Khoảng trống đó được đóng một phần như dưới đây.
 
-### Khoảng trống đã xác minh
+### (a) Extractor sau auto-compact ✅ ĐÃ SHIP (`3ea1109`)
 
-- **Không có trích xuất trí nhớ tự động:** ngoài tool do model gọi, không
-  đường nào ghi fact. Lượt nào model "hứa sẽ nhớ" mà không gọi tool là mất.
-- **Bản nén ngữ cảnh không nuôi trí nhớ:** `compact_session_history` tạo bản
-  tóm tắt giữ "key facts, decisions, preferences" nhưng đầu ra chỉ sống trong
-  history của chính phiên đó — không fact nào chảy vào `bot_memory.json`;
-  phiên xoá là phần nhớ đó chết theo.
-- **Không có vòng curation:** không pass nào dọn fact trùng/mâu thuẫn, đọc
-  lại các lượt thất bại để rút kinh nghiệm, hay tổng kết định kỳ.
+Khoảng trống cũ — "bản nén ngữ cảnh không nuôi trí nhớ" — nay là quá khứ.
+`compact_session_history` chạy thêm một lượt trích xuất best-effort sau khi
+nén thành công, dùng chung cho cả đường nén tay và đường auto-compact:
 
-### Kế hoạch
+- Lượt trích xuất là một lượt LLM **không tool**, chạy trên bản tóm tắt nén
+  với prompt chặt: chỉ lấy fact bền (sở thích, quyết định, tên/vai trò, trạng
+  thái project, know-how) dưới dạng mảng JSON trần gồm các chuỗi ngắn tự chứa
+  nghĩa. Phân tích kết quả phòng thủ: chỉ nhận mảng JSON ngoài cùng, trả lời
+  rác → 0 fact, không bao giờ ghi văn xuôi dở dang thành fact.
+- Ghi qua `add_extracted_facts_at` (`crates/boom-core/src/tools/memory.rs`):
+  dedupe với fact đã lưu bằng khoá token đã gập dấu (khớp đúng) và độ tương
+  tự Jaccard ≥ 0,75 (gần-trùng), dedupe cả trong cùng batch, **trần 5 fact mỗi
+  lần nén**, ứng viên quá dài bị bỏ nguyên cả câu.
+- Bot sở hữu được phân giải từ quy ước session id (DM 1:1 và DM trong group
+  đối chiếu danh sách bot thật, phiên kênh qua binding auto-reply); phiên chat
+  thường không có bot sở hữu thì bỏ qua. Không có LLM cấu hình → bỏ qua lặng
+  lẽ; lỗi trích xuất chỉ ghi log, **không bao giờ làm hỏng lần nén**.
+  Provenance nằm ở dòng `api_log` (session + bot + số fact đã ghi) — nội dung
+  fact giữ sạch, không nhồi metadata vào nội dung fact.
 
-1. **Extractor sau auto-compact (O5, sóng 4):** khi nén ngữ cảnh, lấy bản
-   tóm tắt + các tin mới, chạy một lượt LLM rẻ xuất fact theo đúng schema
-   fact hiện có → dedupe → gắn provenance (session id + ngày) → ghi qua
-   `add_fact_at`. Chính sách xung đột đi cùng nhãn ngày tháng ở mục 2.
-2. **Curation + digest định kỳ (O10, P2):** một pass hệ thống (đi trên cron
-   outcome của mục 4) quét fact trùng/mâu thuẫn, chưng cất kinh nghiệm từ
-   các lượt đã qua, và tạo **bản digest định kỳ** — tóm tắt những gì bot đã
-   học, đã đổi, còn dang dở — để user (và chính bot ở lượt sau) nhìn thấy
-   vòng học đang chạy thay vì âm thầm.
+### (b) Trajectory digest 🔶 HẠT GIỐNG (`add9018`)
+
+Sau mỗi lượt agent, tầng wiring tính một bản digest bằng chứng gọn từ
+trajectory của lượt (tool đã dùng kèm số lần, file đã chạm, URL đã fetch, lỗi
+đã gặp, số subagent, tiến độ plan đọc từ kho plan) và lưu bền theo session
+(`$BOOM_HOME/turn_digests/<session>.json`, vòng 20 bản gần nhất mỗi session;
+ghi lỗi là best-effort, không làm hỏng lượt; lượt chat nhanh không có
+trajectory thì không ghi). Đây là *consumer lập trình đầu tiên* của
+trajectory — hạt giống cho digest, **không** đồng nhất với digest định kỳ
+(O10) mô tả ở (c).
+
+### (c) Curation + digest định kỳ ⏳ KẾ HOẠCH (O10)
+
+Chưa có commit nào triển khai vòng curation: không pass nào quét fact
+trùng/mâu thuẫn để dọn kho, đọc lại các lượt thất bại để rút kinh nghiệm, hay
+tổng kết định kỳ thành bản digest cho user xem vòng học đang chạy. Kế hoạch
+gốc giữ nguyên: một pass hệ thống đi trên nhịp cron outcome (mục 4), chưng
+cất kinh nghiệm từ các lượt đã qua và tạo digest định kỳ.
 
 ### Giới hạn thật
 
 Phần khung là harness; **chất lượng trích xuất và chưng cất phụ thuộc
 model**. Model yếu trích fact rác — giảm nhẹ bằng schema chặt + dedupe +
-trần số fact mỗi lượt, không triệt tiêu được. Vì vậy extractor ghi fact kèm
-provenance để luôn truy được fact đó từ đâu ra, và skill học được vẫn phải
-qua cổng người duyệt như hiện nay.
+trần số fact mỗi lượt, không triệt tiêu được. Vì vậy extractor giữ provenance
+ở log để truy được fact đó từ lần nén nào ra, và skill học được vẫn phải qua
+cổng người duyệt như hiện nay.
+
+---
+
+## 8. Nhóm bot làm việc như một đội (group team workspace) ✅ ĐÃ SHIP (`44c68ae`, đợt tích hợp tới `190a48f`)
+
+Group chat là bề mặt điều phối nhiều bot: user nói chuyện với một *đội* thay
+vì từng bot lẻ. Mục này mô tả cơ chế đã lên `main` trong đợt team workspace
+(`44c68ae`) và đợt tích hợp fan-out ngay sau đó (tới `190a48f`), kèm giới hạn
+thật còn mở tính tới `190a48f`. Chi tiết tích hợp đợt 1 nằm ở
+`docs/group-ui-integration-notes.md`.
+
+### 8.1 Routing/điều phối — backend là chuẩn
+
+Điểm vào duy nhất là `dispatch_group_message`
+(`crates/boom-core/src/server/routes/bot_groups.rs`, gọi từ
+`POST /api/bot-groups/{id}/message`). Ba nhánh, theo thứ tự xét:
+
+1. **Gửi-as-bot (có `from_bot_id`):** fan-out — mọi thành viên *ngoại trừ*
+   người gửi trả lời, theo thứ tự trong nhóm. Mention và chief không tham gia
+   nhánh này.
+2. **User + có @mention hợp lệ:** chỉ các bot được nhắc trả lời trực tiếp cho
+   user, theo thứ tự nhắc (`mentioned_flow`) — chief triage bị bỏ qua. Tên
+   @ không khớp thành viên nào thì bị bỏ qua; nếu không còn mention hợp lệ
+   nào, tin nhắn rơi xuống nhánh chief như bình thường.
+3. **User + không mention:** chief triage (`chief_triage_flow`) — chief hiệu
+   lực nhận tin, có thể uỷ quyền cho thành viên chuyên trách rồi tổng hợp
+   câu trả lời cuối.
+
+**Chief hiệu lực** do `effective_chief` quyết định
+(`BotGroupStore::effective_chief` trong `storage`, dùng tại
+`bot_groups.rs`): chief được chỉ định (`chief_bot_id`) nếu vẫn còn là thành
+viên, ngược lại là thành viên đầu tiên, nhóm rỗng thì không có chief.
+
+Sau lượt trả lời đầu, lượt của bot còn có thể phát sinh thêm trả lời (fan-out
+hoặc bot được mention giao việc một mức cho đồng đội; chief uỷ quyền rồi tổng
+hợp) — phần này phụ thuộc nội dung bot trả lời, không dự đoán trước được.
+
+Phía client, lib thuần `boom-desktop/src/lib/groupAudience.ts` mirror đúng ba
+nhánh trên (cùng hàm tìm mention với đường gửi) để hiện **audience hint** trên
+composer: tin sắp tới sẽ tới tay ai *trước tiên*. Hint được wire vào
+`GroupChatView` ở commit tích hợp `c64bf34`, kèm cảnh báo khi mention bị bỏ
+qua ở chế độ gửi-as-bot. Hint chỉ dự đoán lượt dispatch đầu — nó diễn đạt là
+"ai sẽ nhận/sẽ trả lời trước", không phải danh sách chốt mọi bot có thể lên
+tiếng về sau.
+
+### 8.2 DM handoff bot↔bot
+
+Bot trong nhóm giao việc riêng cho nhau qua DM thay vì nói hết giữa nhóm:
+`crates/boom-core/src/groups/dm.rs` giữ ngữ cảnh DM kèm **trần độ sâu
+`MAX_DM_DEPTH = 3`** — chuỗi giao việc lồng nhau tới trần thì dừng, không đệ
+quy vô hạn — và timeout cho lượt của bot nhận (60s; hết giờ DM được đánh dấu
+`timeout`). Trạng thái DM có bốn giá trị: `pending` / `replied` / `timeout` /
+`failed`.
+
+Phía UI, handoff không render như bong bóng chat thường mà thành thẻ riêng
+`DmHandoffCard` + `DmStatusPill` (đợt tích hợp `3326145`, CSS tách file riêng
+`DmHandoffCard.css` ở `913d499`) để user phân biệt được "đây là việc bot giao
+nhau" với lời bot nói với mình.
+
+### 8.3 Team workspace UI (`44c68ae`)
+
+Commit `44c68ae` biến màn hình group từ một luồng chat phẳng thành workspace
+của đội:
+
+- **Command header:** avatar stack của đội, chief pill, và trạng thái nhiệm
+  vụ trực tiếp (mission state) của nhóm.
+- **Inspector đội bền vững bên phải:** thống kê tổng quan, thẻ trưởng nhóm
+  (chief) kèm lối nhắc chief, roster thành viên kèm trạng thái làm việc của
+  từng bot, và feed điều phối trực tiếp dựng từ message/stream thật (gồm cả
+  sự kiện handoff DM). Ở viewport ≤1180px inspector thu thành drawer overlay.
+- **Composer nổi** ở đáy luồng chat.
+- Bot trả lời trong group render **markdown đầy đủ** qua `MessageParts` dùng
+  chung (trước đó hiện ký tự markdown thô).
+- `parseGroup` giữ lại `chief_bot_id` — trước đó field này bị làm rơi khi
+  parse nên badge chief và trạng thái đặt-chief không đáng tin.
+
+Mức kiểm chứng của `44c68ae` theo đúng commit message của nó: `tsc` sạch,
+build OK, và một lượt group thật trên server thật (chief uỷ quyền → thành
+viên trả lời → chief tổng hợp) có chụp màn hình ở 1280px và 1000px. Tài liệu
+này không mở rộng tuyên bố đó sang các kịch bản group khác.
+
+### 8.4 Slash trong group — `/new`/`/clear` xoá thật, `/help` đúng ngữ cảnh
+
+- **`/help`** trong group chỉ liệt kê lệnh chạy được trong ngữ cảnh group:
+  lib slash có trường ngữ cảnh (`chat` | `group`; `compact`/`resume` chỉ
+  thuộc chat), wire vào group ở `c64bf34`.
+- **`/new` / `/clear` xoá history thật phía server** (`190a48f`): trước commit
+  này hai lệnh chỉ xoá state phía client (`setMessages([])`) — tải lại trang
+  là toàn bộ history quay lại. Nay chúng gọi
+  `DELETE /api/bot-groups/{id}/messages`: storage `clear_messages` có ở **cả
+  hai backend** (định nghĩa tại `storage/bot_groups.rs`, phơi qua trait ở
+  `storage/server_storage.rs`), xoá message đồng thời dọn reactions và ảnh
+  đính kèm, **giữ nguyên nhóm và danh sách thành viên**. Test storage
+  `clear_messages_keeps_group_and_drops_history` phủ đúng ba việc: giữ nhóm /
+  bỏ history / nhóm lạ trả về không tìm thấy. Giới hạn đã đóng này được ghi
+  lại ở đây vì nó từng là hành vi giả đáng kể nhất của group.
+
+### 8.5 Onboarding + wizard tạo nhóm 4 bước
+
+- **Onboarding:** nhóm chưa có tin nhắn hiện empty state
+  `GroupOnboardingEmpty` (wire ở `c64bf34`) với các prompt mẫu — bấm prompt
+  mẫu chỉ *điền vào composer*, không tự gửi, không tạo dữ liệu giả.
+- **Wizard tạo nhóm** `NewGroupModal` gồm 4 bước: **thành viên → tên →
+  chief → xem lại** (step key `group.create.stepMembers/stepName/stepChief/
+  stepReview`; bản wizard ở `88b122e`, bước chief/preview dùng `ChiefPicker`
+  và `GroupCreatePreview`). Bất biến chief: chief luôn là một thành viên đã
+  chọn; mặc định là thành viên đầu tiên được chọn. Việc tạo nhóm POST đúng
+  một lần; chief chỉ được PUT khi khác mặc định.
+
+### 8.6 Định danh hiển thị trong group
+
+User trong group được nhận diện bằng `bot_id`, không còn bám vào chuỗi hiển
+thị `"You"` (`c64bf34`) — cùng kỷ luật nhãn nguồn ở mục 2: danh tính là dữ
+liệu có cấu trúc, không suy từ chuỗi trình bày (chuỗi này đổi theo locale).
+
+### 8.7 Giới hạn thật (tính tới `190a48f`)
+
+- **Plan/thought/narration của lượt group chưa bền qua reload.** Phía
+  component đã có đủ (PlanCard có trạng thái `blocked`, Thoughts có
+  narration), nhưng phía dữ liệu chưa: kiểu `GroupMessage` trong
+  `boom-desktop/src/lib/botGroups.ts` chưa có field `plan`/`narration`, nên
+  tải lại trang là plan và narration của các lượt cũ mất. Đây là nợ đợt 2
+  đang làm (nhóm nợ GCV-1…GCV-9 của đợt 1), chưa đóng tại `190a48f`.
+- **Sidebar preview vẫn tải full history.** `getGroupPreview`
+  (`lib/botGroups.ts`) lấy preview tin cuối bằng cách gọi detail của nhóm
+  rồi lấy tin nhắn cuối — chưa có endpoint preview nhẹ phía backend. Đúng
+  chức năng, tốn kém theo kích thước history; nợ backend đợt 2.
+- **Bề mặt quản lý nhóm chưa được mount.** Default export `BotGroupManager`
+  (màn hình list/detail/settings nhóm) không được mount ở đâu trong app
+  (`App.tsx` chỉ mount `NewGroupModal` và `GroupChatView`); section groups
+  trong Settings cũng đã gỡ import chết ở `c64bf34`. Ba branch quản lý của
+  đợt fan-out được giữ nguyên chờ quyết định gắn lại hay xoá hẳn — tính tới
+  `190a48f` chưa có quyết định, và mục này không ghi chúng là đã ship.
+- **Rename nhóm chưa có API ở bất kỳ tầng nào.** Không route backend, không
+  hàm client, không UI rename thật cho tên nhóm. Mọi giao diện gợi ý đổi tên
+  nhóm ở thời điểm này đều không có đường chạy thật phía sau.
+- **i18n group còn fragment ghép câu** ở một số locale (câu dịch bị ghép từ
+  mảnh tiền tố/hậu tố nên trật tự từ vỡ ở các ngôn ngữ SOV) — đã được khảo
+  sát riêng trong đợt 2, chưa sửa tại `190a48f`.
 
 ---
 
@@ -319,13 +558,24 @@ qua cổng người duyệt như hiện nay.
 | Cơ chế | Trạng thái | Commit / sóng |
 |---|---|---|
 | Hợp đồng subagent + kiểm chứng bằng chứng | ✅ ĐÃ SHIP | `30d6b5c` |
+| JobStore subagent bền qua restart (O11) | ✅ ĐÃ SHIP | `91fdd46` |
 | Nhãn nguồn khối fact + ngày tháng + luật xung đột | ✅ ĐÃ SHIP | `3ce0c42`, `f0aaca9` |
 | Nhãn nguồn khối lịch sử + timestamp từng dòng | ✅ ĐÃ SHIP | `68149b1` |
 | Chỉ thị trung thực của `browser_open` | ✅ ĐÃ SHIP | `84a8efb` |
-| Cổng hoàn thành plan + tiêm lại plan đang mở | 🔶 ĐANG TRIỂN KHAI | Sóng 3 |
-| Cron outcome + rào chắn (guardrails) | ⏳ KẾ HOẠCH | Sóng 4 |
-| Trích xuất trí nhớ sau auto-compact (O5) | ⏳ KẾ HOẠCH | Sóng 4 |
-| File brief theo workspace (O6) | ⏳ KẾ HOẠCH | Sóng 4 |
-| Goal store + tiêm goal mở (O9) | ⏳ KẾ HOẠCH | P2 |
+| Cổng hoàn thành plan + tiêm lại plan đang mở | ✅ ĐÃ SHIP | `21b5775` |
+| Cron outcome + rào chắn + `deliver_to` | ✅ ĐÃ SHIP | `08a2a9c` |
+| Trích xuất trí nhớ sau auto-compact (O5) | ✅ ĐÃ SHIP | `3ea1109` |
+| File brief thường trực theo bot (O6) | ✅ ĐÃ SHIP | `88e4671` |
+| Goal store theo bot + tiêm goal mở (O9) | ✅ ĐÃ SHIP | `6cd4a12` |
+| Trajectory digest (hạt giống của O10) | 🔶 HẠT GIỐNG | `add9018` |
 | Curation + digest định kỳ (O10) | ⏳ KẾ HOẠCH | P2 |
-| JobStore subagent bền qua restart (O11) | ⏳ KẾ HOẠCH | P2 |
+| Group routing: chief triage / @mention / fan-out | ✅ ĐÃ SHIP | `44c68ae` (nền), tích hợp tới `190a48f` |
+| DM handoff bot↔bot (`MAX_DM_DEPTH = 3`) | ✅ ĐÃ SHIP | `44c68ae`; UI card `3326145` |
+| Team workspace UI (header + inspector + composer nổi) | ✅ ĐÃ SHIP | `44c68ae` |
+| Audience hint trên composer group | ✅ ĐÃ SHIP | lib `b0da13b`, wire `c64bf34` |
+| `/new`/`/clear` group xoá history thật phía server | ✅ ĐÃ SHIP | `190a48f` |
+| Onboarding group + wizard tạo nhóm 4 bước | ✅ ĐÃ SHIP | `4871ea7`, `88b122e`; wire `c64bf34` |
+| Plan/narration group bền qua reload | ⏳ CHƯA LÀM | Nợ đợt 2 (GCV-1…GCV-9, phần dữ liệu) |
+| Endpoint preview nhẹ cho sidebar group | ⏳ CHƯA LÀM | Nợ backend đợt 2 |
+| Bề mặt quản lý nhóm (`BotGroupManager`) | ⏳ CHỜ QUYẾT ĐỊNH | Chưa mount; gắn lại hay xoá chưa chốt |
+| Rename nhóm (API + UI) | ⏳ CHƯA LÀM | Chưa có API ở tầng nào |
