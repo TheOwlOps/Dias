@@ -1,5 +1,13 @@
 /* Teammate rows (Grokbot-style bots list). Monochrome only: theme CSS vars. */
 
+/* File-local danger token: every danger usage in this file lives inside
+   aside.sidebar (Sidebar.tsx), so the token is scoped there instead of
+   :root — no global pollution, no existing rule changed. The light
+   override at the end of this file targets the same element. */
+.sidebar {
+  --danger-action: #e5484d;
+}
+
 .teammate-list {
   flex: 1;
   min-height: 0;
@@ -211,7 +219,7 @@
 
 .teammate-inline-error {
   font-size: 12px;
-  color: #e5484d;
+  color: var(--danger-action);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -261,19 +269,19 @@
 }
 
 .teammate-icon-btn.danger:hover {
-  color: #e5484d;
-  background: color-mix(in srgb, #e5484d 12%, transparent);
+  color: var(--danger-action);
+  background: color-mix(in srgb, var(--danger-action) 12%, transparent);
 }
 
 /* Delete confirmation */
 .teammate-item-danger {
   cursor: default;
-  background: color-mix(in srgb, #e5484d 8%, transparent);
-  border: 1px solid color-mix(in srgb, #e5484d 30%, transparent);
+  background: color-mix(in srgb, var(--danger-action) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger-action) 30%, transparent);
 }
 
 .teammate-item-danger:hover {
-  background: color-mix(in srgb, #e5484d 8%, transparent);
+  background: color-mix(in srgb, var(--danger-action) 8%, transparent);
 }
 
 .teammate-row-actions {
@@ -299,8 +307,8 @@
 }
 
 .teammate-confirm-btn.danger {
-  background: #e5484d;
-  border-color: #e5484d;
+  background: var(--danger-action);
+  border-color: var(--danger-action);
   color: #fff;
 }
 
@@ -324,4 +332,36 @@
 .teammate-list .sidebar-dragging {
   opacity: 0.55;
   cursor: grabbing;
+}
+
+/* ---- Light theme parity (Scope A) ----
+   tokens/theme.css forces the light sidebar background to #efefef,
+   while the base hover/active rules above use --surface-2 (#ededed
+   in light) — nearly invisible on that sidebar. The
+   [data-theme="light"] prefix out-specifies the base rules
+   regardless of import order. */
+[data-theme="light"] .teammate-item:hover,
+[data-theme="light"] .teammate-rail-item:hover {
+  background: var(--surface);
+}
+
+[data-theme="light"] .teammate-item.active,
+[data-theme="light"] .teammate-rail-item.active {
+  background: var(--surface);
+  box-shadow: inset 2px 0 0 var(--text), 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+/* Presence-dot ring must match the light sidebar background:
+   #efefef, from [data-theme="light"] .sidebar in tokens/theme.css —
+   not --surface, which is white in the light theme. */
+[data-theme="light"] .teammate-presence {
+  border-color: #efefef;
+}
+
+/* Darker danger for contrast on light backgrounds. This targets
+   .sidebar itself (where the token is defined above): a value set
+   directly on the element would shadow one inherited from the
+   [data-theme="light"] root. */
+[data-theme="light"] .sidebar {
+  --danger-action: #c62f33;
 }
