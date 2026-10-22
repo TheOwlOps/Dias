@@ -58,6 +58,7 @@ import {
   QUICK_EMOJIS,
   MentionDropdown,
   GroupMessageBody,
+  GroupMessageStreamExtras,
   getMentionQuery,
   filterMentionMembers,
   clampMentionIndex,
@@ -155,9 +156,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const [replyingNames, setReplyingNames] = useState<string[]>([]);
   // Live per-bot streaming bubbles for the in-flight turn: the bot's
   // tokens fill its bubble as they arrive; sealed pre-tool narration
-  // sits above the live text.
+  // sits above the live text. `done` is the bubble's own lifecycle flag
+  // (set by the bot_done phase): a finished bot stops showing the
+  // streaming caret even while teammates are still working.
   const [streamBots, setStreamBots] = useState<
-    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string }[]
+    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string; done: boolean }[]
   >([]);
   // Reply/quote target.
   const [replyTo, setReplyTo] = useState<{ botName: string; text: string } | null>(null);
@@ -319,7 +322,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // Live per-bot buffers for this turn, flushed to state per frame.
     const buffers = new Map<
       string,
-      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string }
+      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string; done: boolean }
     >();
     let streamRaf: number | null = null;
     const flushStreams = () => {
@@ -335,7 +338,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       const id = st.bot_id ?? "unknown";
       let b = buffers.get(id);
       if (!b) {
-        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", thought: "", plan: [], mood: "thinking" };
+        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", thought: "", plan: [], mood: "thinking", done: false };
         buffers.set(id, b);
         setReplyingNames((prev) =>
           prev.includes(b!.bot_name) ? prev : [...prev, b!.bot_name],
@@ -391,6 +394,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         scheduleFlush();
       } else if (st.phase === "bot_done") {
         b.mood = "happy";
+        // The bot's turn is complete: stop its streaming caret (the
+        // bubble itself stays until the whole turn resolves).
+        b.done = true;
         scheduleFlush();
       }
     };
@@ -409,6 +415,30 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       );
       if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
       setStreamBots([]);
+      // Snapshot each bot's live stream buffer into its persisted-shape
+      // entry before the buffers are dropped: the plan/thought/narration
+      // the user just watched would otherwise vanish at the end of the
+      // turn and only come back on the next reload (which re-reads the
+      // same fields from the persisted messages). Plan statuses are
+      // narrowed to the persisted union, unknown ones become "pending"
+      // (streamfe-design §2.3, persist-design §1.2).
+      const PLAN_STATUSES = ["pending", "in_progress", "blocked", "done"] as const;
+      const streamSnapshot = (botId: string) => {
+        const buf = buffers.get(botId);
+        if (!buf) return {};
+        return {
+          plan: buf.plan.length
+            ? buf.plan.map((s) => ({
+                text: s.text,
+                status: (PLAN_STATUSES as readonly string[]).includes(s.status)
+                  ? (s.status as (typeof PLAN_STATUSES)[number])
+                  : ("pending" as const),
+              }))
+            : undefined,
+          thought: buf.thought || undefined,
+          narration: buf.narration || undefined,
+        };
+      };
       const replyEntries: GroupMessage[] = result.replies.map((r) => ({
         id: uid(),
         bot_id: r.bot_id,
@@ -416,6 +446,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         text: r.reply,
         created_at: new Date().toISOString(),
         reactions: [],
+        ...streamSnapshot(r.bot_id),
       }));
       // The chief's consolidated answer closes the turn (chief flow).
       if (
@@ -431,6 +462,13 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           text: result.chief.reply,
           created_at: new Date().toISOString(),
           reactions: [],
+          ...streamSnapshot(result.chief.bot_id),
+          // The badge follows only the explicit synthesis marker — the
+          // chief flow's `delegated`, surfaced on the parsed result as
+          // chief.synthesis — never bot_id === chief_bot_id, which also
+          // matches the chief's direct, non-synthesis replies
+          // (streamfe-design §2.3).
+          synthesis: result.chief.synthesis,
         });
       }
       // Bot-to-bot DMs from this turn, as expandable handoff cards in
@@ -442,6 +480,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         text: `[dm:${d.id}] \u{1F4AC} Private DM (depth ${d.depth}): ${d.task.slice(0, 120)}`,
         created_at: new Date().toISOString(),
         reactions: [],
+        dm_id: d.id,
       }));
       setMessages((prev) => [...prev, ...replyEntries, ...dmEntries]);
       onChanged?.();
@@ -767,11 +806,37 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         )}
 
         {!loading && !error && messages.map((m) => {
-          // DM handoff events render as a collapsed card, not a chat bubble.
-          if (m.bot_id === "__dm__") {
+          // DM handoff events render as a collapsed card, not a chat
+          // bubble. Discriminator: the persisted `dm_id` field, or the
+          // legacy "__dm__" marker row (persist-design §5). The card is
+          // fed from the persisted message itself (not live turn state),
+          // so it renders identically after a reload; when only `dm_id`
+          // survived, the marker the card parses is rebuilt from it.
+          if (m.bot_id === "__dm__" || m.dm_id) {
             return (
               <div key={m.id} className="msg-row">
-                <DmHandoffCard groupId={groupId} message={m} />
+                <DmHandoffCard
+                  groupId={groupId}
+                  message={
+                    m.dm_id && !m.text.startsWith("[dm:")
+                      ? { ...m, text: `[dm:${m.dm_id}] ${m.text}` }
+                      : m
+                  }
+                />
+              </div>
+            );
+          }
+          // System entries (SSE handoff notices, local slash-command
+          // output) are notices, not a bot speaking: no avatar, no name
+          // header, no reply/reaction toolbar (streamfe-design §3.2).
+          if (m.bot_id === "system") {
+            return (
+              <div key={m.id} className="msg-row">
+                <div className="tc-msg tc-msg--system" role="note">
+                  <div className="tc-msg-body">
+                    <GroupMessageBody text={m.text} members={members} markdown />
+                  </div>
+                </div>
               </div>
             );
           }
@@ -825,6 +890,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                 <div className="tc-msg-main">
                   <div className="tc-msg-head">
                     <span className="tc-msg-name">{isYou ? t("group.you") : m.bot_name}</span>
+                    {m.synthesis === true && (
+                      <span className="group-synthesis-badge" title={t("group.synthesis")}>
+                        <Crown size={10} aria-hidden="true" /> {t("group.synthesis")}
+                      </span>
+                    )}
                     {ts && (
                       <span className="tc-msg-time" title={fullTs} aria-label={`${t("group.sentAt")} ${fullTs}`}>
                         {ts}
@@ -832,6 +902,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     )}
                   </div>
                   <div className="tc-msg-body">
+                    {/* Persisted stream trace of the turn that produced
+                        this message, in the live bubble's order
+                        (plan → thought → narration → text) so the layout
+                        does not jump when the stream bubble is replaced
+                        by the persisted message (streamfe-design §2.1). */}
+                    {!isYou && (m.plan?.length || m.thought || m.narration) ? (
+                      <GroupMessageStreamExtras message={m} />
+                    ) : null}
                     <GroupMessageBody text={m.text} members={members} markdown={!isYou} />
                     {m.images && m.images.length > 0 && (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -906,7 +984,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                       <div className="gc-stream-narration">{b.narration}</div>
                     )}
                     <span className="gc-stream-text">{b.text}</span>
-                    <span className="gc-stream-caret" aria-hidden="true" />
+                    {!b.done && <span className="gc-stream-caret" aria-hidden="true" />}
                   </div>
                 </div>
               </div>
