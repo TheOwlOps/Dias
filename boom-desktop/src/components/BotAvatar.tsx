@@ -13,7 +13,7 @@
  * streaming, offline. Eyes blink and follow the cursor; all motion is
  * transform/opacity only, disabled under prefers-reduced-motion.
  */
-import { useEffect, useId, useRef } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
 import "./BotAvatar.css";
 
 export type BotAvatarStatus =
@@ -115,6 +115,22 @@ export function botAccent(botId: string): { from: string; to: string; glow: stri
 const EYE_TRAVEL = 5;
 
 const BG = "var(--blob-bg)";
+
+/**
+ * Statuses that get their OWN motion layer (BotAvatar.css). Every
+ * other animated status falls back to the variant's own motion.
+ * Hoisted to module scope: the set is constant, so building it inside
+ * the component allocated a fresh Set on every render.
+ */
+const STATUS_MOTIONS: ReadonlySet<string> = new Set([
+  "thinking",
+  "working",
+  "waiting",
+  "blocked",
+  "streaming",
+  "speaking",
+  "happy",
+]);
 
 /** Resolve a bot's body color: explicit color wins, else hash the id
  *  into the picker palette. */
@@ -309,7 +325,7 @@ function VariantFace({ variant }: { variant: BotAvatarVariant }) {
   );
 }
 
-export function BotAvatar({
+export const BotAvatar = memo(function BotAvatar({
   botId,
   avatarVariant,
   name,
@@ -321,61 +337,74 @@ export function BotAvatar({
   color,
 }: BotAvatarProps) {
   void _emoji;
-  const variant = resolveAvatarVariant(botId, avatarVariant);
-  const bodyColor = botColor(botId, color);
   const ref = useRef<HTMLSpanElement>(null);
 
-  // Every live status gets its OWN motion layer (BotAvatar.css). The
-  // old mapping only honored "thinking" and silently fell back to the
-  // idle variant motion for working/streaming/speaking/waiting/
-  // blocked/happy — the avatar looked frozen while the bot searched
-  // or streamed.
-  const STATUS_MOTIONS: ReadonlySet<string> = new Set([
-    "thinking",
-    "working",
-    "waiting",
-    "blocked",
-    "streaming",
-    "speaking",
-    "happy",
-  ]);
-  const motion =
-    !animated || status === "offline"
-      ? "static"
-      : STATUS_MOTIONS.has(status)
-        ? status
-        : variant;
-
-  const cls = [
-    "blob-avatar",
-    `blob-avatar--${variant}`,
-    `blob-avatar--${motion}`,
-    status === "offline" ? "blob-avatar--offline" : "",
-    status === "online" ? "blob-avatar--glow" : "",
-    className,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  // Derived render values in one memo: variant/bodyColor resolution
+  // (hash + regex), eye/glow colors (hex parse), the motion + class
+  // string, and the style object. Every prop is a primitive, so the
+  // memo deps below are exact and `memo`'s shallow compare above is
+  // sufficient — no custom comparator. `eyeColor`/`glow` are only
+  // consumed folded into `style` (--blob-eye / --blob-glow).
+  const { variant, bodyColor, cls, style } = useMemo(() => {
+    const resolvedVariant = resolveAvatarVariant(botId, avatarVariant);
+    const resolvedColor = botColor(botId, color);
+    const eyeColor = eyeColorFor(resolvedColor);
+    const glow = hexGlow(resolvedColor);
+    const motion =
+      !animated || status === "offline"
+        ? "static"
+        : STATUS_MOTIONS.has(status)
+          ? status
+          : resolvedVariant;
+    const cls = [
+      "blob-avatar",
+      `blob-avatar--${resolvedVariant}`,
+      `blob-avatar--${motion}`,
+      status === "offline" ? "blob-avatar--offline" : "",
+      status === "online" ? "blob-avatar--glow" : "",
+      className,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const style = {
+      width: size,
+      height: size,
+      "--blob-bg": resolvedColor,
+      "--blob-eye": eyeColor,
+      "--blob-glow": glow,
+    } as React.CSSProperties;
+    return {
+      variant: resolvedVariant,
+      bodyColor: resolvedColor,
+      eyeColor,
+      glow,
+      cls,
+      style,
+    };
+  }, [botId, avatarVariant, color, status, animated, size, className]);
 
   /** Eyes follow the cursor within EYE_TRAVEL px of center. */
-  const trackCursor = (e: React.MouseEvent) => {
-    const el = ref.current;
-    if (!el || !animated || status === "offline") return;
-    const r = el.getBoundingClientRect();
-    const dx = e.clientX - (r.left + r.width / 2);
-    const dy = e.clientY - (r.top + r.height / 2);
-    const dist = Math.hypot(dx, dy) || 1;
-    const mag = Math.min(EYE_TRAVEL, dist / 6);
-    el.style.setProperty("--ex", `${((dx / dist) * mag).toFixed(1)}px`);
-    el.style.setProperty("--ey", `${((dy / dist) * mag).toFixed(1)}px`);
-  };
+  const trackCursor = useCallback(
+    (e: React.MouseEvent) => {
+      const el = ref.current;
+      if (!el || !animated || status === "offline") return;
+      const r = el.getBoundingClientRect();
+      const dx = e.clientX - (r.left + r.width / 2);
+      const dy = e.clientY - (r.top + r.height / 2);
+      const dist = Math.hypot(dx, dy) || 1;
+      const mag = Math.min(EYE_TRAVEL, dist / 6);
+      el.style.setProperty("--ex", `${((dx / dist) * mag).toFixed(1)}px`);
+      el.style.setProperty("--ey", `${((dy / dist) * mag).toFixed(1)}px`);
+    },
+    [animated, status],
+  );
 
-  const resetEyes = () => {
+  const resetEyes = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     el.style.removeProperty("--ex");
     el.style.removeProperty("--ey");
-  };
+  }, []);
 
   // 3D paint: radial gradient (light top-left → base → darker rim) +
   // a soft gloss highlight and bottom shade, clipped to the shape.
@@ -429,13 +458,7 @@ export function BotAvatar({
     <span
       ref={ref}
       className={cls}
-      style={{
-        width: size,
-        height: size,
-        "--blob-bg": bodyColor,
-        "--blob-eye": eyeColorFor(bodyColor),
-        "--blob-glow": hexGlow(bodyColor),
-      } as React.CSSProperties}
+      style={style}
       role="img"
       aria-label={`${name} avatar`}
       onMouseMove={(e) => {
@@ -475,5 +498,5 @@ export function BotAvatar({
       </svg>
     </span>
   );
-}
+});
 
