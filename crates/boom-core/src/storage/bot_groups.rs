@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{now_unix, Result, StorageError};
 use crate::groups::dm::{BotDM, DmStatus};
-use crate::server::state::{BotGroup, BotGroupMessage};
+use crate::server::state::{BotGroup, BotGroupLastMessage, BotGroupMessage};
 
 /// Process-wide id counters. Ids embed epoch seconds + process id + a
 /// monotonic counter, so they are unique within a process; the `create` /
@@ -73,6 +73,18 @@ impl<'a> BotGroupStore<'a> {
     fn group_from_row(row: &rusqlite::Row) -> rusqlite::Result<BotGroup> {
         let bot_ids_json: String = row.get(2)?;
         let bot_ids: Vec<String> = serde_json::from_str(&bot_ids_json).unwrap_or_default();
+        // Columns 5..=9 are the LEFT JOINed last message (preview-design
+        // §1.1/§3): all NULL when the group has no messages.
+        let last_message = match row.get::<_, Option<String>>(5)? {
+            None => None,
+            Some(id) => Some(BotGroupLastMessage {
+                id,
+                bot_id: row.get(6)?,
+                bot_name: row.get(7)?,
+                text: row.get(8)?,
+                created_at: row.get(9)?,
+            }),
+        };
         Ok(BotGroup {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -80,6 +92,7 @@ impl<'a> BotGroupStore<'a> {
             // Column added later; old rows / old SELECTs may yield NULL.
             chief_bot_id: row.get::<_, Option<String>>(3)?,
             created_at: row.get(4)?,
+            last_message,
         })
     }
 
@@ -126,6 +139,8 @@ impl<'a> BotGroupStore<'a> {
                         bot_ids: bot_ids.to_vec(),
                         chief_bot_id: chief_bot_id.clone(),
                         created_at,
+                        // A brand-new group has no messages yet.
+                        last_message: None,
                     })
                 }
                 Err(e) if is_constraint_violation(&e) => last_err = Some(e),
@@ -141,7 +156,19 @@ impl<'a> BotGroupStore<'a> {
     pub fn get(&self, id: &str) -> Result<Option<BotGroup>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, name, bot_ids, chief_bot_id, created_at FROM bot_groups WHERE id = ?1",
+            "SELECT g.id, g.name, g.bot_ids, g.chief_bot_id, g.created_at, \
+                    lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at \
+               FROM bot_groups AS g \
+               LEFT JOIN bot_group_messages AS lm \
+                 ON lm.id = ( \
+                      SELECT m.id \
+                        FROM bot_group_messages AS m \
+                       WHERE m.group_id = g.id \
+                       ORDER BY m.created_at DESC, m.id DESC \
+                       LIMIT 1 \
+                    ) \
+              WHERE g.id = ?1 \
+              ORDER BY g.created_at ASC, g.id ASC",
         )?;
         let mut rows = stmt.query(params![id])?;
         match rows.next()? {
@@ -154,7 +181,18 @@ impl<'a> BotGroupStore<'a> {
     pub fn list(&self) -> Result<Vec<BotGroup>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, name, bot_ids, chief_bot_id, created_at FROM bot_groups ORDER BY created_at ASC, id ASC",
+            "SELECT g.id, g.name, g.bot_ids, g.chief_bot_id, g.created_at, \
+                    lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at \
+               FROM bot_groups AS g \
+               LEFT JOIN bot_group_messages AS lm \
+                 ON lm.id = ( \
+                      SELECT m.id \
+                        FROM bot_group_messages AS m \
+                       WHERE m.group_id = g.id \
+                       ORDER BY m.created_at DESC, m.id DESC \
+                       LIMIT 1 \
+                    ) \
+              ORDER BY g.created_at ASC, g.id ASC",
         )?;
         let groups = stmt
             .query_map([], Self::group_from_row)?
@@ -881,5 +919,151 @@ mod tests {
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].id, dm.id);
         assert!(store.list_dms("g1").expect("group list").is_empty());
+    }
+
+    // -- last_message preview (preview-design §1.4/§7, preview-audit §3) --
+
+    #[test]
+    fn list_returns_last_message_per_group() {
+        let db = open_test_db();
+        let store = db.bot_groups();
+
+        // Group with several messages.
+        let g_many = store
+            .create("Many", &["b1".to_string()])
+            .expect("create many");
+        // A brand-new group carries no preview.
+        assert_eq!(g_many.last_message, None);
+        store
+            .add_message(&g_many.id, "", "user", "first")
+            .expect("msg");
+        let last_many = store
+            .add_message(&g_many.id, "b1", "Helper", "second reply")
+            .expect("msg");
+
+        // Group with exactly one message.
+        let g_one = store.create("One", &["b1".to_string()]).expect("create one");
+        let only = store
+            .add_message(&g_one.id, "b1", "Helper", "only message")
+            .expect("msg");
+
+        // Empty group.
+        let g_empty = store.create("Empty", &[]).expect("create empty");
+
+        let groups = store.list().expect("list");
+        assert_eq!(groups.len(), 3);
+        let by_id = |id: &str| groups.iter().find(|g| g.id == id).expect("group in list");
+
+        let lm = by_id(&g_many.id).last_message.as_ref().expect("many preview");
+        assert_eq!(lm.id, last_many.id);
+        assert_eq!(lm.bot_id, "b1");
+        assert_eq!(lm.bot_name, "Helper");
+        assert_eq!(lm.text, "second reply");
+        assert_eq!(lm.created_at, last_many.created_at);
+        // Invariant §1.4: preview == last element of list_messages.
+        let msgs = store.list_messages(&g_many.id).expect("messages");
+        assert_eq!(lm.id, msgs.last().expect("has messages").id);
+
+        let lm_one = by_id(&g_one.id).last_message.as_ref().expect("one preview");
+        assert_eq!(lm_one.id, only.id);
+        assert_eq!(lm_one.text, "only message");
+
+        assert_eq!(by_id(&g_empty.id).last_message, None);
+
+        // get() agrees with list() for the same group.
+        let fetched = store.get(&g_many.id).expect("get").expect("exists");
+        assert_eq!(
+            fetched.last_message.as_ref().map(|m| &m.id),
+            Some(&last_many.id)
+        );
+        let fetched_empty = store.get(&g_empty.id).expect("get").expect("exists");
+        assert_eq!(fetched_empty.last_message, None);
+    }
+
+    #[test]
+    fn last_message_tie_break_matches_list_messages() {
+        // Audit §3.3 trap, proven experimentally there: ids are TEXT
+        // `bmsg_<epoch>_<pid>_<counter>` with a NON-zero-padded counter
+        // and `created_at` has 1-second resolution, so within the same
+        // second counter 10 sorts BEFORE counter 2 lexicographically
+        // ('1' < '2'). "Last" is defined by the (created_at ASC, id ASC)
+        // sort of list_messages — i.e. the tail of the transcript the
+        // user sees — NOT by insertion order. Insert counter 2 first
+        // and counter 10 second (same created_at): the preview must be
+        // counter 2, the message inserted FIRST.
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let g = store.create("Tie", &["b1".to_string()]).expect("create");
+        {
+            let conn = store.lock();
+            let rows: [(&str, &str, &str, &str, i64); 3] = [
+                ("bmsg_100_1_0", "", "user", "first", 100),
+                ("bmsg_100_1_2", "bot-a", "A", "tie-counter-2", 200),
+                ("bmsg_100_1_10", "bot-b", "B", "tie-counter-10-lex-smaller", 200),
+            ];
+            for (id, bot_id, bot_name, text, created_at) in rows {
+                conn.execute(
+                    "INSERT INTO bot_group_messages (id, group_id, bot_id, bot_name, text, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![id, g.id, bot_id, bot_name, text, created_at],
+                )
+                .expect("insert tie row");
+            }
+        }
+
+        let messages = store.list_messages(&g.id).expect("list messages");
+        assert_eq!(messages.len(), 3);
+        // Sorted order: _0 (100), _10 (200, lex smaller), _2 (200).
+        assert_eq!(messages.last().expect("has messages").id, "bmsg_100_1_2");
+
+        let fetched = store.get(&g.id).expect("get").expect("exists");
+        let lm = fetched.last_message.as_ref().expect("preview");
+        assert_eq!(lm.id, "bmsg_100_1_2");
+        assert_eq!(lm.id, messages.last().expect("has messages").id);
+        assert_eq!(lm.text, "tie-counter-2");
+        assert_eq!(lm.bot_id, "bot-a");
+        assert_eq!(lm.created_at, 200);
+
+        let listed = store.list().expect("list");
+        let lg = listed.iter().find(|x| x.id == g.id).expect("in list");
+        assert_eq!(
+            lg.last_message.as_ref().map(|m| m.id.as_str()),
+            Some("bmsg_100_1_2")
+        );
+    }
+
+    #[test]
+    fn last_message_follows_clear_and_new_message() {
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let g = store.create("Team", &["b1".to_string()]).expect("create");
+        store
+            .add_message(&g.id, "b1", "Helper", "hello")
+            .expect("msg");
+        assert!(store
+            .get(&g.id)
+            .expect("get")
+            .expect("exists")
+            .last_message
+            .is_some());
+
+        assert!(store.clear_messages(&g.id).expect("clear"));
+        // After a clear the group survives but its preview is null again,
+        // on both the get and the list path.
+        let fetched = store.get(&g.id).expect("get").expect("exists");
+        assert_eq!(fetched.last_message, None);
+        let listed = store.list().expect("list");
+        assert_eq!(listed[0].last_message, None);
+        assert!(store.list_messages(&g.id).expect("messages").is_empty());
+
+        // A new message becomes the preview.
+        let fresh = store
+            .add_message(&g.id, "", "user", "fresh start")
+            .expect("msg");
+        let fetched = store.get(&g.id).expect("get").expect("exists");
+        assert_eq!(
+            fetched.last_message.as_ref().map(|m| &m.id),
+            Some(&fresh.id)
+        );
     }
 }

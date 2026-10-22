@@ -411,6 +411,28 @@ pub struct BotGroup {
     pub chief_bot_id: Option<String>,
     /// Unix epoch seconds.
     pub created_at: i64,
+    /// Last persisted message of the group, embedded by the list/detail
+    /// reads so list UIs never fetch full history just for a preview
+    /// (preview-design §2). `None` when the group has no messages.
+    /// Always serialized (never skipped) on GET list/detail so clients
+    /// can distinguish "computed, empty" (`null`) from "field absent"
+    /// (pre-feature backend).
+    #[serde(default)]
+    pub last_message: Option<BotGroupLastMessage>,
+}
+
+/// Last persisted message of a bot group, embedded in the group object
+/// by the list/detail reads so list UIs never fetch full history just
+/// for a preview. Field order/names mirror `BotGroupMessage` minus
+/// `group_id` (implied) and `reactions` (never needed for a preview).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotGroupLastMessage {
+    pub id: String,
+    pub bot_id: String,
+    pub bot_name: String,
+    pub text: String,
+    /// Unix epoch seconds (same unit as `BotGroupMessage.created_at`).
+    pub created_at: i64,
 }
 
 /// One step of a bot's plan snapshot, persisted with the message the turn

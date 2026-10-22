@@ -398,6 +398,42 @@ fn bot_group_crud_via_trait() {
 }
 
 #[test]
+fn bot_group_last_message_via_trait() {
+    // SQLite parity through the server trait (preview-design §2.3):
+    // list/get carry the embedded preview, create/empty carry null.
+    let s = test_storage();
+    let b1 = s.create_bot(new_bot_input("One")).expect("create bot");
+    let g = s
+        .create_bot_group("Team", vec![b1.id.clone()])
+        .expect("create");
+    assert_eq!(g.last_message, None);
+    assert_eq!(s.get_bot_group(&g.id).expect("get").last_message, None);
+    assert_eq!(s.list_bot_groups()[0].last_message, None);
+
+    s.add_bot_group_message(&g.id, "", "user", "hello", &GroupMessageMeta::default())
+        .expect("message");
+    let last = s
+        .add_bot_group_message(&g.id, &b1.id, "One", "latest", &GroupMessageMeta::default())
+        .expect("message");
+
+    let messages = s.list_bot_group_messages(&g.id);
+    assert_eq!(messages.last().expect("has messages").id, last.id);
+
+    let fetched = s.get_bot_group(&g.id).expect("get");
+    let lm = fetched.last_message.as_ref().expect("preview");
+    assert_eq!(lm.id, last.id);
+    assert_eq!(lm.text, "latest");
+    assert_eq!(lm.bot_id, b1.id);
+    assert_eq!(lm.created_at, last.created_at);
+
+    let listed = s.list_bot_groups();
+    assert_eq!(
+        listed[0].last_message.as_ref().map(|m| &m.id),
+        Some(&last.id)
+    );
+}
+
+#[test]
 fn bot_group_message_meta_on_returned_message() {
     // Trait-level contract on this branch: the message returned by
     // add_bot_group_message carries the (normalized) meta that was
