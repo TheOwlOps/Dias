@@ -1,20 +1,28 @@
-# Group UI — Integration Handoff Notes (fan-out đợt 2026-10-23)
+# Group UI — Integration Notes (fan-out đợt 2026-10-23) — BẢN CHỐT ĐỢT 1
 
-> Bàn giao cho integrator (main agent) merge nối tiếp các branch
-> `worker/gui-*` vào `main`. Repo: `TheOwlOps/Boom`, frontend ở
-> `boom-desktop/`. Base của mọi branch trong đợt này: `origin/main`
-> tại `44c68ae` (group chat thành team workspace).
+> **TRẠNG THÁI: ĐÃ ĐÓNG — đợt 1.**
+> Đợt fan-out Group UI ngày 2026-10-23 đã tích hợp xong trên `main`
+> tại `190a48f`: **36/39 branch `worker/gui-*` đã vào main**; 3 branch
+> manage (`worker/gui-manage-list`, `worker/gui-manage-detail`,
+> `worker/gui-manage-settings-file`) **hoãn theo lệnh của Son lúc
+> 02:30 cùng ngày** (tích hợp các cụm khác trước, cụm quản lý nhóm để
+> sau) và giữ nguyên chờ quyết định — xem §4.1.
 >
-> **Cơ sở kiểm chứng của tài liệu này:** inventory branch/commit/file
-> dưới đây được đối chiếu trực tiếp bằng `git log origin/main..<branch>`
-> và `git diff --name-only origin/main...<branch>` ngày 2026-10-23.
-> Những mục ghi rõ "đề xuất / chưa kiểm chứng" là chỉ dẫn cho
-> integrator, KHÔNG phải sự thật đã verify — integrator phải tự đối
-> chiếu với `REPORT-*.md` ở gốc từng worktree worker trước khi merge.
+> Tài liệu này từ nay là **hồ sơ của đợt 1**, không còn là hướng dẫn
+> merge đang sống. Bản gốc trước tích hợp (thứ tự merge đề xuất, patch
+> nợ dạng chỉ dẫn) nằm trong lịch sử git của chính file này. Mọi hash
+> trong bản chốt này đều đã đối chiếu bằng `git log` / `git cat-file`
+> trên repo tại thời điểm chốt; hash không tồn tại trong repo không
+> được ghi vào đây.
+>
+> Changelog hướng người dùng của toàn chương trình group UI nằm ở
+> `docs/group-ui-changelog.md`. Repo: `TheOwlOps/Boom`, frontend ở
+> `boom-desktop/`. Base của đợt fan-out: `44c68ae` (group chat thành
+> team workspace).
 
 ---
 
-## 1. Nguyên tắc tích hợp
+## 1. Nguyên tắc tích hợp (giữ nguyên văn — hồ sơ + dùng lại cho đợt 2)
 
 1. **Merge từng branch riêng lẻ, một lần một branch.** Sau MỖI branch:
    ```bash
@@ -73,268 +81,184 @@
      xem §2 bước Sidebar.
    - `BoomiEmptyState.tsx`: chỉ qua `empty-onboarding` (đã gồm boomi).
 
-5. **Branch rỗng tại thời điểm viết tài liệu này** (0 commit trên
+5. **Branch rỗng tại thời điểm viết tài liệu gốc** (0 commit trên
    `origin/main`, kiểm chứng bằng `git rev-list --count`): `gui-a11y-dialogs`,
    `gui-perf-sidebar`, `gui-responsive-manager`, `gui-responsive-sidebar`,
    `gui-visual-audit`, `gui-visual-checklist`. Merge chúng là no-op —
    integrator bỏ qua; nếu sau này chúng có commit, đối chiếu lại theo
    nguyên tắc ở §1. (Lưu ý: các branch này có thể được worker khác lấp
-   đầy SAU khi tài liệu này được viết — luôn kiểm tra lại số commit
+   đầy SAU khi tài liệu gốc được viết — luôn kiểm tra lại số commit
    trước khi merge.)
 
----
-
-## 2. Thứ tự merge đề xuất (ít xung đột trước)
-
-Thứ tự dưới đây là **đề xuất cho integrator** dựa trên đồ thị file ở §1,
-không phải thứ tự đã được chạy thử. Đánh dấu ✅ = file/branch đã kiểm
-chứng tồn tại thật trong repo ở base `44c68ae`.
-
-### Bước 0 — Test infra (land đầu tiên để các bước sau có lưới an toàn)
-1. `worker/gui-tests-runner` ✅ — vitest ^2 (2.1.9), `test` script,
-   `boom-desktop/vitest.config.ts`, sửa `package.json`/`package-lock.json`.
-2. `worker/gui-tests-botgroups` ✅ — `src/lib/botGroups.test.ts` (40 case:
-   parseGroup + findMentions). Sau bước 0.1 chỉ còn commit test.
-3. `worker/gui-tests-mention` ✅ — `GroupMessageParts.test.ts` +
-   `slashCommands.test.ts` (41 test). Chạy test sau bước này: kỳ vọng
-   toàn bộ test hiện có pass trên main chưa sửa.
-
-### Bước 1 — Lib thuần (không JSX, không phụ thuộc component)
-4. `worker/gui-composer-audience` ✅ — mới: `src/lib/groupAudience.ts`
-   (dự đoán bot nào sẽ trả lời: fanout/mentions/chief/empty; mirror
-   `dispatch_group_message` + `effective_chief`). **Chưa wire** vào
-   GroupChatView — xem nợ patch ở §3.
-5. `worker/gui-composer-slash` ✅ — sửa `src/lib/slashCommands.ts`:
-   thêm trường `contexts` (compact/resume chỉ ở chat; help/new/clear ở
-   mọi nơi), `commandsForContext`, `CHAT/GROUP_SLASH_COMMANDS`,
-   `getSlashQuery`, `filterSlashCommands`. Chữ ký cũ giữ nguyên.
-
-### Bước 2 — Component mới độc lập (file mới, gần như không thể xung đột)
-6. `worker/gui-create-wizard` ✅ (thay cho cả create-chief +
-   create-preview) — mới: `src/components/group-create/ChiefPicker.tsx`,
-   `src/components/group-create/GroupCreatePreview.tsx`; sửa
-   NewGroupModal trong BotGroupManager.tsx thành wizard 4 bước.
-7. `worker/gui-dm-card` ✅ (thay cho cả dm-status + dm-css) — mới:
-   `src/components/DmStatusPill.tsx`, `src/components/DmHandoffCard.css`;
-   sửa `DmHandoffCard.tsx` (load state machine + wiring pill). Sau bước
-   này mới được xoá block DM cũ trong teamchat.css — xem §3.
-8. `worker/gui-empty-onboarding` ✅ (thay cho empty-boomi) — sửa
-   `BoomiEmptyState.tsx` (secondary action, children slot, error
-   `role="alert"`); mới: `src/components/GroupOnboardingEmpty.tsx`.
-9. `worker/gui-empty-plain` ✅ — sửa `EmptyState.tsx` cùng pattern
-   (secondaryAction + children). File khác bước 8, không trùng.
-10. `worker/gui-manage-settings-file` — CHỈ merge bước này nếu quyết
-    định không merge manage-list/manage-detail ở bước 3; bình thường
-    **bỏ qua** vì đã nằm trong cả hai branch đó (xem §1.3).
-
-### Bước 3 — BotGroupManager.tsx, sửa theo section (tuần tự, tsc sau mỗi branch)
-Mỗi branch dưới đây chỉ sửa một vùng của `BotGroupManager.tsx` (869 dòng
-ở base). Thứ tự trong bước này nhằm để branch sửa vùng ít giao nhau land
-trước:
-11. `worker/gui-sidebar-avatar` ✅ — MemberAvatarStack: `max`/`chiefId`/
-    grid layout + a11y. (Component này được GroupChatView và Sidebar
-    import từ BotGroupManager — giữ nguyên export.)
-12. `worker/gui-manage-list` ✅ — GroupListView: hàng chief hiệu lực
-    (designated = pill đặc, fallback = pill đứt nét), nút Settings mở
-    GroupSettingsModal; mang theo GroupSettingsModal (bước 10 bỏ qua).
-13. `worker/gui-manage-detail` ✅ — GroupDetailView: nút Settings,
-    badge chief designated/fallback, guard gỡ thành viên ở ≤2, lỗi
-    member hiển thị trong panel. **Xung đột dự kiến** ở
-    GroupSettingsModal.tsx — resolve theo §1.3.
-14. (Đã land ở bước 2.6) phần wizard của `create-wizard` cũng sửa
-    NewGroupModal/ModalShell trong cùng file này — đó là lý do wizard
-    land TRƯỚC cụm này: ModalShell a11y (đóng bằng Escape/backdrop,
-    aria của dialog) là nền mà GroupSettingsModal tự dựng shell riêng
-    phải nhất quán theo; nếu resolve xung đột ở bước 13/14, giữ hành vi
-    a11y của ModalShell bản wizard.
-
-### Bước 4 — Nhóm stream (component riêng, độc lập với BotGroupManager)
-15. `worker/gui-stream-plan` ✅ — `PlanCard.tsx`: trạng thái blocked,
-    live indicator, khoá step ổn định. (Key `chat.planBlocked` còn nợ —
-    xem §3.)
-16. `worker/gui-stream-thoughts` ✅ — `Thoughts.tsx`: narration step trực
-    tiếp tuỳ chọn, toggle live trung thực, icon lỗi, ẩn thời gian <100ms,
-    không render list rỗng.
-
-### Bước 5 — Sidebar (3+ branch cùng hệ file — merge TUẦN TỰ, kiểm tra sau mỗi branch)
-17. `worker/gui-sidebar-tsx` ✅ — `Sidebar.tsx`: đủ field avatar thành
-    viên, badge chief thật, aria-label nhóm giàu thông tin, rail stack
-    theo nhóm đã lọc, loading/empty theo nguồn.
-18. `worker/gui-sidebar-css` ✅ — `Sidebar.css`: badge chief, trạng thái
-    active/focus/drag rõ hơn, xoá CSS chết.
-19. `worker/gui-light-sidebar` ✅ — `Sidebar.css` tiếp: parity light
-    theme (hover/active bề mặt, vòng presence, danger theo token).
-    **Phải merge sau 18** — cùng file; nếu đảo thứ tự, xung đột ở các
-    rule bề mặt là chắc chắn.
-20. `worker/gui-perf-avatar` ✅ — `BotAvatar.tsx`: React.memo, hoist
-    STATUS_MOTIONS, useMemo/useCallback. Độc lập về file nhưng land ở
-    đây để chung nhịp kiểm tra thị giác với Sidebar (nơi avatar render
-    nhiều nhất).
-
-### Bước 6 — CSS cụm (mỗi branch một file, trừ ghi chú ở bước 7 của §3)
-21. (Đã land ở bước 2.7) `DmHandoffCard.css` qua dm-card.
-22. `worker/gui-a11y-css` ✅ — `src/styles/accessibility.css`: guard
-    reduced-motion toàn cục, focus hai vòng, mở rộng prefers-contrast
-    và forced-colors.
-23. `worker/gui-a11y-mention` ✅ — `GroupMessageParts.tsx`: combobox
-    semantics cho MentionDropdown (id listbox/option ổn định, labelledby,
-    clamp lựa chọn, status sr-only). Merge sau `composer-mention` nếu
-    branch đó được tách riêng — trong inventory hiện tại hai branch này
-    độc lập (không stacked), cùng sửa GroupMessageParts.tsx: merge cái
-    nào trước cũng phải chạy test mention (bước 0.3) sau cái thứ hai.
-    *Vị trí trong thứ tự này là đề xuất; điều bắt buộc là merge tuần tự,
-    không song song.*
-24. `worker/gui-responsive-css` ✅ — `src/styles/responsive.css`: sửa
-    selector rail đã chết khớp DOM hiện tại của App.tsx, relief header
-    nhóm ở 1180px/900px, khôi phục tên nhóm ở ≤800px, dropdown mention
-    toàn chiều rộng ở ≤640px, target chạm cho pointer thô. *Bản thân
-    REPORT của branch ghi rõ: phân tích tĩnh, chưa kiểm chứng pixel.*
-25. `worker/gui-light-effects` ✅ — `src/styles/effects.css`: token hoá
-    các màu trắng hard-code cho light theme.
-
-### Bước 7 — Docs
-26. Branch tài liệu (`worker/gui-visual-handoff`, chính tài liệu này) —
-    merge cuối cùng, sau khi các mục nợ ở §3 đã được integrator xác
-    nhận đúng/sai để sửa tài liệu nếu cần.
-
-**Sau mỗi bước:** `npx tsc --noEmit`. **Sau các bước 0, 3, 5:** chạy
-thêm test suite. **Sau bước 6:** làm vòng screenshot ở §5.
+> **Kết §1 (bổ sung khi chốt):** thực tế đợt 1 đã tuân thủ các nguyên
+> tắc trên — merge tuần tự, tsc sau mỗi branch, và các cảnh báo dedupe
+> đối với branch stacked ở mục 3 đã được xử lý đúng như cảnh báo (không
+> branch gốc nào của một branch stacked bị merge lại).
 
 ---
 
-## 3. Patch còn nợ main agent ở các file worker không được sửa
+## 2. Thứ tự ĐÃ LAND thật (thay cho thứ tự đề xuất của bản gốc)
 
-Các file sau nằm ngoài phạm vi sửa của mọi worker trong đợt fan-out;
-chỉ main agent/integrator mới áp các patch này. Nội dung từng patch lấy
-từ bàn giao của các worker liên quan — integrator đối chiếu lại với
-`REPORT-*.md` tương ứng trước khi áp; tài liệu này không tự kiểm chứng
-được chi tiết từng patch GCV.
+Dãy dưới đây là thứ tự tích hợp đã xảy ra trên `main`, trích từ
+`git log` (chỉ liệt kê các commit `integrate(gui):` mốc + commit chốt;
+các commit gốc của worker nằm xen kẽ trong cùng khoảng và đều là
+ancestor của `190a48f`):
 
-### 3.1 `boom-desktop/src/components/GroupChatView.tsx` (1.262 dòng ở base)
-- **Wire `groupAudience`** (từ bước 1.4): hiển thị dự đoán "ai sẽ trả
-  lời" ở composer/inspector theo kết quả của lib thuần — lib đã land
-  nhưng chưa chỗ nào gọi.
-- **Wire slash theo context** (từ bước 1.5): GroupChatView phải dùng
-  `commandsForContext("group")` / `GROUP_SLASH_COMMANDS` thay cho
-  `SLASH_COMMANDS` toàn cục — hiện tại handler `/help` trong
-  GroupChatView lặp qua `SLASH_COMMANDS` không lọc context (kiểm chứng
-  trong code base: nhánh `cmd.name === "help"` dùng thẳng
-  `SLASH_COMMANDS.map(...)`).
-- **Wire mention combobox**: nối các helper ở GroupMessageParts
-  (filter/clamp/remove mention + semantics combobox của a11y-mention)
-  vào composer thật của GroupChatView.
-- **GCV-1 … GCV-9 — stream patches**: chín patch cho đường stream của
-  GroupChatView do cụm stream/composer bàn giao (gắn với PlanCard/
-  Thoughts ở bước 4 và narration/plan data ở §3.3). *Chi tiết từng mã
-  GCV nằm trong bàn giao của worker stream — tài liệu này không có
-  trong tay nội dung cụ thể của GCV-1…GCV-9 tại thời điểm viết; integrator
-  KHÔNG được tự chế nội dung cho các mã này, phải lấy nguyên văn từ
-  REPORT của worker sở hữu.*
+| Thứ tự | Commit | Nội dung |
+|---|---|---|
+| Nền | `44c68ae` | Group chat thành team workspace (base của toàn bộ đợt fan-out) |
+| 1 | `ccbdfde` | Test infra — vitest runner + npm test script (`worker/gui-tests-runner`) |
+| 2 | `c2f27ce` | Unit test botGroups — parseGroup/findMentions, 40 case |
+| 3 | `29fb7d4` | Slash command parser lib cho group composer |
+| 4 | `b9f8370` | Group audience lib — tin nhắn nhóm chạm tới ai |
+| 5 | `92cc19d` | Unit test mention + slash — 41 case, suite 81/81 |
+| 6 | `3326145` | DM handoff card rebuild — status pill + CSS co-located (stacked: dm-status, dm-css) |
+| 7 | `913d499` | Xoá block DM handoff CSS cũ khỏi teamchat.css (style đã chuyển sang DmHandoffCard.css) |
+| 8 | `88b122e` | Group create wizard — chief picker + live team preview (stacked: create-chief, create-preview) |
+| 9 | `4871ea7` | Group onboarding empty state (stacked: empty-boomi) |
+| 10 | `f4b1a6e` | Plain empty state polish |
+| 11 | `5316956` | BotGroupManager section — sidebar-avatar (MemberAvatarStack) |
+| 12 | `e48160e` | Modal focus trap + focus restore trong ModalShell (a11y-dialogs; hunk NewGroupModal được wizard thay thế) |
+| 13 | `321844e` | Responsive modal shell + wizard header (responsive-manager; giữ cấu trúc wizard, port class responsive) |
+| 14 | `2b660f3` | GroupMessageParts — composer-mention |
+| 15 | `ae33af3` | GroupMessageParts — a11y-mention |
+| 16 | `a7a13c2` | GroupMessageParts — perf-mention |
+| 17 | `6163707` | perf-avatar |
+| 18 | `9eb054a` | sidebar-tsx |
+| 19 | `3412b8a` | sidebar-css |
+| 20 | `1c48103` | Memoized GroupRow + hoisted render constants (perf-sidebar; resolve conflict theo REPORT của branch) |
+| 21 | `1c08248` | light-sidebar |
+| 22 | `da59887` | responsive-sidebar |
+| 23 | `2212b72` | Wire avatar grid + chief marker vào sidebar group rows và group header stack |
+| 24 | `5457b08` | a11y-css |
+| 25 | `628f872` | responsive-css |
+| 26 | `713d281` | light-effects |
+| 27 | `56adc10` | light-polish |
+| 28 | `d62633f` | stream-plan (PlanCard) |
+| 29 | `517cdc5` | stream-thoughts (Thoughts) |
+| 30 | `1ba4a84` | stream-thinking (báo cáo audit BotThinking — xem §4.3) |
+| 31 | `e4a52af` | Docs — visual-audit |
+| 32 | `e9dfb95` | Docs — visual-handoff (chính tài liệu này ở bản gốc) |
+| 33 | `8797d17` | Docs — visual-checklist |
+| 34 | `c64bf34` | **Wire toàn bộ lib fan-out vào bề mặt thật** — xem §3 (audience hint, combobox, onboarding, wizard keys, định danh bot_id, PlanStep blocked, /help theo context, theme cold start, dọn code chết, locales 865×8) |
+| 35 (đợt 1b) | `190a48f` | `DELETE /api/bot-groups/{id}/messages` — /new và /clear xoá history thật phía server |
 
-### 3.2 `boom-desktop/src/styles/teamchat.css` (1.447 dòng ở base)
-- **Xoá block DM cũ ~L639–721** — đã kiểm chứng: block
-  `/* ---- Bot-to-bot DM handoff card ---- */` bắt đầu tại L639
-  (`.dm-handoff-card`) và các rule `.dm-status-*` kết thúc quanh L721.
-  Chỉ xoá SAU KHI `DmHandoffCard.css` (bước 2.7, qua dm-card) đã land,
-  nếu không card sẽ mất style trong khoảng giữa hai merge.
-- **Thêm block light T1–T4**: bốn mục light-theme cho teamchat do cụm
-  light bàn giao (đi cặp với light-sidebar bước 5.19 và light-effects
-  bước 6.25). *Chi tiết T1–T4 lấy từ REPORT của worker light; chưa kiểm
-  chứng được trong tài liệu này.*
+**3 branch KHÔNG land (hoãn, giữ nguyên chờ quyết định — §4.1):**
+`worker/gui-manage-list`, `worker/gui-manage-detail`,
+`worker/gui-manage-settings-file`.
 
-### 3.3 `boom-desktop/src/lib/botGroups.ts` (496 dòng ở base)
-- **Preview endpoint thay `getGroupPreview` tải full history** — đã
-  kiểm chứng: `getGroupPreview` hiện tại (cuối file) gọi
-  `apiGetGroupDetail(groupId)` rồi chỉ lấy message cuối — tức mỗi hàng
-  preview ở sidebar tải TOÀN BỘ lịch sử của nhóm. Cần endpoint preview
-  nhẹ ở backend + hàm client mới; bản vá này nợ cả hai phía, worker
-  frontend không tự làm được.
-- **Thêm field `plan` / `narration` cho `GroupMessage`** — đã kiểm
-  chứng interface hiện tại chỉ có
-  `id, bot_id, bot_name, text, created_at, reactions, images?`. Hai field
-  mới là dữ liệu mà PlanCard/Thoughts (bước 4) và các patch GCV (§3.1)
-  cần để hiển thị plan/narration thật thay vì suy diễn ở client; parser
-  `parseGroupMessage` phải đọc chúng (mặc định an toàn khi backend chưa
-  trả).
-
-### 3.4 Locales — `boom-desktop/public/locales/*.json` (8 locale, 845 key ở en tại base)
-Cấu trúc file là JSON lồng nhau (vd key phẳng `group.mentionHint` nằm ở
-`group.mentionHint` trong cây lồng). Trạng thái dưới đây kiểm chứng trên
-`en.json` ở base:
-- **Thêm** (đang MISSING ở base — đã kiểm chứng):
-  `dm.loadFailed`, `dm.notFound` (cho DmHandoffCard/DmStatusPill),
-  `group.create.step*` (cho wizard 4 bước), `chat.planBlocked` (cho
-  PlanCard), `group.onboard.*` (cho GroupOnboardingEmpty). Thêm đồng bộ
-  cả 8 locale để giữ parity — đợt 44c68ae vừa chốt parity 845 key, thêm
-  lệch locale là phá parity đó.
-- **Xoá 6 key mồ côi** (đang TỒN TẠI ở base — đã kiểm chứng có trong
-  `en.json`; integrator grep lại `src/` để chắc chắn không còn chỗ dùng
-  trước khi xoá): `group.mentionHint`, `group.quickActions`,
-  `sidebar.noGroups`, `sidebar.createBotAria`, `sidebar.newBotAria`,
-  `sidebar.enterToCreate`. Xoá ở cả 8 locale trong cùng một commit.
+**Kết quả kiểm chứng của đợt tích hợp (theo ghi nhận tích hợp):**
+tsc sạch; test frontend 81/81 (40 botGroups + 41 mention/slash);
+vite build OK; suite Rust 1232 pass / 5 fail (5 ca skills là artifact
+của layout integ-target, không phải regression của đợt này); chụp màn
+hình đạt ở workspace, onboarding rỗng, mention/audience và wizard 4
+bước — nhưng xem §5 về baseline.
 
 ---
 
-## 4. Quyết định chờ Son / main agent (integrator không tự quyết)
+## 3. Trạng thái từng patch nợ ở file cấm (đối chiếu tại `190a48f`)
 
-1. **BotGroupManager: remount hay xoá?** Đã kiểm chứng: component
-   default-export `BotGroupManager` hiện **không được mount** ở đâu cả —
-   `App.tsx` chỉ import `NewGroupModal`, `GroupChatView.tsx` và
-   `Sidebar.tsx` chỉ import `DeleteGroupModal`/`MemberAvatarStack` từ
-   file này; SettingsModal chỉ nhắc tới nó trong comment. Các branch
-   manage-list/manage-detail vừa đầu tư vào GroupListView/GroupDetailView
-   trong chính file này. Cần quyết: (a) remount manager vào một bề mặt
-   thật (settings/quản lý nhóm) để công sức đó có đường chạy, hoặc
-   (b) xoá hẳn phần manager không dùng — theo nguyên tắc "No decorative
-   code" của dự án, để nó lơ lửng là phương án tệ nhất. **Không merge
-   bước 3 một cách máy móc trước khi có quyết định này** — nếu quyết
-   định là xoá, thứ tự ở §2 thay đổi.
-2. **Rename group cần backend API — hiện chưa có.** Đã kiểm chứng:
-   `botGroups.ts` không có hàm rename; endpoint nhóm hiện có chỉ gồm
-   chief (`PUT /api/bot-groups/:id/chief`) và member add/remove.
-   GroupSettingsModal vì thế cố ý read-only phần tên. Muốn rename phải
-   có quyết định + việc backend riêng; không được giả lập rename ở
-   client.
-3. **BotThinking.tsx là component mồ côi.** Đã kiểm chứng: không file
-   nào import `BotThinking` ngoài chính nó; các status line của nó là
-   chuỗi "vui" xoay vòng theo thời gian chờ (phase keys
-   `chat.thinking*`…), không gắn với trạng thái stream thật. Lựa chọn:
-   xoá, hoặc wire qua patch GCV-9 (§3.1) để nó hiển thị narration thật.
-   Điều cấm: trang trí thêm cho nó khi nó vẫn không nằm trên đường
-   chạy thật.
-4. **Slash `/new` và `/help` trong group hiện là giả/không khớp** — đã
-   kiểm chứng trong GroupChatView ở base: `/new` (và `/clear`) chỉ
-   `setMessages([])` — xoá state local, không tạo phiên mới ở backend,
-   tải lại trang là tin nhắn cũ quay về; `/help` liệt kê toàn bộ
-   `SLASH_COMMANDS` gồm cả `compact`/`resume` mà nhánh xử lý của group
-   không implement (rơi vào `slash.unknown`). Lib slash theo context
-   (bước 1.5) sửa được phần `/help` khi wire (§3.1); riêng `/new` cần
-   quyết định sản phẩm: implement thật ở backend, hay bỏ khỏi danh sách
-   lệnh của group.
+Đây là phần thay cho danh sách "patch còn nợ" của bản gốc. Trạng thái
+đối chiếu trực tiếp với code/`git log` tại `190a48f` khi chốt.
+
+| Patch (theo bản gốc) | Trạng thái | Bằng chứng |
+|---|---|---|
+| §3.1 Wire `groupAudience` vào GroupChatView (hint trên composer: fan-out / mentions / chief routing + cảnh báo mention bị bỏ qua) | ✅ ĐÃ LÀM | `c64bf34` (lib gốc: `b0da13b`, bản integrate `b9f8370`) |
+| §3.1 Slash theo context cho `/help` (chỉ liệt kê lệnh group) | ✅ ĐÃ LÀM | `c64bf34` + lib slash theo context `3bf0013` / `29fb7d4` |
+| §3.1 Combobox wiring (aria-controls/activedescendant, dùng chung helper filter+clamp với dropdown) | ✅ ĐÃ LÀM | `c64bf34`; helper ở `2b660f3` / `ae33af3` |
+| §3.1 Wire `GroupOnboardingEmpty` làm empty state của group (kèm sample prompt) | ✅ ĐÃ LÀM | `c64bf34`; component ở `4871ea7` |
+| §3.1 GCV-1…GCV-9 — **phía component** (PlanCard `blocked`, Thoughts narration, thay vai trò của BotThinking) | ✅ ĐÃ LÀM PHÍA COMPONENT | PlanCard `d62633f`; Thoughts `517cdc5`; audit/khuyến nghị BotThinking `1ba4a84`, xoá thật ở `c64bf34` |
+| §3.1 GCV-1…GCV-9 — **phía dữ liệu** (plan/narration bền qua reload) | ❌ CHƯA LÀM — nợ đợt 2 | `GroupMessage` trong `boom-desktop/src/lib/botGroups.ts` tại `190a48f` vẫn chỉ có `id, bot_id, bot_name, text, created_at, reactions, images?` — chưa có field `plan`/`narration` (đã grep đối chiếu khi chốt). Reload vẫn mất plan/narration của lượt group. |
+| §3.2 Xoá block DM cũ trong teamchat.css | ✅ ĐÃ LÀM | `913d499` |
+| §3.2 Block light T1–T4 cho teamchat | 🔶 MỘT PHẦN | Cụm light đã land qua `1c08248` (light-sidebar), `713d281` (light-effects), `56adc10` (light-polish) + sửa theme áp ngay ở cold start trong `c64bf34`. Phần T1–T4 riêng của teamchat.css chưa được đối chiếu dứt điểm từng mục T khi chốt — **không ghi ✅**; đợt 2 đối chiếu lại từng T. |
+| §3.3 Preview endpoint nhẹ thay `getGroupPreview` | ❌ CHƯA LÀM — nợ đợt 2 (backend + client) | `getGroupPreview` tại `190a48f` (`botGroups.ts:495`) vẫn gọi detail full history rồi lấy tin cuối. |
+| §3.3 Field `plan`/`narration` cho `GroupMessage` | ❌ CHƯA LÀM — nợ đợt 2 | Như hàng GCV phía dữ liệu ở trên; cùng một việc. |
+| §3.4 Thêm key locales create/onboard/planBlocked/audience (+ wizard step keys) | ✅ ĐÃ LÀM | `c64bf34` — locales đạt **865 key × 8 parity** (đã đếm lại cả 8 file tại `190a48f`: de/en/es/fr/ja/ko/vi/zh đều 865) |
+| §3.4 Xoá 6 key mồ côi (`group.mentionHint`, `group.quickActions`, `sidebar.noGroups`, `sidebar.createBotAria`, `sidebar.newBotAria`, `sidebar.enterToCreate`) | ✅ ĐÃ LÀM | `c64bf34` — đã kiểm lại trên `en.json` tại `190a48f`: cả 6 key đều vắng mặt |
+| §3.4 Sửa `group.lastActive` ở 7 locale | ✅ ĐÃ LÀM | `c64bf34` |
+| §3.4 Thêm `dm.loadFailed` / `dm.notFound` | ⏸ **KHÔNG THÊM — quyết định đã chốt: không thêm** | Tại `190a48f`, section `dm` trong `en.json` vẫn không có hai key này (đã kiểm). DmHandoffCard né key riêng: dùng icon + `role=alert` + `common.retry`. Ghi thành quyết định đã chốt, không để dạng "đang thiếu". (Lưu ý phân biệt: `group.loadFailed` / `group.notFound` là key khác, có tồn tại, không thuộc quyết định này.) |
+| (phát sinh trong `c64bf34`) Định danh user trong group thôi bám chuỗi hiển thị `"You"` | ✅ ĐÃ LÀM | `c64bf34` — nhận diện bằng `bot_id` |
+| (phát sinh trong `c64bf34`) Wizard: step keys riêng + clear-selection + no-matches | ✅ ĐÃ LÀM | `c64bf34`; wizard gốc `88b122e` / `0828ac6` |
 
 ---
 
-## 5. Lập screenshot baseline sau tích hợp
+## 4. Trạng thái 4 quyết định §4 của bản gốc
 
-**Trạng thái hiện tại — đã kiểm chứng: repo KHÔNG có screenshot baseline
-nào cho group UI.** (Các thư mục `evals/*/results/baseline-*` là baseline
-của eval nghiên cứu/trình duyệt, không phải ảnh UI; ảnh chụp tay trong
-lúc verify `44c68ae` không được lưu thành baseline trong repo.) Vì vậy
-baseline phải được lập MỚI, theo quy trình:
+### 4.1 BotGroupManager: remount hay xoá? — ⏳ CÒN MỞ (việc trung tâm của đợt 2)
+
+Son chốt ngày 2026-10-23 ~02:30: **tích hợp các cụm khác trước, cụm
+quản lý nhóm để sau.** Theo đó 3 branch manage
+(`worker/gui-manage-list`, `worker/gui-manage-detail`,
+`worker/gui-manage-settings-file`) giữ nguyên, chưa merge.
+
+Sự thật tại `190a48f` (đã đối chiếu khi chốt): default export
+`BotGroupManager` **không được mount ở đâu** — `App.tsx` chỉ import
+`NewGroupModal` từ file này; `GroupChatView.tsx`, `Sidebar.tsx` và
+`GroupOnboardingEmpty.tsx` chỉ import các named export
+(`DeleteGroupModal`, `MemberAvatarStack`). Để bề mặt quản lý lơ lửng
+vẫn là phương án tệ nhất theo nguyên tắc "No decorative code"; quyết
+định remount-vào-bề-mặt-thật hay xoá-hẳn thuộc về Son/integrator đợt 2.
+
+**Phát sinh liên quan — `components/GroupManager.tsx` (quản lý kênh):**
+cùng cảnh chưa có bề mặt chạy thật. Import chết của nó trong
+SettingsModal + docstring cũ đã được dọn ở `c64bf34`, nhưng file
+component vẫn còn trong cây. Quyết định xoá hẳn hay gắn lại section
+thật đang mở, gộp chung vào quyết định quản lý ở đợt 2.
+
+### 4.2 Rename nhóm cần backend API — ⏳ CÒN MỞ
+
+Tại `190a48f` vẫn **không có API rename nhóm ở bất kỳ tầng nào** (đã
+grep đối chiếu `botGroups.ts` và route `bot_groups.rs` khi chốt: không
+có hàm/endpoint rename). UI rename sẽ là giả — đợt 1 cố ý không làm.
+Việc này phụ thuộc/kèm quyết định 4.1; muốn làm phải có việc backend
+riêng (endpoint + client + UI), không giả lập ở client.
+
+### 4.3 BotThinking mồ côi — ✅ ĐÃ QUYẾT = XOÁ
+
+`BotThinking` (component mồ côi, status line bịa xoay vòng không gắn
+trạng thái stream thật) đã bị **xoá ở `c64bf34`**, cùng `lib/useTheme`
+và 3 selector chết của grokchat. Tại `190a48f` không còn file
+`BotThinking` và không còn tham chiếu nào trong `boom-desktop/src/`
+(đã kiểm khi chốt). Vai trò hiển thị trạng thái do PlanCard/Thoughts
+thật đảm nhiệm (`d62633f`, `517cdc5`).
+
+### 4.4 `/new` giả + `/help` sai — ✅ ĐÃ QUYẾT = LÀM THẬT
+
+- `/help` trong group chỉ liệt kê lệnh đúng context group: wire ở
+  `c64bf34` trên lib slash theo context (`3bf0013` / `29fb7d4`).
+- `/new` và `/clear` giờ **xoá history thật phía server**:
+  `DELETE /api/bot-groups/{id}/messages` ở `190a48f` (đợt 1b) —
+  storage `clear_messages` trên cả hai backend, dọn kèm reactions và
+  ảnh đính kèm, có test storage phủ nhóm còn nguyên / history mất /
+  nhóm lạ. Trước đó hai lệnh này chỉ `setMessages([])` ở client và
+  history quay lại sau reload — giới hạn đó đã đóng.
+
+---
+
+## 5. Screenshot baseline — quy trình giữ nguyên, trạng thái: CHƯA CHỐT
+
+**Trạng thái khi đóng đợt 1:** ảnh verify trong lúc tích hợp (1280px +
+1000px; workspace, onboarding rỗng, mention/audience, wizard 4 bước)
+đã được chụp và đạt, nhưng **chưa được lưu thành baseline trong
+repo** theo ma trận 4 tổ hợp dưới đây. **Không được ghi là đã có
+baseline.** Đợt 2 phải hoàn thành mục này.
+
+**Repo không có screenshot baseline nào cho group UI** (các thư mục
+`evals/*/results/baseline-*` là baseline của eval nghiên cứu/trình
+duyệt, không phải ảnh UI). Quy trình lập baseline (giữ nguyên từ bản
+gốc):
 
 1. **Thời điểm:** chụp "trước" ngay trên `main` ở `44c68ae` (trước merge
-   đầu tiên của đợt này) và "sau" khi đã merge hết bước 0–6 ở §2. Bỏ qua
-   ảnh "trước" là mất khả năng phân biệt regression do đợt này gây ra
-   với lỗi có sẵn.
-2. **Bề mặt:** `GroupChatView` là bề mặt chính (đây là view vừa được
-   làm lại ở `44c68ae` và là nơi hầu hết patch nợ ở §3 sẽ chạm vào).
+   đầu tiên của đợt này) và "sau" khi đã merge hết. Bỏ qua ảnh "trước"
+   là mất khả năng phân biệt regression do đợt này gây ra với lỗi có sẵn.
+2. **Bề mặt:** `GroupChatView` là bề mặt chính.
 3. **Ma trận tối thiểu — 4 tổ hợp cho mỗi thời điểm (trước/sau):**
 
    | # | Viewport | Theme | Ghi chú |
    |---|---|---|---|
    | 1 | 1280px | dark | Khớp ảnh verify của `44c68ae` |
    | 2 | ≤1000px (dùng đúng 1000px) | dark | Inspector thành drawer overlay ở ≤1180px — kiểm tra cả trạng thái drawer đóng và mở |
-   | 3 | 1280px | light | Chỉ có nghĩa SAU khi cụm light (bước 5.19, 6.25, §3.2 T1–T4) đã land |
+   | 3 | 1280px | light | Chỉ có nghĩa SAU khi cụm light đã land |
    | 4 | ≤1000px (1000px) | light | Tổ hợp dễ vỡ nhất: responsive + light cùng lúc |
 
 4. **Điều kiện chụp nhất quán:** cùng một server core + cùng dữ liệu
@@ -354,42 +278,43 @@ baseline phải được lập MỚI, theo quy trình:
 
 ---
 
-## Phụ lục — Inventory branch đã kiểm chứng (rút gọn)
+## Phụ lục — Inventory branch đã kiểm chứng (rút gọn, giữ nguyên)
 
 Nguồn: `git log`/`git diff` trên `origin/main` (`44c68ae`), 2026-10-23.
 `REPORT-*.md` của từng worker nằm ở gốc worktree tương ứng
 (`~/workspace/wt-gui-*/`), không nằm trong các branch này ngoài các file
 REPORT đã commit kèm — integrator đọc REPORT trước khi merge branch đó.
+Cột "landed ở commit" trỏ về bảng thứ tự đã land ở §2 của bản chốt này.
 
-| Branch | Commit trên main | File sản phẩm chính |
-|---|---|---|
-| gui-tests-runner | 1 | package.json, vitest.config.ts |
-| gui-tests-botgroups | 2 (gồm runner) | src/lib/botGroups.test.ts |
-| gui-tests-mention | 2 (gồm runner) | GroupMessageParts.test.ts, slashCommands.test.ts |
-| gui-composer-audience | 1 | src/lib/groupAudience.ts (mới) |
-| gui-composer-slash | 1 | src/lib/slashCommands.ts |
-| gui-composer-mention | 1 | src/components/GroupMessageParts.tsx |
-| gui-create-chief | 1 | src/components/group-create/ChiefPicker.tsx (mới) |
-| gui-create-preview | 1 | src/components/group-create/GroupCreatePreview.tsx (mới) |
-| gui-create-wizard | 3 (gồm chief+preview) | BotGroupManager.tsx + 2 file trên |
-| gui-dm-status | 1 | src/components/DmStatusPill.tsx (mới) |
-| gui-dm-css | 1 | src/components/DmHandoffCard.css (mới) |
-| gui-dm-card | 3 (gồm status+css) | DmHandoffCard.tsx + 2 file trên |
-| gui-empty-boomi | 1 | src/components/BoomiEmptyState.tsx |
-| gui-empty-onboarding | 2 (gồm boomi) | + src/components/GroupOnboardingEmpty.tsx (mới) |
-| gui-empty-plain | 1 | src/components/EmptyState.tsx |
-| gui-manage-settings-file | 1 | src/components/GroupSettingsModal.tsx (mới) |
-| gui-manage-list | 2 (gồm settings-file) | BotGroupManager.tsx (GroupListView) + modal |
-| gui-manage-detail | 2 (gồm settings-file) | BotGroupManager.tsx (GroupDetailView) + modal |
-| gui-sidebar-avatar | 1 | BotGroupManager.tsx (MemberAvatarStack) |
-| gui-sidebar-tsx | 1 | src/components/Sidebar.tsx |
-| gui-sidebar-css | 1 | src/components/Sidebar.css |
-| gui-light-sidebar | 1 | src/components/Sidebar.css |
-| gui-light-effects | 1 | src/styles/effects.css |
-| gui-perf-avatar | 1 | src/components/BotAvatar.tsx |
-| gui-stream-plan | 1 | src/components/PlanCard.tsx |
-| gui-stream-thoughts | 1 | src/components/Thoughts.tsx |
-| gui-a11y-css | 1 | src/styles/accessibility.css |
-| gui-a11y-mention | 1 | src/components/GroupMessageParts.tsx |
-| gui-responsive-css | 1 | src/styles/responsive.css |
-| gui-a11y-dialogs, gui-perf-sidebar, gui-responsive-manager, gui-responsive-sidebar, gui-visual-audit, gui-visual-checklist | 0 | — (chưa có công việc tại thời điểm viết) |
+| Branch | Commit trên main | File sản phẩm chính | Landed ở |
+|---|---|---|---|
+| gui-tests-runner | 1 | package.json, vitest.config.ts | §2 #1 (`ccbdfde`) |
+| gui-tests-botgroups | 2 (gồm runner) | src/lib/botGroups.test.ts | §2 #2 (`c2f27ce`) |
+| gui-tests-mention | 2 (gồm runner) | GroupMessageParts.test.ts, slashCommands.test.ts | §2 #5 (`92cc19d`) |
+| gui-composer-audience | 1 | src/lib/groupAudience.ts (mới) | §2 #4 (`b9f8370`), wire ở `c64bf34` |
+| gui-composer-slash | 1 | src/lib/slashCommands.ts | §2 #3 (`29fb7d4`), wire ở `c64bf34` |
+| gui-composer-mention | 1 | src/components/GroupMessageParts.tsx | §2 #14 (`2b660f3`) |
+| gui-create-chief | 1 | src/components/group-create/ChiefPicker.tsx (mới) | qua gui-create-wizard (§2 #8) |
+| gui-create-preview | 1 | src/components/group-create/GroupCreatePreview.tsx (mới) | qua gui-create-wizard (§2 #8) |
+| gui-create-wizard | 3 (gồm chief+preview) | BotGroupManager.tsx + 2 file trên | §2 #8 (`88b122e`) |
+| gui-dm-status | 1 | src/components/DmStatusPill.tsx (mới) | qua gui-dm-card (§2 #6) |
+| gui-dm-css | 1 | src/components/DmHandoffCard.css (mới) | qua gui-dm-card (§2 #6) |
+| gui-dm-card | 3 (gồm status+css) | DmHandoffCard.tsx + 2 file trên | §2 #6 (`3326145`) |
+| gui-empty-boomi | 1 | src/components/BoomiEmptyState.tsx | qua gui-empty-onboarding (§2 #9) |
+| gui-empty-onboarding | 2 (gồm boomi) | + src/components/GroupOnboardingEmpty.tsx (mới) | §2 #9 (`4871ea7`), wire ở `c64bf34` |
+| gui-empty-plain | 1 | src/components/EmptyState.tsx | §2 #10 (`f4b1a6e`) |
+| gui-manage-settings-file | 1 | src/components/GroupSettingsModal.tsx (mới) | **HOÃN — chưa land (§4.1)** |
+| gui-manage-list | 2 (gồm settings-file) | BotGroupManager.tsx (GroupListView) + modal | **HOÃN — chưa land (§4.1)** |
+| gui-manage-detail | 2 (gồm settings-file) | BotGroupManager.tsx (GroupDetailView) + modal | **HOÃN — chưa land (§4.1)** |
+| gui-sidebar-avatar | 1 | BotGroupManager.tsx (MemberAvatarStack) | §2 #11 (`5316956`) |
+| gui-sidebar-tsx | 1 | src/components/Sidebar.tsx | §2 #18 (`9eb054a`) |
+| gui-sidebar-css | 1 | src/components/Sidebar.css | §2 #19 (`3412b8a`) |
+| gui-light-sidebar | 1 | src/components/Sidebar.css | §2 #21 (`1c08248`) |
+| gui-light-effects | 1 | src/styles/effects.css | §2 #26 (`713d281`) |
+| gui-perf-avatar | 1 | src/components/BotAvatar.tsx | §2 #17 (`6163707`) |
+| gui-stream-plan | 1 | src/components/PlanCard.tsx | §2 #28 (`d62633f`) |
+| gui-stream-thoughts | 1 | src/components/Thoughts.tsx | §2 #29 (`517cdc5`) |
+| gui-a11y-css | 1 | src/styles/accessibility.css | §2 #24 (`5457b08`) |
+| gui-a11y-mention | 1 | src/components/GroupMessageParts.tsx | §2 #15 (`ae33af3`), wire ở `c64bf34` |
+| gui-responsive-css | 1 | src/styles/responsive.css | §2 #25 (`628f872`) |
+| gui-a11y-dialogs, gui-perf-sidebar, gui-responsive-manager, gui-responsive-sidebar, gui-visual-audit, gui-visual-checklist | 0 tại thời điểm viết bản gốc | — | đều đã land trong đợt (xem §2 #12, #13, #20, #22, #31, #33 tương ứng) |
