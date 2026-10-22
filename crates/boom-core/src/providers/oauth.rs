@@ -5,7 +5,11 @@
 //! shared token storage, PKCE helpers, and refresh logic.
 //!
 //! Each provider defines its OAuth config (client ID, endpoints, scopes);
-//! tokens live at `$BOOM_HOME/oauth/<provider_id>.json` (0600).
+//! tokens live at `$BOOM_HOME/oauth/<provider_id>.json` (0600). At login
+//! the account identity a token response carries (email, and Codex's
+//! ChatGPT account id) is captured into the record so the status routes
+//! can show WHICH account is connected; see
+//! [`identity_from_token_response`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,8 +47,19 @@ pub struct OAuthTokens {
     pub access_token: String,
     #[serde(default)]
     pub expires_at: i64,
+    /// Account email captured from the token response at login (and on
+    /// refresh when the provider re-issues identity) — see
+    /// [`identity_from_token_response`]. Display only: it tells the user
+    /// WHICH account is connected. Empty when the provider's token
+    /// response carried no identity (older records, or providers whose
+    /// scope set earns them no `id_token`); never fabricated.
     #[serde(default)]
     pub email: String,
+    /// Provider account identifier captured alongside `email` (Codex:
+    /// the ChatGPT account id from the `id_token`). `#[serde(default)]`
+    /// so token files written before this field existed still load.
+    #[serde(default)]
+    pub account_id: String,
 }
 
 fn token_path(provider_id: &str) -> std::path::PathBuf {
@@ -151,6 +166,104 @@ pub(crate) fn base64_url_encode(data: &[u8]) -> String {
 /// `BASE64URL(SHA256(verifier))` — the PKCE S256 code challenge.
 pub(crate) fn pkce_challenge(verifier: &str) -> String {
     base64_url_encode(&sha256(verifier.as_bytes()))
+}
+
+/// Inverse of [`base64_url_encode`]; padding is optional (JWT segments
+/// are unpadded). `None` on any character outside the URL-safe alphabet
+/// or an impossible length.
+pub(crate) fn base64_url_decode(s: &str) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::with_capacity(s.len());
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            b'=' => break, // padding — nothing meaningful follows
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    if vals.len() % 4 == 1 {
+        return None; // can never be valid base64
+    }
+    let mut out = Vec::with_capacity(vals.len() * 3 / 4 + 3);
+    for chunk in vals.chunks(4) {
+        let mut n: u32 = 0;
+        for (i, &v) in chunk.iter().enumerate() {
+            n |= (v as u32) << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Decode a JWT's payload (claims) WITHOUT verifying the signature.
+///
+/// Display use only. The token arrives over TLS directly from the
+/// provider's own token endpoint in response to our request, and the
+/// claims read from it (email, account id) are shown to the user as
+/// "which account is connected" — they are never trusted for an
+/// authorization decision. Nothing about the token is ever logged;
+/// callers extract the two identity claims and discard the rest.
+pub(crate) fn decode_jwt_payload(token: &str) -> Option<Value> {
+    let segments: Vec<&str> = token.split('.').collect();
+    if segments.len() != 3 {
+        return None;
+    }
+    let bytes = base64_url_decode(segments[1])?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Account identity a token response carries, as `(email, account_id)`
+/// — empty strings for whatever the provider did not tell us.
+///
+/// Sources, in order: the `id_token`'s claims when the provider issues
+/// one (OpenAI/Codex: `email` plus the ChatGPT account id under the
+/// `https://api.openai.com/auth` claim), then identity fields on the
+/// response body itself (Anthropic returns the account as
+/// `account.email_address`). Providers whose scope set earns no
+/// `id_token` and whose responses carry no identity fields yield
+/// `("", "")` — callers store that as-is rather than guessing.
+pub(crate) fn identity_from_token_response(v: &Value) -> (String, String) {
+    let mut email = String::new();
+    let mut account_id = String::new();
+    if let Some(id_token) = v.get("id_token").and_then(Value::as_str) {
+        if let Some(claims) = decode_jwt_payload(id_token) {
+            if let Some(e) = claims.get("email").and_then(Value::as_str) {
+                email = e.to_string();
+            }
+            if let Some(id) = claims
+                .get("https://api.openai.com/auth")
+                .and_then(|a| a.get("chatgpt_account_id"))
+                .and_then(Value::as_str)
+                .or_else(|| claims.get("chatgpt_account_id").and_then(Value::as_str))
+            {
+                account_id = id.to_string();
+            }
+        }
+    }
+    if email.is_empty() {
+        if let Some(e) = v
+            .get("email")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                v.get("account")
+                    .and_then(|a| a.get("email_address"))
+                    .and_then(Value::as_str)
+            })
+        {
+            email = e.to_string();
+        }
+    }
+    (email, account_id)
 }
 
 fn sha256(data: &[u8]) -> [u8; 32] {
@@ -402,10 +515,22 @@ pub fn apply_refresh_response(
             tokens.refresh_token = rt.to_string();
         }
     }
+    // A refresh response can carry a fresh `id_token` (OpenAI does).
+    // Adopt its identity claims when present, so an account connected
+    // before identity capture existed heals on its next refresh
+    // instead of showing an empty email forever. Empty claims never
+    // clear a stored value.
+    let (email, account_id) = identity_from_token_response(v);
+    if !email.is_empty() {
+        tokens.email = email;
+    }
+    if !account_id.is_empty() {
+        tokens.account_id = account_id;
+    }
     Ok(())
 }
 
-fn tokens_from_json(v: &Value) -> Result<OAuthTokens, ProviderError> {
+pub(crate) fn tokens_from_json(v: &Value) -> Result<OAuthTokens, ProviderError> {
     let expires_in = v
         .get("expires_in")
         .and_then(Value::as_i64)
@@ -420,6 +545,7 @@ fn tokens_from_json(v: &Value) -> Result<OAuthTokens, ProviderError> {
             "no refresh token returned — re-authenticate".to_string(),
         ));
     }
+    let (email, account_id) = identity_from_token_response(v);
     Ok(OAuthTokens {
         refresh_token,
         access_token: v
@@ -428,7 +554,8 @@ fn tokens_from_json(v: &Value) -> Result<OAuthTokens, ProviderError> {
             .unwrap_or_default()
             .to_string(),
         expires_at: now_secs() + expires_in,
-        email: String::new(),
+        email,
+        account_id,
     })
 }
 
