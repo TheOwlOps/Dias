@@ -521,6 +521,13 @@ impl ApiStorage for SqliteStorage {
         self.db.bot_groups().delete(id).unwrap_or(false)
     }
 
+    fn clear_bot_group_messages(&self, id: &str) -> bool {
+        if id.trim().is_empty() {
+            return false;
+        }
+        self.db.bot_groups().clear_messages(id).unwrap_or(false)
+    }
+
     fn add_bot_to_group(&self, group_id: &str, bot_id: &str) -> Result<ApiBotGroup, ApiError> {
         if self.db.bots().get(bot_id).map_err(api_error)?.is_none() {
             return Err(ApiError::NotFound(format!("unknown bot_id: '{bot_id}'")));

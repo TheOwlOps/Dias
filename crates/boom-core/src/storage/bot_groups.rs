@@ -164,6 +164,29 @@ impl<'a> BotGroupStore<'a> {
         Ok(changed > 0)
     }
 
+    /// Deletes all messages (and their reactions) of a group, keeping the
+    /// group itself. Returns `false` when the group does not exist.
+    pub fn clear_messages(&self, id: &str) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_groups WHERE id = ?1)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM bot_group_message_reactions WHERE message_id IN \
+             (SELECT id FROM bot_group_messages WHERE group_id = ?1)",
+            params![id],
+        )?;
+        tx.execute("DELETE FROM bot_group_messages WHERE group_id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Adds a bot to a group (idempotent — already a member is a no-op).
     /// Returns `None` when the group does not exist.
     /// The first bot ever added becomes chief when no chief is set.
@@ -590,6 +613,33 @@ mod tests {
         assert!(store.get(&created.id).expect("get").is_none());
         assert!(!store.delete(&created.id).expect("delete again"));
         assert_eq!(store.list().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn clear_messages_keeps_group_and_drops_history() {
+        let db = open_test_db();
+        let store = db.bot_groups();
+
+        let g = store
+            .create("Team", &["b1".to_string(), "b2".to_string()])
+            .expect("create");
+        store
+            .add_message(&g.id, "b1", "Bot One", "hello")
+            .expect("add msg");
+        store
+            .add_message(&g.id, "", "You", "hi team")
+            .expect("add msg");
+        assert_eq!(store.list_messages(&g.id).expect("list").len(), 2);
+
+        assert!(store.clear_messages(&g.id).expect("clear"));
+        assert!(store.list_messages(&g.id).expect("list").is_empty());
+        // The group itself survives a clear.
+        let fetched = store.get(&g.id).expect("get").expect("exists");
+        assert_eq!(fetched.bot_ids.len(), 2);
+        // Clearing an already-empty group still reports success.
+        assert!(store.clear_messages(&g.id).expect("clear again"));
+        // Unknown group → false.
+        assert!(!store.clear_messages("nope").expect("clear missing"));
     }
 
     #[test]

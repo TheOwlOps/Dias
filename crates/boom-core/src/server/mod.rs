@@ -484,6 +484,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             delete(bot_groups::remove_bot_from_group),
         )
         .route(
+            "/api/bot-groups/{id}/messages",
+            delete(bot_groups::clear_bot_group_messages),
+        )
+        .route(
             "/api/bot-groups/{id}/message",
             post(bot_groups::post_group_message),
         )

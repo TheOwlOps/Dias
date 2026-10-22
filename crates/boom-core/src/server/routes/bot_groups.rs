@@ -179,6 +179,27 @@ pub async fn delete_bot_group(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `DELETE /api/bot-groups/{id}/messages` → 200 `{ok: true}`: wipe the
+/// group's whole message history (messages, their reactions and image
+/// attachments) while keeping the group and its members. Backs the group
+/// composer's `/new` and `/clear` commands. 404 for an unknown group.
+pub async fn clear_bot_group_messages(
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if state.storage.get_bot_group(&group_id).is_none() {
+        return Err(ApiError::not_found(format!(
+            "bot group not found: '{group_id}'"
+        )));
+    }
+    for m in state.storage.list_bot_group_messages(&group_id) {
+        crate::server::attachments::delete_session_images(&format!("groupmsg_{}", m.id));
+    }
+    crate::server::attachments::delete_session_images(&format!("grouplast_{group_id}"));
+    state.storage.clear_bot_group_messages(&group_id);
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// `POST /api/bot-groups/{id}/bots` — body `{bot_id}` → 200
 /// `{ok: true, group}`. Missing group → 404, unknown bot → 404,
 /// missing `bot_id` → 400. Adding a bot that is already a member is a

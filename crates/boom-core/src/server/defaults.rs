@@ -575,6 +575,26 @@ impl Storage for MemoryStorage {
             .unwrap_or(false)
     }
 
+    fn clear_bot_group_messages(&self, id: &str) -> bool {
+        if id.trim().is_empty() {
+            return false;
+        }
+        self.inner
+            .lock()
+            .map(|mut inner| {
+                if !inner.bot_groups.contains_key(id) {
+                    return false;
+                }
+                if let Some(msgs) = inner.bot_group_messages.remove(id) {
+                    for m in msgs {
+                        inner.bot_group_reactions.remove(&m.id);
+                    }
+                }
+                true
+            })
+            .unwrap_or(false)
+    }
+
     fn add_bot_to_group(&self, group_id: &str, bot_id: &str) -> Result<BotGroup, StorageError> {
         let mut inner = self.inner.lock().map_err(|_| {
             StorageError::Internal("failed to update bot group".to_string())

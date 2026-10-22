@@ -525,6 +525,9 @@ pub trait Storage: Send + Sync {
     fn get_bot_group(&self, id: &str) -> Option<BotGroup>;
     /// Delete a group and all its messages. `false` when the id is unknown.
     fn delete_bot_group(&self, id: &str) -> bool;
+    /// Delete all messages (and their reactions) of a group, keeping the
+    /// group itself. `false` when the id is unknown.
+    fn clear_bot_group_messages(&self, id: &str) -> bool;
     /// Add a bot to a group (idempotent). `NotFound` for an unknown group
     /// or an unknown bot id.
     fn add_bot_to_group(&self, group_id: &str, bot_id: &str) -> Result<BotGroup, StorageError>;
