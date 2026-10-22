@@ -17,7 +17,7 @@ import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerProviderChip, ComposerModeChips, ComposerVoiceButton, type ComposerMode } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerProviderChip, ComposerModeChips, ComposerVoiceButton, MessageSpeakButton, type ComposerMode } from "./ComposerMenu";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -92,6 +92,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // Grok-style per-conversation draft: typing is preserved when switching
   // conversations and restored on return (localStorage `boom.draft.*`).
   const { draft: input, setDraft: setInput, clearDraft } = useDraft(sessionId);
+  // Mirror of the draft for the voice-transcript listener (registered
+  // once; the draft setter itself only accepts a plain value).
+  const inputRefText = useRef(input);
+  inputRefText.current = input;
   const [sending, setSending] = useState(false);
   /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
   const [browserBotId, setBrowserBotId] = useState<string | null>(null);
@@ -354,6 +358,26 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     const focus = () => inputRef.current?.focus();
     window.addEventListener("boom:focus-composer", focus);
     return () => window.removeEventListener("boom:focus-composer", focus);
+  }, []);
+
+  // The composer voice button dispatches dictated text here: append
+  // it to the draft (editable — never auto-sent) and focus the input.
+  useEffect(() => {
+    const onTranscript = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text?.trim();
+      if (!text) return;
+      const cur = inputRefText.current;
+      const sep = cur && !/\s$/.test(cur) ? " " : "";
+      setInput(cur + sep + text);
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        requestAnimationFrame(() => autoresize(el));
+      }
+    };
+    window.addEventListener("boom:voice-transcript", onTranscript);
+    return () => window.removeEventListener("boom:voice-transcript", onTranscript);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Load this session's messages whenever the session changes.
@@ -1020,6 +1044,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                     >
                       {copied ? <Check size={13} /> : <Copy size={13} />}
                     </button>
+                    {!isUser && !isTyping && msg.text.trim() && (
+                      <MessageSpeakButton text={msg.text} />
+                    )}
                     {msg.role === "assistant" && msg.id === lastAssistantId && !isTyping && (
                       <button
                         type="button"

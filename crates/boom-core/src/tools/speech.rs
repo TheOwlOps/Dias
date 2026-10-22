@@ -141,6 +141,18 @@ fn resolve_audio_provider() -> Result<AudioProvider, ToolError> {
     })
 }
 
+/// Availability snapshot for UI surfaces (the desktop composer's
+/// voice buttons): whether the speech tools can run right now, the
+/// active provider id when they can, and — when they cannot — the
+/// same human-readable reason the tools themselves return, so the
+/// UI can be honest instead of pretending to record.
+pub fn speech_availability() -> (bool, Option<String>, Option<String>) {
+    match resolve_audio_provider() {
+        Ok(p) => (true, Some(p.id), None),
+        Err(e) => (false, None, Some(e.to_string())),
+    }
+}
+
 fn http_client() -> Result<reqwest::Client, ToolError> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))

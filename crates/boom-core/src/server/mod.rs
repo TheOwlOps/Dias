@@ -558,6 +558,11 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/browser/logins/{host}",
             axum::routing::delete(routes::browser::delete_login),
         )
+        // speech: composer dictation + read-aloud, thin wrappers
+        // over the speech tools (tools::speech)
+        .route("/api/speech/status", get(routes::speech::status))
+        .route("/api/speech/transcribe", post(routes::speech::transcribe))
+        .route("/api/speech/speak", post(routes::speech::speak))
         // boom_proxy observability
         .route("/api/proxy/stats", get(proxy::stats))
         .route("/api/proxy/logs", get(proxy::logs))
