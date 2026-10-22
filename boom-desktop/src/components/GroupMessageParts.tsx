@@ -9,9 +9,12 @@
  */
 import { useEffect, useRef } from "react";
 import { Check } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { BotRef } from "../lib/botGroups";
 import { BotAvatar } from "./BotAvatar";
 import { PageLinkCards } from "./PageCard";
+import { mdComponents } from "./MessageParts";
 import { useLanguage } from "../lib/language";
 
 /** Quick-pick emojis for message reactions (Grok/Discord style). */
@@ -111,7 +114,18 @@ export function RichText({ text, members }: { text: string; members: BotRef[] })
  * Message body: `> ` quote lines render as a quote block, everything else
  * as rich text with mention pills.
  */
-export function GroupMessageBody({ text, members }: { text: string; members: BotRef[] }) {
+export function GroupMessageBody({
+  text,
+  members,
+  markdown = false,
+}: {
+  text: string;
+  members: BotRef[];
+  /** Bot replies render full markdown (bold, lists, code, rules) with the
+   * same component overrides as 1:1 chat; user text keeps the lightweight
+   * mention/quote renderer. */
+  markdown?: boolean;
+}) {
   const lines = text.split("\n");
   const blocks: Array<{ type: "quote" | "text"; lines: string[] }> = [];
   for (const line of lines) {
@@ -137,6 +151,12 @@ export function GroupMessageBody({ text, members }: { text: string; members: Bot
               </div>
             ))}
           </blockquote>
+        ) : markdown ? (
+          <div key={i} className="tc-md">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+              {b.lines.join("\n")}
+            </ReactMarkdown>
+          </div>
         ) : (
           <div key={i}>
             {b.lines.map((l, j) => (

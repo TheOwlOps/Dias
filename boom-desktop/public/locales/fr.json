@@ -403,7 +403,16 @@
     "ph2": "Donnez une tâche à @coder…",
     "ph3": "Demandez à @researcher de se renseigner sur…",
     "ph4": "Brainstormez avec les bots…",
-    "sizeRule": "choisissez 2 à 6 bots"
+    "sizeRule": "choisissez 2 à 6 bots",
+    "activityTitle": "Coordination en direct",
+    "mentionChief": "Mentionner le chef",
+    "missionReady": "Prêt pour la prochaine mission",
+    "missionWorking": "L'équipe travaille",
+    "overviewTitle": "Vue d'ensemble de l'équipe",
+    "quickActions": "Actions rapides",
+    "teamWorkspace": "Espace d'équipe IA",
+    "workingNow": "en train de travailler",
+    "ready": "Prêt"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Ajouter une pièce jointe ou changer de modèle",

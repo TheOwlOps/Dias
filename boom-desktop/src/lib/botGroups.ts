@@ -98,6 +98,7 @@ export function parseGroup(v: unknown): BotGroup {
     id: reqString(v.id, "group.id"),
     name: reqString(v.name, "group.name"),
     bot_ids: stringList(v.bot_ids),
+    chief_bot_id: typeof v.chief_bot_id === "string" ? v.chief_bot_id : null,
     created_at: optString(v.created_at),
   };
 }

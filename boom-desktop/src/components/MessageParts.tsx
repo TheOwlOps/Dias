@@ -74,7 +74,7 @@ export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 }
 
 // react-markdown overrides: fenced blocks -> CodeBlock, inline code -> mono chip, external links -> new tab.
-const mdComponents: Components = {
+export const mdComponents: Components = {
   pre({ children }) { return <>{children}</>; }, // CodeBlock renders its own <pre>
   code({ className, children }) {
     const match = /language-([\w-]+)/.exec(className ?? '');

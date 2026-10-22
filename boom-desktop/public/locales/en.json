@@ -403,7 +403,16 @@
     "ph2": "Give @coder a task…",
     "ph3": "Ask @researcher to look into…",
     "ph4": "Brainstorm with the bots…",
-    "sizeRule": "pick 2–6 bots"
+    "sizeRule": "pick 2–6 bots",
+    "activityTitle": "Live coordination",
+    "mentionChief": "Mention chief",
+    "missionReady": "Ready for the next mission",
+    "missionWorking": "The team is working",
+    "overviewTitle": "Team overview",
+    "quickActions": "Quick actions",
+    "teamWorkspace": "AI team workspace",
+    "workingNow": "working now",
+    "ready": "Ready"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Add attachment or change model",

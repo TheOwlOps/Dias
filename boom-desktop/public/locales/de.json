@@ -403,7 +403,16 @@
     "ph2": "@coder eine Aufgabe geben …",
     "ph3": "@researcher bitten, etwas zu recherchieren …",
     "ph4": "Mit den Bots brainstormen …",
-    "sizeRule": "2–6 Bots wählen"
+    "sizeRule": "2–6 Bots wählen",
+    "activityTitle": "Live-Koordination",
+    "mentionChief": "Chief erwähnen",
+    "missionReady": "Bereit für die nächste Aufgabe",
+    "missionWorking": "Das Team arbeitet gerade",
+    "overviewTitle": "Teamübersicht",
+    "quickActions": "Schnellaktionen",
+    "teamWorkspace": "KI-Team-Arbeitsbereich",
+    "workingNow": "arbeitet gerade",
+    "ready": "Bereit"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",

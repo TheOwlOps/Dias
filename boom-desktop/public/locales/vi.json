@@ -403,7 +403,16 @@
     "ph2": "Giao việc cho @coder…",
     "ph3": "Nhờ @researcher tìm hiểu…",
     "ph4": "Bàn ý tưởng cùng các bot…",
-    "sizeRule": "chọn 2–6 bot"
+    "sizeRule": "chọn 2–6 bot",
+    "activityTitle": "Điều phối trực tiếp",
+    "mentionChief": "Nhắc trưởng nhóm",
+    "missionReady": "Sẵn sàng cho nhiệm vụ tiếp theo",
+    "missionWorking": "Đội đang làm việc",
+    "overviewTitle": "Tổng quan đội",
+    "quickActions": "Thao tác nhanh",
+    "teamWorkspace": "Không gian đội AI",
+    "workingNow": "đang làm việc",
+    "ready": "Sẵn sàng"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",

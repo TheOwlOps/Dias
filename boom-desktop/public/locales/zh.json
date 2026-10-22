@@ -403,7 +403,16 @@
     "ph2": "给 @coder 分配任务…",
     "ph3": "让 @researcher 查一下…",
     "ph4": "和机器人一起头脑风暴…",
-    "sizeRule": "选择 2–6 个 Bot"
+    "sizeRule": "选择 2–6 个 Bot",
+    "activityTitle": "实时协作",
+    "mentionChief": "提及负责人",
+    "missionReady": "已准备好执行下一项任务",
+    "missionWorking": "团队正在工作",
+    "overviewTitle": "团队概览",
+    "quickActions": "快捷操作",
+    "teamWorkspace": "AI 团队工作区",
+    "workingNow": "正在工作",
+    "ready": "就绪"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添加附件或更改模型",

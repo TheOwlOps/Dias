@@ -403,7 +403,16 @@
     "ph2": "@coder에게 작업을 맡기세요…",
     "ph3": "@researcher에게 조사를 요청하세요…",
     "ph4": "봇들과 브레인스토밍…",
-    "sizeRule": "2–6개 선택"
+    "sizeRule": "2–6개 선택",
+    "activityTitle": "실시간 조율",
+    "mentionChief": "리더 멘션",
+    "missionReady": "다음 임무 준비 완료",
+    "missionWorking": "팀이 작업 중입니다",
+    "overviewTitle": "팀 개요",
+    "quickActions": "빠른 작업",
+    "teamWorkspace": "AI 팀 워크스페이스",
+    "workingNow": "작업 중",
+    "ready": "준비됨"
   },
   "composer": {
     "addAttachmentOrChangeModel": "첨부 파일 추가 또는 모델 변경",

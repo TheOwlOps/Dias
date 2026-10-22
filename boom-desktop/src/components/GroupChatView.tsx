@@ -9,16 +9,20 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
+  Activity,
+  AtSign,
   Crown,
   ImagePlus,
   MessageSquareReply,
+  MessagesSquare,
+  PanelRight,
   RefreshCw,
   SendHorizonal,
   Trash2,
   User,
   UserMinus,
   UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
@@ -134,7 +138,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     !sending && input.trim() === "",
   );
   const [sendError, setSendError] = useState<string | null>(null);
-  const [membersOpen, setMembersOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(
+    () => typeof window !== "undefined" && window.innerWidth >= 1180,
+  );
   const [addBotId, setAddBotId] = useState("");
   const [adding, setAdding] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -180,7 +186,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     setError(null);
     setInput("");
     setFromBotId("");
-    setMembersOpen(false);
+    setMembersOpen(typeof window !== "undefined" && window.innerWidth >= 1180);
     void load();
   }, [groupId, load]);
 
@@ -218,6 +224,23 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const addableBots = useMemo(
     () => bots.filter((b) => !(group?.bot_ids ?? []).includes(b.id)),
     [bots, group],
+  );
+  const chief = useMemo(
+    () => members.find((m) => m.id === group?.chief_bot_id) ?? null,
+    [group?.chief_bot_id, members],
+  );
+  const workingBotIds = useMemo(
+    () => new Set(streamBots.map((b) => b.bot_id)),
+    [streamBots],
+  );
+  const recentActivity = useMemo(() => messages.slice(-6).reverse(), [messages]);
+  const mentionMember = useCallback(
+    (member: BotRef) => {
+      const prefix = input && !/\s$/.test(input) ? `${input} ` : input;
+      setInput(`${prefix}@${member.name} `);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [input, setInput],
   );
 
   const send = useCallback(async () => {
@@ -591,118 +614,65 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const canSend = !sending && (input.trim().length > 0 || attachments.length > 0);
 
   return (
-    <section className="chat-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
-      {/* Header: stacked member avatars + group name + member count. */}
-      <header className="tc-header">
-        <MemberAvatarStack bots={members} size={36} />
-        <div className="tc-header-meta">
-          <div className="tc-header-name">{group?.name ?? "Group"}</div>
-          <div className="tc-header-status">
-            <span className="tc-online-dot" aria-hidden="true" />
-            <span>
-              {members.length} {members.length === 1 ? t("group.member") : t("group.members")}
-            </span>
+    <section className="chat-view group-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
+      {/* Command header: identity, coordinator and live mission state. */}
+      <header className="tc-header group-command-header">
+        <div className="group-command-identity">
+          <div className="group-command-avatar">
+            <MemberAvatarStack bots={members} size={38} />
+          </div>
+          <div className="tc-header-meta group-command-meta">
+            <div className="group-command-title-row">
+              <div className="tc-header-name">{group?.name ?? "Group"}</div>
+              {chief && (
+                <span className="group-chief-pill" title={t("group.chiefTitle")}>
+                  <Crown size={11} aria-hidden="true" /> {chief.name}
+                </span>
+              )}
+            </div>
+            <div className="tc-header-status">
+              <span className={`tc-online-dot${sending || streamBots.length > 0 ? " is-live" : ""}`} aria-hidden="true" />
+              <span>
+                {t("group.teamWorkspace")} · {members.length}{" "}
+                {members.length === 1 ? t("group.member") : t("group.members")}
+              </span>
+              {(sending || streamBots.length > 0) && (
+                <span className="group-live-label">
+                  {streamBots.length || replyingNames.length} {t("group.workingNow")}
+                </span>
+              )}
+            </div>
           </div>
         </div>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="group-command-actions">
+          <span className={`group-mission-pill${sending || streamBots.length > 0 ? " is-live" : ""}`}>
+            <Activity size={13} aria-hidden="true" />
+            {sending || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}
+          </span>
           <button
             type="button"
             onClick={() => setMembersOpen((v) => !v)}
             aria-expanded={membersOpen}
             aria-label={t("group.toggleMembersPanel")}
-            className="flex h-9 items-center gap-1 rounded-full px-2.5 text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text)]"
+            className={`group-header-button${membersOpen ? " is-active" : ""}`}
           >
-            {t("group.members")}
-            <ChevronDown size={14} className={`transition-transform ${membersOpen ? "rotate-180" : ""}`} />
+            <PanelRight size={16} aria-hidden="true" />
+            <span>{t("group.members")}</span>
           </button>
           <button
             type="button"
             onClick={() => setConfirmDelete(true)}
             aria-label={t("group.deleteGroup")}
             title={t("group.deleteGroup")}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text)]"
+            className="group-header-icon-button"
           >
-            <Trash2 size={16} />
+            <Trash2 size={16} aria-hidden="true" />
           </button>
         </div>
       </header>
 
-      {/* Collapsible members panel. */}
-      {membersOpen && group && (
-        <div className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-5 py-3">
-          {members.length === 0 ? (
-            <p className="text-sm italic text-[var(--muted)]">{t("group.noMembersYet")}</p>
-          ) : (
-            <ul className="mb-2 space-y-1">
-              {members.map((m) => (
-                <li key={m.id} className="flex items-center gap-2">
-                  <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
-                  <span className="flex-1 text-sm text-[var(--text)]">
-                    {m.name}
-                    {group?.chief_bot_id === m.id && (
-                      <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-[var(--surface-2)] px-1.5 py-px text-[10px] font-medium text-[var(--muted)]" title={t("group.chiefTitle")}>
-                        <Crown size={10} /> {t("group.chief")}
-                      </span>
-                    )}
-                  </span>
-                  {group?.chief_bot_id !== m.id && (
-                    <button
-                      onClick={() => void setChief(m.id)}
-                      aria-label={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
-                      title={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
-                      className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)]"
-                    >
-                      <Crown size={14} />
-                    </button>
-                  )}
-                  <button
-                    onClick={() => void removeBot(m.id)}
-                    disabled={removingId !== null}
-                    aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
-                    title={`${t("group.removePrefix")} ${m.name}`}
-                    className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
-                  >
-                    {removingId === m.id ? (
-                      <RefreshCw size={14} className="animate-spin" />
-                    ) : (
-                      <UserMinus size={14} />
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {addableBots.length > 0 && (
-            <div className="flex gap-2">
-              <select
-                value={addBotId}
-                onChange={(e) => setAddBotId(e.target.value)}
-                aria-label={t("group.botToAdd")}
-                className="flex-1 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 text-sm text-[var(--text)]"
-              >
-                <option value="">{t("group.addABot")}</option>
-                {addableBots.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                onClick={() => void addBot()}
-                disabled={!addBotId || adding}
-                className="flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-              >
-                {adding ? t("group.adding") : (
-                  <>
-                    <UserPlus size={14} /> {t("group.add")}
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
+      <div className="group-workspace">
+        <div className="group-conversation">
       {/* Messages. */}
       <div className="chat-messages tc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")}>
         {loading && (
@@ -803,7 +773,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     )}
                   </div>
                   <div className="tc-msg-body">
-                    <GroupMessageBody text={m.text} members={members} />
+                    <GroupMessageBody text={m.text} members={members} markdown={!isYou} />
                     {m.images && m.images.length > 0 && (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {m.images.map((src, i) => (
@@ -1041,6 +1011,238 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           <SendHorizonal size={18} />
         </button>
       </form>
+      </div>
+
+        </div>
+
+        {membersOpen && group && (
+          <aside className="group-inspector" aria-label={t("group.overviewTitle")}>
+            <div className="group-inspector-head">
+              <div>
+                <div className="group-inspector-eyebrow">{t("group.teamWorkspace")}</div>
+                <h2>{t("group.overviewTitle")}</h2>
+              </div>
+              <button
+                type="button"
+                className="group-inspector-close"
+                onClick={() => setMembersOpen(false)}
+                aria-label={t("group.close")}
+                title={t("group.close")}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className={`group-mission-card${sending || streamBots.length > 0 ? " is-live" : ""}`}>
+              <div className="group-mission-card-top">
+                <span className="group-live-orb" aria-hidden="true" />
+                <span>{sending || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}</span>
+                <Activity size={15} aria-hidden="true" />
+              </div>
+              {chief && (
+                <div className="group-coordinator">
+                  <BotAvatar
+                    botId={chief.id}
+                    avatarVariant={chief.avatar_variant}
+                    color={chief.avatar_color ?? undefined}
+                    name={chief.name}
+                    emoji={chief.avatar_emoji}
+                    size={38}
+                    status={workingBotIds.has(chief.id) ? "online" : "idle"}
+                  />
+                  <div className="group-coordinator-main">
+                    <span>{t("group.chief")}</span>
+                    <strong>{chief.name}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="group-mention-button"
+                    onClick={() => mentionMember(chief)}
+                    title={t("group.mentionChief")}
+                  >
+                    <AtSign size={13} aria-hidden="true" /> {t("group.mentionChief")}
+                  </button>
+                </div>
+              )}
+              <div className="group-stats" aria-label={t("group.overviewTitle")}>
+                <div>
+                  <Users size={14} aria-hidden="true" />
+                  <strong>{members.length}</strong>
+                  <span>{t("group.members")}</span>
+                </div>
+                <div>
+                  <MessagesSquare size={14} aria-hidden="true" />
+                  <strong>{messages.length}</strong>
+                  <span>{t("group.messages")}</span>
+                </div>
+                <div>
+                  <Activity size={14} aria-hidden="true" />
+                  <strong>{streamBots.length}</strong>
+                  <span>{t("group.active")}</span>
+                </div>
+              </div>
+            </div>
+
+            <section className="group-inspector-section" aria-label={t("group.members")}>
+              <div className="group-inspector-section-head">
+                <h3>{t("group.members")}</h3>
+                <span>{members.length}/6</span>
+              </div>
+              {members.length === 0 ? (
+                <p className="group-inspector-empty">{t("group.noMembersYet")}</p>
+              ) : (
+                <ul className="group-member-list">
+                  {members.map((m) => {
+                    const working = workingBotIds.has(m.id);
+                    return (
+                      <li key={m.id} className={`group-member-row${working ? " is-working" : ""}`}>
+                        <BotAvatar
+                          botId={m.id}
+                          avatarVariant={m.avatar_variant}
+                          color={m.avatar_color ?? undefined}
+                          name={m.name}
+                          emoji={m.avatar_emoji}
+                          size={36}
+                          status={working ? "online" : "idle"}
+                        />
+                        <div className="group-member-main">
+                          <div className="group-member-name-row">
+                            <span>{m.name}</span>
+                            {group.chief_bot_id === m.id && (
+                              <span className="group-chief-badge" title={t("group.chiefTitle")}>
+                                <Crown size={10} aria-hidden="true" /> {t("group.chief")}
+                              </span>
+                            )}
+                          </div>
+                          <span className="group-member-state">
+                            {working ? t("group.workingNow") : t("group.ready")}
+                          </span>
+                        </div>
+                        <div className="group-member-actions">
+                          <button
+                            type="button"
+                            onClick={() => mentionMember(m)}
+                            aria-label={`${t("group.mentionABot")} ${m.name}`}
+                            title={`${t("group.mentionABot")} ${m.name}`}
+                          >
+                            <AtSign size={14} aria-hidden="true" />
+                          </button>
+                          {group.chief_bot_id !== m.id && (
+                            <button
+                              type="button"
+                              onClick={() => void setChief(m.id)}
+                              aria-label={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
+                              title={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
+                            >
+                              <Crown size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void removeBot(m.id)}
+                            disabled={removingId !== null}
+                            aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
+                            title={`${t("group.removePrefix")} ${m.name}`}
+                          >
+                            {removingId === m.id ? (
+                              <RefreshCw size={14} className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <UserMinus size={14} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {addableBots.length > 0 && (
+                <div className="group-add-bot">
+                  <select
+                    value={addBotId}
+                    onChange={(e) => setAddBotId(e.target.value)}
+                    aria-label={t("group.botToAdd")}
+                  >
+                    <option value="">{t("group.addABot")}</option>
+                    {addableBots.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" onClick={() => void addBot()} disabled={!addBotId || adding}>
+                    {adding ? t("group.adding") : (
+                      <>
+                        <UserPlus size={14} aria-hidden="true" /> {t("group.add")}
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <section className="group-inspector-section group-activity-section" aria-label={t("group.activityTitle")}>
+              <div className="group-inspector-section-head">
+                <h3>{t("group.activityTitle")}</h3>
+                <span className={`group-activity-live${streamBots.length > 0 ? " is-live" : ""}`}>
+                  <span aria-hidden="true" /> {streamBots.length} {t("group.active")}
+                </span>
+              </div>
+              {streamBots.length > 0 && (
+                <div className="group-live-list">
+                  {streamBots.map((b) => {
+                    const done = b.plan.filter((s) => s.status === "done").length;
+                    return (
+                      <div key={b.bot_id} className="group-live-row">
+                        <BotAvatar
+                          botId={b.bot_id}
+                          avatarVariant={botById.get(b.bot_id)?.avatar_variant}
+                          color={botById.get(b.bot_id)?.avatar_color ?? undefined}
+                          name={b.bot_name}
+                          emoji={botById.get(b.bot_id)?.avatar_emoji}
+                          size={28}
+                          status="online"
+                        />
+                        <div>
+                          <strong>{b.bot_name}</strong>
+                          <span>
+                            {b.plan.length > 0
+                              ? `${done}/${b.plan.length} · ${(b.narration || b.text || t("group.workingNow")).replace(/\n/g, " ").slice(0, 72)}`
+                              : (b.narration || b.text || t("group.workingNow")).replace(/\n/g, " ").slice(0, 72)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {recentActivity.length > 0 ? (
+                <ol className="group-activity-list">
+                  {recentActivity.map((m) => (
+                    <li key={m.id} className={`group-activity-row${m.bot_id === "__dm__" ? " is-handoff" : ""}`}>
+                      <span className="group-activity-dot" aria-hidden="true" />
+                      <div>
+                        <div className="group-activity-meta">
+                          <strong>{m.bot_id === "" || m.bot_name === "You" ? t("group.you") : m.bot_name}</strong>
+                          {m.created_at && <time>{formatSmartTime(m.created_at)}</time>}
+                        </div>
+                        <p>
+                          {(m.bot_id === "__dm__" ? m.text.replace(/^\[dm:[^\]]+\]\s*/, "") : m.text)
+                            .replace(/\n/g, " ")
+                            .replace(/\*\*/g, "")
+                            .slice(0, 110)}
+                          {m.text.length > 110 ? "…" : ""}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="group-inspector-empty">{t("group.noMessagesYet")}</p>
+              )}
+            </section>
+          </aside>
+        )}
       </div>
 
       {confirmDelete && group && (
