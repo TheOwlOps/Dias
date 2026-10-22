@@ -14,6 +14,16 @@
 //! For all of those this module returns a clear error instead of
 //! faking a call or silently switching providers.
 //!
+//! Failure handling is status-aware: 401/403 surface as an
+//! authentication error naming the provider and where to fix the
+//! key, 429 as a rate-limit error (with `Retry-After` when sent).
+//! Audio bytes are capped in both directions — uploads over 25 MB
+//! are refused from file metadata before being read, and speech
+//! responses are streamed under a 25 MB cap and refused past it
+//! rather than buffered whole. The API key travels only in the
+//! `Authorization` header; no error or result produced here
+//! contains it.
+//!
 //! The active-provider entry is read from `$BOOM_HOME/providers.json`
 //! with the same document shape and field semantics the server uses
 //! (`server::defaults::build_single_client`): `{"active", "providers":
@@ -35,6 +45,11 @@ use super::{opt_str, req_str, schema_of, Tool, ToolError};
 const MAX_TTS_CHARS: usize = 4096;
 /// Whisper-style upload cap: 25 MB.
 const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+/// Cap on a `/audio/speech` response body: a well-formed MP3 for the
+/// 4096-char input cap is far smaller than this; anything bigger is
+/// a misbehaving (or hostile) endpoint, and the body is refused
+/// instead of being buffered whole and written to disk.
+const MAX_TTS_RESPONSE_BYTES: usize = 25 * 1024 * 1024;
 const REQUEST_TIMEOUT_SECS: u64 = 120;
 const DEFAULT_TTS_MODEL: &str = "tts-1";
 const DEFAULT_STT_MODEL: &str = "whisper-1";
@@ -147,6 +162,86 @@ fn body_snippet(text: &str) -> String {
     text.chars().take(300).collect()
 }
 
+fn header_str(res: &reqwest::Response, name: &str) -> Option<String> {
+    res.headers()
+        .get(name)?
+        .to_str()
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Map a non-success status to a clear, condition-specific error:
+/// 401/403 name the credential problem and where to fix it, 429
+/// names the rate limit (surfacing `Retry-After` when the provider
+/// sends one), everything else keeps a generic form. Every variant
+/// carries the provider id and a snippet of the provider's own error
+/// body — never our API key, which travels only in the
+/// `Authorization` header.
+fn map_status_error(
+    what: &str,
+    provider_id: &str,
+    status: reqwest::StatusCode,
+    retry_after: Option<&str>,
+    body: &str,
+) -> ToolError {
+    let snippet = body_snippet(body);
+    match status.as_u16() {
+        401 | 403 => ToolError::Http(format!(
+            "{what} failed: authentication rejected by provider '{provider_id}' \
+             (HTTP {status}) — check the API key saved for this provider in \
+             Settings → Providers: {snippet}"
+        )),
+        429 => {
+            let wait = retry_after
+                .map(|s| format!("; the provider asks to retry after {s}s"))
+                .unwrap_or_default();
+            ToolError::Http(format!(
+                "{what} failed: rate limited by provider '{provider_id}' \
+                 (HTTP 429){wait}: {snippet}"
+            ))
+        }
+        _ => ToolError::Http(format!(
+            "{what} failed ({status}) via provider '{provider_id}': {snippet}"
+        )),
+    }
+}
+
+/// Read a response body under a hard size cap. A declared
+/// `Content-Length` over the cap is refused up front; otherwise the
+/// body is streamed chunk by chunk and aborted the moment the cap
+/// is exceeded — the bytes are never fully buffered past the cap
+/// and nothing is written anywhere by this helper.
+async fn read_body_capped(
+    res: &mut reqwest::Response,
+    cap: usize,
+    what: &str,
+) -> Result<Vec<u8>, ToolError> {
+    if let Some(len) = res.content_length() {
+        if len > cap as u64 {
+            return Err(ToolError::Other(format!(
+                "{what} response declares {len} bytes, over the {cap}-byte audio cap; \
+                 refusing to download it"
+            )));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| ToolError::Http(format!("{what} response body: {e}")))?
+    {
+        if out.len() + chunk.len() > cap {
+            return Err(ToolError::Other(format!(
+                "{what} response exceeded the {cap}-byte audio cap; \
+                 refusing to save it"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 pub struct SpeechSpeak;
 
 #[async_trait]
@@ -200,7 +295,7 @@ impl Tool for SpeechSpeak {
             "voice": voice,
             "response_format": "mp3",
         });
-        let res = client
+        let mut res = client
             .post(&url)
             .bearer_auth(&provider.api_key)
             .json(&body)
@@ -209,17 +304,17 @@ impl Tool for SpeechSpeak {
             .map_err(|e| map_send_error(e, "speech request"))?;
         if !res.status().is_success() {
             let status = res.status();
+            let retry_after = header_str(&res, "retry-after");
             let text = res.text().await.unwrap_or_default();
-            return Err(ToolError::Http(format!(
-                "speech synthesis failed ({status}) via provider '{}': {}",
-                provider.id,
-                body_snippet(&text)
-            )));
+            return Err(map_status_error(
+                "speech synthesis",
+                &provider.id,
+                status,
+                retry_after.as_deref(),
+                &text,
+            ));
         }
-        let bytes = res
-            .bytes()
-            .await
-            .map_err(|e| ToolError::Http(format!("speech response body: {e}")))?;
+        let bytes = read_body_capped(&mut res, MAX_TTS_RESPONSE_BYTES, "speech").await?;
         if bytes.is_empty() {
             return Err(ToolError::Other(
                 "the speech endpoint returned no audio bytes".to_string(),
@@ -358,6 +453,17 @@ impl Tool for SpeechTranscribe {
         if !file_path.exists() {
             return Err(ToolError::NotFound(format!("audio file '{path}'")));
         }
+        // Refuse oversized files from metadata BEFORE reading: the
+        // cap exists to keep huge files out of memory, which a
+        // read-then-check order would defeat.
+        let size = std::fs::metadata(&file_path)
+            .map_err(|e| ToolError::Other(format!("stat audio file '{path}': {e}")))?
+            .len();
+        if size > MAX_AUDIO_BYTES as u64 {
+            return Err(ToolError::InvalidArgs(format!(
+                "audio file is {size} bytes; the transcription endpoint accepts at most {MAX_AUDIO_BYTES}"
+            )));
+        }
         let bytes = std::fs::read(&file_path)
             .map_err(|e| ToolError::Other(format!("read audio file '{path}': {e}")))?;
         if bytes.len() > MAX_AUDIO_BYTES {
@@ -402,12 +508,15 @@ impl Tool for SpeechTranscribe {
             .map_err(|e| map_send_error(e, "transcription request"))?;
         if !res.status().is_success() {
             let status = res.status();
+            let retry_after = header_str(&res, "retry-after");
             let text = res.text().await.unwrap_or_default();
-            return Err(ToolError::Http(format!(
-                "transcription failed ({status}) via provider '{}': {}",
-                provider.id,
-                body_snippet(&text)
-            )));
+            return Err(map_status_error(
+                "transcription",
+                &provider.id,
+                status,
+                retry_after.as_deref(),
+                &text,
+            ));
         }
         let payload: Value = res
             .json()
