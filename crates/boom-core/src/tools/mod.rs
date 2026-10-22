@@ -33,6 +33,7 @@ pub mod system;
 pub mod crawl;
 pub mod cron;
 pub mod github;
+pub mod goals;
 pub mod image;
 pub mod knowledge;
 pub mod memory;
@@ -141,6 +142,11 @@ impl ToolRegistry {
         reg.register("speech", speech::SpeechSpeak);
         reg.register("speech", speech::SpeechTranscribe);
         reg.register("planning", plan::UpdatePlan);
+        // Durable per-bot goals: one active objective per bot,
+        // injected into every turn's context until closed.
+        reg.register("planning", goals::GoalSet);
+        reg.register("planning", goals::GoalProgress);
+        reg.register("planning", goals::GoalGet);
         // Scheduled jobs for bots (fired by the server cron scheduler)
         reg.register("cron", cron::CronAdd);
         reg.register("cron", cron::CronList);
@@ -582,7 +588,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 109);
+        assert_eq!(reg.tool_names().len(), 112);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -674,14 +680,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 109);
+        assert_eq!(defs.len(), 112);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 109);
+        assert_eq!(reg.tool_names().len(), 112);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");
