@@ -34,6 +34,7 @@ pub mod channel_runner;
 pub mod channels;
 pub mod cron;
 pub mod defaults;
+pub mod digests;
 pub mod provider_defs;
 pub mod file_providers;
 pub mod landing_page;
@@ -414,6 +415,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/sessions/{id}/compact",
             post(misc::compact_session),
+        )
+        .route(
+            "/api/sessions/{id}/last-turn",
+            get(misc::session_last_turn),
         )
         .route("/api/plans/{session_id}", get(misc::get_plan))
         // groups

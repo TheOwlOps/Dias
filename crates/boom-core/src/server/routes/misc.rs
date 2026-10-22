@@ -160,6 +160,19 @@ pub async fn session_messages(
     Json(json!({ "messages": messages, "count": messages.len() }))
 }
 
+/// `GET /api/sessions/{id}/last-turn` → `{ok, session_id, digest}`.
+///
+/// The evidence digest of the session's most recent agent (ReAct)
+/// turn — tools used, files/URLs touched, errors seen, subagents
+/// spawned, plan progress — extracted mechanically from the turn's
+/// recorded trajectory when it completed (see `server::digests`).
+/// `digest` is `null` when no agent turn has been recorded for the
+/// session (chitchat fast-path turns record none).
+pub async fn session_last_turn(Path(session_id): Path<String>) -> Json<Value> {
+    let digest = crate::server::digests::last_turn_digest(&session_id);
+    Json(json!({ "ok": true, "session_id": session_id, "digest": digest }))
+}
+
 // ---------------------------------------------------------------------------
 // History compaction (manual route + automatic trigger)
 // ---------------------------------------------------------------------------
@@ -1208,5 +1221,100 @@ mod tests {
         assert!(auto_compact_due(&history, Some(15))); // 15 beyond
         assert!(!auto_compact_due(&history, Some(21))); // 9 beyond
         assert!(auto_compact_due(&history, Some(20))); // exactly 10 beyond
+    }
+
+    // -----------------------------------------------------------------
+    // GET /api/sessions/{id}/last-turn
+    // -----------------------------------------------------------------
+
+    /// RAII guard pointing `$BOOM_HOME` at a fresh temp dir (the
+    /// digest store lives under it) — same pattern as the browser
+    /// route tests.
+    static DIGEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct DigestTempHome {
+        _dir: tempfile::TempDir,
+        prev: Option<String>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    fn digest_temp_home() -> DigestTempHome {
+        let guard = DIGEST_HOME_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        DigestTempHome {
+            _dir: dir,
+            prev,
+            _guard: guard,
+        }
+    }
+
+    impl Drop for DigestTempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn last_turn_route_returns_recorded_digest_and_null_for_unknown() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        let _home = digest_temp_home();
+
+        // Record a digest the way the wiring layer does: computed
+        // from a real trajectory, then persisted per session.
+        let mut traj = crate::harness::trajectory::Trajectory::new("sess-route");
+        traj.record_step(
+            "read",
+            Some("file_read".into()),
+            Some(serde_json::json!({"path": "/tmp/x.txt"})),
+            Some("ok".into()),
+        );
+        let digest = traj.digest(None, true, "ok");
+        crate::server::digests::record_turn_digest(&digest);
+
+        let router = crate::server::router_with_token(
+            AppState::with_defaults(),
+            "misc-last-turn-test-token".to_string(),
+        );
+        let call = |uri: &str| {
+            let router = router.clone();
+            let uri = uri.to_string();
+            async move {
+                let req = Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap();
+                let res = router.oneshot(req).await.unwrap();
+                let status = res.status();
+                let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+
+        let (status, v) = call("/api/sessions/sess-route/last-turn").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["ok"], json!(true));
+        assert_eq!(v["session_id"], json!("sess-route"));
+        assert_eq!(v["digest"]["session_id"], json!("sess-route"));
+        assert_eq!(v["digest"]["success"], json!(true));
+        assert_eq!(v["digest"]["files_touched"], json!(["/tmp/x.txt"]));
+        assert_eq!(
+            v["digest"]["tools_used"],
+            json!([{ "name": "file_read", "count": 1 }])
+        );
+
+        let (status, v) = call("/api/sessions/never-seen/last-turn").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["digest"], Value::Null);
     }
 }
