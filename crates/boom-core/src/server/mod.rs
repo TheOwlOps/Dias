@@ -450,6 +450,14 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bot-templates",
             get(bot_templates::list_bot_templates),
         )
+        .route(
+            "/api/bot-templates/publish",
+            post(bot_templates::publish_bot_template),
+        )
+        .route(
+            "/api/bot-templates/{key}/use",
+            post(bot_templates::use_bot_template),
+        )
         // MCP servers
         .route(
             "/api/mcp/servers",
