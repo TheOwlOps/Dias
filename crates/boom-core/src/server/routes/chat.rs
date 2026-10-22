@@ -195,6 +195,15 @@ pub(crate) fn resolve_bot_context(
         (base, None) => base,
         (None, Some(kb)) => Some(kb),
     };
+    // Durable goal: the bot's active objective (goal_set) rides along
+    // in every turn's context until it is closed — this injection is
+    // what makes a goal survive across turns and sessions (block
+    // absent when the bot has no active goal).
+    let system_prompt = match (system_prompt, crate::tools::goals::goal_prompt_block(bot_id)) {
+        (Some(base), Some(goal)) => Some(format!("{base}\n\n{goal}")),
+        (base, None) => base,
+        (None, Some(goal)) => Some(goal),
+    };
     Ok((system_prompt, tools))
 }
 
