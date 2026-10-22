@@ -182,6 +182,10 @@ export interface MentionDropdownProps {
   query: string;
   selectedIndex: number;
   chiefId?: string | null;
+  /** Stable listbox id; the composer textarea points at it via
+   * `aria-controls` and at the active option via `aria-activedescendant`.
+   * Defaults to the id the group composer wires up. */
+  listboxId?: string;
   onSelect(member: BotRef): void;
   onHover(index: number): void;
 }
@@ -191,6 +195,7 @@ export function MentionDropdown({
   query,
   selectedIndex,
   chiefId,
+  listboxId = "group-mention-listbox",
   onSelect,
   onHover,
 }: MentionDropdownProps) {
@@ -200,53 +205,90 @@ export function MentionDropdown({
   const filtered = q
     ? members.filter((m) => m.name.toLowerCase().includes(q))
     : members;
+  // The caller owns `selectedIndex`, which can point past the end once
+  // the query narrows the list (or before the start). Clamp it here and
+  // use the clamped value everywhere so the visual highlight, the
+  // `aria-selected` option and the option the textarea would reference
+  // via `aria-activedescendant` never disagree.
+  const effectiveIndex =
+    filtered.length === 0
+      ? -1
+      : Math.min(Math.max(selectedIndex, 0), filtered.length - 1);
 
   useEffect(() => {
     // Keep the highlighted row visible.
     listRef.current
-      ?.querySelector(`[data-idx="${selectedIndex}"]`)
+      ?.querySelector(`[data-idx="${effectiveIndex}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [selectedIndex]);
+  }, [effectiveIndex]);
 
-  if (filtered.length === 0) return null;
+  if (filtered.length === 0) {
+    // No visible dropdown, but keep an (empty) live region mounted so
+    // the empty state has a status node instead of a bare `null`. It
+    // carries no text yet: en.json has no "no matching bots" key and a
+    // new string must not be hardcoded — see REPORT-a11y-mention.md.
+    // `sr-only` is absolutely positioned at 1px, so this adds no box,
+    // no flow height and no layout shift inside `.tc-input-wrap`.
+    return <span className="sr-only" role="status" />;
+  }
+
+  const titleId = `${listboxId}-title`;
 
   return (
-    <div
-      ref={listRef}
-      role="listbox"
-      aria-label={t("group.mentionABot")}
-      className="tc-mention-dropdown"
-    >
-      <div className="tc-mention-dropdown-title">{t("group.mentionABot")}</div>
-      <div className="tc-mention-dropdown-list">
-        {filtered.map((m, i) => (
-          <button
-            key={m.id}
-            type="button"
-            role="option"
-            aria-selected={i === selectedIndex}
-            data-idx={i}
-            className={`tc-mention-item${i === selectedIndex ? " active" : ""}`}
-            onMouseDown={(e) => {
-              // Select on mousedown so the textarea doesn't lose focus first.
-              e.preventDefault();
-              onSelect(m);
-            }}
-            onMouseEnter={() => onHover(i)}
-          >
-            <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
-            <span className="tc-mention-item-name">{m.name}</span>
-            {chiefId === m.id && <span className="tc-mention-item-chief">{t("group.chief")}</span>}
-            {i === selectedIndex && (
-              <Check size={14} className="tc-mention-item-check" aria-hidden="true" />
-            )}
-          </button>
-        ))}
+    <>
+      {/* Live-region announcement for the open picker. There is no
+          i18n key for a suggestion count yet, so this announces the
+          existing picker label rather than a hardcoded count string —
+          see REPORT-a11y-mention.md for the key that is still needed. */}
+      <span className="sr-only" role="status">
+        {t("group.mentionABot")}
+      </span>
+      <div
+        ref={listRef}
+        id={listboxId}
+        role="listbox"
+        aria-labelledby={titleId}
+        className="tc-mention-dropdown"
+      >
+        <div id={titleId} className="tc-mention-dropdown-title">
+          {t("group.mentionABot")}
+        </div>
+        <div className="tc-mention-dropdown-list">
+          {filtered.map((m, i) => (
+            <button
+              key={m.id}
+              id={`${listboxId}-option-${m.id}`}
+              type="button"
+              role="option"
+              // The textarea keeps focus (combobox pattern); options
+              // are reachable through it, not through the Tab order.
+              tabIndex={-1}
+              aria-selected={i === effectiveIndex}
+              data-idx={i}
+              className={`tc-mention-item${i === effectiveIndex ? " active" : ""}`}
+              onMouseDown={(e) => {
+                // Select on mousedown so the textarea doesn't lose focus first.
+                e.preventDefault();
+                onSelect(m);
+              }}
+              onMouseEnter={() => onHover(i)}
+            >
+              <span aria-hidden="true">
+                <BotAvatar botId={m.id} avatarVariant={m.avatar_variant} color={m.avatar_color ?? undefined} name={m.name} emoji={m.avatar_emoji} size={28} status="idle" />
+              </span>
+              <span className="tc-mention-item-name">{m.name}</span>
+              {chiefId === m.id && <span className="tc-mention-item-chief">{t("group.chief")}</span>}
+              {i === effectiveIndex && (
+                <Check size={14} className="tc-mention-item-check" aria-hidden="true" />
+              )}
+            </button>
+          ))}
+        </div>
+        <div className="tc-mention-dropdown-hint">
+          <kbd>↑</kbd>
+          <kbd>↓</kbd> {t("group.navigate")} · <kbd>↵</kbd> {t("group.select")} · <kbd>esc</kbd> {t("group.close")}
+        </div>
       </div>
-      <div className="tc-mention-dropdown-hint">
-        <kbd>↑</kbd>
-        <kbd>↓</kbd> {t("group.navigate")} · <kbd>↵</kbd> {t("group.select")} · <kbd>esc</kbd> {t("group.close")}
-      </div>
-    </div>
+    </>
   );
 }
