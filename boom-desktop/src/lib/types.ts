@@ -71,6 +71,12 @@ export interface BotTemplate {
   avatar_color: string;
   allowed_tools: string[];
   skill_names: string[];
+  author: string;
+  category: string;
+  featured: boolean;
+  instructions: string;
+  install_count: number;
+  source: string;
 }
 
 /** MCP server status from `GET /api/mcp/servers` (env values never included). */
