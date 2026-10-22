@@ -617,6 +617,209 @@ async fn chitchat_turn_streams_and_completes() {
     assert_eq!(result.reply, "Chào anh!");
 }
 
+// -- 6. Usage ledger parity: fast path records like the agent path -------
+
+/// Points `BOOM_HOME` at a fresh temp dir for one test so usage-ledger
+/// writes land in isolation; restores the old value on drop. Serialized
+/// via the crate-wide env lock (env vars are process-global and tests
+/// run in parallel). Mirrors the connectors' TestHome idiom.
+struct UsageTestHome {
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    old: Option<String>,
+}
+
+impl UsageTestHome {
+    async fn new() -> Self {
+        let lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        Self {
+            _lock: lock,
+            dir,
+            old,
+        }
+    }
+
+    /// Raw ledger lines (parsed JSON) attributed to `bot_id`. Other
+    /// tests running in parallel may append records of their own to
+    /// the same file while the env var points here, so assertions
+    /// always filter by a unique bot id.
+    fn usage_lines_for_bot(&self, bot_id: &str) -> Vec<serde_json::Value> {
+        let Ok(content) = std::fs::read_to_string(self.dir.path().join("usage.jsonl")) else {
+            return Vec::new();
+        };
+        content
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v.get("bot_id").and_then(|b| b.as_str()) == Some(bot_id))
+            .collect()
+    }
+}
+
+impl Drop for UsageTestHome {
+    fn drop(&mut self) {
+        match self.old.take() {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+}
+
+/// Provider whose stream speaks the tagged dialect and reports usage
+/// in its final `done` event — the shape a real provider's fast-path
+/// stream takes (usage arrives only in the final event).
+struct UsageStreamProvider;
+
+#[async_trait]
+impl providers::LlmClient for UsageStreamProvider {
+    async fn complete(
+        &self,
+        _req: &providers::ChatRequest,
+    ) -> Result<providers::ChatResponse, providers::ProviderError> {
+        Ok(providers::ChatResponse {
+            content: "unused".into(),
+            ..Default::default()
+        })
+    }
+
+    async fn stream(
+        &self,
+        _req: &providers::ChatRequest,
+    ) -> Result<providers::EventStream, providers::ProviderError> {
+        let events: Vec<Result<String, providers::ProviderError>> = vec![
+            Ok(r#"{"type":"token","text":"Chào anh!"}"#.to_string()),
+            Ok(r#"{"type":"done","usage":{"input_tokens":11,"output_tokens":6},"thought":null}"#
+                .to_string()),
+        ];
+        Ok(Box::pin(stream::iter(events)))
+    }
+
+    fn provider_id(&self) -> &'static str {
+        "test-stream"
+    }
+
+    fn default_model(&self) -> &str {
+        "test-model"
+    }
+}
+
+fn usage_stream_factory() -> Arc<
+    dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+> {
+    Arc::new(|| {
+        Ok(ActiveClient {
+            client: Box::new(UsageStreamProvider) as Box<dyn providers::LlmClient>,
+            provider_id: "test".to_string(),
+            model: String::new(),
+            effort: None,
+        })
+    })
+}
+
+#[tokio::test]
+async fn chitchat_turn_records_usage_with_agent_turn_shape() {
+    let home = UsageTestHome::new().await;
+
+    // Fast path: streamed chitchat; the provider's usage arrives only
+    // in the stream's final `done` event.
+    let harness = WiredHarness::new(
+        usage_stream_factory(),
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let mut req = turn_request();
+    req.prompt = "chào em nha".into();
+    req.mode = Some("chat".into());
+    req.bot_id = Some("bot_usage_parity".into());
+    let result = harness.run_turn(req).await.unwrap();
+    assert_eq!(result.strategy, "chitchat");
+    assert_eq!(result.reply, "Chào anh!");
+
+    // Agent path: a task prompt through the ReAct loop (ScriptProvider
+    // reports usage 3/7 on its completion).
+    let harness = WiredHarness::new(
+        script_factory("agent answer"),
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let mut req = turn_request();
+    req.bot_id = Some("bot_usage_parity".into());
+    let result = harness.run_turn(req).await.unwrap();
+    assert_eq!(result.strategy, "react");
+
+    // Both turns land in the same ledger, indistinguishable in shape:
+    // same JSON keys, same provider/model attribution, same bot_id.
+    let lines = home.usage_lines_for_bot("bot_usage_parity");
+    assert_eq!(lines.len(), 2, "ledger lines: {lines:?}");
+    let key_set = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v.as_object().unwrap().keys().cloned().collect()
+    };
+    let expected_keys: std::collections::BTreeSet<String> = [
+        "bot_id",
+        "input_tokens",
+        "model",
+        "output_tokens",
+        "provider",
+        "ts",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(key_set(&lines[0]), expected_keys);
+    assert_eq!(key_set(&lines[1]), expected_keys);
+    let by_tokens = |want: (u64, u64)| {
+        lines.iter().find(|v| {
+            v["input_tokens"].as_u64() == Some(want.0)
+                && v["output_tokens"].as_u64() == Some(want.1)
+        })
+    };
+    let fast = by_tokens((11, 6)).expect("fast-path record (11 in / 6 out) missing");
+    assert_eq!(fast["provider"], "test");
+    assert_eq!(fast["model"], "test-model");
+    assert!(by_tokens((3, 7)).is_some(), "agent record (3 in / 7 out) missing");
+}
+
+#[tokio::test]
+async fn chitchat_turn_without_reported_usage_records_nothing() {
+    let home = UsageTestHome::new().await;
+    // TokenStreamProvider ends its stream with the legacy
+    // `{"done":true}` event, which carries no usage at all.
+    let factory: Arc<
+        dyn Fn() -> Result<ActiveClient, providers::ProviderError> + Send + Sync,
+    > = Arc::new(|| {
+        Ok(ActiveClient {
+            client: Box::new(TokenStreamProvider) as Box<dyn providers::LlmClient>,
+            provider_id: "test".to_string(),
+            model: String::new(),
+            effort: None,
+        })
+    });
+    let harness = WiredHarness::new(
+        factory,
+        "test-model",
+        Arc::new(tools::ToolRegistry::with_builtins()),
+    );
+    let mut req = turn_request();
+    req.prompt = "chào em nha".into();
+    req.mode = Some("chat".into());
+    req.bot_id = Some("bot_usage_none".into());
+    let result = harness.run_turn(req).await.unwrap();
+    assert_eq!(result.strategy, "chitchat");
+    assert_eq!(result.reply, "Chào anh!");
+    // No record for this turn: missing usage is recorded as nothing,
+    // never as a fabricated 0/0 line (record_usage guards 0/0 too, so
+    // the whole ledger stays free of zero-token records).
+    assert!(home.usage_lines_for_bot("bot_usage_none").is_empty());
+    let all = crate::server::usage::read_records();
+    assert!(
+        all.iter()
+            .all(|r| !(r.input_tokens == 0 && r.output_tokens == 0)),
+        "usage ledger must never contain a fabricated 0/0 record: {all:?}"
+    );
+}
+
 #[test]
 fn resolve_turn_model_prefers_fresh_saved_model_over_startup_snapshot() {
     // Regression (live, 2026-10-20): switching provider/model in
