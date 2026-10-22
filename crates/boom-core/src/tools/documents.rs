@@ -855,7 +855,7 @@ fn parse_cmap(table: &[u8]) -> Option<Cmap> {
             (_, _, 4) => 3,
             _ => continue,
         };
-        if best.is_none_or(|(p, _)| pref < p) {
+        if best.as_ref().is_none_or(|(p, _)| pref < *p) {
             best = Some((pref, off));
         }
     }
@@ -923,7 +923,7 @@ fn parse_ps_name(table: &[u8]) -> String {
             1 => (1u8, raw.iter().map(|b| *b as char).collect()),
             _ => continue,
         };
-        if best.is_none_or(|(p, _)| pref < p) {
+        if best.as_ref().is_none_or(|(p, _)| pref < *p) {
             best = Some((pref, text));
         }
     }
