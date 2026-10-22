@@ -822,6 +822,37 @@ impl WiredHarness {
             ledger.output_tokens,
             req.bot_id.as_deref(),
         );
+        // Evidence digest: the first programmatic consumer of the
+        // turn's recorded trajectory. Computed from the steps the loop
+        // actually recorded (plus the session's plan progress at turn
+        // end) and persisted per session, so later verification can
+        // compare the turn's claims against what it did. Best-effort,
+        // like the usage record above — and recorded on failure too:
+        // a failed turn's partial work is still evidence.
+        {
+            let plan = crate::tools::plan::load_plan(&req.session_id).and_then(|p| {
+                if p.steps.is_empty() {
+                    None
+                } else {
+                    Some(crate::harness::trajectory::PlanDigest {
+                        done: p
+                            .steps
+                            .iter()
+                            .filter(|s| s.status == "done")
+                            .count(),
+                        total: p.steps.len(),
+                    })
+                }
+            });
+            let (success, stop_reason) = match &outcome {
+                Ok(turn) => (turn.success, turn.stop_reason.as_str()),
+                Err(_) => (false, "error"),
+            };
+            let digest = react_loop
+                .trajectory()
+                .digest(plan, success, stop_reason);
+            crate::server::digests::record_turn_digest(&digest);
+        }
         match outcome {
             Ok(turn) => Ok(sstate::TurnResult {
                 reply: turn.final_answer,
