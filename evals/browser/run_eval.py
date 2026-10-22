@@ -247,6 +247,8 @@ def main():
     ap.add_argument("--cases", default=os.path.join(HERE, "cases.json"))
     ap.add_argument("--run-name", default=time.strftime("run-%Y%m%d-%H%M%S"))
     ap.add_argument("--only", default=None, help="id/category substring filter")
+    ap.add_argument("--ids", default=None,
+                    help="comma-separated exact case ids to run")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--timeout", type=int, default=300,
@@ -260,6 +262,9 @@ def main():
 
     with open(args.cases, encoding="utf-8") as f:
         cases = json.load(f)
+    if args.ids:
+        wanted = {s.strip() for s in args.ids.split(",") if s.strip()}
+        cases = [c for c in cases if c["id"] in wanted]
     if args.only:
         cases = [c for c in cases
                  if args.only in c["id"] or args.only in c.get("category", "")]

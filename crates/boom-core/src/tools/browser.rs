@@ -19,7 +19,10 @@
 //!   are the visible interactive elements with refs `e1…eN`
 //! * `browser_click {ref, bot_id?}` — click a snapshot ref, return a fresh snapshot
 //! * `browser_type {ref, text, submit?, bot_id?}` — fill a field (real
-//!   `fill`, so React forms see the input events), optionally press Enter
+//!   `fill`, so React forms see the input events), optionally press Enter;
+//!   or `{fields: [{ref, text}…], submit?, bot_id?}` — batch-fill up to
+//!   12 fields in one call with per-field results (a `<select>` resolves
+//!   its text as an option label/value via `selectOption`)
 //! * `browser_close {bot_id?}` — cool that bot fully (its profile and
 //!   logins stay on disk; the sidecar stays alive)
 //! * `browser_status {}` — the pool's bots, tiers, shards and caps
@@ -920,26 +923,103 @@ impl Tool for BrowserType {
         "browser_type"
     }
     fn description(&self) -> &str {
-        "Fill the form field with the given snapshot ref with `text` (real fill: the page's input events fire, \
-         so React/Vue forms register the value), replacing any existing content. With submit=true, press Enter \
-         afterwards (e.g. to submit a search box). Returns a fresh snapshot. \
-         The ref must point at an input, textarea, select or contenteditable element."
+        "Fill form fields in the bot's browser (real fill: the page's input events fire, \
+         so React/Vue forms register the values), replacing any existing content. \
+         For ONE field, pass `ref` + `text`. For a form with several fields, PREFER one call \
+         with `fields`: [{ref, text}, …] (up to 12) — it fills them all in order within a \
+         single step and reports per-field results (on the result's `fields`), instead of \
+         spending one step per field. For a <select> element, `text` is the option's label \
+         or value (each select in the snapshot lists its `options` and `selected_label`). \
+         With submit=true, Enter is pressed once after the (last) fill (e.g. to submit a \
+         search box). Returns a fresh snapshot. Refs must point at an input, textarea, \
+         select or contenteditable element."
     }
     fn schema(&self) -> Value {
-        schema_of(
+        let mut s = schema_of(
             &[
-                ("ref", "string", "Element ref from the latest snapshot, e.g. \"e5\""),
-                ("text", "string", "Text to fill into the field"),
-                ("submit", "boolean", "Press Enter after filling (default false)"),
+                (
+                    "ref",
+                    "string",
+                    "Element ref from the latest snapshot, e.g. \"e5\" (single-field mode)",
+                ),
+                (
+                    "text",
+                    "string",
+                    "Text to fill into the field (single-field mode)",
+                ),
+                (
+                    "submit",
+                    "boolean",
+                    "Press Enter after filling (default false)",
+                ),
                 BOT_ID_PROP,
             ],
-            &["ref", "text"],
-        )
+            &[],
+        );
+        // `fields` is an array of OBJECTS, which schema_of cannot
+        // express (it hardcodes string items), so declare it
+        // directly. The registry guard requires `items` on every
+        // array node (Gemini rejects the whole request otherwise).
+        s["properties"]["fields"] = json!({
+            "type": "array",
+            "description": "Batch mode: fill several fields in one call, in order. \
+                            Each entry is {ref, text}; at most 12. When `fields` is \
+                            present, the top-level ref/text are ignored.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ref": {
+                        "type": "string",
+                        "description": "Element ref from the latest snapshot"
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Text to fill (for a <select>: an option label or value)"
+                    }
+                },
+                "required": ["ref", "text"],
+                "additionalProperties": false
+            }
+        });
+        s
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let submit = opt_bool(&args, "submit", false);
+        // Batch mode: `fields` present → validate, then forward as-is.
+        if let Some(fields) = args.get("fields") {
+            let arr = fields.as_array().ok_or_else(|| {
+                ToolError::InvalidArgs(
+                    "`fields` must be an array of {ref, text} objects".to_string(),
+                )
+            })?;
+            if arr.is_empty() || arr.len() > 12 {
+                return Err(ToolError::InvalidArgs(format!(
+                    "`fields` must hold 1 to 12 entries, got {}",
+                    arr.len()
+                )));
+            }
+            for (i, f) in arr.iter().enumerate() {
+                let ok = f.get("ref").and_then(Value::as_str).is_some()
+                    && f.get("text").and_then(Value::as_str).is_some();
+                if !ok {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "fields[{i}] needs a string `ref` and a string `text`"
+                    )));
+                }
+            }
+            if submit {
+                check_permission("submit")?;
+            }
+            let bot_id = resolve_bot_id(&args);
+            return manager()
+                .call(
+                    "type",
+                    json!({ "fields": fields, "submit": submit, "bot_id": bot_id }),
+                )
+                .await;
+        }
         let r = req_str(&args, "ref")?;
         let text = req_str(&args, "text")?;
-        let submit = opt_bool(&args, "submit", false);
         if submit {
             check_permission("submit")?;
         }

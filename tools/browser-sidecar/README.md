@@ -70,7 +70,8 @@ Requests: `{"jsonrpc":"2.0","id":N,"method":"open","params":{...}}`
 (one per line). Responses carry the matching `id` and either `result`
 or `error: {code, message, data: {code}}`, where `data.code` is a
 stable machine string (`CHROMIUM_NOT_FOUND`, `NO_PAGE`, `BAD_REF`,
-`BAD_TARGET`, `NAV_FAILED`, `INVALID_PARAMS`, `INTERNAL`).
+`BAD_TARGET`, `NAV_FAILED`, `INVALID_PARAMS`, `INTERNAL`,
+`NO_SUCH_OPTION`).
 
 Every method takes an optional `bot_id` (default `"default"`).
 
@@ -79,7 +80,7 @@ Every method takes an optional `bot_id` (default `"default"`).
 | `open`        | `{bot_id?, url}` (http/https)     | snapshot                                           |
 | `snapshot`    | `{bot_id?}`                       | `{title, url, text, elements[], element_count, bot_id}` |
 | `click`       | `{bot_id?, ref}`                  | snapshot (after the click settles)                 |
-| `type`        | `{bot_id?, ref, text, submit?}`   | snapshot                                           |
+| `type`        | `{bot_id?, ref, text, submit?}` or `{bot_id?, fields: [{ref, text}…≤12], submit?}` | snapshot (batch results on `fields`); a `<select>` target resolves `text` as option label → value → index via `selectOption`, else `NO_SUCH_OPTION` listing the options; snapshots list each select's `options` + `selected_label` |
 | `close`       | `{bot_id?}`                       | `{closed: true, was_open}` — cools that bot fully, profile kept |
 | `status`      | `{}`                              | `{bots[], cold_bots[], help_requests[], control_held_bots[], downloads[], shards, caps, counts}` |
 | `view_start`  | `{bot_id?}`                       | `{viewing: true, bot_id}` — frames follow as notifications (below) |

@@ -39,6 +39,10 @@
 //   snapshot {bot_id?}                    {title, url, text, elements[]}
 //   click    {bot_id?, ref}               click a snapshot ref, then snapshot
 //   type     {bot_id?, ref, text, submit} fill a field, then snapshot
+//            {bot_id?, fields: [{ref, text}…], submit} batch-fill up
+//            to 12 fields in one call (per-field results ride on the
+//            returned snapshot's `fields`); selects resolve by label,
+//            then value, then numeric index (selectOption)
 //   close    {bot_id?}                    cool the bot fully (profile kept)
 //   status   {}                           pool observability payload
 //
@@ -110,8 +114,10 @@
 // where data.code is a stable machine string the Rust side maps to
 // honest tool errors: CHROMIUM_NOT_FOUND, NO_PAGE, BAD_REF,
 // BAD_TARGET, NAV_FAILED, INVALID_PARAMS, INTERNAL, CONTROL_HELD
-// (rpc code -32001, while a human holds the bot's wheel), and
-// NO_LOGIN_FORM (fill_login found no login form on the page).
+// (rpc code -32001, while a human holds the bot's wheel),
+// NO_SUCH_OPTION (type on a <select> matched no option; the message
+// lists the real options), and NO_LOGIN_FORM (fill_login found no
+// login form on the page).
 
 import fs from "node:fs";
 import os from "node:os";
@@ -126,6 +132,8 @@ import { chromium } from "playwright-core";
 
 const MAX_TEXT_CHARS = 8000;
 const MAX_ELEMENTS = 200;
+const MAX_BATCH_FIELDS = 12;
+const MAX_SNAPSHOT_OPTIONS = 20;
 const NAV_TIMEOUT_MS = 60_000;
 const MAX_CONTEXTS_PER_SHARD = 6;
 const SAVE_DEBOUNCE_MS = 2_000;
@@ -1377,7 +1385,7 @@ async function runSweep() {
 // Runs inside the page (serialized by Playwright, which passes ONE
 // argument — hence the single options object).
 // ---------------------------------------------------------------------------
-function snapshotInPage({ maxText, maxElements }) {
+function snapshotInPage({ maxText, maxElements, maxOptions }) {
   const result = {
     title: document.title || "",
     url: location.href,
@@ -1426,6 +1434,18 @@ function snapshotInPage({ maxText, maxElements }) {
       if (typeof v === "string" && v && type !== "password") {
         item.value = v.slice(0, 200);
       }
+      if (tag === "select") {
+        // A select is useless to the caller without its options:
+        // surface the labels (capped) and which one is selected, so
+        // a `type` call can name the option it wants first try.
+        const opts = Array.from(el.options || []);
+        item.options = opts
+          .slice(0, maxOptions)
+          .map((o) => (o.textContent || "").trim());
+        if (opts.length > maxOptions) item.options_truncated = true;
+        const sel = el.selectedOptions && el.selectedOptions[0];
+        if (sel) item.selected_label = (sel.textContent || "").trim();
+      }
     } else {
       label = (el.innerText || el.textContent || "")
         .trim()
@@ -1448,6 +1468,7 @@ async function takeSnapshot(botId, page) {
   const snap = await page.evaluate(snapshotInPage, {
     maxText: MAX_TEXT_CHARS,
     maxElements: MAX_ELEMENTS,
+    maxOptions: MAX_SNAPSHOT_OPTIONS,
   });
   snap.element_count = snap.elements.length;
   snap.bot_id = botId;
@@ -1482,6 +1503,75 @@ async function resolveRef(p, ref) {
     );
   }
   return el;
+}
+
+// Fill ONE resolved element with `text` — the shared core of single
+// and batch `type`. A <select> cannot be set with fill() at all (it
+// silently no-ops / errors), so selects go through selectOption with
+// flexible resolution of the caller's text: exact option label, then
+// case-insensitive label, then option value, then a numeric index.
+// A total mismatch is a NO_SUCH_OPTION error that LISTS the real
+// options, so the caller can retry correctly in one step. Other
+// fields use fill(), which dispatches the input events React / Vue
+// forms listen for (input, textarea, contenteditable).
+async function fillFieldValue(el, ref, text) {
+  const meta = await el.evaluate((node) => {
+    const tag = node.tagName.toLowerCase();
+    return {
+      tag,
+      editable:
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        node.isContentEditable === true,
+    };
+  });
+  if (!meta.editable) {
+    throw new RpcError(
+      -32005,
+      "BAD_TARGET",
+      `ref "${ref}" is a <${meta.tag}>, not an editable field — pick an input/textarea/select/contenteditable ref from the snapshot`
+    );
+  }
+  await el.scrollIntoViewIfNeeded({ timeout: 5000 });
+  if (meta.tag === "select") {
+    const options = await el.evaluate((node) =>
+      Array.from(node.options || []).map((o, i) => ({
+        index: i,
+        value: o.value,
+        label: (o.textContent || "").trim(),
+      }))
+    );
+    const want = text.trim();
+    const hit =
+      options.find((o) => o.label === want) ||
+      options.find((o) => o.label.toLowerCase() === want.toLowerCase()) ||
+      options.find((o) => o.value === text || o.value === want) ||
+      (/^\d+$/.test(want) && Number(want) < options.length
+        ? options[Number(want)]
+        : undefined);
+    if (!hit) {
+      const list = options
+        .map((o) => `${JSON.stringify(o.label)} (value ${JSON.stringify(o.value)})`)
+        .join(", ");
+      throw new RpcError(
+        -32007,
+        "NO_SUCH_OPTION",
+        `select ref "${ref}" has no option matching ${JSON.stringify(text)} — available options: ${list}. Retry with one of these labels or values.`
+      );
+    }
+    try {
+      await el.selectOption({ index: hit.index }, { timeout: 10_000 });
+    } catch (e) {
+      throw internal(`type failed: ${String(e).slice(0, 300)}`);
+    }
+    return;
+  }
+  try {
+    await el.fill(text, { timeout: 10_000 });
+  } catch (e) {
+    throw internal(`type failed: ${String(e).slice(0, 300)}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1544,39 +1634,67 @@ const handlers = {
   async type(params) {
     const botId = botIdOf(params);
     assertNotHeld(botId);
+    const submit = Boolean(params && params.submit);
+    // Batch form: `fields: [{ref, text}, …]` fills several fields in
+    // order within ONE call. A field that fails is reported in the
+    // per-field results (on the returned snapshot's `fields`) and
+    // does NOT abort the rest — this is the path multi-field forms
+    // take, since each single fill otherwise costs a full agent
+    // step. `submit` still means one Enter, after the last field.
+    if (params && params.fields !== undefined) {
+      const fields = params.fields;
+      if (!Array.isArray(fields) || fields.length === 0) {
+        throw invalidParams(
+          "type `fields` must be a non-empty array of {ref, text}"
+        );
+      }
+      if (fields.length > MAX_BATCH_FIELDS) {
+        throw invalidParams(
+          `type \`fields\` is capped at ${MAX_BATCH_FIELDS} entries, got ${fields.length}`
+        );
+      }
+      const b = await botPageForRead(botId);
+      const results = [];
+      for (const f of fields) {
+        const ref = f && typeof f.ref === "string" ? f.ref : null;
+        const text = f && typeof f.text === "string" ? f.text : null;
+        if (ref === null || text === null) {
+          results.push({
+            ref,
+            ok: false,
+            error: "each field needs a string `ref` and a string `text`",
+          });
+          continue;
+        }
+        try {
+          const el = await resolveRef(b.page, ref);
+          await fillFieldValue(el, ref, text);
+          results.push({ ref, ok: true });
+        } catch (e) {
+          results.push({
+            ref,
+            ok: false,
+            error: String((e && e.message) || e).slice(0, 300),
+          });
+        }
+      }
+      if (submit) {
+        await b.page.keyboard.press("Enter");
+        await settle(b.page);
+      }
+      b.usedAt = Date.now();
+      const snap = await takeSnapshot(botId, b.page);
+      snap.fields = results;
+      scheduleSave(botId);
+      return snap;
+    }
     const text = params && params.text;
     if (typeof text !== "string") {
       throw invalidParams("type needs a string `text`");
     }
-    const submit = Boolean(params && params.submit);
     const b = await botPageForRead(botId);
     const el = await resolveRef(b.page, params && params.ref);
-    const editable = await el.evaluate((node) => {
-      const tag = node.tagName.toLowerCase();
-      return (
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        node.isContentEditable === true
-      );
-    });
-    if (!editable) {
-      const tag = await el.evaluate((node) => node.tagName.toLowerCase());
-      throw new RpcError(
-        -32005,
-        "BAD_TARGET",
-        `ref "${params.ref}" is a <${tag}>, not an editable field — pick an input/textarea/contenteditable ref from the snapshot`
-      );
-    }
-    try {
-      await el.scrollIntoViewIfNeeded({ timeout: 5000 });
-      // fill() sets the value AND dispatches the input events React /
-      // Vue forms listen for; it works for input, textarea and
-      // contenteditable elements.
-      await el.fill(text, { timeout: 10_000 });
-    } catch (e) {
-      throw internal(`type failed: ${String(e).slice(0, 300)}`);
-    }
+    await fillFieldValue(el, params && params.ref, text);
     if (submit) {
       await b.page.keyboard.press("Enter");
       await settle(b.page);
