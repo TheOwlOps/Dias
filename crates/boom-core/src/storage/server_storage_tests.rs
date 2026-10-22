@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::state::Storage as _;
+use crate::server::state::{GroupMessageMeta, Storage as _};
 
 fn test_store() -> SqliteStorage {
     let dir = std::env::temp_dir().join(format!(
@@ -372,10 +372,10 @@ fn bot_group_crud_via_trait() {
 
     // Messages.
     let m1 = s
-        .add_bot_group_message(&g.id, "", "user", "hello")
+        .add_bot_group_message(&g.id, "", "user", "hello", &GroupMessageMeta::default())
         .expect("message");
     let m2 = s
-        .add_bot_group_message(&g.id, &b2.id, "Two", "hi")
+        .add_bot_group_message(&g.id, &b2.id, "Two", "hi", &GroupMessageMeta::default())
         .expect("message");
     assert_ne!(m1.id, m2.id);
     assert_eq!(m1.bot_name, "user");
@@ -384,7 +384,7 @@ fn bot_group_crud_via_trait() {
     assert_eq!(messages[0].id, m1.id);
     assert_eq!(messages[1].text, "hi");
     assert!(matches!(
-        s.add_bot_group_message("ghost", "", "user", "x"),
+        s.add_bot_group_message("ghost", "", "user", "x", &GroupMessageMeta::default()),
         Err(ApiError::NotFound(_))
     ));
     assert!(s.list_bot_group_messages("ghost").is_empty());
@@ -398,6 +398,37 @@ fn bot_group_crud_via_trait() {
 }
 
 #[test]
+fn bot_group_message_meta_on_returned_message() {
+    // Trait-level contract on this branch: the message returned by
+    // add_bot_group_message carries the (normalized) meta that was
+    // passed in. Durable column persistence + list round-trip land
+    // with the persist-sqlite slice (add/list_messages_with_meta) —
+    // see REPORT-persist-memory.md, "lệch cần integrator xử lý".
+    use crate::server::state::{GroupMessageMeta as Meta, GroupPlanStep as Step};
+    let s = test_storage();
+    let bot = s.create_bot(new_bot_input("One")).expect("create bot");
+    let g = s
+        .create_bot_group("Team", vec![bot.id.clone()])
+        .expect("create group");
+    let meta = Meta {
+        plan: vec![Step {
+            text: "Bước 1".to_string(),
+            status: "done".to_string(),
+        }],
+        thought: Some("nghĩ".to_string()),
+        narration: None,
+        synthesis: true,
+        dm_id: None,
+    };
+    let m = s
+        .add_bot_group_message(&g.id, &bot.id, "One", "Câu tổng hợp", &meta)
+        .expect("message with meta");
+    assert_eq!(m.meta(), meta);
+    assert!(m.synthesis);
+    assert_eq!(m.plan.len(), 1);
+}
+
+#[test]
 fn bot_groups_survive_reopen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("boom.db");
@@ -407,7 +438,7 @@ fn bot_groups_survive_reopen() {
         let g = s
             .create_bot_group("Team", vec![bot.id.clone()])
             .expect("create");
-        s.add_bot_group_message(&g.id, &bot.id, "One", "hello")
+        s.add_bot_group_message(&g.id, &bot.id, "One", "hello", &GroupMessageMeta::default())
             .expect("message");
         (g.id, bot.id)
     };

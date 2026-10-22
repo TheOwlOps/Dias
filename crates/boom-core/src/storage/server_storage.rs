@@ -34,6 +34,7 @@ use crate::server::state::{
     epoch_to_iso, normalize_avatar_color, normalize_avatar_variant, normalize_str_list, now_epoch, now_iso,
     Bot as ApiBot,
     BotGroup as ApiBotGroup, BotGroupMessage as ApiBotGroupMessage, Group as ApiGroup,
+    GroupMessageMeta as ApiGroupMessageMeta,
     MessageReaction as ApiMessageReaction, NewBot as ApiNewBot, PluginMeta as ApiPluginMeta,
     SessionMessage as ApiSessionMessage, SessionSummary as ApiSessionSummary, Storage as ApiStorage, StorageError as ApiError,
 };
@@ -186,6 +187,75 @@ impl SqliteStorage {
     fn next_bot_id(&self) -> String {
         let n = self.next_bot.fetch_add(1, Ordering::Relaxed);
         format!("bot_{}_{}_{}", now_epoch(), std::process::id(), n)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Turn-trace mapping note (persist-design §2.3c, persist-memory slice)
+//
+// The server trait now carries `&GroupMessageMeta`
+// (`crate::server::state::GroupMessageMeta`). The SQLite store's twin
+// type — `crate::storage::GroupMessageMeta` with
+// `BotGroupStore::add_message_with_meta(.., meta: &GroupMessageMeta)
+//   -> Result<GroupMessageRecord>` and
+// `BotGroupStore::list_messages_with_meta(..)
+//   -> Result<Vec<GroupMessageRecord>>` — lands with the persist-sqlite
+// slice (`worker/w2-persist-sqlite @fd7594d`) and does NOT exist on this
+// branch's base (`main @190a48f`), whose store only has the legacy
+// `add_message(..) -> Result<BotGroupMessage>` /
+// `list_messages(..) -> Result<Vec<BotGroupMessage>>`.
+//
+// So on this branch `add_bot_group_message` / `list_bot_group_messages`
+// below keep calling the legacy entry points and re-attach the meta to
+// the returned message in memory via `BotGroupMessage::apply_meta`
+// (write return value is contract-correct; DB persistence of the five
+// columns is the sqlite slice's part). At integration, the two marked
+// call sites swap to `add_message_with_meta` /
+// `list_messages_with_meta` with a field-for-field conversion between
+// the twin metas (they are identical in names/types/serde rules) —
+// exact snippet in REPORT-persist-memory.md, "lệch cần integrator xử
+// lý". Once the twins are unified into one type the conversion is a
+// plain pass-through.
+//
+// INTEGRATION DONE (wave-2, main agent): the swaps below now call the
+// with-meta store entry points via the two converters here.
+// ---------------------------------------------------------------------------
+
+/// Field-for-field conversion between the twin metas (server trait →
+/// SQLite store). The types are identical in names/types/serde rules.
+fn api_meta_to_store_meta(meta: &ApiGroupMessageMeta) -> crate::storage::GroupMessageMeta {
+    crate::storage::GroupMessageMeta {
+        plan: meta
+            .plan
+            .iter()
+            .map(|s| crate::storage::GroupPlanStep {
+                text: s.text.clone(),
+                status: s.status.clone(),
+            })
+            .collect(),
+        thought: meta.thought.clone(),
+        narration: meta.narration.clone(),
+        synthesis: meta.synthesis,
+        dm_id: meta.dm_id.clone(),
+    }
+}
+
+/// Field-for-field conversion between the twin metas (SQLite store →
+/// server trait).
+fn store_meta_to_api(meta: &crate::storage::GroupMessageMeta) -> ApiGroupMessageMeta {
+    ApiGroupMessageMeta {
+        plan: meta
+            .plan
+            .iter()
+            .map(|s| crate::server::state::GroupPlanStep {
+                text: s.text.clone(),
+                status: s.status.clone(),
+            })
+            .collect(),
+        thought: meta.thought.clone(),
+        narration: meta.narration.clone(),
+        synthesis: meta.synthesis,
+        dm_id: meta.dm_id.clone(),
     }
 }
 
@@ -593,6 +663,7 @@ impl ApiStorage for SqliteStorage {
         bot_id: &str,
         bot_name: &str,
         text: &str,
+        meta: &ApiGroupMessageMeta,
     ) -> Result<ApiBotGroupMessage, ApiError> {
         if self
             .db
@@ -605,14 +676,37 @@ impl ApiStorage for SqliteStorage {
                 "bot group not found: '{group_id}'"
             )));
         }
-        self.db
+        // Wired at wave-2 integration: persist through the with-meta
+        // store entry point so the five trace columns land in SQLite;
+        // apply_meta on the way out is a no-op safeguard (the store
+        // already folded the same meta into the message's flat fields).
+        let record = self
+            .db
             .bot_groups()
-            .add_message(group_id, bot_id, bot_name, text)
-            .map_err(api_error)
+            .add_message_with_meta(group_id, bot_id, bot_name, text, &api_meta_to_store_meta(meta))
+            .map_err(api_error)?;
+        let mut msg = record.message;
+        msg.apply_meta(&store_meta_to_api(&record.meta));
+        Ok(msg)
     }
 
     fn list_bot_group_messages(&self, group_id: &str) -> Vec<ApiBotGroupMessage> {
-        self.db.bot_groups().list_messages(group_id).unwrap_or_default()
+        // Wired at wave-2 integration: read records with their traces
+        // and fold each record's meta into its message's flat fields.
+        self.db
+            .bot_groups()
+            .list_messages_with_meta(group_id)
+            .map(|records| {
+                records
+                    .into_iter()
+                    .map(|record| {
+                        let mut msg = record.message;
+                        msg.apply_meta(&store_meta_to_api(&record.meta));
+                        msg
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn toggle_group_message_reaction(

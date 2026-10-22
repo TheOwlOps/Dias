@@ -50,7 +50,8 @@ pub use file_providers::FileProviderRegistry;
 pub use state::{
     channel_credential_hint, epoch_to_iso, normalize_str_list, now_epoch, now_iso, parse_ts_iso,
     split_marketplace_id, AppState, AutoReplyBinding, Bot, BotGroup, BotGroupMessage, BotTools, BoxFuture, ChannelConnectInfo,
-    ChannelError, ChannelInfo, ChannelRegistry, DagNode, Group, Harness, LogEntry,
+    ChannelError, ChannelInfo, ChannelRegistry, DagNode, Group, GroupMessageMeta, GroupPlanStep,
+    Harness, LogEntry,
     MarketplaceError, NewBot, OllamaStatus, PluginMeta, ProviderConfig, ProviderConfigError,
     ProviderMeta, ProviderRegistry, SessionSummary, Storage, StorageError, ToolInfo, ToolRegistry, TurnError,
     TurnRequest, TurnResult, UpdateInfo, Updater, ZaloLoginError, ZaloPersonal,

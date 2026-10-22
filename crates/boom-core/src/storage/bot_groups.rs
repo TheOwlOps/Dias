@@ -67,6 +67,18 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Convert store plan steps to the API message's step type (the two
+/// `GroupPlanStep`s are shape-identical twins, one per layer).
+fn to_api_plan(steps: &[GroupPlanStep]) -> Vec<crate::server::state::GroupPlanStep> {
+    steps
+        .iter()
+        .map(|s| crate::server::state::GroupPlanStep {
+            text: s.text.clone(),
+            status: s.status.clone(),
+        })
+        .collect()
+}
+
 /// Coerce a plan-step status to the locked `update_plan` enum
 /// (persist-design §1.1): anything outside
 /// `pending | in_progress | blocked | done` becomes `pending` — the same
@@ -249,6 +261,11 @@ impl<'a> BotGroupStore<'a> {
                 text,
                 created_at: row.get(5)?,
                 reactions: Vec::new(),
+                plan: to_api_plan(&plan),
+                thought: thought.clone(),
+                narration: narration.clone(),
+                synthesis,
+                dm_id: dm_id.clone(),
             },
             meta: GroupMessageMeta {
                 plan,
@@ -502,6 +519,11 @@ impl<'a> BotGroupStore<'a> {
                             text: text.to_string(),
                             created_at,
                             reactions: Vec::new(),
+                            plan: to_api_plan(&meta.plan),
+                            thought: meta.thought.clone(),
+                            narration: meta.narration.clone(),
+                            synthesis: meta.synthesis,
+                            dm_id: meta.dm_id.clone(),
                         },
                         meta: meta.clone(),
                     })
