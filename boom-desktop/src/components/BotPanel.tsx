@@ -6,10 +6,11 @@
  * no Settings modal trip needed.
  */
 import { useEffect, useState } from "react";
-import { X, Settings2, Wrench, Radio, Check } from "lucide-react";
+import { X, Settings2, Wrench, Radio, Check, Share2 } from "lucide-react";
 import type { Bot } from "../lib/types";
 import { updateBot, API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BotAvatar } from "./BotAvatar";
 import { AvatarPicker } from "./AvatarPicker";
 import { BOT_AVATAR_COLORS, botColor } from "./BotAvatar";
@@ -39,6 +40,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
   const [providers, setProviders] = useState<Array<{ id: string; name: string; models: string[]; saved_model?: string | null }>>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/providers`)
@@ -279,16 +281,32 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            className="botpanel-edit-btn"
-            onClick={startEdit}
-          >
-            <Settings2 size={15} aria-hidden="true" />
-            {t("bot.edit")}
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              className="botpanel-edit-btn"
+              onClick={() => setShareOpen(true)}
+            >
+              <Share2 size={15} aria-hidden="true" />
+              {t("marketplace.share.button")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-edit-btn"
+              onClick={startEdit}
+            >
+              <Settings2 size={15} aria-hidden="true" />
+              {t("bot.edit")}
+            </button>
+          </div>
         )}
       </div>
+
+      <ShareTemplateDialog
+        bot={bot}
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+      />
     </aside>
   );
 }
