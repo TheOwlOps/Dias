@@ -151,6 +151,254 @@ pub async fn list_bot_templates() -> Json<Value> {
     Json(json!({ "templates": BOT_TEMPLATES, "count": BOT_TEMPLATES.len() }))
 }
 
+// ---------------------------------------------------------------------------
+// User-published templates: publish (secret-stripped snapshot) + use
+// (independent copy + install count).
+//
+// Publish snapshots ONLY whitelisted Bot fields — it never reads bot
+// memory facts ($BOOM_HOME/bot_memory.json), chat history, or any
+// channel/connector token files. Secret-bearing fields are stripped
+// by construction: they are simply never copied into UserBotTemplate.
+// ---------------------------------------------------------------------------
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+
+use super::bot_template_store::UserBotTemplate;
+use crate::server::state::{AppState, Bot, NewBot};
+use crate::server::{ApiError, JsonBody, StorageError};
+
+fn slugify_template_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true; // suppress a leading '-'
+    for ch in name.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                slug.push(lc);
+            }
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "template".to_string()
+    } else {
+        slug
+    }
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn opt_trimmed(
+    body: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let t = s.trim().to_string();
+            if t.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(t))
+            }
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{key} must be a string"))),
+    }
+}
+
+/// Pure snapshot of a bot into a user template. Whitelist ONLY:
+/// `name` (passed in, already resolved), `description` (= bot.description),
+/// `instructions` (= bot.system_prompt), `avatar_variant`,
+/// `avatar_color`, `allowed_tools`, `skill_names`, plus the
+/// caller-supplied `author` / `category` / `key` / `created_at`.
+/// Stripped by construction (never copied): `channel_bindings`,
+/// `provider_id`, `model`, `denied_tools`, `avatar_emoji` — and this
+/// function never reads memory facts, chat history or token files.
+pub fn snapshot_template(
+    bot: &Bot,
+    name: String,
+    category: String,
+    author: String,
+    key: String,
+    created_at: String,
+) -> UserBotTemplate {
+    UserBotTemplate {
+        key,
+        name,
+        description: bot.description.clone(),
+        instructions: bot.system_prompt.clone(),
+        avatar_variant: bot
+            .avatar_variant
+            .clone()
+            .unwrap_or_else(|| "blob".to_string()),
+        avatar_color: bot
+            .avatar_color
+            .clone()
+            .unwrap_or_else(|| "#6b7280".to_string()),
+        allowed_tools: bot.allowed_tools.clone(),
+        skill_names: bot.skill_names.clone(),
+        author,
+        category,
+        created_at,
+    }
+}
+
+/// JSON view of a user template (same shape as builtin template views,
+/// plus `instructions` mirroring `system_prompt`, `source: "user"`
+/// and the live `install_count`).
+pub fn user_template_view(template: &UserBotTemplate, install_count: u64) -> Value {
+    json!({
+        "key": template.key,
+        "name": template.name,
+        "description": template.description,
+        "system_prompt": template.instructions,
+        "instructions": template.instructions,
+        "avatar_variant": template.avatar_variant,
+        "avatar_color": template.avatar_color,
+        "allowed_tools": template.allowed_tools,
+        "skill_names": template.skill_names,
+        "author": template.author,
+        "category": template.category,
+        "featured": false,
+        "install_count": install_count,
+        "source": "user",
+    })
+}
+
+/// A resolved template recipe, unified over builtin and user templates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateRecipe {
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub avatar_variant: String,
+    pub avatar_color: String,
+    pub allowed_tools: Vec<String>,
+    pub skill_names: Vec<String>,
+}
+
+/// Resolve a template key to its recipe: builtin `BOT_TEMPLATES`
+/// first, then user-published templates; `None` when unknown.
+pub fn resolve_recipe(key: &str) -> Option<TemplateRecipe> {
+    if let Some(t) = BOT_TEMPLATES.iter().find(|t| t.key == key) {
+        return Some(TemplateRecipe {
+            name: t.name.to_string(),
+            description: t.description.to_string(),
+            system_prompt: t.system_prompt.to_string(),
+            avatar_variant: t.avatar_variant.to_string(),
+            avatar_color: t.avatar_color.to_string(),
+            allowed_tools: t.allowed_tools.iter().map(|s| s.to_string()).collect(),
+            skill_names: t.skill_names.iter().map(|s| s.to_string()).collect(),
+        });
+    }
+    let t = super::bot_template_store::find_user_template(key)?;
+    Some(TemplateRecipe {
+        name: t.name,
+        description: t.description,
+        system_prompt: t.instructions,
+        avatar_variant: t.avatar_variant,
+        avatar_color: t.avatar_color,
+        allowed_tools: t.allowed_tools,
+        skill_names: t.skill_names,
+    })
+}
+
+fn template_storage_error(e: StorageError) -> ApiError {
+    match e {
+        StorageError::NotFound(msg) => ApiError::not_found(msg),
+        StorageError::Invalid(msg) => ApiError::bad_request(msg),
+        StorageError::Internal(_) => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to create bot",
+        ),
+    }
+}
+
+/// `POST /api/bot-templates/publish` — snapshot a bot into a template.
+/// Body: `{bot_id: string (required), name?, category?, author?}`.
+/// Responds 201 `{ok: true, template: <view>}`.
+pub async fn publish_bot_template(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let bot_id = match body.get("bot_id").and_then(|v| v.as_str()) {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => return Err(ApiError::bad_request("bot_id is required")),
+    };
+    let bot = state
+        .storage
+        .get_bot(&bot_id)
+        .ok_or_else(|| ApiError::not_found(format!("bot not found: '{bot_id}'")))?;
+    let name = match opt_trimmed(&body, "name")? {
+        Some(n) => n,
+        None => bot.name.trim().to_string(),
+    };
+    if name.is_empty() {
+        return Err(ApiError::bad_request("name is required"));
+    }
+    let category = opt_trimmed(&body, "category")?.unwrap_or_else(|| "Personal".to_string());
+    let author = opt_trimmed(&body, "author")?.unwrap_or_else(|| "You".to_string());
+    let millis = now_millis();
+    let key = format!("user-{}-{}", slugify_template_name(&name), millis);
+    let created_at = millis.to_string();
+    let template = snapshot_template(&bot, name, category, author, key, created_at);
+    super::bot_template_store::add_user_template(template.clone()).map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to publish template: {e}"),
+        )
+    })?;
+    let view = user_template_view(&template, 0);
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "template": view }))))
+}
+
+/// `POST /api/bot-templates/{key}/use` — create an independent bot
+/// copy from a builtin or user template and bump its install count.
+/// Responds 201 `{ok: true, bot, template_key, install_count}`.
+pub async fn use_bot_template(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let recipe = resolve_recipe(&key)
+        .ok_or_else(|| ApiError::not_found(format!("template not found: '{key}'")))?;
+    let bot = state
+        .storage
+        .create_bot(NewBot {
+            name: recipe.name,
+            description: recipe.description,
+            system_prompt: recipe.system_prompt,
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: Some(recipe.avatar_variant),
+            avatar_color: Some(recipe.avatar_color),
+            allowed_tools: Some(recipe.allowed_tools),
+            denied_tools: Some(vec![]),
+            channel_bindings: Some(vec![]),
+            skill_names: recipe.skill_names,
+            provider_id: None,
+            model: None,
+        })
+        .map_err(template_storage_error)?;
+    let install_count = super::bot_template_store::bump_install(&key);
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "bot": bot,
+            "template_key": key,
+            "install_count": install_count,
+        })),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +522,367 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod publish_use_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// RAII guard: point `$BOOM_HOME` at a fresh temp dir (restored
+    /// on drop), serialized through the process-global env lock —
+    /// same pattern as the bots.rs route tests. This makes the
+    /// file-backed template store + memory store safe to exercise
+    /// at handler level without ever touching the real dev home.
+    struct TempHome {
+        _guard: tokio::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        prev: Option<String>,
+    }
+
+    impl TempHome {
+        async fn set() -> Self {
+            let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let prev = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self {
+                _guard: guard,
+                _dir: dir,
+                prev,
+            }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    fn test_state() -> AppState {
+        AppState {
+            harness: Arc::new(crate::server::defaults::NoHarness),
+            tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
+            providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
+            storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
+            updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
+            zalo: Arc::new(crate::server::defaults::NoZalo),
+            channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+            version: "test".to_string(),
+            start: std::time::Instant::now(),
+            skills_dir: None,
+            log: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            turn: Arc::new(crate::server::state::TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18081,
+            instance_id: "test-instance".to_string(),
+            mcp: crate::tools::mcp::McpManager::new(),
+        }
+    }
+
+    fn body_map(pairs: &[(&str, Value)]) -> JsonBody {
+        let mut map = serde_json::Map::new();
+        for (k, v) in pairs {
+            map.insert((*k).to_string(), v.clone());
+        }
+        JsonBody(map)
+    }
+
+    fn secret_bot(state: &AppState) -> Bot {
+        state
+            .storage
+            .create_bot(NewBot {
+                name: "SecretBot".to_string(),
+                description: "A helpful bot".to_string(),
+                system_prompt: "You are SecretBot. Do helpful things.".to_string(),
+                avatar_emoji: "🔐".to_string(),
+                avatar_variant: Some("star".to_string()),
+                avatar_color: Some("#123456".to_string()),
+                allowed_tools: Some(vec!["web_search".to_string()]),
+                denied_tools: Some(vec!["shell_run".to_string()]),
+                channel_bindings: Some(vec!["chan-secret-binding-123".to_string()]),
+                skill_names: vec!["git-workflow".to_string()],
+                provider_id: Some("provider-secret-xyz".to_string()),
+                model: Some("model-secret".to_string()),
+            })
+            .unwrap()
+    }
+
+    const FORBIDDEN_KEYS: [&str; 8] = [
+        "channel_bindings",
+        "provider_id",
+        "model",
+        "denied_tools",
+        "avatar_emoji",
+        "memory",
+        "facts",
+        "chat_history",
+    ];
+
+    fn assert_no_forbidden_keys(value: &Value) {
+        let obj = value.as_object().expect("expected a JSON object");
+        for key in FORBIDDEN_KEYS {
+            assert!(!obj.contains_key(key), "forbidden key '{key}' present in {value}");
+        }
+    }
+
+    // (a) SECRET-STRIPPING — handler + pure snapshot level.
+    // A memory fact planted for the bot must never leak into the
+    // published template, and neither must bindings/provider/model.
+    #[tokio::test]
+    async fn publish_strips_secrets_memory_and_bindings() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        let bot = secret_bot(&state);
+        // Plant a memory fact containing a unique secret, via the
+        // same on-disk memory store the bots.rs memory endpoints
+        // read (facts_for -> $BOOM_HOME/bot_memory.json).
+        let memory_path = crate::server::state::boom_home_dir().join("bot_memory.json");
+        crate::tools::memory::add_fact_at(&memory_path, &bot.id, "PLANTED-SECRET-7f3a")
+            .unwrap();
+        let facts = crate::tools::memory::facts_for(&bot.id);
+        assert!(
+            facts.iter().any(|f| f.text.contains("PLANTED-SECRET-7f3a")),
+            "planted fact must be readable via facts_for, got {facts:?}"
+        );
+
+        // Pure snapshot level.
+        let template = snapshot_template(
+            &bot,
+            bot.name.clone(),
+            "Personal".to_string(),
+            "You".to_string(),
+            "user-test-123".to_string(),
+            "123456".to_string(),
+        );
+        assert_eq!(template.instructions, bot.system_prompt);
+        assert_eq!(template.description, "A helpful bot");
+        assert_eq!(template.avatar_variant, "star");
+        assert_eq!(template.avatar_color, "#123456");
+        assert_eq!(template.allowed_tools, vec!["web_search".to_string()]);
+        assert_eq!(template.skill_names, vec!["git-workflow".to_string()]);
+        let template_json = serde_json::to_value(&template).unwrap();
+        assert_no_forbidden_keys(&template_json);
+        let template_str = serde_json::to_string(&template).unwrap();
+        let view = user_template_view(&template, 0);
+        assert_no_forbidden_keys(&view);
+        let view_str = serde_json::to_string(&view).unwrap();
+        for blob in [&template_str, &view_str] {
+            assert!(!blob.contains("PLANTED-SECRET-7f3a"), "secret leaked: {blob}");
+            assert!(!blob.contains("chan-secret-binding-123"), "binding leaked: {blob}");
+            assert!(!blob.contains("provider-secret-xyz"), "provider leaked: {blob}");
+            assert!(!blob.contains("model-secret"), "model leaked: {blob}");
+            assert!(blob.contains("You are SecretBot"), "instructions missing: {blob}");
+        }
+        assert_eq!(view["system_prompt"], json!("You are SecretBot. Do helpful things."));
+        assert_eq!(view["instructions"], view["system_prompt"]);
+        assert_eq!(view["source"], json!("user"));
+        assert_eq!(view["featured"], json!(false));
+        assert_eq!(view["install_count"], json!(0));
+
+        // Handler level: the persisted + returned template is clean too.
+        let (status, Json(body)) = publish_bot_template(
+            State(state.clone()),
+            body_map(&[("bot_id", json!(bot.id))]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["ok"], json!(true));
+        let published = &body["template"];
+        assert_no_forbidden_keys(published);
+        let published_str = serde_json::to_string(published).unwrap();
+        assert!(!published_str.contains("PLANTED-SECRET-7f3a"));
+        assert!(!published_str.contains("chan-secret-binding-123"));
+        assert_eq!(published["name"], json!("SecretBot"));
+        assert_eq!(published["category"], json!("Personal"));
+        assert_eq!(published["author"], json!("You"));
+        let key = published["key"].as_str().unwrap().to_string();
+        assert!(key.starts_with("user-secretbot-"), "key: {key}");
+        // Persisted in the store, still clean, resolvable as a recipe.
+        let stored = super::super::bot_template_store::find_user_template(&key)
+            .expect("published template must be stored");
+        assert_eq!(stored.instructions, bot.system_prompt);
+        assert!(resolve_recipe(&key).is_some());
+    }
+
+    #[tokio::test]
+    async fn publish_applies_name_category_author_overrides() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        let bot = secret_bot(&state);
+        let (status, Json(body)) = publish_bot_template(
+            State(state.clone()),
+            body_map(&[
+                ("bot_id", json!(bot.id)),
+                ("name", json!("  My Cool Bot!  ")),
+                ("category", json!(" Work ")),
+                ("author", json!(" Son ")),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let t = &body["template"];
+        assert_eq!(t["name"], json!("My Cool Bot!"));
+        assert_eq!(t["category"], json!("Work"));
+        assert_eq!(t["author"], json!("Son"));
+        let key = t["key"].as_str().unwrap();
+        assert!(key.starts_with("user-my-cool-bot-"), "key: {key}");
+    }
+
+    // (b)+(d) Use creates an independent copy; install count 0->1->2
+    // via the use handler itself (store writes land in the temp home).
+    #[tokio::test]
+    async fn use_builtin_creates_independent_copy_and_bumps_count() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        assert_eq!(super::super::bot_template_store::install_count("coder"), 0);
+
+        let (status, Json(body1)) =
+            use_bot_template(State(state.clone()), Path("coder".to_string()))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body1["template_key"], json!("coder"));
+        assert_eq!(body1["install_count"], json!(1));
+        let bot1 = &body1["bot"];
+        let id1 = bot1["id"].as_str().unwrap().to_string();
+        assert!(!id1.is_empty());
+        assert_eq!(bot1["name"], json!("Coder"));
+        assert_eq!(bot1["channel_bindings"], json!([]));
+        assert_eq!(bot1["provider_id"], Value::Null);
+        assert_eq!(bot1["model"], Value::Null);
+        // The stored copy is independent and equally clean.
+        let stored1 = state.storage.get_bot(&id1).expect("copy must be stored");
+        assert!(stored1.channel_bindings.is_empty());
+        assert!(stored1.provider_id.is_none());
+        assert!(stored1.model.is_none());
+        assert_eq!(stored1.system_prompt, BOT_TEMPLATES[0].system_prompt);
+
+        let (_s2, Json(body2)) =
+            use_bot_template(State(state.clone()), Path("coder".to_string()))
+                .await
+                .unwrap();
+        assert_eq!(body2["install_count"], json!(2));
+        let id2 = body2["bot"]["id"].as_str().unwrap().to_string();
+        assert_ne!(id1, id2, "each use must create a NEW bot");
+        assert_eq!(super::super::bot_template_store::install_count("coder"), 2);
+    }
+
+    #[tokio::test]
+    async fn use_user_template_creates_copy() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        super::super::bot_template_store::add_user_template(UserBotTemplate {
+            key: "user-custom-999".to_string(),
+            name: "Custom".to_string(),
+            description: "Custom desc".to_string(),
+            instructions: "You are Custom.".to_string(),
+            avatar_variant: "gem".to_string(),
+            avatar_color: "#a855f7".to_string(),
+            allowed_tools: vec!["web_search".to_string()],
+            skill_names: vec![],
+            author: "You".to_string(),
+            category: "Personal".to_string(),
+            created_at: "999".to_string(),
+        })
+        .unwrap();
+        let recipe = resolve_recipe("user-custom-999").expect("user recipe resolves");
+        assert_eq!(recipe.system_prompt, "You are Custom.");
+        let (status, Json(body)) = use_bot_template(
+            State(state.clone()),
+            Path("user-custom-999".to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["bot"]["name"], json!("Custom"));
+        assert_eq!(body["bot"]["system_prompt"], json!("You are Custom."));
+        assert_eq!(body["bot"]["channel_bindings"], json!([]));
+        assert_eq!(body["install_count"], json!(1));
+    }
+
+    // (c) Unknown bot / unknown template errors — handler level.
+    #[tokio::test]
+    async fn publish_unknown_bot_is_404_and_missing_bot_id_is_400() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        let err = publish_bot_template(
+            State(state.clone()),
+            body_map(&[("bot_id", json!("no-such-bot"))]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+        assert!(err.message().contains("bot not found"), "msg: {}", err.message());
+
+        let err = publish_bot_template(State(state.clone()), body_map(&[]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn use_unknown_template_is_404() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        assert!(resolve_recipe("does-not-exist-xyz").is_none());
+        // Builtin resolution needs no store file at all.
+        let recipe = resolve_recipe("researcher").expect("builtin resolves");
+        assert_eq!(recipe.name, "Researcher");
+        let err = use_bot_template(
+            State(state.clone()),
+            Path("does-not-exist-xyz".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+        assert!(err.message().contains("template not found"));
+    }
+
+    #[test]
+    fn slugify_handles_edge_cases() {
+        assert_eq!(slugify_template_name("My Cool Bot!"), "my-cool-bot");
+        assert_eq!(slugify_template_name("  --Hello--  "), "hello");
+        assert_eq!(slugify_template_name("!!!"), "template");
+        assert_eq!(slugify_template_name(""), "template");
+    }
+
+    #[test]
+    fn snapshot_defaults_avatar_when_unset() {
+        let bot = Bot {
+            id: "bot_x".to_string(),
+            name: "Plain".to_string(),
+            description: String::new(),
+            system_prompt: "prompt".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: vec![],
+            denied_tools: vec!["shell_run".to_string()],
+            channel_bindings: vec!["chan-1".to_string()],
+            skill_names: vec![],
+            provider_id: Some("p".to_string()),
+            model: Some("m".to_string()),
+            created_at: "t".to_string(),
+            updated_at: "t".to_string(),
+            is_active: true,
+        };
+        let t = snapshot_template(
+            &bot,
+            "Plain".to_string(),
+            "Personal".to_string(),
+            "You".to_string(),
+            "user-plain-1".to_string(),
+            "1".to_string(),
+        );
+        assert_eq!(t.avatar_variant, "blob");
+        assert_eq!(t.avatar_color, "#6b7280");
     }
 }
