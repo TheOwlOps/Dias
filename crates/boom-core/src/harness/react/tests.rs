@@ -826,6 +826,36 @@ async fn subagent_context_isolated_from_parent() {
 }
 
 #[tokio::test]
+async fn subagent_deliverable_reaches_child_prompt() {
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc(
+                "c1",
+                "spawn_subagent",
+                json!({"task": "Count the files in src", "deliverable": "a single integer count"}),
+            )],
+        ),
+        resp("subagent counted them", vec![]),
+        resp("Done.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[]),
+        vec![schema("spawn_subagent")],
+    );
+    let r = h.run_turn("please delegate this").await.unwrap();
+    assert!(r.success);
+    // The child turn's prompt carries the deliverable framing.
+    let seen = llm.all_text_seen();
+    assert!(
+        seen.contains("Deliverable: a single integer count"),
+        "child prompt must carry the deliverable, seen: {seen}"
+    );
+    assert!(seen.contains("closing report's summary must address this deliverable"));
+}
+
+#[tokio::test]
 async fn subagent_vague_task_refused() {
     let llm = RecordingLlm::new(vec![
         resp(
@@ -1052,8 +1082,16 @@ async fn subagent_summary_truncated() {
     let r = h.run_turn("go").await.unwrap();
     assert!(r.success);
     let obs = r.steps[0].observation.as_deref().unwrap_or("");
-    assert!(obs.contains("truncated"), "long summary should be truncated");
-    assert!(obs.chars().count() <= subagent::MAX_SUMMARY_CHARS + 120);
+    // The observation is the result contract: no report block was
+    // produced, so the raw text lands in `summary`, capped as before.
+    let report: serde_json::Value =
+        serde_json::from_str(obs).expect("spawn observation is the contract JSON");
+    assert_eq!(report["status"], "unstructured");
+    let summary = report["summary"].as_str().unwrap();
+    assert!(summary.contains("truncated"), "long summary should be truncated");
+    assert!(summary.chars().count() <= subagent::MAX_SUMMARY_CHARS + 60);
+    // The whole envelope stays bounded (summary + fixed contract chrome).
+    assert!(obs.chars().count() <= subagent::MAX_SUMMARY_CHARS + 400);
 }
 
 // -- microcompaction ---------------------------------------------------

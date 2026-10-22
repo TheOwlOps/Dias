@@ -2,11 +2,18 @@
 //! turn with isolated context (Claude Code's Agent-tool pattern).
 //!
 //! The parent turn calls `spawn_subagent` with a concrete `task` plus
-//! optional `context`. The subagent runs a brand-new [`crate::harness::react::ReActLoop`]:
+//! optional `context` and an optional `deliverable` (the concrete output
+//! expected). The subagent runs a brand-new [`crate::harness::react::ReActLoop`]:
 //! it sees ONLY the task and the context — never the parent's history,
-//! tool results, or system prompt. When it finishes, only a short summary
-//! (~2000 chars) returns to the parent; every intermediate tool call and
-//! observation stays inside the subagent's context.
+//! tool results, or system prompt. When it finishes, the parent receives
+//! a structured RESULT CONTRACT (see [`SubagentReport`]): `{status,
+//! summary, evidence: [{claim, verified}], errors}` — never the raw
+//! transcript; every intermediate tool call and observation stays
+//! inside the subagent's context. Evidence claims that are local file
+//! paths are checked against the disk at assembly time (`verified`
+//! true/false); all other claims stay `verified: null` (unchecked).
+//! The contract is still model-REPORTED — the harness verifies only
+//! path existence, not the truth of the summary.
 //!
 //! Anti-stupidity guards (a confused parent must not fork-bomb the model):
 //! - max depth 2 — deeper `spawn_subagent` calls are refused, and the tool
@@ -47,8 +54,11 @@ pub const SUBAGENT_MAX_TURNS: usize = 6;
 pub const MIN_TASK_CHARS: usize = 10;
 /// The parent must distill background, not dump its whole context.
 pub const MAX_CONTEXT_CHARS: usize = 2000;
-/// What comes back to the parent: a short summary, never the raw log.
+/// Cap on the report's `summary` field (and on the raw text carried by
+/// an unstructured fallback): a short summary, never the raw log.
 pub const MAX_SUMMARY_CHARS: usize = 2000;
+/// Cap on the optional `deliverable` brief field.
+pub const MAX_DELIVERABLE_CHARS: usize = 1000;
 
 /// Vague task phrases that get rejected. The parent must describe WHAT the
 /// subagent should do, not just ask for help. Checked case-insensitively
@@ -115,7 +125,8 @@ pub fn validate_subagent_request(
 }
 
 /// System prompt for a subagent turn: narrow, no chit-chat, report back
-/// concisely. The subagent never talks to the user — only to its parent.
+/// through the closing-report contract. The subagent never talks to
+/// the user — only to its parent.
 pub fn subagent_system_prompt() -> String {
     "You are a SUBAGENT — a focused worker spawned by another agent to do ONE concrete task.\n\
      Rules:\n\
@@ -124,30 +135,386 @@ pub fn subagent_system_prompt() -> String {
      and background context are everything you know. If something is missing, say so \
      instead of guessing wildly.\n\
      3. Work efficiently: use tools, verify your result, then stop.\n\
-     4. Your final message is a CONCISE SUMMARY for the parent agent (what you did, \
-     key results, file paths changed, any errors). No greetings, no fluff.\n\
-     5. Reply in the same language as the task."
+     4. End your final message with a CLOSING REPORT in exactly this form: at most a \
+     short prose line, then a fenced ```json block:\n\
+     {\"status\": \"completed\" | \"partial\" | \"failed\", \"summary\": \"<what you did, \
+     key results, and how the deliverable was met>\", \"evidence\": [\"<one checkable \
+     claim per entry>\"], \"errors\": [\"<anything that went wrong>\"]}\n\
+     The parent reads ONLY this block — make the summary self-contained. No greetings, \
+     no fluff.\n\
+     5. Evidence entries must be individually verifiable: a bare file path for each \
+     file you created or changed, a URL for each page you fetched, a concrete value \
+     for each result you computed. The harness checks path claims against the disk — \
+     a claimed path that does not exist marks your report as unverified, so only \
+     claim what is real. If the task states a deliverable, the summary must say how \
+     the outcome meets it (or why it does not).\n\
+     6. Reply in the same language as the task."
         .to_string()
 }
 
-/// Build the summary returned to the parent: the subagent's final answer,
-/// truncated to [`MAX_SUMMARY_CHARS`] with a clear notice. A failed turn
-/// keeps its error so the parent knows what went wrong.
-pub fn summarize_subagent_result(final_answer: &str, success: bool, timed_out: bool) -> String {
-    let mut summary = if timed_out {
-        format!(
-            "[subagent timed out after {SUBAGENT_TIMEOUT_SECS}s — partial work may exist] {final_answer}"
-        )
-    } else if success {
-        final_answer.to_string()
-    } else {
-        format!("[subagent turn failed] {final_answer}")
-    };
-    if summary.chars().count() > MAX_SUMMARY_CHARS {
-        let truncated: String = summary.chars().take(MAX_SUMMARY_CHARS).collect();
-        summary = format!("{truncated}\n…[summary truncated to {MAX_SUMMARY_CHARS} chars]");
+/// Normalize the optional `deliverable` brief field: blank → `None`,
+/// over-long → truncated to [`MAX_DELIVERABLE_CHARS`] with a marker.
+pub fn normalize_deliverable(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    summary
+    if trimmed.chars().count() > MAX_DELIVERABLE_CHARS {
+        let head: String = trimmed.chars().take(MAX_DELIVERABLE_CHARS).collect();
+        Some(format!("{head}…"))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Result contract
+//
+// The subagent's closing instruction (see `subagent_system_prompt`)
+// asks it to end with a fenced JSON report. The harness extracts the
+// LAST well-formed report block from the final answer and hands the
+// parent a structured object:
+//
+//   { "status": "completed" | "partial" | "failed" | "unstructured",
+//     "summary": string,
+//     "evidence": [{ "claim": string, "verified": true | false | null }],
+//     "errors": [string] }
+//
+// Fallbacks are honest by construction:
+// - no block / malformed block → status "unstructured", summary = the
+//   raw final text (capped like the old free-text summary), evidence
+//   empty, and an `errors` entry saying no structured report was
+//   produced, so the parent knows the summary is unverified prose;
+// - a harness-known failure (turn error / timeout / unsuccessful
+//   turn) OVERRIDES the model's self-reported status to "failed" and
+//   prepends the harness's own error note — the model cannot grade
+//   its own failed run as "completed";
+// - evidence verification is existence-only: claims that resolve to
+//   a local path get `verified` from the filesystem; everything else
+//   is `null` (unchecked), never silently "true".
+// ---------------------------------------------------------------------------
+
+/// Most evidence entries kept from a closing report.
+pub const MAX_EVIDENCE_ITEMS: usize = 10;
+/// Cap on one evidence claim's length (chars).
+pub const MAX_EVIDENCE_CLAIM_CHARS: usize = 300;
+/// Most error entries kept from a closing report.
+pub const MAX_REPORT_ERRORS: usize = 10;
+/// Cap on one error entry's length (chars).
+pub const MAX_REPORT_ERROR_CHARS: usize = 500;
+
+/// The `errors` entry added when the subagent produced no parseable
+/// closing report: the summary that follows is raw prose the parent
+/// must treat as unverified.
+const NO_REPORT_NOTE: &str = "no structured report — raw summary passed through unverified";
+
+/// Outcome status of a subagent run, as reported to the parent.
+/// The first three are model-reported (subject to the harness
+/// failure override); `Unstructured` is harness-assigned when no
+/// valid closing report was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportStatus {
+    Completed,
+    Partial,
+    Failed,
+    Unstructured,
+}
+
+impl ReportStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReportStatus::Completed => "completed",
+            ReportStatus::Partial => "partial",
+            ReportStatus::Failed => "failed",
+            ReportStatus::Unstructured => "unstructured",
+        }
+    }
+
+    /// Parse a MODEL-reported status. `unstructured` is harness-only
+    /// and deliberately not accepted from a report block.
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "completed" => Some(ReportStatus::Completed),
+            "partial" => Some(ReportStatus::Partial),
+            "failed" => Some(ReportStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// One evidence claim from the closing report, annotated by the
+/// harness: `verified` is `Some(true/false)` only when the claim
+/// resolved to a local path whose existence was actually checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceCheck {
+    pub claim: String,
+    pub verified: Option<bool>,
+}
+
+/// The structured result of one subagent run — the ONLY thing a
+/// parent ever receives from a finished subagent (sync or background).
+#[derive(Debug, Clone)]
+pub struct SubagentReport {
+    pub status: ReportStatus,
+    pub summary: String,
+    pub evidence: Vec<EvidenceCheck>,
+    pub errors: Vec<String>,
+}
+
+impl SubagentReport {
+    /// The wire shape handed to the parent (and stored in job results).
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "status": self.status.as_str(),
+            "summary": self.summary,
+            "evidence": self.evidence.iter().map(|e| serde_json::json!({
+                "claim": e.claim,
+                "verified": e.verified,
+            })).collect::<Vec<_>>(),
+            "errors": self.errors,
+        })
+    }
+
+    /// The report as the JSON string a tool observation carries.
+    pub fn to_wire(&self) -> String {
+        self.to_json().to_string()
+    }
+
+    /// Whether the parent tool call should be flagged as an error:
+    /// exactly when the run (per contract, after harness overrides)
+    /// failed. Mirrors the old semantics — an unsuccessful or
+    /// timed-out turn is an error — extended so a model-reported
+    /// "failed" also counts.
+    pub fn is_error(&self) -> bool {
+        self.status == ReportStatus::Failed
+    }
+}
+
+/// Truncate `text` to `max` chars, appending `notice` when cut.
+fn truncate_with_notice(text: &str, max: usize, notice: &str) -> String {
+    if text.chars().count() > max {
+        let head: String = text.chars().take(max).collect();
+        format!("{head}{notice}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// The report's `summary` field cap (the same cap the old free-text
+/// summary had, notice included).
+fn cap_summary(text: &str) -> String {
+    truncate_with_notice(
+        text,
+        MAX_SUMMARY_CHARS,
+        &format!("\n…[summary truncated to {MAX_SUMMARY_CHARS} chars]"),
+    )
+}
+
+/// Contents of every fenced (```) block in `text`, in order. An
+/// unterminated final fence yields no block.
+fn fenced_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            match current.take() {
+                Some(done) => blocks.push(done),
+                None => current = Some(String::new()),
+            }
+        } else if let Some(buf) = &mut current {
+            buf.push_str(line);
+            buf.push('\n');
+        }
+    }
+    blocks
+}
+
+/// Pull a capped string list (`evidence` / `errors`) out of a report
+/// object: non-array → empty, non-string entries dropped.
+fn report_string_list(raw: Option<&Value>, max_items: usize, max_chars: usize) -> Vec<String> {
+    let Some(items) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .take(max_items)
+        .map(|s| truncate_with_notice(s.trim(), max_chars, "…"))
+        .collect()
+}
+
+/// A closing report as extracted from the final answer, before
+/// evidence checks and harness failure overrides.
+struct RawReport {
+    status: ReportStatus,
+    summary: String,
+    evidence_claims: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// Extract the closing report from the subagent's final answer.
+///
+/// Blocks are scanned LAST to FIRST; the first block that parses as a
+/// JSON object carrying a `status` or `summary` key is the candidate.
+/// A candidate is valid only with a parseable `status`
+/// (completed/partial/failed) AND a string `summary` — an invalid
+/// candidate means the model attempted a report and botched it, so
+/// the result is "no report" rather than a hunt for an earlier,
+/// superseded block. Non-report fenced blocks (code snippets) are
+/// skipped by the scan.
+fn extract_raw_report(final_answer: &str) -> Option<RawReport> {
+    for block in fenced_blocks(final_answer).iter().rev() {
+        let Ok(value) = serde_json::from_str::<Value>(block.trim()) else {
+            continue;
+        };
+        let Some(obj) = value.as_object() else {
+            continue;
+        };
+        if !obj.contains_key("status") && !obj.contains_key("summary") {
+            continue;
+        }
+        let status = obj
+            .get("status")
+            .and_then(Value::as_str)
+            .and_then(ReportStatus::parse)?;
+        let summary = obj.get("summary").and_then(Value::as_str)?.to_string();
+        return Some(RawReport {
+            status,
+            summary,
+            evidence_claims: report_string_list(
+                obj.get("evidence"),
+                MAX_EVIDENCE_ITEMS,
+                MAX_EVIDENCE_CLAIM_CHARS,
+            ),
+            errors: report_string_list(
+                obj.get("errors"),
+                MAX_REPORT_ERRORS,
+                MAX_REPORT_ERROR_CHARS,
+            ),
+        });
+    }
+    None
+}
+
+/// Roots a RELATIVE evidence path is resolved against, in order: the
+/// file tools' own root (where the subagent's writes actually landed),
+/// then `$BOOM_HOME`, then the process working directory.
+fn evidence_bases() -> Vec<std::path::PathBuf> {
+    let mut bases = vec![
+        crate::tools::fs::tools_root(),
+        crate::server::state::boom_home_dir(),
+    ];
+    if let Ok(cwd) = std::env::current_dir() {
+        bases.push(cwd);
+    }
+    bases.dedup();
+    bases
+}
+
+/// Check one evidence claim against the disk. Returns `Some(true)` /
+/// `Some(false)` ONLY when the claim is a plausible local path (see
+/// [`check_evidence_claim_in`]); `None` — unchecked — for everything
+/// else (URLs, prose, computed values).
+pub fn check_evidence_claim(claim: &str) -> Option<bool> {
+    check_evidence_claim_in(claim, &evidence_bases())
+}
+
+/// The resolution rules behind [`check_evidence_claim`], with the
+/// relative-path bases injected for testability:
+///
+/// - contains `://` or any whitespace → not a bare path (a claim
+///   must BE the path, not prose mentioning one) → `None`;
+/// - `~/…` → under the user's home; `/…` → absolute; `C:\…`/`C:/…`
+///   → absolute (Windows drive) — existence checked as-is;
+/// - otherwise the claim must contain a path separator AND look
+///   file-ish (final segment contains a `.`, or it ends in a
+///   separator) to count as a path at all — bare words and bare
+///   filenames stay unchecked rather than risk marking a computed
+///   value "false"; a qualifying relative claim exists iff it
+///   exists under ANY of `bases`.
+fn check_evidence_claim_in(claim: &str, bases: &[std::path::PathBuf]) -> Option<bool> {
+    use std::path::Path;
+    let c = claim.trim();
+    if c.is_empty() || c.contains("://") || c.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if let Some(rest) = c.strip_prefix("~/") {
+        let home = dirs::home_dir()?;
+        return Some(home.join(rest).exists());
+    }
+    if c.starts_with('/') {
+        return Some(Path::new(c).exists());
+    }
+    let b = c.as_bytes();
+    if b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'/' || b[2] == b'\\')
+    {
+        return Some(Path::new(c).exists());
+    }
+    let has_sep = c.contains('/') || c.contains('\\');
+    if !has_sep {
+        return None;
+    }
+    let last_segment = c.rsplit(['/', '\\']).next().unwrap_or("");
+    let file_ish = last_segment.contains('.') || c.ends_with('/') || c.ends_with('\\');
+    if !file_ish {
+        return None;
+    }
+    Some(bases.iter().any(|base| base.join(c).exists()))
+}
+
+/// Build the result contract for one finished subagent run from its
+/// final answer and the harness-known outcome (`success` = the turn
+/// completed cleanly, `timed_out` = the 120s deadline hit). This is
+/// the single assembly point behind BOTH the blocking `spawn_subagent`
+/// return and the background job's stored result, so the two paths
+/// can never drift apart.
+pub fn build_subagent_report(final_answer: &str, success: bool, timed_out: bool) -> SubagentReport {
+    let (status, summary, claims, mut errors) = match extract_raw_report(final_answer) {
+        Some(raw) => (
+            raw.status,
+            cap_summary(&raw.summary),
+            raw.evidence_claims,
+            raw.errors,
+        ),
+        None => (
+            ReportStatus::Unstructured,
+            cap_summary(final_answer),
+            Vec::new(),
+            vec![NO_REPORT_NOTE.to_string()],
+        ),
+    };
+    let mut status = status;
+    // Harness override: a run the harness KNOWS failed cannot be
+    // reported as anything but "failed", whatever the model claimed.
+    let harness_note = if timed_out {
+        Some(format!(
+            "subagent timed out after {SUBAGENT_TIMEOUT_SECS}s — partial work may exist"
+        ))
+    } else if !success {
+        Some("subagent turn failed".to_string())
+    } else {
+        None
+    };
+    if let Some(note) = harness_note {
+        status = ReportStatus::Failed;
+        errors.insert(0, note);
+    }
+    let evidence = claims
+        .into_iter()
+        .map(|claim| EvidenceCheck {
+            verified: check_evidence_claim(&claim),
+            claim,
+        })
+        .collect();
+    SubagentReport {
+        status,
+        summary,
+        evidence,
+        errors,
+    }
 }
 
 /// Session id for a subagent turn: isolated from the parent's session so
@@ -191,9 +558,9 @@ impl JobStatus {
     }
 }
 
-/// One background subagent job. `result` holds the same summary text a
-/// blocking `spawn_subagent` would have returned; `error` holds the
-/// summary of a failed run (turn error / timeout), never both.
+/// One background subagent job. `result` holds the same result-contract
+/// JSON a blocking `spawn_subagent` would have returned; `error` holds
+/// the contract JSON of a failed run (turn error / timeout), never both.
 #[derive(Debug, Clone)]
 pub struct SubagentJob {
     pub id: String,
@@ -222,6 +589,20 @@ impl SubagentJob {
             obj["finished_at"] = serde_json::json!(finished);
         }
         obj
+    }
+
+    /// The stored result parsed back into the contract object, when
+    /// the job finished with one (a stored value that lacks the
+    /// contract's `status`/`summary` keys is not a contract → `None`).
+    pub fn report_json(&self) -> Option<Value> {
+        let raw = self.result.as_deref().or(self.error.as_deref())?;
+        let value: Value = serde_json::from_str(raw).ok()?;
+        let obj = value.as_object()?;
+        if obj.contains_key("status") && obj.contains_key("summary") {
+            Some(value)
+        } else {
+            None
+        }
     }
 }
 
@@ -301,9 +682,10 @@ impl JobStore {
         id
     }
 
-    /// Move a job to its terminal state. `summary` is the text the
-    /// subagent run produced (see [`summarize_subagent_result`]); it is
-    /// stored as the result on success, as the error on failure.
+    /// Move a job to its terminal state. `summary` is the result
+    /// contract JSON the subagent run produced (see
+    /// [`build_subagent_report`]); it is stored as the result on
+    /// success, as the error on failure.
     /// Unknown ids are ignored (the job may have been pruned).
     fn finish(&self, id: &str, summary: String, is_error: bool) {
         let mut jobs = self.lock();
@@ -380,14 +762,22 @@ impl Tool for SpawnSubagent {
     fn description(&self) -> &str {
         "Delegate ONE substantial subtask to a fresh subagent with isolated context. \
          The subagent sees ONLY your `task` + `context` (never your history), does the work, \
-         and returns a concise summary (~2000 chars). \
+         and returns a structured RESULT CONTRACT: {status: \"completed\"|\"partial\"|\"failed\"|\"unstructured\", \
+         summary, evidence: [{claim, verified}], errors}. `verified` is true/false ONLY for \
+         evidence claims that are local file paths (checked against the disk by the harness); \
+         null means the claim was not mechanically checked. \
          Use when a task is big enough to deserve its own working context: multi-file coding, \
          deep research, long test/debug cycles. Do NOT use for trivial one-tool jobs. \
          `task` MUST be concrete: what to do, input, expected output format (min 10 chars). \
+         For consequential delegations, also set `deliverable` — the concrete output you \
+         expect; the subagent's report summary must address it, which makes the result \
+         checkable instead of a vague claim of success. \
+         Note: tools the subagent calls (update_plan, remember_fact) act under YOUR \
+         identity and session, not a separate one. \
          Max nesting depth 2; each subagent times out after 120s. \
          With `background: true` the call returns immediately with {subagent_id, status: \"running\"} \
-         and the subagent works detached — poll `subagent_status` and fetch the summary with \
-         `subagent_result` (or rediscover the id via `subagent_list`). Default is blocking."
+         and the subagent works detached — poll `subagent_status` and fetch the same \
+         contract with `subagent_result` (or rediscover the id via `subagent_list`). Default is blocking."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -401,6 +791,11 @@ impl Tool for SpawnSubagent {
                     "context",
                     "string",
                     "Distilled background the subagent needs (optional, max 2000 chars). Never dump raw history.",
+                ),
+                (
+                    "deliverable",
+                    "string",
+                    "The concrete output expected (optional, e.g. \"a markdown report at reports/audit.md listing every panic site\"). When set, the subagent's report summary must address it. Recommended for consequential delegations.",
                 ),
                 (
                     "background",
@@ -447,7 +842,8 @@ impl Tool for SubagentStatus {
     fn description(&self) -> &str {
         "Check one background subagent job (started with spawn_subagent background=true): \
          its status — running, done or failed — plus start/finish timestamps. \
-         Cheap: poll this instead of blocking. Use subagent_result for the final summary."
+         Once the job has finished, the result contract is included under `report`. \
+         Cheap: poll this instead of blocking. Use subagent_result for the full outcome."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -461,11 +857,16 @@ impl Tool for SubagentStatus {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let id = req_str(&args, "id")?;
-        Ok(job_or_err(&id)?.status_json())
+        let job = job_or_err(&id)?;
+        let mut out = job.status_json();
+        if let Some(report) = job.report_json() {
+            out["report"] = report;
+        }
+        Ok(out)
     }
 }
 
-/// `subagent_result`: the final summary of a background job.
+/// `subagent_result`: the final outcome of a background job.
 pub struct SubagentResult;
 
 #[async_trait]
@@ -475,8 +876,12 @@ impl Tool for SubagentResult {
     }
     fn description(&self) -> &str {
         "Fetch the outcome of a background subagent job: {status: \"running\"} while it is \
-         still working; once done, the subagent's summary in `result`; once failed, the \
-         failure in `error`. Unknown ids are an error — see subagent_list."
+         still working; once finished, the subagent's result contract under `report` \
+         ({status, summary, evidence: [{claim, verified}], errors}) — the same contract a \
+         blocking spawn_subagent returns. `verified` is true/false only for local-path \
+         evidence claims the harness checked on disk; null means unchecked. The raw \
+         contract JSON is also kept in `result` (or `error` for a failed run). \
+         Unknown ids are an error — see subagent_list."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -497,6 +902,9 @@ impl Tool for SubagentResult {
         }
         if let Some(error) = &job.error {
             out["error"] = serde_json::json!(error);
+        }
+        if let Some(report) = job.report_json() {
+            out["report"] = report;
         }
         Ok(out)
     }
@@ -568,14 +976,141 @@ mod tests {
     }
 
     #[test]
-    fn summary_truncates_long_answers() {
-        let long = "y".repeat(MAX_SUMMARY_CHARS + 100);
-        let out = summarize_subagent_result(&long, true, false);
-        assert!(out.contains("truncated"));
-        assert!(out.chars().count() <= MAX_SUMMARY_CHARS + 100);
-        // Failures keep their marker.
-        let out = summarize_subagent_result("boom", false, false);
-        assert!(out.contains("[subagent turn failed]"));
+    fn report_extracts_wellformed_block() {
+        let answer = "Did the work.\n```json\n{\n  \"status\": \"completed\",\n  \
+                      \"summary\": \"counted 42 files in src\",\n  \
+                      \"evidence\": [\"https://example.com/spec\", \"the count is 42\"],\n  \
+                      \"errors\": []\n}\n```";
+        let report = build_subagent_report(answer, true, false);
+        assert_eq!(report.status, ReportStatus::Completed);
+        assert_eq!(report.summary, "counted 42 files in src");
+        assert!(!report.is_error());
+        // Neither claim is a local path: both stay unchecked (null).
+        assert_eq!(report.evidence.len(), 2);
+        assert!(report.evidence.iter().all(|e| e.verified.is_none()));
+        assert!(report.errors.is_empty());
+        // Wire shape carries the contract fields verbatim.
+        let wire = report.to_json();
+        assert_eq!(wire["status"], "completed");
+        assert_eq!(wire["evidence"][0]["claim"], "https://example.com/spec");
+        assert_eq!(wire["evidence"][0]["verified"], Value::Null);
+    }
+
+    #[test]
+    fn report_missing_block_is_unstructured() {
+        let report = build_subagent_report("just some prose answer", true, false);
+        assert_eq!(report.status, ReportStatus::Unstructured);
+        assert_eq!(report.summary, "just some prose answer");
+        assert!(report.evidence.is_empty());
+        assert_eq!(report.errors.len(), 1);
+        assert!(report.errors[0].contains("no structured report"));
+        assert!(!report.is_error());
+    }
+
+    #[test]
+    fn report_malformed_block_is_unstructured_and_keeps_text() {
+        let answer = "attempted a report:\n```json\n{\"status\": \"completed\", \"summary\": }\n```";
+        let report = build_subagent_report(answer, true, false);
+        assert_eq!(report.status, ReportStatus::Unstructured);
+        // The raw text survives as the summary — nothing is lost.
+        assert!(report.summary.contains("\"summary\": }"));
+        assert!(report.errors[0].contains("no structured report"));
+    }
+
+    #[test]
+    fn report_last_block_wins() {
+        let answer = "```json\n{\"status\": \"partial\", \"summary\": \"first draft\", \"evidence\": [], \"errors\": []}\n```\n\
+                      correcting myself:\n```json\n{\"status\": \"completed\", \"summary\": \"final version\", \"evidence\": [], \"errors\": []}\n```";
+        let report = build_subagent_report(answer, true, false);
+        assert_eq!(report.status, ReportStatus::Completed);
+        assert_eq!(report.summary, "final version");
+    }
+
+    #[test]
+    fn report_skips_non_report_fences() {
+        // A trailing code sample must not shadow a real report block.
+        let answer = "```json\n{\"status\": \"completed\", \"summary\": \"real report\", \"evidence\": [], \"errors\": []}\n```\n\
+                      Example output:\n```\n{\"unrelated\": true}\n```";
+        let report = build_subagent_report(answer, true, false);
+        assert_eq!(report.status, ReportStatus::Completed);
+        assert_eq!(report.summary, "real report");
+    }
+
+    #[test]
+    fn report_summary_capped() {
+        let long_summary = "y".repeat(MAX_SUMMARY_CHARS + 500);
+        let answer = format!(
+            "```json\n{{\"status\": \"completed\", \"summary\": \"{long_summary}\", \"evidence\": [], \"errors\": []}}\n```"
+        );
+        let report = build_subagent_report(&answer, true, false);
+        assert!(report.summary.contains("truncated"));
+        assert!(report.summary.chars().count() <= MAX_SUMMARY_CHARS + 60);
+        // The unstructured fallback caps the raw text the same way.
+        let raw = build_subagent_report(&"z".repeat(MAX_SUMMARY_CHARS + 500), true, false);
+        assert_eq!(raw.status, ReportStatus::Unstructured);
+        assert!(raw.summary.contains("truncated"));
+        assert!(raw.summary.chars().count() <= MAX_SUMMARY_CHARS + 60);
+    }
+
+    #[test]
+    fn report_harness_failure_overrides_model_status() {
+        let answer = "```json\n{\"status\": \"completed\", \"summary\": \"all good\", \"evidence\": [], \"errors\": []}\n```";
+        // Turn failed at the harness level: the model's "completed"
+        // cannot stand.
+        let report = build_subagent_report(answer, false, false);
+        assert_eq!(report.status, ReportStatus::Failed);
+        assert!(report.is_error());
+        assert_eq!(report.errors[0], "subagent turn failed");
+        assert_eq!(report.summary, "all good");
+        // Timeout likewise, with the timeout as the lead error.
+        let report = build_subagent_report("", false, true);
+        assert_eq!(report.status, ReportStatus::Failed);
+        assert!(report.errors[0].contains("timed out"));
+    }
+
+    #[test]
+    fn evidence_check_marks_paths_and_skips_the_rest() {
+        // A real temp file, claimed by absolute path → verified true.
+        let dir = std::env::temp_dir().join(format!(
+            "boom_evidence_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("made_it.txt");
+        std::fs::write(&file, "x").unwrap();
+        let abs = file.to_string_lossy().to_string();
+        assert_eq!(check_evidence_claim(&abs), Some(true));
+        // Same directory, never created → verified false.
+        let missing = dir.join("never_made.txt").to_string_lossy().to_string();
+        assert_eq!(check_evidence_claim(&missing), Some(false));
+        // Relative claim resolved against an injected base.
+        let bases = vec![dir.clone()];
+        assert_eq!(
+            check_evidence_claim_in("made_it.txt", &bases),
+            None,
+            "bare filenames stay unchecked"
+        );
+        assert_eq!(check_evidence_claim_in("./made_it.txt", &bases), Some(true));
+        assert_eq!(check_evidence_claim_in("sub/made_it.txt", &bases), Some(false));
+        // URLs, prose and computed values are not paths → unchecked.
+        assert_eq!(check_evidence_claim("https://example.com/a/b.txt"), None);
+        assert_eq!(check_evidence_claim("the total comes to 42 items"), None);
+        assert_eq!(check_evidence_claim("42"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deliverable_normalization() {
+        assert_eq!(normalize_deliverable("   "), None);
+        assert_eq!(normalize_deliverable(""), None);
+        assert_eq!(
+            normalize_deliverable("  a report at out.md  ").as_deref(),
+            Some("a report at out.md")
+        );
+        let long = "d".repeat(MAX_DELIVERABLE_CHARS + 50);
+        let out = normalize_deliverable(&long).unwrap();
+        assert!(out.chars().count() <= MAX_DELIVERABLE_CHARS + 1);
+        assert!(out.ends_with('…'));
     }
 
     #[test]
@@ -601,8 +1136,53 @@ mod tests {
         let props = &schema["properties"];
         assert!(props.get("background").is_some());
         assert_eq!(props["background"]["type"], "boolean");
-        // Only `task` is required — background must stay optional.
+        // The optional deliverable brief field is advertised too.
+        assert!(props.get("deliverable").is_some());
+        assert_eq!(props["deliverable"]["type"], "string");
+        // Only `task` is required — background/deliverable stay optional.
         assert_eq!(schema["required"], serde_json::json!(["task"]));
+    }
+
+    #[tokio::test]
+    async fn job_result_carries_the_contract() {
+        // A background job finished with a contract (exactly what the
+        // detached run stores) surfaces the same structured shape a
+        // blocking spawn returns — via `report` on BOTH poll tools.
+        let id = register_job("Contract shape probe for background jobs");
+        let report = build_subagent_report(
+            "done\n```json\n{\"status\": \"completed\", \"summary\": \"made 3 files\", \
+             \"evidence\": [\"https://example.com/fetched\"], \"errors\": []}\n```",
+            true,
+            false,
+        );
+        finish_job(&id, report.to_wire(), false);
+
+        let out = SubagentResult
+            .execute(serde_json::json!({"id": id}))
+            .await
+            .unwrap();
+        assert_eq!(out["status"], "done");
+        assert_eq!(out["report"]["status"], "completed");
+        assert_eq!(out["report"]["summary"], "made 3 files");
+        assert_eq!(out["report"]["evidence"][0]["verified"], Value::Null);
+        // The raw contract JSON remains available under `result`.
+        assert!(out["result"].as_str().unwrap().contains("made 3 files"));
+
+        let status = SubagentStatus
+            .execute(serde_json::json!({"id": id}))
+            .await
+            .unwrap();
+        assert_eq!(status["report"]["status"], "completed");
+
+        // A job whose stored text is NOT a contract gets no `report`.
+        let plain = register_job("Plain text probe for background jobs");
+        finish_job(&plain, "probe finished cleanly".to_string(), false);
+        let out = SubagentResult
+            .execute(serde_json::json!({"id": plain}))
+            .await
+            .unwrap();
+        assert!(out.get("report").is_none());
+        assert_eq!(out["result"], "probe finished cleanly");
     }
 
     #[test]

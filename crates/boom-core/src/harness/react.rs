@@ -643,10 +643,12 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
 /// Run a `spawn_subagent` call: validate, then drive a fresh ReAct turn with
 /// isolated context.
 ///
-/// The subagent sees ONLY `task` + `context` — a brand-new message list, its
-/// own system prompt, and an isolated session id. The parent's history,
-/// tool results, and system prompt never cross over. Only a short summary
-/// returns; every intermediate step stays inside the subagent's context.
+/// The subagent sees ONLY `task` + `context` (+ the optional
+/// `deliverable`) — a brand-new message list, its own system prompt,
+/// and an isolated session id. The parent's history, tool results, and
+/// system prompt never cross over. Only the structured result
+/// contract returns; every intermediate step stays inside the
+/// subagent's context.
 ///
 /// With `background: true` the validated run is detached into a job
 /// (see [`spawn_subagent_background`]) and the call returns the job
@@ -682,6 +684,12 @@ fn execute_subagent<'a>(
             .and_then(Value::as_str)
             .unwrap_or("");
 
+        let deliverable = parsed
+            .arguments
+            .get("deliverable")
+            .and_then(Value::as_str)
+            .and_then(subagent::normalize_deliverable);
+
         let background = parsed
             .arguments
             .get("background")
@@ -697,21 +705,29 @@ fn execute_subagent<'a>(
         };
 
         if background {
-            return spawn_subagent_background(shared, &call, &task, &context);
+            return spawn_subagent_background(shared, &call, &task, &context, deliverable);
         }
 
-        let (summary, is_error) = run_subagent_turn(shared, &task, &context).await;
+        let (summary, is_error) =
+            run_subagent_turn(shared, &task, &context, deliverable.as_deref()).await;
         (call, summary, is_error)
     })
 }
 
 /// Run ONE isolated subagent turn and map its outcome to the
-/// `(summary, is_error)` pair a `spawn_subagent` call observes. This
-/// is the single routine behind both the blocking path and the
+/// `(report_json, is_error)` pair a `spawn_subagent` call observes:
+/// the result contract built by [`subagent::build_subagent_report`],
+/// serialized — never the subagent's raw final text. This is the
+/// single routine behind both the blocking path and the
 /// background-job path: fresh session id, small turn budget, the
 /// subagent system prompt (NOT the parent's), no progress sink of its
 /// own, and the shared 120s deadline.
-async fn run_subagent_turn(shared: &Shared, task: &str, context: &str) -> (String, bool) {
+async fn run_subagent_turn(
+    shared: &Shared,
+    task: &str,
+    context: &str,
+    deliverable: Option<&str>,
+) -> (String, bool) {
     use std::time::Duration;
 
     // Fresh, isolated turn: new session id, small turn budget, the subagent
@@ -752,7 +768,13 @@ async fn run_subagent_turn(shared: &Shared, task: &str, context: &str) -> (Strin
     } else {
         format!("\n\nBackground context:\n{context}")
     };
-    let prompt = format!("Task:\n{task}{context_block}");
+    let deliverable_block = match deliverable {
+        Some(d) => format!(
+            "\n\nDeliverable: {d}\nYour closing report's summary must address this deliverable."
+        ),
+        None => String::new(),
+    };
+    let prompt = format!("Task:\n{task}{context_block}{deliverable_block}");
 
     // Real phase for the Thoughts timeline: the parent is delegating.
     emit_phase(
@@ -767,17 +789,19 @@ async fn run_subagent_turn(shared: &Shared, task: &str, context: &str) -> (Strin
 
     match outcome {
         Err(_) => {
-            let summary = subagent::summarize_subagent_result("", true, true);
-            (summary, true)
+            let report = subagent::build_subagent_report("", false, true);
+            (report.to_wire(), report.is_error())
         }
         Ok(Err(e)) => {
-            let summary =
-                subagent::summarize_subagent_result(&format!("turn error: {e}"), false, false);
-            (summary, true)
+            let report =
+                subagent::build_subagent_report(&format!("turn error: {e}"), false, false);
+            (report.to_wire(), report.is_error())
         }
         Ok(Ok(turn)) => {
-            let summary = subagent::summarize_subagent_result(&turn.final_answer, turn.success, false);
-            (summary, !turn.success)
+            let report =
+                subagent::build_subagent_report(&turn.final_answer, turn.success, false);
+            let is_error = report.is_error();
+            (report.to_wire(), is_error)
         }
     }
 }
@@ -845,12 +869,13 @@ impl CapturedContexts {
 /// background job: register it, snapshot the turn's task-locals, spawn
 /// the run, and return the job handle immediately. The job runs the
 /// exact same [`run_subagent_turn`] (same depth, timeout and budget
-/// rules) and records its terminal summary in the job store.
+/// rules) and records its terminal result contract in the job store.
 fn spawn_subagent_background(
     shared: &Shared,
     call: &ToolCall,
     task: &str,
     context: &str,
+    deliverable: Option<String>,
 ) -> (ToolCall, String, bool) {
     let job_id = subagent::register_job(task);
     let caps = CapturedContexts::capture();
@@ -861,7 +886,7 @@ fn spawn_subagent_background(
     tokio::spawn(async move {
         let (summary, is_error) = caps
             .scope_around(async move {
-                run_subagent_turn(&shared_bg, &task_bg, &context_bg).await
+                run_subagent_turn(&shared_bg, &task_bg, &context_bg, deliverable.as_deref()).await
             })
             .await;
         subagent::finish_job(&job_id_bg, summary, is_error);
@@ -871,7 +896,7 @@ fn spawn_subagent_background(
         "status": "running",
         "note": "Subagent detached and running in the background. Do NOT wait idly: \
                  continue other work, then poll subagent_status and fetch the final \
-                 summary with subagent_result using this subagent_id.",
+                 result contract with subagent_result using this subagent_id.",
     });
     (call.clone(), payload.to_string(), false)
 }
