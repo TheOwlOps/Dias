@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::super::{
     normalize_str_list,
-    state::{AppState, Bot, BotGroup, GroupMessageMeta, ProviderOverride, TurnRequest},
+    state::{AppState, Bot, BotGroup, GroupMessageMeta, GroupPlanStep, ProviderOverride, TurnRequest},
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
@@ -238,6 +238,148 @@ pub async fn remove_bot_from_group(
     }
 }
 
+/// Maximum number of `char`s kept from the reasoning stream
+/// (persist-design §3.2: mirror `GroupChatView`'s `.slice(-1500)`).
+pub(crate) const THOUGHT_TAIL_CHARS: usize = 1500;
+/// Storage cap for persisted narration (persist-design §3.2): keep the
+/// head (segments in chronological order), counted in `char`s.
+pub(crate) const NARRATION_MAX_CHARS: usize = 8000;
+
+fn tail_chars(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        s.to_string()
+    } else {
+        s.chars().skip(count - max).collect()
+    }
+}
+
+fn head_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max).collect()
+    }
+}
+
+/// Server-side capture of ONE harness turn's trace (persist-design
+/// §3.2). Accumulated in the phase forwarder of `run_group_bot_turn`,
+/// mirroring `GroupChatView::onStatus` exactly so the persisted trace
+/// equals what the user saw live:
+///
+/// - `plan` (detail = JSON `[{text,status}]`): a parseable snapshot
+///   REPLACES the previous one (last wins); a malformed payload keeps
+///   the previous snapshot.
+/// - `reasoning_token`: appended to `thought`, keeping only the last
+///   1500 `char`s.
+/// - `token`: appended to the open `segment` buffer.
+/// - `segment_end`: seals the open segment — its trimmed text, when
+///   non-empty, is appended to `narration` (joined by `"\n\n"`) and
+///   the buffer is cleared. A segment still open at turn end is NOT
+///   narration: it is the final answer, already persisted as the
+///   message `text`.
+/// - every other phase is ignored for trace purposes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BotTurnTrace {
+    plan: Vec<GroupPlanStep>,
+    thought: String,
+    narration: String,
+    segment: String,
+}
+
+impl BotTurnTrace {
+    pub(crate) fn absorb(&mut self, phase: &crate::harness::TurnPhase) {
+        match phase.phase.as_str() {
+            "plan" => {
+                if let Some(detail) = &phase.detail {
+                    if let Ok(parsed) = serde_json::from_str::<Vec<GroupPlanStep>>(detail) {
+                        self.plan = parsed;
+                    }
+                }
+            }
+            "reasoning_token" => {
+                if let Some(detail) = &phase.detail {
+                    self.thought.push_str(detail);
+                    if self.thought.chars().count() > THOUGHT_TAIL_CHARS {
+                        self.thought = tail_chars(&self.thought, THOUGHT_TAIL_CHARS);
+                    }
+                }
+            }
+            "token" => {
+                if let Some(detail) = &phase.detail {
+                    self.segment.push_str(detail);
+                }
+            }
+            "segment_end" => {
+                let said = self.segment.trim().to_string();
+                if !said.is_empty() {
+                    if self.narration.is_empty() {
+                        self.narration = said;
+                    } else {
+                        self.narration.push_str("\n\n");
+                        self.narration.push_str(&said);
+                    }
+                }
+                self.segment.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// Merge a later turn's trace into this one (chief two-turn rule,
+    /// persist-design §3.2/§3.4 #6): `plan` = the later plan when it
+    /// is non-empty, else keep the earlier one; `thought` = the
+    /// 1500-char tail of the concatenation in chronological order;
+    /// `narration` = the non-empty narrations joined by `"\n\n"` in
+    /// chronological order. Unsealed segments never enter narration:
+    /// the merged trace keeps the later turn's open segment, which
+    /// `finish` drops exactly like a single turn's.
+    pub(crate) fn merge(&mut self, later: BotTurnTrace) {
+        if !later.plan.is_empty() {
+            self.plan = later.plan;
+        }
+        if !later.thought.is_empty() {
+            let mut combined = std::mem::take(&mut self.thought);
+            combined.push_str(&later.thought);
+            self.thought = tail_chars(&combined, THOUGHT_TAIL_CHARS);
+        }
+        if !later.narration.is_empty() {
+            if self.narration.is_empty() {
+                self.narration = later.narration;
+            } else {
+                self.narration.push_str("\n\n");
+                self.narration.push_str(&later.narration);
+            }
+        }
+        self.segment = later.segment;
+    }
+
+    /// Normalize into the persistable meta (persist-design §3.2):
+    /// the still-open segment is dropped, narration is capped at
+    /// 8000 `char`s (head kept), empty strings become `None`.
+    /// `synthesis`/`dm_id` stay at their defaults — callers set them
+    /// for the chief-synthesis and DM-marker flows respectively.
+    pub(crate) fn finish(self) -> GroupMessageMeta {
+        let narration = head_chars(&self.narration, NARRATION_MAX_CHARS);
+        GroupMessageMeta {
+            plan: self.plan,
+            thought: if self.thought.trim().is_empty() {
+                None
+            } else {
+                Some(self.thought)
+            },
+            narration: if narration.trim().is_empty() {
+                None
+            } else {
+                Some(narration)
+            },
+            synthesis: false,
+            dm_id: None,
+        }
+        .normalized()
+    }
+}
+
 /// Per-bot provider/model override with exactly the 1:1 semantics (see
 /// `run_bot_message_turn` in routes::bots): a bot with its own
 /// `provider_id` calls that provider (with its pinned model) instead of
@@ -252,6 +394,15 @@ fn bot_provider_override(bot: &Bot) -> Option<ProviderOverride> {
 /// Run one harness turn as `bot` inside `group_id`, with an (already
 /// augmented) system prompt. Uses the per-bot-per-group session
 /// `botmsg_<group>_<bot>` so each bot keeps isolated memory.
+///
+/// Returns the reply together with the turn's captured trace
+/// (persist-design §3.3). The phase channel + forwarder are ALWAYS
+/// created — also on the plain-JSON path (`progress` is `None`) —
+/// because the forwarder is where the trace accumulator lives: it
+/// absorbs every phase into a shared [`BotTurnTrace`] and, only when
+/// a live SSE sink exists, also relays the phase into the shared
+/// stream tagged with this bot (the group UI renders one streaming
+/// bubble per bot from these).
 async fn run_group_bot_turn(
     state: &AppState,
     group_id: &str,
@@ -261,43 +412,40 @@ async fn run_group_bot_turn(
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
-) -> Result<String, ApiError> {
+) -> Result<(String, BotTurnTrace), ApiError> {
     let (_, tools) = resolve_bot_context(state, Some(&bot.id), None)?;
     let session_id = format!("botmsg_{group_id}_{}", bot.id);
     state.storage.touch_session(&session_id);
-    // With a live sink, give the turn its own phase channel and relay
-    // every phase into the shared stream, tagged with this bot — the
-    // group UI renders one streaming bubble per bot from these.
-    let (turn_progress, forwarder) = match &progress {
-        Some(shared) => {
-            let (tx, mut rx) =
-                tokio::sync::mpsc::unbounded_channel::<crate::harness::TurnPhase>();
-            let shared = shared.clone();
-            let bot_id = bot.id.clone();
-            let bot_name = bot.name.clone();
-            let handle = tokio::spawn(async move {
-                while let Some(p) = rx.recv().await {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert("phase".to_string(), json!(p.phase));
-                    if let Some(d) = p.detail {
-                        obj.insert("detail".to_string(), json!(d));
-                    }
-                    obj.insert("bot_id".to_string(), json!(bot_id));
-                    obj.insert("bot_name".to_string(), json!(bot_name));
-                    let _ = shared.send(Value::Object(obj));
+    let trace = Arc::new(std::sync::Mutex::new(BotTurnTrace::default()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<crate::harness::TurnPhase>();
+    let shared = progress.clone();
+    let bot_id = bot.id.clone();
+    let bot_name = bot.name.clone();
+    let trace_forwarder = trace.clone();
+    let forwarder = tokio::spawn(async move {
+        while let Some(p) = rx.recv().await {
+            if let Ok(mut t) = trace_forwarder.lock() {
+                t.absorb(&p);
+            }
+            if let Some(shared) = &shared {
+                let mut obj = serde_json::Map::new();
+                obj.insert("phase".to_string(), json!(p.phase));
+                if let Some(d) = p.detail {
+                    obj.insert("detail".to_string(), json!(d));
                 }
-            });
-            (Some(tx), Some(handle))
+                obj.insert("bot_id".to_string(), json!(bot_id));
+                obj.insert("bot_name".to_string(), json!(bot_name));
+                let _ = shared.send(Value::Object(obj));
+            }
         }
-        None => (None, None),
-    };
+    });
     let req = TurnRequest {
         prompt,
         strategy: "auto".to_string(),
         session_id,
         system_prompt,
         tools,
-        progress: turn_progress,
+        progress: Some(tx),
         provider_override: bot_provider_override(bot),
         mode: mode.map(str::to_string),
         bot_id: Some(bot.id.clone()),
@@ -309,16 +457,16 @@ async fn run_group_bot_turn(
         .await
         .map(|r| r.reply)
         .map_err(turn_error);
-    if let Some(handle) = forwarder {
-        // The turn's sender dropped with the request, so the relay
-        // drains and ends; then mark this bot's bubble complete.
-        let _ = handle.await;
-        emit_group_event(
-            &progress,
-            json!({ "phase": "bot_done", "bot_id": bot.id, "bot_name": bot.name }),
-        );
-    }
-    reply
+    // The turn's sender dropped with the request, so the forwarder
+    // drains and ends — at that point the trace is complete; then
+    // mark this bot's bubble complete (a no-op without an SSE sink).
+    let _ = forwarder.await;
+    emit_group_event(
+        &progress,
+        json!({ "phase": "bot_done", "bot_id": bot.id, "bot_name": bot.name }),
+    );
+    let trace = trace.lock().map(|t| t.clone()).unwrap_or_default();
+    reply.map(|r| (r, trace))
 }
 
 /// Build the member roster text for prompts: one line per bot with its
@@ -334,17 +482,19 @@ fn build_roster(state: &AppState, group: &BotGroup, chief_id: &str) -> String {
 }
 
 /// Persist a bot reply to the group's log and return its JSON shape.
+/// `meta` is the reply turn's real captured trace (persist-design
+/// §3.4) — callers pass `trace.finish()` (the chief-synthesis caller
+/// additionally sets `synthesis` on the merged meta).
 fn persist_reply(
     state: &AppState,
     group_id: &str,
     bot: &Bot,
     text: &str,
+    meta: GroupMessageMeta,
 ) -> Result<Value, ApiError> {
     state
         .storage
-        // meta: persist-routes sẽ nạp — trace thật của lượt bot sẽ thay
-        // GroupMessageMeta::default() tại đây (persist-design §3.4).
-        .add_bot_group_message(group_id, &bot.id, &bot.name, text, &GroupMessageMeta::default())
+        .add_bot_group_message(group_id, &bot.id, &bot.name, text, &meta)
         .map_err(storage_error)?;
     Ok(json!({
         "bot_id": bot.id,
@@ -511,14 +661,19 @@ impl GroupDmExecutor {
             let task_preview: String = task.trim().chars().take(120).collect();
             // The `[dm:<id>]` prefix lets the frontend fetch the full DM
             // record (task / reply / status) when the user expands the card.
-            // meta: persist-routes sẽ nạp — dm_id: Some(dm.id) thuộc về
-            // lát routes (persist-design §3.4 điểm 7); lát này truyền rỗng.
+            // The marker text is KEPT as the fallback for old rows; the
+            // structured discriminator is `dm_id` in the meta
+            // (persist-design §3.4 #7 / §5).
+            let meta = GroupMessageMeta {
+                dm_id: Some(dm.id.clone()),
+                ..GroupMessageMeta::default()
+            };
             let _ = self.state.storage.add_bot_group_message(
                 gid,
                 DM_TRANSCRIPT_MARKER,
                 &format!("🤖 {} → {}", ctx.from_bot_name, to_bot_name_real),
                 &format!("[dm:{}] 💬 Private DM (depth {dm_depth}): {task_preview}", dm.id),
-                &GroupMessageMeta::default(),
+                &meta,
             );
         }
 
@@ -767,13 +922,13 @@ async fn invoke_handoff(
     let prompt = format!(
         "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
-    let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+    let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
         run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress, images, mode).await
     })
     .await?;
     let nested = parse_handoffs(&raw);
     let visible = strip_handoff_lines(&raw);
-    let reply_json = persist_reply(state, &group.id, &bot, &visible)?;
+    let reply_json = persist_reply(state, &group.id, &bot, &visible, trace.finish())?;
     Ok((reply_json, nested))
 }
 
@@ -870,10 +1025,10 @@ pub async fn post_group_message(
         .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
     // Persist the incoming message now that the turn is actually running.
+    // The incoming message has no harness turn of its own, so its trace
+    // meta is permanently empty (persist-design §3.4 #1).
     let persisted = state
         .storage
-        // meta: persist-routes sẽ nạp — message gốc không có harness
-        // turn nên meta rỗng là đúng cả về sau (persist-design §3.4 #1).
         .add_bot_group_message(&group.id, &sender_id, &sender_name, &text, &GroupMessageMeta::default())
         .map_err(storage_error)?;
     // Keep this message's own images with it (group history shows them)
@@ -1044,14 +1199,14 @@ async fn dispatch_group_message(
             "You are chatting in the group \"{}\". {} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{}\n\n{}",
             group.name, sender_name, text, PERSONALITY_RULE, lang_rule
         );
-        let raw = with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
+        let (raw, trace) = with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
             run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
         .await?;
         // One level of handoff: a replier may delegate to a teammate.
         let handoffs = parse_handoffs(&raw);
         let visible = strip_handoff_lines(&raw);
-        replies.push(persist_reply(&state, &group.id, &bot, &visible)?);
+        replies.push(persist_reply(&state, &group.id, &bot, &visible, trace.finish())?);
         let roster_pairs: Vec<(String, String)> = group
             .bot_ids
             .iter()
@@ -1118,14 +1273,14 @@ async fn mentioned_flow(
             "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
             group.name, bot.name, text, PERSONALITY_RULE, lang_rule
         );
-        let raw = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+        let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
             run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
         .await?;
         // A mentioned bot may still hand off to a teammate (one level).
         let handoffs = crate::groups::parse_handoffs(&raw);
         let visible = crate::groups::strip_handoff_lines(&raw);
-        replies.push(persist_reply(state, &group.id, &bot, &visible)?);
+        replies.push(persist_reply(state, &group.id, &bot, &visible, trace.finish())?);
         let roster_pairs: Vec<(String, String)> = group
             .bot_ids
             .iter()
@@ -1190,7 +1345,7 @@ async fn chief_triage_flow(
         &roster,
         base_prompt.as_deref().unwrap_or(""),
     );
-    let triage_raw = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+    let (triage_raw, triage_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
         run_group_bot_turn(
             state,
             &group.id,
@@ -1237,9 +1392,13 @@ async fn chief_triage_flow(
     }
 
     // 3. Final answer: synthesize when specialists ran, else the chief's
-    //    own (stripped) reply.
-    let final_answer = if specialist_results.is_empty() {
-        chief_visible.clone()
+    //    own (stripped) reply. Trace rule (persist-design §3.4 #6):
+    //    no delegation → the triage trace alone, `synthesis = false`;
+    //    delegation → `merge(triage, synthesis)` with
+    //    `synthesis = true` (the live chief buffer also spans both
+    //    turns, and the triage plan is the real coordination plan).
+    let (final_answer, chief_meta) = if specialist_results.is_empty() {
+        (chief_visible.clone(), triage_trace.finish())
     } else {
         let results_text = specialist_results
             .iter()
@@ -1251,7 +1410,7 @@ async fn chief_triage_flow(
             "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user: merge the results, resolve conflicts, keep it concise and in character. Do not mention handoffs or internal routing.",
             group.name, text, results_text
         );
-        with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+        let (synth_reply, synth_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
             run_group_bot_turn(
                 state,
                 &group.id,
@@ -1264,9 +1423,14 @@ async fn chief_triage_flow(
             )
             .await
         })
-        .await?
+        .await?;
+        let mut merged = triage_trace;
+        merged.merge(synth_trace);
+        let mut meta = merged.finish();
+        meta.synthesis = true;
+        (synth_reply, meta)
     };
-    let _chief_json = persist_reply(state, &group.id, &chief, &final_answer)?;
+    let _chief_json = persist_reply(state, &group.id, &chief, &final_answer, chief_meta)?;
 
     Ok(json!({
         "ok": true,
