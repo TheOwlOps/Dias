@@ -24,6 +24,17 @@
   --warning: #71717a;
   --danger: #ffffff;
 
+  /* Strong muted: small labels that sit on --surface-2, where plain
+     --muted does not reach readable contrast (wave-2 light design §4). */
+  --muted-strong: #d4d4d8;
+
+  /* Elevation shadows (wave-2 light design §4): raised = cards/chips
+     sitting on a surface, float = overlays (composer, dropdowns,
+     drawers). Theme-specific doses live in each theme block so light
+     mode no longer inherits the dark hard-coded rgba(0,0,0,x) doses. */
+  --shadow-raised: 0 8px 22px rgba(0, 0, 0, 0.14);
+  --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.28);
+
   /* Channel triplets for tailwind opacity support (bg-bg/80 etc).
      Same values as the hex tokens above, space-separated RGB channels. */
   --bg-rgb: 26 26 26;
@@ -65,6 +76,20 @@
   --success: #52525b;
   --warning: #a1a1aa;
   --danger: #0d0d0d;
+
+  /* --muted (#6f6f6f) on --surface-2 (#ededed) only reaches 4.29:1;
+     --muted-strong reaches 6.60:1 on it (wave-2 light design §1.4/§4). */
+  --muted-strong: #52525b;
+
+  /* Light elevation doses, aligned with the calibrated light shadow
+     of .gc-composer below (0.05–0.08) and the float band of the
+     wave-2 light design (§1: ~0.10/0.14). */
+  --shadow-raised:
+    0 1px 2px rgba(16, 16, 16, 0.05),
+    0 8px 22px rgba(16, 16, 16, 0.08);
+  --shadow-float:
+    0 1px 2px rgba(16, 16, 16, 0.06),
+    0 18px 42px rgba(16, 16, 16, 0.12);
 
   --bg-rgb: 247 247 247;
   --surface-rgb: 255 255 255;
