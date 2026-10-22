@@ -674,11 +674,17 @@ impl WiredHarness {
     /// Fast path for simple chitchat: a single direct LLM call, no ReAct
     /// loop, no tools. This is what makes "chào em" reply in ~1s instead
     /// of 5s+ through the full agent loop.
+    ///
+    /// Returns the turn result plus the usage the provider reported for
+    /// the call (`None` when it reported none — e.g. a legacy
+    /// `{"done":true}` stream end). The caller writes it to the usage
+    /// ledger exactly like an agent turn; nothing is recorded for the
+    /// `None` case, so a fast-path turn never fabricates token counts.
     async fn run_chitchat_turn(
         &self,
         adapter: &ProviderLlmAdapter,
         req: &sstate::TurnRequest,
-    ) -> Result<sstate::TurnResult, sstate::TurnError> {
+    ) -> Result<(sstate::TurnResult, Option<htypes::Usage>), sstate::TurnError> {
         use htypes::Message;
         let mut messages = Vec::new();
         if let Some(sys) = &req.system_prompt {
@@ -697,11 +703,14 @@ impl WiredHarness {
             .stream_with_tools(&messages, &[], req.progress.as_ref())
             .await
             .map_err(|e| sstate::TurnError::Failed(format!("chitchat turn failed: {e}")))?;
-        Ok(sstate::TurnResult {
-            reply: resp.content.trim().to_string(),
-            strategy: "chitchat".to_string(),
-            errors: Map::new(),
-        })
+        Ok((
+            sstate::TurnResult {
+                reply: resp.content.trim().to_string(),
+                strategy: "chitchat".to_string(),
+                errors: Map::new(),
+            },
+            resp.usage,
+        ))
     }
 
     /// Set the per-bot provider factory. Called once at startup.
@@ -772,11 +781,24 @@ impl WiredHarness {
         let force_fast = req.mode.as_deref() == Some("chat") && !needs_live && !wants_deep;
         let force_agent = req.mode.as_deref() == Some("cowork") || needs_live || wants_deep;
         if force_fast || (!force_agent && is_chitchat(&req.prompt)) {
-            let result = self.run_chitchat_turn(&adapter, &req).await;
-            // Record usage even for the fast path (best-effort).
-            // Note: the chitchat path doesn't track tokens via TokenLedger;
-            // the provider adapter reports usage through its own channel.
-            return result;
+            let (result, usage) = self.run_chitchat_turn(&adapter, &req).await?;
+            // Persistent usage/cost ledger: the fast path records with
+            // the same call as the ReAct path below — one record per
+            // turn, built from the provider-reported usage of the single
+            // direct call — so chitchat turns stop consuming tokens
+            // invisibly. Best-effort, like the agent path. When the
+            // provider reported no usage, nothing is recorded (never
+            // fabricated zeros); `record_usage` also skips a 0/0 report.
+            if let Some(usage) = usage {
+                crate::server::usage::record_usage(
+                    &provider_id,
+                    &model,
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    req.bot_id.as_deref(),
+                );
+            }
+            return Ok(result);
         }
         let llm: Arc<dyn htypes::LlmClient> = Arc::new(adapter);
         // Search routing (classify_research_depth, computed above):
