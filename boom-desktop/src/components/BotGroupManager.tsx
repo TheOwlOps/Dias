@@ -19,12 +19,14 @@
  * as BotManager / lib/api.ts); malformed shapes throw instead of rendering
  * garbage.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
+  ChevronRight,
   MessageSquare,
   Plus,
   RefreshCw,
+  Search,
   Send,
   Trash2,
   UserMinus,
@@ -46,9 +48,12 @@ import {
   apiAddBotToGroup,
   apiRemoveBotFromGroup,
   apiMessageGroup,
+  apiSetGroupChief,
 } from "../lib/botGroups";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { BotAvatar } from "./BotAvatar";
+import { ChiefPicker } from "./group-create/ChiefPicker";
+import { GroupCreatePreview } from "./group-create/GroupCreatePreview";
 import { useLanguage } from "../lib/language";
 
 /* ------------------------------------------------------------ shared modal */
@@ -97,10 +102,68 @@ export function NewGroupModal({
   onCreated(group: BotGroup): void;
 }) {
   const { t } = useLanguage();
+  // Step labels reuse the closest existing keys — dedicated
+  // group.create.step* keys do not exist yet (see REPORT-create-wizard.md).
+  const stepKeys = [
+    "group.members",
+    "group.groupName",
+    "group.chief",
+    "group.createGroup",
+  ] as const;
+  const [step, setStep] = useState(0);
   const [name, setName] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
+  const [chiefId, setChiefId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [showNameError, setShowNameError] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "creating" | "setting-chief">("idle");
   const [formError, setFormError] = useState<string | null>(null);
+  const [chiefError, setChiefError] = useState<string | null>(null);
+  const createdGroupRef = useRef<BotGroup | null>(null);
+  const inFlightRef = useRef(false);
+  const nameInputId = useId();
+  const nameErrorId = useId();
+
+  const saving = phase !== "idle";
+  // While a submit is in flight the wizard locks itself: backdrop clicks,
+  // the X and Cancel all route through this guard instead of closing.
+  const handleClose = useCallback(() => {
+    if (!saving) onClose();
+  }, [saving, onClose]);
+
+  // Chief invariant: the chief is always a selected member. The default is
+  // the first selected bot; deselecting the chief falls back to the new
+  // first selection, and an empty selection clears the chief (which then
+  // blocks Next on the chief step and submit on the review step).
+  useEffect(() => {
+    setChiefId((prev) => {
+      if (selected.length === 0) return null;
+      if (prev !== null && selected.includes(prev)) return prev;
+      return selected[0];
+    });
+  }, [selected]);
+
+  const selectedBots = useMemo(
+    () =>
+      selected
+        .map((id) => bots.find((b) => b.id === id))
+        .filter((b): b is BotRef => b !== undefined),
+    [selected, bots],
+  );
+
+  const filteredBots = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return bots;
+    return bots.filter((b) => b.name.toLowerCase().includes(q));
+  }, [bots, query]);
+
+  const atCap = selected.length >= 6;
+  const nameValid = name.trim().length > 0;
+  const membersValid = selected.length >= 2 && selected.length <= 6;
+  const chiefValid = chiefId !== null && selected.includes(chiefId);
+  const canProceed =
+    step === 0 ? membersValid : step === 1 ? nameValid : step === 2 ? chiefValid : false;
+  const canSubmit = membersValid && nameValid && chiefValid;
 
   const toggle = (botId: string) => {
     setSelected((prev) => {
@@ -111,94 +174,352 @@ export function NewGroupModal({
     });
   };
 
-  const create = async () => {
-    setFormError(null);
-    if (!name.trim()) {
-      setFormError(t("group.nameRequired"));
+  const goNext = () => {
+    if (saving) return;
+    if (step === 1 && !nameValid) {
+      setShowNameError(true);
       return;
     }
-    setSaving(true);
+    if (!canProceed) return;
+    setStep((s) => Math.min(s + 1, 3));
+  };
+
+  const goBack = () => {
+    if (saving) return;
+    setStep((s) => Math.max(s - 1, 0));
+  };
+
+  const handleEditJump = (target: "members" | "name" | "chief") => {
+    if (saving) return;
+    setStep(target === "members" ? 0 : target === "name" ? 1 : 2);
+  };
+
+  // Submit from the review step. The POST runs at most once: the created
+  // group is kept in createdGroupRef, so a failed chief PUT can be retried
+  // (PUT only) or skipped (finish with the server's default chief) without
+  // ever creating a duplicate group.
+  const create = async () => {
+    if (inFlightRef.current) return;
+    if (createdGroupRef.current) return;
+    if (!canSubmit) return;
+    setFormError(null);
+    setChiefError(null);
+    inFlightRef.current = true;
+    setPhase("creating");
     try {
+      // Selection order is meaningful downstream — never sorted.
       const group = await apiCreateGroup(name.trim(), selected);
-      onCreated(group);
+      createdGroupRef.current = group;
+      if (chiefId !== null && chiefId !== group.chief_bot_id) {
+        setPhase("setting-chief");
+        try {
+          const updated = await apiSetGroupChief(group.id, chiefId);
+          onCreated(updated);
+        } catch {
+          setChiefError(t("group.setChiefFailed"));
+        }
+      } else {
+        onCreated(group);
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t("group.createFailed"));
     } finally {
-      setSaving(false);
+      inFlightRef.current = false;
+      setPhase("idle");
     }
   };
 
+  const retrySetChief = async () => {
+    const group = createdGroupRef.current;
+    if (!group || chiefId === null || inFlightRef.current) return;
+    setChiefError(null);
+    inFlightRef.current = true;
+    setPhase("setting-chief");
+    try {
+      const updated = await apiSetGroupChief(group.id, chiefId);
+      onCreated(updated);
+    } catch {
+      setChiefError(t("group.setChiefFailed"));
+    } finally {
+      inFlightRef.current = false;
+      setPhase("idle");
+    }
+  };
+
+  const continueWithDefaultChief = () => {
+    const group = createdGroupRef.current;
+    if (group) onCreated(group);
+  };
+
   return (
-    <ModalShell label={t("group.newBotGroup")} maxWidth="max-w-md" onClose={onClose}>
+    <ModalShell label={t("group.newBotGroup")} maxWidth="max-w-2xl" onClose={handleClose}>
       <div className="mb-4 flex items-center justify-between">
         <h3 className="font-semibold text-[var(--text)]">{t("group.newBotGroup")}</h3>
-        <button onClick={onClose} aria-label={t("group.close")} className="text-[var(--muted)] hover:text-[var(--text)]">
+        <button
+          onClick={handleClose}
+          disabled={saving}
+          aria-label={t("group.close")}
+          className="text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
+        >
           <X size={18} />
         </button>
       </div>
 
-      {formError && (
-        <p className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
-          {formError}
-        </p>
+      <ol className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1" aria-label={t("group.newBotGroup")}>
+        {stepKeys.map((key, i) => (
+          <li
+            key={key}
+            aria-current={i === step ? "step" : undefined}
+            className="flex items-center gap-2"
+          >
+            <span
+              className={`flex items-center gap-1.5 text-xs ${
+                i === step
+                  ? "font-semibold text-[var(--text)]"
+                  : "text-[var(--muted)]"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`flex h-5 w-5 items-center justify-center rounded-full border text-[11px] ${
+                  i === step
+                    ? "border-[var(--text)] bg-[var(--surface-2)]"
+                    : "border-[var(--border)]"
+                }`}
+              >
+                {i + 1}
+              </span>
+              {t(key)}
+            </span>
+            {i < stepKeys.length - 1 && (
+              <ChevronRight size={12} aria-hidden="true" className="text-[var(--muted)]" />
+            )}
+          </li>
+        ))}
+      </ol>
+
+      {step === 0 && (
+        <div className="mb-4">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-xs text-[var(--muted)]">
+              {t("group.members")} ({selected.length}/6)
+            </span>
+            {selected.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelected([])}
+                disabled={saving}
+                aria-label={t("group.cancel")}
+                title={t("group.cancel")}
+                className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:opacity-50"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <p className="mb-2 text-xs text-[var(--muted)]">
+            {selected.length} {t("group.selected")} — {t("group.sizeRule")}
+          </p>
+          {bots.length < 2 ? (
+            <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
+              {t("group.noBotsYet")}
+            </p>
+          ) : (
+            <>
+              <div className="relative mb-2">
+                <Search
+                  size={14}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
+                />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t("common.search")}
+                  aria-label={t("common.search")}
+                  autoFocus
+                  disabled={saving}
+                  className={`${inputCls} pl-8`}
+                />
+              </div>
+              <div className="max-h-56 overflow-y-auto rounded border border-[var(--border)]">
+                <ul className="divide-y divide-[var(--border)]">
+                  {filteredBots.map((b) => {
+                    const checked = selected.includes(b.id);
+                    const disabled = saving || (!checked && atCap);
+                    return (
+                      <li key={b.id}>
+                        <label
+                          className={`flex items-center gap-3 px-3 py-2 ${
+                            disabled
+                              ? "cursor-not-allowed opacity-50"
+                              : "cursor-pointer hover:bg-[color-mix(in_srgb,var(--surface-2)_50%,transparent)]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => toggle(b.id)}
+                            className="h-4 w-4 accent-[var(--muted)]"
+                          />
+                          <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={24} status="idle" />
+                          <span className="text-sm text-[var(--text)]">{b.name}</span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+              {atCap && (
+                <p className="mt-2 text-xs text-[var(--muted)]">{t("group.sizeRule")}</p>
+              )}
+            </>
+          )}
+        </div>
       )}
 
-      <div className="mb-3">
-        <label className="mb-1 block text-xs text-[var(--muted)]">{t("group.groupName")}</label>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t("group.groupNamePlaceholder")}
-          autoFocus
-          className={inputCls}
-        />
-      </div>
+      {step === 1 && (
+        <div className="mb-4">
+          <label htmlFor={nameInputId} className="mb-1 block text-xs text-[var(--muted)]">
+            {t("group.groupName")}
+          </label>
+          <input
+            id={nameInputId}
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (e.target.value.trim()) setShowNameError(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                goNext();
+              }
+            }}
+            placeholder={t("group.groupNamePlaceholder")}
+            autoFocus
+            disabled={saving}
+            aria-invalid={showNameError && !nameValid ? true : undefined}
+            aria-describedby={showNameError && !nameValid ? nameErrorId : undefined}
+            className={inputCls}
+          />
+          {showNameError && !nameValid && (
+            <p id={nameErrorId} role="alert" className="mt-2 text-sm text-[var(--text)]">
+              {t("group.nameRequired")}
+            </p>
+          )}
+        </div>
+      )}
 
-      <div className="mb-4">
-        <label className="mb-1 block text-xs text-[var(--muted)]">
-          {t("group.members")} <span className="text-[var(--muted)]">({selected.length} {t("group.selected")} — {t("group.sizeRule")})</span>
-        </label>
-        {bots.length === 0 ? (
-          <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
-            {t("group.noBotsYet")}
-          </p>
-        ) : (
-          <div className="max-h-56 overflow-y-auto rounded border border-[var(--border)]">
-            <ul className="divide-y divide-[var(--border)]">
-              {bots.map((b) => (
-                <li key={b.id}>
-                  <label className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-[color-mix(in_srgb,var(--surface-2)_50%,transparent)]">
-                    <input
-                      type="checkbox"
-                      checked={selected.includes(b.id)}
-                      onChange={() => toggle(b.id)}
-                      className="h-4 w-4 accent-[var(--muted)]"
-                    />
-                    <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={24} status="idle" />
-                    <span className="text-sm text-[var(--text)]">{b.name}</span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+      {step === 2 && (
+        <div className="mb-4">
+          <ChiefPicker
+            members={selectedBots}
+            value={chiefId}
+            onChange={setChiefId}
+            disabled={saving}
+          />
+        </div>
+      )}
 
-      <div className="flex justify-end gap-2">
-        <button
-          onClick={onClose}
-          disabled={saving}
-          className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
-        >
-          {t("group.cancel")}
-        </button>
-        <button
-          onClick={() => void create()}
-          disabled={saving || selected.length < 2}
-          className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-        >
-          {saving ? t("group.creating") : t("group.createGroup")}
-        </button>
+      {step === 3 && (
+        <div className="mb-4">
+          <GroupCreatePreview
+            name={name}
+            members={selectedBots}
+            chiefId={chiefId}
+            onEdit={saving || chiefError ? undefined : handleEditJump}
+          />
+          {formError && (
+            <p
+              role="alert"
+              className="mt-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
+            >
+              {formError}
+            </p>
+          )}
+          {chiefError && (
+            <div className="mt-3">
+              <p
+                role="alert"
+                className="rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
+              >
+                {chiefError}
+              </p>
+              <div className="mt-2 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={continueWithDefaultChief}
+                  disabled={saving}
+                  className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+                >
+                  {t("group.createGroup")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void retrySetChief()}
+                  disabled={saving}
+                  className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  {t("common.retry")}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          {step > 0 && (
+            <button
+              type="button"
+              onClick={goBack}
+              disabled={saving}
+              className="flex items-center gap-1 rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+            >
+              <ChevronLeft size={14} aria-hidden="true" />
+              {t("setup.back")}
+            </button>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={handleClose}
+            disabled={saving}
+            className="rounded border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-2)] disabled:opacity-50"
+          >
+            {t("group.cancel")}
+          </button>
+          {step < 3 ? (
+            <button
+              type="button"
+              onClick={goNext}
+              disabled={saving || !canProceed}
+              className="flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {t(stepKeys[step + 1])}
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          ) : (
+            !chiefError && (
+              <button
+                type="button"
+                onClick={() => void create()}
+                disabled={saving || !canSubmit}
+                className="rounded bg-[var(--accent)] px-3 py-1.5 text-sm text-[var(--bg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                {saving
+                  ? phase === "setting-chief"
+                    ? t("group.saving")
+                    : t("group.creating")
+                  : t("group.createGroup")}
+              </button>
+            )
+          )}
+        </div>
       </div>
     </ModalShell>
   );
