@@ -1217,6 +1217,317 @@ async fn streamed_preamble_seals_segment_before_tools() {
     assert!(seg < tool, "segment_end must precede tool_call: {phases:?}");
 }
 
+// -- plan-completion gate ------------------------------------------------
+
+/// RAII guard: point `$BOOM_HOME` at a fresh temp dir for one gate
+/// test (restored on drop), serialized through the process-global
+/// env lock so parallel BOOM_HOME tests don't swap homes mid-turn.
+struct PlanGateHome {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+    _dir: tempfile::TempDir,
+    prev: Option<String>,
+}
+
+async fn plan_gate_home() -> PlanGateHome {
+    let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", dir.path());
+    PlanGateHome { _guard: guard, _dir: dir, prev }
+}
+
+impl Drop for PlanGateHome {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+}
+
+fn save_gate_plan(session: &str, steps: &[(&str, &str)]) {
+    let raw: Vec<Value> = steps
+        .iter()
+        .map(|(t, s)| json!({"text": t, "status": s}))
+        .collect();
+    let steps = crate::tools::plan::normalize_steps(&Value::Array(raw)).unwrap();
+    let path = crate::server::state::boom_home_dir().join("plans.json");
+    crate::tools::plan::save_plan_at(&path, session, steps).unwrap();
+}
+
+/// Run one turn inside a plan context for `session` — the scope the
+/// wiring installs around every real turn.
+async fn run_turn_in_plan_context(
+    h: &mut ReActLoop,
+    session: &str,
+    prompt: &str,
+) -> TurnResult {
+    let ctx = crate::tools::plan::PlanContext {
+        session_id: session.to_string(),
+        progress: None,
+    };
+    crate::tools::plan::PLAN_CONTEXT
+        .scope(ctx, async { h.run_turn(prompt).await })
+        .await
+        .unwrap()
+}
+
+fn gate_notes(h: &ReActLoop) -> Vec<&str> {
+    h.messages()
+        .iter()
+        .filter(|m| {
+            m.role == "user"
+                && m.content
+                    .contains("Your plan for this session still has unfinished steps")
+        })
+        .map(|m| m.content.as_str())
+        .collect()
+}
+
+/// Tool executor that runs the REAL `update_plan` tool (so mid-turn
+/// plan updates really land in the store the gate re-reads) and
+/// answers everything else with a canned line.
+struct RealPlanTools;
+
+#[async_trait]
+impl ToolExecutor for RealPlanTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        use crate::tools::Tool as _;
+        let (output, is_error) = if call.name == "update_plan" {
+            match crate::tools::plan::UpdatePlan
+                .execute(call.arguments.clone())
+                .await
+            {
+                Ok(v) => (v.to_string(), false),
+                Err(e) => (format!("Error: {e}"), true),
+            }
+        } else {
+            (format!("ran {}", call.name), false)
+        };
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output,
+            is_error,
+        })
+    }
+}
+
+#[tokio::test]
+async fn plan_gate_bounces_final_answer_until_disclosure() {
+    let _home = plan_gate_home().await;
+    save_gate_plan(
+        "gate-sess",
+        &[
+            ("DONE_STEP_XYZ", "done"),
+            ("DOING_STEP_ABC", "in_progress"),
+            ("TODO_STEP_RTY", "pending"),
+        ],
+    );
+    let mut h = harness(
+        vec![
+            resp("Xong hết rồi anh", vec![]),
+            resp(
+                "Còn DOING_STEP_ABC và TODO_STEP_RTY chưa xong vì thiếu dữ liệu đầu vào",
+                vec![],
+            ),
+        ],
+        tools_map(&[]),
+    );
+    let r = run_turn_in_plan_context(&mut h, "gate-sess", "làm tiếp đi").await;
+    assert!(r.success);
+    // The premature "done" claim was NOT accepted; the disclosure was.
+    assert_eq!(
+        r.final_answer,
+        "Còn DOING_STEP_ABC và TODO_STEP_RTY chưa xong vì thiếu dữ liệu đầu vào"
+    );
+    let notes = gate_notes(&h);
+    assert_eq!(notes.len(), 1, "gate fires exactly once");
+    // Open steps are listed verbatim; the done step is not confronted.
+    assert!(notes[0].contains("DOING_STEP_ABC"), "note: {}", notes[0]);
+    assert!(notes[0].contains("TODO_STEP_RTY"), "note: {}", notes[0]);
+    assert!(!notes[0].contains("DONE_STEP_XYZ"), "note: {}", notes[0]);
+}
+
+#[tokio::test]
+async fn plan_gate_fires_at_most_once_even_if_steps_stay_open() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("gate-once", &[("STILL_OPEN_STEP", "in_progress")]);
+    let mut h = harness(
+        vec![
+            resp("xong rồi", vec![]),
+            resp("xong rồi thật mà", vec![]),
+        ],
+        tools_map(&[]),
+    );
+    let r = run_turn_in_plan_context(&mut h, "gate-once", "làm đi").await;
+    assert!(r.success);
+    // The gate confronts; it does not hold the turn hostage. The
+    // second answer stands even though the step is still open (the
+    // gate cannot police whether the disclosure was honest).
+    assert_eq!(r.final_answer, "xong rồi thật mà");
+    assert_eq!(gate_notes(&h).len(), 1);
+}
+
+#[tokio::test]
+async fn plan_gate_bounce_then_model_finishes_the_steps() {
+    let _home = plan_gate_home().await;
+    save_gate_plan(
+        "gate-finish",
+        &[("Bước một", "in_progress"), ("Bước hai", "pending")],
+    );
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("Xong rồi", vec![]),
+            resp(
+                "",
+                vec![tc(
+                    "c1",
+                    "update_plan",
+                    json!({"steps": [
+                        {"text": "Bước một", "status": "done"},
+                        {"text": "Bước hai", "status": "done"},
+                    ]}),
+                )],
+            ),
+            resp("Đã xong cả hai bước thật rồi", vec![]),
+        ]),
+        Arc::new(RealPlanTools),
+        HarnessConfig::default(),
+        vec![schema("update_plan")],
+    );
+    let r = run_turn_in_plan_context(&mut h, "gate-finish", "làm đi").await;
+    assert!(r.success);
+    assert_eq!(r.final_answer, "Đã xong cả hai bước thật rồi");
+    assert_eq!(gate_notes(&h).len(), 1);
+    // The mid-turn update really landed in the store.
+    let plan = crate::tools::plan::load_plan("gate-finish").unwrap();
+    assert!(plan.steps.iter().all(|s| s.status == "done"));
+}
+
+#[tokio::test]
+async fn plan_gate_silent_when_steps_finished_before_final_answer() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("gate-pre-done", &[("Bước duy nhất", "in_progress")]);
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp(
+                "",
+                vec![tc(
+                    "c1",
+                    "update_plan",
+                    json!({"steps": [{"text": "Bước duy nhất", "status": "done"}]}),
+                )],
+            ),
+            resp("xong thật rồi", vec![]),
+        ]),
+        Arc::new(RealPlanTools),
+        HarnessConfig::default(),
+        vec![schema("update_plan")],
+    );
+    let r = run_turn_in_plan_context(&mut h, "gate-pre-done", "làm đi").await;
+    assert!(r.success);
+    assert_eq!(r.final_answer, "xong thật rồi");
+    // The gate re-reads the store at answer time: steps finished
+    // earlier in this same turn mean no bounce at all.
+    assert!(gate_notes(&h).is_empty());
+}
+
+#[tokio::test]
+async fn plan_gate_silent_when_plan_all_done() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("gate-done", &[("A", "done"), ("B", "done")]);
+    let mut h = harness(vec![resp("ok", vec![])], tools_map(&[]));
+    let r = run_turn_in_plan_context(&mut h, "gate-done", "hi").await;
+    assert!(r.success);
+    assert_eq!(r.final_answer, "ok");
+    assert!(gate_notes(&h).is_empty());
+    // No bounce: only the user prompt and the accepted answer.
+    assert_eq!(h.messages().len(), 2);
+}
+
+#[tokio::test]
+async fn plan_gate_silent_without_plan_context() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("gate-noctx", &[("OPEN_STEP", "pending")]);
+    let mut h = harness(vec![resp("trả lời luôn", vec![])], tools_map(&[]));
+    // No PLAN_CONTEXT scope: turns driven outside the wiring have no
+    // plan to answer for, even if a plan file exists for the id.
+    let r = h.run_turn("hi").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.final_answer, "trả lời luôn");
+    assert!(gate_notes(&h).is_empty());
+}
+
+#[tokio::test]
+async fn plan_gate_silent_for_another_sessions_plan() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("someone-else", &[("OPEN_STEP", "pending")]);
+    let mut h = harness(vec![resp("ok", vec![])], tools_map(&[]));
+    let r = run_turn_in_plan_context(&mut h, "gate-mine", "hi").await;
+    assert!(r.success);
+    assert!(gate_notes(&h).is_empty());
+}
+
+#[tokio::test]
+async fn plan_gate_silent_in_subagent_turns() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("gate-parent", &[("PARENT_STEP", "pending")]);
+    // Subagent turns share the parent's plan context but own only a
+    // bounded subtask: the parent's gate does the confronting when
+    // the subagent returns, so the child is never bounced here.
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![resp("subtask done", vec![])]),
+        Arc::new(MapTools { outputs: tools_map(&[]), delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("read_file")],
+    )
+    .with_subagent_depth(1);
+    let r = run_turn_in_plan_context(&mut h, "gate-parent", "subtask").await;
+    assert!(r.success);
+    assert_eq!(r.final_answer, "subtask done");
+    assert!(gate_notes(&h).is_empty());
+}
+
+#[tokio::test]
+async fn plan_gate_note_precedes_forced_synthesis() {
+    let _home = plan_gate_home().await;
+    save_gate_plan("gate-synth", &[("DOING_STEP_ABC", "in_progress")]);
+    // One tool turn only: the loop exhausts max_turns with the plan
+    // still open and falls into the forced-synthesis pass.
+    let config = HarnessConfig { max_turns: 1, ..HarnessConfig::default() };
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))]),
+            resp("Tổng hợp: DOING_STEP_ABC chưa xong vì hết lượt", vec![]),
+        ]),
+        Arc::new(MapTools {
+            outputs: tools_map(&[("read_file", "hello")]),
+            delay_ms: 0,
+        }),
+        config,
+        vec![schema("read_file")],
+    );
+    let r = run_turn_in_plan_context(&mut h, "gate-synth", "làm đi").await;
+    assert!(r.success);
+    // The synthesized answer is accepted (the gate fired its one
+    // shot as a note, not a second bounce).
+    assert_eq!(
+        r.final_answer,
+        "Tổng hợp: DOING_STEP_ABC chưa xong vì hết lượt"
+    );
+    let msgs = h.messages();
+    let gate_idx = msgs
+        .iter()
+        .position(|m| m.content.contains("still has unfinished steps"))
+        .expect("gate note pushed before synthesis");
+    let synth_idx = msgs
+        .iter()
+        .position(|m| m.content.contains("You have run out of tool turns"))
+        .expect("synthesis nudge pushed");
+    assert!(gate_idx < synth_idx, "gate note must precede the synthesis nudge");
+}
+
 #[test]
 fn summarize_tool_args_picks_the_informative_field() {
     assert_eq!(

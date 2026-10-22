@@ -474,6 +474,10 @@ async fn dispatch_turn(
         .append_session_message(&session_id, "user", &msg.text);
     let history = state.storage.list_session_messages(&session_id);
     let history_block = build_history_block(&history, 20);
+    // Plan re-injection, same as the bot message route: an
+    // unfinished plan from an earlier turn of this channel session
+    // leads the prompt so the work is resumed, not forgotten.
+    let plan_block = crate::tools::plan::open_plan_block(&session_id);
     let from_name = msg.sender.as_deref().unwrap_or("user");
     let lang = crate::server::language::resolve_language(&msg.text, msg.language_code.as_deref());
     let lang_rule = crate::server::language::language_directive(lang.as_deref());
@@ -483,7 +487,7 @@ async fn dispatch_turn(
     });
     let req = TurnRequest {
         prompt: format!(
-            "{history_block}{from_name} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}",
+            "{plan_block}{history_block}{from_name} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}",
             msg.text
         ),
         strategy: "auto".to_string(),

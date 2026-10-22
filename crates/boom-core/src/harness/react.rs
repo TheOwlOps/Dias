@@ -226,6 +226,35 @@ const TOOL_ECHO_NUDGE: &str = "[System] That reply only repeats a tool result ve
 /// when a turn runs out of tool turns.
 const FINAL_SYNTHESIS_NUDGE: &str = "[System] You have run out of tool turns. Write the final answer NOW from the tool results above — synthesize them into a real reply in the user's language. Never paste raw tool output (such as JSON) as your answer. If the results do not contain what was asked for, say honestly what you could and could not find.";
 
+/// The plan-completion gate: the note to bounce a premature final
+/// answer with, or `None` when the gate stays silent.
+///
+/// The plan is read through the SAME task-local the `update_plan`
+/// tool writes through ([`crate::tools::plan::PLAN_CONTEXT`]), so
+/// the gate judges exactly the plan the model has been updating —
+/// and it is re-read from the store at answer time, so steps the
+/// model finished earlier in this same turn already count. Silent
+/// when the turn runs outside a plan context (drivers that never
+/// install one), when the session has no plan, or when no steps are
+/// still open.
+///
+/// Subagent turns are EXEMPT: a subagent shares its parent's plan
+/// context (its `update_plan` calls sign with the parent's session)
+/// but owns only a bounded subtask — the parent's other open steps,
+/// including steps that depend on the subagent's own report, are
+/// the parent's to confront, and the parent's gate re-checks the
+/// shared plan state when the subagent returns. Gating the child
+/// would bounce it over work it cannot and should not do.
+fn plan_gate_note_for_turn(shared: &Shared) -> Option<String> {
+    if shared.subagent_depth > 0 {
+        return None;
+    }
+    let session_id = crate::tools::plan::PLAN_CONTEXT
+        .try_with(|c| c.session_id.clone())
+        .ok()?;
+    crate::tools::plan::plan_gate_note(&session_id)
+}
+
 /// True when `candidate` merely echoes the last tool observation:
 /// verbatim/contained, or a bare JSON dump sharing its head with the
 /// observation. Short replies are exempt (a tool that returns "ok"
@@ -363,6 +392,7 @@ impl ReActLoop {
 
         let max_turns = self.shared.config.max_turns;
         let mut echo_nudged = false;
+        let mut plan_gate_fired = false;
         let mut trace: Vec<ReactStep> = Vec::new();
         let mut final_text = String::new();
         let mut error: Option<String> = None;
@@ -421,6 +451,20 @@ impl ReActLoop {
                     self.messages.push(Message::assistant(&resp.content));
                     self.messages.push(Message::user(TOOL_ECHO_NUDGE));
                     continue;
+                }
+                // Plan-completion gate: if this session's plan still
+                // has open steps, the model must confront them ONCE
+                // before its answer is accepted — finish them now, or
+                // disclose them by name in the final answer. Mirrors
+                // the echo guard: one bounce, then the next final
+                // answer stands whatever it says (no hostage-taking).
+                if !plan_gate_fired {
+                    if let Some(note) = plan_gate_note_for_turn(&self.shared) {
+                        plan_gate_fired = true;
+                        self.messages.push(Message::assistant(&resp.content));
+                        self.messages.push(Message::user(&note));
+                        continue;
+                    }
                 }
                 // Real phase: no more tools — the model is writing the final answer.
                 emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
@@ -534,6 +578,18 @@ impl ReActLoop {
             // old dump-and-flag-error behaviour.
             let mut synthesized = false;
             if !trace.is_empty() {
+                // Plan gate, synthesis edition: the model is out of
+                // tool turns, so "keep working" is off the table —
+                // surface the open steps BEFORE the synthesis
+                // instruction so the forced final answer must take
+                // the disclosure path (name the unfinished steps and
+                // why). The synthesized answer is then accepted
+                // as-is; the gate never fires twice in one turn.
+                if !plan_gate_fired {
+                    if let Some(note) = plan_gate_note_for_turn(&self.shared) {
+                        self.messages.push(Message::user(&note));
+                    }
+                }
                 self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
                 if let Ok(resp) = self
                     .shared

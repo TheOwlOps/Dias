@@ -8,6 +8,12 @@
 //! The tool replaces the session's whole plan on each call — the
 //! model re-sends the full list with updated statuses as it works.
 //!
+//! Plans are binding across turns, not just a display: the route
+//! layer re-injects an unfinished plan at the start of the session's
+//! next turn ([`open_plan_block`]), and the ReAct loop's plan gate
+//! ([`plan_gate_note`]) confronts the model with still-open steps
+//! once before accepting a final answer.
+//!
 //! Session + live progress sink come from the per-turn
 //! [`PLAN_CONTEXT`] (set by the harness around every turn) — outside
 //! a turn the tool refuses rather than guessing where the plan
@@ -32,7 +38,10 @@ const MAX_STEP_CHARS: usize = 200;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PlanStep {
     pub text: String,
-    /// One of `pending` | `in_progress` | `done`.
+    /// One of `pending` | `in_progress` | `blocked` | `done`.
+    /// `blocked` = cannot be completed (missing input, external
+    /// dependency); the step stays visible in the plan but is no
+    /// longer actionable work for the turn-end gate.
     pub status: String,
 }
 
@@ -119,6 +128,7 @@ pub fn normalize_steps(raw: &Value) -> Result<Vec<PlanStep>, ToolError> {
             })?;
         let status = match item.get("status").and_then(|v| v.as_str()) {
             Some("in_progress") => "in_progress",
+            Some("blocked") => "blocked",
             Some("done") => "done",
             _ => "pending",
         };
@@ -141,6 +151,112 @@ pub fn save_plan_at(path: &Path, session_id: &str, steps: Vec<PlanStep>) -> Resu
     Ok(plan)
 }
 
+/// Steps that still need work: `pending` or `in_progress`. This is
+/// what the turn-end plan gate confronts the model with. `blocked`
+/// steps are deliberately NOT open here: the model already stopped
+/// on them and disclosed them (that is what marking blocked means),
+/// and they wait on the user or an external unblocking — nagging
+/// about them every turn would train the model to never mark
+/// anything blocked.
+pub fn open_steps(plan: &SessionPlan) -> Vec<PlanStep> {
+    plan.steps
+        .iter()
+        .filter(|s| s.status == "pending" || s.status == "in_progress")
+        .cloned()
+        .collect()
+}
+
+/// Steps not finished, `blocked` included — what the next turn
+/// needs to see so the work (and what it is stuck on) survives.
+pub fn unfinished_steps(plan: &SessionPlan) -> Vec<PlanStep> {
+    plan.steps
+        .iter()
+        .filter(|s| s.status != "done")
+        .cloned()
+        .collect()
+}
+
+/// Char budget for the re-injection block (step lines stop being
+/// added once the block reaches it).
+const PLAN_BLOCK_CHARS: usize = 1200;
+
+/// The re-injection block for a session whose stored plan is not
+/// finished: header + the unfinished steps only (done steps are
+/// summarized as a count), in prompt-prefix form — it ends with the
+/// same `\n---\n\n` separator the history block uses, so route
+/// handlers can concatenate it directly in front of the prompt.
+/// `None` when the session has no plan or every step is done (zero
+/// noise for plan-free sessions).
+pub fn open_plan_block_at(path: &Path, session_id: &str) -> Option<String> {
+    let plan = load_plan_at(path, session_id)?;
+    let unfinished = unfinished_steps(&plan);
+    if unfinished.is_empty() {
+        return None;
+    }
+    let done = plan.steps.len() - unfinished.len();
+    let mut block = String::from(
+        "## Kế hoạch đang mở của phiên này\n\
+         A plan from an earlier turn in this session is not finished yet. \
+         Continue from the unfinished steps below; update the plan with \
+         update_plan as steps complete or get blocked — do not silently \
+         restart the work or abandon the plan:\n",
+    );
+    for step in &unfinished {
+        let line = format!("- [{}] {}\n", step.status, step.text);
+        if block.chars().count() + line.chars().count() > PLAN_BLOCK_CHARS {
+            break;
+        }
+        block.push_str(&line);
+    }
+    if done > 0 {
+        block.push_str(&format!("({done}/{} bước đã xong)\n", plan.steps.len()));
+    }
+    block.push_str("\n---\n\n");
+    Some(block)
+}
+
+/// Route-facing wrapper over [`open_plan_block_at`] on the real
+/// store: the block, or an empty string when there is nothing to
+/// re-inject.
+pub fn open_plan_block(session_id: &str) -> String {
+    open_plan_block_at(&plans_path(), session_id).unwrap_or_default()
+}
+
+/// The turn-end gate note for a session: lists the still-open steps
+/// verbatim and forces the model to either finish them now or
+/// disclose them by name in its final answer. `None` when the
+/// session has no plan or no open steps — including the case where
+/// the only unfinished steps are `blocked` (already confronted and
+/// disclosed when they were marked).
+pub fn plan_gate_note_at(path: &Path, session_id: &str) -> Option<String> {
+    let plan = load_plan_at(path, session_id)?;
+    let open = open_steps(&plan);
+    if open.is_empty() {
+        return None;
+    }
+    let mut note = String::from(
+        "[System] Your plan for this session still has unfinished steps:\n",
+    );
+    for step in &open {
+        note.push_str(&format!("- [{}] {}\n", step.status, step.text));
+    }
+    note.push_str(
+        "Do not present this work as finished. Either (a) keep working NOW — \
+         call the tools you need and update the plan with update_plan as the \
+         open steps complete — then give your final answer; or (b) if you are \
+         stopping here, your final answer MUST name each unfinished step above \
+         and say why it is not done, and mark any step that cannot be completed \
+         as \"blocked\" in the plan via update_plan. Never silently drop an \
+         open step.",
+    );
+    Some(note)
+}
+
+/// The gate note on the real store (see [`plan_gate_note_at`]).
+pub fn plan_gate_note(session_id: &str) -> Option<String> {
+    plan_gate_note_at(&plans_path(), session_id)
+}
+
 fn current_context() -> Result<PlanContext, ToolError> {
     PLAN_CONTEXT
         .try_with(|c| c.clone())
@@ -158,9 +274,14 @@ impl Tool for UpdatePlan {
         "Publish your step-by-step plan for the current task so the user can follow along \
          in the chat. Call this at the START of any task with 3+ distinct steps, then call \
          it again as you work: mark each step in_progress when you begin it and done when \
-         it finishes. Always send the FULL list of steps with their current statuses. \
-         Keep step texts short (one line each). Do not use it for single-step or purely \
-         conversational replies."
+         it finishes. Mark a step \"blocked\" when it cannot be completed (missing input, \
+         external dependency) and say why in your reply. Always send the FULL list of \
+         steps with their current statuses. Keep step texts short (one line each). \
+         Do not use it for single-step or purely conversational replies. \
+         The plan outlives the turn: unfinished steps are shown to you again at the \
+         start of the next turn, and before a final answer is accepted the harness \
+         checks the plan — if steps are still open you will be asked to finish them \
+         or disclose them by name, so keep the statuses honest."
     }
     fn schema(&self) -> Value {
         serde_json::json!({
@@ -175,8 +296,8 @@ impl Tool for UpdatePlan {
                             "text": { "type": "string", "description": "One short step." },
                             "status": {
                                 "type": "string",
-                                "enum": ["pending", "in_progress", "done"],
-                                "description": "pending | in_progress | done"
+                                "enum": ["pending", "in_progress", "blocked", "done"],
+                                "description": "pending | in_progress | blocked (cannot be completed — say why in your reply) | done"
                             }
                         },
                         "required": ["text", "status"]

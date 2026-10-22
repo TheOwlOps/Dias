@@ -306,11 +306,12 @@ pub async fn chat(
         .append_session_message(&session_id, "user", &stored_prompt);
     let history = state.storage.list_session_messages(&session_id);
     let history_block = super::bots::build_history_block(&history, 20);
-    let prompt = if history_block.is_empty() {
-        prompt
-    } else {
-        format!("{history_block}{prompt}")
-    };
+    // Plan re-injection: if an earlier turn of this session left a
+    // plan unfinished, its open steps ride at the head of the prompt
+    // so the work is resumed where it stopped instead of the plan
+    // dying with its turn. Empty when there is no open plan.
+    let plan_block = crate::tools::plan::open_plan_block(&session_id);
+    let prompt = format!("{plan_block}{history_block}{prompt}");
 
     let req = TurnRequest {
         prompt,
@@ -525,6 +526,137 @@ impl Stream for ChatSseStream {
 #[cfg(test)]
 mod tests {
     use super::friendly_turn_error;
+    use super::*;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    // -- plan re-injection into /api/chat turns ---------------------------
+
+    /// RAII guard: point `$BOOM_HOME` at a fresh temp dir (restored
+    /// on drop), serialized through the process-global env lock.
+    struct TempHome {
+        _guard: tokio::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        prev: Option<String>,
+    }
+
+    impl TempHome {
+        async fn set() -> Self {
+            let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let prev = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self { _guard: guard, _dir: dir, prev }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    /// Harness double: configured, records every turn prompt it is
+    /// handed, answers with a canned reply.
+    struct PromptCaptureHarness {
+        prompts: Arc<StdMutex<Vec<String>>>,
+    }
+
+    impl crate::server::Harness for PromptCaptureHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            self.prompts.lock().unwrap().push(req.prompt.clone());
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply: "canned reply".to_string(),
+                    strategy: "react".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    fn test_state(harness: Arc<dyn crate::server::Harness>) -> AppState {
+        AppState {
+            harness,
+            tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
+            providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
+            storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
+            updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
+            zalo: Arc::new(crate::server::defaults::NoZalo),
+            channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+            version: "test".to_string(),
+            start: std::time::Instant::now(),
+            skills_dir: None,
+            log: Arc::new(StdMutex::new(VecDeque::new())),
+            turn: Arc::new(crate::server::state::TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance".to_string(),
+            mcp: crate::tools::mcp::McpManager::new(),
+        }
+    }
+
+    fn save_session_plan(session_id: &str, steps: &[(&str, &str)]) {
+        let raw: Vec<Value> = steps
+            .iter()
+            .map(|(t, s)| json!({"text": t, "status": s}))
+            .collect();
+        let steps = crate::tools::plan::normalize_steps(&Value::Array(raw)).unwrap();
+        let path = crate::server::state::boom_home_dir().join("plans.json");
+        crate::tools::plan::save_plan_at(&path, session_id, steps).unwrap();
+    }
+
+    async fn run_chat_turn(state: &AppState, session_id: &str, prompt: &str) {
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!(prompt));
+        map.insert("session_id".to_string(), json!(session_id));
+        match chat(State(state.clone()), HeaderMap::new(), JsonBody(map)).await {
+            Ok(_) => {}
+            Err(e) => panic!("chat turn failed: {}", e.message()),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_turn_prompt_reinjects_open_plan() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts: prompts.clone() }));
+        save_session_plan(
+            "chat-plan-sess",
+            &[
+                ("VIỆC ĐÃ XONG ZZZ", "done"),
+                ("VIỆC ĐANG DỞ QWE", "in_progress"),
+            ],
+        );
+        run_chat_turn(&state, "chat-plan-sess", "tiếp tục đi em").await;
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        let prompt = &prompts[0];
+        assert!(prompt.starts_with("## Kế hoạch đang mở của phiên này"), "prompt: {prompt}");
+        assert!(prompt.contains("VIỆC ĐANG DỞ QWE"), "prompt: {prompt}");
+        assert!(!prompt.contains("VIỆC ĐÃ XONG ZZZ"), "prompt: {prompt}");
+        assert!(prompt.ends_with("tiếp tục đi em"), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
+    async fn chat_turn_prompt_unchanged_without_open_plan() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts: prompts.clone() }));
+        run_chat_turn(&state, "chat-fresh-sess", "chào em").await;
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        // No plan, no history: the prompt reaches the harness verbatim.
+        assert_eq!(prompts[0], "chào em");
+    }
 
     #[test]
     fn friendly_error_code_assist_license_wall_is_explained() {

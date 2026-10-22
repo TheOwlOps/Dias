@@ -371,6 +371,11 @@ pub(crate) async fn run_bot_message_turn(
     // Sliding window: inject the recent conversation so the bot remembers.
     let history = state.storage.list_session_messages(session_id);
     let history_block = build_history_block(&history, 20);
+    // Plan re-injection: an unfinished plan from an earlier turn of
+    // this session (e.g. a multi-step job a cron fire or the user set
+    // in motion) leads the prompt, so the bot resumes it instead of
+    // starting cold. Empty when there is no open plan.
+    let plan_block = crate::tools::plan::open_plan_block(session_id);
     // Multilingual: resolve reply language (text detection; no metadata for 1:1)
     let lang = crate::server::language::resolve_language(text, None);
     let lang_rule = crate::server::language::language_directive(lang.as_deref());
@@ -381,7 +386,7 @@ pub(crate) async fn run_bot_message_turn(
         model: bot.model.clone(),
     });
     let req = TurnRequest {
-        prompt: format!("{history_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
+        prompt: format!("{plan_block}{history_block}{from_name} says:\n\n{text}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}"),
         strategy: "auto".to_string(),
         session_id: session_id.to_string(),
         system_prompt,
@@ -650,6 +655,166 @@ mod tests {
         // created_at = 0 renders without a (fake) date label.
         let asst_line = lines.iter().find(|l| l.contains("trả lời cũ")).expect("prior assistant line");
         assert!(asst_line.starts_with("You: trả lời cũ"), "line: {asst_line}");
+    }
+
+    // -- plan re-injection into bot turns --------------------------------
+
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    /// RAII guard: point `$BOOM_HOME` at a fresh temp dir (restored
+    /// on drop), serialized through the process-global env lock.
+    struct TempHome {
+        _guard: tokio::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        prev: Option<String>,
+    }
+
+    impl TempHome {
+        async fn set() -> Self {
+            let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let prev = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self { _guard: guard, _dir: dir, prev }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    /// Harness double: configured, records every turn prompt it is
+    /// handed, answers with a canned reply.
+    struct PromptCaptureHarness {
+        prompts: Arc<StdMutex<Vec<String>>>,
+    }
+
+    impl crate::server::Harness for PromptCaptureHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<crate::server::state::TurnResult, TurnError>> {
+            self.prompts.lock().unwrap().push(req.prompt.clone());
+            Box::pin(async move {
+                Ok(crate::server::state::TurnResult {
+                    reply: "canned reply".to_string(),
+                    strategy: "react".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    fn test_state(harness: Arc<dyn crate::server::Harness>) -> AppState {
+        AppState {
+            harness,
+            tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
+            providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
+            storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
+            updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
+            zalo: Arc::new(crate::server::defaults::NoZalo),
+            channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+            version: "test".to_string(),
+            start: std::time::Instant::now(),
+            skills_dir: None,
+            log: Arc::new(StdMutex::new(std::collections::VecDeque::new())),
+            turn: Arc::new(crate::server::state::TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18081,
+            instance_id: "test-instance".to_string(),
+            mcp: crate::tools::mcp::McpManager::new(),
+        }
+    }
+
+    fn new_test_bot(state: &AppState, name: &str) -> Bot {
+        state
+            .storage
+            .create_bot(NewBot {
+                name: name.to_string(),
+                description: String::new(),
+                system_prompt: format!("You are {name}."),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: None,
+                denied_tools: None,
+                channel_bindings: None,
+                skill_names: Vec::new(),
+                provider_id: None,
+                model: None,
+            })
+            .unwrap()
+    }
+
+    fn save_session_plan(session_id: &str, steps: &[(&str, &str)]) {
+        let raw: Vec<Value> = steps
+            .iter()
+            .map(|(t, s)| json!({"text": t, "status": s}))
+            .collect();
+        let steps = crate::tools::plan::normalize_steps(&Value::Array(raw)).unwrap();
+        let path = crate::server::state::boom_home_dir().join("plans.json");
+        crate::tools::plan::save_plan_at(&path, session_id, steps).unwrap();
+    }
+
+    #[tokio::test]
+    async fn bot_turn_prompt_reinjects_open_plan() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts: prompts.clone() }));
+        let bot = new_test_bot(&state, "Planner");
+        let session_id = format!("botmsg_{}", bot.id);
+        save_session_plan(
+            &session_id,
+            &[
+                ("VIỆC ĐÃ XONG ZZZ", "done"),
+                ("VIỆC ĐANG DỞ QWE", "in_progress"),
+                ("VIỆC CHỜ RTY", "pending"),
+            ],
+        );
+        let reply = run_bot_message_turn(&state, &bot, "tiếp tục đi", "user", &session_id, None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(reply, "canned reply");
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        let prompt = &prompts[0];
+        // The open plan leads the prompt; done steps are not re-listed.
+        assert!(prompt.starts_with("## Kế hoạch đang mở của phiên này"), "prompt: {prompt}");
+        assert!(prompt.contains("VIỆC ĐANG DỞ QWE"), "prompt: {prompt}");
+        assert!(prompt.contains("VIỆC CHỜ RTY"), "prompt: {prompt}");
+        assert!(!prompt.contains("VIỆC ĐÃ XONG ZZZ"), "prompt: {prompt}");
+    }
+
+    #[tokio::test]
+    async fn bot_turn_prompt_omits_plan_block_when_all_done_or_absent() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts: prompts.clone() }));
+        let bot = new_test_bot(&state, "Finisher");
+        let session_id = format!("botmsg_{}", bot.id);
+        save_session_plan(&session_id, &[("VIỆC DUY NHẤT", "done")]);
+        run_bot_message_turn(&state, &bot, "chào em", "user", &session_id, None, Vec::new())
+            .await
+            .unwrap();
+        // A second bot with no plan at all behaves the same.
+        let bot2 = new_test_bot(&state, "Fresh");
+        let session2 = format!("botmsg_{}", bot2.id);
+        run_bot_message_turn(&state, &bot2, "chào em", "user", &session2, None, Vec::new())
+            .await
+            .unwrap();
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        for prompt in prompts.iter() {
+            assert!(!prompt.contains("Kế hoạch đang mở"), "prompt: {prompt}");
+        }
     }
 
     #[test]
