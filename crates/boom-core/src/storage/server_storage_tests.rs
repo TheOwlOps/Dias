@@ -487,6 +487,60 @@ fn bot_groups_survive_reopen() {
     assert_eq!(messages[0].text, "hello");
 }
 
+/// Wave-2 integration proof (REPORT2 §3.7): a message written with a
+/// full turn trace through the SqliteStorage trait must come back with
+/// all five trace fields intact after the DB is closed and reopened —
+/// the slices were only verified on return values / MemoryStorage.
+#[test]
+fn bot_group_message_trace_survives_reopen() {
+    use crate::server::state::GroupPlanStep;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("boom.db");
+    let group_id = {
+        let s = SqliteStorage::new(DbStorage::open(&db_path).expect("open"));
+        let bot = s.create_bot(new_bot_input("Chief")).expect("create bot");
+        let g = s
+            .create_bot_group("TraceTeam", vec![bot.id.clone()])
+            .expect("create");
+        let meta = GroupMessageMeta {
+            plan: vec![
+                GroupPlanStep { text: "step one".into(), status: "done".into() },
+                GroupPlanStep { text: "step two".into(), status: "in_progress".into() },
+            ],
+            thought: Some("reasoning tail".into()),
+            narration: Some("working on it".into()),
+            synthesis: true,
+            dm_id: None,
+        };
+        s.add_bot_group_message(&g.id, &bot.id, "Chief", "final answer", &meta)
+            .expect("message with trace");
+        let dm_meta = GroupMessageMeta {
+            dm_id: Some("dm_123".into()),
+            ..Default::default()
+        };
+        s.add_bot_group_message(&g.id, "__dm__", "DM", "[dm:dm_123] handoff", &dm_meta)
+            .expect("dm marker message");
+        g.id
+    };
+    let s2 = SqliteStorage::new(DbStorage::open(&db_path).expect("reopen"));
+    let messages = s2.list_bot_group_messages(&group_id);
+    assert_eq!(messages.len(), 2);
+    let m = &messages[0];
+    assert_eq!(m.text, "final answer");
+    assert_eq!(m.plan.len(), 2);
+    assert_eq!(m.plan[0].text, "step one");
+    assert_eq!(m.plan[0].status, "done");
+    assert_eq!(m.plan[1].status, "in_progress");
+    assert_eq!(m.thought.as_deref(), Some("reasoning tail"));
+    assert_eq!(m.narration.as_deref(), Some("working on it"));
+    assert!(m.synthesis);
+    assert_eq!(m.dm_id, None);
+    let dm = &messages[1];
+    assert_eq!(dm.dm_id.as_deref(), Some("dm_123"));
+    assert!(dm.plan.is_empty());
+    assert!(!dm.synthesis);
+}
+
 // -- marketplace --
 
 #[test]
