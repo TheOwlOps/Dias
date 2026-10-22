@@ -120,12 +120,34 @@ pub(crate) fn remove_fact_at(path: &Path, bot_id: &str, fact_id: &str) -> Result
     Ok(removed)
 }
 
+/// Compact local-time label for when a fact was saved, e.g.
+/// "2026-10-22 14:03". Facts are stamped at second resolution (see
+/// `now_secs`), but a minute-resolution label is the right grain for
+/// the prompt: facts routinely share a day (near-identical facts
+/// saved minutes apart are exactly the conflict case this block
+/// must disambiguate), and the block's newest-first sort —
+/// created_at descending, insertion order breaking same-second
+/// ties — carries the remaining precision.
+fn fact_date_label(created_at: i64) -> String {
+    chrono::DateTime::from_timestamp(created_at, 0)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "????-??-?? ??:??".to_string())
+}
+
 /// The system-prompt block injected at turn start (None when the bot
 /// has no facts yet). The header labels the block as recalled-from-
 /// earlier-sessions (NOT actions performed this turn) and the block
-/// carries an honesty rule: a bot answering from these facts must say
-/// it is recalling, never narrate a remembered fact as something it
-/// just did — the failure the browser eval caught in case 12.
+/// carries two honesty rules: a bot answering from these facts must
+/// say it is recalling, never narrate a remembered fact as something
+/// it just did (the case-12 failure); and when facts conflict, the
+/// newest one wins — facts render newest-first, each prefixed with
+/// its save-time label, so the bot can actually tell which is
+/// newest (the case-23 run-B failure: an outdated near-identical
+/// fact recited over the freshest one).
 pub(crate) fn memory_prompt_block_at(path: &Path, bot_id: &str) -> Option<String> {
     let facts = facts_at(path, bot_id);
     if facts.is_empty() {
@@ -133,14 +155,30 @@ pub(crate) fn memory_prompt_block_at(path: &Path, bot_id: &str) -> Option<String
     }
     let mut block = String::from(
         "## Điều bạn nhớ từ các phiên trước (không phải việc bạn vừa làm trong lượt này)\n\
-         Facts you saved about this user and your work together in earlier conversations. \
-         Use them naturally; update them with remember_fact / forget_fact when they change.\n\
+         Facts you saved about this user and your work together in earlier conversations, \
+         newest first, each prefixed with when it was saved. Use them naturally; update \
+         them with remember_fact / forget_fact when they change.\n\
          Khi trả lời dựa trên một điều trong trí nhớ này thay vì tự thực hiện trong lượt \
          này, hãy nói rõ là bạn đang nhớ lại (ví dụ \"theo em nhớ…\") — không bao giờ kể \
-         một điều đã nhớ như thể đó là hành động bạn vừa thực hiện trong lượt này:\n",
+         một điều đã nhớ như thể đó là hành động bạn vừa thực hiện trong lượt này.\n\
+         Khi hai điều trong trí nhớ này mâu thuẫn nhau, điều mới nhất (theo mốc thời \
+         gian ở đầu mỗi dòng) là điều hiện hành — điều cũ hơn đã bị thay thế. Nếu không \
+         chắc điều nào còn đúng, hãy nói rõ là bạn chưa chắc thay vì lặng lẽ chọn một cái:\n",
     );
-    for fact in facts.iter().rev().take(PROMPT_FACTS) {
-        let line = format!("- {}\n", fact.text);
+    // Newest first by creation time — an explicit sort, not just
+    // reversing the stored list, so the promise holds even if the
+    // file was edited or facts merged out of order. Same-second
+    // ties break toward the later append (the newer save).
+    let mut order: Vec<usize> = (0..facts.len()).collect();
+    order.sort_by(|&a, &b| {
+        facts[b]
+            .created_at
+            .cmp(&facts[a].created_at)
+            .then_with(|| b.cmp(&a))
+    });
+    for &i in order.iter().take(PROMPT_FACTS) {
+        let fact = &facts[i];
+        let line = format!("- [{}] {}\n", fact_date_label(fact.created_at), fact.text);
         if block.chars().count() + line.chars().count() > PROMPT_BLOCK_CHARS {
             break;
         }
@@ -181,7 +219,16 @@ fn current_bot_id() -> Result<String, ToolError> {
 }
 
 fn fact_json(f: &MemoryFact) -> Value {
-    serde_json::json!({ "id": f.id, "text": f.text, "created_at": f.created_at })
+    // `created_label` is the same human-readable save-time label the
+    // prompt block prefixes facts with, so recall_facts output lets
+    // the model judge recency without decoding raw epoch seconds.
+    // (Ordering here is untouched: ranked results stay score-first.)
+    serde_json::json!({
+        "id": f.id,
+        "text": f.text,
+        "created_at": f.created_at,
+        "created_label": fact_date_label(f.created_at),
+    })
 }
 
 // ---------------------------------------------------------------------------

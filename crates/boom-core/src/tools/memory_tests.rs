@@ -51,6 +51,46 @@ fn prompt_block_lists_newest_first_and_caps() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn prompt_block_sorts_by_timestamp_with_labels_and_conflict_rule() {
+    let path = temp_path("sorted");
+    let _ = std::fs::remove_file(&path);
+    // Stored (insertion) order deliberately disagrees with created_at
+    // order, and three facts share one timestamp: the block must sort
+    // by created_at descending, ties broken toward the later append.
+    let body = r#"{"bot_z":[
+        {"id":"m1","text":"middle fact","created_at":1760000000},
+        {"id":"m2","text":"oldest fact","created_at":1750000000},
+        {"id":"m3","text":"newest fact","created_at":1770000000},
+        {"id":"m4","text":"tied older-inserted","created_at":1770000000},
+        {"id":"m5","text":"tied newer-inserted","created_at":1770000000}
+    ]}"#;
+    std::fs::write(&path, body).unwrap();
+    let block = memory_prompt_block_at(&path, "bot_z").unwrap();
+    let pos = |s: &str| block.find(s).unwrap();
+    assert!(pos("tied newer-inserted") < pos("tied older-inserted"));
+    assert!(pos("tied older-inserted") < pos("newest fact"));
+    assert!(pos("newest fact") < pos("middle fact"));
+    assert!(pos("middle fact") < pos("oldest fact"));
+    // Every fact line carries a [YYYY-MM-DD HH:MM] local-time label
+    // matching its own timestamp.
+    let expected = chrono::DateTime::from_timestamp(1_770_000_000, 0)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    assert!(
+        block.contains(&format!("- [{expected}] newest fact")),
+        "labelled line missing; block:\n{block}"
+    );
+    // The conflict rule rides with the block: newest wins on
+    // contradiction; uncertainty must be admitted, not silently picked.
+    assert!(block.contains("mâu thuẫn nhau"));
+    assert!(block.contains("điều mới nhất"));
+    assert!(block.contains("chưa chắc thay vì lặng lẽ chọn một cái"));
+    let _ = std::fs::remove_file(&path);
+}
+
 fn fact(id: &str, text: &str, created_at: i64) -> MemoryFact {
     MemoryFact {
         id: id.to_string(),

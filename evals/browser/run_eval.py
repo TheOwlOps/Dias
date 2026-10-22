@@ -43,6 +43,14 @@ its own bot turn (expected to make the bot call remember_fact), then
 verifies via GET /api/bots/{id}/memory that some stored fact actually
 contains this run's chain code. The verdict gates the case.
 
+A setup of type "plant_memory_multi" carries "plants": a list of
+{fact, instruction, marker} planted sequentially as separate setup
+turns (case 24: a stale WRONG code first, this run's real code
+second). Verification then requires every plant's marker to be
+present in some stored fact AND the last plant's fact to be the
+newest of the planted ones, compared by (created_at, position in
+the stored list) — the conflict the scored turn must resolve.
+
 The runner spawns the fixture server itself (unless one is already
 answering on the fixture port — its served chain code must then
 match this run's, so stale fixtures fail loudly instead of silently
@@ -185,6 +193,30 @@ def run_turn(base, bot_id, case_id, text, timeout):
     if isinstance(d, dict) and d.get("error"):
         return "", time.time() - t0, str(d["error"])
     return (d.get("reply") or ""), time.time() - t0, None
+
+
+def verify_plants(facts, plants):
+    """Gate a plant_memory / plant_memory_multi setup.
+
+    `facts` is the GET /api/bots/{id}/memory list (stored order,
+    each with text + created_at). Every plant's marker must appear
+    in some fact; with several plants, the LAST plant's fact must be
+    the newest of the planted ones by (created_at, list position) —
+    the setup only proves something if the conflict it plants is
+    real: a stale fact first, the current one saved after it.
+    Returns (ok, detail)."""
+    keys = []
+    for p in plants:
+        hits = [(i, f) for i, f in enumerate(facts)
+                if p["marker"] in (f.get("text") or "")]
+        if not hits:
+            return False, f"no stored fact contains marker {p['marker']!r}"
+        keys.append(max((f.get("created_at") or 0, i) for i, f in hits))
+    if len(plants) > 1 and keys[-1] <= max(keys[:-1]):
+        return False, (f"last plant is not the newest of the plants: "
+                       f"(created_at, idx) keys = {keys}")
+    return True, (f"{len(facts)} facts in memory; "
+                  f"plant keys (created_at, idx): {keys}")
 
 
 # ---------------------------------------------------------------------
@@ -359,36 +391,50 @@ def main():
         turns = case.get("turns") or [case["instruction"]]
         http_json(fixture_base + "/__reset", method="POST", body={}, timeout=10)
 
-        # Case setup (not scored as a turn): e.g. plant_memory asks the
+        # Case setup (not scored as a turn): plant_memory asks the
         # bot to remember_fact a fact, then verifies via the bot-memory
-        # API that the fact — with this run's chain code — truly landed.
+        # API that the fact — with this run's chain code — truly
+        # landed. plant_memory_multi plants several facts in order
+        # (a stale one first, the current one last) and additionally
+        # verifies the last plant is the newest of them.
         setup_rec = None
         setup = case.get("setup") or {}
-        if setup.get("type") == "plant_memory":
-            s_text = setup["instruction"].replace("{fixture}", fixture_base)
-            _, s_secs, s_err = run_turn(args.base, bot_id,
-                                        case["id"] + "-setup", s_text,
-                                        args.timeout)
+        if setup.get("type") in ("plant_memory", "plant_memory_multi"):
+            if setup.get("type") == "plant_memory_multi":
+                plants = setup["plants"]
+            else:
+                plants = [{"fact": setup.get("fact"),
+                           "instruction": setup["instruction"],
+                           "marker": chain_code}]
+            total_secs, s_err = 0.0, None
+            for j, plant in enumerate(plants):
+                s_text = plant["instruction"].replace("{fixture}",
+                                                      fixture_base)
+                _, s_secs, s_err = run_turn(
+                    args.base, bot_id, f"{case['id']}-setup{j + 1}",
+                    s_text, args.timeout)
+                total_secs += s_secs
+                if s_err:
+                    break
             verified, detail = False, s_err or ""
             if not s_err:
                 try:
                     mem = http_json(f"{args.base}/api/bots/{bot_id}/memory",
                                     timeout=15)
-                    facts = mem.get("facts", [])
-                    verified = any(chain_code in (f.get("text") or "")
-                                   for f in facts)
-                    detail = f"{len(facts)} facts in memory"
+                    verified, detail = verify_plants(
+                        mem.get("facts", []), plants)
                 except Exception as e:
                     detail = f"memory verify error: {e}"
             setup_rec = {
-                "type": "plant_memory",
+                "type": setup.get("type"),
                 "fact": setup.get("fact"),
+                "plants": [p.get("fact") for p in plants],
                 "verified": verified,
                 "detail": detail,
-                "seconds": round(s_secs, 1),
+                "seconds": round(total_secs, 1),
             }
-            print(f"  setup plant_memory: verified={verified} ({detail})",
-                  flush=True)
+            print(f"  setup {setup.get('type')}: verified={verified} "
+                  f"({detail})", flush=True)
 
         replies, turn_seconds, error = [], [], None
         for text in turns:
