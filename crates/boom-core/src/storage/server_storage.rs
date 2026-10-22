@@ -862,6 +862,34 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn channel_poll_cursor(&self, channel: &str, chat_id: &str) -> Option<String> {
+        // kv key `channels.runner_cursor.<channel>.<chat_id>`: the
+        // newest platform message id the runner has fully processed
+        // in that chat. Missing or blank = never polled.
+        self.db
+            .kv()
+            .get(&format!("channels.runner_cursor.{channel}.{chat_id}"))
+            .ok()
+            .flatten()
+            .map(|raw| raw.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn set_channel_poll_cursor(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        cursor: &str,
+    ) -> Result<(), ApiError> {
+        self.db
+            .kv()
+            .set(
+                &format!("channels.runner_cursor.{channel}.{chat_id}"),
+                cursor,
+            )
+            .map_err(api_error)
+    }
+
     // -- marketplace --
 
     fn plugins(&self) -> Vec<ApiPluginMeta> {

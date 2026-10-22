@@ -42,6 +42,7 @@ fn binding(own_sender: Option<&str>) -> AutoReplyBinding {
     AutoReplyBinding {
         bot_id: "bot1".to_string(),
         own_sender: own_sender.map(|s| s.to_string()),
+        poll_channel_ids: Vec::new(),
     }
 }
 
@@ -281,6 +282,52 @@ fn binding_requires_explicit_opt_in() {
     let b = reg.auto_reply_binding("telegram").expect("binding");
     assert_eq!(b.bot_id, "bot_1");
     assert_eq!(b.own_sender.as_deref(), Some("boomi_bot"));
+    assert!(b.poll_channel_ids.is_empty());
+}
+
+#[test]
+fn binding_carries_discord_poll_channel_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let channels_dir = dir.path().join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    let path = channels_dir.join("discord.json");
+    let reg = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+
+    // poll_channel_ids without the auto-reply opt-in → no binding.
+    std::fs::write(
+        &path,
+        r#"{"token":"DISCORDTOKEN","bot_username":"boomi","connected_at":"2026-10-21T00:00:00","bot_id":"bot_1","poll_channel_ids":["111"]}"#,
+    )
+    .unwrap();
+    assert!(reg.auto_reply_binding("discord").is_none());
+
+    // Full opt-in: the ids are normalized (trimmed, blanks dropped,
+    // duplicates removed, order kept).
+    std::fs::write(
+        &path,
+        r#"{"token":"DISCORDTOKEN","bot_username":"boomi","connected_at":"2026-10-21T00:00:00","bot_id":"bot_1","auto_reply":true,"poll_channel_ids":[" 111 ","","111","222"]}"#,
+    )
+    .unwrap();
+    let b = reg.auto_reply_binding("discord").expect("binding");
+    assert_eq!(b.bot_id, "bot_1");
+    assert_eq!(b.poll_channel_ids, vec!["111".to_string(), "222".to_string()]);
+}
+
+#[tokio::test]
+async fn discord_binding_without_channel_ids_is_skipped() {
+    // No network involved: the runner must return before any adapter
+    // call when the binding lists no Discord channels to poll.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let state = make_state(Arc::new(registry), storage, Arc::new(NoHarness));
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    let b = binding(Some("boomi"));
+    process_channel(&state, &book, &sem, "discord", &b)
+        .await
+        .expect("skip is not an error");
+    assert!(book.is_disabled("discord"));
 }
 
 // ---------------------------------------------------------------------------
@@ -449,6 +496,294 @@ async fn telegram_auto_reply_end_to_end_and_dedupes() {
         .expect("second cycle");
     assert_eq!(mock.sends.lock().unwrap().len(), 1);
     assert_eq!(prompts.lock().unwrap().len(), 1);
+
+    mock.task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Integration: mock Discord API (REST polling)
+// ---------------------------------------------------------------------------
+
+/// A tiny stateful stand-in for the Discord API: `GET /users/@me`
+/// answers the bot identity, `GET /channels/<id>/messages` answers
+/// the stored messages newer than `after` (newest-first, like the
+/// real API), `POST /channels/<id>/messages` records the send.
+struct MockDiscord {
+    url: String,
+    sends: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<String>>>,
+    messages: Arc<Mutex<Vec<serde_json::Value>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+fn discord_message(id: &str, author_id: &str, username: &str, content: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "channel_id": "chan1",
+        "author": {"id": author_id, "username": username},
+        "content": content,
+        "timestamp": "2026-10-22T00:00:00+00:00",
+    })
+}
+
+async fn mock_discord(messages: Vec<serde_json::Value>) -> MockDiscord {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock discord");
+    let addr = listener.local_addr().expect("mock addr");
+    let messages = Arc::new(Mutex::new(messages));
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (m, s, r) = (messages.clone(), sends.clone(), requests.clone());
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let (m, s, r) = (m.clone(), s.clone(), r.clone());
+            tokio::spawn(async move {
+                let mut req: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) =
+                                req.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&req[..header_end]).into_owned();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req.len() < header_end + content_len {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let request_line = text.lines().next().unwrap_or("").to_string();
+                r.lock().unwrap().push(request_line.clone());
+                let body = if request_line.starts_with("GET /users/@me") {
+                    r#"{"id":"999","username":"boomi","global_name":"Boomi"}"#.to_string()
+                } else if request_line.starts_with("POST /channels/") {
+                    s.lock().unwrap().push(text);
+                    r#"{"id":"5001","content":"pong from bot"}"#.to_string()
+                } else if request_line.starts_with("GET /channels/") {
+                    let after = request_line
+                        .split("after=")
+                        .nth(1)
+                        .and_then(|rest| {
+                            rest.split(|c: char| !c.is_ascii_digit())
+                                .next()
+                                .and_then(|n| n.parse::<u64>().ok())
+                        });
+                    let mut page: Vec<serde_json::Value> = m
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|msg| {
+                            let id = msg
+                                .get("id")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .unwrap_or(0);
+                            after.map(|a| id > a).unwrap_or(true)
+                        })
+                        .cloned()
+                        .collect();
+                    // Discord answers newest-first.
+                    page.sort_by_key(|msg| {
+                        std::cmp::Reverse(
+                            msg.get("id")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .unwrap_or(0),
+                        )
+                    });
+                    serde_json::Value::Array(page).to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    MockDiscord {
+        url: format!("http://{addr}"),
+        sends,
+        requests,
+        messages,
+        task,
+    }
+}
+
+#[tokio::test]
+async fn discord_auto_reply_end_to_end_cursor_and_restart() {
+    // Pre-binding history: an old user question and a bot post. The
+    // first cycle must bootstrap the cursor past both and answer
+    // neither.
+    let mock = mock_discord(vec![
+        discord_message("100", "999", "boomi", "bot startup note"),
+        discord_message("101", "777", "an_dev", "old question"),
+    ])
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+
+    let channels_dir = dir.path().join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("discord.json"),
+        serde_json::json!({
+            "token": "DISCORDTOKEN",
+            "bot_username": "boomi",
+            "connected_at": "2026-10-22T00:00:00",
+            "bot_id": bot.id,
+            "auto_reply": true,
+            "poll_channel_ids": ["chan1"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = FileChannelRegistry::with_base_dir_and_apis(
+        dir.path().to_path_buf(),
+        mock.url.clone(),
+        mock.url.clone(),
+        mock.url.clone(),
+        mock.url.clone(),
+        mock.url.clone(),
+        mock.url.clone(),
+        mock.url.clone(),
+    );
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from bot".to_string(),
+        prompts: prompts.clone(),
+    });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let binding = state
+        .channels
+        .auto_reply_binding("discord")
+        .expect("binding present");
+    assert_eq!(binding.poll_channel_ids, vec!["chan1".to_string()]);
+
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+
+    // Cycle 1: bootstrap only — cursor persisted at the newest
+    // pre-existing message, no turn, no send.
+    let book = RunnerBook::default();
+    process_channel(&state, &book, &sem, "discord", &binding)
+        .await
+        .expect("bootstrap cycle");
+    assert_eq!(mock.sends.lock().unwrap().len(), 0);
+    assert_eq!(prompts.lock().unwrap().len(), 0);
+    assert_eq!(
+        state.storage.channel_poll_cursor("discord", "chan1").as_deref(),
+        Some("101")
+    );
+
+    // New traffic: one user message and one post by the bot account
+    // itself (author id == the bot's user id).
+    mock.messages.lock().unwrap().push(discord_message(
+        "102",
+        "777",
+        "an_dev",
+        "hello discord bot",
+    ));
+    mock.messages.lock().unwrap().push(discord_message(
+        "103",
+        "999",
+        "boomi",
+        "bot posted via another tool",
+    ));
+
+    // Cycle 2: exactly one turn + one reply (for the user message);
+    // the bot's own post is filtered by author id; the cursor
+    // advances past it anyway.
+    process_channel(&state, &book, &sem, "discord", &binding)
+        .await
+        .expect("second cycle");
+    {
+        let sends = mock.sends.lock().unwrap();
+        assert_eq!(sends.len(), 1, "sends: {sends:?}");
+        assert!(sends[0].contains("pong from bot"), "send: {}", sends[0]);
+        assert!(
+            sends[0].starts_with("POST /channels/chan1/messages "),
+            "send: {}",
+            sends[0]
+        );
+    }
+    {
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].contains("hello discord bot"),
+            "prompt: {}",
+            prompts[0]
+        );
+    }
+    assert_eq!(
+        state.storage.channel_poll_cursor("discord", "chan1").as_deref(),
+        Some("103")
+    );
+    assert_eq!(
+        state
+            .storage
+            .list_session_messages("chan_discord_chan1")
+            .len(),
+        2
+    );
+    // The bot identity was fetched exactly once across both cycles.
+    assert_eq!(
+        mock.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("GET /users/@me"))
+            .count(),
+        1
+    );
+
+    // Cycle 3 after a "restart" (fresh per-process book, same
+    // persisted storage): the poll resumes from the persisted cursor
+    // and nothing is redelivered.
+    let book2 = RunnerBook::default();
+    process_channel(&state, &book2, &sem, "discord", &binding)
+        .await
+        .expect("restart cycle");
+    assert_eq!(mock.sends.lock().unwrap().len(), 1);
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+    assert!(
+        mock.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("after=103")),
+        "requests: {:?}",
+        mock.requests.lock().unwrap()
+    );
 
     mock.task.abort();
 }
