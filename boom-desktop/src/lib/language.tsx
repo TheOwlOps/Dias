@@ -7,11 +7,37 @@ const DEFAULT_LOCALE: Locale = "vi";
 
 type Dict = Record<string, unknown>;
 
+/** Values for `{name}` placeholders in a translated string. */
+export type TranslateParams = Record<string, string | number>;
+
+/**
+ * Substitute `{name}` placeholders in `template` from `params`, in a single
+ * pass: replacement values are never re-scanned, so a value that itself
+ * contains `{count}` stays literal. A placeholder with no matching param is
+ * kept verbatim (`{name}`), so a missing param is visible in QA instead of
+ * silently blank. Params the template does not use are ignored. Without
+ * params the template is returned untouched.
+ *
+ * Convention: for any given key, a call site uses ONE substitution
+ * mechanism — either `t(key, params)` or a manual `.replace()` on the result
+ * of `t(key)` — never both for the same placeholder.
+ */
+export function interpolate(template: string, params?: TranslateParams): string {
+  if (!params) return template;
+  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name: string) =>
+    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+  );
+}
+
 interface LanguageContextValue {
   locale: Locale;
   setLocale: (l: Locale) => void;
-  /** Translate a dot-separated key, e.g. t("settings.title"). Falls back to the key. */
-  t: (key: string) => string;
+  /**
+   * Translate a dot-separated key, e.g. t("settings.title"). Falls back to
+   * the key. With `params`, `{name}` placeholders in the string are filled
+   * from it (see `interpolate`); without, the raw string is returned as-is.
+   */
+  t: (key: string, params?: TranslateParams) => string;
 }
 
 const LanguageContext = createContext<LanguageContextValue>({
@@ -66,9 +92,9 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const t = useCallback(
-    (key: string): string => {
+    (key: string, params?: TranslateParams): string => {
       const v = get(dict, key);
-      return typeof v === "string" ? v : key;
+      return interpolate(typeof v === "string" ? v : key, params);
     },
     [dict],
   );
