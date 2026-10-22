@@ -339,3 +339,164 @@
 .teammate-list .sidebar-dragging {
   opacity: 0.55;
 }
+
+/* ==================================================================
+ * Responsive / touch — sidebar rows (worker gui-responsive-sidebar).
+ *
+ * Everything below lives inside media queries ONLY, so the desktop
+ * wide-window rules above (and the light-theme block another worker
+ * appends to this file) are untouched. Only existing theme tokens
+ * are used.
+ * ================================================================== */
+
+/* ---- Touch: coarse pointer or no hover --------------------------
+ * Row targets: .teammate-item is already 56px tall in practice
+ * (8px padding + 40px avatar), rail items 52px — the min-heights
+ * below pin that >= 40px guarantee so it cannot regress if the
+ * avatar size or padding is ever reduced. The small icon/confirm
+ * buttons inside a row are 26px / ~27px in the base rules, which
+ * is too small to tap reliably, so they grow to 40px here.
+ * The sidebar header/footer chrome (.icon-btn, .settings-btn —
+ * styled in tokens/components.css, rendered inside aside.sidebar)
+ * is likewise raised to a 40px floor.
+ *
+ * Sticky hover: on touch, :hover sticks after a tap until the next
+ * tap elsewhere, which left rows highlighted and the rename/delete
+ * actions floating over the preview text. Hover-only backgrounds
+ * are therefore neutralised here; tap feedback moves to :active,
+ * the :not() guards on the reset keep the selected row's surface
+ * and the delete-confirm tint intact, and the hover actions are
+ * revealed by :focus-within only (a tapped row is focused, so
+ * rename/delete stay reachable without a mouse). */
+@media (hover: none), (pointer: coarse) {
+  .teammate-item {
+    min-height: 48px;
+  }
+
+  .teammate-rail-item {
+    min-width: 48px;
+    min-height: 48px;
+  }
+
+  .sidebar .icon-btn,
+  .teammate-icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .teammate-confirm-btn {
+    min-height: 40px;
+  }
+
+  .sidebar-footer .settings-btn {
+    min-height: 40px;
+  }
+
+  /* Search field (styled in tokens/components.css): its base
+   * padding puts it just under 40px tall. */
+  .sidebar-search input {
+    min-height: 40px;
+  }
+
+  /* No sticky hover paint on touch. The :not() guards leave the
+   * selected row's surface and the delete-confirm row's danger
+   * tint (both defined in the base rules above) untouched. */
+  .teammate-item:hover:not(.active):not(.teammate-item-danger),
+  .teammate-rail-item:hover:not(.active),
+  .teammate-item-editing:hover {
+    background: transparent;
+  }
+
+  .teammate-icon-btn:hover,
+  .teammate-icon-btn.danger:hover {
+    color: var(--muted);
+    background: transparent;
+  }
+
+  .teammate-confirm-btn:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+
+  /* Tap feedback instead of hover feedback. */
+  .teammate-item:active:not(.teammate-item-danger),
+  .teammate-rail-item:active {
+    background: var(--surface-2);
+  }
+
+  /* Reveal row actions on focus, not on (sticky) hover. The
+   * :focus-within rule is written after the :hover rule so it
+   * wins when a tapped row is both hovered and focused. */
+  .teammate-item:hover .teammate-hover-actions {
+    opacity: 0;
+  }
+
+  .teammate-item:focus-within .teammate-hover-actions {
+    opacity: 1;
+  }
+}
+
+/* ---- Narrow sidebar ---------------------------------------------
+ * The expanded sidebar is only ever 260px wide (App.tsx desktop
+ * column) or 280px / max-85vw (mobile drawer, <768px), and below
+ * 1100px responsive.css already rails the desktop column and hides
+ * .teammate-meta — so the rules here matter for the drawer and for
+ * the 260px column's group rows.
+ *
+ * Group rows are the squeeze point: MemberAvatarStack
+ * (BotGroupManager.tsx, rendered inside .teammate-avatar-wrap)
+ * shows up to 5 avatars at 40px with -8px overlap = 168px wide,
+ * plus 32px more when the "+N" badge renders — against a 240px
+ * row content box that leaves ~60px (or ~28px) for the group name
+ * and preview. The stack's root element is the only <div> child
+ * of .teammate-avatar-wrap (a single bot avatar is a <span>), so
+ * capping the wrap and clipping that div at 104px keeps three
+ * full avatars (40 + 32 + 32) and hands the rest back to the
+ * text column, which can then actually use its ellipsis. */
+@media (max-width: 1100px) {
+  .teammate-list [data-sidebar-key],
+  .teammate-item,
+  .teammate-name-row {
+    min-width: 0;
+  }
+
+  .teammate-item {
+    gap: clamp(8px, 2.5vw, 12px);
+  }
+
+  /* :has(> div) scopes this to group rows only: a single bot
+   * avatar is a <span> and its presence dot (positioned at -1px)
+   * must not be clipped. */
+  .teammate-avatar-wrap:has(> div) {
+    max-width: 104px;
+    overflow: hidden;
+  }
+
+  .teammate-avatar-wrap > div {
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  /* Name + preview + timestamp: every flex child must be allowed
+   * to shrink below its content size or the ellipsis in the base
+   * rules never engages. (.teammate-meta and the name already
+   * carry min-width: 0 in the base rules; the row and the preview
+   * are re-asserted here for the narrow case.) */
+  .teammate-name-row .teammate-name,
+  .teammate-preview {
+    min-width: 0;
+  }
+}
+
+/* ---- Very narrow (mobile drawer at small widths) -----------------
+ * Drawer is at most 85vw here, so reclaim the timestamp and one
+ * avatar slot for the group/bot name instead of truncating the
+ * name to a few characters. */
+@media (max-width: 560px) {
+  .teammate-avatar-wrap:has(> div) {
+    max-width: 72px;
+  }
+
+  .teammate-time {
+    display: none;
+  }
+}
