@@ -177,7 +177,12 @@ pub async fn exchange_code(code: &str, port: u16) -> Result<AntigravityTokens, P
             .unwrap_or_default()
             .to_string(),
         expires_at: now_secs() + expires_in,
-        email: String::new(),
+        // Same identity capture as the generic OAuth framework. Note
+        // Google only issues an `id_token` when the `openid` scope is
+        // requested and Antigravity's scope set has none, so in
+        // practice this stays empty unless Google's response changes —
+        // the status route then honestly reports no email.
+        email: super::oauth::identity_from_token_response(&v).0,
         project_id: String::new(),
     };
     if tokens.refresh_token.is_empty() {
