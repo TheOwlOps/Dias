@@ -587,11 +587,75 @@ export function DeleteGroupModal({
 
 /* ------------------------------------------------------------------ avatar */
 
-export function MemberAvatarStack({ bots, size = 28 }: { bots: BotRef[]; size?: number }) {
-  const shown = bots.slice(0, 5);
-  const extra = bots.length - shown.length;
+export function MemberAvatarStack({
+  bots,
+  size = 28,
+  max = 5,
+  chiefId,
+  layout = "overlap",
+}: {
+  bots: BotRef[];
+  size?: number;
+  max?: number;
+  chiefId?: string | null;
+  layout?: "overlap" | "grid";
+}) {
+  // Stable chief-first ordering: move only the chief to the front and keep
+  // the relative order of every other member. Without a (found) chief the
+  // original `bots` order — and reference — is kept untouched.
+  const chiefIndex = chiefId ? bots.findIndex((b) => b.id === chiefId) : -1;
+  const ordered =
+    chiefIndex > 0
+      ? [bots[chiefIndex], ...bots.slice(0, chiefIndex), ...bots.slice(chiefIndex + 1)]
+      : bots;
+  // Real member names only; an empty list yields an empty label.
+  const label = ordered.map((b) => b.name).join(", ");
+
+  if (layout === "grid") {
+    const cellSize = Math.floor(size / 2) - 1;
+    const hasOverflow = ordered.length > 4;
+    // Overflow calculation: only the first 3 members are shown as avatars
+    // and the 4th cell is the badge, so the badge counts every member not
+    // shown as an avatar: extra = ordered.length - 3
+    // (e.g. 6 members -> 3 avatars + a "+3" badge cell).
+    const gridShown = hasOverflow ? ordered.slice(0, 3) : ordered.slice(0, 4);
+    const gridExtra = hasOverflow ? ordered.length - 3 : 0;
+    return (
+      <div
+        role="img"
+        title={label}
+        aria-label={label}
+        className="grid shrink-0"
+        style={{
+          width: size,
+          height: size,
+          gridTemplateColumns: `repeat(2, ${cellSize}px)`,
+          gridTemplateRows: `repeat(2, ${cellSize}px)`,
+          gap: 2,
+        }}
+      >
+        {gridShown.map((b) => (
+          <span key={b.id} className="flex items-center justify-center overflow-hidden rounded-full">
+            <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={cellSize} status="idle" />
+          </span>
+        ))}
+        {hasOverflow && (
+          <span
+            aria-hidden="true"
+            className="flex items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--text)]"
+            style={{ width: cellSize, height: cellSize, fontSize: 10 }}
+          >
+            +{gridExtra}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const shown = ordered.slice(0, max);
+  const extra = ordered.length - shown.length;
   return (
-    <div className="flex items-center">
+    <div role="img" title={label} aria-label={label} className="flex items-center">
       {shown.map((b, i) => (
         <span key={b.id} className="rounded-full ring-2 ring-[var(--surface)]" style={{ marginLeft: i === 0 ? 0 : -8 }}>
           <BotAvatar botId={b.id} avatarVariant={b.avatar_variant} color={b.avatar_color ?? undefined} name={b.name} emoji={b.avatar_emoji} size={size} status="idle" />
@@ -599,6 +663,7 @@ export function MemberAvatarStack({ bots, size = 28 }: { bots: BotRef[]; size?: 
       ))}
       {extra > 0 && (
         <span
+          aria-hidden="true"
           className="flex items-center justify-center rounded-full bg-[var(--surface-2)] text-xs text-[var(--text)] ring-2 ring-[var(--surface)]"
           style={{ width: size, height: size, marginLeft: -8 }}
         >
