@@ -62,10 +62,44 @@ pub fn parse_send(body: &Value) -> Result<String, String> {
 /// Messages sent by bots are kept — callers should skip their own bot id
 /// to avoid echo loops.
 pub fn parse_poll(body: &Value) -> Result<Vec<InboundMessage>, String> {
+    parse_poll_impl(body, None).map(|(msgs, _newest)| msgs)
+}
+
+/// Like [`parse_poll`], but additionally returns the newest message id
+/// present in the raw page (before any filtering) so pollers can
+/// advance a cursor past everything the page contained — including
+/// messages that were filtered out. Messages authored by
+/// `exclude_author_id` (the polling bot itself) are dropped: a bot
+/// must never see its own posts as inbound work.
+///
+/// Attachment normalization mirrors Telegram's: the first image
+/// attachment's CDN URL rides in `image_file_id` until the polling
+/// caller resolves it into `images` via [`download_attachment`];
+/// every other attachment becomes a `[attachment: name: url]` note
+/// in the text, so media-only messages are kept instead of dropped.
+fn parse_poll_impl(
+    body: &Value,
+    exclude_author_id: Option<&str>,
+) -> Result<(Vec<InboundMessage>, Option<String>), String> {
     let arr = body.as_array().ok_or_else(|| {
         // Error bodies are objects like {"message": "...", "code": 50001}.
         describe_error(body, "poll failed")
     })?;
+    // Snowflake ids are numeric strings; the newest id in the page is
+    // the numeric max (the page arrives newest-first, but do not rely
+    // on the ordering for cursor math).
+    let mut newest: Option<String> = None;
+    let mut newest_num: u64 = 0;
+    for m in arr {
+        if let Some(id) = m.get("id").and_then(Value::as_str) {
+            if let Ok(n) = id.parse::<u64>() {
+                if newest.is_none() || n > newest_num {
+                    newest_num = n;
+                    newest = Some(id.to_string());
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     for m in arr {
         let id = m
@@ -73,12 +107,55 @@ pub fn parse_poll(body: &Value) -> Result<Vec<InboundMessage>, String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let text = m
+        if id.is_empty() {
+            continue;
+        }
+        let author_id = m
+            .get("author")
+            .and_then(|a| a.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if exclude_author_id == Some(author_id) && !author_id.is_empty() {
+            continue;
+        }
+        let mut text = m
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if id.is_empty() || text.trim().is_empty() {
+        // Attachments: first image → resolvable handle; the rest →
+        // text notes (filename + URL, so nothing is silently lost).
+        let mut image_file_id: Option<String> = None;
+        if let Some(atts) = m.get("attachments").and_then(Value::as_array) {
+            for att in atts {
+                let url = att.get("url").and_then(Value::as_str).unwrap_or("");
+                if url.is_empty() {
+                    continue;
+                }
+                let filename = att
+                    .get("filename")
+                    .and_then(Value::as_str)
+                    .unwrap_or("file");
+                let content_type = att
+                    .get("content_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let is_image = content_type.starts_with("image/")
+                    || (content_type.is_empty()
+                        && [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+                            .iter()
+                            .any(|ext| filename.to_lowercase().ends_with(ext)));
+                if is_image && image_file_id.is_none() {
+                    image_file_id = Some(url.to_string());
+                } else {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&format!("[attachment: {filename}: {url}]"));
+                }
+            }
+        }
+        if text.trim().is_empty() && image_file_id.is_none() {
             continue;
         }
         let chat_id = m
@@ -103,14 +180,14 @@ pub fn parse_poll(body: &Value) -> Result<Vec<InboundMessage>, String> {
             text,
             ts,
             language_code: None,
-            image_file_id: None,
+            image_file_id,
             images: Vec::new(),
         });
     }
     // Discord returns newest-first; normalize to oldest-first so `after`
     // cursors advance monotonically.
     out.reverse();
-    Ok(out)
+    Ok((out, newest))
 }
 
 /// Render a Discord error body: `{"message": "...", "code": N}`.
@@ -206,14 +283,13 @@ pub async fn send_text(
     parse_send(&body)
 }
 
-/// Poll recent channel messages for ingress. `after` is the last seen
-/// message id (exclusive); `None` returns the latest page.
-pub async fn poll_messages(
+/// Fetch one raw messages page (`GET /channels/{id}/messages`).
+async fn fetch_messages_page(
     api_base: &str,
     token: &str,
     channel_id: &str,
     after: Option<&str>,
-) -> Result<Vec<InboundMessage>, String> {
+) -> Result<Value, String> {
     let mut url = format!(
         "{}/channels/{}/messages?limit={}",
         api_base.trim_end_matches('/'),
@@ -229,8 +305,96 @@ pub async fn poll_messages(
         .send()
         .await
         .map_err(transport_error)?;
-    let body = read_json_body(resp).await?;
+    read_json_body(resp).await
+}
+
+/// Poll recent channel messages for ingress. `after` is the last seen
+/// message id (exclusive); `None` returns the latest page.
+pub async fn poll_messages(
+    api_base: &str,
+    token: &str,
+    channel_id: &str,
+    after: Option<&str>,
+) -> Result<Vec<InboundMessage>, String> {
+    let body = fetch_messages_page(api_base, token, channel_id, after).await?;
     parse_poll(&body)
+}
+
+/// Poll like [`poll_messages`], but drop messages authored by
+/// `exclude_author_id` (the polling bot's own user id) and also
+/// return the newest message id in the raw page — the cursor a
+/// poller should persist once the batch is processed, so filtered
+/// own-messages still advance the cursor instead of being re-fetched
+/// every cycle. Used by the channel auto-reply runner.
+pub async fn poll_messages_excluding(
+    api_base: &str,
+    token: &str,
+    channel_id: &str,
+    after: Option<&str>,
+    exclude_author_id: &str,
+) -> Result<(Vec<InboundMessage>, Option<String>), String> {
+    let body = fetch_messages_page(api_base, token, channel_id, after).await?;
+    parse_poll_impl(&body, Some(exclude_author_id))
+}
+
+/// Download one attachment from its Discord CDN URL into the image
+/// shape chat turns consume. CDN URLs are pre-signed, so no bot
+/// token is sent. Same 8MB cap as the Telegram photo download.
+pub async fn download_attachment(
+    url: &str,
+) -> Result<crate::harness::types::MessageImage, String> {
+    let resp = client()?
+        .get(url)
+        .send()
+        .await
+        .map_err(transport_error)?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Discord attachment download returned HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+    let header_mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or(s).trim().to_string())
+        .filter(|s| s.starts_with("image/"));
+    let bytes = resp.bytes().await.map_err(transport_error)?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err("Discord attachment exceeds the 8MB vision limit".to_string());
+    }
+    let mime = header_mime.unwrap_or_else(|| {
+        let path = url.split('?').next().unwrap_or(url).to_lowercase();
+        if path.ends_with(".png") {
+            "image/png".to_string()
+        } else if path.ends_with(".webp") {
+            "image/webp".to_string()
+        } else if path.ends_with(".gif") {
+            "image/gif".to_string()
+        } else {
+            "image/jpeg".to_string()
+        }
+    });
+    use base64::Engine;
+    Ok(crate::harness::types::MessageImage {
+        mime,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+    })
+}
+
+/// Resolve pending attachment handles (`image_file_id` = CDN URL)
+/// into real images, in place — the Discord counterpart of the
+/// Telegram branch's photo resolution in the registry poll. A failed
+/// download degrades to the text/notes only; it never fails the poll.
+pub async fn resolve_images(msgs: &mut [InboundMessage]) {
+    for m in msgs.iter_mut() {
+        if let Some(url) = m.image_file_id.take() {
+            if let Ok(img) = download_attachment(&url).await {
+                m.images.push(img);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -701,6 +865,142 @@ mod tests {
             "req: {}",
             reqs[0]
         );
+    }
+
+    #[test]
+    fn parse_poll_keeps_image_attachment_only_message() {
+        let body: Value = serde_json::from_str(
+            r#"[{"id":"5","channel_id":"7","author":{"id":"42","username":"u"},"content":"",
+                 "timestamp":"t",
+                 "attachments":[{"id":"1","filename":"cat.png","content_type":"image/png",
+                                 "url":"https://cdn.discordapp.com/attachments/7/1/cat.png"}]}]"#,
+        )
+        .unwrap();
+        let msgs = parse_poll(&body).expect("must parse");
+        // Media-only messages are kept: the image rides as a pending
+        // handle until the poller resolves it into `images`.
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].text, "");
+        assert_eq!(
+            msgs[0].image_file_id.as_deref(),
+            Some("https://cdn.discordapp.com/attachments/7/1/cat.png")
+        );
+        assert!(msgs[0].images.is_empty());
+    }
+
+    #[test]
+    fn parse_poll_notes_non_image_attachments() {
+        let body: Value = serde_json::from_str(
+            r#"[{"id":"5","channel_id":"7","author":{"id":"42","username":"u"},"content":"see this",
+                 "timestamp":"t",
+                 "attachments":[{"id":"1","filename":"report.pdf","content_type":"application/pdf",
+                                 "url":"https://cdn.discordapp.com/attachments/7/1/report.pdf"},
+                                {"id":"2","filename":"a.png","content_type":"image/png",
+                                 "url":"https://cdn.discordapp.com/attachments/7/2/a.png"},
+                                {"id":"3","filename":"b.png","content_type":"image/png",
+                                 "url":"https://cdn.discordapp.com/attachments/7/3/b.png"}]}]"#,
+        )
+        .unwrap();
+        let msgs = parse_poll(&body).expect("must parse");
+        assert_eq!(msgs.len(), 1);
+        // First image becomes the handle; everything else is a note.
+        assert_eq!(
+            msgs[0].image_file_id.as_deref(),
+            Some("https://cdn.discordapp.com/attachments/7/2/a.png")
+        );
+        assert!(
+            msgs[0]
+                .text
+                .contains("[attachment: report.pdf: https://cdn.discordapp.com/attachments/7/1/report.pdf]"),
+            "text: {}",
+            msgs[0].text
+        );
+        assert!(
+            msgs[0]
+                .text
+                .contains("[attachment: b.png: https://cdn.discordapp.com/attachments/7/3/b.png]"),
+            "text: {}",
+            msgs[0].text
+        );
+        assert!(msgs[0].text.starts_with("see this"), "text: {}", msgs[0].text);
+    }
+
+    #[test]
+    fn parse_poll_excluding_drops_own_author_and_reports_newest() {
+        let body: Value = serde_json::from_str(
+            r#"[
+                {"id":"30","channel_id":"7","author":{"id":"999","username":"boomi"},"content":"my own post","timestamp":"t3"},
+                {"id":"20","channel_id":"7","author":{"id":"42","username":"u"},"content":"user post","timestamp":"t2"},
+                {"id":"10","channel_id":"7","author":{"id":"999","username":"boomi"},"content":"older own post","timestamp":"t1"}
+            ]"#,
+        )
+        .unwrap();
+        let (msgs, newest) = parse_poll_impl(&body, Some("999")).expect("must parse");
+        // Only the user's message survives…
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, "20");
+        // …but the cursor still advances past the bot's own newest post.
+        assert_eq!(newest.as_deref(), Some("30"));
+    }
+
+    #[tokio::test]
+    async fn poll_messages_excluding_uses_after_and_filters() {
+        let (base, handle) = mock_server(
+            200,
+            r#"[
+                {"id":"9","channel_id":"7","author":{"id":"999","username":"boomi"},"content":"mine","timestamp":"t"},
+                {"id":"8","channel_id":"7","author":{"id":"42","username":"u"},"content":"yours","timestamp":"t"}
+            ]"#,
+        )
+        .await;
+        let (msgs, newest) = poll_messages_excluding(&base, GOOD_TOKEN, "7", Some("5"), "999")
+            .await
+            .expect("poll");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, "8");
+        assert_eq!(newest.as_deref(), Some("9"));
+        let reqs = handle.await.expect("server task");
+        assert!(
+            reqs[0].starts_with("GET /channels/7/messages?limit=50&after=5 "),
+            "req: {}",
+            reqs[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn download_attachment_decodes_bytes() {
+        let (base, handle) = mock_server(200, "fake-png-bytes").await;
+        let img = download_attachment(&format!("{base}/cdn/cat.png"))
+            .await
+            .expect("download");
+        // The mock serves Content-Type: application/json, so the MIME
+        // falls back to the URL extension.
+        assert_eq!(img.mime, "image/png");
+        use base64::Engine;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&img.data_base64)
+            .expect("base64");
+        assert_eq!(decoded, b"fake-png-bytes");
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn resolve_images_fills_images_from_handle() {
+        let (base, _handle) = mock_server(200, "imgbytes").await;
+        let mut msgs = vec![InboundMessage {
+            id: "1".to_string(),
+            chat_id: "7".to_string(),
+            sender: Some("@u".to_string()),
+            text: String::new(),
+            ts: None,
+            language_code: None,
+            image_file_id: Some(format!("{base}/cdn/pic.jpg")),
+            images: Vec::new(),
+        }];
+        resolve_images(&mut msgs).await;
+        assert_eq!(msgs[0].images.len(), 1);
+        assert_eq!(msgs[0].images[0].mime, "image/jpeg");
+        assert!(msgs[0].image_file_id.is_none());
     }
 
     // ---------------- Extended operations ----------------

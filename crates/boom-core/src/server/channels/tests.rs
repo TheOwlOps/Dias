@@ -9,6 +9,7 @@ fn stored_channel_debug_redacts_token() {
         connected_at: "2026-10-18T00:00:00".to_string(),
         bot_id: None,
         auto_reply: false,
+        poll_channel_ids: Vec::new(),
     };
     let dbg = format!("{ch:?}");
     assert!(!dbg.contains("shh-bot-token"), "token leaked: {dbg}");

@@ -216,6 +216,9 @@ struct MemoryInner {
     /// (`(channel, chat_id)` → epoch seconds).
     channel_seen: HashMap<String, Vec<String>>,
     channel_pauses: HashMap<(String, String), i64>,
+    /// Channel auto-reply runner: persisted poll cursors
+    /// (`(channel, chat_id)` → newest processed platform message id).
+    channel_cursors: HashMap<(String, String), String>,
     next_bot_group: u64,
     next_bot_group_msg: u64,
     next_bot_dm: u64,
@@ -925,6 +928,35 @@ impl Storage for MemoryStorage {
         inner
             .channel_pauses
             .insert((channel.to_string(), chat_id.to_string()), until);
+        Ok(())
+    }
+
+    fn channel_poll_cursor(&self, channel: &str, chat_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .channel_cursors
+                    .get(&(channel.to_string(), chat_id.to_string()))
+                    .cloned()
+            })
+            .unwrap_or_default()
+    }
+
+    fn set_channel_poll_cursor(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        cursor: &str,
+    ) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.channel_cursors.insert(
+            (channel.to_string(), chat_id.to_string()),
+            cursor.to_string(),
+        );
         Ok(())
     }
 

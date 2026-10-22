@@ -45,9 +45,20 @@
 //!
 //! - Replies are sent as ONE message (no chunking of long replies)
 //!   and are not streamed into the channel (no typing indicators).
-//! - Discord is not polled: its poll entry needs explicit channel
-//!   ids and the binding config carries none. Slack has no poll at
-//!   all (the adapter honestly returns 501) and is skipped quietly.
+//! - Discord is polled over REST (no gateway websocket): each
+//!   configured channel id (`"poll_channel_ids"` in the binding) is
+//!   fetched once per cycle, so inbound latency is up to one poll
+//!   cycle plus the page fetch, and a burst larger than one page
+//!   (50 messages) between cycles is picked up over several cycles
+//!   as the cursor walks forward. The per-channel cursor is
+//!   persisted (kv `channels.runner_cursor.discord.<channel_id>`)
+//!   and only advances after a batch is fully dispatched, so a
+//!   restart never re-delivers — and never loses — a message: the
+//!   persisted seen-set dedupes anything re-fetched. A channel with
+//!   no stored cursor is bootstrapped at its newest existing
+//!   message: the runner never answers history from before it was
+//!   bound. Slack has no poll at all (the adapter honestly returns
+//!   501) and is skipped quietly.
 //! - Bindings are edited in the channel JSON file by hand; there is
 //!   no settings UI or route for them yet.
 
@@ -88,13 +99,16 @@ const MAX_CONCURRENT_TURNS: usize = 4;
 
 /// Per-process runner bookkeeping (never persisted): the Telegram
 /// poll cursor per channel (the persistent seen-set is the real
-/// dedupe across restarts) and channels whose adapter cannot be
+/// dedupe across restarts), channels whose adapter cannot be
 /// polled (marked once, so a broken channel does not spam the log
-/// every cycle).
+/// every cycle), and the Discord bot's own user id (fetched once
+/// from `/users/@me`, so the runner can drop the bot's own posts
+/// by author id instead of by display name).
 #[derive(Default)]
 pub(crate) struct RunnerBook {
     cursors: Mutex<HashMap<String, String>>,
     disabled: Mutex<HashSet<String>>,
+    discord_self_id: Mutex<Option<String>>,
 }
 
 impl RunnerBook {
@@ -108,6 +122,19 @@ impl RunnerBook {
     fn set_cursor(&self, channel: &str, value: String) {
         if let Ok(mut m) = self.cursors.lock() {
             m.insert(channel.to_string(), value);
+        }
+    }
+
+    fn discord_self_id(&self) -> Option<String> {
+        self.discord_self_id
+            .lock()
+            .ok()
+            .and_then(|m| m.clone())
+    }
+
+    fn set_discord_self_id(&self, id: String) {
+        if let Ok(mut m) = self.discord_self_id.lock() {
+            *m = Some(id);
         }
     }
 
@@ -170,48 +197,63 @@ pub(crate) async fn process_channel(
     channel: &str,
     binding: &AutoReplyBinding,
 ) -> Result<(), String> {
-    // Discord's poll entry requires explicit channel ids (it has no
-    // "all channels" ingress) and the binding config carries none —
-    // skip it quietly instead of erroring every cycle.
-    if channel == "discord" {
-        if book.disable(channel) {
-            state.api_log(
-                "channel runner: discord auto-reply is not supported in v1 \
-                 (polling needs channel ids) — skipping",
-            );
-        }
-        return Ok(());
-    }
-    let after = book.cursor(channel);
-    let msgs = match state
-        .channels
-        .poll_updates(channel, None, after.as_deref())
-        .await
-    {
-        Ok(m) => m,
-        Err(e) if e.status == 501 => {
-            // The adapter has no poll at all (Slack) — skip quietly.
+    // Discord cursors to persist once the batch below is fully
+    // dispatched: (discord channel id, newest message id seen).
+    let mut discord_cursors: Vec<(String, String)> = Vec::new();
+    let msgs = if channel == "discord" {
+        // Discord polls per configured channel id (it has no "all
+        // channels" ingress); without ids there is nothing to poll —
+        // skip quietly instead of erroring every cycle.
+        if binding.poll_channel_ids.is_empty() {
             if book.disable(channel) {
-                state.api_log(format!(
-                    "channel runner: {channel} has no inbound poll — auto-reply disabled for it"
-                ));
+                state.api_log(
+                    "channel runner: discord binding has no poll_channel_ids — \
+                     add \"poll_channel_ids\": [\"<channel id>\", ...] to \
+                     channels/discord.json to enable auto-reply",
+                );
             }
             return Ok(());
         }
-        Err(e) => return Err(format!("poll {channel} failed: {}", e.message)),
-    };
-    if channel == "telegram" {
-        // Advance the in-memory cursor past everything just seen so
-        // Telegram stops re-delivering it; the persisted seen-set
-        // remains the dedupe of record across restarts.
-        if let Some(max) = msgs
-            .iter()
-            .filter_map(|m| m.id.parse::<i64>().ok())
-            .max()
-        {
-            book.set_cursor(channel, max.to_string());
+        match poll_discord(state, book, binding).await {
+            Ok((msgs, cursors)) => {
+                discord_cursors = cursors;
+                msgs
+            }
+            Err(e) => return Err(format!("poll {channel} failed: {e}")),
         }
-    }
+    } else {
+        let after = book.cursor(channel);
+        let msgs = match state
+            .channels
+            .poll_updates(channel, None, after.as_deref())
+            .await
+        {
+            Ok(m) => m,
+            Err(e) if e.status == 501 => {
+                // The adapter has no poll at all (Slack) — skip quietly.
+                if book.disable(channel) {
+                    state.api_log(format!(
+                        "channel runner: {channel} has no inbound poll — auto-reply disabled for it"
+                    ));
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(format!("poll {channel} failed: {}", e.message)),
+        };
+        if channel == "telegram" {
+            // Advance the in-memory cursor past everything just seen so
+            // Telegram stops re-delivering it; the persisted seen-set
+            // remains the dedupe of record across restarts.
+            if let Some(max) = msgs
+                .iter()
+                .filter_map(|m| m.id.parse::<i64>().ok())
+                .max()
+            {
+                book.set_cursor(channel, max.to_string());
+            }
+        }
+        msgs
+    };
     // Group by chat, preserving arrival order inside each chat.
     let mut order: Vec<String> = Vec::new();
     let mut by_chat: HashMap<String, Vec<InboundMessage>> = HashMap::new();
@@ -242,7 +284,69 @@ pub(crate) async fn process_channel(
             state.api_log(format!("channel runner: dispatch task failed: {e}"));
         }
     }
+    // Persist the Discord cursors only now that the batch is fully
+    // dispatched: a crash before this point re-fetches the batch on
+    // the next start and the seen-set dedupes what was already
+    // claimed — no message is answered twice or silently skipped.
+    for (chat_id, newest) in discord_cursors {
+        let _ = state
+            .storage
+            .set_channel_poll_cursor(channel, &chat_id, &newest);
+    }
     Ok(())
+}
+
+/// Poll every Discord channel in the binding once. Returns the
+/// inbound batch plus the per-channel cursors to persist after
+/// dispatch. The bot's own posts are dropped by author id (fetched
+/// once from `/users/@me` and cached in the book) — name matching
+/// alone is too fragile for this, since the owner can also post
+/// through the account and display names collide.
+///
+/// A channel with no persisted cursor is bootstrapped: its newest
+/// existing message becomes the cursor and nothing is dispatched —
+/// the runner answers new messages, never pre-binding history.
+async fn poll_discord(
+    state: &AppState,
+    book: &RunnerBook,
+    binding: &AutoReplyBinding,
+) -> Result<(Vec<InboundMessage>, Vec<(String, String)>), String> {
+    let token = state
+        .channels
+        .channel_token("discord")
+        .map_err(|e| e.message)?;
+    let api = state.channels.channel_api_base("discord");
+    let self_id = match book.discord_self_id() {
+        Some(id) => id,
+        None => {
+            let identity = discord::verify_token(&api, &token).await?;
+            book.set_discord_self_id(identity.id.clone());
+            identity.id
+        }
+    };
+    let mut all = Vec::new();
+    let mut cursors = Vec::new();
+    for channel_id in &binding.poll_channel_ids {
+        let cursor = state.storage.channel_poll_cursor("discord", channel_id);
+        let (mut msgs, newest) = discord::poll_messages_excluding(
+            &api,
+            &token,
+            channel_id,
+            cursor.as_deref(),
+            &self_id,
+        )
+        .await?;
+        if let Some(newest) = newest {
+            cursors.push((channel_id.clone(), newest));
+        }
+        if cursor.is_none() {
+            // Bootstrap: establish the cursor, dispatch nothing.
+            continue;
+        }
+        discord::resolve_images(&mut msgs).await;
+        all.extend(msgs);
+    }
+    Ok((all, cursors))
 }
 
 /// What the runner decided to do with one inbound message (also the

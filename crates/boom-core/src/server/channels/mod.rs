@@ -88,6 +88,15 @@ struct StoredChannel {
     /// messages as that bot. Absent/false = the pre-runner behavior.
     #[serde(default, skip_serializing_if = "is_false")]
     auto_reply: bool,
+    /// Discord channel ids the auto-reply runner polls for inbound
+    /// messages, e.g. `"poll_channel_ids": ["123456789", "987654321"]`.
+    /// Discord has no "all channels" ingress (no gateway in v1), so
+    /// the owner lists the text channels to watch explicitly. Only
+    /// meaningful for `discord` together with `auto_reply`; the runner
+    /// keeps a persisted per-channel cursor (kv
+    /// `channels.runner_cursor.discord.<channel_id>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    poll_channel_ids: Vec<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -102,6 +111,7 @@ impl std::fmt::Debug for StoredChannel {
             .field("connected_at", &self.connected_at)
             .field("bot_id", &self.bot_id)
             .field("auto_reply", &self.auto_reply)
+            .field("poll_channel_ids", &self.poll_channel_ids)
             .finish()
     }
 }
@@ -675,6 +685,10 @@ impl ChannelRegistry for FileChannelRegistry {
                     connected_at: now_iso(),
                     bot_id: existing.as_ref().and_then(|s| s.bot_id.clone()),
                     auto_reply: existing.as_ref().map(|s| s.auto_reply).unwrap_or(false),
+                    poll_channel_ids: existing
+                        .as_ref()
+                        .map(|s| s.poll_channel_ids.clone())
+                        .unwrap_or_default(),
                 },
             )
             .map_err(|e| ChannelError::new(500, e))?;
@@ -941,7 +955,7 @@ impl ChannelRegistry for FileChannelRegistry {
                             "Discord poll cần chat_id là channel id (ví dụ ?chat_id=123456789)",
                         )
                     })?;
-                    let msgs = discord::poll_messages(
+                    let mut msgs = discord::poll_messages(
                         &discord_api,
                         &stored.token,
                         &channel,
@@ -949,6 +963,9 @@ impl ChannelRegistry for FileChannelRegistry {
                     )
                     .await
                     .map_err(ChannelError::upstream)?;
+                    // Same contract as Telegram photos: consumers get
+                    // the image itself, never the pending CDN handle.
+                    discord::resolve_images(&mut msgs).await;
                     Ok(msgs)
                 }
                 _ => unreachable!("is_supported guard above"),
@@ -1035,6 +1052,17 @@ impl ChannelRegistry for FileChannelRegistry {
                 .bot_username
                 .clone()
                 .filter(|s| !s.trim().is_empty()),
+            // Normalize the owner's hand-edited list: trim blanks,
+            // drop empties, dedupe (first occurrence wins).
+            poll_channel_ids: {
+                let mut seen = std::collections::HashSet::new();
+                stored
+                    .poll_channel_ids
+                    .iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                    .collect()
+            },
         })
     }
 

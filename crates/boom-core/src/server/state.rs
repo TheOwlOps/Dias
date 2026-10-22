@@ -680,6 +680,25 @@ pub trait Storage: Send + Sync {
     ) -> Result<(), StorageError> {
         Ok(())
     }
+    /// Persisted poll cursor for one channel chat: the newest
+    /// platform message id the runner has fully processed there
+    /// (Discord REST polling resumes with `?after=<cursor>`, so a
+    /// restart never re-delivers old messages). Backed by the
+    /// `channels.runner_cursor.<channel>.<chat_id>` kv key. Default
+    /// `None` (never polled — the runner bootstraps the cursor at the
+    /// newest existing message instead of answering history).
+    fn channel_poll_cursor(&self, _channel: &str, _chat_id: &str) -> Option<String> {
+        None
+    }
+    /// Persist the poll cursor for one channel chat. Default no-op.
+    fn set_channel_poll_cursor(
+        &self,
+        _channel: &str,
+        _chat_id: &str,
+        _cursor: &str,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
 
     // -- marketplace --
     fn plugins(&self) -> Vec<PluginMeta>;
@@ -803,6 +822,12 @@ pub struct AutoReplyBinding {
     /// `bot_username`), so the runner can recognize messages sent by
     /// the account itself (self-echo / human handoff signal).
     pub own_sender: Option<String>,
+    /// Discord text-channel ids the runner polls for inbound
+    /// messages (from `"poll_channel_ids"` in the channel config;
+    /// Discord has no "all channels" ingress). Empty for every other
+    /// channel — and for a Discord binding without the field, which
+    /// the runner skips (it cannot poll without channel ids).
+    pub poll_channel_ids: Vec<String>,
 }
 
 /// Channel failure carrying the HTTP status the route should return.
