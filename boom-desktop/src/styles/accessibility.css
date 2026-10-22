@@ -1,20 +1,38 @@
 /* accessibility.css — keyboard + screen-reader polish for the Boom desktop UI.
  *
  * Monochrome only: focus rings resolve through --accent (#ffffff on the dark
- * theme, #09090b on the light theme), so the ring is white-on-dark and
+ * theme, #0d0d0d on the light theme), so the ring is white-on-dark and
  * black-on-light — high contrast without any hue.
  *
- * Imported last in main.tsx so these rules win over component styles.
+ * Role in the cascade: imported in main.tsx AFTER the design tokens
+ * (tokens/theme.css, animations.css, components.css), micro-interactions,
+ * loading and polish, so these rules win over those base/component styles
+ * at equal specificity. It is NOT imported last: styles/responsive.css
+ * follows it in main.tsx (responsive is the last import), and a few
+ * components import their own stylesheets (e.g. teamchat.css,
+ * command-palette.css), so equal-specificity rules there can still win.
  */
 
 /* ------------------------------------------------------------------ */
 /* Strong :focus-visible ring (keyboard users). Never remove outlines; */
 /* replace them with a 2px high-contrast monochrome ring instead.      */
+/*                                                                     */
+/* Dual ring: the outline sits on a 4px halo of --bg                   */
+/* (box-shadow: 0 0 0 4px var(--bg)) so the ring stays visible even   */
+/* when the focused control itself is filled with --accent (e.g. a     */
+/* primary button), where a lone --accent outline would disappear     */
+/* into the fill. No border-radius here on purpose: forcing one would  */
+/* square off pill/round controls (radius lives on the element).      */
+/*                                                                     */
+/* Declaration order matters in this file: box-shadow is declared     */
+/* only in this base rule. The .focus\:outline-none and input rules    */
+/* below override outline/offset only, so this halo still applies to   */
+/* them through the cascade instead of being reset.                    */
 /* ------------------------------------------------------------------ */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: 6px;
+  box-shadow: 0 0 0 4px var(--bg);
 }
 
 /* Some buttons reset outline via `focus:outline-none` in Tailwind classes;
@@ -77,24 +95,79 @@ select:focus-visible {
 }
 
 /* ------------------------------------------------------------------ */
-/* Reduced motion: already handled per-file; this is the global guard   */
-/* for any animation class that forgot its own media query.            */
+/* Reduced motion: universal guard. This replaces the old narrow       */
+/* allowlist (only .msg-appear, .msg-enter, .typing-word,          */
+/* .typing-caret, .fade-in, .panel-slide-in-left), which silently     */
+/* missed every animation/transition added later. Any                 */
+/* element, pseudo-element, library or component-local stylesheet is  */
+/* covered: animations collapse to a single ~instant iteration and    */
+/* transitions to ~0s, and smooth scrolling is disabled.               */
+/*                                                                     */
+/* This file stands on its own: tokens/animations.css has an           */
+/* equivalent universal duration guard plus per-class resets           */
+/* (opacity/transform) for its own vocabulary; those resets are NOT    */
+/* duplicated here — this block guarantees the timing/scroll part      */
+/* even if animations.css changes or a class is defined elsewhere     */
+/* (teamchat.css, grokchat.css, effects.css, …). The old per-class     */
+/* `animation: none` list is intentionally dropped: with duration      */
+/* 0.01ms + iteration-count 1 those animations end on their first      */
+/* frame anyway, which is the standard safe pattern (final state of a  */
+/* `both`/`forwards` fill is preserved instead of snapping back).      */
 /* ------------------------------------------------------------------ */
 @media (prefers-reduced-motion: reduce) {
-  .msg-appear,
-  .msg-enter,
-  .typing-word,
-  .typing-caret,
-  .fade-in,
-  .panel-slide-in-left {
-    animation: none !important;
-    transition: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
 /* ------------------------------------------------------------------ */
-/* Forced-colors (Windows high contrast) adjustments: keep the focus   */
-/* ring and selected states visible when the OS overrides colors.      */
+/* Increased contrast (user asked the OS for more contrast): push the  */
+/* muted text and the hairline border well past their theme defaults,  */
+/* still monochrome. Selectors mirror tokens/theme.css exactly: dark   */
+/* defaults live on :root, the light theme on [data-theme="light"].    */
+/*                                                                     */
+/* Dark (:root): --muted #a1a1aa -> #d4d4d8. On --surface-2 (#262626)  */
+/* that is ~10.2:1, up from ~5.9:1 — muted text stays secondary but    */
+/* clears even AAA for normal text. --muted-rgb moves with it so the   */
+/* Tailwind `muted` colour (rgb(var(--muted-rgb) / <alpha>)) matches.  */
+/* Light ([data-theme="light"]): --muted #6f6f6f -> #404040. On        */
+/* --surface-2 (#ededed) that is ~8.9:1, up from ~4.3:1 (the old value */
+/* failed AA for normal text on surface-2).                            */
+/* --border: 0.08/0.10 alpha -> 0.35 (dark) / 0.40 (light), so card    */
+/* and panel edges stay distinguishable (~3.2:1 / ~2.8:1 blended       */
+/* against surface-2, up from ~1.3:1).                                  */
+/* Only these tokens change; --text/--accent/--surface are untouched.  */
+/* ------------------------------------------------------------------ */
+@media (prefers-contrast: more) {
+  :root {
+    --muted: #d4d4d8;
+    --muted-rgb: 212 212 216;
+    --border: rgba(255, 255, 255, 0.35);
+  }
+
+  [data-theme="light"] {
+    --muted: #404040;
+    --muted-rgb: 64 64 64;
+    --border: rgba(0, 0, 0, 0.4);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Forced-colors (Windows high contrast) adjustments: when the OS      */
+/* overrides the palette, express states with system colors instead    */
+/* of theme tokens/hues, and restore the borders that forced-colors    */
+/* mode strips (box-shadows and background-based edges disappear).    */
+/* Every selector below exists in the codebase (verified by grep):     */
+/* [role="option"] — Sidebar.tsx, CommandPalette.tsx,                  */
+/* GroupMessageParts.tsx; .dm-handoff-card — DmHandoffCard.tsx;        */
+/* .group-mission-card — GroupChatView.tsx; .plan-card — PlanCard.tsx; */
+/* .gc-card — ChatView.tsx; .dm-status-* — DmHandoffCard.tsx +         */
+/* teamchat.css (.dm-status-replied/-pending/-timeout/-failed).        */
 /* ------------------------------------------------------------------ */
 @media (forced-colors: active) {
   :focus-visible {
@@ -102,5 +175,32 @@ select:focus-visible {
   }
   [aria-selected="true"] {
     outline: 2px solid SelectedItem;
+  }
+
+  /* Selected list/combobox options get the real system selection
+     colours, not just an outline around theme colours the OS dropped. */
+  [role="option"][aria-selected="true"] {
+    background-color: SelectedItem;
+    color: SelectedItemText;
+  }
+
+  /* Buttons and the main interactive cards lose their background /
+     shadow edges in this mode; give them an explicit system border. */
+  button,
+  .dm-handoff-card,
+  .group-mission-card,
+  .plan-card,
+  .gc-card {
+    border: 1px solid ButtonText;
+  }
+
+  /* DM handoff status is hue-only in teamchat.css (green/amber/red);
+     forced-colors mode removes that distinction, so fall back to the
+     canvas text colour and let the label/icon carry the state. */
+  .dm-status-replied,
+  .dm-status-pending,
+  .dm-status-timeout,
+  .dm-status-failed {
+    color: CanvasText;
   }
 }
