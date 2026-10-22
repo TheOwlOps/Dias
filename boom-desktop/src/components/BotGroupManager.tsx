@@ -19,7 +19,7 @@
  * as BotManager / lib/api.ts); malformed shapes throw instead of rendering
  * garbage.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   MessageSquare,
@@ -56,6 +56,9 @@ import { useLanguage } from "../lib/language";
 const inputCls =
   "w-full rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--muted)] focus:outline-none";
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function ModalShell({
   label,
   maxWidth,
@@ -67,6 +70,81 @@ function ModalShell({
   onClose(): void;
   children: React.ReactNode;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Callers pass inline onClose closures whose identity changes on every
+  // render; keep the latest one in a ref so the mount-only focus effect
+  // below does not re-run (and steal focus) on re-renders.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // Capture the element that opened the modal during the first render —
+  // before the DOM commits. Reading document.activeElement inside the
+  // effect instead would be too late for children with autoFocus (the
+  // focus would already have moved into the dialog, and that in-dialog
+  // element would be mistaken for the opener to restore focus to).
+  const [previouslyFocused] = useState<HTMLElement | null>(() =>
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+
+    // Visibility is not filtered via offsetParent/getClientRects: those
+    // are null/empty for fixed-position ancestors and under jsdom, which
+    // would wrongly drop every focusable element in the dialog.
+    const getFocusable = () =>
+      Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) =>
+          !el.hasAttribute("hidden") &&
+          !(el instanceof HTMLInputElement && el.type === "hidden"),
+      );
+
+    // Initial focus: keep focus that is already inside the dialog (e.g. an
+    // autoFocus input in the child), otherwise focus the first focusable
+    // element, falling back to the panel container itself.
+    if (!panel.contains(document.activeElement)) {
+      const focusable = getFocusable();
+      (focusable[0] ?? panel).focus();
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
+        e.preventDefault();
+        panel.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !panel.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !panel.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      // Restore focus to the element that opened the modal, if it is
+      // still in the document and was not itself inside the dialog.
+      if (previouslyFocused && previouslyFocused.isConnected && !panel.contains(previouslyFocused)) {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -76,6 +154,8 @@ function ModalShell({
       aria-label={label}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         className={`max-h-[90vh] w-full overflow-y-auto rounded-lg bg-[var(--surface)] p-5 ${maxWidth}`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -97,6 +177,8 @@ export function NewGroupModal({
   onCreated(group: BotGroup): void;
 }) {
   const { t } = useLanguage();
+  const nameId = useId();
+  const formErrorId = useId();
   const [name, setName] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -138,26 +220,33 @@ export function NewGroupModal({
       </div>
 
       {formError && (
-        <p className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
+        <p
+          id={formErrorId}
+          role="alert"
+          className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]"
+        >
           {formError}
         </p>
       )}
 
       <div className="mb-3">
-        <label className="mb-1 block text-xs text-[var(--muted)]">{t("group.groupName")}</label>
+        <label htmlFor={nameId} className="mb-1 block text-xs text-[var(--muted)]">{t("group.groupName")}</label>
         <input
+          id={nameId}
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={t("group.groupNamePlaceholder")}
           autoFocus
+          aria-invalid={formError ? true : undefined}
+          aria-describedby={formError ? formErrorId : undefined}
           className={inputCls}
         />
       </div>
 
-      <div className="mb-4">
-        <label className="mb-1 block text-xs text-[var(--muted)]">
+      <fieldset className="mb-4">
+        <legend className="mb-1 block text-xs text-[var(--muted)]">
           {t("group.members")} <span className="text-[var(--muted)]">({selected.length} {t("group.selected")} — {t("group.sizeRule")})</span>
-        </label>
+        </legend>
         {bots.length === 0 ? (
           <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
             {t("group.noBotsYet")}
@@ -182,7 +271,7 @@ export function NewGroupModal({
             </ul>
           </div>
         )}
-      </div>
+      </fieldset>
 
       <div className="flex justify-end gap-2">
         <button
@@ -240,7 +329,7 @@ export function DeleteGroupModal({
         {t("group.deleteGroupSuffix")}
       </p>
       {deleteError && (
-        <p className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
+        <p role="alert" className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
           {deleteError}
         </p>
       )}
