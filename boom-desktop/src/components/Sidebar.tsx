@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useEffect } from "react";
+import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
 import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Bot as BotIcon, Users, X, Pencil, Sparkles } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder } from "../lib/api";
@@ -14,6 +14,24 @@ import { Skeleton, SkeletonAvatar } from "./Skeleton";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import "./Sidebar.css";
 import { useLanguage } from "../lib/language";
+
+/**
+ * Hoisted render constants (perf-sidebar): these style objects and skeleton
+ * index lists were previously allocated fresh on every Sidebar render.
+ * Hoisting keeps their identity stable across renders; values are unchanged.
+ */
+const SK_ROW_STYLE: React.CSSProperties = { padding: "8px 12px" };
+const SK_META_STYLE: React.CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+};
+const SK_STACK_STYLE: React.CSSProperties = { padding: "4px 2px" };
+const DELETE_ERROR_STYLE: React.CSSProperties = { color: "#e5484d" };
+const GROUP_SKELETON_INDICES = [0, 1] as const;
+const BOT_SKELETON_INDICES = [0, 1, 2, 3, 4] as const;
 
 type SidebarEntry =
   | { key: string; kind: "group"; group: BotGroup }
@@ -56,7 +74,7 @@ function Logo({ collapsed }: { collapsed: boolean }) {
 
 /** Inline input row for creating a new bot (VS Code style). Enter = create, Esc = cancel. */
 /** Inline input row for renaming a bot. Enter = save, Esc = cancel. */
-function RenameRow({
+const RenameRow = memo(function RenameRow({
   bot,
   onDone,
   onCancel,
@@ -148,9 +166,16 @@ function RenameRow({
       </span>
     </div>
   );
-}
+});
 
-function TeammateRow({
+/**
+ * One bot row in the unified sidebar list. Memoized (perf-sidebar) with the
+ * default shallow props comparison: every prop is a primitive or a reference
+ * passed straight through from Sidebar's own props (`bot`, `onSelect`,
+ * `onBotsChanged`), so rows whose bot did not change can bail out when
+ * Sidebar re-renders (e.g. on each search keystroke).
+ */
+const TeammateRow = memo(function TeammateRow({
   bot,
   active,
   onSelect,
@@ -169,15 +194,22 @@ function TeammateRow({
   const online = bot.is_active;
   const preview = (bot.description ?? "").trim() || t("sidebar.noDescription");
 
+  // Stable callbacks for the memoized RenameRow: inline closures here would
+  // hand it new props on every TeammateRow render and defeat its memo.
+  const handleRenameDone = useCallback(() => {
+    setRenaming(false);
+    onBotsChanged();
+  }, [onBotsChanged]);
+  const handleRenameCancel = useCallback(() => {
+    setRenaming(false);
+  }, []);
+
   if (renaming) {
     return (
       <RenameRow
         bot={bot}
-        onDone={() => {
-          setRenaming(false);
-          onBotsChanged();
-        }}
-        onCancel={() => setRenaming(false)}
+        onDone={handleRenameDone}
+        onCancel={handleRenameCancel}
       />
     );
   }
@@ -194,7 +226,7 @@ function TeammateRow({
           <span className="teammate-name">{t("common.delete")} "{bot.name}"?</span>
           <span className="teammate-preview">{t("sidebar.cannotUndo")}</span>
           {deleteError && (
-            <span className="teammate-preview" style={{ color: "#e5484d" }}>
+            <span className="teammate-preview" style={DELETE_ERROR_STYLE}>
               {deleteError}
             </span>
           )}
@@ -303,9 +335,17 @@ function TeammateRow({
       </span>
     </div>
   );
-}
+});
 
-function GroupRow({
+/**
+ * One group row in the unified sidebar list. Memoized (perf-sidebar) with
+ * the default shallow props comparison: `group` / `preview` are the same
+ * object references the parent handed Sidebar (entries are derived from the
+ * memoized `filteredGroups`), `active` is a boolean and `onSelect` is
+ * Sidebar's `onSelectGroup` prop passed straight through, so unchanged
+ * groups bail out when Sidebar re-renders.
+ */
+const GroupRow = memo(function GroupRow({
   group,
   bots,
   preview,
@@ -319,10 +359,17 @@ function GroupRow({
   onSelect(id: string): void;
 }) {
   const { t } = useLanguage();
-  const members = group.bot_ids
-    .map((id) => bots.find((b) => b.id === id))
-    .filter((b): b is Bot => b !== undefined)
-    .map((b) => ({ id: b.id, name: b.name, avatar_emoji: b.avatar_emoji ?? "" }));
+  // Derived member list memoized (perf-sidebar): previously rebuilt — a new
+  // array identity — on every GroupRow render. Deps are exactly the two
+  // inputs the inline computation read: the group's id list and `bots`.
+  const members = useMemo(
+    () =>
+      group.bot_ids
+        .map((id) => bots.find((b) => b.id === id))
+        .filter((b): b is Bot => b !== undefined)
+        .map((b) => ({ id: b.id, name: b.name, avatar_emoji: b.avatar_emoji ?? "" })),
+    [group.bot_ids, bots],
+  );
   const previewText = preview?.text.trim() || `${group.bot_ids.length} ${group.bot_ids.length === 1 ? t("sidebar.memberSingular") : t("sidebar.memberPlural")}`;
   const time = preview ? formatSmartTime(preview.created_at) : "";
   return (
@@ -346,7 +393,7 @@ function GroupRow({
       </span>
     </button>
   );
-}
+});
 
 export default function Sidebar({
   collapsed,
@@ -374,10 +421,10 @@ export default function Sidebar({
   const [showTemplates, setShowTemplates] = useState(false);
 
   /** Start inline bot creation. Expands the sidebar first when collapsed. */
-  const startCreatingBot = () => {
+  const startCreatingBot = useCallback(() => {
     if (collapsed) onToggle();
     setCreatingBot(true);
-  };
+  }, [collapsed, onToggle]);
 
   // Close menu on outside click / Escape.
   useEffect(() => {
@@ -398,10 +445,15 @@ export default function Sidebar({
     };
   }, [menuOpen]);
 
-  const closeAnd = (fn: () => void) => () => {
-    setMenuOpen(false);
-    fn();
-  };
+  const closeAnd = useCallback(
+    (fn: () => void) => () => {
+      setMenuOpen(false);
+      fn();
+    },
+    [],
+  );
+
+  const toggleMenu = useCallback(() => setMenuOpen((v) => !v), []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -457,7 +509,7 @@ export default function Sidebar({
     );
   }, [baseEntries, savedOrder, dragOrder]);
 
-  const beginDrag = (e: React.PointerEvent, key: string) => {
+  const beginDrag = useCallback((e: React.PointerEvent, key: string) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
     dragInfoRef.current = { key, startY: e.clientY, moved: false };
@@ -501,14 +553,39 @@ export default function Sidebar({
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
-  };
+  }, [orderedEntries]);
 
-  const onRowClickCapture = (e: React.MouseEvent) => {
+  const onRowClickCapture = useCallback((e: React.MouseEvent) => {
     if (Date.now() - suppressClickRef.current < 250) {
       e.preventDefault();
       e.stopPropagation();
     }
-  };
+  }, []);
+
+  // Stable handlers handed to child components / the search input
+  // (perf-sidebar): inline closures here would create new prop identities on
+  // every Sidebar render. Bodies are identical to the previous inline ones.
+  const handleQueryChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value),
+    [],
+  );
+  const handleBotCreated = useCallback(
+    (bot: Bot) => {
+      setCreatingBot(false);
+      onBotsChanged(bot.id);
+    },
+    [onBotsChanged],
+  );
+  const handleCreateBotCancel = useCallback(() => setCreatingBot(false), []);
+  const handleTemplatesDone = useCallback(
+    (created: Bot[]) => {
+      setShowTemplates(false);
+      if (created.length > 0) onBotsChanged(created[0].id);
+      else onBotsChanged();
+    },
+    [onBotsChanged],
+  );
+  const handleTemplatesCancel = useCallback(() => setShowTemplates(false), []);
 
   if (collapsed) {
     return (
@@ -517,7 +594,7 @@ export default function Sidebar({
           <PanelLeftOpen size={18} />
         </button>
         <div className="relative" ref={menuRef}>
-          <button className="icon-btn accent" onClick={() => setMenuOpen((v) => !v)} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
+          <button className="icon-btn accent" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
             <Plus size={18} />
           </button>
           {menuOpen && (
@@ -593,7 +670,7 @@ export default function Sidebar({
       <div className="sidebar-header">
         <div className="sidebar-header-actions">
           <div className="relative" ref={menuRef}>
-            <button className="icon-btn accent" onClick={() => setMenuOpen((v) => !v)} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
+            <button className="icon-btn accent" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
               <Plus size={18} />
             </button>
             {menuOpen && (
@@ -624,7 +701,7 @@ export default function Sidebar({
         <input
           type="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={handleQueryChange}
           placeholder={t("sidebar.search")}
           aria-label={t("sidebar.searchAria")}
         />
@@ -633,10 +710,10 @@ export default function Sidebar({
       <nav className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
         {/* Groups first, then individual bots — single unified list like Grok. */}
         {loadingGroups &&
-          Array.from({ length: 2 }).map((_, i) => (
-            <div key={`gsk-${i}`} className="sk-row" style={{ padding: "8px 12px" }} aria-hidden="true">
+          GROUP_SKELETON_INDICES.map((i) => (
+            <div key={`gsk-${i}`} className="sk-row" style={SK_ROW_STYLE} aria-hidden="true">
               <SkeletonAvatar size={40} />
-              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={SK_META_STYLE}>
                 <Skeleton width="55%" height={13} />
                 <Skeleton width="85%" height={11} />
               </div>
@@ -674,27 +751,19 @@ export default function Sidebar({
         {loadingBots && (
           <div
             className="sk-stack"
-            style={{ padding: "4px 2px" }}
+            style={SK_STACK_STYLE}
             role="status"
             aria-label={t("sidebar.loadingTeammates")}
           >
-            {Array.from({ length: 5 }).map((_, i) => (
+            {BOT_SKELETON_INDICES.map((i) => (
               <div
                 key={i}
                 className="sk-row"
-                style={{ padding: "8px 12px" }}
+                style={SK_ROW_STYLE}
                 aria-hidden="true"
               >
                 <SkeletonAvatar size={40} />
-                <div
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                >
+                <div style={SK_META_STYLE}>
                   <Skeleton width="55%" height={13} />
                   <Skeleton width="85%" height={11} />
                 </div>
@@ -721,21 +790,14 @@ export default function Sidebar({
 
         {creatingBot && (
           <CreateBotDialog
-            onCreated={(bot) => {
-              setCreatingBot(false);
-              onBotsChanged(bot.id);
-            }}
-            onCancel={() => setCreatingBot(false)}
+            onCreated={handleBotCreated}
+            onCancel={handleCreateBotCancel}
           />
         )}
         {showTemplates && (
           <BotTemplatePicker
-            onDone={(bots) => {
-              setShowTemplates(false);
-              if (bots.length > 0) onBotsChanged(bots[0].id);
-              else onBotsChanged();
-            }}
-            onCancel={() => setShowTemplates(false)}
+            onDone={handleTemplatesDone}
+            onCancel={handleTemplatesCancel}
           />
         )}
 
