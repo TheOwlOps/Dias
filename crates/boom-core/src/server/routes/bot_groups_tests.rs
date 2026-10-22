@@ -1251,23 +1251,30 @@ async fn bot_message_auto_compacts_long_history_before_injection() {
     .unwrap();
     assert_eq!(resp["ok"], json!(true), "resp: {resp}");
 
-    // Two turns ran: first the summarizer, then the bot's own turn —
-    // and the bot's prompt carries the injected summary, proving the
-    // compaction happened BEFORE history injection.
+    // Three turns ran: the summarizer, the post-compact memory
+    // extractor (its "bot reply" parses to zero facts, so nothing is
+    // stored), then the bot's own turn — and the bot's prompt carries
+    // the injected summary, proving the compaction happened BEFORE
+    // history injection.
     {
         let prompts = prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 2, "prompts: {prompts:?}");
+        assert_eq!(prompts.len(), 3, "prompts: {prompts:?}");
         assert!(
             prompts[0].contains("Summarize the following conversation"),
             "first turn must be the summarizer: {}",
             prompts[0]
         );
         assert!(
-            prompts[1].contains("[Conversation summary]"),
-            "bot turn must inject the summary: {}",
+            prompts[1].contains("Extract durable facts"),
+            "second turn must be the memory extractor: {}",
             prompts[1]
         );
-        assert!(prompts[1].contains("SUMMARY-TEXT"));
+        assert!(
+            prompts[2].contains("[Conversation summary]"),
+            "bot turn must inject the summary: {}",
+            prompts[2]
+        );
+        assert!(prompts[2].contains("SUMMARY-TEXT"));
     }
 
     // Stored history is now: the summary, this user message, the reply.
@@ -1295,7 +1302,11 @@ async fn bot_message_auto_compacts_long_history_before_injection() {
     .unwrap();
     assert_eq!(resp2["ok"], json!(true), "resp: {resp2}");
     let prompts = prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 3, "no second summarizer turn: {prompts:?}");
+    assert_eq!(
+        prompts.len(),
+        4,
+        "no second summarizer/extractor turn: {prompts:?}"
+    );
     assert_eq!(
         prompts
             .iter()

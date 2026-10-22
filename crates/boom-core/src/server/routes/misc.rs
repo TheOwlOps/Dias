@@ -233,8 +233,12 @@ pub(crate) fn auto_compact_due(
 
 /// Outcome of one compaction run against stored history.
 pub(crate) enum CompactOutcome {
-    /// History was replaced by this summary text.
-    Compacted(String),
+    /// History was replaced by this summary text; `extracted_facts`
+    /// is how many durable facts the post-compact memory extractor
+    /// promoted into the owning bot's long-term memory (0 when the
+    /// session has no owning bot, no LLM is configured, or nothing
+    /// in the summary was worth keeping).
+    Compacted { summary: String, extracted_facts: usize },
     /// Fewer than [`AUTO_COMPACT_MIN_TURNS`] user/assistant messages —
     /// nothing worth compacting (the manual route reports this as
     /// `{ok: false, reason}`).
@@ -300,15 +304,210 @@ pub(crate) async fn compact_session_history(
         "system",
         &format!("[Conversation summary]\n{summary}"),
     );
-    Ok(CompactOutcome::Compacted(summary))
+    // Self-improvement pass: compaction is where a session's detail
+    // is about to be forgotten, so it is the one moment the system
+    // itself (not the model's whim) promotes durable facts from the
+    // summary into the owning bot's long-term memory. Best-effort by
+    // contract — extraction NEVER fails the compaction that ran it.
+    let extracted_facts = extract_memory_facts_after_compact(state, session_id, &summary).await;
+    Ok(CompactOutcome::Compacted {
+        summary,
+        extracted_facts,
+    })
 }
 
-/// `POST /api/sessions/{id}/compact` → `{ok: true, summary}`.
+// ---------------------------------------------------------------------------
+// Post-compact memory extraction (self-improvement loop, step one)
+// ---------------------------------------------------------------------------
+
+/// Hard cap on facts one compaction may promote into long-term
+/// memory. Compaction fires rarely and the summary is already a
+/// concentrate, so a small cap keeps the memory store curated
+/// instead of turning every long chat into a fact dump.
+pub(crate) const MAX_EXTRACTED_FACTS_PER_COMPACT: usize = 5;
+
+/// Longest fact the extractor accepts, mirroring
+/// `tools::memory`'s `MAX_FACT_CHARS` (the store rejects longer
+/// facts; an overlong candidate is dropped, never truncated
+/// mid-sentence into a misleading "fact").
+const EXTRACTED_FACT_MAX_CHARS: usize = 500;
+
+/// Which bot owns this session, for memory attribution. Conventions
+/// (see the routes that mint session ids): 1:1 bot chats are
+/// `botmsg_<bot_id>`, bot DMs inside a group are
+/// `botmsg_<group_id>_<bot_id>`, direct bot-to-bot DMs are
+/// `botmsg_dm_<bot_id>`, and channel-runner chats are
+/// `chan_<channel>_<chat_id>` with the bot coming from the channel's
+/// auto-reply binding. The `botmsg_` cases are matched against the
+/// REAL bot list (longest id wins) instead of string surgery, since
+/// bot ids themselves contain underscores. Anything else (plain
+/// `/api/chat` sessions) has no owning bot → extraction skips.
+fn bot_id_for_session(state: &AppState, session_id: &str) -> Option<String> {
+    if let Some(rest) = session_id.strip_prefix("botmsg_") {
+        let mut best: Option<String> = None;
+        for bot in state.storage.list_bots() {
+            let hit = rest == bot.id
+                || rest == format!("dm_{}", bot.id)
+                || rest.ends_with(&format!("_{}", bot.id));
+            if hit && best.as_ref().is_none_or(|b| bot.id.len() > b.len()) {
+                best = Some(bot.id);
+            }
+        }
+        return best;
+    }
+    if let Some(rest) = session_id.strip_prefix("chan_") {
+        let channel = rest.split('_').next().unwrap_or("");
+        if !channel.is_empty() {
+            return state
+                .channels
+                .auto_reply_binding(channel)
+                .map(|b| b.bot_id);
+        }
+    }
+    None
+}
+
+/// The extraction prompt: deliberately strict. The input is the
+/// compaction SUMMARY (already distilled for "key facts, decisions,
+/// user preferences"), and the output must be a bare JSON array —
+/// anything else parses to zero facts rather than polluting memory.
+pub(crate) fn build_memory_extraction_prompt(summary: &str) -> String {
+    format!(
+        "Extract durable facts worth remembering long-term from the conversation summary below.\n\n\
+         Rules:\n\
+         - Keep ONLY facts that stay useful across future conversations: user preferences, \
+         decisions made, people's names and roles, project state, and how-to knowledge \
+         specific to this user or project.\n\
+         - Drop small talk, one-off requests, transient details, open questions, and \
+         restatements of the same fact.\n\
+         - Each fact is ONE short, self-contained sentence in the same language as the \
+         summary, understandable on its own without the summary.\n\
+         - At most {MAX_EXTRACTED_FACTS_PER_COMPACT} facts. Fewer is better than padding; \
+         an empty list is a valid answer.\n\
+         - Output ONLY a JSON array of strings — no prose, no code fences, no explanation.\n\n\
+         Summary:\n{summary}\n\n\
+         Facts (JSON array):"
+    )
+}
+
+/// Parse the extractor's reply into candidate facts, defensively:
+/// the outermost `[...]` span must parse as JSON; entries may be
+/// plain strings or objects with a `fact`/`text` field; each
+/// survivor is whitespace-collapsed and must be 3..=500 chars.
+/// NO line-based fallback — unlike query plans, a junk reply here
+/// must yield zero facts, because whatever survives is written into
+/// long-term memory verbatim.
+pub(crate) fn parse_extracted_facts(raw: &str) -> Vec<String> {
+    let (Some(a), Some(b)) = (raw.find('['), raw.rfind(']')) else {
+        return Vec::new();
+    };
+    if b <= a {
+        return Vec::new();
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw[a..=b]) else {
+        return Vec::new();
+    };
+    let Some(items) = parsed.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let s = match item {
+                Value::String(s) => s.clone(),
+                Value::Object(map) => map
+                    .get("fact")
+                    .or_else(|| map.get("text"))
+                    .and_then(Value::as_str)?
+                    .to_string(),
+                _ => return None,
+            };
+            let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let n = clean.chars().count();
+            (3..=EXTRACTED_FACT_MAX_CHARS).contains(&n).then_some(clean)
+        })
+        .collect()
+}
+
+/// After a successful compaction, promote durable facts from the
+/// summary into the owning bot's long-term memory. Returns how many
+/// facts were actually stored (after dedupe). BEST-EFFORT by
+/// contract: no LLM configured, no owning bot, an LLM failure, or a
+/// junk reply all yield 0 with a log line — extraction must never
+/// fail (or delay the success of) the compaction that triggered it.
+/// Provenance is the log line (session + bot + count); fact text
+/// itself stays clean, indistinguishable from model-saved facts.
+async fn extract_memory_facts_after_compact(
+    state: &AppState,
+    session_id: &str,
+    summary: &str,
+) -> usize {
+    use crate::server::state::{BotTools, ProviderOverride, TurnRequest};
+    if !state.harness.is_configured() {
+        return 0;
+    }
+    let Some(bot_id) = bot_id_for_session(state, session_id) else {
+        state.api_log(format!(
+            "memory-extract: session {session_id} has no owning bot — skipped"
+        ));
+        return 0;
+    };
+    // Run the extractor on the BOT's configured provider/model when
+    // it has an override, like its own turns do.
+    let provider_override = state.storage.get_bot(&bot_id).and_then(|bot| {
+        bot.provider_id.as_ref().map(|pid| ProviderOverride {
+            provider_id: pid.clone(),
+            model: bot.model.clone(),
+        })
+    });
+    let req = TurnRequest {
+        prompt: build_memory_extraction_prompt(summary),
+        strategy: "direct".to_string(),
+        session_id: format!("memextract_{session_id}"),
+        system_prompt: Some(
+            "You are a memory extraction engine. Output only a JSON array of strings, no preamble."
+                .to_string(),
+        ),
+        tools: BotTools::Allow(vec![]),
+        progress: None,
+        provider_override,
+        mode: None,
+        bot_id: Some(bot_id.clone()),
+        images: Vec::new(),
+    };
+    match state.harness.run_turn(req).await {
+        Ok(result) => {
+            let candidates = parse_extracted_facts(&result.reply);
+            let stored = crate::tools::memory::add_extracted_facts(
+                &bot_id,
+                &candidates,
+                MAX_EXTRACTED_FACTS_PER_COMPACT,
+            );
+            if stored > 0 {
+                state.api_log(format!(
+                    "memory-extract: session {session_id} bot {bot_id}: \
+                     {stored} durable fact(s) promoted to long-term memory"
+                ));
+            }
+            stored
+        }
+        Err(e) => {
+            state.api_log(format!(
+                "memory-extract: session {session_id} bot {bot_id} extraction failed: {e:?}"
+            ));
+            0
+        }
+    }
+}
+
+/// `POST /api/sessions/{id}/compact` → `{ok: true, summary, extracted_facts}`.
 ///
 /// Hermes-style compaction: summarizes the session's history with the LLM,
 /// replaces all messages with the summary (stored as a `system` message).
 /// Needs at least 10 messages; otherwise returns `{ok: false, reason}`.
 /// The summary is namespaced to the session, so no cross-bot leakage.
+/// `extracted_facts` counts the durable facts the post-compact
+/// extractor promoted into the owning bot's long-term memory.
 pub async fn compact_session(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
@@ -320,9 +519,14 @@ pub async fn compact_session(
         ));
     }
     match compact_session_history(&state, &session_id).await {
-        Ok(CompactOutcome::Compacted(summary)) => {
-            Ok(Json(json!({ "ok": true, "summary": summary })))
-        }
+        Ok(CompactOutcome::Compacted {
+            summary,
+            extracted_facts,
+        }) => Ok(Json(json!({
+            "ok": true,
+            "summary": summary,
+            "extracted_facts": extracted_facts,
+        }))),
         Ok(CompactOutcome::NotEnoughHistory) => Ok(Json(json!({
             "ok": false,
             "reason": "not enough history to compact (need 10+ messages)"
@@ -365,7 +569,7 @@ pub(crate) async fn maybe_auto_compact(state: &AppState, session_id: &str) {
         let _ = state.storage.set_compact_watermark(session_id, newest.id);
     }
     match compact_session_history(state, session_id).await {
-        Ok(CompactOutcome::Compacted(_)) => {
+        Ok(CompactOutcome::Compacted { .. }) => {
             state.api_log(format!(
                 "auto-compact: session {session_id} history summarized"
             ));
@@ -1031,9 +1235,16 @@ mod tests {
     use axum::response::IntoResponse;
 
     use crate::server::channels::FileChannelRegistry;
-    use crate::server::state::AppState;
+    use crate::server::defaults::{
+        EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, NoZalo,
+        StaticProviderRegistry,
+    };
+    use crate::server::state::{AppState, NewBot, Storage, TurnError, TurnRequest, TurnResult};
+    use crate::server::{BoxFuture, Harness};
     use super::*;
-    use std::sync::Arc;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     fn state_with_channels_at(dir: &std::path::Path) -> AppState {
         let mut state = AppState::with_defaults_at_skills_dir(None);
@@ -1192,6 +1403,217 @@ mod tests {
             history.push(msg(id, "system", 9000));
         }
         assert!(!auto_compact_due(&history, None));
+    }
+
+    // -- post-compact memory extraction -------------------------------
+
+    fn test_state(harness: Arc<dyn Harness>) -> AppState {
+        AppState {
+            harness,
+            tools: Arc::new(EmptyToolRegistry),
+            providers: Arc::new(StaticProviderRegistry::default()),
+            storage: Arc::new(MemoryStorage::new()),
+            updater: Arc::new(GithubUpdater::new("test")),
+            zalo: Arc::new(NoZalo),
+            channels: Arc::new(FileChannelRegistry::new()),
+            version: "test".to_string(),
+            start: Instant::now(),
+            skills_dir: None,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            turn: Arc::new(crate::server::state::TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance-id".to_string(),
+            mcp: crate::tools::mcp::McpManager::new(),
+        }
+    }
+
+    fn new_bot(name: &str) -> NewBot {
+        NewBot {
+            name: name.to_string(),
+            description: String::new(),
+            system_prompt: format!("You are {name}."),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: Vec::new(),
+            provider_id: None,
+            model: None,
+        }
+    }
+
+    #[test]
+    fn extraction_prompt_is_strict_and_carries_the_summary() {
+        let p = build_memory_extraction_prompt("User decided to ship the beta on Friday.");
+        assert!(p.contains("User decided to ship the beta on Friday."));
+        assert!(p.contains("ONLY a JSON array of strings"));
+        assert!(p.contains("At most 5 facts"));
+        assert!(p.contains("user preferences"));
+    }
+
+    #[test]
+    fn parse_extracted_facts_accepts_bare_fenced_and_wrapped_arrays() {
+        let bare = r#"["User prefers tea", "Project codename is Falcon"]"#;
+        assert_eq!(parse_extracted_facts(bare).len(), 2);
+        let fenced = "```json\n[\"User prefers tea\"]\n```";
+        assert_eq!(
+            parse_extracted_facts(fenced),
+            vec!["User prefers tea".to_string()]
+        );
+        let wrapped = "Here are the facts: [\"User prefers tea\"] — done.";
+        assert_eq!(parse_extracted_facts(wrapped).len(), 1);
+        assert_eq!(parse_extracted_facts("[]"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn parse_extracted_facts_rejects_junk() {
+        assert!(parse_extracted_facts("").is_empty());
+        assert!(parse_extracted_facts("no facts here").is_empty());
+        assert!(parse_extracted_facts("[not json]").is_empty());
+        // A lone object is not an array — no partial credit.
+        assert!(parse_extracted_facts(r#"{"fact": "single object"}"#).is_empty());
+        // Numbers and other non-string scalars never become facts.
+        assert!(parse_extracted_facts("[1, 2, 3]").is_empty());
+        assert!(parse_extracted_facts("[true, null]").is_empty());
+    }
+
+    #[test]
+    fn parse_extracted_facts_accepts_object_entries_and_sanitizes() {
+        let raw = r#"[{"fact": "  User   prefers   tea "}, {"text": "Project is Boom"}, {"other": 1}, "", "ab", 42]"#;
+        assert_eq!(
+            parse_extracted_facts(raw),
+            vec![
+                "User prefers tea".to_string(),
+                "Project is Boom".to_string()
+            ]
+        );
+        // Overlong entries are dropped whole, never truncated.
+        let long = format!("[\"{}\"]", "x".repeat(600));
+        assert!(parse_extracted_facts(&long).is_empty());
+    }
+
+    #[test]
+    fn bot_id_for_session_matches_botmsg_conventions() {
+        let state = test_state(Arc::new(NoHarness));
+        let bot = state.storage.create_bot(new_bot("Resolver")).unwrap();
+        let id = bot.id.as_str();
+        // 1:1 bot chat.
+        assert_eq!(
+            bot_id_for_session(&state, &format!("botmsg_{id}")).as_deref(),
+            Some(id)
+        );
+        // Direct bot-to-bot DM session.
+        assert_eq!(
+            bot_id_for_session(&state, &format!("botmsg_dm_{id}")).as_deref(),
+            Some(id)
+        );
+        // Group-context DM session: botmsg_<group>_<bot>.
+        assert_eq!(
+            bot_id_for_session(&state, &format!("botmsg_bgroup_1_2_{id}")).as_deref(),
+            Some(id)
+        );
+        // Unknown bot, unbound channel, and plain chat sessions: no owner.
+        assert_eq!(bot_id_for_session(&state, "botmsg_bot_nope"), None);
+        assert_eq!(bot_id_for_session(&state, "chan_telegram_42"), None);
+        assert_eq!(bot_id_for_session(&state, "plain-session"), None);
+    }
+
+    #[tokio::test]
+    async fn extraction_skips_cleanly_without_llm() {
+        // NoHarness reports is_configured() == false: the extractor
+        // must return 0 without running a turn or touching memory.
+        let state = test_state(Arc::new(NoHarness));
+        let bot = state.storage.create_bot(new_bot("Skip")).unwrap();
+        let n = extract_memory_facts_after_compact(
+            &state,
+            &format!("botmsg_{}", bot.id),
+            "User decided many durable things.",
+        )
+        .await;
+        assert_eq!(n, 0);
+    }
+
+    /// Scripted harness for the compact → extract pipeline: the
+    /// summarizer session (`compact_<id>`) answers with a summary,
+    /// the extractor session (`memextract_<id>`) answers with a
+    /// dup-heavy JSON fact list.
+    struct CompactExtractHarness;
+
+    impl Harness for CompactExtractHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+
+        fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            let reply = if req.session_id.starts_with("memextract_") {
+                "[\"User prefers black coffee without sugar\", \
+                  \"User's main project is called Boom\", \
+                  \"User prefers black coffee without sugar\"]"
+                    .to_string()
+            } else if req.session_id.starts_with("compact_") {
+                "The user drinks black coffee without sugar and is building \
+                 a project called Boom."
+                    .to_string()
+            } else {
+                "ok".to_string()
+            };
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply,
+                    strategy: "direct".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_route_promotes_extracted_facts_to_bot_memory() {
+        // Memory writes land in $BOOM_HOME/bot_memory.json — point
+        // BOOM_HOME at a temp dir and restore it before asserting
+        // (same pattern as the attachments tests in bot_groups_tests).
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("BOOM_HOME").ok();
+        unsafe { std::env::set_var("BOOM_HOME", dir.path()) };
+
+        let state = test_state(Arc::new(CompactExtractHarness));
+        let bot = state.storage.create_bot(new_bot("Extract")).unwrap();
+        let session_id = format!("botmsg_{}", bot.id);
+        for i in 0..12 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            state.storage.append_session_message(
+                &session_id,
+                role,
+                "We talked about coffee and the Boom project roadmap.",
+            );
+        }
+        let Json(body) = compact_session(State(state), Path(session_id))
+            .await
+            .unwrap();
+        let facts = crate::tools::memory::facts_for(&bot.id);
+
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BOOM_HOME", v) },
+            None => unsafe { std::env::remove_var("BOOM_HOME") },
+        }
+
+        assert_eq!(body["ok"], json!(true), "body: {body}");
+        assert!(body["summary"]
+            .as_str()
+            .unwrap()
+            .contains("black coffee"));
+        // The extractor returned the same fact twice — dedupe keeps 2.
+        assert_eq!(body["extracted_facts"], json!(2), "body: {body}");
+        assert_eq!(facts.len(), 2, "facts: {facts:?}");
+        assert!(facts
+            .iter()
+            .any(|f| f.text == "User prefers black coffee without sugar"));
+        assert!(facts
+            .iter()
+            .any(|f| f.text == "User's main project is called Boom"));
     }
 
     #[test]

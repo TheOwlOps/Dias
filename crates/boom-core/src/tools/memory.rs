@@ -106,6 +106,100 @@ pub(crate) fn add_fact_at(path: &Path, bot_id: &str, text: &str) -> Result<Memor
     Ok(fact)
 }
 
+/// Comparison key for duplicate detection: diacritic-folded,
+/// lowercased, whitespace-collapsed text — so "Người dùng thích cà
+/// phê" and "nguoi dung thich  ca phe" key identically.
+fn fact_dedupe_key(text: &str) -> String {
+    fold_text(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Jaccard similarity of two token sets (0.0 when either is empty —
+/// tokenless facts fall back to the exact-key check alone).
+fn token_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    inter / union
+}
+
+/// Token overlap (Jaccard, over the recall tokenizer) at or above
+/// which an extracted candidate counts as a near-duplicate of a fact
+/// already stored — or of one kept earlier from the same batch. At
+/// 0.75, rewording one word in a seven-token fact still dedupes,
+/// while a shorter fact that merely shares a topic (or adds a real
+/// detail) survives.
+pub(crate) const EXTRACTED_FACT_NEAR_DUP_JACCARD: f64 = 0.75;
+
+/// Store up to `max` NEW facts for `bot_id` from `candidates`,
+/// skipping: blanks, facts over [`MAX_FACT_CHARS`], exact duplicates
+/// (under [`fact_dedupe_key`]) of stored facts, and near-duplicates
+/// ([`EXTRACTED_FACT_NEAR_DUP_JACCARD`]) of stored facts or of
+/// candidates kept earlier in the same batch. Returns how many facts
+/// were actually written. This is the write path for AUTOMATED fact
+/// producers (the post-compact extractor) that cannot ask the user
+/// which of two phrasings to keep — dedupe is deliberately
+/// conservative rather than clever: a skipped candidate costs one
+/// fact, a stored duplicate pollutes every future turn's prompt.
+pub(crate) fn add_extracted_facts_at(
+    path: &Path,
+    bot_id: &str,
+    candidates: &[String],
+    max: usize,
+) -> usize {
+    if max == 0 || candidates.is_empty() {
+        return 0;
+    }
+    let mut seen: Vec<(String, HashSet<String>)> = facts_at(path, bot_id)
+        .iter()
+        .map(|f| {
+            (
+                fact_dedupe_key(&f.text),
+                tokenize(&f.text).into_iter().collect(),
+            )
+        })
+        .collect();
+    let mut stored = 0;
+    for cand in candidates {
+        if stored >= max {
+            break;
+        }
+        let text = cand.trim();
+        if text.is_empty() || text.chars().count() > MAX_FACT_CHARS {
+            continue;
+        }
+        let key = fact_dedupe_key(text);
+        if key.is_empty() {
+            continue;
+        }
+        let tokens: HashSet<String> = tokenize(text).into_iter().collect();
+        let dup = seen.iter().any(|(k, t)| {
+            *k == key || token_jaccard(&tokens, t) >= EXTRACTED_FACT_NEAR_DUP_JACCARD
+        });
+        if dup {
+            continue;
+        }
+        match add_fact_at(path, bot_id, text) {
+            Ok(_) => {
+                seen.push((key, tokens));
+                stored += 1;
+            }
+            // Memory full or a write error: keep what landed, stop.
+            Err(_) => break,
+        }
+    }
+    stored
+}
+
+/// [`add_extracted_facts_at`] against the default memory store.
+pub(crate) fn add_extracted_facts(bot_id: &str, candidates: &[String], max: usize) -> usize {
+    add_extracted_facts_at(&memory_path(), bot_id, candidates, max)
+}
+
 pub(crate) fn remove_fact_at(path: &Path, bot_id: &str, fact_id: &str) -> Result<bool, ToolError> {
     let mut all = load_all_at(path);
     let Some(facts) = all.get_mut(bot_id) else {
