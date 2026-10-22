@@ -12,7 +12,8 @@ use crate::server::channels::FileChannelRegistry;
 use crate::server::defaults::{
     EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, NoZalo, StaticProviderRegistry,
 };
-use crate::server::state::{GroupMessageMeta, NewBot, TurnResult};
+use crate::harness::TurnPhase;
+use crate::server::state::{GroupMessageMeta, GroupPlanStep, NewBot, TurnResult};
 use crate::server::{BoxFuture, Harness};
 
 /// Test double: configured, answers every turn with a canned echo.
@@ -1314,4 +1315,330 @@ async fn bot_message_auto_compacts_long_history_before_injection() {
             .count(),
         1
     );
+}
+
+// ---------------------------------------------------------------------------
+// Persisted turn trace (persist-design §3.2/§3.4, persist-routes slice):
+// accumulator unit tests + route-level persistence on MemoryStorage.
+// ---------------------------------------------------------------------------
+
+fn phase(name: &str, detail: &str) -> TurnPhase {
+    TurnPhase::with_detail(name, detail)
+}
+
+#[test]
+fn trace_plan_last_snapshot_wins_and_malformed_keeps_previous() {
+    let mut t = BotTurnTrace::default();
+    t.absorb(&phase("plan", r#"[{"text":"first","status":"pending"}]"#));
+    t.absorb(&phase("plan", "not json"));
+    // Malformed payload keeps the previous snapshot (frontend parity).
+    let mid = t.clone().finish();
+    assert_eq!(
+        mid.plan,
+        vec![GroupPlanStep { text: "first".to_string(), status: "pending".to_string() }]
+    );
+    t.absorb(&phase(
+        "plan",
+        r#"[{"text":"second","status":"done"},{"text":"third","status":"blocked"}]"#,
+    ));
+    let meta = t.finish();
+    assert_eq!(meta.plan.len(), 2);
+    assert_eq!(meta.plan[0].text, "second");
+    assert_eq!(meta.plan[0].status, "done");
+    assert_eq!(meta.plan[1].text, "third");
+    assert_eq!(meta.plan[1].status, "blocked");
+    assert!(!meta.synthesis);
+    assert!(meta.dm_id.is_none());
+}
+
+#[test]
+fn trace_thought_keeps_tail_1500_chars() {
+    let mut t = BotTurnTrace::default();
+    t.absorb(&phase("reasoning_token", &"a".repeat(1490)));
+    t.absorb(&phase("reasoning_token", &"b".repeat(20)));
+    // Total 1510 chars: the first 10 'a's fall off the tail.
+    let meta = t.finish();
+    let thought = meta.thought.expect("thought persisted");
+    assert_eq!(thought.chars().count(), 1500);
+    assert_eq!(thought, format!("{}{}", "a".repeat(1480), "b".repeat(20)));
+
+    // Char-counted (not byte-counted): multi-byte chars are never split.
+    let mut t2 = BotTurnTrace::default();
+    t2.absorb(&phase("reasoning_token", &"é".repeat(1600)));
+    let thought2 = t2.finish().thought.expect("thought persisted");
+    assert_eq!(thought2.chars().count(), 1500);
+    assert!(thought2.chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn trace_narration_only_sealed_segments_and_dangling_segment_dropped() {
+    let mut t = BotTurnTrace::default();
+    t.absorb(&phase("token", "  intro words "));
+    t.absorb(&TurnPhase::new("segment_end"));
+    t.absorb(&phase("token", "second segment"));
+    t.absorb(&TurnPhase::new("segment_end"));
+    // Empty seal adds nothing.
+    t.absorb(&TurnPhase::new("segment_end"));
+    // Dangling final segment = the final answer itself, NOT narration.
+    t.absorb(&phase("token", "the final answer"));
+    // Irrelevant phases are ignored.
+    t.absorb(&phase("tool_call", "search_web"));
+    let meta = t.finish();
+    assert_eq!(
+        meta.narration.as_deref(),
+        Some("intro words\n\nsecond segment")
+    );
+}
+
+#[test]
+fn trace_narration_capped_at_8000_chars_head_kept() {
+    let mut t = BotTurnTrace::default();
+    for i in 0..20 {
+        t.absorb(&phase("token", &format!("seg{i:02}-{}", "x".repeat(500))));
+        t.absorb(&TurnPhase::new("segment_end"));
+    }
+    let meta = t.finish();
+    let narration = meta.narration.expect("narration persisted");
+    assert_eq!(narration.chars().count(), 8000);
+    assert!(narration.starts_with("seg00-"), "head kept: {narration:.40}");
+}
+
+#[test]
+fn trace_empty_turn_finishes_to_empty_meta() {
+    let meta = BotTurnTrace::default().finish();
+    assert!(meta.is_empty());
+    assert_eq!(serde_json::to_value(&meta).unwrap(), json!({}));
+}
+
+#[test]
+fn trace_merge_chief_rules() {
+    // Triage trace: plan P1, thought T1, narration N1 (+ dangling segment).
+    let mut triage = BotTurnTrace::default();
+    triage.absorb(&phase("plan", r#"[{"text":"coordinate","status":"in_progress"}]"#));
+    triage.absorb(&phase("reasoning_token", "triage-thought "));
+    triage.absorb(&phase("token", "triage narration"));
+    triage.absorb(&TurnPhase::new("segment_end"));
+    triage.absorb(&phase("token", "triage visible answer"));
+    // Synthesis trace with NO plan: triage plan survives the merge.
+    let mut synth = BotTurnTrace::default();
+    synth.absorb(&phase("reasoning_token", "synth-thought"));
+    synth.absorb(&phase("token", "synth narration"));
+    synth.absorb(&TurnPhase::new("segment_end"));
+    synth.absorb(&phase("token", "final consolidated answer"));
+    triage.merge(synth);
+    let meta = triage.finish();
+    assert_eq!(meta.plan.len(), 1);
+    assert_eq!(meta.plan[0].text, "coordinate");
+    assert_eq!(meta.thought.as_deref(), Some("triage-thought synth-thought"));
+    assert_eq!(
+        meta.narration.as_deref(),
+        Some("triage narration\n\nsynth narration")
+    );
+
+    // A later non-empty plan wins; thought concatenates in order and
+    // is re-tailed to 1500.
+    let mut a = BotTurnTrace::default();
+    a.absorb(&phase("plan", r#"[{"text":"old","status":"pending"}]"#));
+    a.absorb(&phase("reasoning_token", &"a".repeat(1400)));
+    let mut b = BotTurnTrace::default();
+    b.absorb(&phase("plan", r#"[{"text":"new","status":"done"}]"#));
+    b.absorb(&phase("reasoning_token", &"b".repeat(200)));
+    a.merge(b);
+    let meta = a.finish();
+    assert_eq!(meta.plan[0].text, "new");
+    let thought = meta.thought.expect("thought");
+    assert_eq!(thought.chars().count(), 1500);
+    assert!(thought.ends_with(&"b".repeat(200)));
+}
+
+/// Harness double that emits real `TurnPhase`s through the turn's
+/// progress channel exactly like the production wiring does (plan /
+/// reasoning_token / token / segment_end), scripted by prompt shape.
+struct TraceHarness;
+
+fn emit(req: &TurnRequest, name: &str, detail: &str) {
+    if let Some(tx) = &req.progress {
+        let _ = tx.send(TurnPhase::with_detail(name, detail));
+    }
+}
+fn emit_bare(req: &TurnRequest, name: &str) {
+    if let Some(tx) = &req.progress {
+        let _ = tx.send(TurnPhase::new(name));
+    }
+}
+
+impl Harness for TraceHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let reply = if req.prompt.contains("Triage this now") {
+            if req.prompt.contains("please delegate") {
+                emit(&req, "plan", r#"[{"text":"coordinate","status":"in_progress"}]"#);
+                emit(&req, "reasoning_token", "triage-thought ");
+                emit(&req, "token", "triage narration");
+                emit_bare(&req, "segment_end");
+                emit(&req, "token", "Routing this now.");
+                "Routing this now.\n[HANDOFF:@Two] do the task".to_string()
+            } else {
+                emit(&req, "plan", r#"[{"text":"answer directly","status":"done"}]"#);
+                emit(&req, "reasoning_token", "solo-thought");
+                emit(&req, "token", "chief pre-tool note");
+                emit_bare(&req, "segment_end");
+                emit(&req, "token", "chief direct answer");
+                "chief direct answer".to_string()
+            }
+        } else if req.prompt.contains("consolidated final answer") {
+            // No plan in the synthesis turn: the triage plan must survive.
+            emit(&req, "reasoning_token", "synth-thought");
+            emit(&req, "token", "synth narration");
+            emit_bare(&req, "segment_end");
+            emit(&req, "token", "Final: done.");
+            "Final: done.".to_string()
+        } else if req.prompt.contains("via chief delegation") {
+            emit(&req, "plan", r#"[{"text":"specialist step","status":"done"}]"#);
+            emit(&req, "reasoning_token", "specialist-thought");
+            emit(&req, "token", "specialist narration");
+            emit_bare(&req, "segment_end");
+            emit(&req, "token", "specialist reply");
+            "specialist reply".to_string()
+        } else {
+            // Fan-out / mention turn.
+            emit(&req, "plan", r#"[{"text":"draft","status":"pending"}]"#);
+            emit(&req, "plan", r#"[{"text":"final step","status":"in_progress"}]"#);
+            emit(&req, "reasoning_token", "fanout-thought");
+            emit(&req, "token", "fanout narration");
+            emit_bare(&req, "segment_end");
+            emit(&req, "token", "fanout reply");
+            "fanout reply".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn group_bot_reply_persists_trace_on_plain_json_path() {
+    // Plain JSON (progress: None at the dispatch level): capture must
+    // still work — run_group_bot_turn always builds its phase channel.
+    let (state, b1, b2, gid) = state_with_group(Arc::new(TraceHarness));
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("hello")), ("from_bot_id", json!(b1))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 2);
+    // Incoming (bot-sent) message: permanently empty meta (§3.4 #1/#2 source).
+    assert!(messages[0].meta().is_empty());
+    // Bot reply carries the turn's real trace.
+    let reply = &messages[1];
+    assert_eq!(reply.bot_id, b2);
+    assert_eq!(reply.plan.len(), 1, "last plan snapshot wins: {reply:?}");
+    assert_eq!(reply.plan[0].text, "final step");
+    assert_eq!(reply.plan[0].status, "in_progress");
+    assert_eq!(reply.thought.as_deref(), Some("fanout-thought"));
+    assert_eq!(reply.narration.as_deref(), Some("fanout narration"));
+    assert!(!reply.synthesis);
+    assert!(reply.dm_id.is_none());
+    // And GET detail exposes the flat fields in JSON.
+    let Json(detail) = get_bot_group(State(state.clone()), Path(gid.clone()))
+        .await
+        .unwrap();
+    let msgs = detail["messages"].as_array().unwrap();
+    assert_eq!(msgs[1]["plan"][0]["text"], json!("final step"));
+    assert_eq!(msgs[1]["thought"], json!("fanout-thought"));
+    assert_eq!(msgs[1]["narration"], json!("fanout narration"));
+    assert!(msgs[1].get("synthesis").is_none(), "false must be omitted: {msgs:?}");
+    assert!(msgs[0].get("plan").is_none(), "trace-free stays byte-identical: {msgs:?}");
+}
+
+#[tokio::test]
+async fn chief_synthesis_persists_merged_trace_with_synthesis_flag() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(TraceHarness));
+    let resp = post_msg(&state, &gid, body(&[("text", json!("please delegate this"))]))
+        .await
+        .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    assert_eq!(resp["chief_reply"], json!("Final: done."));
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 3, "user + specialist + chief: {messages:?}");
+    // Specialist reply: its own trace, not synthesis.
+    let spec = &messages[1];
+    assert_eq!(spec.thought.as_deref(), Some("specialist-thought"));
+    assert_eq!(spec.narration.as_deref(), Some("specialist narration"));
+    assert!(!spec.synthesis);
+    // Chief final: merge(triage, synthesis), synthesis = true.
+    let chief = &messages[2];
+    assert!(chief.synthesis, "chief synthesis flag: {chief:?}");
+    assert_eq!(chief.plan.len(), 1);
+    assert_eq!(chief.plan[0].text, "coordinate", "triage plan survives (synth had none)");
+    assert_eq!(
+        chief.thought.as_deref(),
+        Some("triage-thought synth-thought")
+    );
+    assert_eq!(
+        chief.narration.as_deref(),
+        Some("triage narration\n\nsynth narration")
+    );
+}
+
+#[tokio::test]
+async fn chief_direct_answer_persists_triage_trace_without_synthesis() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(TraceHarness));
+    let resp = post_msg(&state, &gid, body(&[("text", json!("just answer"))]))
+        .await
+        .unwrap();
+    assert_eq!(resp["delegated"], json!(false));
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 2);
+    let chief = &messages[1];
+    assert!(!chief.synthesis);
+    assert_eq!(chief.plan[0].text, "answer directly");
+    assert_eq!(chief.thought.as_deref(), Some("solo-thought"));
+    assert_eq!(chief.narration.as_deref(), Some("chief pre-tool note"));
+}
+
+#[tokio::test]
+async fn dm_marker_message_persists_dm_id_and_keeps_text_marker() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms.len(), 1);
+    let dm_id = dms[0].id.clone();
+    let messages = state.storage.list_bot_group_messages(&gid);
+    let marker = messages
+        .iter()
+        .find(|m| m.bot_id == DM_TRANSCRIPT_MARKER)
+        .expect("DM transcript marker persisted");
+    assert_eq!(marker.dm_id.as_deref(), Some(dm_id.as_str()));
+    assert!(
+        marker.text.starts_with(&format!("[dm:{dm_id}]")),
+        "text marker kept as fallback: {}",
+        marker.text
+    );
+    assert!(marker.plan.is_empty() && !marker.synthesis);
 }
