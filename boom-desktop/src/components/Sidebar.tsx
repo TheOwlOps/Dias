@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Bot as BotIcon, Users, X, Pencil, Sparkles, Crown } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Store, Bot as BotIcon, Users, X, Pencil, Sparkles, Crown } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
@@ -57,6 +57,8 @@ export interface SidebarProps {
   onNewChat(): void;
   onCreateGroup(): void;
   onOpenSettings(): void;
+  /** Opens the Marketplace overlay (owned by App). Optional for other call sites. */
+  onOpenMarketplace?: () => void;
   /** Called after a bot is created/renamed/deleted inline — parent refreshes the list.
    *  Receives the new bot's id when a bot was just created (to auto-select it). */
   onBotsChanged(selectBotId?: string): void;
@@ -432,6 +434,7 @@ export default function Sidebar({
   onNewChat,
   onCreateGroup,
   onOpenSettings,
+  onOpenMarketplace,
   onBotsChanged,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
@@ -677,6 +680,11 @@ export default function Sidebar({
           </div>
         )}
         <div className="sidebar-collapsed-spacer" />
+        {onOpenMarketplace && (
+          <button className="icon-btn" onClick={onOpenMarketplace} title={t("marketplace.open")} aria-label={t("marketplace.open")}>
+            <Store size={18} />
+          </button>
+        )}
         <button className="icon-btn" onClick={onOpenSettings} title={t("sidebar.settings")} aria-label={t("sidebar.openSettings")}>
           <Settings size={18} />
         </button>
@@ -831,6 +839,12 @@ export default function Sidebar({
 
 
       <footer className="sidebar-footer">
+        {onOpenMarketplace && (
+          <button type="button" className="settings-btn" onClick={onOpenMarketplace} aria-label={t("marketplace.open")}>
+            <Store size={18} aria-hidden="true" />
+            <span>{t("marketplace.open")}</span>
+          </button>
+        )}
         <button type="button" className="settings-btn" onClick={onOpenSettings} aria-label={t("sidebar.openSettings")}>
           <Settings size={18} aria-hidden="true" />
           <span>{t("sidebar.settings")}</span>
