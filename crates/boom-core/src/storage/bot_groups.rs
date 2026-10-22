@@ -4,7 +4,9 @@
 //! - `bot_groups` (`id` TEXT PK, `name` TEXT, `bot_ids` TEXT as a JSON array,
 //!   `created_at` INTEGER epoch seconds)
 //! - `bot_group_messages` (`id` TEXT PK, `group_id` TEXT, `bot_id` TEXT,
-//!   `bot_name` TEXT, `text` TEXT, `created_at` INTEGER)
+//!   `bot_name` TEXT, `text` TEXT, `created_at` INTEGER, plus the turn-trace
+//!   columns `plan_json` / `thought` / `narration` / `is_synthesis` / `dm_id`
+//!   — see [`GroupMessageMeta`])
 //!
 //! Deleting a group deletes its messages as well (explicitly, in the same
 //! transaction — the `ON DELETE CASCADE` foreign key is a backstop).
@@ -13,10 +15,130 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use super::{now_unix, Result, StorageError};
 use crate::groups::dm::{BotDM, DmStatus};
 use crate::server::state::{BotGroup, BotGroupMessage};
+
+/// One step of a bot's plan snapshot, persisted with the message the turn
+/// produced (persist-design §1.1/§2.3). Same shape as `tools::plan::PlanStep`;
+/// defined here so the storage layer does not depend on the tools layer.
+/// `status` is locked to the `update_plan` enum — `pending` |
+/// `in_progress` | `blocked` | `done` — and normalized on the way in and
+/// out (unknown values coerce to `pending`, mirroring
+/// `tools::plan::normalize_steps`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupPlanStep {
+    pub text: String,
+    pub status: String,
+}
+
+/// The persisted turn trace attached to one group message
+/// (persist-design §1/§2): the final plan snapshot of the turn, the
+/// reasoning tail (`thought`), the pre-tool narration segments, whether
+/// this message is the chief's synthesis reply, and — for `__dm__`
+/// handoff marker messages — the id of the `bot_dms` row.
+///
+/// Serialization follows the §1.2 omit-when-empty rule: an empty meta
+/// serializes to `{}`, so a message without a trace stays byte-identical
+/// to the pre-trace shape once the API layer maps these fields onto it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMessageMeta {
+    /// Final plan snapshot of the turn; empty when the turn had no plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<GroupPlanStep>,
+    /// Reasoning tail (server-captured, capped upstream); `None` when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    /// Pre-tool narration segments joined by the capture layer; `None`
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narration: Option<String>,
+    /// `true` only on the chief's synthesis reply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthesis: bool,
+    /// The `bot_dms` row id; only on `__dm__` handoff marker messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_id: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Coerce a plan-step status to the locked `update_plan` enum
+/// (persist-design §1.1): anything outside
+/// `pending | in_progress | blocked | done` becomes `pending` — the same
+/// coercion `tools::plan::normalize_steps` applies.
+fn normalize_plan_status(status: &str) -> String {
+    match status {
+        "in_progress" | "blocked" | "done" => status.to_string(),
+        _ => "pending".to_string(),
+    }
+}
+
+/// §1.2 boundary normalization: an empty (or whitespace-only) string is
+/// "absent", never a persisted value.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}
+
+impl GroupMessageMeta {
+    /// Normalized copy for the write boundary (§1.2): empty strings become
+    /// `None` and every plan step's status is coerced to the locked enum,
+    /// so what lands in the columns always matches the contract.
+    pub fn normalized(&self) -> Self {
+        GroupMessageMeta {
+            plan: self
+                .plan
+                .iter()
+                .map(|s| GroupPlanStep {
+                    text: s.text.clone(),
+                    status: normalize_plan_status(&s.status),
+                })
+                .collect(),
+            thought: non_empty(self.thought.clone()),
+            narration: non_empty(self.narration.clone()),
+            synthesis: self.synthesis,
+            dm_id: non_empty(self.dm_id.clone()),
+        }
+    }
+
+    /// True when the meta carries no trace at all (serializes to `{}`).
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_empty()
+            && self.thought.is_none()
+            && self.narration.is_none()
+            && !self.synthesis
+            && self.dm_id.is_none()
+    }
+}
+
+/// A group message together with its persisted turn trace. The storage
+/// layer's record type until the API-layer `BotGroupMessage` grows the
+/// flat trace fields (persist-design §2.3a); `reactions` ride on
+/// `message` exactly as before.
+#[derive(Clone, Debug)]
+pub struct GroupMessageRecord {
+    pub message: BotGroupMessage,
+    pub meta: GroupMessageMeta,
+}
+
+/// Extract the DM id from a legacy handoff marker text of the form
+/// `[dm:<id>] …` (written by the DM executor into the message text).
+/// Used only as the read-time fallback for rows persisted before the
+/// `dm_id` column existed (persist-design §5.3) — nothing is written back.
+fn dm_id_from_marker(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("[dm:")?;
+    let end = rest.find(']')?;
+    let id = &rest[..end];
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
 
 /// Process-wide id counters. Ids embed epoch seconds + process id + a
 /// monotonic counter, so they are unique within a process; the `create` /
@@ -83,15 +205,58 @@ impl<'a> BotGroupStore<'a> {
         })
     }
 
-    fn message_from_row(row: &rusqlite::Row) -> rusqlite::Result<BotGroupMessage> {
-        Ok(BotGroupMessage {
-            id: row.get(0)?,
-            group_id: row.get(1)?,
-            bot_id: row.get(2)?,
-            bot_name: row.get(3)?,
-            text: row.get(4)?,
-            created_at: row.get(5)?,
-            reactions: Vec::new(),
+    /// Reads a full message row. Callers must SELECT the columns in this
+    /// exact order: the original six first, then the five trace columns
+    /// appended at indexes 6..=10 (persist-design §2.3b) so the existing
+    /// indexes never shift.
+    fn record_from_row(row: &rusqlite::Row) -> rusqlite::Result<GroupMessageRecord> {
+        let bot_id: String = row.get(2)?;
+        let text: String = row.get(4)?;
+        // plan_json: NULL or unparseable → no plan (same lenient pattern
+        // as `bot_ids` in group_from_row). Statuses are re-coerced to the
+        // locked enum so a hand-edited / legacy value cannot leak an
+        // unknown status to readers.
+        let plan_json: Option<String> = row.get(6)?;
+        let plan: Vec<GroupPlanStep> = plan_json
+            .and_then(|j| serde_json::from_str::<Vec<GroupPlanStep>>(&j).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(|s| GroupPlanStep {
+                text: s.text.clone(),
+                status: normalize_plan_status(&s.status),
+            })
+            .collect();
+        // thought / narration: NULL or empty string → None (§2.3b).
+        let thought = non_empty(row.get::<_, Option<String>>(7)?);
+        let narration = non_empty(row.get::<_, Option<String>>(8)?);
+        let synthesis = row.get::<_, i64>(9)? != 0;
+        // dm_id: the column wins; for pre-column handoff rows fall back
+        // to the `[dm:<id>]` marker in the text (§5.3, read-time only).
+        let dm_id = non_empty(row.get::<_, Option<String>>(10)?)
+            .or_else(|| {
+                if bot_id == "__dm__" {
+                    dm_id_from_marker(&text)
+                } else {
+                    None
+                }
+            });
+        Ok(GroupMessageRecord {
+            message: BotGroupMessage {
+                id: row.get(0)?,
+                group_id: row.get(1)?,
+                bot_id,
+                bot_name: row.get(3)?,
+                text,
+                created_at: row.get(5)?,
+                reactions: Vec::new(),
+            },
+            meta: GroupMessageMeta {
+                plan,
+                thought,
+                narration,
+                synthesis,
+                dm_id,
+            },
         })
     }
 
@@ -266,8 +431,11 @@ impl<'a> BotGroupStore<'a> {
         }
     }
 
-    /// Appends a message to a group's log. The id is generated; a
-    /// primary-key collision is retried with a fresh id.
+    /// Appends a message with no turn trace to a group's log — the
+    /// original entry point, kept for callers that persist user messages
+    /// and other trace-free rows. Equivalent to
+    /// [`BotGroupStore::add_message_with_meta`] with
+    /// `&GroupMessageMeta::default()`.
     pub fn add_message(
         &self,
         group_id: &str,
@@ -275,25 +443,67 @@ impl<'a> BotGroupStore<'a> {
         bot_name: &str,
         text: &str,
     ) -> Result<BotGroupMessage> {
+        Ok(self
+            .add_message_with_meta(group_id, bot_id, bot_name, text, &GroupMessageMeta::default())?
+            .message)
+    }
+
+    /// Appends a message plus its persisted turn trace (persist-design
+    /// §2.3b). The meta is normalized at the boundary (§1.2): a non-empty
+    /// plan is stored as `plan_json`, an empty one as NULL (never `"[]"`),
+    /// empty thought/narration/dm_id strings as NULL, and `synthesis` as
+    /// 0/1 in `is_synthesis`. The id is generated; a primary-key collision
+    /// is retried with a fresh id.
+    pub fn add_message_with_meta(
+        &self,
+        group_id: &str,
+        bot_id: &str,
+        bot_name: &str,
+        text: &str,
+        meta: &GroupMessageMeta,
+    ) -> Result<GroupMessageRecord> {
+        let meta = meta.normalized();
+        let plan_json: Option<String> = if meta.plan.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&meta.plan)?)
+        };
         let created_at = now_unix();
         let mut last_err: Option<rusqlite::Error> = None;
         for _ in 0..5 {
             let id = message_id();
             let conn = self.lock();
             match conn.execute(
-                "INSERT INTO bot_group_messages (id, group_id, bot_id, bot_name, text, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, group_id, bot_id, bot_name, text, created_at],
+                "INSERT INTO bot_group_messages
+                 (id, group_id, bot_id, bot_name, text, created_at,
+                  plan_json, thought, narration, is_synthesis, dm_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    group_id,
+                    bot_id,
+                    bot_name,
+                    text,
+                    created_at,
+                    plan_json,
+                    meta.thought,
+                    meta.narration,
+                    meta.synthesis as i64,
+                    meta.dm_id,
+                ],
             ) {
                 Ok(_) => {
-                    return Ok(BotGroupMessage {
-                        id,
-                        group_id: group_id.to_string(),
-                        bot_id: bot_id.to_string(),
-                        bot_name: bot_name.to_string(),
-                        text: text.to_string(),
-                        created_at,
-                        reactions: Vec::new(),
+                    return Ok(GroupMessageRecord {
+                        message: BotGroupMessage {
+                            id,
+                            group_id: group_id.to_string(),
+                            bot_id: bot_id.to_string(),
+                            bot_name: bot_name.to_string(),
+                            text: text.to_string(),
+                            created_at,
+                            reactions: Vec::new(),
+                        },
+                        meta: meta.clone(),
                     })
                 }
                 Err(e) if is_constraint_violation(&e) => last_err = Some(e),
@@ -307,22 +517,37 @@ impl<'a> BotGroupStore<'a> {
 
     /// All messages in a group, oldest first.
     pub fn list_messages(&self, group_id: &str) -> Result<Vec<BotGroupMessage>> {
+        Ok(self
+            .list_messages_with_meta(group_id)?
+            .into_iter()
+            .map(|r| r.message)
+            .collect())
+    }
+
+    /// All messages in a group with their persisted turn traces, oldest
+    /// first (persist-design §2.3b). Reactions are attached to each
+    /// record's `message` exactly as in [`BotGroupStore::list_messages`].
+    pub fn list_messages_with_meta(
+        &self,
+        group_id: &str,
+    ) -> Result<Vec<GroupMessageRecord>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, group_id, bot_id, bot_name, text, created_at
+            "SELECT id, group_id, bot_id, bot_name, text, created_at,
+                    plan_json, thought, narration, is_synthesis, dm_id
              FROM bot_group_messages WHERE group_id = ?1
              ORDER BY created_at ASC, id ASC",
         )?;
-        let mut messages = stmt
-            .query_map(params![group_id], Self::message_from_row)?
+        let mut records = stmt
+            .query_map(params![group_id], Self::record_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
         // Attach reactions (single-user: every row means "reacted").
-        let ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+        let ids: Vec<String> = records.iter().map(|r| r.message.id.clone()).collect();
         let by_id = Self::reactions_for_locked(&conn, &ids)?;
-        for m in messages.iter_mut() {
-            if let Some(emojis) = by_id.get(&m.id) {
-                m.reactions = emojis
+        for r in records.iter_mut() {
+            if let Some(emojis) = by_id.get(&r.message.id) {
+                r.message.reactions = emojis
                     .iter()
                     .map(|e| crate::server::state::MessageReaction {
                         emoji: e.clone(),
@@ -332,7 +557,7 @@ impl<'a> BotGroupStore<'a> {
                     .collect();
             }
         }
-        Ok(messages)
+        Ok(records)
     }
 
     /// Which group a message belongs to (`None` when unknown).
@@ -839,6 +1064,295 @@ mod tests {
         // Deleting the group cascades DMs away.
         assert!(store.delete(&g.id).expect("delete"));
         assert!(store.list_dms(&g.id).expect("list after delete").is_empty());
+    }
+
+    #[test]
+    fn message_meta_round_trip_full() {
+        use super::{GroupMessageMeta, GroupPlanStep};
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let g = store
+            .create("Team", &["b1".to_string(), "b2".to_string()])
+            .expect("create");
+
+        let meta = GroupMessageMeta {
+            plan: vec![
+                GroupPlanStep {
+                    text: "Đọc file X".to_string(),
+                    status: "done".to_string(),
+                },
+                GroupPlanStep {
+                    text: "Viết test".to_string(),
+                    status: "in_progress".to_string(),
+                },
+            ],
+            thought: Some("đuôi reasoning của lượt".to_string()),
+            narration: Some("Đoạn mở đầu trước tool 1\n\nĐoạn trước tool 2".to_string()),
+            synthesis: true,
+            dm_id: None,
+        };
+        let written = store
+            .add_message_with_meta(&g.id, "b1", "Chief", "Câu tổng hợp", &meta)
+            .expect("add with meta");
+        // The returned record carries the meta that was persisted.
+        assert_eq!(written.meta, meta);
+        assert_eq!(written.message.text, "Câu tổng hợp");
+
+        // A handoff marker message carries only dm_id.
+        let handoff_meta = GroupMessageMeta {
+            dm_id: Some("bdm_1_2_3".to_string()),
+            ..Default::default()
+        };
+        store
+            .add_message_with_meta(
+                &g.id,
+                "__dm__",
+                "🤖 Chief → EvalB",
+                "[dm:bdm_1_2_3] 💬 Private DM (depth 1): việc riêng",
+                &handoff_meta,
+            )
+            .expect("add handoff");
+
+        let records = store.list_messages_with_meta(&g.id).expect("list with meta");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].meta, meta);
+        assert_eq!(records[0].meta.plan.len(), 2);
+        assert_eq!(records[0].meta.plan[1].status, "in_progress");
+        assert!(records[0].meta.synthesis);
+        assert_eq!(records[1].meta, handoff_meta);
+        assert_eq!(records[1].meta.dm_id.as_deref(), Some("bdm_1_2_3"));
+        // list_messages (trace-free view) still returns both messages.
+        assert_eq!(store.list_messages(&g.id).expect("list").len(), 2);
+    }
+
+    #[test]
+    fn message_without_meta_reads_back_empty() {
+        use super::GroupMessageMeta;
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let g = store.create("Team", &["b1".to_string()]).expect("create");
+
+        // Written through the original trace-free entry point…
+        store
+            .add_message(&g.id, "b1", "Bot One", "hello")
+            .expect("add plain");
+        // …and through the meta entry point with a default meta.
+        store
+            .add_message_with_meta(
+                &g.id,
+                "",
+                "You",
+                "hi team",
+                &GroupMessageMeta::default(),
+            )
+            .expect("add default meta");
+
+        let records = store.list_messages_with_meta(&g.id).expect("list with meta");
+        assert_eq!(records.len(), 2);
+        for r in &records {
+            assert!(r.meta.is_empty(), "meta must be empty, got {:?}", r.meta);
+            assert_eq!(r.meta, GroupMessageMeta::default());
+        }
+    }
+
+    #[test]
+    fn message_meta_is_normalized_at_the_write_boundary() {
+        use super::{GroupMessageMeta, GroupPlanStep};
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let g = store.create("Team", &["b1".to_string()]).expect("create");
+
+        // Empty/blank strings must persist as absent (§1.2) and an
+        // out-of-enum plan status must coerce to `pending` (mirror of
+        // tools::plan::normalize_steps).
+        let meta = GroupMessageMeta {
+            plan: vec![GroupPlanStep {
+                text: "Bước lạ".to_string(),
+                status: "bogus".to_string(),
+            }],
+            thought: Some(String::new()),
+            narration: Some("   ".to_string()),
+            synthesis: false,
+            dm_id: Some(String::new()),
+        };
+        store
+            .add_message_with_meta(&g.id, "b1", "Bot One", "reply", &meta)
+            .expect("add");
+
+        let records = store.list_messages_with_meta(&g.id).expect("list");
+        assert_eq!(records.len(), 1);
+        let got = &records[0].meta;
+        assert_eq!(got.thought, None);
+        assert_eq!(got.narration, None);
+        assert_eq!(got.dm_id, None);
+        assert!(!got.synthesis);
+        assert_eq!(got.plan.len(), 1);
+        assert_eq!(got.plan[0].status, "pending");
+    }
+
+    #[test]
+    fn meta_serde_omits_empty_fields() {
+        use super::{GroupMessageMeta, GroupPlanStep};
+        // §1.2: empty meta serializes to nothing at all.
+        assert_eq!(
+            serde_json::to_string(&GroupMessageMeta::default()).expect("ser default"),
+            "{}"
+        );
+        let meta = GroupMessageMeta {
+            plan: vec![GroupPlanStep {
+                text: "Đọc file X".to_string(),
+                status: "blocked".to_string(),
+            }],
+            thought: Some("t".to_string()),
+            narration: Some("n".to_string()),
+            synthesis: true,
+            dm_id: Some("bdm_x".to_string()),
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&meta).expect("ser full")).expect("parse");
+        assert_eq!(v["plan"][0]["text"], "Đọc file X");
+        assert_eq!(v["plan"][0]["status"], "blocked");
+        assert_eq!(v["thought"], "t");
+        assert_eq!(v["narration"], "n");
+        assert_eq!(v["synthesis"], true);
+        assert_eq!(v["dm_id"], "bdm_x");
+        // And it deserializes back to the same value.
+        let back: GroupMessageMeta = serde_json::from_value(v).expect("de full");
+        assert_eq!(back, meta);
+    }
+
+    #[test]
+    fn migration_adds_trace_columns_to_old_db() {
+        use super::{GroupMessageMeta, GroupPlanStep};
+        use crate::storage::Storage;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("boom.db");
+
+        // A database from before the trace columns (and before
+        // chief_bot_id): only the original six message columns exist.
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("raw open");
+            conn.execute_batch(
+                "CREATE TABLE bot_groups (
+                     id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                     bot_ids TEXT NOT NULL DEFAULT '[]',
+                     created_at INTEGER NOT NULL);
+                 CREATE TABLE bot_group_messages (
+                     id TEXT PRIMARY KEY, group_id TEXT NOT NULL,
+                     bot_id TEXT NOT NULL DEFAULT '',
+                     bot_name TEXT NOT NULL DEFAULT '',
+                     text TEXT NOT NULL DEFAULT '',
+                     created_at INTEGER NOT NULL,
+                     FOREIGN KEY (group_id) REFERENCES bot_groups(id)
+                         ON DELETE CASCADE);
+                 INSERT INTO bot_groups VALUES ('g_old', 'Team', '[\"b1\"]', 1000);
+                 INSERT INTO bot_group_messages
+                     VALUES ('m_old', 'g_old', 'b1', 'Bot One', 'hello from before', 1001);
+                 INSERT INTO bot_group_messages
+                     VALUES ('m_dm', 'g_old', '__dm__', 'A to B',
+                             '[dm:bdm_legacy_42] 💬 Private DM (depth 1): do thing', 1002);",
+            )
+            .expect("seed old schema");
+        }
+
+        // Opening through Storage::open runs the additive migration.
+        let storage = Storage::open(&db_path).expect("open migrated db");
+        let store = storage.bot_groups();
+        let records = store
+            .list_messages_with_meta("g_old")
+            .expect("list migrated rows");
+        assert_eq!(records.len(), 2);
+        // Old plain row: meta reads back empty.
+        assert_eq!(records[0].message.id, "m_old");
+        assert_eq!(records[0].message.text, "hello from before");
+        assert!(records[0].meta.is_empty());
+        // Old handoff row: dm_id column is NULL, so the [dm:<id>] marker
+        // fallback (§5.3) supplies it at read time.
+        assert_eq!(records[1].message.id, "m_dm");
+        assert_eq!(records[1].meta.dm_id.as_deref(), Some("bdm_legacy_42"));
+        assert!(records[1].meta.plan.is_empty());
+        assert!(!records[1].meta.synthesis);
+
+        // New writes with meta work on the migrated database.
+        let meta = GroupMessageMeta {
+            plan: vec![GroupPlanStep {
+                text: "Bước 1".to_string(),
+                status: "done".to_string(),
+            }],
+            thought: Some("nghĩ".to_string()),
+            narration: None,
+            synthesis: true,
+            dm_id: None,
+        };
+        store
+            .add_message_with_meta("g_old", "b1", "Bot One", "sau migration", &meta)
+            .expect("add after migration");
+        let records = store
+            .list_messages_with_meta("g_old")
+            .expect("list after add");
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[2].meta, meta);
+        drop(storage);
+
+        // The five columns are physically present…
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("raw reopen");
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(bot_group_messages)")
+                .expect("pragma");
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .expect("query_map")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("collect cols");
+            for want in ["plan_json", "thought", "narration", "is_synthesis", "dm_id"] {
+                assert!(cols.iter().any(|c| c == want), "missing column {want}: {cols:?}");
+            }
+        }
+        // …and reopening (migration runs again) is idempotent.
+        let storage = Storage::open(&db_path).expect("reopen");
+        assert_eq!(
+            storage
+                .bot_groups()
+                .list_messages_with_meta("g_old")
+                .expect("list reopened")
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn corrupt_plan_json_and_empty_strings_read_leniently() {
+        use crate::storage::Storage;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("boom.db");
+        {
+            let storage = Storage::open(&db_path).expect("open");
+            let g = storage
+                .bot_groups()
+                .create("Team", &["b1".to_string()])
+                .expect("create");
+            // Hand-corrupt one row straight in SQL: unparseable plan,
+            // empty-string trace fields (§2.3b read rules).
+            storage
+                .bot_groups()
+                .add_message(&g.id, "b1", "Bot One", "sẽ bị sửa tay")
+                .expect("add");
+            let conn = rusqlite::Connection::open(&db_path).expect("raw open");
+            conn.execute(
+                "UPDATE bot_group_messages SET plan_json = 'not-json{', thought = '', narration = ''",
+                [],
+            )
+            .expect("corrupt row");
+            let records = storage
+                .bot_groups()
+                .list_messages_with_meta(&g.id)
+                .expect("list corrupted");
+            assert_eq!(records.len(), 1);
+            assert!(records[0].meta.plan.is_empty());
+            assert_eq!(records[0].meta.thought, None);
+            assert_eq!(records[0].meta.narration, None);
+        }
     }
 
     #[test]

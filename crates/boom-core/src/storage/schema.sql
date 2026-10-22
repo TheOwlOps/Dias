@@ -93,13 +93,25 @@ CREATE TABLE IF NOT EXISTS bot_groups (
 );
 
 -- Persisted message log for bot groups (incoming messages and bot replies).
+-- The last five columns are the per-message turn trace (persist-design §2):
+-- `plan_json` is a JSON array of {text, status} steps (NULL when the turn
+-- had no plan), `thought`/`narration` are the persisted reasoning /
+-- pre-tool narration tails, `is_synthesis` marks the chief's synthesis
+-- reply, and `dm_id` links a `__dm__` handoff marker message to its
+-- bot_dms row. Databases created before these columns existed get them
+-- via the additive migration in Storage::open.
 CREATE TABLE IF NOT EXISTS bot_group_messages (
-    id         TEXT PRIMARY KEY,
-    group_id   TEXT NOT NULL,
-    bot_id     TEXT NOT NULL DEFAULT '',
-    bot_name   TEXT NOT NULL DEFAULT '',
-    text       TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
+    id           TEXT PRIMARY KEY,
+    group_id     TEXT NOT NULL,
+    bot_id       TEXT NOT NULL DEFAULT '',
+    bot_name     TEXT NOT NULL DEFAULT '',
+    text         TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    plan_json    TEXT,
+    thought      TEXT,
+    narration    TEXT,
+    is_synthesis INTEGER NOT NULL DEFAULT 0,
+    dm_id        TEXT,
     FOREIGN KEY (group_id) REFERENCES bot_groups(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_bot_group_messages_group
