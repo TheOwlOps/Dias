@@ -729,7 +729,14 @@
   50% { opacity: 0.75; }
 }
 
-/* A group bot's thinking, tailed inside its streaming bubble. */
+/* A group bot's thinking, tailed inside its streaming bubble.
+   The buffer keeps the TAIL of the reasoning (last 1500 chars), so the
+   box is tail-anchored — flex column with justify-content: flex-end,
+   the same technique as .thoughts-live-thought above — letting the
+   overflow spill past the TOP edge: the newest reasoning stays visible
+   instead of the oldest lines of the tail window. Also used for the
+   persisted thought block (GroupMessageStreamExtras), which is a
+   reasoning tail for the same reason. */
 .gc-stream-thought {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -739,6 +746,9 @@
   line-height: 1.5;
   max-height: 4.5em;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
   margin-bottom: 4px;
   opacity: 0.85;
 }
@@ -819,6 +829,9 @@
 }
 .gc-stream-plan-step.is-in_progress {
   font-weight: 600;
+}
+.gc-stream-plan-step.is-blocked {
+  opacity: 0.75;
 }
 
 /* Vision: staged attachments in the composer + images in messages. */
