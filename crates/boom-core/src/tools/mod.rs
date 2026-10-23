@@ -46,6 +46,7 @@ pub mod speech;
 pub mod vision;
 pub mod web;
 
+use crate::harness::council::RunCouncil;
 use crate::harness::subagent::{SpawnSubagent, SubagentList, SubagentResult, SubagentStatus};
 
 /// Errors a tool can return. Mirrors the failure envelopes the Python tools
@@ -191,6 +192,10 @@ impl ToolRegistry {
         // Real execution is intercepted by the ReAct loop; the registry copy
         // exists for schema discovery and refuses direct dispatch honestly.
         reg.register("subagent", SpawnSubagent);
+        // Council orchestration: also intercepted by the ReAct loop;
+        // the registry copy exists for schema discovery and refuses
+        // direct dispatch honestly.
+        reg.register("subagent", RunCouncil);
         // Background subagent jobs: poll/list tools over the job store.
         // Unlike spawn_subagent these execute for real through the
         // registry — they only read process-wide job state.
@@ -593,7 +598,7 @@ mod tests {
     #[tokio::test]
     async fn registry_dispatch_unknown_tool_errors() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 113);
+        assert_eq!(reg.tool_names().len(), 114);
         let out = reg.dispatch("nope", serde_json::json!({})).await;
         assert!(out.get("error").is_some());
     }
@@ -685,14 +690,14 @@ mod tests {
     async fn function_definitions_cover_all_tools() {
         let reg = ToolRegistry::with_builtins();
         let defs = reg.function_definitions();
-        assert_eq!(defs.len(), 113);
+        assert_eq!(defs.len(), 114);
         assert!(defs.iter().all(|d| d.get("parameters").is_some()));
     }
 
     #[test]
     fn all_tools_have_valid_tool_info_and_schemas() {
         let reg = ToolRegistry::with_builtins();
-        assert_eq!(reg.tool_names().len(), 113);
+        assert_eq!(reg.tool_names().len(), 114);
         for name in reg.tool_names() {
             let tool = reg.get(&name).unwrap_or_else(|| panic!("tool '{name}' missing"));
             assert!(!tool.name().is_empty(), "empty name");

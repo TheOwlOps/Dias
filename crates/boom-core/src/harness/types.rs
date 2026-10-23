@@ -243,6 +243,14 @@ impl TurnPhase {
 /// [`LlmResponse`] built from the native tool-call payload.
 #[async_trait]
 pub trait LlmClient: Send + Sync {
+    /// The model this client is bound to, when it has a single fixed
+    /// model. Used for cost accounting (e.g. Council budgets price
+    /// worker turns at standard list prices). Default: unknown —
+    /// callers must treat the cost as unknown rather than guess.
+    fn model_id(&self) -> Option<String> {
+        None
+    }
+
     /// Raw text completion over the message history.
     async fn complete(&self, messages: &[Message]) -> Result<String, AgentError>;
 

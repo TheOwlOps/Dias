@@ -478,6 +478,19 @@ fn check_evidence_claim_in(claim: &str, bases: &[std::path::PathBuf]) -> Option<
 /// the single assembly point behind BOTH the blocking `spawn_subagent`
 /// return and the background job's stored result, so the two paths
 /// can never drift apart.
+/// What one subagent turn produced, as observed by the harness: the
+/// result-contract JSON (see [`SubagentReport::to_wire`]), whether the
+/// run counts as an error, and the turn's real token usage (for cost
+/// accounting by orchestrators such as Council — the model never
+/// self-reports these numbers).
+#[derive(Clone, Debug, Default)]
+pub struct SubTurnOutcome {
+    pub report_json: String,
+    pub is_error: bool,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 pub fn build_subagent_report(final_answer: &str, success: bool, timed_out: bool) -> SubagentReport {
     let (status, summary, claims, mut errors) = match extract_raw_report(final_answer) {
         Some(raw) => (

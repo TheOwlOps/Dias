@@ -281,6 +281,10 @@ impl ProviderLlmAdapter {
 
 #[async_trait]
 impl htypes::LlmClient for ProviderLlmAdapter {
+    fn model_id(&self) -> Option<String> {
+        Some(self.model.clone())
+    }
+
     async fn complete(&self, messages: &[htypes::Message]) -> Result<String, htypes::AgentError> {
         let req = self.request(messages, &[]);
         let resp = self

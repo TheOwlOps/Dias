@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::task::JoinSet;
 
+use super::council;
 use super::subagent;
 use super::trajectory::{TokenLedger, Trajectory};
 use super::types::{
@@ -682,6 +683,11 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
     if parsed.name == subagent::TOOL_NAME {
         return execute_subagent(shared, parsed).await;
     }
+    // `run_council` is intercepted for the same reason: the engine
+    // drives subagent turns and needs the harness pieces.
+    if parsed.name == council::TOOL_NAME {
+        return execute_council(shared, parsed).await;
+    }
     if !shared.tool_schemas.iter().any(|s| s.name == parsed.name) {
         return (call, format!("Error: Tool '{}' not found", parsed.name), true);
     }
@@ -764,15 +770,264 @@ fn execute_subagent<'a>(
             return spawn_subagent_background(shared, &call, &task, &context, deliverable);
         }
 
-        let (summary, is_error) =
+        let outcome =
             run_subagent_turn(shared, &task, &context, deliverable.as_deref()).await;
-        (call, summary, is_error)
+        (call, outcome.report_json, outcome.is_error)
     })
 }
 
-/// Run ONE isolated subagent turn and map its outcome to the
-/// `(report_json, is_error)` pair a `spawn_subagent` call observes:
-/// the result contract built by [`subagent::build_subagent_report`],
+/// Run a `run_council` call: validate the Lead's plan, resolve the
+/// standard-list price for this turn's model, then drive the DAG —
+/// parallel worker sub-turns for every ready task, the mechanical
+/// gate on every packet, one retry for a mechanically failed task —
+/// and hand the Lead back the council report rendered from the
+/// persistent board. The engine is plain code: it never synthesizes
+/// content, it schedules, gates, prices, and records.
+///
+/// Boxed future for the same async-recursion reason as
+/// [`execute_subagent`].
+fn execute_council<'a>(
+    shared: &'a Shared,
+    parsed: &'a ParsedToolCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ToolCall, String, bool)> + Send + 'a>> {
+    Box::pin(async move {
+        let call = ToolCall {
+            id: parsed.id.clone(),
+            name: parsed.name.clone(),
+            arguments: parsed.arguments.clone(),
+            thought_signature: parsed.thought_signature.clone(),
+        };
+        let fail = |msg: String| (call.clone(), format!("Error: {msg}"), true);
+
+        // Councils are a Lead-level tool: a worker convening its own
+        // council would multiply cost with no extra oversight.
+        if shared.subagent_depth > 0 {
+            return fail(
+                "run_council cannot be called from inside a subagent — only the Lead (the top-level turn) may convene a council."
+                    .to_string(),
+            );
+        }
+        let goal = match parsed
+            .arguments
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(g) => g.to_string(),
+            None => return fail("run_council requires a non-empty 'goal' string.".to_string()),
+        };
+        let tasks = match council::parse_tasks(&parsed.arguments) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
+        if let Err(e) = council::validate_plan(&tasks) {
+            return fail(e);
+        }
+        let budget_cap = parsed
+            .arguments
+            .get("max_cost_usd")
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(council::DEFAULT_BUDGET_USD);
+        let force = parsed
+            .arguments
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        council::ensure_standard_pricing_file();
+        let model = shared.llm.model_id();
+        let (price_pair, price_source) = match &model {
+            Some(m) => match council::price_for_model(m).await {
+                Some((input, output, source)) => (Some((input, output)), Some(source)),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        let est = price_pair.map(|p| council::estimate_cost_usd(&tasks, p));
+        if let Err(e) = council::gate_check(&tasks, est, force) {
+            return fail(e);
+        }
+
+        let mut board = council::CouncilBoard::new(
+            council::new_run_id(),
+            shared.config.session_id.clone(),
+            goal,
+            tasks,
+            budget_cap,
+            model.clone(),
+            price_source,
+        );
+        if price_pair.is_none() {
+            board.notes.push(
+                "No standard price is known for this run's model — per-task token usage is recorded, USD spend is null, and the budget cap cannot be enforced."
+                    .to_string(),
+            );
+        }
+        if let Some(est_usd) = est {
+            board.notes.push(format!(
+                "Pre-run planning estimate: ${est_usd:.2} at standard list prices (the ledger below uses real turn usage)."
+            ));
+        }
+        if let Err(e) = board.save() {
+            board.notes.push(format!("board save failed: {e}"));
+        }
+
+        // Mechanical-gate retry notes, keyed by task id: a task whose
+        // packet fails the gate once is re-run with the reason in its
+        // brief; a second failure is terminal.
+        let mut retry_notes: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+
+        loop {
+            // Propagate upstream failures to dependents.
+            for id in board.blocked_ids() {
+                if let Some(row) = board.row_mut(&id) {
+                    row.status = council::ROW_SKIPPED_UPSTREAM.to_string();
+                }
+                board.notes.push(format!(
+                    "Task '{id}' skipped: an upstream dependency did not deliver an accepted packet."
+                ));
+            }
+            let ready = board.ready_ids();
+            if ready.is_empty() {
+                break;
+            }
+            if board.budget_state() == council::BudgetState::Exhausted {
+                for id in &ready {
+                    if let Some(row) = board.row_mut(&id) {
+                        row.status = council::ROW_SKIPPED_BUDGET.to_string();
+                    }
+                }
+                board.notes
+                    .push("Budget cap reached — remaining tasks were not started.".to_string());
+                let _ = board.save();
+                continue;
+            }
+
+            // Build the worker specs from the board, then fan out.
+            struct WorkerSpec {
+                id: String,
+                task_text: String,
+                context: String,
+                deliverable: String,
+            }
+            let mut specs = Vec::with_capacity(ready.len());
+            for id in &ready {
+                let Some(row) = board.row(id) else { continue };
+                let task = row.task.clone();
+                let mut task_text = council::worker_task_text(&task);
+                if let Some(note) = retry_notes.get(id) {
+                    task_text.push_str(&format!(
+                        "\n\nYour previous attempt failed the mechanical gate: {note} Fix that in this attempt."
+                    ));
+                }
+                specs.push(WorkerSpec {
+                    id: id.clone(),
+                    task_text,
+                    context: council::worker_context(&board, &task),
+                    deliverable: council::deliverable_text(&task),
+                });
+            }
+            for spec in &specs {
+                if let Some(row) = board.row_mut(&spec.id) {
+                    row.status = council::ROW_RUNNING.to_string();
+                    row.attempts += 1;
+                }
+            }
+            let _ = board.save();
+
+            let caps = CapturedContexts::capture();
+            let mut set = tokio::task::JoinSet::new();
+            for spec in specs {
+                let shared_c = shared.clone();
+                let caps_c = caps.clone();
+                set.spawn(async move {
+                    let outcome = caps_c
+                        .scope_around(async move {
+                            run_subagent_turn(
+                                &shared_c,
+                                &spec.task_text,
+                                &spec.context,
+                                Some(&spec.deliverable),
+                            )
+                            .await
+                        })
+                        .await;
+                    (spec.id, outcome)
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((id, outcome)) => {
+                        let Some(task) = board.row(&id).map(|r| r.task.clone()) else {
+                            continue;
+                        };
+                        let packet = council::packet_from_outcome(&task, &outcome, price_pair);
+                        board.add_spend(packet.cost_usd);
+                        let packet_status = packet.status.clone();
+                        let attempts = board.row(&id).map(|r| r.attempts).unwrap_or(0);
+                        if packet_status == council::ROW_FAILED && attempts < 2 {
+                            // One mechanical retry with the reason.
+                            let reason = if packet.errors.is_empty() {
+                                "the closing report did not pass the council gates".to_string()
+                            } else {
+                                packet.errors.join("; ")
+                            };
+                            retry_notes.insert(id.clone(), reason);
+                            if let Some(row) = board.row_mut(&id) {
+                                row.status = council::ROW_PENDING.to_string();
+                                row.packet = Some(packet);
+                            }
+                        } else if let Some(row) = board.row_mut(&id) {
+                            row.status = packet_status;
+                            row.packet = Some(packet);
+                        }
+                    }
+                    Err(e) => {
+                        board.notes.push(format!("a council worker task panicked: {e}"));
+                    }
+                }
+                if board.budget_state() == council::BudgetState::Warned && !board.budget_warned {
+                    board.budget_warned = true;
+                    board.notes
+                        .push("Budget warning: spend crossed 80% of the cap.".to_string());
+                }
+                let _ = board.save();
+            }
+            // A panicked worker never reports back; its row would sit
+            // in `running` forever — close those rows out as failed.
+            let stuck: Vec<String> = board
+                .rows
+                .iter()
+                .filter(|r| r.status == council::ROW_RUNNING)
+                .map(|r| r.task.id.clone())
+                .collect();
+            for id in stuck {
+                if let Some(row) = board.row_mut(&id) {
+                    row.status = council::ROW_FAILED.to_string();
+                }
+                board.notes.push(format!(
+                    "Task '{id}' failed: its worker run ended without a report (panic)."
+                ));
+            }
+        }
+
+        board.status = "completed".to_string();
+        board.updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let _ = board.save();
+        let report = council::render_report(&board);
+        (call, report.to_string(), false)
+    })
+}
+
+/// Run ONE isolated subagent turn and map its outcome to a
+/// [`subagent::SubTurnOutcome`]: the result contract built by
+/// [`subagent::build_subagent_report`],
 /// serialized — never the subagent's raw final text. This is the
 /// single routine behind both the blocking path and the
 /// background-job path: fresh session id, small turn budget, the
@@ -783,7 +1038,7 @@ async fn run_subagent_turn(
     task: &str,
     context: &str,
     deliverable: Option<&str>,
-) -> (String, bool) {
+) -> subagent::SubTurnOutcome {
     use std::time::Duration;
 
     // Fresh, isolated turn: new session id, small turn budget, the subagent
@@ -801,6 +1056,9 @@ async fn run_subagent_turn(
     // in depth — the validator above already refuses, this keeps the model
     // from even trying).
     let mut sub_schemas = shared.tool_schemas.clone();
+    // Council is a Lead-level tool: a worker must never start one
+    // (nested councils multiply cost with no extra oversight).
+    sub_schemas.retain(|s| s.name != council::TOOL_NAME);
     if shared.subagent_depth + 1 >= subagent::MAX_SUBAGENT_DEPTH {
         sub_schemas.retain(|s| s.name != subagent::TOOL_NAME);
     }
@@ -846,18 +1104,30 @@ async fn run_subagent_turn(
     match outcome {
         Err(_) => {
             let report = subagent::build_subagent_report("", false, true);
-            (report.to_wire(), report.is_error())
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: report.is_error(),
+                ..Default::default()
+            }
         }
         Ok(Err(e)) => {
             let report =
                 subagent::build_subagent_report(&format!("turn error: {e}"), false, false);
-            (report.to_wire(), report.is_error())
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: report.is_error(),
+                ..Default::default()
+            }
         }
         Ok(Ok(turn)) => {
             let report =
                 subagent::build_subagent_report(&turn.final_answer, turn.success, false);
-            let is_error = report.is_error();
-            (report.to_wire(), is_error)
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: report.is_error(),
+                input_tokens: turn.input_tokens,
+                output_tokens: turn.output_tokens,
+            }
         }
     }
 }
@@ -952,12 +1222,12 @@ fn spawn_subagent_background(
     let context_bg = context.to_string();
     let job_id_bg = job_id.clone();
     tokio::spawn(async move {
-        let (summary, is_error) = caps
+        let outcome = caps
             .scope_around(async move {
                 run_subagent_turn(&shared_bg, &task_bg, &context_bg, deliverable.as_deref()).await
             })
             .await;
-        subagent::finish_job(&job_id_bg, summary, is_error);
+        subagent::finish_job(&job_id_bg, outcome.report_json, outcome.is_error);
     });
     let payload = serde_json::json!({
         "subagent_id": job_id,
