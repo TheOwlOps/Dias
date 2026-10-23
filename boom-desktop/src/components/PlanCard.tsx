@@ -43,11 +43,11 @@ export function PlanCard({
   if (steps.length === 0) return null;
   const done = steps.filter((s) => s.status === "done").length;
   const blocked = steps.filter((s) => s.status === "blocked").length;
-  const baseProgress = t("chat.planProgress")
-    .replace("{done}", String(done))
-    .replace("{total}", String(steps.length));
+  const baseProgress = t("chat.planProgress", { done, total: steps.length });
   const progress =
-    blocked > 0 ? `${baseProgress} · ${blocked} ${t("chat.planBlocked")}` : baseProgress;
+    blocked > 0
+      ? `${baseProgress} · ${t("chat.planBlockedCount", { count: blocked })}`
+      : baseProgress;
   return (
     <div
       className={`plan-card${compact ? " plan-card-compact" : ""}${live ? " plan-card-live" : ""}`}

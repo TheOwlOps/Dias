@@ -131,7 +131,7 @@ const RenameRow = memo(function RenameRow({
       className="teammate-item teammate-item-editing"
       role="option"
       aria-selected="false"
-      aria-label={`${t("sidebar.rename")} ${bot.name}`}
+      aria-label={t("sidebar.renameNamed", { name: bot.name })}
     >
       <span className="teammate-avatar-wrap">
         <BotAvatar
@@ -222,7 +222,7 @@ const TeammateRow = memo(function TeammateRow({
         className="teammate-item teammate-item-danger"
         role="option"
         aria-selected={active}
-        aria-label={`${t("sidebar.confirmDelete")} ${bot.name}`}
+        aria-label={t("sidebar.confirmDeleteNamed", { name: bot.name })}
       >
         <span className="teammate-meta">
           <span className="teammate-name">{t("common.delete")} "{bot.name}"?</span>
@@ -314,7 +314,7 @@ const TeammateRow = memo(function TeammateRow({
           type="button"
           className="teammate-icon-btn"
           title={t("sidebar.rename")}
-          aria-label={`${t("sidebar.rename")} ${bot.name}`}
+          aria-label={t("sidebar.renameNamed", { name: bot.name })}
           onClick={(e) => {
             e.stopPropagation();
             setRenaming(true);
@@ -326,7 +326,7 @@ const TeammateRow = memo(function TeammateRow({
           type="button"
           className="teammate-icon-btn danger"
           title={t("sidebar.deleteBot")}
-          aria-label={`${t("sidebar.deleteBot")} ${bot.name}`}
+          aria-label={t("sidebar.deleteBotNamed", { name: bot.name })}
           onClick={(e) => {
             e.stopPropagation();
             setConfirmingDelete(true);
@@ -387,7 +387,10 @@ const GroupRow = memo(function GroupRow({
   const previewText =
     preview?.kind === "photo"
       ? t("sidebar.photoPreview")
-      : preview?.text.trim() || `${group.bot_ids.length} ${group.bot_ids.length === 1 ? t("sidebar.memberSingular") : t("sidebar.memberPlural")}`;
+      : preview?.text.trim() ||
+        t(group.bot_ids.length === 1 ? "sidebar.memberCountOne" : "sidebar.memberCount", {
+          count: group.bot_ids.length,
+        });
   const time = preview ? formatSmartTime(preview.created_at) : "";
   const ariaLabel = time
     ? `${group.name} — ${previewText} — ${time}`

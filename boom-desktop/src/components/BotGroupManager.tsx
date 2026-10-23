@@ -422,7 +422,7 @@ export function NewGroupModal({
             )}
           </div>
           <p className="mb-2 text-xs text-[var(--muted)]">
-            {selected.length} {t("group.selected")} — {t("group.sizeRule")}
+            {t("group.selectedCount", { count: selected.length })} — {t("group.sizeRule")}
           </p>
           {bots.length < 2 ? (
             <p className="rounded border border-[var(--border)] px-3 py-3 text-sm italic text-[var(--muted)]">
@@ -663,11 +663,10 @@ export function DeleteGroupModal({
   };
 
   return (
-    <ModalShell label={`${t("group.deleteGroupTitle")} ${group.name}`} maxWidth="max-w-sm" onClose={onClose}>
+    <ModalShell label={t("group.deleteGroupNamed", { name: group.name })} maxWidth="max-w-sm" onClose={onClose}>
       <h3 className="mb-2 break-words font-semibold text-[var(--text)]">{t("group.deleteGroupQuestion")}</h3>
       <p className="mb-3 break-words text-sm text-[var(--muted)]">
-        {t("group.deleteGroupPrefix")} <span className="font-medium text-[var(--text)]">{group.name}</span>{" "}
-        {t("group.deleteGroupSuffix")}
+        {t("group.deleteGroupConfirm", { name: group.name })}
       </p>
       {deleteError && (
         <p role="alert" className="mb-3 rounded border border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] px-3 py-2 text-sm text-[var(--text)]">
@@ -815,7 +814,9 @@ function GroupListView({
         <span className="min-w-0 break-words text-sm">
           {groups.length === 0
             ? t("group.noGroups")
-            : `${groups.length} ${groups.length === 1 ? t("group.groupOne") : t("group.groupMany")}`}
+            : t(groups.length === 1 ? "group.groupCountOne" : "group.groupCount", {
+                count: groups.length,
+              })}
         </span>
       </div>
       <button
@@ -890,7 +891,7 @@ function GroupListView({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") onOpen(g.id);
                 }}
-                aria-label={`${t("group.openGroup")} ${g.name}`}
+                aria-label={t("group.openGroupNamed", { name: g.name })}
               >
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <h3 className="min-w-0 flex-1 break-words font-semibold text-[var(--text)]">{g.name}</h3>
@@ -899,7 +900,7 @@ function GroupListView({
                       e.stopPropagation();
                       setConfirmDelete(g);
                     }}
-                    aria-label={`${t("group.deleteGroupTitle")} ${g.name}`}
+                    aria-label={t("group.deleteGroupNamed", { name: g.name })}
                     title={t("group.deleteGroup")}
                     className="shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
                   >
@@ -909,7 +910,9 @@ function GroupListView({
                 <div className="mb-3 flex flex-wrap items-center gap-3">
                   <MemberAvatarStack bots={members} />
                   <span className="min-w-0 break-words text-xs text-[var(--muted)]">
-                    {g.bot_ids.length} {g.bot_ids.length === 1 ? t("group.member") : t("group.members")}
+                    {t(g.bot_ids.length === 1 ? "group.memberCountOne" : "group.memberCount", {
+                      count: g.bot_ids.length,
+                    })}
                   </span>
                 </div>
                 <p className="text-xs text-[var(--muted)]" title={formatFullTime(g.created_at)}>
@@ -1108,7 +1111,9 @@ function GroupDetailView({
         <div className="min-w-0 flex-1">
           <h3 className="break-words font-semibold text-[var(--text)]">{group.name}</h3>
           <p className="break-words text-xs text-[var(--muted)]">
-            {group.bot_ids.length} {group.bot_ids.length === 1 ? t("group.member") : t("group.members")}
+            {t(group.bot_ids.length === 1 ? "group.memberCountOne" : "group.memberCount", {
+              count: group.bot_ids.length,
+            })}
             {group.created_at && (
               <span title={formatFullTime(group.created_at)}>
                 {" "}· {t("group.created")} {formatSmartTime(group.created_at) || "—"}
@@ -1118,7 +1123,7 @@ function GroupDetailView({
         </div>
         <button
           onClick={() => setConfirmDelete(true)}
-          aria-label={`${t("group.deleteGroupTitle")} ${group.name}`}
+          aria-label={t("group.deleteGroupNamed", { name: group.name })}
           title={t("group.deleteGroup")}
           className="shrink-0 rounded border border-[var(--border)] px-2.5 py-1.5 text-xs text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)]"
         >
@@ -1142,8 +1147,8 @@ function GroupDetailView({
                 <button
                   onClick={() => void removeBot(m.id)}
                   disabled={removingId !== null}
-                  aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
-                  title={`${t("group.removePrefix")} ${m.name}`}
+                  aria-label={t("group.removeFromGroupAria", { name: m.name })}
+                  title={t("group.removeFromGroupAria", { name: m.name })}
                   className="shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--bg)_50%,transparent)] disabled:opacity-50"
                 >
                   {removingId === m.id ? (
@@ -1252,7 +1257,7 @@ function GroupDetailView({
             <option value="">{t("group.everyone")}</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
-                {t("group.sendAsOption")} {m.name}
+                {t("group.sendAsOptionNamed", { name: m.name })}
               </option>
             ))}
           </select>
@@ -1263,7 +1268,7 @@ function GroupDetailView({
           onKeyDown={(e) => {
             if (e.key === "Enter") void send();
           }}
-          placeholder={`${t("group.messageTo")} ${group.name}…`}
+          placeholder={t("group.messageToGroup", { name: group.name })}
           aria-label={t("group.messageTheGroup")}
           className="min-w-0 flex-1 basis-40 rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
         />

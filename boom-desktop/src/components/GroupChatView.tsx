@@ -777,12 +777,16 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <div className="tc-header-status">
               <span className={`tc-online-dot${sending || streamBots.length > 0 ? " is-live" : ""}`} aria-hidden="true" />
               <span>
-                {t("group.teamWorkspace")} · {members.length}{" "}
-                {members.length === 1 ? t("group.member") : t("group.members")}
+                {t("group.teamWorkspace")} ·{" "}
+                {t(members.length === 1 ? "group.memberCountOne" : "group.memberCount", {
+                  count: members.length,
+                })}
               </span>
               {(sending || streamBots.length > 0) && (
                 <span className="group-live-label">
-                  {streamBots.length || replyingNames.length} {t("group.workingNow")}
+                  {t("group.workingCount", {
+                    count: streamBots.length || replyingNames.length,
+                  })}
                 </span>
               )}
             </div>
@@ -911,8 +915,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                 <button
                   type="button"
                   className="msg-action-btn"
-                  title={`${t("group.replyTo")} ${targetName}`}
-                  aria-label={`${t("group.replyTo")} ${targetName}`}
+                  title={t("group.replyToNamed", { name: targetName })}
+                  aria-label={t("group.replyToNamed", { name: targetName })}
                   onClick={() => startReply(isYou ? t("group.you") : m.bot_name, m.text)}
                 >
                   <MessageSquareReply size={13} />
@@ -922,8 +926,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     key={emoji}
                     type="button"
                     className="msg-action-btn tc-emoji-btn"
-                    title={`${t("group.reactWith")} ${emoji}`}
-                    aria-label={`${t("group.reactWith")} ${emoji}`}
+                    title={t("group.reactWithEmoji", { emoji })}
+                    aria-label={t("group.reactWithEmoji", { emoji })}
                     onClick={() => void toggleReaction(m.id, emoji)}
                   >
                     {emoji}
@@ -1181,7 +1185,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <option value="">{t("group.everyone")}</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
-                {t("group.sendAsOption")} {m.name}
+                {t("group.sendAsOptionNamed", { name: m.name })}
               </option>
             ))}
           </select>
@@ -1195,7 +1199,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             onChange={handleInput}
             onSelect={handleSelect}
             onKeyDown={handleKeyDown}
-            placeholder={sending ? t("group.composerSending") : rotatingPh.text || `${t("group.messageTo")} ${group?.name ?? t("group.groupWord")}…`}
+            placeholder={sending ? t("group.composerSending") : rotatingPh.text || t("group.messageToGroup", { name: group?.name ?? t("group.groupWord") })}
             disabled={sending}
             aria-label={t("group.messageInput")}
             role="combobox"
@@ -1336,8 +1340,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                           <button
                             type="button"
                             onClick={() => mentionMember(m)}
-                            aria-label={`${t("group.mentionABot")} ${m.name}`}
-                            title={`${t("group.mentionABot")} ${m.name}`}
+                            aria-label={t("group.mentionBotNamed", { name: m.name })}
+                            title={t("group.mentionBotNamed", { name: m.name })}
                           >
                             <AtSign size={14} aria-hidden="true" />
                           </button>
@@ -1345,8 +1349,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                             <button
                               type="button"
                               onClick={() => void setChief(m.id)}
-                              aria-label={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
-                              title={`${t("group.setChiefPrefix")} ${m.name} ${t("group.setChiefSuffix")}`}
+                              aria-label={t("group.setChiefAria", { name: m.name })}
+                              title={t("group.setChiefAria", { name: m.name })}
                             >
                               <Crown size={14} aria-hidden="true" />
                             </button>
@@ -1355,8 +1359,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                             type="button"
                             onClick={() => void removeBot(m.id)}
                             disabled={removingId !== null}
-                            aria-label={`${t("group.removePrefix")} ${m.name} ${t("group.removeSuffix")}`}
-                            title={`${t("group.removePrefix")} ${m.name}`}
+                            aria-label={t("group.removeFromGroupAria", { name: m.name })}
+                            title={t("group.removeFromGroupAria", { name: m.name })}
                           >
                             {removingId === m.id ? (
                               <RefreshCw size={14} className="animate-spin" aria-hidden="true" />
@@ -1399,7 +1403,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               <div className="group-inspector-section-head">
                 <h3>{t("group.activityTitle")}</h3>
                 <span className={`group-activity-live${streamBots.length > 0 ? " is-live" : ""}`}>
-                  <span aria-hidden="true" /> {streamBots.length} {t("group.active")}
+                  <span aria-hidden="true" /> {t("group.activeCount", { count: streamBots.length })}
                 </span>
               </div>
               {streamBots.length > 0 && (

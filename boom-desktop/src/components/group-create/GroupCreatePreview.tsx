@@ -139,8 +139,9 @@ export function GroupCreatePreview({
       <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-3">
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted">
           <span>
-            {members.length}{" "}
-            {members.length === 1 ? t("group.member") : t("group.members")}
+            {t(members.length === 1 ? "group.memberCountOne" : "group.memberCount", {
+              count: members.length,
+            })}
           </span>
           {chief && (
             <>
