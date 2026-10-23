@@ -158,6 +158,27 @@ fn transport_outcome(err: reqwest::Error) -> (bool, String) {
     }
 }
 
+/// OAuth providers (Antigravity, Claude/Codex/Gemini OAuth) have no
+/// API key and no OpenAI-compatible `/models` endpoint — the generic
+/// probe 404s on them, so the Test button could never pass for the
+/// very providers a subscription user actually runs. Their real
+/// health check is the same authenticated call the settings UI uses
+/// to discover the live, plan-scoped model list: if discovery
+/// returns models, the stored OAuth credential genuinely works.
+async fn probe_oauth(provider_id: &str) -> (bool, String) {
+    match crate::providers::model_discovery::discover_models(provider_id).await {
+        Ok(models) if !models.is_empty() => (
+            true,
+            format!("connected (OAuth) — {} models available", models.len()),
+        ),
+        Ok(_) => (
+            false,
+            "OAuth sign-in found no models — the account may lack access".to_string(),
+        ),
+        Err(e) => (false, format!("OAuth check failed: {e}")),
+    }
+}
+
 /// OpenAI-compatible probe: `GET {base}/models` with a Bearer token
 /// (OpenAI, xAI, DeepSeek, Ollama, custom).
 async fn probe_openai_models(
@@ -374,6 +395,15 @@ impl ProviderRegistry for FileProviderRegistry {
                 .into_iter()
                 .find(|d| d.id == id)
                 .ok_or_else(|| format!("unknown provider: {id}"))?;
+            // OAuth providers keep their credential in the auth
+            // store, not in providers.json — probe them through
+            // model discovery instead of the API-key machinery below.
+            if matches!(
+                id.as_str(),
+                "antigravity" | "claude-oauth" | "codex-oauth" | "gemini-oauth"
+            ) {
+                return Ok(probe_oauth(&id).await);
+            }
             let stored = match self.get_stored(&id) {
                 Some(c) => c,
                 None => {
