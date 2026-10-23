@@ -136,19 +136,6 @@ pub async fn delete_mcp_server(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// `GET /api/mcp/node` — portable Node.js runtime status.
-pub async fn node_status(State(state): State<AppState>) -> Json<Value> {
-    Json(json!(state.mcp.node_status().await))
-}
-
-/// `POST /api/mcp/node/install` — one-click download + install of the
-/// portable Node.js runtime (runs in the background; poll `GET` for
-/// progress). `{ok: true, started: bool}`.
-pub async fn install_node(State(state): State<AppState>) -> Json<Value> {
-    let started = state.mcp.install_node().await;
-    Json(json!({ "ok": true, "started": started }))
-}
-
 /// `POST /api/mcp/servers/{name}/refresh` — restart + relist tools.
 pub async fn refresh_mcp_server(
     State(state): State<AppState>,

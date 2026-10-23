@@ -854,10 +854,6 @@
     "disabledLabel": "Disable this server",
     "nameRequired": "Enter a server name.",
     "commandRequired": "Enter the command.",
-    "nodeReady": "ready",
-    "nodeNeeded": "Node.js needed for npx-based MCP servers",
-    "nodeHint": "One-time download (~30MB) from nodejs.org — then npx just works, nothing else to install.",
-    "nodeInstall": "Download & install Node.js",
     "boomTitle": "Boom MCP Server",
     "boomDesc": "Expose Boom's connected services (Email, Facebook, Gmail, GitHub…) as standard MCP tools for Boom's bots and other MCP clients. Uses the accounts you connected under the Connections tab.",
     "boomEnable": "Enable"

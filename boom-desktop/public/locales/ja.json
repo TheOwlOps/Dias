@@ -854,10 +854,6 @@
     "disabledLabel": "このサーバーを無効化する",
     "nameRequired": "サーバー名を入力してください。",
     "commandRequired": "コマンドを入力してください。",
-    "nodeReady": "準備完了",
-    "nodeNeeded": "npx ベースの MCP サーバーには Node.js が必要です",
-    "nodeHint": "nodejs.org から初回のみダウンロード（約30MB）。あとは npx がそのまま動き、他にインストールは不要です。",
-    "nodeInstall": "Node.js をダウンロードしてインストール",
     "boomTitle": "Boom MCP Server",
     "boomDesc": "Boom に接続済みのサービス（メール、Facebook、Gmail、GitHub など）を標準 MCP ツールとして Boom のボットや他の MCP クライアントに公開します。「接続」タブで接続したアカウントを使用します。",
     "boomEnable": "有効化"

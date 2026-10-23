@@ -854,10 +854,6 @@
     "disabledLabel": "禁用此服务器",
     "nameRequired": "请输入服务器名称。",
     "commandRequired": "请输入启动命令。",
-    "nodeReady": "已就绪",
-    "nodeNeeded": "基于 npx 的 MCP 服务器需要 Node.js",
-    "nodeHint": "从 nodejs.org 一次性下载（约30MB）— 之后 npx 直接可用，无需再安装。",
-    "nodeInstall": "下载并安装 Node.js",
     "boomTitle": "Boom MCP Server",
     "boomDesc": "将 Boom 已连接的服务（电子邮件、Facebook、Gmail、GitHub…）以标准 MCP 工具形式提供给 Boom 的机器人和其他 MCP 客户端。使用您在“连接”选项卡中连接的帐户。",
     "boomEnable": "启用"

@@ -854,10 +854,6 @@
     "disabledLabel": "Désactiver ce serveur",
     "nameRequired": "Saisissez un nom de serveur.",
     "commandRequired": "Saisissez la commande.",
-    "nodeReady": "prêt",
-    "nodeNeeded": "Node.js requis pour les serveurs MCP basés sur npx",
-    "nodeHint": "Téléchargement unique (~30 Mo) depuis nodejs.org — ensuite npx fonctionne, rien d'autre à installer.",
-    "nodeInstall": "Télécharger et installer Node.js",
     "boomTitle": "Serveur MCP Boom",
     "boomDesc": "Expose les services connectés de Boom (e-mail, Facebook, Gmail, GitHub…) comme outils MCP standard pour les bots de Boom et d'autres clients MCP. Utilise les comptes connectés dans l'onglet Connexions.",
     "boomEnable": "Activer"

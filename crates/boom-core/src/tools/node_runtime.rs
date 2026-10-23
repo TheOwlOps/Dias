@@ -176,12 +176,11 @@ fn command_on_path(cmd: &str) -> bool {
     })
 }
 
-/// Install state for the UI progress display.
+/// Guards against duplicate background installs of the portable
+/// Node.js runtime (provisioned automatically at server startup).
 #[derive(Clone, Debug, Default)]
 pub struct NodeInstallState {
     pub installing: bool,
-    pub progress_pct: Option<f32>,
-    pub error: Option<String>,
 }
 
 /// Download + verify + extract the portable Node.js build.

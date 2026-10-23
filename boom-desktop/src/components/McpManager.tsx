@@ -3,13 +3,11 @@ import { Check, Loader2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react
 import {
   deleteMcpServer,
   getBoomMcpServer,
-  getNodeStatus,
-  installNode,
   listMcpServers,
   refreshMcpServer,
   saveMcpServers,
 } from "../lib/api";
-import type { McpServerConfig, McpServerStatus, NodeStatus } from "../lib/types";
+import type { McpServerConfig, McpServerStatus } from "../lib/types";
 import { useLanguage } from "../lib/language";
 
 const EMPTY_FORM: McpServerConfig & { name: string } = {
@@ -104,7 +102,6 @@ export default function McpManager() {
     }
   };
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [node, setNode] = useState<NodeStatus | null>(null);
   const [editing, setEditing] = useState<(McpServerConfig & { name: string }) | null>(null);
   const [envText, setEnvText] = useState("");
   const [argsText, setArgsText] = useState("");
@@ -119,36 +116,11 @@ export default function McpManager() {
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : String(e));
     }
-    try {
-      setNode(await getNodeStatus());
-    } catch {
-      // Node status is best-effort; the server list is what matters.
-    }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  // Poll Node install progress while it's running.
-  useEffect(() => {
-    if (!node?.installing) return;
-    const id = setInterval(() => {
-      getNodeStatus()
-        .then(setNode)
-        .catch(() => {});
-    }, 1500);
-    return () => clearInterval(id);
-  }, [node?.installing]);
-
-  const doInstallNode = async () => {
-    try {
-      await installNode();
-      setNode(await getNodeStatus());
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-    }
-  };
 
   const startAdd = () => {
     setEditing({ ...EMPTY_FORM });
@@ -288,54 +260,6 @@ export default function McpManager() {
         </button>
       </div>
       <p className="mb-3 text-[13px] text-[var(--muted)]">{t("mcp.subtitle")}</p>
-
-      {/* Portable Node.js runtime: one-click install so users never need
-          to install Node.js themselves for npx-based MCP servers. */}
-      {node && (
-        <div className="mb-3 flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5">
-          <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-              node.installed ? "bg-green-400" : node.error ? "bg-red-400" : "bg-yellow-400"
-            }`}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-[var(--text)]">
-              {node.installed
-                ? `Node.js ${node.version} ${t("mcp.nodeReady")}`
-                : t("mcp.nodeNeeded")}
-            </div>
-            {!node.installed && !node.installing && (
-              <div className="text-xs text-[var(--muted)]">{t("mcp.nodeHint")}</div>
-            )}
-            {node.installing && (
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface)]">
-                <div
-                  className="h-full rounded-full bg-[var(--accent)] transition-all"
-                  style={{ width: `${Math.round(node.progress_pct ?? 0)}%` }}
-                />
-              </div>
-            )}
-            {node.error && (
-              <div className="mt-1 text-xs text-red-400">{node.error}</div>
-            )}
-          </div>
-          {!node.installed && !node.installing && (
-            <button
-              type="button"
-              onClick={() => void doInstallNode()}
-              className="shrink-0 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--bg)]"
-            >
-              {t("mcp.nodeInstall")}
-            </button>
-          )}
-          {node.installing && (
-            <span className="flex shrink-0 items-center gap-1.5 text-[13px] text-[var(--muted)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {Math.round(node.progress_pct ?? 0)}%
-            </span>
-          )}
-        </div>
-      )}
 
       {/* Boom's own MCP server: the bundled boom-mcp sidecar exposes
           every connected service (Email, Facebook, Gmail, …) as

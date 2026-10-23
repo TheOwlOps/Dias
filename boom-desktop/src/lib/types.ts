@@ -99,15 +99,6 @@ export interface McpServerConfig {
   disabled: boolean;
 }
 
-/** Portable Node.js runtime status from `GET /api/mcp/node`. */
-export interface NodeStatus {
-  installed: boolean;
-  installing: boolean;
-  progress_pct: number | null;
-  error: string | null;
-  version: string;
-}
-
 export interface ChatReply {
   reply: string;
   session_id: string;

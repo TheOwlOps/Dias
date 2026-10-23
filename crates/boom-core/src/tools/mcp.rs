@@ -1480,20 +1480,11 @@ impl McpManager {
         Some(shared.log_snapshot())
     }
 
-    /// Portable Node.js runtime status (for the one-click installer UI).
-    pub async fn node_status(&self) -> NodeStatus {
-        let st = self.node_install.read().await;
-        NodeStatus {
-            installed: node_runtime::node_exe_path().is_some(),
-            installing: st.installing,
-            progress_pct: st.progress_pct,
-            error: st.error.clone(),
-            version: node_runtime::NODE_VERSION.to_string(),
-        }
-    }
-
-    /// Start the one-click Node.js install in the background.
-    /// Returns `false` when an install is already running.
+    /// Ensure the portable Node.js runtime is installed, starting the
+    /// download in the background when it is missing. Called by the
+    /// server at startup: npx-based MCP servers work out of the box,
+    /// with no installer UI and no user action. Returns `false` when
+    /// an install is already running.
     pub async fn install_node(self: &Arc<Self>) -> bool {
         {
             let mut st = self.node_install.write().await;
@@ -1504,50 +1495,22 @@ impl McpManager {
                 return true; // already installed
             }
             st.installing = true;
-            st.progress_pct = Some(0.0);
-            st.error = None;
         }
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            let progress_this = Arc::clone(&this);
-            let result = node_runtime::install_node_runtime(move |pct| {
-                // Progress callback: best-effort sync write.
-                if let Ok(mut st) = progress_this.node_install.try_write() {
-                    st.progress_pct = Some(pct);
-                }
-            })
-            .await;
-            let mut st = this.node_install.write().await;
-            st.installing = false;
-            match result {
-                Ok(_) => {
-                    st.progress_pct = Some(100.0);
-                    st.error = None;
-                    // New runtime available — refresh MCP tools in case a
-                    // server was waiting on node.
-                    let bg = Arc::clone(&this);
-                    tokio::spawn(async move {
-                        let _ = bg.refresh().await;
-                    });
-                }
-                Err(e) => {
-                    st.error = Some(e.to_string());
-                    st.progress_pct = None;
-                }
+            let result = node_runtime::install_node_runtime(|_| {}).await;
+            this.node_install.write().await.installing = false;
+            if result.is_ok() {
+                // New runtime available — refresh MCP tools in case a
+                // server was waiting on node.
+                let bg = Arc::clone(&this);
+                tokio::spawn(async move {
+                    let _ = bg.refresh().await;
+                });
             }
         });
         true
     }
-}
-
-/// Portable Node.js runtime status snapshot.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct NodeStatus {
-    pub installed: bool,
-    pub installing: bool,
-    pub progress_pct: Option<f32>,
-    pub error: Option<String>,
-    pub version: String,
 }
 
 /// Convert an MCP `tools/call` result into plain JSON for the model.

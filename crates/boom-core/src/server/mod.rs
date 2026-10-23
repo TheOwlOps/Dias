@@ -473,8 +473,6 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(mcp::refresh_mcp_server),
         )
         .route("/api/mcp/boom-server", get(mcp::boom_server))
-        .route("/api/mcp/node", get(mcp::node_status))
-        .route("/api/mcp/node/install", post(mcp::install_node))
         // bot groups (multi-bot chat rooms)
         .route(
             "/api/bot-groups",
@@ -650,6 +648,15 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Job store boot housekeeping (leftover `running` jobs become
     // `interrupted`) — same real-serve-path gating.
     crate::harness::subagent::warm_global_store();
+    // Portable Node.js runtime: provisioned automatically in the
+    // background so npx-based MCP servers work out of the box — no
+    // installer UI, no user action.
+    {
+        let mcp = state.mcp.clone();
+        tokio::spawn(async move {
+            mcp.install_node().await;
+        });
+    }
     // Channel auto-reply runner — same real-serve-path gating. The
     // handle is dropped on purpose: the loop is detached and lives
     // for the process lifetime (this path serves until exit anyway).
@@ -747,6 +754,15 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // `serve_on_port`.
     crate::server::cron::start_scheduler(state.clone());
     crate::harness::subagent::warm_global_store();
+    // Portable Node.js runtime: provisioned automatically in the
+    // background so npx-based MCP servers work out of the box — no
+    // installer UI, no user action.
+    {
+        let mcp = state.mcp.clone();
+        tokio::spawn(async move {
+            mcp.install_node().await;
+        });
+    }
     // Channel auto-reply runner — same gating. Detached like the cron
     // scheduler: when the embedder drops the ServerHandle the whole
     // process is going away, and the task dies with it.

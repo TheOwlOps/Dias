@@ -9,7 +9,7 @@
  */
 import type {
   Bot, BotDraft, BotTemplate, ChannelState, ChannelStatus, ChatReply, ChatRequest, ChatStatus, Health,
-  McpServerConfig, McpServerStatus, NodeStatus, Session,
+  McpServerConfig, McpServerStatus, Session,
 } from './types';
 import type { MarketplaceItem } from '../data/marketplace';
 
@@ -633,25 +633,6 @@ export function refreshMcpServer(name: string): Promise<number> {
     if (!isRecord(v) || typeof v.tool_count !== 'number') throw new Error('malformed response: mcp refresh');
     return v.tool_count;
   });
-}
-
-function parseNodeStatus(v: unknown): NodeStatus {
-  if (!isRecord(v)) throw new Error('malformed response: node status');
-  return {
-    installed: v.installed === true,
-    installing: v.installing === true,
-    progress_pct: typeof v.progress_pct === 'number' ? v.progress_pct : null,
-    error: typeof v.error === 'string' ? v.error : null,
-    version: typeof v.version === 'string' ? v.version : '',
-  };
-}
-
-export function getNodeStatus(): Promise<NodeStatus> {
-  return getJson('/api/mcp/node', parseNodeStatus);
-}
-
-export function installNode(): Promise<void> {
-  return sendJson('POST', '/api/mcp/node/install', () => undefined);
 }
 
 /* ---------------- Marketplace ------------------------------------------- */
