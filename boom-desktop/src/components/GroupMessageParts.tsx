@@ -293,7 +293,7 @@ export const GroupMessageBody = memo(function GroupMessageBody({
           }
         }
         return (
-          <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>
+          <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--link, #5ea2ff)" }}>
             {children}
           </a>
         );

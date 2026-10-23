@@ -349,3 +349,64 @@
   flex: 1;
   min-width: 0;
 }
+
+/* Routines (Grok Bot pattern): status dot, schedule in words, and a
+   blue chip for the last run. */
+.botpanel-routines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.botpanel-routine {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.botpanel-routine-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.45;
+}
+
+.botpanel-routine-dot.is-on {
+  background: #34c759;
+  opacity: 1;
+}
+
+.botpanel-routine-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.botpanel-routine-prompt {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.botpanel-routine-meta {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.botpanel-run-chip {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5ea2ff;
+  background: color-mix(in srgb, #2f7cf6 16%, transparent);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}

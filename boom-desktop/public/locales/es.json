@@ -509,6 +509,15 @@
       "placeholder": "Pegue la ruta de una carpeta",
       "add": "Autorizar carpeta",
       "revoke": "Revocar"
+    },
+    "routines": {
+      "title": "Rutinas",
+      "empty": "Aún no hay rutinas: pide al bot que programe una.",
+      "every": "Cada {n} min",
+      "daily": "A diario a las {time}",
+      "lastRun": "Última vez {when}",
+      "nextRun": "Siguiente {when}",
+      "paused": "En pausa"
     }
   },
   "command": {

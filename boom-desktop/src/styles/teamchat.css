@@ -512,7 +512,9 @@
   gap: 4px;
   font-weight: 600;
   color: var(--text);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  /* Grok Bot's mention pills are blue. */
+  background: color-mix(in srgb, #2f7cf6 24%, transparent);
+  color: color-mix(in srgb, #3b82f6 38%, var(--text));
   border-radius: 999px;
   padding: 1px 7px 1px 2px;
   margin: 0 1px;

@@ -509,6 +509,15 @@
       "placeholder": "Ordnerpfad einfügen",
       "add": "Ordner freigeben",
       "revoke": "Widerrufen"
+    },
+    "routines": {
+      "title": "Routinen",
+      "empty": "Noch keine Routinen — bitten Sie den Bot, eine zu planen.",
+      "every": "Alle {n} Min.",
+      "daily": "Täglich um {time}",
+      "lastRun": "Zuletzt {when}",
+      "nextRun": "Nächste {when}",
+      "paused": "Pausiert"
     }
   },
   "command": {

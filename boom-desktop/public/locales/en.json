@@ -509,6 +509,15 @@
       "placeholder": "Paste a folder path, e.g. D:\\Projects\\Web",
       "add": "Grant folder",
       "revoke": "Revoke"
+    },
+    "routines": {
+      "title": "Routines",
+      "empty": "No routines yet — ask the bot to schedule one.",
+      "every": "Every {n} min",
+      "daily": "Daily at {time}",
+      "lastRun": "Last run {when}",
+      "nextRun": "Next {when}",
+      "paused": "Paused"
     }
   },
   "command": {

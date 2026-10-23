@@ -446,6 +446,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/machine-grants",
             get(bots::get_machine_grants).put(bots::put_machine_grants),
         )
+        .route("/api/bots/{id}/crons", get(bots::get_bot_crons))
         .route("/api/bots/{id}/memory", get(bots::get_bot_memory))
         .route(
             "/api/bots/{id}/memory/{fact_id}",

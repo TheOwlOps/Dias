@@ -59,6 +59,29 @@
   line-height: 0;
 }
 
+/* Grok Bot's unread signal: a blue dot on the avatar stack, with the
+   name and preview lit up until the group is opened. */
+.teammate-unread-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #2f7cf6;
+  border: 2px solid var(--bg);
+  z-index: 1;
+}
+
+.teammate-item.has-unread .teammate-preview {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.teammate-item.has-unread .teammate-time {
+  color: #5ea2ff;
+}
+
 .teammate-presence {
   position: absolute;
   right: -1px;

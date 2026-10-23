@@ -509,6 +509,15 @@
       "placeholder": "粘贴文件夹路径",
       "add": "授权文件夹",
       "revoke": "撤销"
+    },
+    "routines": {
+      "title": "日程",
+      "empty": "暂无日程 — 让机器人为您安排一个。",
+      "every": "每 {n} 分钟",
+      "daily": "每天 {time}",
+      "lastRun": "上次运行 {when}",
+      "nextRun": "下次 {when}",
+      "paused": "已暂停"
     }
   },
   "command": {

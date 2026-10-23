@@ -377,6 +377,7 @@ const GroupRow = memo(function GroupRow({
   chiefName,
   preview,
   active,
+  unread = false,
   onSelect,
 }: {
   group: BotGroup;
@@ -384,6 +385,7 @@ const GroupRow = memo(function GroupRow({
   chiefName?: string;
   preview?: GroupPreview;
   active: boolean;
+  unread?: boolean;
   onSelect(id: string): void;
 }) {
   const { t } = useLanguage();
@@ -401,7 +403,7 @@ const GroupRow = memo(function GroupRow({
   return (
     <button
       type="button"
-      className={`teammate-item stagger-item${active ? " active" : ""}`}
+      className={`teammate-item stagger-item${active ? " active" : ""}${unread ? " has-unread" : ""}`}
       onClick={() => onSelect(group.id)}
       title={group.name}
       role="option"
@@ -410,6 +412,7 @@ const GroupRow = memo(function GroupRow({
     >
       <span className="teammate-avatar-wrap">
         <MemberAvatarStack bots={members} size={40} layout="grid" chiefId={group.chief_bot_id ?? undefined} />
+        {unread && <span className="teammate-unread-dot" aria-hidden="true" />}
       </span>
       <span className="teammate-meta">
         <span className="teammate-name-row">
@@ -453,6 +456,44 @@ export default function Sidebar({
   const { t } = useLanguage();
   const [creatingBot, setCreatingBot] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
+
+  // Unread tracking for groups (Grok Bot's blue unread dot): a group is
+  // unread when its latest preview is newer than the last time it was
+  // open. First run seeds every current preview as read, so the dots
+  // only flag activity from now on.
+  const SEEN_KEY = "boom.seenGroups.v1";
+  const [seenGroups, setSeenGroups] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "null") ?? {};
+    } catch {
+      return {};
+    }
+  });
+  const seenSeededRef = useRef(false);
+  useEffect(() => {
+    if (!seenSeededRef.current) {
+      seenSeededRef.current = true;
+      if (localStorage.getItem(SEEN_KEY) == null) {
+        const init: Record<string, string> = {};
+        for (const [id, p] of Object.entries(groupPreviews)) init[id] = p.created_at;
+        setSeenGroups(init);
+        try {
+          localStorage.setItem(SEEN_KEY, JSON.stringify(init));
+        } catch {}
+        return;
+      }
+    }
+    if (activeGroupId) {
+      const p = groupPreviews[activeGroupId];
+      if (p && seenGroups[activeGroupId] !== p.created_at) {
+        const next = { ...seenGroups, [activeGroupId]: p.created_at };
+        setSeenGroups(next);
+        try {
+          localStorage.setItem(SEEN_KEY, JSON.stringify(next));
+        } catch {}
+      }
+    }
+  }, [activeGroupId, groupPreviews, seenGroups]);
 
   /** Start inline bot creation. Expands the sidebar first when collapsed. */
   const startCreatingBot = useCallback(() => {
@@ -822,6 +863,11 @@ export default function Sidebar({
                   chiefName={groupRowData.get(e.group.id)?.chiefName}
                   preview={groupPreviews[e.group.id]}
                   active={e.group.id === activeGroupId}
+                  unread={
+                    e.group.id !== activeGroupId &&
+                    !!groupPreviews[e.group.id] &&
+                    groupPreviews[e.group.id].created_at > (seenGroups[e.group.id] ?? "")
+                  }
                   onSelect={onSelectGroup}
                 />
               ) : (

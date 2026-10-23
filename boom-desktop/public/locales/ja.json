@@ -509,6 +509,15 @@
       "placeholder": "フォルダーのパスを貼り付け",
       "add": "フォルダーを許可",
       "revoke": "取り消し"
+    },
+    "routines": {
+      "title": "ルーティン",
+      "empty": "ルーティンはまだありません。ボットに予約を頼んでみてください。",
+      "every": "{n}分ごと",
+      "daily": "毎日 {time}",
+      "lastRun": "前回 {when}",
+      "nextRun": "次回 {when}",
+      "paused": "停止中"
     }
   },
   "command": {

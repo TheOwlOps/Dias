@@ -509,6 +509,15 @@
       "placeholder": "Collez le chemin d’un dossier",
       "add": "Autoriser le dossier",
       "revoke": "Révoquer"
+    },
+    "routines": {
+      "title": "Routines",
+      "empty": "Aucune routine — demandez au bot d'en programmer une.",
+      "every": "Toutes les {n} min",
+      "daily": "Chaque jour à {time}",
+      "lastRun": "Dernière exécution {when}",
+      "nextRun": "Prochaine {when}",
+      "paused": "En pause"
     }
   },
   "command": {

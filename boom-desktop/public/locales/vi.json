@@ -509,6 +509,15 @@
       "placeholder": "Dán đường dẫn thư mục, ví dụ D:\\DuAn\\Web",
       "add": "Cấp thư mục",
       "revoke": "Thu hồi"
+    },
+    "routines": {
+      "title": "Lịch trình",
+      "empty": "Chưa có lịch trình nào — hãy bảo bot đặt một lịch cho bạn.",
+      "every": "Mỗi {n} phút",
+      "daily": "Hằng ngày lúc {time}",
+      "lastRun": "Chạy lần cuối {when}",
+      "nextRun": "Lần tới {when}",
+      "paused": "Đã tắt"
     }
   },
   "command": {

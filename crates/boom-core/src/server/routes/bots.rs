@@ -864,6 +864,18 @@ pub async fn get_machine_grants(Path(bot_id): Path<String>) -> Json<Value> {
     }))
 }
 
+/// `GET /api/bots/{id}/crons` → the bot's scheduled routines from
+/// `$BOOM_HOME/crons.json` (see `tools::cron`). Read-only: routines
+/// are created by bots through the cron tools; the desktop panel
+/// only displays them (Grok Bot's Routines panel pattern).
+pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
+    let jobs = crate::tools::cron::list_jobs_at(
+        &crate::server::state::boom_home_dir(),
+        Some(&bot_id),
+    );
+    Json(json!({ "bot_id": bot_id, "crons": jobs }))
+}
+
 /// `PUT /api/bots/{id}/machine-grants` `{paths: [...]}` — replace the
 /// bot's granted-folder list. Every path must be an absolute path to
 /// an existing directory.

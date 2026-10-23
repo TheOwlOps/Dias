@@ -19,6 +19,7 @@
   --text: #fafafa;
   --muted: #a1a1aa;
   --accent: #ffffff;
+  --link: #5ea2ff;
   --accent-hover: #e4e4e7;
   --success: #d4d4d8;
   --warning: #71717a;
@@ -82,6 +83,7 @@
   --text: #0d0d0d;
   --muted: #6f6f6f;
   --accent: #0d0d0d;
+  --link: #2563eb;
   --accent-hover: #262626;
   --success: #52525b;
   --warning: #a1a1aa;

@@ -6,10 +6,11 @@
  * no Settings modal trip needed.
  */
 import { useEffect, useState } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2 } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock } from "lucide-react";
 import type { Bot } from "../lib/types";
 import { updateBot, API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import { formatSmartTime } from "../lib/formatTime";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BotAvatar } from "./BotAvatar";
 import { AvatarPicker } from "./AvatarPicker";
@@ -34,6 +35,116 @@ function Chip({ label }: { label: string }) {
  * folders listed here are the only outside places its file/shell
  * tools may touch. Backed by GET/PUT /api/bots/{id}/machine-grants.
  */
+interface CronJobView {
+  id: string;
+  prompt: string;
+  schedule:
+    | { EveryMinutes?: { minutes?: number }; DailyAt?: { time?: string } }
+    | { kind?: string; minutes?: number; time?: string };
+  enabled: boolean;
+  last_run_at?: number | null;
+  next_run_at?: number | null;
+  disabled_reason?: string | null;
+}
+
+/** Next-run label: clock time today, short date + time beyond that.
+ *  (formatSmartTime is past-only — it renders "" for future times.) */
+function formatNextRun(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return sameDay
+    ? time
+    : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+function scheduleText(job: CronJobView, t: (k: string, p?: Record<string, string | number>) => string): string {
+  // The core serializes schedules internally tagged:
+  // {kind:"every_minutes",minutes} | {kind:"daily_at",time}.
+  const sch = job.schedule as {
+    kind?: string;
+    minutes?: number;
+    time?: string;
+    EveryMinutes?: { minutes?: number };
+    DailyAt?: { time?: string };
+  };
+  const minutes = sch.kind === "every_minutes" ? sch.minutes : sch.EveryMinutes?.minutes;
+  const time = sch.kind === "daily_at" ? sch.time : sch.DailyAt?.time;
+  if (minutes != null) return t("bot.routines.every", { n: minutes });
+  if (time) return t("bot.routines.daily", { time });
+  return "";
+}
+
+/**
+ * Routines — the bot's scheduled jobs, Grok Bot's Routines panel
+ * pattern: a status dot (green = active, gray = paused), the schedule
+ * in words, and a blue chip for the last run. Read-only: routines are
+ * created by the bot itself through its cron tools. Backed by
+ * GET /api/bots/{id}/crons.
+ */
+function BotRoutines({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [jobs, setJobs] = useState<CronJobView[] | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetch(`${API_BASE}/api/bots/${botId}/crons`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!live) return;
+        setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
+      })
+      .catch(() => {
+        if (live) setJobs([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  if (jobs === null) return null;
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <Clock size={14} aria-hidden="true" />
+        {t("bot.routines.title")}
+      </h3>
+      {jobs.length === 0 ? (
+        <p className="botpanel-note">{t("bot.routines.empty")}</p>
+      ) : (
+        <div className="botpanel-routines">
+          {jobs.map((job) => (
+            <div key={job.id} className="botpanel-routine">
+              <span
+                className={`botpanel-routine-dot${job.enabled ? " is-on" : ""}`}
+                aria-hidden="true"
+              />
+              <div className="botpanel-routine-main">
+                <p className="botpanel-routine-prompt">{job.prompt}</p>
+                <p className="botpanel-routine-meta">
+                  {job.enabled ? scheduleText(job, t) : t("bot.routines.paused")}
+                  {job.next_run_at != null && job.enabled && (
+                    <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
+                  )}
+                </p>
+              </div>
+              {job.last_run_at != null && (
+                <span className="botpanel-run-chip">
+                  {t("bot.routines.lastRun", { when: formatSmartTime(job.last_run_at * 1000) })}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function GrantedFolders({ botId }: { botId: string }) {
   const { t } = useLanguage();
   const [workspace, setWorkspace] = useState("");
@@ -346,6 +457,8 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
       )}
 
       <GrantedFolders botId={bot.id} />
+
+      <BotRoutines botId={bot.id} />
 
       {error && (
         <p className="botpanel-error" role="alert">

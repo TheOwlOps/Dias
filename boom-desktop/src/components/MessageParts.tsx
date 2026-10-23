@@ -89,7 +89,7 @@ export const mdComponents: Components = {
     return <CodeBlock code={raw} lang={match?.[1]} />;
   },
   a({ href, children }) {
-    return <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>{children}</a>;
+    return <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--link, #5ea2ff)' }}>{children}</a>;
   },
 };
 

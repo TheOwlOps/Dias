@@ -509,6 +509,15 @@
       "placeholder": "폴더 경로를 붙여넣으세요",
       "add": "폴더 허용",
       "revoke": "취소"
+    },
+    "routines": {
+      "title": "루틴",
+      "empty": "아직 루틴이 없습니다 — 봇에게 예약을 요청하세요.",
+      "every": "{n}분마다",
+      "daily": "매일 {time}",
+      "lastRun": "마지막 실행 {when}",
+      "nextRun": "다음 {when}",
+      "paused": "일시 중지"
     }
   },
   "command": {
