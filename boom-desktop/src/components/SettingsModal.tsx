@@ -3,7 +3,7 @@
  *
  * Replaces the old top-bar tab navigation (Groups, Activity, Bots,
  * Tools, Skills, Settings). Opens as a full-screen modal
- * (same pattern as Marketplace) with a left sidebar for section navigation
+ * (full-screen overlay) with a left sidebar for section navigation
  * and the main content area rendering the corresponding component.
  *
  * Sections:
@@ -11,7 +11,6 @@
  *   - Plugins (Providers + Tools): ToolManager
  *   - Activity: ActivityFeed
  *   - Approvals: ApprovalsPanel
- *   - Skills: SkillList
  *   - Usage: UsageCost
  *   - Browser logins: BrowserLoginsSettings
  */
@@ -29,7 +28,6 @@ import {
 
   Search,
   ShieldCheck,
-  Sparkles,
   Users,
   Wrench,
   X,
@@ -43,7 +41,6 @@ import { ShortcutHint } from "./ShortcutHint";
 import ComboSettings from "./ComboSettings";
 import SettingsPage from "./SettingsPage";
 import { ProviderSettings } from "./ProviderSettings";
-import SkillList from "./SkillList";
 import ToolManager from "./ToolManager";
 import { useLanguage } from "../lib/language";
 
@@ -56,7 +53,6 @@ export type SettingsSection =
   | "activity"
   | "approvals"
   | "tools"
-  | "skills"
   | "usage"
   | "browserLogins";
 
@@ -71,7 +67,6 @@ const SECTIONS: Array<{
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
   { id: "activity", icon: Activity, keywords: ["activity", "event", "history"] },
   { id: "approvals", icon: ShieldCheck, keywords: ["approval", "approve", "permission", "duyet", "ask first", "allow"] },
-  { id: "skills", icon: Sparkles, keywords: ["skill", "capability"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
   { id: "browserLogins", icon: KeyRound, keywords: ["browser", "login", "password", "saved logins", "website", "sign in", "trinh duyet", "dang nhap", "mat khau"] },
 ];
@@ -229,7 +224,6 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             )}
             {section === "activity" && <ActivityFeed />}
             {section === "approvals" && <ApprovalsPanel />}
-            {section === "skills" && <SkillList />}
             {section === "usage" && <UsageCost />}
             {section === "browserLogins" && <BrowserLoginsSettings />}
           </div>

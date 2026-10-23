@@ -27,23 +27,14 @@ import CommandPalette, {
   OPEN_COMMAND_PALETTE_EVENT,
   type CommandAction,
 } from "./components/CommandPalette";
-import type { Bot, BotTemplate } from "./lib/types";
-import type { MarketplaceItem } from "./data/marketplace";
-import {
-  getMarketplace,
-  getMarketplaceInstalled,
-  installMarketplaceItem,
-  listBots,
-  listBotTemplates,
-  setActiveBot,
-} from "./lib/api";
-import { Marketplace } from "./components/Marketplace";
+import type { Bot } from "./lib/types";
+import { listBots, setActiveBot } from "./lib/api";
 
 /**
  * Top-level app: Chat is the main view. All management views (Groups, Logs,
  * Activity, Bots, Tools, Skills) live inside the SettingsModal.
  * The old tab bar is gone — the header is a slim iMessage-style title row:
- * bot identity on the left, backend status dot + Settings/Marketplace
+ * bot identity on the left, backend status dot + Settings
  * icon actions on the right.
  */
 
@@ -83,7 +74,7 @@ function usePersistedState<T>(
  * Slim header row (52px), iMessage-style chat title bar.
  * Left: bot identity — avatar monogram + name + subtitle.
  * Right: backend status dot.
- * Settings / Marketplace now live in the sidebar footer.
+ * Settings now lives in the sidebar footer.
  * Monochrome: CSS vars only (var(--bg), var(--surface), var(--border),
  * var(--text), var(--muted)). Icon buttons are ghost circles with a gray
  * hover background.
@@ -225,89 +216,6 @@ export default function App() {
     }
   };
 
-  // Marketplace overlay — plugins from /api/marketplace, bots (templates)
-  // from /api/bot-templates. Fetched fresh every time the overlay opens.
-  const [marketplaceOpen, setMarketplaceOpen] = useState(false);
-  const [marketplaceItems, setMarketplaceItems] = useState<MarketplaceItem[]>([]);
-  const [marketplaceInstalledIds, setMarketplaceInstalledIds] = useState<string[]>([]);
-  const [marketplaceTemplates, setMarketplaceTemplates] = useState<BotTemplate[]>([]);
-  const [marketplaceLoading, setMarketplaceLoading] = useState(false);
-
-  /** Plugin filter categories, derived live from the fetched items. */
-  const marketplaceCategories = useMemo(() => {
-    const seen: string[] = [];
-    for (const item of marketplaceItems) {
-      if (item.category && !seen.includes(item.category)) seen.push(item.category);
-    }
-    return seen;
-  }, [marketplaceItems]);
-
-  const refreshMarketplaceInstalled = useCallback(async () => {
-    try {
-      setMarketplaceInstalledIds(await getMarketplaceInstalled());
-    } catch {
-      /* keep the last known installed set */
-    }
-  }, []);
-
-  const refreshMarketplaceTemplates = useCallback(async () => {
-    try {
-      setMarketplaceTemplates(await listBotTemplates());
-    } catch {
-      /* keep the last known template list */
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!marketplaceOpen) return;
-    let cancelled = false;
-    setMarketplaceLoading(true);
-    void (async () => {
-      const [itemsResult, installedResult, templatesResult] = await Promise.allSettled([
-        getMarketplace(),
-        getMarketplaceInstalled(),
-        listBotTemplates(),
-      ]);
-      if (cancelled) return;
-      if (itemsResult.status === "fulfilled") setMarketplaceItems(itemsResult.value);
-      if (installedResult.status === "fulfilled") setMarketplaceInstalledIds(installedResult.value);
-      if (templatesResult.status === "fulfilled") setMarketplaceTemplates(templatesResult.value);
-      setMarketplaceLoading(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [marketplaceOpen]);
-
-  const handleMarketplaceAdd = useCallback(
-    async (item: MarketplaceItem) => {
-      try {
-        await installMarketplaceItem(item.id);
-        await refreshMarketplaceInstalled();
-      } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : "Failed to install item",
-          "error",
-        );
-      }
-    },
-    [refreshMarketplaceInstalled],
-  );
-
-  const handleMarketplaceBotAdded = useCallback(
-    (_bot: Bot) => {
-      // A template became a real bot: refresh the roster App owns and
-      // refetch templates so install counts reflect the server.
-      void listBots()
-        .then((list) => setBots(list))
-        .catch(() => {
-          /* roster refresh is best-effort; the bot exists server-side */
-        });
-      void refreshMarketplaceTemplates();
-    },
-    [refreshMarketplaceTemplates],
-  );
-
   const closeOverlays = () => {
     setMobileNavOpen(false);
     setSettingsOpen(false);
@@ -435,10 +343,6 @@ export default function App() {
     setMobileNavOpen(false);
   }, []);
   const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
-  const handleOpenMarketplace = useCallback(
-    () => setMarketplaceOpen(true),
-    [],
-  );
   // F5: stable GroupChatView callbacks (loadGroups is already stable).
   const handleGroupDeleted = useCallback(
     (id: string) => {
@@ -466,7 +370,6 @@ export default function App() {
     onBotsChanged: handleBotsChanged,
     onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
-    onOpenMarketplace: handleOpenMarketplace,
   };
 
   return (
@@ -566,18 +469,6 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         initialSection={settingsSection}
-      />
-
-      <Marketplace
-        open={marketplaceOpen}
-        onClose={() => setMarketplaceOpen(false)}
-        onAdd={(item) => void handleMarketplaceAdd(item)}
-        onBotAdded={handleMarketplaceBotAdded}
-        installedIds={marketplaceInstalledIds}
-        items={marketplaceItems}
-        categories={marketplaceCategories}
-        bots={marketplaceTemplates}
-        loading={marketplaceLoading}
       />
 
       {creatingGroup && (
