@@ -79,6 +79,25 @@ pub enum ToolError {
     Other(String),
 }
 
+/// On Windows, a console process spawned from the GUI app gets its
+/// own black console window — the browser sidecar's node.exe sat on
+/// the user's screen as an empty black rectangle (Son's report,
+/// 2026-10-23). CREATE_NO_WINDOW keeps every helper process headless.
+/// No-op on other platforms.
+pub(crate) fn hide_console_window(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+}
+
+/// `std::process::Command` twin of `hide_console_window`.
+pub(crate) fn hide_console_window_std(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+}
+
 /// Every tool the agent can call.
 ///
 /// * `name` — the stable identifier the model uses (e.g. `"file_read"`).

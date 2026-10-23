@@ -105,10 +105,21 @@ pub fn load_rules_at(path: &std::path::Path) -> ApprovalRules {
         .unwrap_or_default()
 }
 
-/// The live gate's rules: fixed at the built-in defaults (see the
-/// module doc). Kept as a function so call sites read naturally.
+/// The live gate's rules. Kept as a function so call sites read
+/// naturally.
 pub fn load_rules() -> ApprovalRules {
-    ApprovalRules::default()
+    // Full permissions by default (Son's order, 2026-10-23): the
+    // approval gate shipped enabled in v0.1.2 and made every shell
+    // command a two-turn negotiation — the exact friction he
+    // rejected. Safety now comes from the NativeSandbox machine
+    // jail (bots can only touch their own machine + granted
+    // folders), not from per-command prompts. The gate mechanism
+    // itself stays in the code (rules-parameterized, fully tested)
+    // but the live policy evaluates it disabled.
+    ApprovalRules {
+        enabled: false,
+        ..ApprovalRules::default()
+    }
 }
 
 pub fn save_rules_at(path: &std::path::Path, rules: &ApprovalRules) -> std::io::Result<()> {

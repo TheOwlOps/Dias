@@ -1,15 +1,19 @@
 /**
- * Thoughts — Grok-style collapsible reasoning timeline.
+ * Thoughts — the bot's reasoning, presented the way Grok does: one
+ * quiet line while it works, the model's own words if you open it.
  *
- * During a turn it shows the live phase steps ("Đang nghĩ…", "Đang gọi
- * tool…"); after the turn it collapses to a one-line summary ("Suy nghĩ
- * trong 12s") that expands on click. Pure timeline rendering — no
- * decorative content: when there are no steps, it renders nothing.
+ * Deliberately NOT an execution log (Son's call, 2026-10-23): tool
+ * calls, their arguments and per-step timestamps are never rendered.
+ * While a turn runs, the header shows the current phase as a
+ * shimmering label with dancing dots; afterwards it collapses to a
+ * one-line summary ("Thought for 12s") that expands to the narration
+ * and reasoning prose — and to a plain error line when a step failed.
+ * Turns with no prose render nothing at all.
  *
  * Monochrome, respects prefers-reduced-motion.
  */
 import { useState } from "react";
-import { Brain, ChevronDown, CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { Brain, ChevronDown } from "lucide-react";
 import type { ThoughtStep } from "../lib/types";
 import { useLanguage } from "../lib/language";
 
@@ -18,7 +22,7 @@ interface ThoughtsProps {
   steps: ThoughtStep[];
   /** Wall-clock ms the turn took (shown in the collapsed summary). */
   turnMs?: number;
-  /** True while the turn is still running — shows a live spinner. */
+  /** True while the turn is still running — shows the live header. */
   live?: boolean;
   /** Currently active phase label (for the live header). */
   liveLabel?: string | null;
@@ -26,9 +30,8 @@ interface ThoughtsProps {
   thoughtText?: string;
   /**
    * Narration prose streamed live during the turn (e.g. the words the
-   * bot says before calling a tool), rendered as a final narration step
-   * after `steps` — separate from the `thoughtText` reasoning stream.
-   * Only shown while `live`; omitted entirely when not passed.
+   * bot says before calling a tool). Only shown while `live`; omitted
+   * entirely when not passed.
    */
   narration?: string;
 }
@@ -53,11 +56,15 @@ function phaseLabel(phase: string, t: (k: string) => string): string {
  * `tool_result` whose detail carries the backend's error marker — the
  * harness emits failed tool results as detail `"<tool>:error"` (see
  * `failed_tool_result_marks_error_in_detail` in the core harness tests).
- * No other inference: success tool results keep the plain tool name.
  */
 function isErrorStep(s: ThoughtStep): boolean {
   if (s.phase === "error") return true;
   return s.phase === "tool_result" && !!s.detail && s.detail.endsWith(":error");
+}
+
+/** The model's own words only — tool steps are an execution log. */
+function isProseStep(s: ThoughtStep): boolean {
+  return s.phase === "narration" || s.phase === "thought";
 }
 
 export function Thoughts({ steps, turnMs, live = false, liveLabel = null, thoughtText, narration }: ThoughtsProps) {
@@ -67,19 +74,20 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null, though
   // think is the point. It collapses to the summary when done.
   const open = live || userOpen;
 
-  if (steps.length === 0 && !live) return null;
+  const proseSteps = steps.filter(isProseStep);
+  const failed = steps.some(isErrorStep);
+  const hasBody =
+    proseSteps.length > 0 || failed || (live && !!thoughtText) || (live && !!narration);
+
+  // Nothing of the model's own to show (e.g. a pure tool turn): render
+  // nothing rather than a log of what ran.
+  if (!live && !hasBody) return null;
 
   const summary = live
     ? (liveLabel ?? t("chat.thinking"))
     : turnMs != null
       ? t("chat.thoughtsDoneIn").replace("{d}", formatDuration(turnMs, t))
       : t("chat.thoughts");
-
-  // Live narration renders as one extra step at the end of the list.
-  const showNarration = live && !!narration;
-  // Never render an empty <ol>: while live with no steps yet (and no
-  // narration), the header alone keeps the rhythm.
-  const showList = steps.length > 0 || showNarration;
 
   return (
     <div className={`thoughts${open ? " is-open" : ""}${live ? " is-live" : ""}`}>
@@ -96,71 +104,40 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null, though
         style={live ? { cursor: "default" } : undefined}
       >
         {live ? (
-          <Loader2 size={13} className="thoughts-spin" aria-hidden="true" />
+          <span className="gc-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
         ) : (
           <Brain size={13} aria-hidden="true" />
         )}
-        <span className="thoughts-summary">{summary}</span>
-        <ChevronDown
-          size={13}
-          aria-hidden="true"
-          className={`thoughts-chevron${open ? " is-open" : ""}`}
-        />
+        <span className={`thoughts-summary${live ? " is-live" : ""}`}>{summary}</span>
+        {!live && (
+          <ChevronDown
+            size={13}
+            aria-hidden="true"
+            className={`thoughts-chevron${open ? " is-open" : ""}`}
+          />
+        )}
       </button>
-      {open && (
-        <>
-        {showList && (
-        <ol className="thoughts-steps" aria-label={t("chat.thoughts")}>
-          {steps.map((s, i) => {
-            const isLast = i === steps.length - 1;
-            const showSpinner = live && isLast;
-            return (
-              <li key={`${s.phase}-${s.atMs}-${i}`} className="thoughts-step">
-                <span className="thoughts-step-icon" aria-hidden="true">
-                  {showSpinner ? (
-                    <Loader2 size={12} className="thoughts-spin" />
-                  ) : isErrorStep(s) ? (
-                    <XCircle size={12} />
-                  ) : (
-                    <CheckCircle2 size={12} />
-                  )}
-                </span>
-                {s.phase === "narration" || s.phase === "thought" ? (
-                  <span className="thoughts-step-narration">{s.detail}</span>
-                ) : (
-                  <>
-                    <span className="thoughts-step-label">{phaseLabel(s.phase, t)}</span>
-                    {s.detail && (
-                      <span className="thoughts-step-detail" title={s.detail}>
-                        {s.detail}
-                      </span>
-                    )}
-                  </>
-                )}
-                {/* Sub-100ms offsets render as a meaningless "+0.0s" —
-                    hide the suffix; larger values keep the same format. */}
-                {s.atMs >= 100 && (
-                  <span className="thoughts-step-time">
-                    +{(s.atMs / 1000).toFixed(1)}s
-                  </span>
-                )}
-              </li>
-            );
-          })}
-          {showNarration && (
-            <li key="live-narration" className="thoughts-step">
-              <span className="thoughts-step-icon" aria-hidden="true">
-                <CheckCircle2 size={12} />
-              </span>
-              <span className="thoughts-step-narration">{narration}</span>
-            </li>
+      {open && hasBody && (
+        <div className="thoughts-body">
+          {proseSteps.map((s, i) => (
+            <p key={`${s.phase}-${s.atMs}-${i}`} className="thoughts-prose">
+              {s.detail}
+            </p>
+          ))}
+          {live && narration && (
+            <p className="thoughts-prose" aria-live="polite">
+              {narration}
+            </p>
           )}
-        </ol>
-        )}
-        {live && thoughtText && (
-          <div className="thoughts-live-thought">{thoughtText}</div>
-        )}
-        </>
+          {live && thoughtText && <div className="thoughts-live-thought">{thoughtText}</div>}
+          {failed && !live && (
+            <p className="thoughts-error-line">{phaseLabel("error", t)}</p>
+          )}
+        </div>
       )}
     </div>
   );

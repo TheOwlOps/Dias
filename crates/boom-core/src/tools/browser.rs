@@ -352,6 +352,7 @@ async fn spawn_sidecar(
     let script = resolve_sidecar_script(override_path)?;
     let node = resolve_node()?;
     let mut cmd = Command::new(&node);
+    super::hide_console_window(&mut cmd);
     cmd.arg(&script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -655,7 +655,9 @@ pub fn stage_skill(source: &str, name_override: Option<&str>) -> Result<StagedMe
     let (skill_src_dir, commit_sha): (PathBuf, Option<String>) =
         if is_git_url(source) {
             // Shallow clone.
-            let out = std::process::Command::new("git")
+            let mut clone_cmd = std::process::Command::new("git");
+            super::hide_console_window_std(&mut clone_cmd);
+            let out = clone_cmd
                 .args(["clone", "--depth", "1", source, &tmp.to_string_lossy()])
                 .output()
                 .map_err(|e| {
@@ -670,7 +672,9 @@ pub fn stage_skill(source: &str, name_override: Option<&str>) -> Result<StagedMe
                     err.chars().take(300).collect::<String>()
                 )));
             }
-            let sha = std::process::Command::new("git")
+            let mut sha_cmd = std::process::Command::new("git");
+            super::hide_console_window_std(&mut sha_cmd);
+            let sha = sha_cmd
                 .args(["-C", &tmp.to_string_lossy(), "rev-parse", "HEAD"])
                 .output()
                 .ok()

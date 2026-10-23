@@ -254,6 +254,7 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, ToolError> {
     // The bundled bin dir goes first on PATH so servers that shell out to
     // `node` find the same runtime.
     let mut cmd = Command::new(&resolved.exe);
+    super::hide_console_window(&mut cmd);
     if !resolved.prefix_args.is_empty() {
         cmd.args(&resolved.prefix_args);
     }

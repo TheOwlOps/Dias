@@ -11,7 +11,6 @@ import { MessageBubble } from "./MessageParts";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
 import BackendStatus from "./BackendStatus";
-import { ApprovalPrompt } from "./ApprovalPrompt";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { Thoughts } from "./Thoughts";
@@ -1176,7 +1175,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         </div>
       )}
 
-      <ApprovalPrompt />
 
       <div className="gc-composer-wrap">
         <div className="gc-composer-inner">

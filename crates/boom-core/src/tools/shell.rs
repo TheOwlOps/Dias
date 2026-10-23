@@ -340,6 +340,7 @@ impl Tool for ShellRun {
         guard_argv_paths(&argv, &cwd, &jail_roots())?;
 
         let mut command = tokio::process::Command::new(&argv[0]);
+        super::hide_console_window(&mut command);
         command
             .args(&argv[1..])
             .current_dir(&cwd)
@@ -526,6 +527,7 @@ impl Tool for ShellBg {
         let log_path_str = log_path.to_string_lossy().into_owned();
 
         let mut command = tokio::process::Command::new(&argv[0]);
+        super::hide_console_window(&mut command);
         command
             .args(&argv[1..])
             .current_dir(&cwd)
