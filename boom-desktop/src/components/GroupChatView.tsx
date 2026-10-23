@@ -1115,10 +1115,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                         );
                       })()}
                     {b.thought && (
-                      <div className="gc-stream-thought">{b.thought}</div>
+                      <div className="gc-stream-thought">
+                        {b.thought.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
+                      </div>
                     )}
                     {b.narration && (
-                      <div className="gc-stream-narration">{b.narration}</div>
+                      <div className="gc-stream-narration">
+                        {b.narration.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
+                      </div>
                     )}
                     <span className="gc-stream-text">
                       {b.text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
