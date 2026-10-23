@@ -146,6 +146,38 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const [membersOpen, setMembersOpen] = useState(
     () => typeof window !== "undefined" && window.innerWidth >= 1180,
   );
+  // Drawer-mode accessibility (wave-2 I3): at <=1180px the inspector
+  // becomes an overlay drawer. When it opens, focus moves to its close
+  // button; Escape closes it (unless the mention listbox is up — that
+  // Escape belongs to the composer); closing returns focus to the
+  // header toggle. At desktop widths the panel is static layout and
+  // none of this applies. The drawer stays non-modal (no trap).
+  const membersToggleRef = useRef<HTMLButtonElement | null>(null);
+  const inspectorCloseRef = useRef<HTMLButtonElement | null>(null);
+  const drawerOpenRef = useRef(false);
+  useEffect(() => {
+    const drawer =
+      typeof window !== "undefined" && window.innerWidth <= 1180;
+    if (membersOpen && drawer) {
+      drawerOpenRef.current = true;
+      inspectorCloseRef.current?.focus();
+      const onKey = (e: KeyboardEvent) => {
+        if (
+          e.key === "Escape" &&
+          !document.getElementById("group-mention-listbox")
+        ) {
+          e.preventDefault();
+          setMembersOpen(false);
+        }
+      };
+      document.addEventListener("keydown", onKey);
+      return () => document.removeEventListener("keydown", onKey);
+    }
+    if (!membersOpen && drawerOpenRef.current) {
+      drawerOpenRef.current = false;
+      membersToggleRef.current?.focus();
+    }
+  }, [membersOpen]);
   const [addBotId, setAddBotId] = useState("");
   const [adding, setAdding] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -763,6 +795,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           </span>
           <button
             type="button"
+            ref={membersToggleRef}
             onClick={() => setMembersOpen((v) => !v)}
             aria-expanded={membersOpen}
             aria-label={t("group.toggleMembersPanel")}
@@ -1204,6 +1237,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               </div>
               <button
                 type="button"
+                ref={inspectorCloseRef}
                 className="group-inspector-close"
                 onClick={() => setMembersOpen(false)}
                 aria-label={t("group.close")}

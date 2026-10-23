@@ -198,6 +198,30 @@ export function NewGroupModal({
   const [phase, setPhase] = useState<"idle" | "creating" | "setting-chief">("idle");
   const [formError, setFormError] = useState<string | null>(null);
   const [chiefError, setChiefError] = useState<string | null>(null);
+  // W7 (wave-2 a11y): on a step change, land focus inside the new step
+  // instead of letting it fall to <body> when the old step unmounts
+  // (e.g. Enter in the name field). Steps with their own autoFocus
+  // (the name input) keep it — the effect only rescues lost focus or
+  // focus left outside the step body.
+  const stepBodyRef = useRef<HTMLDivElement>(null);
+  const firstStepRender = useRef(true);
+  useEffect(() => {
+    if (firstStepRender.current) {
+      firstStepRender.current = false;
+      return;
+    }
+    const root = stepBodyRef.current;
+    if (!root) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && root.contains(active)) return;
+    const target =
+      root.querySelector<HTMLElement>(
+        'input[type="radio"]:checked, [role="radio"][aria-checked="true"]',
+      ) ??
+      root.querySelector<HTMLElement>('input, [role="radio"], button') ??
+      root;
+    target.focus({ preventScroll: true });
+  }, [step ]);
   const createdGroupRef = useRef<BotGroup | null>(null);
   const inFlightRef = useRef(false);
   const nameInputId = useId();
@@ -372,8 +396,14 @@ export function NewGroupModal({
         ))}
       </ol>
 
+      {/* Announce step changes to screen readers (the stepper only
+          flips aria-current silently otherwise). */}
+      <div className="sr-only" role="status">
+        {t(stepKeys[step ])}
+      </div>
+
       {step === 0 && (
-        <div className="mb-4">
+        <div className="mb-4" ref={stepBodyRef} tabIndex={-1}>
           <div className="mb-1 flex items-center justify-between gap-2">
             <span className="text-xs text-[var(--muted)]">
               {t("group.members")} ({selected.length}/6)
@@ -459,7 +489,7 @@ export function NewGroupModal({
       )}
 
       {step === 1 && (
-        <div className="mb-4">
+        <div className="mb-4" ref={stepBodyRef} tabIndex={-1}>
           <label htmlFor={nameInputId} className="mb-1 block text-xs text-[var(--muted)]">
             {t("group.groupName")}
           </label>
@@ -492,7 +522,7 @@ export function NewGroupModal({
       )}
 
       {step === 2 && (
-        <div className="mb-4">
+        <div className="mb-4" ref={stepBodyRef} tabIndex={-1}>
           <ChiefPicker
             members={selectedBots}
             value={chiefId}
@@ -503,7 +533,7 @@ export function NewGroupModal({
       )}
 
       {step === 3 && (
-        <div className="mb-4">
+        <div className="mb-4" ref={stepBodyRef} tabIndex={-1}>
           <GroupCreatePreview
             name={name}
             members={selectedBots}
