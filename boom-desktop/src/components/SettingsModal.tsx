@@ -8,7 +8,7 @@
  *
  * Sections:
  *   - Appearance / Notifications / About: SettingsPage
- *   - Plugins (Providers + Tools): ToolManager
+ *   - Plugins (Providers / Connections / Combos)
  *   - Usage: UsageCost
  *   - Browser logins: BrowserLoginsSettings
  */
@@ -45,7 +45,6 @@ export type SettingsSection =
   | "appearance"
   | "notifications"
   | "about"
-  | "tools"
   | "usage"
   | "browserLogins";
 
@@ -111,7 +110,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
     : SECTIONS;
 
   const activeLabel =
-    section === "plugins" || section === "providers" || section === "tools"
+    section === "plugins" || section === "providers"
       ? t("settings.sections.plugins")
       : sectionLabel(t, section);
 
@@ -150,7 +149,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             {filtered.map(({ id, icon: Icon }) => {
               const isActive =
                 section === id ||
-                (id === "plugins" && (section === "providers" || section === "tools"));
+                (id === "plugins" && section === "providers");
               return (
               <button
                 key={id}
@@ -207,11 +206,8 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             {(section === "appearance" || section === "notifications" || section === "about") && (
               <SettingsPage section={section} />
             )}
-            {(section === "plugins" || section === "providers" || section === "tools") && (
-              <PluginsPage
-                key={section}
-                initialTab={section === "tools" ? "tools" : "providers"}
-              />
+            {(section === "plugins" || section === "providers") && (
+              <PluginsPage key={section} initialTab="providers" />
             )}
             {section === "usage" && <UsageCost />}
             {section === "browserLogins" && <BrowserLoginsSettings />}
@@ -222,13 +218,13 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
   );
 }
 
-type PluginTab = "providers" | "connections" | "tools" | "combos";
+type PluginTab = "providers" | "connections" | "combos";
 
 /**
- * Plugins — one home for model providers and tools/MCP. Providers and
- * Tools used to be two separate Settings sections; they are two faces
- * of "what extends the model", so they now live under one Plugins
- * entry with a compact segmented switch.
+ * Plugins — one home for model providers, connections and combos,
+ * under one Plugins entry with a compact segmented switch. (The
+ * Tools/MCP tab was removed on Son's call, 2026-10-24: tools are
+ * never displayed; the backend keeps running them.)
  */
 function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
   const { t } = useLanguage();
@@ -244,7 +240,6 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
           [
             { id: "providers", label: t("settings.sections.providers") },
             { id: "connections", label: t("settings.sections.connections") },
-            { id: "tools", label: t("settings.sections.tools") },
             { id: "combos", label: t("settings.sections.combos") },
           ] as Array<{ id: PluginTab; label: string }>
         ).map(({ id, label }) => (

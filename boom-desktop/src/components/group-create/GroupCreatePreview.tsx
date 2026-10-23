@@ -12,7 +12,7 @@
  *
  * i18n notes: `group.edit` does not exist in the locale files (verified by
  * grep against public/locales/en.json), so the small edit buttons reuse the
- * existing `common.edit` key — the same key McpManager uses for its edit
+ * existing `common.edit` key — a shared edit key
  * affordance. The empty-name state reuses the existing `group.groupName`
  * field label as muted placeholder text instead of inventing a name.
  */

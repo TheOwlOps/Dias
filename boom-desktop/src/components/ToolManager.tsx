@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ChannelAccordion from "./ChannelAccordion";
-import McpManager from "./McpManager";
 import ConnectorCard from "./ConnectorCard";
 import type { ConnectorCardData } from "./ConnectorCard";
 import { connectorLabel } from "./connectorLabels";
@@ -162,7 +161,7 @@ function RunModal({
 }
 
 /** Tool manager: channels subsection first, then connectors as unified cards. */
-export default function ToolManager({ view = "connections" }: { view?: "connections" | "tools" }) {
+export default function ToolManager({ view = "connections" }: { view?: "connections" }) {
   const { t } = useLanguage();
   const [query, setQuery] = useState("");
   const [tools, setTools] = useState<ToolDef[] | null>(null);
@@ -360,7 +359,6 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
       />
       )}
       {view === "connections" && <ChannelAccordion query={query} />}
-      {view === "tools" && <McpManager />}
       {view === "connections" && (
       <>
       {tools === null ? (
