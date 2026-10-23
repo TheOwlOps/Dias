@@ -237,6 +237,12 @@ pub struct CouncilTaskInput {
     /// Whether a peer reviewer checks this task (default true).
     #[serde(default = "default_true")]
     pub review: bool,
+    /// Group mode only: the NAME of the group member bot that must
+    /// execute this task (a real bot turn via DM, with that bot's own
+    /// provider/model/memory). Either every task names a bot (group
+    /// council) or none does (subagent council).
+    #[serde(default)]
+    pub bot: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -289,6 +295,12 @@ pub fn parse_tasks(args: &Value) -> Result<Vec<CouncilTaskInput>, String> {
                 .get("review")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            bot: item
+                .get("bot")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         });
     }
     Ok(tasks)
@@ -449,6 +461,11 @@ pub struct ReviewRecord {
     pub verdict: String,
     /// Specific problems the reviewer cited (empty on pass).
     pub issues: Vec<String>,
+    /// Who reviewed: the assignee bot's name in group mode; `None`
+    /// in subagent mode (the reviewer there is an anonymous fresh
+    /// subagent turn, not a distinct identity).
+    #[serde(default)]
+    pub reviewer: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cost_usd: Option<f64>,
@@ -813,6 +830,45 @@ pub fn deliverable_text(task: &CouncilTaskInput) -> String {
     format!("{} — acceptance: {}", task.title, task.acceptance.join("; "))
 }
 
+/// Appended to a group-mode worker's DM text: a real bot's turn has
+/// no subagent system prompt, so the closing-report contract the
+/// council parses must be demanded inline.
+pub const GROUP_REPORT_DEMAND: &str = "\n\nIMPORTANT — end your reply with a closing report in exactly this form: at most a short prose line, then a fenced ```json block:\n{\"status\": \"completed\" | \"partial\" | \"failed\", \"summary\": \"<what you did, the key results, and how each acceptance criterion above is met>\", \"evidence\": [\"<one checkable claim per entry: a bare file path for each file you created or changed, a URL for each source you used, a concrete value for each result>\"], \"errors\": [\"<anything that went wrong>\"]}\nThe council reads ONLY this block — make the summary self-contained.";
+
+/// Group mode: who reviews each task. The reviewer circle runs over
+/// the DISTINCT assignee bots in declaration order — a task is
+/// reviewed by the next distinct assignee after its own author
+/// (wrapping around), never by the author. A task whose author is
+/// the only distinct assignee gets `None` (no peer exists; the
+/// engine records the review as unavailable rather than fake one).
+pub fn reviewer_assignment(
+    tasks: &[CouncilTaskInput],
+) -> std::collections::HashMap<String, Option<String>> {
+    let mut circle: Vec<&str> = Vec::new();
+    for task in tasks {
+        if let Some(bot) = &task.bot {
+            if !circle.contains(&bot.as_str()) {
+                circle.push(bot.as_str());
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for task in tasks {
+        let reviewer = match &task.bot {
+            Some(author) if circle.len() > 1 => {
+                let idx = circle
+                    .iter()
+                    .position(|b| b == &author.as_str())
+                    .unwrap_or(0);
+                Some(circle[(idx + 1) % circle.len()].to_string())
+            }
+            _ => None,
+        };
+        out.insert(task.id.clone(), reviewer);
+    }
+    out
+}
+
 fn cap_chars(text: &str, cap: usize) -> String {
     if text.chars().count() <= cap {
         return text.to_string();
@@ -928,6 +984,7 @@ pub fn render_report(board: &CouncilBoard) -> Value {
             json!({
                 "id": row.task.id,
                 "title": row.task.title,
+                "bot": row.task.bot,
                 "status": row.status,
                 "attempts": row.attempts,
                 "review_rounds": row.review_rounds,
@@ -940,6 +997,7 @@ pub fn render_report(board: &CouncilBoard) -> Value {
                 "review": packet.and_then(|p| p.review.as_ref()).map(|r| json!({
                     "verdict": r.verdict,
                     "issues": r.issues,
+                    "reviewer": r.reviewer,
                     "cost_usd": r.cost_usd,
                 })),
                 "input_tokens": packet.map(|p| p.input_tokens).unwrap_or(0),
@@ -966,7 +1024,7 @@ impl Tool for RunCouncil {
     }
 
     fn description(&self) -> &str {
-        "Run a COUNCIL for a hard, decomposable goal: you (the Lead) split the goal into 2–8 tasks with checkable acceptance criteria; isolated worker subagents execute them (in parallel where the dependency graph allows); each result returns as a structured packet, never a transcript. Workers' outputs feed the tasks that depend on them as verified premises, so work is not re-derived. Tasks with `review` on (default) are cross-checked by a fresh peer reviewer against the criteria; a failed review gets ONE revision round, then the task is marked `disputed` for YOU to arbitrate from the evidence in the report. Costs are priced at standard list prices and capped by `max_cost_usd` (default $20): spawning stops at the cap and remaining tasks come back `skipped_budget`. A council multiplies cost — small or strictly sequential work belongs to a single agent. The board persists at $BOOM_HOME/council/. Returns the council report JSON: per-task status (attested/completed/partial/disputed/failed/skipped_*), summaries, evidence, review verdicts, and the spend ledger. You synthesize the final answer from it."
+        "Run a COUNCIL for a hard, decomposable goal: you (the Lead) split the goal into 2–8 tasks with checkable acceptance criteria; isolated worker subagents execute them (in parallel where the dependency graph allows); each result returns as a structured packet, never a transcript. Workers' outputs feed the tasks that depend on them as verified premises, so work is not re-derived. Tasks with `review` on (default) are cross-checked by a fresh peer reviewer against the criteria; a failed review gets ONE revision round, then the task is marked `disputed` for YOU to arbitrate from the evidence in the report. Costs are priced at standard list prices and capped by `max_cost_usd` (default $20): spawning stops at the cap and remaining tasks come back `skipped_budget`. A council multiplies cost — small or strictly sequential work belongs to a single agent. GROUP MODE: when you call this inside a group turn and set `bot` (a member bot's name) on EVERY task, each task runs as a REAL turn of that bot (its own provider, model, memory and tools) via bot-to-bot DM, and the peer reviewer is the next distinct assignee bot — never the author, never you. In group mode per-task USD is not attributed on the board (usage is ledgered per bot in the cost ledger); runaway protection is structural (task/revision/review caps). The board persists at $BOOM_HOME/council/. Returns the council report JSON: per-task status (attested/completed/partial/disputed/failed/skipped_*), summaries, evidence, review verdicts, and the spend ledger. You synthesize the final answer from it."
     }
 
     fn schema(&self) -> Value {
@@ -989,7 +1047,8 @@ impl Tool for RunCouncil {
                             "acceptance": { "type": "array", "items": { "type": "string" }, "description": "REQUIRED: checkable done-criteria. The mechanical gate, the peer reviewer, and your own sign-off all judge against these." },
                             "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Task ids whose packets this task needs as input. Only declare REAL dependencies — everything else runs in parallel." },
                             "artifacts": { "type": "array", "items": { "type": "string" }, "description": "File paths this task must produce; a 'completed' report with a missing artifact is mechanically downgraded to failed." },
-                            "review": { "type": "boolean", "description": "Peer cross-check by a fresh reviewer (default true). Turn off only for low-risk support tasks." }
+                            "review": { "type": "boolean", "description": "Peer cross-check by a fresh reviewer (default true). Turn off only for low-risk support tasks." },
+                            "bot": { "type": "string", "description": "GROUP MODE only (call run_council from inside a group turn): the NAME of the group member bot that must execute this task as a real bot turn (its own provider, model and memory). Either EVERY task names a bot (group council) or NONE does (subagent council) — mixing is refused. Do not assign a task to yourself: the Lead never executes. The peer reviewer is the next distinct assignee bot in declaration order, never the author; a council where every task goes to one bot has no peer and its reviews come back unavailable." }
                         },
                         "required": ["id", "brief", "acceptance"]
                     }
@@ -1027,7 +1086,32 @@ mod tests {
             depends_on: deps.iter().map(|d| d.to_string()).collect(),
             artifacts: Vec::new(),
             review: true,
+            bot: None,
         }
+    }
+
+    fn gtask(id: &str, bot: &str) -> CouncilTaskInput {
+        let mut t = task(id, &[]);
+        t.bot = Some(bot.to_string());
+        t
+    }
+
+    #[test]
+    fn reviewer_assignment_walks_the_circle() {
+        let tasks = vec![gtask("a", "BotA"), gtask("b", "BotB"), gtask("c", "BotA")];
+        let map = reviewer_assignment(&tasks);
+        assert_eq!(map["a"], Some("BotB".to_string()));
+        assert_eq!(map["b"], Some("BotA".to_string()));
+        // BotA's second task is still reviewed by BotB, never by BotA.
+        assert_eq!(map["c"], Some("BotB".to_string()));
+        // A single distinct assignee has no peer.
+        let solo = vec![gtask("a", "BotA"), gtask("b", "BotA")];
+        let map = reviewer_assignment(&solo);
+        assert_eq!(map["a"], None);
+        assert_eq!(map["b"], None);
+        // Subagent-mode tasks (no bot) never get a named reviewer.
+        let plain = vec![task("a", &[]), task("b", &[])];
+        assert_eq!(reviewer_assignment(&plain)["a"], None);
     }
 
     fn board_with(tasks: Vec<CouncilTaskInput>) -> CouncilBoard {

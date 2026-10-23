@@ -1785,3 +1785,164 @@ async fn council_runs_dag_with_peer_review_and_revision() {
     assert_eq!(board.status, "completed");
     assert_eq!(board.rows.len(), 4);
 }
+
+// -- group council (real bots via DM) --------------------------------
+
+fn dm_report_text(summary: &str) -> String {
+    let body = json!({
+        "status": "completed",
+        "summary": summary,
+        "evidence": ["did it"],
+        "errors": [],
+    });
+    format!("Done.\n```json\n{body}\n```")
+}
+
+/// Fake DM executor standing in for real member bots: replies are
+/// closing-report blocks routed by the task text, like the bots
+/// would produce. WorkerB's TASK_BAD is flawed until revised.
+#[derive(Default)]
+struct CouncilDmExecutor {
+    bad_calls: Mutex<u32>,
+}
+
+#[async_trait]
+impl crate::groups::dm::DmExecutor for CouncilDmExecutor {
+    async fn send_dm(
+        &self,
+        _ctx: &crate::groups::dm::DmContext,
+        _to_bot_name: &str,
+        task: &str,
+        context: &str,
+    ) -> Result<String, String> {
+        if task.contains("PEER REVIEWER") {
+            if task.contains("Summary: bad result MARKER_BAD") {
+                return Ok(dm_report_text(
+                    "VERDICT: fail\n- the result still contains MARKER_BAD; criterion unmet",
+                ));
+            }
+            return Ok(dm_report_text("VERDICT: pass\nevery criterion is backed"));
+        }
+        if task.contains("TASK_BAD") {
+            *self.bad_calls.lock().unwrap() += 1;
+            if task.contains("peer reviewer FAILED") {
+                return Ok(dm_report_text("bad task fixed by WorkerB"));
+            }
+            return Ok(dm_report_text("bad result MARKER_BAD"));
+        }
+        if task.contains("TASK_B") {
+            if context.contains("A done") {
+                return Ok(dm_report_text("B done by WorkerB using A"));
+            }
+            return Ok(dm_report_text("B missing its input"));
+        }
+        if task.contains("TASK_A") {
+            return Ok(dm_report_text("A done"));
+        }
+        Ok(dm_report_text("generic done"))
+    }
+}
+
+/// Lead fake for the group council: convenes a 3-task council with
+/// every task assigned to a member bot.
+struct GroupLeadLlm;
+
+#[async_trait]
+impl LlmClient for GroupLeadLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        let all: String = messages
+            .iter()
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if all.contains("council_id") {
+            return Ok(resp("group council synthesized", vec![]));
+        }
+        Ok(resp(
+            "",
+            vec![tc(
+                "c1",
+                "run_council",
+                json!({
+                    "goal": "group council goal",
+                    "tasks": [
+                        {"id": "a", "title": "TASK_A", "brief": "TASK_A: produce the base result", "acceptance": ["base exists"], "bot": "WorkerA"},
+                        {"id": "b", "title": "TASK_B", "brief": "TASK_B: build on the base result", "acceptance": ["uses a output"], "depends_on": ["a"], "bot": "WorkerB"},
+                        {"id": "bad", "title": "TASK_BAD", "brief": "TASK_BAD: produce a clean result", "acceptance": ["no MARKER_BAD in the result"], "bot": "WorkerB"}
+                    ]
+                }),
+            )],
+        ))
+    }
+}
+
+#[tokio::test]
+async fn group_council_runs_real_bots_with_circle_review() {
+    let llm: Arc<dyn LlmClient> = Arc::new(GroupLeadLlm);
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("run_council")],
+    );
+    let ctx = crate::groups::dm::DmContext {
+        group_id: Some("g-test".to_string()),
+        from_bot_id: "chief-id".to_string(),
+        from_bot_name: "Chief".to_string(),
+        depth: 0,
+        chain: vec!["chief-id".to_string()],
+        reply_to_msg_id: None,
+        executor: Arc::new(CouncilDmExecutor::default()),
+    };
+    let r = crate::groups::dm::DM_CONTEXT
+        .scope(ctx, h.run_turn("convene a group council"))
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let obs = r
+        .steps
+        .iter()
+        .filter_map(|s| s.observation.as_deref())
+        .find(|o| o.contains("council_id"))
+        .expect("the council report must reach the Lead")
+        .to_string();
+    let report: Value = serde_json::from_str(&obs).unwrap();
+    let by_id: HashMap<String, Value> = report["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["id"].as_str().unwrap().to_string(), t.clone()))
+        .collect();
+    // WorkerA's task was reviewed by WorkerB (next in the circle).
+    assert_eq!(by_id["a"]["status"], "attested", "report: {obs}");
+    assert_eq!(by_id["a"]["bot"], "WorkerA");
+    assert_eq!(by_id["a"]["review"]["reviewer"], "WorkerB");
+    // WorkerB's dependent task consumed the upstream packet and was
+    // reviewed by WorkerA.
+    assert_eq!(by_id["b"]["status"], "attested");
+    assert!(by_id["b"]["summary"].as_str().unwrap().contains("using A"));
+    assert_eq!(by_id["b"]["review"]["reviewer"], "WorkerA");
+    // The flawed task: reviewed by WorkerA, failed, revised once,
+    // re-reviewed, attested.
+    assert_eq!(by_id["bad"]["status"], "attested", "report: {obs}");
+    assert_eq!(by_id["bad"]["revisions"], 1);
+    assert_eq!(by_id["bad"]["review"]["reviewer"], "WorkerA");
+    // Group mode attributes no USD on the board (ledger is per bot).
+    assert!(report["budget"]["spent_usd"].is_null(), "report: {obs}");
+    assert!(
+        report["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap_or("").contains("Group council")),
+        "report must disclose group mode, report: {obs}"
+    );
+}

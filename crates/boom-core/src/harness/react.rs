@@ -776,6 +776,54 @@ fn execute_subagent<'a>(
     })
 }
 
+/// Execute one council unit of work (a worker task or a peer
+/// review) as a REAL bot turn via the group DM executor (group
+/// mode): the named member bot receives the text as a DM — its own
+/// provider, model, memory and session — and its reply is mapped
+/// onto the same closing-report contract subagents use, so packets,
+/// mechanical gates and verdict parsing downstream work identically.
+/// The DM path does not surface token usage, so the outcome carries
+/// zero tokens and group-mode packets price at `null` rather than
+/// inventing numbers (usage is ledgered per bot server-side).
+async fn run_group_turn(
+    dm_ctx: Option<&crate::groups::dm::DmContext>,
+    bot_name: Option<&str>,
+    task_text: &str,
+    context: &str,
+) -> subagent::SubTurnOutcome {
+    let (Some(ctx), Some(name)) = (dm_ctx, bot_name) else {
+        let report = subagent::build_subagent_report(
+            "group council turn lost its DM context or assignee",
+            false,
+            false,
+        );
+        return subagent::SubTurnOutcome {
+            report_json: report.to_wire(),
+            is_error: true,
+            ..Default::default()
+        };
+    };
+    match ctx.executor.send_dm(ctx, name, task_text, context).await {
+        Ok(reply) => {
+            let report = subagent::build_subagent_report(&reply, true, false);
+            let is_error = report.is_error();
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error,
+                ..Default::default()
+            }
+        }
+        Err(e) => {
+            let report = subagent::build_subagent_report(&e, false, false);
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: true,
+                ..Default::default()
+            }
+        }
+    }
+}
+
 /// Run a `run_council` call: validate the Lead's plan, resolve the
 /// standard-list price for this turn's model, then drive the DAG —
 /// parallel worker sub-turns for every ready task, the mechanical
@@ -836,18 +884,67 @@ fn execute_council<'a>(
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
+        // Group mode: inside a group turn (a DM context is present),
+        // the Lead may assign every task to a real member bot. Mixed
+        // assignment is refused — a half-real council would present
+        // subagent packets as if they were bot work.
+        let dm_ctx = crate::groups::dm::DM_CONTEXT.try_with(|c| c.clone()).ok();
+        let assigned = tasks.iter().filter(|t| t.bot.is_some()).count();
+        let group_mode = if assigned == 0 {
+            false
+        } else if assigned < tasks.len() {
+            return fail(
+                "run_council: either assign EVERY task to a member bot ('bot' field — group council) or NONE (subagent council); mixed assignment is refused."
+                    .to_string(),
+            );
+        } else {
+            match &dm_ctx {
+                Some(ctx) if ctx.group_id.is_some() => {
+                    if tasks
+                        .iter()
+                        .any(|t| t.bot.as_deref() == Some(ctx.from_bot_name.as_str()))
+                    {
+                        return fail(format!(
+                            "run_council: do not assign a task to yourself ('{}') — the Lead decomposes, arbitrates disputes and synthesizes; it does not execute.",
+                            ctx.from_bot_name
+                        ));
+                    }
+                    true
+                }
+                _ => {
+                    return fail(
+                        "run_council: tasks name member bots ('bot' field) but this turn is not inside a group — group councils can only be convened from a group turn. Drop the 'bot' fields for a subagent council."
+                            .to_string(),
+                    )
+                }
+            }
+        };
+        let reviewer_map = if group_mode {
+            council::reviewer_assignment(&tasks)
+        } else {
+            std::collections::HashMap::new()
+        };
+
         council::ensure_standard_pricing_file();
         let model = shared.llm.model_id();
-        let (price_pair, price_source) = match &model {
-            Some(m) => match council::price_for_model(m).await {
-                Some((input, output, source)) => (Some((input, output)), Some(source)),
+        let (price_pair, price_source) = if group_mode {
+            // Each member bot runs its own provider/model; there is
+            // no single price for the run (see the board notes).
+            (None, None)
+        } else {
+            match &model {
+                Some(m) => match council::price_for_model(m).await {
+                    Some((input, output, source)) => (Some((input, output)), Some(source)),
+                    None => (None, None),
+                },
                 None => (None, None),
-            },
-            None => (None, None),
+            }
         };
         let est = price_pair.map(|p| council::estimate_cost_usd(&tasks, p));
-        if let Err(e) = council::gate_check(&tasks, est, force) {
-            return fail(e);
+        if !group_mode {
+            if let Err(e) = council::gate_check(&tasks, est, force) {
+                return fail(e);
+            }
         }
 
         let mut board = council::CouncilBoard::new(
@@ -856,10 +953,19 @@ fn execute_council<'a>(
             goal,
             tasks,
             budget_cap,
-            model.clone(),
+            if group_mode { None } else { model.clone() },
             price_source,
         );
-        if price_pair.is_none() {
+        if group_mode {
+            board.notes.push(
+                "Group council: every task runs as a REAL turn of its named member bot (own provider, model, memory) via bot-to-bot DM; reviewers are the next distinct assignee bot in the circle."
+                    .to_string(),
+            );
+            board.notes.push(
+                "Group mode does not attribute USD per task on this board — each bot turn's usage is recorded per bot in the cost ledger (Settings -> Chi phi). The USD cap is not enforced here; runaway protection is structural (max 8 tasks, 1 mechanical retry, 1 revision, max 2 reviews per task)."
+                    .to_string(),
+            );
+        } else if price_pair.is_none() {
             board.notes.push(
                 "No standard price is known for this run's model — per-task token usage is recorded, USD spend is null, and the budget cap cannot be enforced."
                     .to_string(),
@@ -915,6 +1021,7 @@ fn execute_council<'a>(
             // Build the worker specs from the board, then fan out.
             struct WorkerSpec {
                 id: String,
+                bot: Option<String>,
                 task_text: String,
                 context: String,
                 deliverable: String,
@@ -944,8 +1051,12 @@ fn execute_council<'a>(
                             .join("\n")
                     ));
                 }
+                if group_mode {
+                    task_text.push_str(council::GROUP_REPORT_DEMAND);
+                }
                 specs.push(WorkerSpec {
                     id: id.clone(),
+                    bot: task.bot.clone(),
                     task_text,
                     context: council::worker_context(&board, &task),
                     deliverable: council::deliverable_text(&task),
@@ -964,16 +1075,27 @@ fn execute_council<'a>(
             for spec in specs {
                 let shared_c = shared.clone();
                 let caps_c = caps.clone();
+                let dm_c = dm_ctx.clone();
                 set.spawn(async move {
                     let outcome = caps_c
                         .scope_around(async move {
-                            run_subagent_turn(
-                                &shared_c,
-                                &spec.task_text,
-                                &spec.context,
-                                Some(&spec.deliverable),
-                            )
-                            .await
+                            if group_mode {
+                                run_group_turn(
+                                    dm_c.as_ref(),
+                                    spec.bot.as_deref(),
+                                    &spec.task_text,
+                                    &spec.context,
+                                )
+                                .await
+                            } else {
+                                run_subagent_turn(
+                                    &shared_c,
+                                    &spec.task_text,
+                                    &spec.context,
+                                    Some(&spec.deliverable),
+                                )
+                                .await
+                            }
                         })
                         .await;
                     (spec.id, outcome)
@@ -1068,17 +1190,63 @@ fn execute_council<'a>(
                     }
                     let _ = board.save();
                 } else {
+                    // Group mode with a single distinct assignee:
+                    // no peer exists to review — record those tasks
+                    // as unreviewed right away instead of spawning.
+                    if group_mode {
+                        let no_peer: Vec<String> = reviewable
+                            .iter()
+                            .filter(|id| {
+                                reviewer_map
+                                    .get(*id)
+                                    .map(|r| r.is_none())
+                                    .unwrap_or(true)
+                            })
+                            .cloned()
+                            .collect();
+                        for id in &no_peer {
+                            if let Some(row) = board.row_mut(id) {
+                                if let Some(packet) = row.packet.as_mut() {
+                                    packet.review = Some(council::ReviewRecord {
+                                        verdict: "unavailable".to_string(),
+                                        issues: Vec::new(),
+                                        reviewer: None,
+                                        input_tokens: 0,
+                                        output_tokens: 0,
+                                        cost_usd: None,
+                                    });
+                                }
+                            }
+                            board.notes.push(format!(
+                                "Task '{id}' has no peer reviewer: every task in this council is assigned to a single bot — its packet is delivered unreviewed, NOT attested."
+                            ));
+                        }
+                    }
                     struct ReviewSpec {
                         id: String,
+                        reviewer_bot: Option<String>,
                         task_text: String,
                     }
                     let mut rspecs = Vec::with_capacity(reviewable.len());
                     for id in &reviewable {
                         let Some(row) = board.row(id) else { continue };
                         let Some(packet) = &row.packet else { continue };
+                        if packet.review.is_some() {
+                            continue; // settled above (no-peer group tasks)
+                        }
+                        let reviewer_bot = if group_mode {
+                            reviewer_map.get(id).cloned().unwrap_or(None)
+                        } else {
+                            None
+                        };
+                        let mut task_text = council::reviewer_task_text(&row.task, packet);
+                        if group_mode {
+                            task_text.push_str(council::GROUP_REPORT_DEMAND);
+                        }
                         rspecs.push(ReviewSpec {
                             id: id.clone(),
-                            task_text: council::reviewer_task_text(&row.task, packet),
+                            reviewer_bot,
+                            task_text,
                         });
                     }
                     for spec in &rspecs {
@@ -1092,17 +1260,32 @@ fn execute_council<'a>(
                     for spec in rspecs {
                         let shared_c = shared.clone();
                         let caps_c = caps.clone();
+                        let dm_c = dm_ctx.clone();
                         rset.spawn(async move {
+                            let reviewer_bot = spec.reviewer_bot.clone();
                             let outcome = caps_c
                                 .scope_around(async move {
-                                    run_subagent_turn(&shared_c, &spec.task_text, "", None).await
+                                    if group_mode {
+                                        run_group_turn(
+                                            dm_c.as_ref(),
+                                            spec.reviewer_bot.as_deref(),
+                                            &spec.task_text,
+                                            "",
+                                        )
+                                        .await
+                                    } else {
+                                        run_subagent_turn(&shared_c, &spec.task_text, "", None)
+                                            .await
+                                    }
                                 })
                                 .await;
-                            (spec.id, outcome)
+                            (spec.id, outcome, reviewer_bot)
                         });
                     }
                     while let Some(joined) = rset.join_next().await {
-                        let Ok((id, outcome)) = joined else { continue };
+                        let Ok((id, outcome, reviewer_bot)) = joined else {
+                            continue;
+                        };
                         let verdict = council::parse_review_verdict(&outcome.report_json);
                         let cost = price_pair.map(|p| {
                             council::turn_cost(outcome.input_tokens, outcome.output_tokens, p)
@@ -1120,6 +1303,7 @@ fn execute_council<'a>(
                         let record = council::ReviewRecord {
                             verdict: verdict_str,
                             issues: issues.clone(),
+                            reviewer: reviewer_bot,
                             input_tokens: outcome.input_tokens,
                             output_tokens: outcome.output_tokens,
                             cost_usd: cost,
