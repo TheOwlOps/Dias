@@ -12,7 +12,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, CheckCircle2, Copy, Loader2, RotateCcw, XCircle } from 'lucide-react';
+import { Check, Copy, RotateCcw, XCircle } from 'lucide-react';
 import type { ChatMessage } from '../lib/types';
 import { useLanguage } from '../lib/language';
 import { PageLinkCards } from './PageCard';
@@ -120,28 +120,6 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
     </>
   );
 });
-
-type ToolStatus = 'running' | 'done' | 'error';
-
-export function ToolCallCard({ name, status, detail }: { name: string; status: ToolStatus; detail?: string }) {
-  const { t } = useLanguage();
-  const icon = status === 'running'
-    ? <Loader2 size={14} className="toolcall-pulse" style={{ color: 'var(--warning)', flexShrink: 0 }} />
-    : status === 'done'
-      ? <CheckCircle2 size={14} style={{ color: 'var(--success)', flexShrink: 0 }} />
-      : <XCircle size={14} style={{ color: 'var(--danger)', flexShrink: 0 }} />;
-  const label = status === 'running' ? t('chat.toolRunning') : status === 'done' ? t('chat.toolDone') : t('chat.toolFailed');
-
-  return (
-    <div role="status" aria-label={`${t('chat.tool')} ${name}: ${label}`}
-      style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 10px', margin: '6px 0', fontSize: 13, fontFamily: BODY, color: 'var(--muted)', maxWidth: '100%' }}>
-      {icon}
-      <span style={{ fontFamily: MONO, color: 'var(--text)', flexShrink: 0 }}>{name}</span>
-      <span style={{ flexShrink: 0 }}>{label}</span>
-      {detail && <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail}</span>}
-    </div>
-  );
-}
 
 export function ErrorCard({ message, onRetry }: { message: string; onRetry?: () => void }) {
   const { t } = useLanguage();

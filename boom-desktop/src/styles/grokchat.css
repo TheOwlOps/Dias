@@ -536,6 +536,48 @@
   animation: gc-thoughts-in 0.3s ease;
 }
 
+/* Grok Bot's signature: the bot's account of its work reads as
+   numbered steps. Each narration segment takes the next number; the
+   in-progress one pulses in the working color. */
+.thoughts-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0;
+}
+.thoughts-step .thoughts-prose {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.thoughts-step-num {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.thoughts-step-num.is-live {
+  border-color: var(--status-working);
+  color: var(--status-working);
+  animation: thoughts-num-pulse 1.6s ease-in-out infinite;
+}
+@keyframes thoughts-num-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thoughts-step-num.is-live { animation: none; }
+}
+
 .thoughts-error-line {
   margin: 4px 0;
   font-size: 12px;

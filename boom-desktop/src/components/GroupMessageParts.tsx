@@ -7,7 +7,7 @@
  * - `GroupMessageBody`: renders message text with `@name` mention pills and
  *   `> ` blockquote lines (reply quotes) styled.
  */
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -179,7 +179,15 @@ export const RichText = memo(function RichText({
       {tokens.map((t, i) =>
         t.type === "mention" && t.member ? (
           <span key={i} className="tc-mention" title={t.member.name}>
-            @{t.member.name}
+            <BotAvatar
+              botId={t.member.id}
+              avatarVariant={t.member.avatar_variant}
+              color={t.member.avatar_color ?? undefined}
+              name={t.member.name}
+              emoji={t.member.avatar_emoji}
+              size={14}
+            />
+            {t.member.name}
           </span>
         ) : (
           <span key={i}>{t.text}</span>
@@ -203,6 +211,44 @@ export const RichText = memo(function RichText({
  * context are used here (`PageLinkCards` is likewise a pure function
  * of `text`), so memoizing the wrapper changes no behaviour.
  */
+/**
+ * Remark plugin: turn @Member mentions in markdown text nodes into
+ * links with a `#mention:<botId>` href, which the components override
+ * in GroupMessageBody renders as an avatar pill (Grok Bot style).
+ * Code spans are not text nodes, so they are never rewritten, and
+ * existing links keep their subtrees untouched.
+ */
+function mentionRemarkPlugin(members: BotRef[]) {
+  return () => (tree: unknown) => {
+    const walk = (node: { children?: unknown[] }) => {
+      if (!Array.isArray(node.children)) return;
+      const out: unknown[] = [];
+      for (const child of node.children as Array<Record<string, unknown>>) {
+        if (child?.type === "text" && typeof child.value === "string") {
+          for (const tok of tokenizeMentions(child.value as string, members)) {
+            if (tok.type === "mention" && tok.member) {
+              out.push({
+                type: "link",
+                url: `#mention:${tok.member.id}`,
+                children: [{ type: "text", value: tok.member.name }],
+              });
+            } else if (tok.text) {
+              out.push({ type: "text", value: tok.text });
+            }
+          }
+        } else {
+          if (child?.type !== "link") {
+            walk(child as { children?: unknown[] });
+          }
+          out.push(child);
+        }
+      }
+      node.children = out;
+    };
+    walk(tree as { children?: unknown[] });
+  };
+}
+
 export const GroupMessageBody = memo(function GroupMessageBody({
   text,
   members,
@@ -220,6 +266,41 @@ export const GroupMessageBody = memo(function GroupMessageBody({
   // marker never shows in a message body (the sentence after it
   // stays: it reads as the chief's own instruction).
   const cleanText = text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "");
+  const remarkPlugins = useMemo(
+    () => [remarkGfm, mentionRemarkPlugin(members)],
+    [members],
+  );
+  const components = useMemo(
+    () => ({
+      ...mdComponents,
+      a({ href, children }: { href?: string; children?: React.ReactNode }) {
+        if (href?.startsWith("#mention:")) {
+          const m = members.find((x) => x.id === href.slice("#mention:".length));
+          if (m) {
+            return (
+              <span className="tc-mention" title={m.name}>
+                <BotAvatar
+                  botId={m.id}
+                  avatarVariant={m.avatar_variant}
+                  color={m.avatar_color ?? undefined}
+                  name={m.name}
+                  emoji={m.avatar_emoji}
+                  size={14}
+                />
+                {m.name}
+              </span>
+            );
+          }
+        }
+        return (
+          <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>
+            {children}
+          </a>
+        );
+      },
+    }),
+    [members],
+  );
   const lines = cleanText.split("\n");
   const blocks: Array<{ type: "quote" | "text"; lines: string[] }> = [];
   for (const line of lines) {
@@ -247,7 +328,7 @@ export const GroupMessageBody = memo(function GroupMessageBody({
           </blockquote>
         ) : markdown ? (
           <div key={i} className="tc-md">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+            <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
               {b.lines.join("\n")}
             </ReactMarkdown>
           </div>

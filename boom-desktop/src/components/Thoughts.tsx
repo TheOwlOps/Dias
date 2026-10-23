@@ -124,14 +124,22 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null, though
       {open && hasBody && (
         <div className="thoughts-body">
           {proseSteps.map((s, i) => (
-            <p key={`${s.phase}-${s.atMs}-${i}`} className="thoughts-prose">
-              {s.detail}
-            </p>
+            <div key={`${s.phase}-${s.atMs}-${i}`} className="thoughts-step">
+              <span className="thoughts-step-num" aria-hidden="true">
+                {i + 1}
+              </span>
+              <p className="thoughts-prose">{s.detail}</p>
+            </div>
           ))}
           {live && narration && (
-            <p className="thoughts-prose" aria-live="polite">
-              {narration}
-            </p>
+            <div className="thoughts-step">
+              <span className="thoughts-step-num is-live" aria-hidden="true">
+                {proseSteps.length + 1}
+              </span>
+              <p className="thoughts-prose" aria-live="polite">
+                {narration}
+              </p>
+            </div>
           )}
           {live && thoughtText && <div className="thoughts-live-thought">{thoughtText}</div>}
           {failed && !live && (
