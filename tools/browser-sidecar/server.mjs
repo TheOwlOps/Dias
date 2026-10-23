@@ -94,7 +94,8 @@
 // live bots and idleness reclaims idle memory, but a pathological
 // page or slow Chromium growth inside a long-lived shard is only
 // bounded by actually measuring it: a shard over its RSS cap
-// (BOOM_BROWSER_SHARD_RSS_CAP_MB, default 600), a pool over its
+// (BOOM_BROWSER_SHARD_RSS_CAP_MB, default 600 PER HOSTED BOT — a
+// shard serving N bots may use N times that), a pool over its
 // budget (BOOM_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
 // floor 800MB), or a shard older than BOOM_BROWSER_SHARD_MAX_AGE_MS
 // (default 2h) with no hot bots gets RECYCLED — bot state saved
@@ -604,7 +605,17 @@ function subtreeRssMb(table, rootPid) {
 // to every rule.
 function planRecycle(infos, cfg) {
   const open = infos.filter((i) => !i.protected);
-  const over = open.filter((i) => i.rssMb != null && i.rssMb > cfg.shardCapMb);
+  // The shard cap is a PER-BOT allowance, not a flat per-process
+  // one: a shard hosts up to MAX_CONTEXTS_PER_SHARD bots, and two
+  // healthy contexts legitimately exceed a single bot's cap (two
+  // bots measured ~630 MB against the 600 MB default — the flat cap
+  // recycled the whole shard and cooled BOTH bots for normal use).
+  // The pool budget below still bounds the aggregate.
+  const over = open.filter(
+    (i) =>
+      i.rssMb != null &&
+      i.rssMb > cfg.shardCapMb * Math.max(1, i.botCount ?? 1),
+  );
   if (over.length) {
     return { info: over.reduce((a, b) => (b.rssMb > a.rssMb ? b : a)), reason: "shard_rss_cap" };
   }
@@ -1329,6 +1340,7 @@ async function runWatchdog() {
       rssMb: s.rssMb,
       ageMs: now - s.startedAt,
       hotCount,
+      botCount: s.botIds.size,
       protected: Boolean(shardProtection(s)),
     };
   });
