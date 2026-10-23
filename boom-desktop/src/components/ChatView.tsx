@@ -1063,9 +1063,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                     steps={liveSteps}
                     thoughtText={liveThought}
                     liveLabel={
-                      phase && t(`chat.phase_${phase}`) !== `chat.phase_${phase}`
-                        ? t(`chat.phase_${phase}`)
-                        : null
+                      phase === "tool_call" || phase === "tool_result"
+                        ? t("chat.phase_working")
+                        : phase && t(`chat.phase_${phase}`) !== `chat.phase_${phase}`
+                          ? t(`chat.phase_${phase}`)
+                          : null
                     }
                   />
                 )}

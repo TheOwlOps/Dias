@@ -322,26 +322,6 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
               </div>
 
               <h3 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
-                {t("marketplace.detail.tools")}
-              </h3>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {detail.allowed_tools.length === 0 ? (
-                  <span className="text-sm text-[var(--muted)]">
-                    {t("marketplace.detail.noTools")}
-                  </span>
-                ) : (
-                  detail.allowed_tools.map((tool) => (
-                    <span
-                      key={tool}
-                      className="rounded-full border border-[var(--border)] px-2.5 py-1 font-mono text-xs text-[var(--text)]"
-                    >
-                      {tool}
-                    </span>
-                  ))
-                )}
-              </div>
-
-              <h3 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("marketplace.detail.additionalDetails")}
               </h3>
               <p className="mt-2 text-sm text-[var(--text)]">

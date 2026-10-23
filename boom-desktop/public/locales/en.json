@@ -100,6 +100,7 @@
     "phase_searching": "Searching",
     "phase_writing": "Writing",
     "phase_tool_result": "Got tool result",
+    "phase_working": "Working",
     "phase_done": "Done",
     "ph1": "Ask anything…",
     "ph2": "Have me write code…",

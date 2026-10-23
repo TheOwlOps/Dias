@@ -6,7 +6,7 @@
  * no Settings modal trip needed.
  */
 import { useEffect, useState } from "react";
-import { X, Settings2, Wrench, Radio, Check, Share2, FolderOpen, Trash2 } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2 } from "lucide-react";
 import type { Bot } from "../lib/types";
 import { updateBot, API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -158,7 +158,6 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
       .catch(() => {});
   }, []);
 
-  const tools = bot.allowed_tools ?? [];
   const channels = bot.channel_bindings ?? [];
 
   const startEdit = () => {
@@ -323,22 +322,6 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
         </div>
       ) : (
         <>
-          <div className="botpanel-section">
-            <h3 className="botpanel-section-title">
-              <Wrench size={14} aria-hidden="true" />
-              {t("bot.allowedTools")}
-            </h3>
-            {tools.length === 0 ? (
-              <p className="botpanel-note">{t("bot.allToolsAllowed")}</p>
-            ) : (
-              <div className="botpanel-chips" role="list" aria-label={t("bot.allowedTools")}>
-                {tools.map((t) => (
-                  <Chip key={t} label={t} />
-                ))}
-              </div>
-            )}
-          </div>
-
           {channels.length > 0 && (
             <div className="botpanel-section">
               <h3 className="botpanel-section-title">

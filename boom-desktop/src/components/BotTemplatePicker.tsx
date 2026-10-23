@@ -170,13 +170,11 @@ export function BotTemplatePicker({
                   <span className="block truncate text-[13px] text-[var(--muted)]">
                     {tpl.description}
                   </span>
-                  <span className="mt-0.5 block truncate text-xs text-[var(--muted)]">
-                    {tpl.allowed_tools.length > 0
-                      ? `${tpl.allowed_tools.length} ${t("templates.tools")}`
-                      : t("templates.allTools")}
-                    {tpl.skill_names.length > 0 &&
-                      ` · ${tpl.skill_names.length} ${t("templates.skills")}`}
-                  </span>
+                  {tpl.skill_names.length > 0 && (
+                    <span className="mt-0.5 block truncate text-xs text-[var(--muted)]">
+                      {`${tpl.skill_names.length} ${t("templates.skills")}`}
+                    </span>
+                  )}
                 </span>
               </button>
             );
