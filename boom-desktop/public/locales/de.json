@@ -178,7 +178,20 @@
     "waitingForBrowser": "Warten auf Bestätigung im Browser …",
     "cancel": "Abbrechen",
     "keySaved": "Schlüssel gespeichert",
-    "liveList": "Live vom Anbieter"
+    "liveList": "Live vom Anbieter",
+    "searchPlaceholder": "Anbieter suchen…",
+    "configuredOf": "{configured} von {total} konfiguriert",
+    "configured": "Konfiguriert",
+    "authentication": "Authentifizierung",
+    "modelSettings": "Modell & Reasoning",
+    "endpoint": "Endpunkt",
+    "unsavedChanges": "Nicht gespeicherte Änderungen",
+    "selectProvider": "Anbieter auswählen",
+    "selectProviderHint": "Wählen Sie einen Anbieter aus der Liste, um Zugangsdaten, Modell und Endpunkt zu bearbeiten.",
+    "noMatches": "Keine Anbieter entsprechen Ihrer Suche.",
+    "keyReplaceHint": "Auf diesem Gerät ist ein Schlüssel gespeichert. Neuen Schlüssel eingeben, um ihn zu ersetzen.",
+    "accountOf": "{name}-Konto",
+    "signIn": "Anmelden"
   },
   "combos": {
     "intro": "Eine Combo ist eine Fallback-Kette aus Provider/Modell-Paaren. Zur Nutzung den Combo-Namen als Modell eines Providers (Tab Providers) oder eines Bots setzen — jeder Aufruf versucht dann die Mitglieder der Reihe nach (oder rotierend), wenn eines fehlschlägt.",

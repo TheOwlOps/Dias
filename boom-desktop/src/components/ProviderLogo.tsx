@@ -66,7 +66,29 @@ const PATHS: Record<string, ReactNode> = {
 
 export default function ProviderLogo({ providerId, className, colored, size = 16 }: ProviderLogoProps) {
   const path = PATHS[providerId];
-  if (!path) return null;
+  if (!path) {
+    // No brand mark (e.g. a generic/custom provider): render the
+    // initial letter instead of an empty hole in logo tiles.
+    return (
+      <span
+        aria-hidden="true"
+        className={className}
+        style={{
+          width: size,
+          height: size,
+          fontSize: Math.max(9, Math.round(size * 0.62)),
+          lineHeight: 1,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontWeight: 600,
+          color: "var(--muted)",
+        }}
+      >
+        {(providerId[0] ?? "?").toUpperCase()}
+      </span>
+    );
+  }
   const style = colored && BRAND_COLORS[providerId]
     ? { color: BRAND_COLORS[providerId], width: size, height: size }
     : { width: size, height: size };

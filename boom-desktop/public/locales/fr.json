@@ -178,7 +178,20 @@
     "waitingForBrowser": "En attente de confirmation dans le navigateur…",
     "cancel": "Annuler",
     "keySaved": "Clé enregistrée",
-    "liveList": "En direct du fournisseur"
+    "liveList": "En direct du fournisseur",
+    "searchPlaceholder": "Rechercher un fournisseur…",
+    "configuredOf": "{configured} sur {total} configurés",
+    "configured": "Configuré",
+    "authentication": "Authentification",
+    "modelSettings": "Modèle et raisonnement",
+    "endpoint": "Point de terminaison",
+    "unsavedChanges": "Modifications non enregistrées",
+    "selectProvider": "Sélectionnez un fournisseur",
+    "selectProviderHint": "Choisissez un fournisseur dans la liste pour modifier ses identifiants, son modèle et son point de terminaison.",
+    "noMatches": "Aucun fournisseur ne correspond à votre recherche.",
+    "keyReplaceHint": "Une clé est enregistrée sur cet appareil. Saisissez-en une nouvelle pour la remplacer.",
+    "accountOf": "Compte {name}",
+    "signIn": "Se connecter"
   },
   "combos": {
     "intro": "Un combo est une chaîne de secours de paires fournisseur/modèle. Pour l'utiliser, définissez le nom du combo comme modèle d'un fournisseur (onglet Providers) ou d'un bot : chaque appel essaie alors les membres dans l'ordre (ou en rotation) en cas d'échec.",

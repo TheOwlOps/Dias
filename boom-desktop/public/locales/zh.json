@@ -178,7 +178,20 @@
     "waitingForBrowser": "等待浏览器确认…",
     "cancel": "取消",
     "keySaved": "已保存密钥",
-    "liveList": "来自服务商的实时列表"
+    "liveList": "来自服务商的实时列表",
+    "searchPlaceholder": "搜索提供商…",
+    "configuredOf": "已配置 {configured}/{total}",
+    "configured": "已配置",
+    "authentication": "身份验证",
+    "modelSettings": "模型与推理",
+    "endpoint": "端点",
+    "unsavedChanges": "未保存的更改",
+    "selectProvider": "选择一个提供商",
+    "selectProviderHint": "从列表中选择提供商，编辑其凭据、模型和端点。",
+    "noMatches": "没有与搜索匹配的提供商。",
+    "keyReplaceHint": "此设备已保存密钥。输入新密钥即可替换。",
+    "accountOf": "{name} 帐户",
+    "signIn": "登录"
   },
   "combos": {
     "intro": "组合是由多个 provider/model 组成的回退链。使用方法：将组合名称设置为某个提供商（Providers 页）或机器人的 model — 每次调用会按顺序（或轮换）尝试各成员，失败时自动切换。",

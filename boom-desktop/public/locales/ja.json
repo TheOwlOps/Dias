@@ -178,7 +178,20 @@
     "waitingForBrowser": "ブラウザでの確認を待っています…",
     "cancel": "キャンセル",
     "keySaved": "キー保存済み",
-    "liveList": "プロバイダーから取得"
+    "liveList": "プロバイダーから取得",
+    "searchPlaceholder": "プロバイダーを検索…",
+    "configuredOf": "{total} 件中 {configured} 件が設定済み",
+    "configured": "設定済み",
+    "authentication": "認証",
+    "modelSettings": "モデルと推論",
+    "endpoint": "エンドポイント",
+    "unsavedChanges": "未保存の変更",
+    "selectProvider": "プロバイダーを選択",
+    "selectProviderHint": "リストからプロバイダーを選ぶと、認証情報・モデル・エンドポイントを編集できます。",
+    "noMatches": "検索に一致するプロバイダーはありません。",
+    "keyReplaceHint": "このデバイスにキーが保存されています。新しいキーを入力すると置き換わります。",
+    "accountOf": "{name} アカウント",
+    "signIn": "サインイン"
   },
   "combos": {
     "intro": "コンボは provider/model のフォールバックチェーンです。使うには、プロバイダー（Providersタブ）またはボットのモデルにコンボ名を設定します。各呼び出しは順番に（またはローテーションで）メンバーを試し、失敗時に切り替えます。",

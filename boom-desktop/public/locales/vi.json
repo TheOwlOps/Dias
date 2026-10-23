@@ -178,7 +178,20 @@
     "waitingForBrowser": "Đang chờ xác nhận trên trình duyệt…",
     "cancel": "Hủy",
     "keySaved": "Đã lưu key",
-    "liveList": "Live từ provider"
+    "liveList": "Live từ provider",
+    "searchPlaceholder": "Tìm nhà cung cấp…",
+    "configuredOf": "{configured}/{total} đã cấu hình",
+    "configured": "Đã cấu hình",
+    "authentication": "Xác thực",
+    "modelSettings": "Model & mức suy luận",
+    "endpoint": "Endpoint",
+    "unsavedChanges": "Chưa lưu thay đổi",
+    "selectProvider": "Chọn một nhà cung cấp",
+    "selectProviderHint": "Chọn nhà cung cấp trong danh sách để sửa thông tin đăng nhập, model và endpoint.",
+    "noMatches": "Không có nhà cung cấp nào khớp với tìm kiếm.",
+    "keyReplaceHint": "Đã có key lưu trên thiết bị này. Nhập key mới để thay thế.",
+    "accountOf": "Tài khoản {name}",
+    "signIn": "Đăng nhập"
   },
   "combos": {
     "intro": "Combo là một chuỗi dự phòng gồm nhiều cặp provider/model. Để dùng, đặt tên combo làm model của một provider (mục Providers) hoặc của một bot — mỗi lần gọi sẽ thử lần lượt các thành viên theo thứ tự (hoặc xoay vòng) khi có thành viên lỗi.",

@@ -178,7 +178,20 @@
     "waitingForBrowser": "브라우저 확인을 기다리는 중…",
     "cancel": "취소",
     "keySaved": "키 저장됨",
-    "liveList": "제공업체 실시간 목록"
+    "liveList": "제공업체 실시간 목록",
+    "searchPlaceholder": "공급자 검색…",
+    "configuredOf": "{total}개 중 {configured}개 구성됨",
+    "configured": "구성됨",
+    "authentication": "인증",
+    "modelSettings": "모델 및 추론",
+    "endpoint": "엔드포인트",
+    "unsavedChanges": "저장되지 않은 변경 사항",
+    "selectProvider": "공급자 선택",
+    "selectProviderHint": "목록에서 공급자를 선택해 자격 증명, 모델, 엔드포인트를 편집하세요.",
+    "noMatches": "검색과 일치하는 공급자가 없습니다.",
+    "keyReplaceHint": "이 기기에 키가 저장되어 있습니다. 새 키를 입력하면 교체됩니다.",
+    "accountOf": "{name} 계정",
+    "signIn": "로그인"
   },
   "combos": {
     "intro": "콤보는 provider/model 쌍으로 이루어진 폴백 체인입니다. 사용하려면 제공자(Providers 탭)나 봇의 모델에 콤보 이름을 설정하세요. 각 호출은 순서대로(또는 순환하며) 멤버를 시도하고 실패 시 전환합니다.",

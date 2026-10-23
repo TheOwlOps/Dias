@@ -42,6 +42,7 @@ import { UsageCost } from "./UsageCost";
 import { ShortcutHint } from "./ShortcutHint";
 import ComboSettings from "./ComboSettings";
 import SettingsPage from "./SettingsPage";
+import { ProviderSettings } from "./ProviderSettings";
 import SkillList from "./SkillList";
 import ToolManager from "./ToolManager";
 import { useLanguage } from "../lib/language";
@@ -281,7 +282,10 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
         ))}
       </div>
       {tab === "providers" ? (
-        <SettingsPage section="providers" />
+        // Rendered directly, not via SettingsPage: that page caps its
+        // content at max-w-2xl for its standalone layout, which starves
+        // the master–detail provider console of width.
+        <ProviderSettings />
       ) : tab === "combos" ? (
         <ComboSettings />
       ) : (

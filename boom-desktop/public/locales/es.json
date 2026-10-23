@@ -178,7 +178,20 @@
     "waitingForBrowser": "Esperando confirmación en el navegador…",
     "cancel": "Cancelar",
     "keySaved": "Clave guardada",
-    "liveList": "En vivo desde el proveedor"
+    "liveList": "En vivo desde el proveedor",
+    "searchPlaceholder": "Buscar proveedores…",
+    "configuredOf": "{configured} de {total} configurados",
+    "configured": "Configurado",
+    "authentication": "Autenticación",
+    "modelSettings": "Modelo y razonamiento",
+    "endpoint": "Punto de conexión",
+    "unsavedChanges": "Cambios sin guardar",
+    "selectProvider": "Selecciona un proveedor",
+    "selectProviderHint": "Elige un proveedor de la lista para editar sus credenciales, modelo y punto de conexión.",
+    "noMatches": "Ningún proveedor coincide con tu búsqueda.",
+    "keyReplaceHint": "Hay una clave guardada en este dispositivo. Escribe una nueva para reemplazarla.",
+    "accountOf": "Cuenta de {name}",
+    "signIn": "Iniciar sesión"
   },
   "combos": {
     "intro": "Un combo es una cadena de respaldo de pares proveedor/modelo. Para usarlo, pon el nombre del combo como modelo de un proveedor (pestaña Providers) o de un bot: cada llamada probará los miembros en orden (o rotando) cuando uno falle.",
