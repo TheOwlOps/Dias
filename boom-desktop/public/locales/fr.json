@@ -947,7 +947,9 @@
     "rulesTitle": "Règles",
     "allowList": "Toujours autoriser (séparé par des virgules, * final = préfixe)",
     "askList": "Toujours demander d'abord, même pour les outils sûrs (séparé par des virgules)",
-    "saved": "Enregistré ✓"
+    "saved": "Enregistré ✓",
+    "promptHint": "Le bot attend votre approbation pour continuer",
+    "grantedHint": "Approuvé — dites au bot de continuer"
   },
   "browserView": {
     "title": "Navigateur du bot",

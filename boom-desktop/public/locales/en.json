@@ -947,7 +947,9 @@
     "rulesTitle": "Rules",
     "allowList": "Always allow (comma-separated, trailing * = prefix)",
     "askList": "Always ask first, even for safe tools (comma-separated)",
-    "saved": "Saved ✓"
+    "saved": "Saved ✓",
+    "promptHint": "The bot is waiting for your approval to continue",
+    "grantedHint": "Approved — tell the bot to continue and it will proceed"
   },
   "browserView": {
     "title": "Bot browser",

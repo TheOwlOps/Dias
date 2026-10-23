@@ -947,7 +947,9 @@
     "rulesTitle": "规则",
     "allowList": "始终允许（逗号分隔，末尾 * 表示前缀）",
     "askList": "始终先询问，包括安全工具（逗号分隔）",
-    "saved": "已保存 ✓"
+    "saved": "已保存 ✓",
+    "promptHint": "机器人正在等待您的批准以继续",
+    "grantedHint": "已批准 — 告诉机器人继续即可"
   },
   "browserView": {
     "title": "机器人浏览器",

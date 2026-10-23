@@ -1,5 +1,7 @@
-//! Approval-gate routes: the user reviews pending consequential tool
-//! calls and edits the Ask-first / Allow-always rule lists.
+//! Approval-gate routes: the user reviews and decides pending
+//! consequential tool calls (from the approval card in the chat).
+//! The rule lists are fixed at the built-in defaults — there is no
+//! rule-editing endpoint anymore.
 //!
 //! Backing store + gate logic: `crate::server::approvals`.
 
@@ -7,7 +9,7 @@ use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
 
-use super::super::approvals::{decide, save_rules, snapshot, ApprovalRules, DecideOutcome};
+use super::super::approvals::{decide, snapshot, DecideOutcome};
 use super::super::state::AppState;
 use super::super::{ApiError, JsonBody};
 
@@ -17,7 +19,7 @@ pub async fn list_approvals(State(_state): State<AppState>) -> Json<Value> {
 }
 
 /// `POST /api/approvals/decide` `{id, decision}` where decision is
-/// `allow_once` | `always` | `deny`.
+/// `allow_once` | `deny` (`always` is accepted and grants once).
 pub async fn decide_approval(
     State(_state): State<AppState>,
     JsonBody(body): JsonBody,
@@ -41,41 +43,9 @@ pub async fn decide_approval(
             "ok": true,
             "outcome": match outcome {
                 DecideOutcome::GrantedOnce => "granted_once",
-                DecideOutcome::GrantedAlways => "granted_always",
                 DecideOutcome::Denied => "denied",
                 DecideOutcome::NotFound => unreachable!(),
             },
         }))),
     }
-}
-
-/// `PUT /api/approvals/rules` — full replace of the rule lists.
-pub async fn replace_rules(
-    State(_state): State<AppState>,
-    JsonBody(body): JsonBody,
-) -> Result<Json<Value>, ApiError> {
-    let strings = |key: &str| -> Vec<String> {
-        body.get(key)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let rules = ApprovalRules {
-        enabled: body.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-        allow_always: strings("allow_always"),
-        ask_first: strings("ask_first"),
-    };
-    save_rules(&rules).map_err(|e| {
-        ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("cannot save rules: {e}"),
-        )
-    })?;
-    Ok(Json(json!({ "ok": true })))
 }

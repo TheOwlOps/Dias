@@ -947,7 +947,9 @@
     "rulesTitle": "Regeln",
     "allowList": "Immer erlauben (kommagetrennt, * am Ende = Präfix)",
     "askList": "Immer zuerst fragen, auch bei sicheren Tools (kommagetrennt)",
-    "saved": "Gespeichert ✓"
+    "saved": "Gespeichert ✓",
+    "promptHint": "Der Bot wartet auf Ihre Genehmigung, um fortzufahren",
+    "grantedHint": "Genehmigt — sagen Sie dem Bot, dass er fortfahren soll"
   },
   "browserView": {
     "title": "Bot-Browser",

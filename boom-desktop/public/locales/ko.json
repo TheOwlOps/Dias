@@ -947,7 +947,9 @@
     "rulesTitle": "규칙",
     "allowList": "항상 허용(쉼표로 구분, 끝의 *는 접두사)",
     "askList": "안전한 도구도 항상 먼저 묻기(쉼표로 구분)",
-    "saved": "저장됨 ✓"
+    "saved": "저장됨 ✓",
+    "promptHint": "봇이 계속 진행하려면 승인이 필요합니다",
+    "grantedHint": "승인됨 — 봇에게 계속하라고 알려주세요"
   },
   "browserView": {
     "title": "봇 브라우저",

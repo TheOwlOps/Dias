@@ -947,7 +947,9 @@
     "rulesTitle": "Reglas",
     "allowList": "Permitir siempre (separado por comas, * al final = prefijo)",
     "askList": "Preguntar siempre primero, incluso herramientas seguras (separado por comas)",
-    "saved": "Guardado ✓"
+    "saved": "Guardado ✓",
+    "promptHint": "El bot está esperando tu aprobación para continuar",
+    "grantedHint": "Aprobado: dile al bot que continúe"
   },
   "browserView": {
     "title": "Navegador del bot",

@@ -559,7 +559,6 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         // approval gate (Ask-first / Allow rules for consequential tools)
         .route("/api/approvals", get(routes::approvals::list_approvals))
         .route("/api/approvals/decide", post(routes::approvals::decide_approval))
-        .route("/api/approvals/rules", axum::routing::put(routes::approvals::replace_rules))
         // bot browser: live view (SSE), viewer input/control, pool
         // status, saved-login vault (Bot Browser v2)
         .route("/api/browser/view", get(routes::browser::view_stream))

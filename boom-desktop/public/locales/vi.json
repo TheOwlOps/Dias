@@ -947,7 +947,9 @@
     "rulesTitle": "Luật",
     "allowList": "Luôn cho phép (phân cách bằng dấu phẩy, * ở cuối = theo tiền tố)",
     "askList": "Luôn hỏi trước, kể cả tool an toàn (phân cách bằng dấu phẩy)",
-    "saved": "Đã lưu ✓"
+    "saved": "Đã lưu ✓",
+    "promptHint": "Bot đang chờ anh duyệt để chạy tiếp",
+    "grantedHint": "Đã duyệt — nhắn bot tiếp tục là nó chạy tiếp"
   },
   "browserView": {
     "title": "Trình duyệt của bot",

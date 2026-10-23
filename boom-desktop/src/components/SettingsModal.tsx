@@ -9,7 +9,6 @@
  * Sections:
  *   - Appearance / Notifications / About: SettingsPage
  *   - Plugins (Providers + Tools): ToolManager
- *   - Approvals: ApprovalsPanel
  *   - Usage: UsageCost
  *   - Browser logins: BrowserLoginsSettings
  */

@@ -8,12 +8,16 @@
 //! are blocked until the user approves — the block is recorded as a
 //! pending request the UI/API can decide:
 //!   * `allow_once` → a one-shot grant for that tool, valid 10 minutes.
-//!   * `always`     → the tool joins the persisted allow list.
 //!   * `deny`       → the request is dropped.
-//! Rules persist at `$BOOM_HOME/approvals.json`:
-//! `{ "enabled": bool, "allow_always": [..], "ask_first": [..] }`.
-//! `ask_first` forces the gate even for otherwise-safe tools. Rule
-//! entries are exact tool names or prefix patterns ending in `*`.
+//!
+//! The gate's rules are FIXED at the built-in defaults (gate on, no
+//! allow/ask lists): the Settings → Approvals page and its rule
+//! editing were removed (Son's order, 2026-10-23 — "leave it at the
+//! default and ask me in the chat"), so pending requests are decided
+//! from the approval card rendered in the chat itself. The rule
+//! machinery below (`ApprovalRules`, `gate_check_at`) stays as the
+//! tested evaluation core; the live policy path always evaluates the
+//! defaults.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -101,8 +105,10 @@ pub fn load_rules_at(path: &std::path::Path) -> ApprovalRules {
         .unwrap_or_default()
 }
 
+/// The live gate's rules: fixed at the built-in defaults (see the
+/// module doc). Kept as a function so call sites read naturally.
 pub fn load_rules() -> ApprovalRules {
-    load_rules_at(&rules_path())
+    ApprovalRules::default()
 }
 
 pub fn save_rules_at(path: &std::path::Path, rules: &ApprovalRules) -> std::io::Result<()> {
@@ -166,9 +172,9 @@ fn args_digest(args: &Value) -> String {
     format!("{short} (#{:x})", h.finish() & 0xffff)
 }
 
-/// The gate itself. `Ok(())` = the call may proceed.
-pub fn gate_check_at(path: &std::path::Path, tool: &str, args: &Value) -> Result<(), String> {
-    let rules = load_rules_at(path);
+/// The gate itself, against an explicit rule set (the tested core).
+/// `Ok(())` = the call may proceed.
+pub fn gate_check_with_rules(rules: &ApprovalRules, tool: &str, args: &Value) -> Result<(), String> {
     if !rules.enabled {
         return Ok(());
     }
@@ -215,13 +221,24 @@ pub fn gate_check_at(path: &std::path::Path, tool: &str, args: &Value) -> Result
     Err(blocked_message(tool, &id))
 }
 
+/// Gate check against the rules persisted at `path` (test entry
+/// point; the live policy uses [`gate_check`]).
+pub fn gate_check_at(path: &std::path::Path, tool: &str, args: &Value) -> Result<(), String> {
+    gate_check_with_rules(&load_rules_at(path), tool, args)
+}
+
+/// The live gate check: fixed default rules.
+pub fn gate_check(tool: &str, args: &Value) -> Result<(), String> {
+    gate_check_with_rules(&load_rules(), tool, args)
+}
+
 fn blocked_message(tool: &str, id: &str) -> String {
     format!(
         "approval required: tool '{tool}' is blocked pending the user's approval \
          (request {id}, expires in {} minutes). Do NOT retry it. Tell the user in one \
          short sentence what you were about to do and ask them to approve request \
-         {id} (Allow once / Always allow / Deny) in Settings → Approvals, then continue \
-         with anything else that does not need this tool.",
+         {id} with the approval card shown in this chat (Allow once / Deny), then \
+         continue with anything else that does not need this tool.",
         APPROVAL_WINDOW_SECS / 60
     )
 }
@@ -232,7 +249,7 @@ pub struct ApprovalGatePolicy;
 #[async_trait]
 impl ToolPolicy for ApprovalGatePolicy {
     async fn check(&self, call: &ToolCall) -> Result<(), String> {
-        gate_check_at(&rules_path(), &call.name, &call.arguments)
+        gate_check(&call.name, &call.arguments)
     }
 }
 
@@ -269,7 +286,6 @@ pub fn snapshot() -> Value {
 
 pub enum DecideOutcome {
     GrantedOnce,
-    GrantedAlways,
     Denied,
     NotFound,
 }
@@ -283,21 +299,15 @@ pub fn decide(id: &str, decision: &str) -> DecideOutcome {
     };
     let pending = st.pending.remove(pos);
     match decision {
-        "allow_once" => {
+        // "always" is accepted for compatibility but can no longer
+        // persist a rule — the rule lists are fixed — so it grants
+        // exactly like allow_once.
+        "allow_once" | "always" => {
             st.grants.push(Grant {
                 tool: pending.tool,
                 expires_at: now + APPROVAL_WINDOW_SECS,
             });
             DecideOutcome::GrantedOnce
-        }
-        "always" => {
-            drop(st);
-            let mut rules = load_rules();
-            if !rules.allow_always.iter().any(|r| r == &pending.tool) {
-                rules.allow_always.push(pending.tool);
-                let _ = save_rules(&rules);
-            }
-            DecideOutcome::GrantedAlways
         }
         _ => DecideOutcome::Denied,
     }

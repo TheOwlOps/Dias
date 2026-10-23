@@ -885,3 +885,18 @@
   border: 1px solid var(--border);
   object-fit: cover;
 }
+
+/* In-chat approval card (gate decisions live in the chat, not Settings) */
+.approval-prompt { padding: 8px 16px 0; display: flex; flex-direction: column; gap: 8px; }
+.approval-prompt-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08); border-radius: 12px; padding: 10px 12px; }
+.approval-prompt-icon { color: #f59e0b; flex: none; margin-top: 2px; }
+.approval-prompt-body { flex: 1; min-width: 0; }
+.approval-prompt-title { font-size: 13px; font-weight: 600; }
+.approval-prompt-tool { font-family: ui-monospace, monospace; }
+.approval-prompt-hint { font-size: 12px; opacity: 0.75; margin-top: 1px; }
+.approval-prompt-args { font-family: ui-monospace, monospace; font-size: 11px; opacity: 0.6; margin-top: 4px; overflow-wrap: anywhere; }
+.approval-prompt-exp { font-size: 11px; opacity: 0.6; margin-top: 2px; }
+.approval-prompt-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.approval-prompt-allow { background: #f59e0b; color: #111; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.approval-prompt-deny { background: transparent; color: inherit; border: 1px solid rgba(127, 127, 127, 0.4); border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+.approval-prompt-granted { font-size: 12px; color: #34d399; padding: 2px 4px; }

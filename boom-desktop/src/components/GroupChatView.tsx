@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
 import { BrowserViewPanel } from "./BrowserViewPanel";
+import { ApprovalPrompt } from "./ApprovalPrompt";
 import { getBrowserStatus } from "../lib/api";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
@@ -1158,6 +1159,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       )}
 
       {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
+      <ApprovalPrompt />
+
       <div className="tc-composer-wrap">
         {audienceHint && (
           <div className="group-audience-hint" role="status">
