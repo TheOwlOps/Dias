@@ -376,10 +376,16 @@ pub async fn chat(
         Ok(Sse::new(stream).into_response())
     } else {
         let run = state.harness.run_turn(req);
-        let result = match &factory_ctx {
-            Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx.clone(), run).await,
-            None => run.await,
-        };
+        let result = crate::harness::cancel::scope_turn(
+            &format!("chat:{session_id}"),
+            async {
+                match &factory_ctx {
+                    Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx.clone(), run).await,
+                    None => run.await,
+                }
+            },
+        )
+        .await;
         let result = result.map_err(|e| match e {
             TurnError::NotConfigured => ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -424,6 +430,9 @@ pub async fn chat(
 // ---------------------------------------------------------------------------
 
 struct ChatSseStream {
+    cancel_key: String,
+    cancel_signal: std::sync::Arc<crate::harness::cancel::CancelSignal>,
+    cancel_created: bool,
     started: bool,
     finished: bool,
     turn: Option<crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>>,
@@ -475,7 +484,18 @@ impl ChatSseStream {
                 as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>,
             None => turn,
         };
+        // Cancellable scope (desktop Stop button): register this
+        // session's signal for POST /api/turns/cancel and scope it
+        // around the turn the same way; ::poll_next unregisters when
+        // the turn lands (Drop covers an abandoned stream).
+        let cancel_key = format!("chat:{session_id}");
+        let (cancel_signal, cancel_created) = crate::harness::cancel::register(&cancel_key);
+        let turn = Box::pin(crate::harness::cancel::TURN_CANCEL.scope(cancel_signal.clone(), turn))
+            as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
         Self {
+            cancel_key,
+            cancel_signal,
+            cancel_created,
             started: false,
             finished: false,
             turn: Some(turn),
@@ -492,6 +512,17 @@ impl ChatSseStream {
     fn drain_phases(&mut self) {
         while let Ok(phase) = self.phases.try_recv() {
             self.events.push_back(Ok(phase_event(&phase)));
+        }
+    }
+}
+
+impl Drop for ChatSseStream {
+    /// An abandoned stream (client gone mid-turn) must not leave its
+    /// cancel registration behind: a stale signal — possibly already
+    /// cancelled — would instantly abort the session's next turn.
+    fn drop(&mut self) {
+        if self.cancel_created {
+            crate::harness::cancel::finish(&self.cancel_key, &self.cancel_signal);
         }
     }
 }
@@ -525,6 +556,12 @@ impl Stream for ChatSseStream {
                 Some(turn) => match turn.as_mut().poll(cx) {
                     Poll::Ready(result) => {
                         this.turn = None;
+                        if this.cancel_created {
+                            crate::harness::cancel::finish(
+                                &this.cancel_key,
+                                &this.cancel_signal,
+                            );
+                        }
                         // Drain final phases (e.g. `done`) BEFORE queueing
                         // `message`/`done`, so the timeline stays ordered.
                         this.drain_phases();
@@ -532,11 +569,17 @@ impl Stream for ChatSseStream {
                             Ok(r) => {
                                 // Persist the assistant reply so the
                                 // next turn sees it in its history block.
-                                this.storage.append_session_message(
-                                    &this.session_id,
-                                    "assistant",
-                                    &r.reply,
-                                );
+                                // A turn stopped before producing
+                                // anything leaves no phantom empty reply.
+                                let stopped_empty = r.errors.contains_key("cancelled")
+                                    && r.reply.trim().is_empty();
+                                if !stopped_empty {
+                                    this.storage.append_session_message(
+                                        &this.session_id,
+                                        "assistant",
+                                        &r.reply,
+                                    );
+                                }
                                 let used = if r.strategy.is_empty() {
                                     this.strategy.clone()
                                 } else {

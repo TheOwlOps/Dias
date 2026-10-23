@@ -13,6 +13,7 @@
 //! 2026-10-21: it was never wired into the runtime — every turn has
 //! always run through [`react`] via the wiring layer.)
 
+pub mod cancel;
 pub mod council;
 pub mod react;
 pub mod subagent;

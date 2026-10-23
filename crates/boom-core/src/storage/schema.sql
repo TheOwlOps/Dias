@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS bot_groups (
 );
 
 -- Persisted message log for bot groups (incoming messages and bot replies).
--- The last five columns are the per-message turn trace (persist-design §2):
+-- The trace columns are the per-message turn trace (persist-design §2);
+-- `reply_to_id` links a threaded reply to its parent message:
 -- `plan_json` is a JSON array of {text, status} steps (NULL when the turn
 -- had no plan), `thought`/`narration` are the persisted reasoning /
 -- pre-tool narration tails, `is_synthesis` marks the chief's synthesis
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS bot_group_messages (
     narration    TEXT,
     is_synthesis INTEGER NOT NULL DEFAULT 0,
     dm_id        TEXT,
+    reply_to_id  TEXT,
     FOREIGN KEY (group_id) REFERENCES bot_groups(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_bot_group_messages_group

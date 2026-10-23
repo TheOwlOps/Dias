@@ -107,7 +107,8 @@
     "ph3": "Dịch, tóm tắt, sáng tạo…",
     "ph4": "Thử tạo bot mẫu từ sidebar…",
     "noProvider": "Chưa cấu hình provider — mở Settings → Providers để kết nối",
-    "planBlockedCount": "{count} bị chặn"
+    "planBlockedCount": "{count} bị chặn",
+    "stop": "Dừng"
   },
   "common": {
     "cancel": "Hủy",
@@ -454,7 +455,9 @@
     "audienceFanout": "Đang gửi với tư cách bot — mọi thành viên khác sẽ trả lời",
     "audienceIgnoredMentions": "Khi gửi với tư cách bot, phần nhắc tên sẽ bị bỏ qua.",
     "mentionResultsCount": "{count} gợi ý",
-    "mentionNoResults": "Không có bot nào khớp."
+    "mentionNoResults": "Không có bot nào khớp.",
+    "thread": "Luồng",
+    "backToGroup": "Quay lại nhóm"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",

@@ -237,6 +237,7 @@ fn api_meta_to_store_meta(meta: &ApiGroupMessageMeta) -> crate::storage::GroupMe
         narration: meta.narration.clone(),
         synthesis: meta.synthesis,
         dm_id: meta.dm_id.clone(),
+        reply_to_id: meta.reply_to_id.clone(),
     }
 }
 
@@ -256,6 +257,7 @@ fn store_meta_to_api(meta: &crate::storage::GroupMessageMeta) -> ApiGroupMessage
         narration: meta.narration.clone(),
         synthesis: meta.synthesis,
         dm_id: meta.dm_id.clone(),
+        reply_to_id: meta.reply_to_id.clone(),
     }
 }
 

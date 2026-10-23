@@ -61,6 +61,10 @@ pub struct GroupMessageMeta {
     /// The `bot_dms` row id; only on `__dm__` handoff marker messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_id: Option<String>,
+    /// The message this one replies to (threading); set on the user's
+    /// threaded message and on bot replies that belong to a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_id: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -114,6 +118,7 @@ impl GroupMessageMeta {
             narration: non_empty(self.narration.clone()),
             synthesis: self.synthesis,
             dm_id: non_empty(self.dm_id.clone()),
+            reply_to_id: non_empty(self.reply_to_id.clone()),
         }
     }
 
@@ -124,6 +129,7 @@ impl GroupMessageMeta {
             && self.narration.is_none()
             && !self.synthesis
             && self.dm_id.is_none()
+            && self.reply_to_id.is_none()
     }
 }
 
@@ -265,6 +271,7 @@ impl<'a> BotGroupStore<'a> {
                     None
                 }
             });
+        let reply_to_id = non_empty(row.get::<_, Option<String>>(11)?);
         Ok(GroupMessageRecord {
             message: BotGroupMessage {
                 id: row.get(0)?,
@@ -279,6 +286,7 @@ impl<'a> BotGroupStore<'a> {
                 narration: narration.clone(),
                 synthesis,
                 dm_id: dm_id.clone(),
+                reply_to_id: reply_to_id.clone(),
             },
             meta: GroupMessageMeta {
                 plan,
@@ -286,6 +294,7 @@ impl<'a> BotGroupStore<'a> {
                 narration,
                 synthesis,
                 dm_id,
+                reply_to_id,
             },
         })
     }
@@ -531,8 +540,8 @@ impl<'a> BotGroupStore<'a> {
             match conn.execute(
                 "INSERT INTO bot_group_messages
                  (id, group_id, bot_id, bot_name, text, created_at,
-                  plan_json, thought, narration, is_synthesis, dm_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  plan_json, thought, narration, is_synthesis, dm_id, reply_to_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     id,
                     group_id,
@@ -545,6 +554,7 @@ impl<'a> BotGroupStore<'a> {
                     meta.narration,
                     meta.synthesis as i64,
                     meta.dm_id,
+                    meta.reply_to_id,
                 ],
             ) {
                 Ok(_) => {
@@ -562,6 +572,7 @@ impl<'a> BotGroupStore<'a> {
                             narration: meta.narration.clone(),
                             synthesis: meta.synthesis,
                             dm_id: meta.dm_id.clone(),
+                            reply_to_id: meta.reply_to_id.clone(),
                         },
                         meta: meta.clone(),
                     })
@@ -594,7 +605,7 @@ impl<'a> BotGroupStore<'a> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT id, group_id, bot_id, bot_name, text, created_at,
-                    plan_json, thought, narration, is_synthesis, dm_id
+                    plan_json, thought, narration, is_synthesis, dm_id, reply_to_id
              FROM bot_group_messages WHERE group_id = ?1
              ORDER BY created_at ASC, id ASC",
         )?;
@@ -1150,6 +1161,7 @@ mod tests {
             narration: Some("Đoạn mở đầu trước tool 1\n\nĐoạn trước tool 2".to_string()),
             synthesis: true,
             dm_id: None,
+            reply_to_id: None,
         };
         let written = store
             .add_message_with_meta(&g.id, "b1", "Chief", "Câu tổng hợp", &meta)
@@ -1234,6 +1246,7 @@ mod tests {
             narration: Some("   ".to_string()),
             synthesis: false,
             dm_id: Some(String::new()),
+            reply_to_id: None,
         };
         store
             .add_message_with_meta(&g.id, "b1", "Bot One", "reply", &meta)
@@ -1267,6 +1280,7 @@ mod tests {
             narration: Some("n".to_string()),
             synthesis: true,
             dm_id: Some("bdm_x".to_string()),
+            reply_to_id: None,
         };
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&meta).expect("ser full")).expect("parse");
@@ -1343,6 +1357,7 @@ mod tests {
             narration: None,
             synthesis: true,
             dm_id: None,
+            reply_to_id: None,
         };
         store
             .add_message_with_meta("g_old", "b1", "Bot One", "sau migration", &meta)

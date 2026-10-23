@@ -893,6 +893,32 @@ export async function postChat(req: ChatRequest, onStatus?: (s: ChatStatus) => v
   return parseChatReply(body);
 }
 
+/**
+ * Ask the running turn of a conversation to stop (the composer's
+ * Stop button). The server ends the turn at its next step boundary —
+ * immediately while it is generating. Resolves false when nothing is
+ * running under the given ids. Never throws: a failed cancel just
+ * leaves the turn running.
+ */
+export async function cancelTurn(ids: {
+  bot_id?: string;
+  group_id?: string;
+  session_id?: string;
+}): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/api/turns/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ids),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { cancelled?: unknown };
+    return body.cancelled === true;
+  } catch {
+    return false;
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Interactive report pages (bot-created HTML artifacts)               */
 /* ------------------------------------------------------------------ */

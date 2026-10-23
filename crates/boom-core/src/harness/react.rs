@@ -401,6 +401,20 @@ impl ReActLoop {
         let mut broke = false;
 
         for _ in 0..max_turns {
+            // User stop (desktop Stop button): end the turn at the
+            // step boundary — a running tool is never killed
+            // mid-flight, but no further step starts. Whatever the
+            // trace already holds is the answer.
+            if crate::harness::cancel::is_cancelled() {
+                final_text = trace
+                    .last()
+                    .and_then(|s| s.observation.clone())
+                    .unwrap_or_default();
+                stop_reason = "cancelled".to_string();
+                broke = true;
+                break;
+            }
+
             // Spend ceiling: stop spending, keep the last observation.
             if let Some(budget) = self.shared.config.token_budget {
                 if self.ledger.budget_exceeded(budget) {
@@ -422,16 +436,29 @@ impl ReActLoop {
             compact_stale_tool_outputs(&mut self.messages);
             // Real phase: the model is now reasoning / deciding the next step.
             emit_phase(&self.shared.config.progress, TurnPhase::new("reasoning"));
-            let resp: LlmResponse = self
-                .shared
-                .llm
-                .stream_with_tools(
+            let resp: LlmResponse = match crate::harness::cancel::await_cancellable(
+                self.shared.llm.stream_with_tools(
                     &self.messages,
                     &schemas,
                     self.shared.config.progress.as_ref(),
-                )
-                .await
-                .map_err(|e| AgentError::Llm(e.to_string()))?;
+                ),
+            )
+            .await
+            {
+                Some(r) => r.map_err(|e| AgentError::Llm(e.to_string()))?,
+                None => {
+                    // Stopped mid-generation: the partial stream is
+                    // dropped; the trace's last observation stands
+                    // as the (possibly empty) answer.
+                    final_text = trace
+                        .last()
+                        .and_then(|s| s.observation.clone())
+                        .unwrap_or_default();
+                    stop_reason = "cancelled".to_string();
+                    broke = true;
+                    break;
+                }
+            };
 
             if let Some(usage) = &resp.usage {
                 self.ledger.record(usage.input_tokens, usage.output_tokens);
@@ -622,7 +649,11 @@ impl ReActLoop {
         emit_phase(&self.shared.config.progress, TurnPhase::new("done"));
         Ok(TurnResult {
             success: error.is_none(),
-            final_answer: if final_text.is_empty() { "No response.".to_string() } else { final_text },
+            final_answer: if final_text.is_empty() && stop_reason != "cancelled" {
+                "No response.".to_string()
+            } else {
+                final_text
+            },
             steps: trace,
             input_tokens: self.ledger.input_tokens,
             output_tokens: self.ledger.output_tokens,
@@ -1493,6 +1524,7 @@ async fn run_subagent_turn(
 /// around the detached run.
 #[derive(Clone)]
 struct CapturedContexts {
+    cancel: Option<Arc<crate::harness::cancel::CancelSignal>>,
     plan: Option<crate::tools::plan::PlanContext>,
     research: Option<Arc<crate::tools::research::ResearchLlmFactory>>,
     bot_factory: Option<crate::groups::bot_factory::BotFactoryContext>,
@@ -1505,6 +1537,7 @@ impl CapturedContexts {
     /// exactly like a turn that never had them.
     fn capture() -> Self {
         Self {
+            cancel: crate::harness::cancel::current(),
             plan: crate::tools::plan::PLAN_CONTEXT
                 .try_with(|c| c.clone())
                 .ok(),
@@ -1527,6 +1560,9 @@ impl CapturedContexts {
         let mut boxed: std::pin::Pin<
             Box<dyn std::future::Future<Output = F::Output> + Send>,
         > = Box::pin(fut);
+        if let Some(sig) = self.cancel {
+            boxed = Box::pin(crate::harness::cancel::TURN_CANCEL.scope(sig, boxed));
+        }
         if let Some(ctx) = self.plan {
             boxed = Box::pin(crate::tools::plan::PLAN_CONTEXT.scope(ctx, boxed));
         }

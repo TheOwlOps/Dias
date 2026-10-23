@@ -107,7 +107,8 @@
     "ph3": "Translate, summarize, create…",
     "ph4": "Try a starter bot from the sidebar…",
     "noProvider": "No provider configured — open Settings → Providers to connect",
-    "planBlockedCount": "{count} blocked"
+    "planBlockedCount": "{count} blocked",
+    "stop": "Stop"
   },
   "common": {
     "cancel": "Cancel",
@@ -454,7 +455,9 @@
     "audienceFanout": "Sending as a bot — every other member will reply",
     "audienceIgnoredMentions": "Mentions are ignored when sending as a bot.",
     "mentionResultsCount": "{count} suggestions",
-    "mentionNoResults": "No bots match."
+    "mentionNoResults": "No bots match.",
+    "thread": "Thread",
+    "backToGroup": "Back to group"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Add attachment or change model",

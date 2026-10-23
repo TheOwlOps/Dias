@@ -67,6 +67,8 @@ export interface GroupMessage {
   synthesis?: boolean;
   /** DM conversation id, present only on DM-handoff messages. */
   dm_id?: string;
+  /** The message this one replies to (threading), when threaded. */
+  reply_to_id?: string;
 }
 
 /** One emoji reaction aggregate on a group message. */
@@ -231,6 +233,7 @@ export function parseGroupMessage(v: unknown): GroupMessage {
     narration: optNonEmptyString(v.narration),
     synthesis: v.synthesis === true ? true : undefined,
     dm_id: optNonEmptyString(v.dm_id),
+    reply_to_id: optNonEmptyString(v.reply_to_id),
   };
 }
 
@@ -439,10 +442,12 @@ export async function apiMessageGroupStream(
   fromBotId: string | undefined,
   onStatus: (s: GroupStreamStatus) => void,
   images?: { mime: string; data_base64: string }[],
+  replyToId?: string,
 ): Promise<GroupMessageResult> {
   const payload: Record<string, unknown> = { text };
   if (fromBotId) payload.from_bot_id = fromBotId;
   if (images && images.length > 0) payload.images = images;
+  if (replyToId) payload.reply_to_id = replyToId;
   const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },

@@ -703,10 +703,33 @@ impl WiredHarness {
         // uses: tokens (and reasoning) flow to the UI as TurnPhase
         // events on the request's progress channel.
         use crate::harness::types::LlmClient as _;
-        let resp = adapter
-            .stream_with_tools(&messages, &[], req.progress.as_ref())
-            .await
-            .map_err(|e| sstate::TurnError::Failed(format!("chitchat turn failed: {e}")))?;
+        let resp = match crate::harness::cancel::await_cancellable(
+            adapter.stream_with_tools(&messages, &[], req.progress.as_ref()),
+        )
+        .await
+        {
+            Some(r) => r.map_err(|e| {
+                sstate::TurnError::Failed(format!("chitchat turn failed: {e}"))
+            })?,
+            None => {
+                // Stopped mid-generation: no reply text, flagged in
+                // errors so the route/UI can settle as "stopped"
+                // instead of showing an empty answer.
+                let mut errors = Map::new();
+                errors.insert(
+                    "cancelled".to_string(),
+                    serde_json::Value::Bool(true),
+                );
+                return Ok((
+                    sstate::TurnResult {
+                        reply: String::new(),
+                        strategy: "chitchat".to_string(),
+                        errors,
+                    },
+                    None,
+                ));
+            }
+        };
         Ok((
             sstate::TurnResult {
                 reply: resp.content.trim().to_string(),
@@ -880,11 +903,20 @@ impl WiredHarness {
             crate::server::digests::record_turn_digest(&digest);
         }
         match outcome {
-            Ok(turn) => Ok(sstate::TurnResult {
-                reply: turn.final_answer,
-                strategy: "react".to_string(),
-                errors: Map::new(),
-            }),
+            Ok(turn) => {
+                let mut errors = Map::new();
+                if turn.stop_reason == "cancelled" {
+                    errors.insert(
+                        "cancelled".to_string(),
+                        serde_json::Value::Bool(true),
+                    );
+                }
+                Ok(sstate::TurnResult {
+                    reply: turn.final_answer,
+                    strategy: "react".to_string(),
+                    errors,
+                })
+            }
             Err(e) => Err(sstate::TurnError::Failed(e.to_string())),
         }
     }

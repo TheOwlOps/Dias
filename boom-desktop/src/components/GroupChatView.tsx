@@ -13,8 +13,11 @@ import {
   AtSign,
   Crown,
   ImagePlus,
+  ArrowLeft,
   MessageSquareReply,
   MessagesSquare,
+  Reply,
+  Square,
   Monitor,
   PanelRight,
   RefreshCw,
@@ -28,7 +31,7 @@ import {
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
 import { BrowserViewPanel } from "./BrowserViewPanel";
-import { getBrowserStatus } from "../lib/api";
+import { getBrowserStatus, cancelTurn } from "../lib/api";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
 import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
@@ -203,7 +206,49 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string; done: boolean }[]
   >([]);
   // Reply/quote target.
-  const [replyTo, setReplyTo] = useState<{ botName: string; text: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id: string; botName: string; text: string } | null>(null);
+  // Thread view (Grok Bot): when set, the stream shows only the root
+  // message and everything chained under it via reply_to_id.
+  const [threadRootId, setThreadRootId] = useState<string | null>(null);
+  const messageById = useMemo(
+    () => new Map(messages.map((m) => [m.id, m])),
+    [messages],
+  );
+  const threadIds = useMemo(() => {
+    if (!threadRootId) return null;
+    const ids = new Set<string>([threadRootId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const m of messages) {
+        if (m.reply_to_id && ids.has(m.reply_to_id) && !ids.has(m.id)) {
+          ids.add(m.id);
+          grew = true;
+        }
+      }
+    }
+    return ids;
+  }, [messages, threadRootId]);
+  const visibleMessages = threadIds
+    ? messages.filter((m) => threadIds.has(m.id))
+    : messages;
+  const threadRoot = threadRootId ? messageById.get(threadRootId) : undefined;
+  const rootOf = useCallback(
+    (m: GroupMessage): string => {
+      let cur = m;
+      const seen = new Set<string>();
+      while (
+        cur.reply_to_id &&
+        messageById.has(cur.reply_to_id) &&
+        !seen.has(cur.id)
+      ) {
+        seen.add(cur.id);
+        cur = messageById.get(cur.reply_to_id)!;
+      }
+      return cur.id;
+    },
+    [messageById],
+  );
 
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -345,9 +390,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     setReplyingNames(mentioned.map((m) => m.name));
     // Reply/quote: prefix the quoted message as a markdown blockquote so
     // it persists in the log and the bots see the context.
-    const fullText = replyTo
-      ? `> ${replyTo.botName}: ${replyTo.text.replace(/\n/g, " ").slice(0, 200)}\n${text}`
-      : text;
+    // Threading is structured now: the message carries reply_to_id
+    // and the server gives the bots the parent context + renders the
+    // quote chip — the old quote-prefix inside the text is gone.
+    const fullText = text;
+    const sendReplyToId = replyTo?.id ?? threadRootId ?? undefined;
     const nowIso = new Date().toISOString();
     const userEntry: GroupMessage = {
       id: uid(),
@@ -356,6 +403,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       text: fullText,
       created_at: nowIso,
       reactions: [],
+      reply_to_id: sendReplyToId,
       images:
         sentAttachments.length > 0 ? sentAttachments.map((a) => a.dataUrl) : undefined,
     };
@@ -457,6 +505,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               data_base64: a.dataUrl.split(",")[1] ?? "",
             }))
           : undefined,
+        sendReplyToId,
       );
       if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
       setStreamBots([]);
@@ -537,7 +586,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       setSending(false);
       setReplyingNames([]);
     }
-  }, [input, sending, groupId, fromBotId, botById, members, replyTo, autoresize, onChanged, t, clearDraft, attachments]);
+  }, [input, sending, groupId, fromBotId, botById, members, replyTo, threadRootId, autoresize, onChanged, t, clearDraft, attachments]);
 
   // `/` global shortcut → focus the composer (via boom:focus-composer).
   useEffect(() => {
@@ -723,8 +772,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     [groupId],
   );
 
-  const startReply = useCallback((botName: string, text: string) => {
-    setReplyTo({ botName, text });
+  const startReply = useCallback((id: string, botName: string, text: string) => {
+    setReplyTo({ id, botName, text });
     inputRef.current?.focus();
   }, []);
 
@@ -885,6 +934,24 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         <div className="group-conversation">
       {/* Messages. */}
       <div className="chat-messages tc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")}>
+        {threadRootId && (
+          <div className="tc-thread-bar">
+            <button
+              type="button"
+              className="tc-thread-back"
+              onClick={() => setThreadRootId(null)}
+            >
+              <ArrowLeft size={13} aria-hidden="true" />
+              {t("group.backToGroup")}
+            </button>
+            <span className="tc-thread-title">
+              {t("group.thread")}
+              {threadRoot
+                ? ` · ${threadRoot.bot_id === "" ? t("group.you") : threadRoot.bot_name}`
+                : ""}
+            </span>
+          </div>
+        )}
         {loading && (
           <div role="status" aria-busy="true" aria-label={t("group.loadingMessages")}>
             {[0, 1, 2].map((i) => (
@@ -929,7 +996,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           />
         )}
 
-        {!loading && !error && messages.map((m) => {
+        {!loading && !error && visibleMessages.map((m) => {
           // DM handoff events render as a collapsed card, not a chat
           // bubble. Discriminator: the persisted `dm_id` field, or the
           // legacy "__dm__" marker row (persist-design §5). The card is
@@ -978,7 +1045,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   className="msg-action-btn"
                   title={t("group.replyToNamed", { name: targetName })}
                   aria-label={t("group.replyToNamed", { name: targetName })}
-                  onClick={() => startReply(isYou ? t("group.you") : m.bot_name, m.text)}
+                  onClick={() => startReply(m.id, isYou ? t("group.you") : m.bot_name, m.text)}
                 >
                   <MessageSquareReply size={13} />
                 </button>
@@ -1034,6 +1101,25 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     {!isYou && (m.plan?.length || m.thought || m.narration) ? (
                       <GroupMessageStreamExtras message={m} />
                     ) : null}
+                    {m.reply_to_id && messageById.has(m.reply_to_id) && (
+                      <button
+                        type="button"
+                        className="tc-reply-chip"
+                        onClick={() => setThreadRootId(rootOf(m))}
+                      >
+                        <Reply size={11} aria-hidden="true" />
+                        <span>
+                          {messageById.get(m.reply_to_id)!.bot_id === ""
+                            ? t("group.you")
+                            : messageById.get(m.reply_to_id)!.bot_name}
+                          :{" "}
+                          {messageById
+                            .get(m.reply_to_id)!
+                            .text.replace(/\n/g, " ")
+                            .slice(0, 80)}
+                        </span>
+                      </button>
+                    )}
                     <GroupMessageBody text={m.text} members={members} markdown={!isYou} />
                     {m.images && m.images.length > 0 && (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1305,9 +1391,21 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             />
           )}
         </div>
-        <button type="submit" className="tc-send" disabled={!canSend} aria-label={t("group.sendMessage")}>
-          <SendHorizonal size={18} />
-        </button>
+        {sending ? (
+          <button
+            type="button"
+            className="tc-send tc-stop"
+            onClick={() => void cancelTurn({ group_id: groupId })}
+            aria-label={t("chat.stop")}
+            title={t("chat.stop")}
+          >
+            <Square size={14} aria-hidden="true" />
+          </button>
+        ) : (
+          <button type="submit" className="tc-send" disabled={!canSend} aria-label={t("group.sendMessage")}>
+            <SendHorizonal size={18} />
+          </button>
+        )}
       </form>
       </div>
 

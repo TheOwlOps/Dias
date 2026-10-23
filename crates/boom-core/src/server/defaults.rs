@@ -744,6 +744,7 @@ impl Storage for MemoryStorage {
             narration: None,
             synthesis: false,
             dm_id: None,
+            reply_to_id: None,
         };
         msg.apply_meta(meta);
         inner
@@ -1915,6 +1916,7 @@ mod tests {
             narration: Some("Đoạn mở đầu trước tool 1\n\nĐoạn trước tool 2".to_string()),
             synthesis: true,
             dm_id: None,
+            reply_to_id: None,
         }
     }
 
@@ -2011,6 +2013,7 @@ mod tests {
             narration: Some("   ".to_string()),
             synthesis: false,
             dm_id: Some(String::new()),
+            reply_to_id: None,
         };
         storage
             .add_bot_group_message(&gid, &bot_id, "EvalB", "reply", &meta)
@@ -2098,6 +2101,7 @@ mod tests {
             narration: None,
             synthesis: false,
             dm_id: None,
+            reply_to_id: None,
         };
         {
             let mut inner = storage.inner.lock().expect("lock");

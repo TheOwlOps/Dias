@@ -455,6 +455,7 @@ fn bot_group_message_meta_on_returned_message() {
         narration: None,
         synthesis: true,
         dm_id: None,
+        reply_to_id: None,
     };
     let m = s
         .add_bot_group_message(&g.id, &bot.id, "One", "Câu tổng hợp", &meta)
@@ -511,6 +512,7 @@ fn bot_group_message_trace_survives_reopen() {
             narration: Some("working on it".into()),
             synthesis: true,
             dm_id: None,
+            reply_to_id: None,
         };
         s.add_bot_group_message(&g.id, &bot.id, "Chief", "final answer", &meta)
             .expect("message with trace");

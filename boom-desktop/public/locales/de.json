@@ -107,7 +107,8 @@
     "ph3": "Übersetzen, zusammenfassen, erstellen …",
     "ph4": "Starter-Bot aus der Seitenleiste testen …",
     "noProvider": "Kein Anbieter konfiguriert — öffnen Sie Einstellungen → Providers, um eine Verbindung herzustellen",
-    "planBlockedCount": "{count} blockiert"
+    "planBlockedCount": "{count} blockiert",
+    "stop": "Stopp"
   },
   "common": {
     "cancel": "Abbrechen",
@@ -454,7 +455,9 @@
     "audienceFanout": "Senden als Bot — alle anderen Mitglieder antworten",
     "audienceIgnoredMentions": "Erwähnungen werden beim Senden als Bot ignoriert.",
     "mentionResultsCount": "{count} Vorschläge",
-    "mentionNoResults": "Keine übereinstimmenden Bots."
+    "mentionNoResults": "Keine übereinstimmenden Bots.",
+    "thread": "Thread",
+    "backToGroup": "Zurück zur Gruppe"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",

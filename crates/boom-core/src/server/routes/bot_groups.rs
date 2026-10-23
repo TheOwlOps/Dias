@@ -375,6 +375,9 @@ impl BotTurnTrace {
             },
             synthesis: false,
             dm_id: None,
+            // Threading is stamped by persist_reply from the turn's
+            // THREAD_REPLY_TO scope, never by the trace itself.
+            reply_to_id: None,
         }
         .normalized()
     }
@@ -482,6 +485,14 @@ fn build_roster(state: &AppState, group: &BotGroup, chief_id: &str) -> String {
 }
 
 /// Persist a bot reply to the group's log and return its JSON shape.
+tokio::task_local! {
+    /// Threading scope for one group dispatch: the id of the incoming
+    /// message when that message was itself a threaded reply. Bot
+    /// replies persisted inside the scope belong to the same thread —
+    /// `persist_reply` stamps them with it as their `reply_to_id`.
+    static THREAD_REPLY_TO: String;
+}
+
 /// `meta` is the reply turn's real captured trace (persist-design
 /// §3.4) — callers pass `trace.finish()` (the chief-synthesis caller
 /// additionally sets `synthesis` on the merged meta).
@@ -492,6 +503,22 @@ fn persist_reply(
     text: &str,
     meta: GroupMessageMeta,
 ) -> Result<Value, ApiError> {
+    let mut meta = meta;
+    if meta.reply_to_id.is_none() {
+        if let Ok(id) = THREAD_REPLY_TO.try_with(|v| v.clone()) {
+            meta.reply_to_id = Some(id);
+        }
+    }
+    // A turn the user stopped before the bot produced anything must
+    // not leave a phantom empty message in the group.
+    if text.trim().is_empty() && crate::harness::cancel::is_cancelled() {
+        return Ok(json!({
+            "bot_id": bot.id,
+            "bot_name": bot.name,
+            "reply": "",
+            "cancelled": true,
+        }));
+    }
     state
         .storage
         .add_bot_group_message(group_id, &bot.id, &bot.name, text, &meta)
@@ -998,6 +1025,14 @@ pub async fn post_group_message(
         Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
         _ => None,
     };
+    // Threading: the message this one replies to, when the composer
+    // was in reply mode. Stored on the message (reply_to_id) and used
+    // to give the bots the parent context for this dispatch.
+    let reply_to_id: Option<String> = match body.get("reply_to_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(_) => return Err(ApiError::bad_request("reply_to_id must be a string")),
+    };
     // Validate the sender up front; an unknown bot id is a 404 even when
     // it is not a group member (the sender may be an external bot).
     let (sender_id, sender_name) = match &from_bot_id {
@@ -1029,7 +1064,16 @@ pub async fn post_group_message(
     // meta is permanently empty (persist-design §3.4 #1).
     let persisted = state
         .storage
-        .add_bot_group_message(&group.id, &sender_id, &sender_name, &text, &GroupMessageMeta::default())
+        .add_bot_group_message(
+            &group.id,
+            &sender_id,
+            &sender_name,
+            &text,
+            &GroupMessageMeta {
+                reply_to_id: reply_to_id.clone(),
+                ..GroupMessageMeta::default()
+            },
+        )
         .map_err(storage_error)?;
     // Keep this message's own images with it (group history shows them)
     // and as the group's latest batch (the re-attach source above).
@@ -1042,6 +1086,37 @@ pub async fn post_group_message(
             &format!("grouplast_{}", group.id),
             &images,
         );
+    }
+
+    // Thread context for the bots: when this message replies to an
+    // earlier one, the dispatch copy (never the persisted text) leads
+    // with the parent so replies land in context. '@' is stripped
+    // from the snippet so a quoted mention cannot re-trigger the
+    // mention flow. Bot replies in this dispatch join the thread via
+    // THREAD_REPLY_TO (see dispatch_group_message).
+    let mut dispatch_text = text.clone();
+    let mut thread_incoming: Option<String> = None;
+    if let Some(rid) = &reply_to_id {
+        thread_incoming = Some(persisted.id.clone());
+        if let Some(parent) = state
+            .storage
+            .list_bot_group_messages(&group.id)
+            .into_iter()
+            .find(|m| &m.id == rid)
+        {
+            let snippet: String = parent
+                .text
+                .chars()
+                .take(120)
+                .collect::<String>()
+                .replace('@', "");
+            dispatch_text = format!(
+                "[Replying to {}: \"{}\"]\n{}",
+                parent.bot_name,
+                snippet.trim(),
+                text
+            );
+        }
     }
 
     // Snapshot DM ids so the response can carry only the bot-to-bot
@@ -1064,22 +1139,27 @@ pub async fn post_group_message(
         let progress = tx.clone();
         let task_state = state.clone();
         let task_group = group.clone();
-        let task_text = text.clone();
+        let task_text = dispatch_text.clone();
+        let task_thread = thread_incoming.clone();
         let task_from = from_bot_id.clone();
         let task_sender = sender_name.clone();
         let task_images = images.clone();
         let task_mode = mode.clone();
         tokio::spawn(async move {
             let _guard = guard;
-            let outcome = dispatch_group_message(
-                &task_state,
-                &task_group,
-                &task_text,
-                task_from.as_deref(),
-                &task_sender,
-                Some(progress),
-                &task_images,
-                task_mode.as_deref(),
+            let outcome = crate::harness::cancel::scope_turn(
+                &format!("group:{}", task_group.id),
+                dispatch_group_message(
+                    &task_state,
+                    &task_group,
+                    &task_text,
+                    task_from.as_deref(),
+                    &task_sender,
+                    Some(progress),
+                    &task_images,
+                    task_mode.as_deref(),
+                    task_thread,
+                ),
             )
             .await;
             match outcome {
@@ -1109,15 +1189,19 @@ pub async fn post_group_message(
         return Ok(Sse::new(stream).into_response());
     }
 
-    let mut payload = dispatch_group_message(
-        &state,
-        &group,
-        &text,
-        from_bot_id.as_deref(),
-        &sender_name,
-        None,
-        &images,
-        mode.as_deref(),
+    let mut payload = crate::harness::cancel::scope_turn(
+        &format!("group:{}", group.id),
+        dispatch_group_message(
+            &state,
+            &group,
+            &dispatch_text,
+            from_bot_id.as_deref(),
+            &sender_name,
+            None,
+            &images,
+            mode.as_deref(),
+            thread_incoming,
+        ),
     )
     .await?;
     attach_new_dms(&state, &group.id, &dm_before, &mut payload);
@@ -1157,6 +1241,37 @@ async fn dispatch_group_message(
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
+    thread_incoming: Option<String>,
+) -> Result<Value, ApiError> {
+    match thread_incoming {
+        Some(id) => {
+            THREAD_REPLY_TO
+                .scope(
+                    id,
+                    dispatch_group_message_inner(
+                        state, group, text, from_bot_id, sender_name, progress, images, mode,
+                    ),
+                )
+                .await
+        }
+        None => {
+            dispatch_group_message_inner(
+                state, group, text, from_bot_id, sender_name, progress, images, mode,
+            )
+            .await
+        }
+    }
+}
+
+async fn dispatch_group_message_inner(
+    state: &AppState,
+    group: &BotGroup,
+    text: &str,
+    from_bot_id: Option<&str>,
+    sender_name: &str,
+    progress: GroupProgress,
+    images: &[crate::harness::types::MessageImage],
+    mode: Option<&str>,
 ) -> Result<Value, ApiError> {
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
@@ -1181,6 +1296,9 @@ async fn dispatch_group_message(
     let roster = build_roster(&state, &group, &chief_id);
     let mut replies = Vec::new();
     for bot_id in group.bot_ids.iter().filter(|id| Some(id.as_str()) != from_bot_id) {
+        if crate::harness::cancel::is_cancelled() {
+            break;
+        }
         let bot = state
             .storage
             .get_bot(bot_id)
@@ -1255,6 +1373,9 @@ async fn mentioned_flow(
     let roster = build_roster(state, group, &chief_id);
     let mut replies = Vec::new();
     for target_id in mentioned_ids {
+        if crate::harness::cancel::is_cancelled() {
+            break;
+        }
         let bot = state
             .storage
             .get_bot(target_id)

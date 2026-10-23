@@ -256,12 +256,13 @@ impl Storage {
 /// never block opening the database.
 fn migrate_bot_group_message_columns(conn: &Connection) {
     /// (column name, column definition for ADD COLUMN) — persist-design §2.1.
-    const TRACE_COLUMNS: [(&str, &str); 5] = [
+    const TRACE_COLUMNS: [(&str, &str); 6] = [
         ("plan_json", "TEXT"),
         ("thought", "TEXT"),
         ("narration", "TEXT"),
         ("is_synthesis", "INTEGER NOT NULL DEFAULT 0"),
         ("dm_id", "TEXT"),
+        ("reply_to_id", "TEXT"),
     ];
     let existing: Vec<String> = conn
         .prepare("PRAGMA table_info(bot_group_messages)")

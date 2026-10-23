@@ -107,7 +107,8 @@
     "ph3": "Traduce, resume, crea…",
     "ph4": "Prueba un bot inicial de la barra lateral…",
     "noProvider": "Ningún proveedor configurado: abre Ajustes → Proveedores para conectar",
-    "planBlockedCount": "{count} bloqueados"
+    "planBlockedCount": "{count} bloqueados",
+    "stop": "Detener"
   },
   "common": {
     "cancel": "Cancelar",
@@ -454,7 +455,9 @@
     "audienceFanout": "Enviando como bot: responderán todos los demás miembros",
     "audienceIgnoredMentions": "Las menciones se ignoran al enviar como bot.",
     "mentionResultsCount": "{count} sugerencias",
-    "mentionNoResults": "Ningún bot coincide."
+    "mentionNoResults": "Ningún bot coincide.",
+    "thread": "Hilo",
+    "backToGroup": "Volver al grupo"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Añadir un adjunto o cambiar de modelo",

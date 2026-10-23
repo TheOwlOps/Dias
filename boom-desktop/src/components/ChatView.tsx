@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, Monitor, X } from "lucide-react";
-import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus } from "../lib/api";
+import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, Monitor, X, Square } from "lucide-react";
+import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn } from "../lib/api";
 import { PlanCard } from "./PlanCard";
 import type { PlanStep } from "../lib/types";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
@@ -1235,9 +1235,26 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             </div>
             <ComposerProviderChip />
             <ComposerVoiceButton />
-            <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
-              <SendHorizonal size={16} />
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                className="gc-send gc-stop"
+                onClick={() =>
+                  void cancelTurn({
+                    session_id: (sessionIdForBot || sessionId) ?? undefined,
+                    bot_id: activeBotId ?? undefined,
+                  })
+                }
+                aria-label={t("chat.stop")}
+                title={t("chat.stop")}
+              >
+                <Square size={13} aria-hidden="true" />
+              </button>
+            ) : (
+              <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
+                <SendHorizonal size={16} />
+              </button>
+            )}
           </form>
         </div>
       </div>

@@ -107,7 +107,8 @@
     "ph3": "翻译、总结、创作…",
     "ph4": "从侧边栏试试模板机器人…",
     "noProvider": "尚未配置服务商 — 打开设置 → 服务商进行连接",
-    "planBlockedCount": "{count} 个被阻塞"
+    "planBlockedCount": "{count} 个被阻塞",
+    "stop": "停止"
   },
   "common": {
     "cancel": "取消",
@@ -454,7 +455,9 @@
     "audienceFanout": "以机器人身份发送——其他所有成员都会回复",
     "audienceIgnoredMentions": "以机器人身份发送时，@提及会被忽略。",
     "mentionResultsCount": "{count} 个建议",
-    "mentionNoResults": "没有匹配的机器人。"
+    "mentionNoResults": "没有匹配的机器人。",
+    "thread": "话题",
+    "backToGroup": "返回群组"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添加附件或更改模型",

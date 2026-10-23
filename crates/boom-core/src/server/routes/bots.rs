@@ -397,19 +397,30 @@ pub(crate) async fn run_bot_message_turn(
         bot_id: Some(bot.id.clone()),
         images,
     };
-    let result = with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-        state.harness.run_turn(req).await
-    })
+    // Cancellable turn scope (desktop Stop button): registers this
+    // bot's signal for POST /api/turns/cancel. Nested inside a group
+    // turn it passes through — the group owns cancellation there.
+    let result = crate::harness::cancel::scope_turn(
+        &format!("bot:{}", bot.id),
+        with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+            state.harness.run_turn(req).await
+        }),
+    )
     .await
     .map_err(|e| match e {
         TurnError::NotConfigured => BotTurnError::NotConfigured,
         TurnError::Failed(msg) => BotTurnError::Failed(msg),
     })?;
     drop(_guard);
-    // Persist the assistant reply (P1: chat history). Best-effort.
-    state
-        .storage
-        .append_session_message(session_id, "assistant", &result.reply);
+    // Persist the assistant reply (P1: chat history). Best-effort. A
+    // turn the user stopped before it produced anything leaves no
+    // phantom empty reply in the history.
+    let stopped_empty = result.errors.contains_key("cancelled") && result.reply.trim().is_empty();
+    if !stopped_empty {
+        state
+            .storage
+            .append_session_message(session_id, "assistant", &result.reply);
+    }
     Ok(result.reply)
 }
 
@@ -850,6 +861,25 @@ mod tests {
         assert!(block.contains(&"x".repeat(2000)));
         assert!(!block.contains(&"x".repeat(2001)));
     }
+}
+
+/// `POST /api/turns/cancel` `{bot_id?, group_id?, session_id?}` —
+/// ask the running turn of that conversation to stop (the desktop's
+/// Stop button). The turn ends at its next step boundary, or at once
+/// while it is generating. `{cancelled: false}` when nothing is
+/// running under the given ids.
+pub async fn cancel_turn(JsonBody(body): JsonBody) -> Json<Value> {
+    let mut cancelled = false;
+    if let Some(gid) = body.get("group_id").and_then(Value::as_str) {
+        cancelled |= crate::harness::cancel::request_cancel(&format!("group:{gid}"));
+    }
+    if let Some(bid) = body.get("bot_id").and_then(Value::as_str) {
+        cancelled |= crate::harness::cancel::request_cancel(&format!("bot:{bid}"));
+    }
+    if let Some(sid) = body.get("session_id").and_then(Value::as_str) {
+        cancelled |= crate::harness::cancel::request_cancel(&format!("chat:{sid}"));
+    }
+    Json(json!({ "cancelled": cancelled }))
 }
 
 /// `GET /api/bots/{id}/machine-grants` → the bot's machine workspace

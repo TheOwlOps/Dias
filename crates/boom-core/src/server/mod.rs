@@ -291,6 +291,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/updates/check", get(misc::updates_check))
         // chat
         .route("/api/chat", post(chat::chat))
+        .route("/api/turns/cancel", post(bots::cancel_turn))
         // tools
         .route("/api/tools", get(tools::list_tools))
         .route("/api/tools/run", post(tools::run_tool))

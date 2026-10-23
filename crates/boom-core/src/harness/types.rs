@@ -189,7 +189,8 @@ pub struct TurnResult {
     pub steps: Vec<ReactStep>,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// `"ok"`, `"max_turns"`, `"budget_exhausted"` or `"early_exit:<reason>"`.
+    /// `"ok"`, `"max_turns"`, `"budget_exhausted"`, `"cancelled"` or
+    /// `"early_exit:<reason>"`.
     pub stop_reason: String,
     /// `Some` when the turn stopped without a final answer.
     pub error: Option<String>,

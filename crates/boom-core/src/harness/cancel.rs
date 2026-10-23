@@ -1,0 +1,230 @@
+//! Per-turn cancellation — the machinery behind the desktop's Stop
+//! button.
+//!
+//! Every turn entry point (chat route, bot-message route, group
+//! dispatch) scopes its harness work in [`scope_turn`] under the same
+//! key its [`crate::server::state::TurnLocks`] entry uses
+//! (`bot:{id}` / `group:{id}` / `chat:{session}`). The scope installs
+//! a fresh [`CancelSignal`] in the [`TURN_CANCEL`] task-local and
+//! registers it in a process-wide map; `POST /api/turns/cancel` looks
+//! the key up and fires the signal. The ReAct loop polls the signal
+//! at every step boundary and races it against the LLM stream, so a
+//! stop lands promptly — during generation immediately, during tool
+//! work at the next step boundary (a running tool is never killed
+//! mid-flight). Background work spawned by the turn inherits the
+//! signal through `CapturedContexts`, so stopping a turn also stops
+//! its subagents and DM legs.
+//!
+//! Nested turns (a bot turn inside a group dispatch) pass through:
+//! the outermost conversation owns the signal, inner scopes neither
+//! register nor shadow it.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A one-shot cancellation flag with an async wait.
+pub struct CancelSignal {
+    flag: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl CancelSignal {
+    pub fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Fire the signal. Idempotent; wakes every waiter.
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once the signal has fired (immediately when it
+    /// already has). The enable-then-recheck dance avoids the lost
+    /// wakeup between the flag check and the wait.
+    pub async fn cancelled(&self) {
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            // Cancel-before-enable set the flag (caught here);
+            // cancel-after-enable wakes the registered waiter.
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Default for CancelSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+tokio::task_local! {
+    /// The running turn's cancel signal, installed by [`scope_turn`].
+    pub static TURN_CANCEL: Arc<CancelSignal>;
+}
+
+/// The current turn's signal, when running inside a turn scope.
+pub fn current() -> Option<Arc<CancelSignal>> {
+    TURN_CANCEL.try_with(|s| s.clone()).ok()
+}
+
+/// Whether the current turn has been asked to stop.
+pub fn is_cancelled() -> bool {
+    current().map(|s| s.is_cancelled()).unwrap_or(false)
+}
+
+/// Await `fut`, returning `None` early when the turn's cancel signal
+/// fires mid-flight (the future is dropped — for an LLM stream that
+/// closes the provider connection). Without a signal this is a plain
+/// await.
+pub async fn await_cancellable<T>(fut: impl Future<Output = T>) -> Option<T> {
+    match current() {
+        None => Some(fut.await),
+        Some(sig) => {
+            tokio::pin!(fut);
+            tokio::select! {
+                biased;
+                _ = sig.cancelled() => None,
+                out = &mut fut => Some(out),
+            }
+        }
+    }
+}
+
+/// Live signals by conversation key — the same keys `TurnLocks`
+/// uses. Entries exist only while a turn runs.
+static REGISTRY: Mutex<Option<HashMap<String, Arc<CancelSignal>>>> = Mutex::new(None);
+
+pub(crate) fn register(key: &str) -> (Arc<CancelSignal>, bool) {
+    let mut map = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    if let Some(existing) = map.get(key) {
+        return (existing.clone(), false);
+    }
+    let signal = Arc::new(CancelSignal::new());
+    map.insert(key.to_string(), signal.clone());
+    (signal, true)
+}
+
+pub(crate) fn finish(key: &str, signal: &Arc<CancelSignal>) {
+    let mut map = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(map) = map.as_mut() {
+        // Remove only our own registration — a newer turn for the
+        // same conversation may already have replaced it.
+        if map.get(key).map(|s| Arc::ptr_eq(s, signal)).unwrap_or(false) {
+            map.remove(key);
+        }
+    }
+}
+
+/// Ask the turn running under `key` to stop. `true` when a live turn
+/// was signalled.
+pub fn request_cancel(key: &str) -> bool {
+    let map = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    match map.as_ref().and_then(|m| m.get(key)) {
+        Some(signal) => {
+            signal.cancel();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Run `fut` as the cancellable turn for `key`: installs the turn's
+/// signal in the task-local and registers it for
+/// `POST /api/turns/cancel`. When an outer turn scope is already
+/// active (this turn is a leg of a larger conversation turn) the
+/// future runs untouched — the outer conversation owns cancellation.
+pub async fn scope_turn<F>(key: &str, fut: F) -> F::Output
+where
+    F: Future,
+{
+    if current().is_some() {
+        return fut.await;
+    }
+    let (signal, created) = register(key);
+    let out = TURN_CANCEL.scope(signal.clone(), fut).await;
+    if created {
+        finish(key, &signal);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn signal_fires_and_sticks() {
+        let sig = CancelSignal::new();
+        assert!(!sig.is_cancelled());
+        sig.cancel();
+        assert!(sig.is_cancelled());
+        sig.cancelled().await; // already fired: resolves at once
+    }
+
+    #[tokio::test]
+    async fn await_cancellable_aborts_on_cancel() {
+        let sig = Arc::new(CancelSignal::new());
+        let sig2 = sig.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            sig2.cancel();
+        });
+        let out = TURN_CANCEL
+            .scope(sig, async {
+                await_cancellable(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    42
+                })
+                .await
+            })
+            .await;
+        assert_eq!(out, None);
+    }
+
+    #[tokio::test]
+    async fn scope_turn_registers_and_cleans_up() {
+        let key = "bot:cancel-test";
+        let seen = scope_turn(key, async {
+            assert!(!is_cancelled());
+            assert!(request_cancel(key), "live turn must be registered");
+            is_cancelled()
+        })
+        .await;
+        assert!(seen, "signal fired inside the scope must be visible");
+        assert!(!request_cancel(key), "registration removed after the turn");
+    }
+
+    #[tokio::test]
+    async fn nested_scope_passes_through_to_outer() {
+        let outer = scope_turn("group:outer", async {
+            let outer_sig = current().unwrap();
+            scope_turn("bot:inner", async {
+                assert!(Arc::ptr_eq(&current().unwrap(), &outer_sig));
+            })
+            .await;
+            assert!(!request_cancel("bot:inner"), "inner scope never registered");
+            true
+        })
+        .await;
+        assert!(outer);
+    }
+}

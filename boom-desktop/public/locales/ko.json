@@ -107,7 +107,8 @@
     "ph3": "번역, 요약, 창작…",
     "ph4": "사이드바에서 스타터 봇을 사용해 보세요…",
     "noProvider": "구성된 제공업체가 없습니다 — 설정 → 제공업체를 열어 연결하세요",
-    "planBlockedCount": "{count}개 차단됨"
+    "planBlockedCount": "{count}개 차단됨",
+    "stop": "중지"
   },
   "common": {
     "cancel": "취소",
@@ -454,7 +455,9 @@
     "audienceFanout": "봇으로 보내는 중 — 다른 모든 멤버가 답합니다",
     "audienceIgnoredMentions": "봇으로 보낼 때는 멘션이 무시됩니다.",
     "mentionResultsCount": "제안 {count}개",
-    "mentionNoResults": "일치하는 봇이 없습니다."
+    "mentionNoResults": "일치하는 봇이 없습니다.",
+    "thread": "스레드",
+    "backToGroup": "그룹으로 돌아가기"
   },
   "composer": {
     "addAttachmentOrChangeModel": "첨부 파일 추가 또는 모델 변경",

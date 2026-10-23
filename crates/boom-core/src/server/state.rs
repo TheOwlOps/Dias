@@ -481,6 +481,10 @@ pub struct GroupMessageMeta {
     /// The `bot_dms` row id; only on `__dm__` handoff marker messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_id: Option<String>,
+    /// The message this one replies to (threading); set on the user's
+    /// threaded message and on bot replies that belong to a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_id: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -523,6 +527,7 @@ impl GroupMessageMeta {
             narration: non_empty(self.narration.clone()),
             synthesis: self.synthesis,
             dm_id: non_empty(self.dm_id.clone()),
+            reply_to_id: non_empty(self.reply_to_id.clone()),
         }
     }
 
@@ -533,6 +538,7 @@ impl GroupMessageMeta {
             && self.narration.is_none()
             && !self.synthesis
             && self.dm_id.is_none()
+            && self.reply_to_id.is_none()
     }
 }
 
@@ -572,6 +578,9 @@ pub struct BotGroupMessage {
     /// The `bot_dms` row id; only on `__dm__` handoff marker messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_id: Option<String>,
+    /// The message this one replies to (threading), when threaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_id: Option<String>,
 }
 
 impl BotGroupMessage {
@@ -584,6 +593,7 @@ impl BotGroupMessage {
             narration: self.narration.clone(),
             synthesis: self.synthesis,
             dm_id: self.dm_id.clone(),
+            reply_to_id: self.reply_to_id.clone(),
         }
         .normalized()
     }
@@ -598,6 +608,7 @@ impl BotGroupMessage {
         self.narration = meta.narration;
         self.synthesis = meta.synthesis;
         self.dm_id = meta.dm_id;
+        self.reply_to_id = meta.reply_to_id;
     }
 }
 

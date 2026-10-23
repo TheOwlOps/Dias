@@ -107,7 +107,8 @@
     "ph3": "翻訳、要約、作成…",
     "ph4": "サイドバーのスターターボットを試してみましょう…",
     "noProvider": "プロバイダーが設定されていません — 設定 → プロバイダーから接続してください",
-    "planBlockedCount": "{count} 件ブロック中"
+    "planBlockedCount": "{count} 件ブロック中",
+    "stop": "停止"
   },
   "common": {
     "cancel": "キャンセル",
@@ -454,7 +455,9 @@
     "audienceFanout": "ボットとして送信中 — 他の全メンバーが返信します",
     "audienceIgnoredMentions": "ボットとして送信する場合、メンションは無視されます。",
     "mentionResultsCount": "{count} 件の候補",
-    "mentionNoResults": "一致するボットがありません。"
+    "mentionNoResults": "一致するボットがありません。",
+    "thread": "スレッド",
+    "backToGroup": "グループに戻る"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添付ファイルを追加、またはモデルを変更",
