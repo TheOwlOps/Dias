@@ -951,8 +951,8 @@
   },
   "browserView": {
     "title": "봇 브라우저",
-    "expand": "확대",
-    "collapse": "축소",
+    "expand": "전체 화면",
+    "collapse": "사이드 패널로 돌아가기",
     "waiting": "봇의 화면을 기다리는 중…",
     "takeControl": "제어권 가져오기",
     "release": "제어권 반환",

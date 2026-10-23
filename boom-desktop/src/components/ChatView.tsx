@@ -99,14 +99,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [sending, setSending] = useState(false);
   /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
   const [browserBotId, setBrowserBotId] = useState<string | null>(null);
-  /** Panel size: the small floating screen first, zoom to full on demand. */
-  const [browserMode, setBrowserMode] = useState<"mini" | "full">("mini");
-  /** True while the active bot has a live browser page (hot/warm tier). */
+  /** Grokbot access levels: "side" = pinned preview panel in the chat
+   *  layout, "takeover" = full-screen driving seat. The user opens the
+   *  panel deliberately from the header Monitor button — no auto-pop. */
+  const [browserMode, setBrowserMode] = useState<"side" | "takeover">("side");
+  /** True while the active bot has a live browser page (hot/warm tier) —
+   *  drives the status dot on the Monitor button (Grokbot's Status level). */
   const [botBrowsing, setBotBrowsing] = useState(false);
-  /** `${botId}|${last_url}` the user dismissed — auto-open stays off for
-   *  that exact page; a new navigation re-arms it. */
-  const browserDismissedRef = useRef("");
-  const browserKeyRef = useRef("");
   /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
   const [sentPulse, setSentPulse] = useState(false);
   const placeholderIdeas = [
@@ -316,9 +315,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     }
   }, [browserBotId, activeBotId]);
 
-  // Watch the active bot's browser: when it opens a page, pop the small
-  // live screen up on its own (Muse-style) unless the user already
-  // dismissed this exact page. A new navigation re-arms the auto-open.
+  // Status level: poll the pool so the Monitor button can show a dot
+  // while the active bot is browsing. Opening the panel is the user's
+  // call (Grokbot: ambient signal, deliberate access).
   useEffect(() => {
     let cancelled = false;
     const pollBrowser = async () => {
@@ -330,18 +329,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         const status = await getBrowserStatus();
         if (cancelled) return;
         const entry = status.bots.find((b) => b.bot_id === activeBotId) ?? null;
-        const live = entry !== null && entry.tier !== "cold" && !!entry.last_url;
-        setBotBrowsing(live);
-        if (live && entry) {
-          const key = `${entry.bot_id}|${entry.last_url}`;
-          browserKeyRef.current = key;
-          if (browserDismissedRef.current !== key) {
-            setBrowserBotId((cur) => {
-              if (cur === null) setBrowserMode("mini");
-              return cur ?? entry.bot_id;
-            });
-          }
-        }
+        setBotBrowsing(entry !== null && entry.tier !== "cold" && !!entry.last_url);
       } catch {
         // Browser pool is optional; silence is fine.
       }
@@ -968,11 +956,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               type="button"
               onClick={() => {
                 if (browserBotId === activeBot.id) {
-                  browserDismissedRef.current = browserKeyRef.current;
                   setBrowserBotId(null);
                 } else {
-                  browserDismissedRef.current = "";
-                  setBrowserMode("mini");
+                  setBrowserMode("side");
                   setBrowserBotId(activeBot.id);
                 }
               }}
@@ -997,6 +983,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         </div>
       </header>
 
+      <div className="flex min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col">
       <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
       <div className="gc-column">
         {/* History loading: bubble-shaped skeletons. */}
@@ -1239,6 +1227,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           </form>
         </div>
       </div>
+      </div>
       {browserBotId !== null && activeBot && browserBotId === activeBot.id && (
         <BrowserViewPanel
           key={activeBot.id}
@@ -1246,12 +1235,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           botName={activeBot.name}
           mode={browserMode}
           onModeChange={setBrowserMode}
-          onClose={() => {
-            browserDismissedRef.current = browserKeyRef.current;
-            setBrowserBotId(null);
-          }}
+          onClose={() => setBrowserBotId(null)}
         />
       )}
+      </div>
     </section>
   );
 }

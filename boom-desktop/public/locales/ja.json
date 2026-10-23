@@ -951,8 +951,8 @@
   },
   "browserView": {
     "title": "ボットのブラウザ",
-    "expand": "拡大",
-    "collapse": "縮小",
+    "expand": "全画面",
+    "collapse": "サイドパネルに戻す",
     "waiting": "ボットの画面を待っています…",
     "takeControl": "操作を引き継ぐ",
     "release": "操作を戻す",

@@ -35,15 +35,17 @@ interface Frame {
   height: number;
 }
 
-export type BrowserViewMode = "mini" | "full";
+export type BrowserViewMode = "side" | "takeover";
 
 interface BrowserViewPanelProps {
   botId: string;
   botName?: string;
   onClose: () => void;
-  /** "mini" = small floating screen (spectator), "full" = the drawer
-   *  with takeover controls. Son asked for the Muse-style small
-   *  screen that can zoom in and out. */
+  /** Grokbot's two access levels beyond the status dot: "side" = the
+   *  pinned preview panel inside the chat layout (spectator), and
+   *  "takeover" = the full-screen driving seat. A floating window was
+   *  tried by xAI and dropped (it covers the conversation) — so the
+   *  preview is pinned in-flow and never overlays the chat. */
   mode: BrowserViewMode;
   onModeChange: (mode: BrowserViewMode) => void;
 }
@@ -197,6 +199,12 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     }
   }, [botId, controlBusy, setHeld, t]);
 
+  /** Back to the side panel: hand the wheel back first if we hold it. */
+  const collapseToSide = useCallback(async () => {
+    if (heldRef.current) await releaseControl();
+    onModeChange("side");
+  }, [releaseControl, onModeChange]);
+
   /* ---- Input forwarding (only while this panel holds control) ------- */
   /**
    * Map a pointer position over the <img> to frame pixel coordinates.
@@ -275,7 +283,7 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     const onWheel = (e: WheelEvent) => {
       // The mini screen must not trap page scroll; the full drawer
       // (and any held-control session) owns the wheel.
-      if (modeRef.current === "mini" && !heldRef.current) return;
+      if (modeRef.current === "side" && !heldRef.current) return;
       e.preventDefault();
       if (!heldRef.current) return;
       const pos = toFrameCoords(e.clientX, e.clientY);
@@ -328,84 +336,57 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
       onKeyDown={onKeyDown}
       aria-label={t("browserView.title")}
       className={
-        mode === "full"
-          ? "absolute inset-y-0 right-0 z-30 flex w-[min(620px,94%)] flex-col border-l border-[var(--border)] bg-[var(--surface)] shadow-2xl outline-none"
-          : "absolute bottom-4 right-4 z-30 flex w-[min(340px,92%)] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl outline-none"
+        mode === "takeover"
+          ? "fixed inset-0 z-50 flex flex-col bg-[var(--surface)] outline-none"
+          : "relative flex h-full w-[400px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--surface)] outline-none"
       }
     >
       {/* Header: bot + URL/tier + size toggle + close */}
-      {mode === "mini" ? (
-        <div className="flex items-center gap-1.5 px-2.5 py-1.5">
-          <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-            <span className={`absolute inline-flex h-full w-full rounded-full ${frame ? "animate-ping bg-emerald-400 opacity-60" : "bg-[var(--muted)] opacity-40"}`} />
-            <span className={`relative inline-flex h-2 w-2 rounded-full ${frame ? "bg-emerald-400" : "bg-[var(--muted)]"}`} />
-          </span>
-          <div className="min-w-0 flex-1 truncate text-[11px] text-[var(--muted)]" title={botStatus?.last_url ?? undefined}>
-            <span className="font-semibold text-[var(--text)]">{botName ?? botId}</span>
-            {" · "}
-            {botStatus?.last_url ?? t("browserView.urlNone")}
+      <div className="flex items-center gap-2 px-4 py-3">
+        <Monitor size={16} className="shrink-0 text-[var(--muted)]" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-[var(--text)]">
+            {botName ?? botId}
           </div>
+          <div className="truncate font-mono text-[11px] text-[var(--muted)]" title={botStatus?.last_url}>
+            {botStatus?.last_url ?? t("browserView.urlNone")} · {tierLabel}
+          </div>
+        </div>
+        {mode === "side" ? (
           <button
             type="button"
-            onClick={() => onModeChange("full")}
+            onClick={() => onModeChange("takeover")}
             aria-label={t("browserView.expand")}
             title={t("browserView.expand")}
-            className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
-            <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <Maximize2 className="h-4 w-4" aria-hidden="true" />
           </button>
+        ) : (
           <button
             type="button"
-            onClick={onClose}
-            aria-label={t("common.close")}
-            className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2 px-4 py-3">
-          <Monitor size={16} className="shrink-0 text-[var(--muted)]" aria-hidden="true" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold text-[var(--text)]">
-              {botName ?? botId}
-            </div>
-            <div className="truncate font-mono text-[11px] text-[var(--muted)]" title={botStatus?.last_url}>
-              {botStatus?.last_url ?? t("browserView.urlNone")} · {tierLabel}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onModeChange("mini")}
+            onClick={() => void collapseToSide()}
             aria-label={t("browserView.collapse")}
             title={t("browserView.collapse")}
             className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
             <Minimize2 className="h-4 w-4" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t("common.close")}
-            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {/* Help banner: the bot is stuck and asked for a human. */}
-      {help && mode === "mini" && (
+        )}
         <button
           type="button"
-          onClick={() => onModeChange("full")}
-          className="flex items-center gap-2 border-t border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--text)]"
+          onClick={onClose}
+          aria-label={t("common.close")}
+          className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
         >
-          <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">{t("browserView.helpTitle")} — {help.reason}</span>
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
-      )}
-      {help && mode === "full" && (
+      </div>
+
+      {/* Help banner: the bot is stuck and asked for a human. In the
+          side preview the action jumps to the full-screen takeover;
+          there the same banner takes control directly. */}
+      {help && (
         <div className="mx-4 mb-3 flex items-start gap-2.5 rounded-lg border border-[var(--accent)] bg-[var(--surface-2)] px-3 py-2.5">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[var(--text)]" aria-hidden="true" />
           <div className="min-w-0 flex-1">
@@ -414,27 +395,35 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             </div>
             <div className="mt-0.5 break-words text-xs text-[var(--muted)]">{help.reason}</div>
           </div>
-          {!heldByMe && (
-            <button
-              type="button"
-              onClick={() => void takeControl()}
-              disabled={controlBusy || heldElsewhere}
-              className="btn-hover flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Hand size={13} aria-hidden="true" />
-              {t("browserView.takeControl")}
-            </button>
-          )}
+          {!heldByMe &&
+            (mode === "side" ? (
+              <button
+                type="button"
+                onClick={() => onModeChange("takeover")}
+                className="btn-hover flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)]"
+              >
+                <Maximize2 size={13} aria-hidden="true" />
+                {t("browserView.expand")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void takeControl()}
+                disabled={controlBusy || heldElsewhere}
+                className="btn-hover flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Hand size={13} aria-hidden="true" />
+                {t("browserView.takeControl")}
+              </button>
+            ))}
         </div>
       )}
 
       {/* Screen */}
       <div
-        className={
-          mode === "full"
-            ? "flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-3"
-            : "relative aspect-video w-full shrink-0 overflow-hidden bg-black"
-        }
+        className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black ${
+          mode === "takeover" ? "p-6" : "p-3"
+        }`}
       >
         {frame ? (
           <img
@@ -446,66 +435,81 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             onMouseUp={onMouseUp}
             onMouseMove={onMouseMove}
             onContextMenu={(e) => e.preventDefault()}
-            className={`select-none object-contain ${
-              mode === "mini" ? "absolute inset-0 h-full w-full" : "max-h-full max-w-full"
-            } ${heldByMe ? "cursor-pointer" : "cursor-default"}`}
+            className={`max-h-full max-w-full select-none object-contain ${
+              heldByMe ? "cursor-pointer" : "cursor-default"
+            }`}
           />
         ) : (
-          <div className={`flex flex-col items-center gap-2 text-center ${mode === "mini" ? "absolute inset-0 justify-center" : ""}`}>
+          <div className="flex flex-col items-center gap-2 text-center">
             {streamError ? (
               <AlertTriangle size={20} className="text-[var(--muted)]" aria-hidden="true" />
             ) : (
               <Loader2 size={20} className="animate-spin text-[var(--muted)]" aria-hidden="true" />
             )}
-            <p className={`text-[var(--muted)] ${mode === "mini" ? "max-w-52 px-2 text-[11px]" : "max-w-64 text-xs"}`}>
+            <p className="max-w-64 text-xs text-[var(--muted)]">
               {streamError ? t("browserView.connectError") : t("browserView.waiting")}
             </p>
           </div>
         )}
       </div>
 
-      {/* Controls (full mode only — the mini screen is a spectator) */}
-      {mode === "full" && (
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        {heldByMe ? (
-          <>
-            <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text)]">
-              <MousePointerClick size={14} aria-hidden="true" />
-              {t("browserView.heldByYou")}
-            </span>
-            <button
-              type="button"
-              onClick={() => void releaseControl()}
-              disabled={controlBusy}
-              className="btn-hover ml-auto flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {controlBusy && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
-              {t("browserView.release")}
-            </button>
-          </>
-        ) : (
-          <>
-            <span className="min-w-0 flex-1 text-xs text-[var(--muted)]">
-              {heldElsewhere ? t("browserView.heldElsewhere") : t("browserView.takeHint")}
-            </span>
-            <button
-              type="button"
-              onClick={() => void takeControl()}
-              disabled={controlBusy || heldElsewhere}
-              className="btn-hover ml-auto flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {controlBusy ? (
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <Hand size={13} aria-hidden="true" />
-              )}
-              {t("browserView.takeControl")}
-            </button>
-          </>
-        )}
-      </div>
+      {/* Controls: the side preview only offers the jump to takeover
+          (watching must not fight the bot); driving lives full-screen. */}
+      {mode === "side" ? (
+        <div className="flex items-center gap-2 px-4 py-3">
+          <span className="min-w-0 flex-1 text-xs text-[var(--muted)]">
+            {t("browserView.takeHint")}
+          </span>
+          <button
+            type="button"
+            onClick={() => onModeChange("takeover")}
+            className="btn-hover ml-auto flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)]"
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+            {t("browserView.expand")}
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+          {heldByMe ? (
+            <>
+              <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text)]">
+                <MousePointerClick size={14} aria-hidden="true" />
+                {t("browserView.heldByYou")}
+              </span>
+              <button
+                type="button"
+                onClick={() => void releaseControl()}
+                disabled={controlBusy}
+                className="btn-hover ml-auto flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {controlBusy && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+                {t("browserView.release")}
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 text-xs text-[var(--muted)]">
+                {heldElsewhere ? t("browserView.heldElsewhere") : t("browserView.takeHint")}
+              </span>
+              <button
+                type="button"
+                onClick={() => void takeControl()}
+                disabled={controlBusy || heldElsewhere}
+                className="btn-hover ml-auto flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {controlBusy ? (
+                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Hand size={13} aria-hidden="true" />
+                )}
+                {t("browserView.takeControl")}
+              </button>
+            </>
+          )}
+        </div>
       )}
-      {controlError && mode === "full" && (
+      {controlError && mode === "takeover" && (
         <p role="alert" className="px-4 pb-3 text-xs text-[var(--muted)]">
           {controlError}
         </p>

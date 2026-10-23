@@ -159,10 +159,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   /** Live browser screen (Bot Browser v2): which member's browser is on
    *  screen, its size mode, and which member is browsing right now. */
   const [browserBotId, setBrowserBotId] = useState<string | null>(null);
-  const [browserMode, setBrowserMode] = useState<"mini" | "full">("mini");
+  const [browserMode, setBrowserMode] = useState<"side" | "takeover">("side");
   const [browsingBotId, setBrowsingBotId] = useState<string | null>(null);
-  const browserDismissedRef = useRef("");
-  const browserKeyRef = useRef("");
   const inspectorCloseRef = useRef<HTMLButtonElement | null>(null);
   const drawerOpenRef = useRef(false);
   useEffect(() => {
@@ -762,9 +760,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   // findMentions scan, in the fan-out branch) re-ran on every render —
   // including every streamed-frame flush — even when audience/input/
   // members were unchanged.
-  // Watch member browsers: when any member opens a page, pop the small
-  // live screen up for that member (dismissed per exact page, like the
-  // 1:1 chat). Members browse a lot here — council workers, DM turns.
+  // Status level: watch member browsers so the header Monitor button
+  // can show a dot while any member is browsing. Opening the panel is
+  // the user's call (Grokbot: ambient signal, deliberate access).
   const memberIdsKey = members.map((m) => m.id).join(",");
   useEffect(() => {
     if (!memberIdsKey) return;
@@ -779,16 +777,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             (b) => ids.includes(b.bot_id) && b.tier !== "cold" && !!b.last_url,
           ) ?? null;
         setBrowsingBotId(entry?.bot_id ?? null);
-        if (entry) {
-          const key = `${entry.bot_id}|${entry.last_url}`;
-          browserKeyRef.current = key;
-          if (browserDismissedRef.current !== key) {
-            setBrowserBotId((cur) => {
-              if (cur === null) setBrowserMode("mini");
-              return cur ?? entry.bot_id;
-            });
-          }
-        }
       } catch {
         // Browser pool is optional; silence is fine.
       }
@@ -852,11 +840,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               const target = browsingBotId ?? group?.chief_bot_id ?? members[0]?.id;
               if (!target) return;
               if (browserBotId !== null) {
-                browserDismissedRef.current = browserKeyRef.current;
                 setBrowserBotId(null);
               } else {
-                browserDismissedRef.current = "";
-                setBrowserMode("mini");
+                setBrowserMode("side");
                 setBrowserBotId(target);
               }
             }}
@@ -1307,6 +1293,17 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
         </div>
 
+        {browserBotId !== null && (
+          <BrowserViewPanel
+            key={browserBotId}
+            botId={browserBotId}
+            botName={members.find((m) => m.id === browserBotId)?.name ?? browserBotId}
+            mode={browserMode}
+            onModeChange={setBrowserMode}
+            onClose={() => setBrowserBotId(null)}
+          />
+        )}
+
         {membersOpen && group && (
           <aside className="group-inspector" aria-label={t("group.overviewTitle")}>
             <div className="group-inspector-head">
@@ -1537,20 +1534,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           </aside>
         )}
       </div>
-
-      {browserBotId !== null && (
-        <BrowserViewPanel
-          key={browserBotId}
-          botId={browserBotId}
-          botName={members.find((m) => m.id === browserBotId)?.name ?? browserBotId}
-          mode={browserMode}
-          onModeChange={setBrowserMode}
-          onClose={() => {
-            browserDismissedRef.current = browserKeyRef.current;
-            setBrowserBotId(null);
-          }}
-        />
-      )}
 
       {confirmDelete && group && (
         <DeleteGroupModal

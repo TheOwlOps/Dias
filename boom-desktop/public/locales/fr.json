@@ -951,8 +951,8 @@
   },
   "browserView": {
     "title": "Navigateur du bot",
-    "expand": "Agrandir",
-    "collapse": "Réduire",
+    "expand": "Plein écran",
+    "collapse": "Retour au panneau latéral",
     "waiting": "En attente de l'écran du bot…",
     "takeControl": "Prendre le contrôle",
     "release": "Rendre le contrôle",
