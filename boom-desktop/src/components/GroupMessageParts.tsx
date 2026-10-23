@@ -342,8 +342,12 @@ export const GroupMessageStreamExtras = memo(function GroupMessageStreamExtras({
   if (!thought && !narration) return null;
   return (
     <>
-      {thought && <div className="gc-stream-thought">{thought}</div>}
-      {narration && <div className="gc-stream-narration">{narration}</div>}
+      {thought && (
+        <div className="gc-stream-thought">{thought.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}</div>
+      )}
+      {narration && (
+        <div className="gc-stream-narration">{narration.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}</div>
+      )}
     </>
   );
 });
