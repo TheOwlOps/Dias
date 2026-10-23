@@ -951,6 +951,8 @@
   },
   "browserView": {
     "title": "Bot-Browser",
+    "expand": "Vergrößern",
+    "collapse": "Verkleinern",
     "waiting": "Warte auf den Bildschirm des Bots…",
     "takeControl": "Steuerung übernehmen",
     "release": "Steuerung zurückgeben",

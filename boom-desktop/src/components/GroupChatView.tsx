@@ -15,6 +15,7 @@ import {
   ImagePlus,
   MessageSquareReply,
   MessagesSquare,
+  Monitor,
   PanelRight,
   RefreshCw,
   SendHorizonal,
@@ -26,6 +27,8 @@ import {
   X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
+import { BrowserViewPanel } from "./BrowserViewPanel";
+import { getBrowserStatus } from "../lib/api";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
 import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
@@ -153,6 +156,13 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   // header toggle. At desktop widths the panel is static layout and
   // none of this applies. The drawer stays non-modal (no trap).
   const membersToggleRef = useRef<HTMLButtonElement | null>(null);
+  /** Live browser screen (Bot Browser v2): which member's browser is on
+   *  screen, its size mode, and which member is browsing right now. */
+  const [browserBotId, setBrowserBotId] = useState<string | null>(null);
+  const [browserMode, setBrowserMode] = useState<"mini" | "full">("mini");
+  const [browsingBotId, setBrowsingBotId] = useState<string | null>(null);
+  const browserDismissedRef = useRef("");
+  const browserKeyRef = useRef("");
   const inspectorCloseRef = useRef<HTMLButtonElement | null>(null);
   const drawerOpenRef = useRef(false);
   useEffect(() => {
@@ -752,13 +762,52 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   // findMentions scan, in the fan-out branch) re-ran on every render —
   // including every streamed-frame flush — even when audience/input/
   // members were unchanged.
+  // Watch member browsers: when any member opens a page, pop the small
+  // live screen up for that member (dismissed per exact page, like the
+  // 1:1 chat). Members browse a lot here — council workers, DM turns.
+  const memberIdsKey = members.map((m) => m.id).join(",");
+  useEffect(() => {
+    if (!memberIdsKey) return;
+    const ids = memberIdsKey.split(",");
+    let cancelled = false;
+    const pollBrowser = async () => {
+      try {
+        const status = await getBrowserStatus();
+        if (cancelled) return;
+        const entry =
+          status.bots.find(
+            (b) => ids.includes(b.bot_id) && b.tier !== "cold" && !!b.last_url,
+          ) ?? null;
+        setBrowsingBotId(entry?.bot_id ?? null);
+        if (entry) {
+          const key = `${entry.bot_id}|${entry.last_url}`;
+          browserKeyRef.current = key;
+          if (browserDismissedRef.current !== key) {
+            setBrowserBotId((cur) => {
+              if (cur === null) setBrowserMode("mini");
+              return cur ?? entry.bot_id;
+            });
+          }
+        }
+      } catch {
+        // Browser pool is optional; silence is fine.
+      }
+    };
+    void pollBrowser();
+    const timer = setInterval(() => void pollBrowser(), 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [memberIdsKey]);
+
   const mentionsIgnored = useMemo(
     () => audienceHasIgnoredMentions(audience, input, members),
     [audience, input, members],
   );
 
   return (
-    <section className="chat-view group-view" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
+    <section className="chat-view group-view relative" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
       {/* Command header: identity, coordinator and live mission state. */}
       <header className="tc-header group-command-header">
         <div className="group-command-identity">
@@ -797,6 +846,32 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <Activity size={13} aria-hidden="true" />
             {sending || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}
           </span>
+          <button
+            type="button"
+            onClick={() => {
+              const target = browsingBotId ?? group?.chief_bot_id ?? members[0]?.id;
+              if (!target) return;
+              if (browserBotId !== null) {
+                browserDismissedRef.current = browserKeyRef.current;
+                setBrowserBotId(null);
+              } else {
+                browserDismissedRef.current = "";
+                setBrowserMode("mini");
+                setBrowserBotId(target);
+              }
+            }}
+            aria-pressed={browserBotId !== null}
+            aria-label={t("browserView.title")}
+            title={t("browserView.title")}
+            className="group-header-icon-button"
+          >
+            <span className="relative inline-flex">
+              <Monitor size={16} aria-hidden="true" />
+              {browsingBotId && browserBotId === null && (
+                <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+              )}
+            </span>
+          </button>
           <button
             type="button"
             ref={membersToggleRef}
@@ -1462,6 +1537,20 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           </aside>
         )}
       </div>
+
+      {browserBotId !== null && (
+        <BrowserViewPanel
+          key={browserBotId}
+          botId={browserBotId}
+          botName={members.find((m) => m.id === browserBotId)?.name ?? browserBotId}
+          mode={browserMode}
+          onModeChange={setBrowserMode}
+          onClose={() => {
+            browserDismissedRef.current = browserKeyRef.current;
+            setBrowserBotId(null);
+          }}
+        />
+      )}
 
       {confirmDelete && group && (
         <DeleteGroupModal

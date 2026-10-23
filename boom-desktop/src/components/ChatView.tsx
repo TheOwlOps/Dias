@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, Monitor, X } from "lucide-react";
-import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE } from "../lib/api";
+import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus } from "../lib/api";
 import { PlanCard } from "./PlanCard";
 import type { PlanStep } from "../lib/types";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
@@ -99,6 +99,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [sending, setSending] = useState(false);
   /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
   const [browserBotId, setBrowserBotId] = useState<string | null>(null);
+  /** Panel size: the small floating screen first, zoom to full on demand. */
+  const [browserMode, setBrowserMode] = useState<"mini" | "full">("mini");
+  /** True while the active bot has a live browser page (hot/warm tier). */
+  const [botBrowsing, setBotBrowsing] = useState(false);
+  /** `${botId}|${last_url}` the user dismissed — auto-open stays off for
+   *  that exact page; a new navigation re-arms it. */
+  const browserDismissedRef = useRef("");
+  const browserKeyRef = useRef("");
   /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
   const [sentPulse, setSentPulse] = useState(false);
   const placeholderIdeas = [
@@ -307,6 +315,44 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       setBrowserBotId(null);
     }
   }, [browserBotId, activeBotId]);
+
+  // Watch the active bot's browser: when it opens a page, pop the small
+  // live screen up on its own (Muse-style) unless the user already
+  // dismissed this exact page. A new navigation re-arms the auto-open.
+  useEffect(() => {
+    let cancelled = false;
+    const pollBrowser = async () => {
+      if (!activeBotId) {
+        setBotBrowsing(false);
+        return;
+      }
+      try {
+        const status = await getBrowserStatus();
+        if (cancelled) return;
+        const entry = status.bots.find((b) => b.bot_id === activeBotId) ?? null;
+        const live = entry !== null && entry.tier !== "cold" && !!entry.last_url;
+        setBotBrowsing(live);
+        if (live && entry) {
+          const key = `${entry.bot_id}|${entry.last_url}`;
+          browserKeyRef.current = key;
+          if (browserDismissedRef.current !== key) {
+            setBrowserBotId((cur) => {
+              if (cur === null) setBrowserMode("mini");
+              return cur ?? entry.bot_id;
+            });
+          }
+        }
+      } catch {
+        // Browser pool is optional; silence is fine.
+      }
+    };
+    void pollBrowser();
+    const browserTimer = setInterval(() => void pollBrowser(), 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(browserTimer);
+    };
+  }, [activeBotId]);
 
   const switchBot = useCallback(
     async (id: string) => {
@@ -920,9 +966,16 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           {activeBot && (
             <button
               type="button"
-              onClick={() =>
-                setBrowserBotId((cur) => (cur === activeBot.id ? null : activeBot.id))
-              }
+              onClick={() => {
+                if (browserBotId === activeBot.id) {
+                  browserDismissedRef.current = browserKeyRef.current;
+                  setBrowserBotId(null);
+                } else {
+                  browserDismissedRef.current = "";
+                  setBrowserMode("mini");
+                  setBrowserBotId(activeBot.id);
+                }
+              }}
               aria-pressed={browserBotId === activeBot.id}
               aria-label={t("browserView.title")}
               title={t("browserView.title")}
@@ -932,7 +985,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                   : "text-[var(--muted)]"
               }`}
             >
-              <Monitor className="h-4 w-4" aria-hidden="true" />
+              <span className="relative inline-flex">
+                <Monitor className="h-4 w-4" aria-hidden="true" />
+                {botBrowsing && browserBotId !== activeBot.id && (
+                  <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                )}
+              </span>
             </button>
           )}
           <BackendStatus compact />
@@ -1186,7 +1244,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           key={activeBot.id}
           botId={activeBot.id}
           botName={activeBot.name}
-          onClose={() => setBrowserBotId(null)}
+          mode={browserMode}
+          onModeChange={setBrowserMode}
+          onClose={() => {
+            browserDismissedRef.current = browserKeyRef.current;
+            setBrowserBotId(null);
+          }}
         />
       )}
     </section>

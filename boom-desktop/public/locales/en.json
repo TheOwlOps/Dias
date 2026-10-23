@@ -951,6 +951,8 @@
   },
   "browserView": {
     "title": "Bot browser",
+    "expand": "Expand",
+    "collapse": "Collapse",
     "waiting": "Waiting for the bot's screen…",
     "takeControl": "Take control",
     "release": "Release",

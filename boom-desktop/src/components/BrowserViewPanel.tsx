@@ -15,6 +15,8 @@ import {
   AlertTriangle,
   Hand,
   Loader2,
+  Maximize2,
+  Minimize2,
   Monitor,
   MousePointerClick,
   X,
@@ -33,10 +35,17 @@ interface Frame {
   height: number;
 }
 
+export type BrowserViewMode = "mini" | "full";
+
 interface BrowserViewPanelProps {
   botId: string;
   botName?: string;
   onClose: () => void;
+  /** "mini" = small floating screen (spectator), "full" = the drawer
+   *  with takeover controls. Son asked for the Muse-style small
+   *  screen that can zoom in and out. */
+  mode: BrowserViewMode;
+  onModeChange: (mode: BrowserViewMode) => void;
 }
 
 /** Status poll cadence while the panel is open. */
@@ -63,7 +72,7 @@ const NAMED_KEYS = new Set([
 
 const MOUSE_BUTTONS = ["left", "middle", "right"] as const;
 
-export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelProps) {
+export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }: BrowserViewPanelProps) {
   const { t } = useLanguage();
   const [frame, setFrame] = useState<Frame | null>(null);
   const [streamError, setStreamError] = useState(false);
@@ -73,6 +82,8 @@ export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelPr
   const [controlError, setControlError] = useState<string | null>(null);
 
   const heldRef = useRef(false);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const imgRef = useRef<HTMLImageElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<Frame | null>(null);
@@ -262,6 +273,9 @@ export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelPr
     const el = rootRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      // The mini screen must not trap page scroll; the full drawer
+      // (and any held-control session) owns the wheel.
+      if (modeRef.current === "mini" && !heldRef.current) return;
       e.preventDefault();
       if (!heldRef.current) return;
       const pos = toFrameCoords(e.clientX, e.clientY);
@@ -313,31 +327,85 @@ export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelPr
       tabIndex={0}
       onKeyDown={onKeyDown}
       aria-label={t("browserView.title")}
-      className="absolute inset-y-0 right-0 z-30 flex w-[min(620px,94%)] flex-col border-l border-[var(--border)] bg-[var(--surface)] shadow-2xl outline-none"
+      className={
+        mode === "full"
+          ? "absolute inset-y-0 right-0 z-30 flex w-[min(620px,94%)] flex-col border-l border-[var(--border)] bg-[var(--surface)] shadow-2xl outline-none"
+          : "absolute bottom-4 right-4 z-30 flex w-[min(340px,92%)] flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl outline-none"
+      }
     >
-      {/* Header: bot + URL/tier + close */}
-      <div className="flex items-center gap-2 px-4 py-3">
-        <Monitor size={16} className="shrink-0 text-[var(--muted)]" aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-[var(--text)]">
-            {botName ?? botId}
+      {/* Header: bot + URL/tier + size toggle + close */}
+      {mode === "mini" ? (
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5">
+          <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+            <span className={`absolute inline-flex h-full w-full rounded-full ${frame ? "animate-ping bg-emerald-400 opacity-60" : "bg-[var(--muted)] opacity-40"}`} />
+            <span className={`relative inline-flex h-2 w-2 rounded-full ${frame ? "bg-emerald-400" : "bg-[var(--muted)]"}`} />
+          </span>
+          <div className="min-w-0 flex-1 truncate text-[11px] text-[var(--muted)]" title={botStatus?.last_url ?? undefined}>
+            <span className="font-semibold text-[var(--text)]">{botName ?? botId}</span>
+            {" · "}
+            {botStatus?.last_url ?? t("browserView.urlNone")}
           </div>
-          <div className="truncate font-mono text-[11px] text-[var(--muted)]" title={botStatus?.last_url}>
-            {botStatus?.last_url ?? t("browserView.urlNone")} · {tierLabel}
-          </div>
+          <button
+            type="button"
+            onClick={() => onModeChange("full")}
+            aria-label={t("browserView.expand")}
+            title={t("browserView.expand")}
+            className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          >
+            <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("common.close")}
-          className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
+      ) : (
+        <div className="flex items-center gap-2 px-4 py-3">
+          <Monitor size={16} className="shrink-0 text-[var(--muted)]" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-semibold text-[var(--text)]">
+              {botName ?? botId}
+            </div>
+            <div className="truncate font-mono text-[11px] text-[var(--muted)]" title={botStatus?.last_url}>
+              {botStatus?.last_url ?? t("browserView.urlNone")} · {tierLabel}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onModeChange("mini")}
+            aria-label={t("browserView.collapse")}
+            title={t("browserView.collapse")}
+            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          >
+            <Minimize2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Help banner: the bot is stuck and asked for a human. */}
-      {help && (
+      {help && mode === "mini" && (
+        <button
+          type="button"
+          onClick={() => onModeChange("full")}
+          className="flex items-center gap-2 border-t border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--text)]"
+        >
+          <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{t("browserView.helpTitle")} — {help.reason}</span>
+        </button>
+      )}
+      {help && mode === "full" && (
         <div className="mx-4 mb-3 flex items-start gap-2.5 rounded-lg border border-[var(--accent)] bg-[var(--surface-2)] px-3 py-2.5">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[var(--text)]" aria-hidden="true" />
           <div className="min-w-0 flex-1">
@@ -361,7 +429,13 @@ export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelPr
       )}
 
       {/* Screen */}
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-3">
+      <div
+        className={
+          mode === "full"
+            ? "flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-3"
+            : "relative aspect-video w-full shrink-0 overflow-hidden bg-black"
+        }
+      >
         {frame ? (
           <img
             ref={imgRef}
@@ -372,25 +446,26 @@ export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelPr
             onMouseUp={onMouseUp}
             onMouseMove={onMouseMove}
             onContextMenu={(e) => e.preventDefault()}
-            className={`max-h-full max-w-full select-none object-contain ${
-              heldByMe ? "cursor-pointer" : "cursor-default"
-            }`}
+            className={`select-none object-contain ${
+              mode === "mini" ? "absolute inset-0 h-full w-full" : "max-h-full max-w-full"
+            } ${heldByMe ? "cursor-pointer" : "cursor-default"}`}
           />
         ) : (
-          <div className="flex flex-col items-center gap-2 text-center">
+          <div className={`flex flex-col items-center gap-2 text-center ${mode === "mini" ? "absolute inset-0 justify-center" : ""}`}>
             {streamError ? (
               <AlertTriangle size={20} className="text-[var(--muted)]" aria-hidden="true" />
             ) : (
               <Loader2 size={20} className="animate-spin text-[var(--muted)]" aria-hidden="true" />
             )}
-            <p className="max-w-64 text-xs text-[var(--muted)]">
+            <p className={`text-[var(--muted)] ${mode === "mini" ? "max-w-52 px-2 text-[11px]" : "max-w-64 text-xs"}`}>
               {streamError ? t("browserView.connectError") : t("browserView.waiting")}
             </p>
           </div>
         )}
       </div>
 
-      {/* Controls */}
+      {/* Controls (full mode only — the mini screen is a spectator) */}
+      {mode === "full" && (
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
         {heldByMe ? (
           <>
@@ -429,7 +504,8 @@ export function BrowserViewPanel({ botId, botName, onClose }: BrowserViewPanelPr
           </>
         )}
       </div>
-      {controlError && (
+      )}
+      {controlError && mode === "full" && (
         <p role="alert" className="px-4 pb-3 text-xs text-[var(--muted)]">
           {controlError}
         </p>

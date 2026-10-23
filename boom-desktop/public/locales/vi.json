@@ -951,6 +951,8 @@
   },
   "browserView": {
     "title": "Trình duyệt của bot",
+    "expand": "Phóng to",
+    "collapse": "Thu nhỏ",
     "waiting": "Đang chờ màn hình của bot…",
     "takeControl": "Cầm lái",
     "release": "Trả lái",

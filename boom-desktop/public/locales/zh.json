@@ -951,6 +951,8 @@
   },
   "browserView": {
     "title": "机器人浏览器",
+    "expand": "放大",
+    "collapse": "缩小",
     "waiting": "正在等待机器人的屏幕…",
     "takeControl": "接管控制",
     "release": "交还控制",
