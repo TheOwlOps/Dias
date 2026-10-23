@@ -32,7 +32,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { BrowserLoginsSettings } from "./BrowserLoginsSettings";
-import { ApprovalsPanel } from "./ApprovalsPanel";
 import { UsageCost } from "./UsageCost";
 import { ShortcutHint } from "./ShortcutHint";
 import ComboSettings from "./ComboSettings";
@@ -47,7 +46,6 @@ export type SettingsSection =
   | "appearance"
   | "notifications"
   | "about"
-  | "approvals"
   | "tools"
   | "usage"
   | "browserLogins";
@@ -61,7 +59,6 @@ const SECTIONS: Array<{
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
-  { id: "approvals", icon: ShieldCheck, keywords: ["approval", "approve", "permission", "duyet", "ask first", "allow"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
   { id: "browserLogins", icon: KeyRound, keywords: ["browser", "login", "password", "saved logins", "website", "sign in", "trinh duyet", "dang nhap", "mat khau"] },
 ];
@@ -217,7 +214,6 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
                 initialTab={section === "tools" ? "tools" : "providers"}
               />
             )}
-            {section === "approvals" && <ApprovalsPanel />}
             {section === "usage" && <UsageCost />}
             {section === "browserLogins" && <BrowserLoginsSettings />}
           </div>
