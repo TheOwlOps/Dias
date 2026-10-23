@@ -992,7 +992,7 @@
     "noPlugins": "No plugins found",
     "noPluginsHint": "Try a different search or category.",
     "catalogEmpty": "The catalog is empty",
-    "catalogEmptyHint": "No plugins have been published yet. Check back later.",
+    "catalogEmptyHint": "No bot templates have been published yet. Check back later.",
     "noBots": "No bots found",
     "noBotsHint": "Try a different search.",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "Add bot",
       "adding": "Adding…",
       "addedOk": "Bot added — you can find it in your bot list.",
-      "back": "Back"
+      "back": "Back",
+      "additionalDetails": "Additional details",
+      "priceFree": "Price: 0 USD"
     },
     "share": {
       "button": "Share as Template",

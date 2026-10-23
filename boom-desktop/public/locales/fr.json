@@ -992,7 +992,7 @@
     "noPlugins": "Aucun plugin trouvé",
     "noPluginsHint": "Essayez une autre recherche ou catégorie.",
     "catalogEmpty": "Le catalogue est vide",
-    "catalogEmptyHint": "Aucun plugin n'a encore été publié. Revenez plus tard.",
+    "catalogEmptyHint": "Aucun modèle de bot n'a encore été publié. Revenez plus tard.",
     "noBots": "Aucun bot trouvé",
     "noBotsHint": "Essayez une autre recherche.",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "Ajouter le bot",
       "adding": "Ajout en cours…",
       "addedOk": "Bot ajouté — vous le trouverez dans votre liste de bots.",
-      "back": "Retour"
+      "back": "Retour",
+      "additionalDetails": "Détails supplémentaires",
+      "priceFree": "Prix : 0 USD"
     },
     "share": {
       "button": "Partager comme modèle",

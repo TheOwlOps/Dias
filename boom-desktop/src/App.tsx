@@ -6,6 +6,7 @@ import { ChatView, type BotApi } from "./components/ChatView";
 import GroupChatView from "./components/GroupChatView";
 import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { Marketplace } from "./components/Marketplace";
 import {
   type BotGroup,
   type GroupPreview,
@@ -107,6 +108,7 @@ export default function App() {
     false,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [marketplaceOpen, setMarketplaceOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("providers");
 
   const openSettingsSection = (section: SettingsSection) => {
@@ -370,6 +372,7 @@ export default function App() {
     onBotsChanged: handleBotsChanged,
     onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
+    onOpenMarketplace: () => setMarketplaceOpen(true),
   };
 
   return (
@@ -465,6 +468,12 @@ export default function App() {
         </button>
       )}
 
+      {marketplaceOpen && (
+        <Marketplace
+          onClose={() => setMarketplaceOpen(false)}
+          onBotAdded={() => handleBotsChanged()}
+        />
+      )}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

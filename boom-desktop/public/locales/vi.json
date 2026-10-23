@@ -992,7 +992,7 @@
     "noPlugins": "Không tìm thấy plugin nào",
     "noPluginsHint": "Thử từ khóa hoặc danh mục khác.",
     "catalogEmpty": "Danh mục đang trống",
-    "catalogEmptyHint": "Chưa có plugin nào được đăng. Hãy quay lại sau.",
+    "catalogEmptyHint": "Chưa có mẫu bot nào được đăng. Quay lại sau nhé.",
     "noBots": "Không tìm thấy bot nào",
     "noBotsHint": "Thử từ khóa tìm kiếm khác.",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "Thêm bot",
       "adding": "Đang thêm…",
       "addedOk": "Đã thêm bot — bạn có thể tìm thấy trong danh sách bot của mình.",
-      "back": "Quay lại"
+      "back": "Quay lại",
+      "additionalDetails": "Chi tiết thêm",
+      "priceFree": "Giá: 0 USD"
     },
     "share": {
       "button": "Chia sẻ làm mẫu",

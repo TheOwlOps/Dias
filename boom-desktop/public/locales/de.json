@@ -992,7 +992,7 @@
     "noPlugins": "Keine Plugins gefunden",
     "noPluginsHint": "Versuche eine andere Suche oder Kategorie.",
     "catalogEmpty": "Der Katalog ist leer",
-    "catalogEmptyHint": "Es wurden noch keine Plugins veröffentlicht. Schau später wieder vorbei.",
+    "catalogEmptyHint": "Es wurden noch keine Bot-Vorlagen veröffentlicht. Schau später wieder vorbei.",
     "noBots": "Keine Bots gefunden",
     "noBotsHint": "Versuche eine andere Suche.",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "Bot hinzufügen",
       "adding": "Wird hinzugefügt…",
       "addedOk": "Bot hinzugefügt — du findest ihn in deiner Bot-Liste.",
-      "back": "Zurück"
+      "back": "Zurück",
+      "additionalDetails": "Weitere Details",
+      "priceFree": "Preis: 0 USD"
     },
     "share": {
       "button": "Als Vorlage teilen",

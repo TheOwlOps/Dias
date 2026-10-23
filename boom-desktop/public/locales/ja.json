@@ -992,7 +992,7 @@
     "noPlugins": "プラグインが見つかりません",
     "noPluginsHint": "別の検索語やカテゴリをお試しください。",
     "catalogEmpty": "カタログは空です",
-    "catalogEmptyHint": "まだプラグインは公開されていません。後でもう一度ご確認ください。",
+    "catalogEmptyHint": "ボットテンプレートはまだ公開されていません。また後でご確認ください。",
     "noBots": "ボットが見つかりません",
     "noBotsHint": "別の検索語をお試しください。",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "ボットを追加",
       "adding": "追加中…",
       "addedOk": "ボットを追加しました — ボット一覧で確認できます。",
-      "back": "戻る"
+      "back": "戻る",
+      "additionalDetails": "追加の詳細",
+      "priceFree": "価格: 0 USD"
     },
     "share": {
       "button": "テンプレートとして共有",

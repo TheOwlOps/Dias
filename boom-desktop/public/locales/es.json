@@ -992,7 +992,7 @@
     "noPlugins": "No se encontraron plugins",
     "noPluginsHint": "Prueba con otra búsqueda o categoría.",
     "catalogEmpty": "El catálogo está vacío",
-    "catalogEmptyHint": "Aún no se han publicado plugins. Vuelve más tarde.",
+    "catalogEmptyHint": "Aún no se ha publicado ninguna plantilla de bot. Vuelve más tarde.",
     "noBots": "No se encontraron bots",
     "noBotsHint": "Prueba con otra búsqueda.",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "Añadir bot",
       "adding": "Añadiendo…",
       "addedOk": "Bot añadido: lo encontrarás en tu lista de bots.",
-      "back": "Atrás"
+      "back": "Atrás",
+      "additionalDetails": "Detalles adicionales",
+      "priceFree": "Precio: 0 USD"
     },
     "share": {
       "button": "Compartir como plantilla",

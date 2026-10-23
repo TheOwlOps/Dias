@@ -992,7 +992,7 @@
     "noPlugins": "未找到插件",
     "noPluginsHint": "试试其他搜索词或分类。",
     "catalogEmpty": "目录为空",
-    "catalogEmptyHint": "尚未发布任何插件。请稍后再来查看。",
+    "catalogEmptyHint": "尚未发布任何机器人模板。请稍后再来查看。",
     "noBots": "未找到机器人",
     "noBotsHint": "试试其他搜索词。",
     "detail": {
@@ -1009,7 +1009,9 @@
       "addBot": "添加机器人",
       "adding": "正在添加…",
       "addedOk": "机器人已添加——可以在机器人列表中找到它。",
-      "back": "返回"
+      "back": "返回",
+      "additionalDetails": "其他详情",
+      "priceFree": "价格: 0 USD"
     },
     "share": {
       "button": "分享为模板",
