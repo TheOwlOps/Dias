@@ -442,6 +442,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
                 .delete(bots::delete_bot),
         )
         .route("/api/bots/{id}/message", post(bots::message_bot))
+        .route(
+            "/api/bots/{id}/machine-grants",
+            get(bots::get_machine_grants).put(bots::put_machine_grants),
+        )
         .route("/api/bots/{id}/memory", get(bots::get_bot_memory))
         .route(
             "/api/bots/{id}/memory/{fact_id}",

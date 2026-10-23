@@ -851,3 +851,41 @@ mod tests {
         assert!(!block.contains(&"x".repeat(2001)));
     }
 }
+
+/// `GET /api/bots/{id}/machine-grants` → the bot's machine workspace
+/// plus the folders the user has granted it outside the workspace
+/// (NativeSandbox; see `tools::fs::save_granted_roots`).
+pub async fn get_machine_grants(Path(bot_id): Path<String>) -> Json<Value> {
+    let grants = crate::tools::fs::granted_roots(&bot_id);
+    Json(json!({
+        "bot_id": bot_id,
+        "workspace": crate::tools::fs::machine_workspace(&bot_id).to_string_lossy(),
+        "grants": grants.iter().map(|g| g.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+    }))
+}
+
+/// `PUT /api/bots/{id}/machine-grants` `{paths: [...]}` — replace the
+/// bot's granted-folder list. Every path must be an absolute path to
+/// an existing directory.
+pub async fn put_machine_grants(
+    Path(bot_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let paths: Vec<String> = body
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let saved = crate::tools::fs::save_granted_roots(&bot_id, &paths)
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(json!({
+        "bot_id": bot_id,
+        "workspace": crate::tools::fs::machine_workspace(&bot_id).to_string_lossy(),
+        "grants": saved.iter().map(|g| g.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+    })))
+}

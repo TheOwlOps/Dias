@@ -499,7 +499,16 @@
     "providerLabel": "제공업체",
     "modelLabel": "모델",
     "useGlobalProvider": "전역 제공업체 사용",
-    "modelPlaceholder": "모델 (비우면 기본값)"
+    "modelPlaceholder": "모델 (비우면 기본값)",
+    "grants": {
+      "title": "허용된 폴더",
+      "hint": "이 봇은 자체 머신 안에서 작업합니다. 읽고 쓸 수 있게 할 폴더(예: 프로젝트 폴더)를 여기서 허용하세요.",
+      "workspace": "봇의 머신",
+      "empty": "허용된 폴더가 없습니다 — 봇은 자체 머신에만 접근할 수 있습니다.",
+      "placeholder": "폴더 경로를 붙여넣으세요",
+      "add": "폴더 허용",
+      "revoke": "취소"
+    }
   },
   "command": {
     "title": "명령 팔레트",

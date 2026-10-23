@@ -499,7 +499,16 @@
     "providerLabel": "Provider",
     "modelLabel": "Model",
     "useGlobalProvider": "Dùng provider chung",
-    "modelPlaceholder": "Model (để trống = mặc định)"
+    "modelPlaceholder": "Model (để trống = mặc định)",
+    "grants": {
+      "title": "Thư mục được cấp",
+      "hint": "Bot làm việc trong máy riêng của nó. Cấp một thư mục ở đây khi muốn bot đọc/ghi trong đó — ví dụ thư mục dự án của anh.",
+      "workspace": "Máy riêng của bot",
+      "empty": "Chưa cấp thư mục nào — bot chỉ chạm được vào máy riêng của nó.",
+      "placeholder": "Dán đường dẫn thư mục, ví dụ D:\\DuAn\\Web",
+      "add": "Cấp thư mục",
+      "revoke": "Thu hồi"
+    }
   },
   "command": {
     "title": "Bảng lệnh",

@@ -499,7 +499,16 @@
     "providerLabel": "Proveedor",
     "modelLabel": "Modelo",
     "useGlobalProvider": "Usar el proveedor global",
-    "modelPlaceholder": "Modelo (vacío = predeterminado)"
+    "modelPlaceholder": "Modelo (vacío = predeterminado)",
+    "grants": {
+      "title": "Carpetas autorizadas",
+      "hint": "Este bot trabaja dentro de su propia máquina. Autorice aquí una carpeta cuando pueda leer y escribir en ella, por ejemplo su carpeta de proyecto.",
+      "workspace": "Máquina del bot",
+      "empty": "Sin carpetas autorizadas: el bot solo puede acceder a su propia máquina.",
+      "placeholder": "Pegue la ruta de una carpeta",
+      "add": "Autorizar carpeta",
+      "revoke": "Revocar"
+    }
   },
   "command": {
     "title": "Paleta de comandos",

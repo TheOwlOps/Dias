@@ -499,7 +499,16 @@
     "providerLabel": "Fournisseur",
     "modelLabel": "Modèle",
     "useGlobalProvider": "Utiliser le fournisseur global",
-    "modelPlaceholder": "Modèle (vide = par défaut)"
+    "modelPlaceholder": "Modèle (vide = par défaut)",
+    "grants": {
+      "title": "Dossiers autorisés",
+      "hint": "Ce bot travaille dans sa propre machine. Autorisez ici un dossier lorsqu’il peut y lire et écrire — par exemple votre dossier de projet.",
+      "workspace": "Machine du bot",
+      "empty": "Aucun dossier autorisé — le bot ne peut accéder qu’à sa propre machine.",
+      "placeholder": "Collez le chemin d’un dossier",
+      "add": "Autoriser le dossier",
+      "revoke": "Révoquer"
+    }
   },
   "command": {
     "title": "Palette de commandes",

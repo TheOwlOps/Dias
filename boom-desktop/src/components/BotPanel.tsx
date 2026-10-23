@@ -6,7 +6,7 @@
  * no Settings modal trip needed.
  */
 import { useEffect, useState } from "react";
-import { X, Settings2, Wrench, Radio, Check, Share2 } from "lucide-react";
+import { X, Settings2, Wrench, Radio, Check, Share2, FolderOpen, Trash2 } from "lucide-react";
 import type { Bot } from "../lib/types";
 import { updateBot, API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -25,6 +25,115 @@ export interface BotPanelProps {
 
 function Chip({ label }: { label: string }) {
   return <span className="botpanel-chip">{label}</span>;
+}
+
+
+/**
+ * Granted folders — the user's exception to the bot's machine jail
+ * (NativeSandbox). The bot works inside its own machine workspace;
+ * folders listed here are the only outside places its file/shell
+ * tools may touch. Backed by GET/PUT /api/bots/{id}/machine-grants.
+ */
+function GrantedFolders({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [workspace, setWorkspace] = useState("");
+  const [grants, setGrants] = useState<string[]>([]);
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetch(`${API_BASE}/api/bots/${botId}/machine-grants`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!live) return;
+        setWorkspace(String(d.workspace ?? ""));
+        setGrants(Array.isArray(d.grants) ? d.grants.map(String) : []);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  const save = async (next: string[]) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/machine-grants`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths: next }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(String((d as { error?: string }).error ?? `HTTP ${r.status}`));
+      setGrants(Array.isArray(d.grants) ? d.grants.map(String) : []);
+      setPath("");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <FolderOpen size={14} aria-hidden="true" />
+        {t("bot.grants.title")}
+      </h3>
+      <p className="botpanel-note">{t("bot.grants.hint")}</p>
+      {workspace && (
+        <p className="botpanel-note">
+          {t("bot.grants.workspace")}: <span className="botpanel-mono">{workspace}</span>
+        </p>
+      )}
+      {grants.length === 0 ? (
+        <p className="botpanel-note">{t("bot.grants.empty")}</p>
+      ) : (
+        <div className="botpanel-grants">
+          {grants.map((g) => (
+            <div key={g} className="botpanel-grant-row">
+              <span className="botpanel-mono botpanel-grant-path">{g}</span>
+              <button
+                type="button"
+                className="botpanel-grant-revoke"
+                disabled={busy}
+                onClick={() => void save(grants.filter((x) => x !== g))}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                {t("bot.grants.revoke")}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="botpanel-grant-form">
+        <input
+          className="botpanel-input"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder={t("bot.grants.placeholder")}
+          disabled={busy}
+          aria-label={t("bot.grants.title")}
+        />
+        <button
+          type="button"
+          className="botpanel-save-btn"
+          disabled={busy || !path.trim()}
+          onClick={() => void save([...grants, path.trim()])}
+        >
+          {t("bot.grants.add")}
+        </button>
+      </div>
+      {err && (
+        <p className="botpanel-error" role="alert">
+          {err}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) {
@@ -252,6 +361,8 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
           )}
         </>
       )}
+
+      <GrantedFolders botId={bot.id} />
 
       {error && (
         <p className="botpanel-error" role="alert">

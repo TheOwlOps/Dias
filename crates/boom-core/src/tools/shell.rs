@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
-use super::fs::active_root;
+use super::fs::{active_root, jail_roots};
 use super::{opt_u64, req_str, schema_of, Tool, ToolError};
 
 /// Output cap per stream, matching the Python module.
@@ -137,7 +137,7 @@ fn resolve_cwd(cwd: Option<&str>) -> Result<std::path::PathBuf, ToolError> {
         }
         None => root.clone(),
     };
-    if !target.starts_with(&root) {
+    if !jail_roots().iter().any(|r| target.starts_with(r)) {
         return Err(ToolError::Blocked(format!(
             "cwd '{}' is outside the allowed root",
             target.to_string_lossy()
@@ -179,7 +179,7 @@ fn canonicalize_lenient(p: &Path) -> PathBuf {
 /// paths are checked against the root; relative paths are checked
 /// after resolving against the working directory (so `../` escapes
 /// and symlinked subpaths are caught by canonicalization).
-fn path_token_outside(tok: &str, root: &Path, cwd: &Path) -> bool {
+fn path_token_outside(tok: &str, roots: &[PathBuf], cwd: &Path) -> bool {
     let bytes = tok.as_bytes();
     if tok.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -187,8 +187,9 @@ fn path_token_outside(tok: &str, root: &Path, cwd: &Path) -> bool {
         && (bytes[2] == b'\\' || bytes[2] == b'/')
     {
         let norm = tok.replace('/', "\\").to_lowercase();
-        let rnorm = root.to_string_lossy().replace('/', "\\").to_lowercase();
-        return !norm.starts_with(&rnorm);
+        return !roots.iter().any(|r| {
+            norm.starts_with(&r.to_string_lossy().replace('/', "\\").to_lowercase())
+        });
     }
     if tok.starts_with("\\\\") || tok.starts_with('~') {
         return true;
@@ -196,7 +197,8 @@ fn path_token_outside(tok: &str, root: &Path, cwd: &Path) -> bool {
     if !tok.contains('/') && !tok.contains('\\') {
         return false;
     }
-    !canonicalize_lenient(&cwd.join(tok)).starts_with(root)
+    let resolved = canonicalize_lenient(&cwd.join(tok));
+    !roots.iter().any(|r| resolved.starts_with(r))
 }
 
 /// NativeSandbox guard for shell commands: the working directory is
@@ -207,7 +209,7 @@ fn path_token_outside(tok: &str, root: &Path, cwd: &Path) -> bool {
 /// jail, not a boundary against a deliberately adversarial process
 /// (that takes an OS-level sandbox); the approval gate still vets
 /// every shell call before this runs.
-fn guard_argv_paths(argv: &[String], cwd: &Path, root: &Path) -> Result<(), ToolError> {
+fn guard_argv_paths(argv: &[String], cwd: &Path, roots: &[PathBuf]) -> Result<(), ToolError> {
     for raw in &argv[1..] {
         if raw.contains("://") {
             continue;
@@ -223,10 +225,10 @@ fn guard_argv_paths(argv: &[String], cwd: &Path, root: &Path) -> Result<(), Tool
         if value.is_empty() {
             continue;
         }
-        if path_token_outside(value, root, cwd) {
+        if path_token_outside(value, roots, cwd) {
             return Err(ToolError::Blocked(format!(
-                "path '{value}' is outside this bot's machine workspace ({}) — bots run inside their own machine, and the user's files outside it are off-limits. Work inside the workspace, or ask the user for help with outside files.",
-                root.display()
+                "path '{value}' is outside this bot's machine workspace ({}) and its granted folders — bots run inside their own machine, and the user's files outside it are off-limits. Work inside the workspace, or ask the user to grant the folder (bot panel → Granted folders).",
+                roots.first().map(|r| r.display().to_string()).unwrap_or_default()
             )));
         }
     }
@@ -335,7 +337,7 @@ impl Tool for ShellRun {
         check_dangerous(&argv)?;
         let timeout_s = opt_u64(&args, "timeout", 30).clamp(1, 3600);
         let cwd = resolve_cwd(args.get("cwd").and_then(Value::as_str))?;
-        guard_argv_paths(&argv, &cwd, &active_root().canonicalize().map_err(ToolError::Io)?)?;
+        guard_argv_paths(&argv, &cwd, &jail_roots())?;
 
         let mut command = tokio::process::Command::new(&argv[0]);
         command
@@ -509,7 +511,7 @@ impl Tool for ShellBg {
         let argv = split_cmd(&args)?;
         check_dangerous(&argv)?;
         let cwd = resolve_cwd(args.get("cwd").and_then(Value::as_str))?;
-        guard_argv_paths(&argv, &cwd, &active_root().canonicalize().map_err(ToolError::Io)?)?;
+        guard_argv_paths(&argv, &cwd, &jail_roots())?;
 
         // Capture combined stdout+stderr to a per-job log file so the
         // output stays readable via process_output (previously Stdio::null
@@ -978,9 +980,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let cwd = root.clone();
+        let roots: &[PathBuf] = std::slice::from_ref(&root);
         let ok = |argv: &[&str]| {
             let v: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-            guard_argv_paths(&v, &cwd, &root).is_ok()
+            guard_argv_paths(&v, &cwd, roots).is_ok()
         };
         let blocked = |argv: &[&str]| !ok(argv);
 
@@ -1001,6 +1004,17 @@ mod tests {
         assert!(blocked(&["tool", "--out=/etc/cron.d/x"]));
         assert!(blocked(&["type", "C:\\Users\\Son\\file.txt"]));
         assert!(blocked(&["cat", "\\\\server\\share\\f.txt"]));
+
+        // A folder the user granted is inside the jail too.
+        let grant = tempfile::tempdir().unwrap();
+        let grant_root = grant.path().canonicalize().unwrap();
+        let roots2: Vec<PathBuf> = vec![root.clone(), grant_root.clone()];
+        let in_grant = format!("{}/proj/code.rs", grant_root.display());
+        let v: Vec<String> = vec!["cat".to_string(), in_grant];
+        assert!(guard_argv_paths(&v, &cwd, &roots2).is_ok());
+        let sibling = format!("{}/secret.txt", grant_root.parent().unwrap().display());
+        let v2: Vec<String> = vec!["cat".to_string(), sibling];
+        assert!(guard_argv_paths(&v2, &cwd, &roots2).is_err());
     }
 
 }

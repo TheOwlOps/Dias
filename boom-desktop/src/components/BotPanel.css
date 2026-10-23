@@ -302,3 +302,50 @@
   opacity: 0.9;
   background: var(--text);
 }
+
+/* Granted folders (NativeSandbox exception list) */
+.botpanel-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+.botpanel-grants {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.botpanel-grant-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.botpanel-grant-path {
+  flex: 1;
+}
+.botpanel-grant-revoke {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #333);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.botpanel-grant-revoke:hover {
+  border-color: #dc2626;
+  color: #f87171;
+}
+.botpanel-grant-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.botpanel-grant-form .botpanel-input {
+  flex: 1;
+  min-width: 0;
+}

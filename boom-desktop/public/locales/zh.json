@@ -499,7 +499,16 @@
     "providerLabel": "Provider",
     "modelLabel": "Model",
     "useGlobalProvider": "使用全局 Provider",
-    "modelPlaceholder": "Model（留空=默认）"
+    "modelPlaceholder": "Model（留空=默认）",
+    "grants": {
+      "title": "已授权文件夹",
+      "hint": "此机器人在自己的机器内工作。在此授权一个文件夹后，它才能在那里读写——例如您的项目文件夹。",
+      "workspace": "机器人的机器",
+      "empty": "尚未授权任何文件夹——机器人只能访问自己的机器。",
+      "placeholder": "粘贴文件夹路径",
+      "add": "授权文件夹",
+      "revoke": "撤销"
+    }
   },
   "command": {
     "title": "命令面板",

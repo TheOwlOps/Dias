@@ -499,7 +499,16 @@
     "providerLabel": "プロバイダー",
     "modelLabel": "モデル",
     "useGlobalProvider": "グローバルプロバイダーを使用",
-    "modelPlaceholder": "モデル（空欄 = 既定値）"
+    "modelPlaceholder": "モデル（空欄 = 既定値）",
+    "grants": {
+      "title": "許可フォルダー",
+      "hint": "このボットは専用マシンの中で動作します。読み書きさせたいフォルダー（例：プロジェクトフォルダー）をここで許可してください。",
+      "workspace": "ボットのマシン",
+      "empty": "許可されたフォルダーはありません — ボットは自分のマシン内だけにアクセスできます。",
+      "placeholder": "フォルダーのパスを貼り付け",
+      "add": "フォルダーを許可",
+      "revoke": "取り消し"
+    }
   },
   "command": {
     "title": "コマンドパレット",

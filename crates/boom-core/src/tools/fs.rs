@@ -42,8 +42,8 @@ fn turn_bot_id() -> Option<String> {
 /// bot's whole world for file and shell tools — its "own computer"
 /// inside the user's installation. The id is sanitized to a single
 /// path segment.
-pub(crate) fn machine_workspace(bot_id: &str) -> PathBuf {
-    let safe: String = bot_id
+fn sanitize_bot_id(bot_id: &str) -> String {
+    bot_id
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -52,12 +52,117 @@ pub(crate) fn machine_workspace(bot_id: &str) -> PathBuf {
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// One bot's machine home: `$BOOM_HOME/bots/<bot_id>/machine`.
+pub(crate) fn machine_dir(bot_id: &str) -> PathBuf {
     boom_home_dir()
         .join("bots")
-        .join(safe)
+        .join(sanitize_bot_id(bot_id))
         .join("machine")
-        .join("workspace")
+}
+
+pub(crate) fn machine_workspace(bot_id: &str) -> PathBuf {
+    machine_dir(bot_id).join("workspace")
+}
+
+// ---------------------------------------------------------------------------
+// Granted folders — the user's deliberate exception to the jail.
+// ---------------------------------------------------------------------------
+
+/// Where a bot's granted-folder list lives: `machine/grants.json`, a
+/// JSON array of absolute directory paths. Written only through the
+/// API (BotPanel), read on every tool call so revoking takes effect
+/// immediately.
+pub fn grants_file(bot_id: &str) -> PathBuf {
+    machine_dir(bot_id).join("grants.json")
+}
+
+/// The folders the user has granted this bot outside its machine
+/// workspace. Entries that no longer exist (or are not directories)
+/// are dropped silently — a deleted project folder must not break
+/// every file call.
+pub fn granted_roots(bot_id: &str) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(grants_file(bot_id)) else {
+        return Vec::new();
+    };
+    let Ok(list) = serde_json::from_str::<Vec<String>>(&text) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|p| {
+            let c = PathBuf::from(p).canonicalize().ok()?;
+            c.is_dir().then_some(c)
+        })
+        .collect()
+}
+
+/// Replace a bot's granted-folder list. Every entry must be an
+/// absolute path to an existing directory; the canonical paths are
+/// what gets stored and returned.
+pub fn save_granted_roots(bot_id: &str, paths: &[String]) -> Result<Vec<PathBuf>, String> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for raw in paths {
+        let p = PathBuf::from(raw.trim());
+        if !p.is_absolute() {
+            return Err(format!("grant path must be absolute: '{raw}'"));
+        }
+        let canon = p
+            .canonicalize()
+            .map_err(|_| format!("grant path does not exist: '{raw}'"))?;
+        if !canon.is_dir() {
+            return Err(format!("grant path is not a directory: '{raw}'"));
+        }
+        if !out.contains(&canon) {
+            out.push(canon);
+        }
+    }
+    let dir = machine_dir(bot_id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create machine dir: {e}"))?;
+    let body = serde_json::to_string_pretty(
+        &out.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_string());
+    let file = grants_file(bot_id);
+    std::fs::write(&file, body).map_err(|e| format!("cannot save grants: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(out)
+}
+
+/// Every root the current call is jailed to, canonicalized: the
+/// active root first, then the turn bot's granted folders. The
+/// operator override (`$BOOM_TOOL_ROOT`) replaces the whole jail
+/// (dev/test mode) — grants do not apply there.
+pub(crate) fn jail_roots() -> Vec<PathBuf> {
+    if std::env::var_os("BOOM_TOOL_ROOT").is_some() {
+        return vec![tools_root()];
+    }
+    let mut roots = vec![active_root()];
+    if let Some(id) = turn_bot_id() {
+        roots.extend(granted_roots(&id));
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        let c = r.canonicalize().unwrap_or(r);
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The current call context's machine view, for the `machine_info`
+/// tool: (workspace, granted folders).
+pub(crate) fn current_machine() -> (PathBuf, Vec<PathBuf>) {
+    let roots = jail_roots();
+    let workspace = roots.first().cloned().unwrap_or_else(tools_root);
+    let grants = roots.iter().skip(1).cloned().collect();
+    (workspace, grants)
 }
 
 /// The root file/shell tools are jailed to for THIS call: the acting
@@ -126,7 +231,7 @@ pub(crate) fn resolve_safe(path: &str) -> Result<PathBuf, ToolError> {
         }
     }
 
-    if !target.starts_with(&root) {
+    if !jail_roots().iter().any(|r| target.starts_with(r)) {
         return Err(ToolError::Blocked(format!(
             "path traversal blocked: '{path}' escapes the allowed root"
         )));
@@ -1449,6 +1554,81 @@ mod tests {
             .scope(ctx3, async { resolve_safe("/etc/passwd") })
             .await;
         assert!(refused.is_err(), "outside path must be refused");
+        if let Some(v) = prev_tool_root {
+            std::env::set_var("BOOM_TOOL_ROOT", v);
+        }
+    }
+
+    #[test]
+    fn granted_roots_roundtrip_and_validation() {
+        let _root = TestRoot::new();
+        let _home = TestHome::new();
+        let proj = tempfile::tempdir().unwrap();
+        let proj_path = proj.path().to_string_lossy().into_owned();
+
+        // Nothing granted yet.
+        assert!(granted_roots("bot_7").is_empty());
+        // Grant + read back (canonicalized).
+        let saved = save_granted_roots("bot_7", &[proj_path.clone()]).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(granted_roots("bot_7"), saved);
+        // The grants file lives inside the bot's machine home.
+        assert!(grants_file("bot_7").ends_with("bots/bot_7/machine/grants.json"));
+        // Validation: relative paths and missing dirs are refused,
+        // and a refused save leaves the previous list untouched.
+        assert!(save_granted_roots("bot_7", &["relative/dir".to_string()]).is_err());
+        assert!(save_granted_roots("bot_7", &["/definitely/not/here/xyz".to_string()]).is_err());
+        assert_eq!(granted_roots("bot_7").len(), 1);
+        // Revoke = save the empty list.
+        save_granted_roots("bot_7", &[]).unwrap();
+        assert!(granted_roots("bot_7").is_empty());
+    }
+
+    #[tokio::test]
+    async fn granted_folder_is_inside_the_jail_for_the_turn_bot() {
+        use crate::groups::bot_factory::{BotFactoryContext, BotFactoryExecutor, BOT_FACTORY_CONTEXT};
+        use crate::groups::bot_factory::{CreateBotRequest, CreatedBot};
+        use std::sync::Arc;
+
+        struct StubExecutor;
+        #[async_trait::async_trait]
+        impl BotFactoryExecutor for StubExecutor {
+            async fn create_bot(
+                &self,
+                _ctx: &BotFactoryContext,
+                _req: &CreateBotRequest,
+            ) -> Result<CreatedBot, String> {
+                Err("stub".to_string())
+            }
+        }
+
+        let _root = TestRoot::new();
+        let _home = TestHome::new();
+        let prev_tool_root = std::env::var_os("BOOM_TOOL_ROOT");
+        std::env::remove_var("BOOM_TOOL_ROOT");
+
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::write(proj.path().join("code.rs"), "fn main() {}").unwrap();
+        save_granted_roots("bot_9", &[proj.path().to_string_lossy().into_owned()]).unwrap();
+
+        let mk_ctx = || BotFactoryContext {
+            executor: Arc::new(StubExecutor),
+            group_id: None,
+            requester_bot_id: "bot_9".to_string(),
+            requester_bot_name: "Nine".to_string(),
+        };
+        // A file inside the granted folder resolves for this bot…
+        let target = proj.path().join("code.rs").to_string_lossy().into_owned();
+        let resolved = BOT_FACTORY_CONTEXT
+            .scope(mk_ctx(), async { resolve_safe(&target) })
+            .await;
+        assert!(resolved.is_ok(), "granted path must resolve: {resolved:?}");
+        // …but the folder's parent stays off-limits.
+        let parent = proj.path().parent().unwrap().join("outside.txt").to_string_lossy().into_owned();
+        let refused = BOT_FACTORY_CONTEXT
+            .scope(mk_ctx(), async { resolve_safe(&parent) })
+            .await;
+        assert!(refused.is_err(), "ungranted parent must be refused");
         if let Some(v) = prev_tool_root {
             std::env::set_var("BOOM_TOOL_ROOT", v);
         }

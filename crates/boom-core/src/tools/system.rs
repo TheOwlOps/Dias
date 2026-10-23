@@ -196,3 +196,33 @@ mod tests {
         assert_eq!(s.len(), 36);
     }
 }
+
+// ---------------------------------------------------------------------------
+// machine_info
+// ---------------------------------------------------------------------------
+
+pub struct MachineInfo;
+#[async_trait]
+impl Tool for MachineInfo {
+    fn name(&self) -> &str {
+        "machine_info"
+    }
+    fn description(&self) -> &str {
+        "Report YOUR machine: the private workspace folder where your file and shell tools are \
+         jailed, plus any folders the user has granted you outside it. Call this before touching \
+         files when you are unsure where you may read or write. Paths outside the workspace and \
+         the granted folders are blocked — ask the user to grant a folder (bot panel → Granted \
+         folders) instead of working around the block."
+    }
+    fn schema(&self) -> Value {
+        schema_of(&[], &[])
+    }
+    async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
+        let (workspace, grants) = super::fs::current_machine();
+        Ok(serde_json::json!({
+            "workspace": workspace.to_string_lossy(),
+            "granted_folders": grants.iter().map(|g| g.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "note": "File and shell tools only work inside the workspace and the granted folders.",
+        }))
+    }
+}

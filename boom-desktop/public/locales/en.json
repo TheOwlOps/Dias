@@ -499,7 +499,16 @@
     "providerLabel": "Provider",
     "modelLabel": "Model",
     "useGlobalProvider": "Use global provider",
-    "modelPlaceholder": "Model (empty = default)"
+    "modelPlaceholder": "Model (empty = default)",
+    "grants": {
+      "title": "Granted folders",
+      "hint": "This bot works inside its own machine. Grant a folder here when it may read and write there — for example your project folder.",
+      "workspace": "Bot's machine",
+      "empty": "No folders granted — the bot can only touch its own machine.",
+      "placeholder": "Paste a folder path, e.g. D:\\Projects\\Web",
+      "add": "Grant folder",
+      "revoke": "Revoke"
+    }
   },
   "command": {
     "title": "Command palette",

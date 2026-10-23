@@ -499,7 +499,16 @@
     "providerLabel": "Anbieter",
     "modelLabel": "Modell",
     "useGlobalProvider": "Globalen Anbieter verwenden",
-    "modelPlaceholder": "Modell (leer = Standard)"
+    "modelPlaceholder": "Modell (leer = Standard)",
+    "grants": {
+      "title": "Freigegebene Ordner",
+      "hint": "Dieser Bot arbeitet in seiner eigenen Maschine. Geben Sie hier einen Ordner frei, wenn er dort lesen und schreiben darf — z. B. Ihren Projektordner.",
+      "workspace": "Maschine des Bots",
+      "empty": "Keine Ordner freigegeben — der Bot kann nur auf seine eigene Maschine zugreifen.",
+      "placeholder": "Ordnerpfad einfügen",
+      "add": "Ordner freigeben",
+      "revoke": "Widerrufen"
+    }
   },
   "command": {
     "title": "Befehlspalette",
