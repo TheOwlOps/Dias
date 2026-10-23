@@ -1075,7 +1075,15 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           return (
             <div key={b.bot_id} className="msg-row">
               <div className="msg-appear tc-msg">
-                <div className="tc-msg-avatar">
+                <div
+                  className={`tc-msg-avatar${
+                    !b.done && (b.mood === "working" || b.mood === "thinking")
+                      ? " gc-avatar-working"
+                      : !b.done && (b.mood === "speaking" || b.mood === "streaming")
+                        ? " gc-avatar-speaking"
+                        : ""
+                  }`}
+                >
                   <BotAvatar
                     botId={b.bot_id}
                     avatarVariant={ref?.avatar_variant}
@@ -1091,23 +1099,30 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     <span className="tc-msg-name">{b.bot_name}</span>
                   </div>
                   <div className="tc-msg-body">
-                    {b.plan.length > 0 && (
-                      <div className="gc-stream-plan">
-                        {b.plan.map((s2, i) => (
-                          <div key={i} className={`gc-stream-plan-step is-${s2.status}`}>
-                            <span aria-hidden="true">{s2.status === "done" ? "\u2713" : s2.status === "in_progress" ? "\u25B8" : "\u00B7"}</span>{" "}
-                            {s2.text}
+                    {b.plan.length > 0 &&
+                      (() => {
+                        const current =
+                          [...b.plan].reverse().find((s2) => s2.status === "in_progress") ??
+                          b.plan[b.plan.length - 1];
+                        const doneCount = b.plan.filter((s2) => s2.status === "done").length;
+                        return (
+                          <div className="gc-stream-doing" aria-live="polite">
+                            <span className="gc-stream-doing-text">{current.text}</span>
+                            <span className="gc-stream-doing-count">
+                              {doneCount}/{b.plan.length}
+                            </span>
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      })()}
                     {b.thought && (
                       <div className="gc-stream-thought">{b.thought}</div>
                     )}
                     {b.narration && (
                       <div className="gc-stream-narration">{b.narration}</div>
                     )}
-                    <span className="gc-stream-text">{b.text}</span>
+                    <span className="gc-stream-text">
+                      {b.text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
+                    </span>
                     {!b.done && <span className="gc-stream-caret" aria-hidden="true" />}
                   </div>
                 </div>

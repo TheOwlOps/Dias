@@ -215,7 +215,12 @@ export const GroupMessageBody = memo(function GroupMessageBody({
    * mention/quote renderer. */
   markdown?: boolean;
 }) {
-  const lines = text.split("\n");
+  // [HANDOFF:@bot] is wire protocol between bots, not conversation —
+  // the handoff already renders as its own timeline row, so the raw
+  // marker never shows in a message body (the sentence after it
+  // stays: it reads as the chief's own instruction).
+  const cleanText = text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "");
+  const lines = cleanText.split("\n");
   const blocks: Array<{ type: "quote" | "text"; lines: string[] }> = [];
   for (const line of lines) {
     if (/^>\s?/.test(line)) {
@@ -330,19 +335,13 @@ export const GroupMessageStreamExtras = memo(function GroupMessageStreamExtras({
 }: {
   message: GroupMessage & GroupStreamExtrasFields;
 }) {
-  const { plan, thought, narration } = message;
-  if ((!plan || plan.length === 0) && !thought && !narration) return null;
+  const { thought, narration } = message;
+  // The plan is an execution trace, not conversation — a sealed
+  // message keeps only the bot's own words (thought + narration),
+  // matching the live bubble (Son's no-log call, 2026-10-23).
+  if (!thought && !narration) return null;
   return (
     <>
-      {plan && plan.length > 0 && (
-        <div className="gc-stream-plan">
-          {plan.map((s, i) => (
-            <div key={i} className={`gc-stream-plan-step is-${s.status}`}>
-              <span aria-hidden="true">{planStepGlyph(s.status)}</span> {s.text}
-            </div>
-          ))}
-        </div>
-      )}
       {thought && <div className="gc-stream-thought">{thought}</div>}
       {narration && <div className="gc-stream-narration">{narration}</div>}
     </>

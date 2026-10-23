@@ -1013,7 +1013,18 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             <div key={msg.id} className={`gc-row ${isUser ? "gc-row-user" : "gc-row-bot"}`}>
               {/* Bot avatar on the left (iMessage/Grok style). */}
               {!isUser && (
-                <div className="gc-avatar" aria-hidden="true">
+                <div
+                  className={`gc-avatar${
+                    isLive || isTyping
+                      ? avatarMood === "speaking"
+                        ? " gc-avatar-speaking"
+                        : avatarMood === "working" || avatarMood === "thinking"
+                          ? " gc-avatar-working"
+                          : ""
+                      : ""
+                  }`}
+                  aria-hidden="true"
+                >
                   {activeBot ? (
                     <BotAvatar
                       botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
