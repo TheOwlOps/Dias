@@ -28,6 +28,16 @@
      --muted does not reach readable contrast (wave-2 light design §4). */
   --muted-strong: #d4d4d8;
 
+  /* Semantic status hues (D-1/D-2, decided by Son 2026-10-23): the
+     one deliberate exception to the monochrome palette, carried by
+     dedicated tokens instead of hard-coded values. --status-working
+     marks a bot actively working (avatar ring + roster tint);
+     --status-recording marks a live microphone. Each theme's value
+     is calibrated for >= 3:1 graphics contrast on its surfaces —
+     the old hard-coded light ring measured only ~2.1:1. */
+  --status-working: #a882ff;
+  --status-recording: #f87171;
+
   /* Elevation shadows (wave-2 light design §4): raised = cards/chips
      sitting on a surface, float = overlays (composer, dropdowns,
      drawers). Theme-specific doses live in each theme block so light
@@ -80,6 +90,11 @@
   /* --muted (#6f6f6f) on --surface-2 (#ededed) only reaches 4.29:1;
      --muted-strong reaches 6.60:1 on it (wave-2 light design §1.4/§4). */
   --muted-strong: #52525b;
+
+  /* Status hues, light calibration (D-1/D-2): working #7c5cd6
+     measures 4.82:1 on white; recording #dc2626 measures ~4.8:1. */
+  --status-working: #7c5cd6;
+  --status-recording: #dc2626;
 
   /* Light elevation doses, aligned with the calibrated light shadow
      of .gc-composer below (0.05–0.08) and the float band of the

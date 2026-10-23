@@ -1095,8 +1095,11 @@
 }
 
 .group-member-row.is-working {
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  /* Same token as the avatar working ring (D-1): one signal, one
+     encoding — the row used to tint with --accent (monochrome) while
+     the avatar ring used a hard-coded purple. */
+  background: color-mix(in srgb, var(--status-working) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--status-working) 30%, var(--border));
 }
 
 .group-member-main {
