@@ -1,9 +1,13 @@
 //! Filesystem tools — Rust port of `agent/src/tools/fileops.py` (and the
 //! file helpers in `file_ops.py`).
 //!
-//! Safety: every path is resolved against an allowed root (the process
-//! working directory, or `$BOOM_TOOL_ROOT` when set — mainly for tests) and
-//! rejected unless the canonical path stays inside that root. This mirrors
+//! Safety: every path is resolved against an allowed root and rejected
+//! unless the canonical path stays inside that root. The root is the
+//! acting bot's own machine workspace (NativeSandbox:
+//! `$BOOM_HOME/bots/<bot_id>/machine/workspace`) during a bot turn —
+//! each bot works inside its own machine, never loose on the user's
+//! OS — or, outside a bot turn, `$BOOM_TOOL_ROOT` when set (mainly
+//! tests) and the process working directory otherwise. This mirrors
 //! the `_resolve_safe` guard in `fileops.py`.
 
 use std::path::{Path, PathBuf};
@@ -23,11 +27,62 @@ pub(crate) fn tools_root() -> PathBuf {
     }
 }
 
+/// The bot whose turn is currently running, if any. Mirrors the
+/// browser tools' turn-context lookup ("default" is the shared
+/// no-bot profile, not a machine owner).
+fn turn_bot_id() -> Option<String> {
+    crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+        .try_with(|ctx| ctx.requester_bot_id.clone())
+        .ok()
+        .filter(|s| !s.trim().is_empty() && s != "default")
+}
+
+/// One bot's machine home workspace:
+/// `$BOOM_HOME/bots/<bot_id>/machine/workspace`. This directory is the
+/// bot's whole world for file and shell tools — its "own computer"
+/// inside the user's installation. The id is sanitized to a single
+/// path segment.
+pub(crate) fn machine_workspace(bot_id: &str) -> PathBuf {
+    let safe: String = bot_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    boom_home_dir()
+        .join("bots")
+        .join(safe)
+        .join("machine")
+        .join("workspace")
+}
+
+/// The root file/shell tools are jailed to for THIS call: the acting
+/// bot's machine workspace during a bot turn (created on demand), the
+/// operator's explicit `$BOOM_TOOL_ROOT` when set, else the legacy
+/// process root.
+pub(crate) fn active_root() -> PathBuf {
+    if std::env::var_os("BOOM_TOOL_ROOT").is_some() {
+        return tools_root();
+    }
+    match turn_bot_id() {
+        Some(id) => {
+            let ws = machine_workspace(&id);
+            let _ = std::fs::create_dir_all(&ws);
+            ws
+        }
+        None => tools_root(),
+    }
+}
+
 /// Resolve `path` against the allowed root and verify the result stays inside
 /// it. Symlinks are resolved via canonicalization, so a symlink pointing
 /// outside the root is rejected too.
 pub(crate) fn resolve_safe(path: &str) -> Result<PathBuf, ToolError> {
-    let root = tools_root().canonicalize().map_err(ToolError::Io)?;
+    let root = active_root().canonicalize().map_err(ToolError::Io)?;
     let p = Path::new(path);
     let joined: PathBuf = if p.is_absolute() {
         // Absolute paths are allowed only if they stay inside the root.
@@ -1325,4 +1380,78 @@ mod tests {
         assert_eq!(out["matches"][0]["line_truncated"], true);
         assert!(out["matches"][0]["text"].as_str().unwrap().chars().count() <= 500);
     }
+    #[test]
+    fn machine_workspace_is_per_bot_and_sanitized() {
+        let a = machine_workspace("bot_123_456");
+        let b = machine_workspace("bot_789_000");
+        assert_ne!(a, b, "each bot gets its own machine");
+        assert!(a.ends_with("bots/bot_123_456/machine/workspace"), "{a:?}");
+        let evil = machine_workspace("../escape");
+        assert!(evil.ends_with("bots/___escape/machine/workspace"), "{evil:?}");
+    }
+
+    #[tokio::test]
+    async fn active_root_follows_the_turn_bot() {
+        use crate::groups::bot_factory::{BotFactoryContext, BotFactoryExecutor, BOT_FACTORY_CONTEXT};
+        use crate::groups::bot_factory::{CreateBotRequest, CreatedBot};
+        use std::sync::Arc;
+
+        struct StubExecutor;
+        #[async_trait::async_trait]
+        impl BotFactoryExecutor for StubExecutor {
+            async fn create_bot(
+                &self,
+                _ctx: &BotFactoryContext,
+                _req: &CreateBotRequest,
+            ) -> Result<CreatedBot, String> {
+                Err("stub".to_string())
+            }
+        }
+
+        let _root = TestRoot::new();
+        let _home = TestHome::new();
+        // The bot branch only applies when the operator override is
+        // absent; TestRoot sets BOOM_TOOL_ROOT process-wide, so clear
+        // it while this test holds the lock (restored at the end).
+        let prev_tool_root = std::env::var_os("BOOM_TOOL_ROOT");
+        std::env::remove_var("BOOM_TOOL_ROOT");
+        // Outside any bot turn: the legacy root (the TestRoot cwd).
+        assert_eq!(active_root(), tools_root());
+        let ctx = BotFactoryContext {
+            executor: Arc::new(StubExecutor),
+            group_id: None,
+            requester_bot_id: "bot_42".to_string(),
+            requester_bot_name: "Answer".to_string(),
+        };
+        let root = BOT_FACTORY_CONTEXT.scope(ctx, async { active_root() }).await;
+        assert_eq!(root, machine_workspace("bot_42"));
+        assert!(root.is_dir(), "workspace is created on demand");
+        // A file resolved inside the turn lands in the bot's machine…
+        let ctx2 = BotFactoryContext {
+            executor: Arc::new(StubExecutor),
+            group_id: None,
+            requester_bot_id: "bot_42".to_string(),
+            requester_bot_name: "Answer".to_string(),
+        };
+        let resolved = BOT_FACTORY_CONTEXT
+            .scope(ctx2, async { resolve_safe("notes/today.txt") })
+            .await
+            .expect("inside path resolves");
+        assert!(resolved.starts_with(&root), "{resolved:?}");
+        // …and an outside absolute path is refused.
+        let ctx3 = BotFactoryContext {
+            executor: Arc::new(StubExecutor),
+            group_id: None,
+            requester_bot_id: "bot_42".to_string(),
+            requester_bot_name: "Answer".to_string(),
+        };
+        let refused = BOT_FACTORY_CONTEXT
+            .scope(ctx3, async { resolve_safe("/etc/passwd") })
+            .await;
+        assert!(refused.is_err(), "outside path must be refused");
+        if let Some(v) = prev_tool_root {
+            std::env::set_var("BOOM_TOOL_ROOT", v);
+        }
+    }
+
 }

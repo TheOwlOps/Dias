@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
-use super::fs::tools_root;
+use super::fs::active_root;
 use super::{opt_u64, req_str, schema_of, Tool, ToolError};
 
 /// Output cap per stream, matching the Python module.
@@ -123,9 +123,10 @@ fn check_dangerous(argv: &[String]) -> Result<(), ToolError> {
     Ok(())
 }
 
-/// Resolve `cwd` (optional) and confine it to the tool root.
+/// Resolve `cwd` (optional) and confine it to the active root — the
+/// acting bot's machine workspace (see `tools::fs::active_root`).
 fn resolve_cwd(cwd: Option<&str>) -> Result<std::path::PathBuf, ToolError> {
-    let root = tools_root().canonicalize().map_err(ToolError::Io)?;
+    let root = active_root().canonicalize().map_err(ToolError::Io)?;
     let target = match cwd {
         Some(c) => {
             let p = Path::new(c);
@@ -143,6 +144,93 @@ fn resolve_cwd(cwd: Option<&str>) -> Result<std::path::PathBuf, ToolError> {
         )));
     }
     Ok(target)
+}
+
+/// Canonicalize as much of `p` as exists, re-appending the missing
+/// tail (same lenient walk as `fs::resolve_safe`).
+fn canonicalize_lenient(p: &Path) -> PathBuf {
+    let mut probe = p.to_path_buf();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match probe.canonicalize() {
+            Ok(c) => {
+                let mut out = c;
+                for name in missing.iter().rev() {
+                    out.push(name);
+                }
+                return out;
+            }
+            Err(_) => match probe.file_name() {
+                Some(name) => {
+                    missing.push(name.to_os_string());
+                    match probe.parent() {
+                        Some(par) => probe = par.to_path_buf(),
+                        None => return p.to_path_buf(),
+                    }
+                }
+                None => return p.to_path_buf(),
+            },
+        }
+    }
+}
+
+/// True when one command argument points outside the jail root.
+/// Absolute Unix paths, Windows drive paths, UNC paths and `~` home
+/// paths are checked against the root; relative paths are checked
+/// after resolving against the working directory (so `../` escapes
+/// and symlinked subpaths are caught by canonicalization).
+fn path_token_outside(tok: &str, root: &Path, cwd: &Path) -> bool {
+    let bytes = tok.as_bytes();
+    if tok.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        let norm = tok.replace('/', "\\").to_lowercase();
+        let rnorm = root.to_string_lossy().replace('/', "\\").to_lowercase();
+        return !norm.starts_with(&rnorm);
+    }
+    if tok.starts_with("\\\\") || tok.starts_with('~') {
+        return true;
+    }
+    if !tok.contains('/') && !tok.contains('\\') {
+        return false;
+    }
+    !canonicalize_lenient(&cwd.join(tok)).starts_with(root)
+}
+
+/// NativeSandbox guard for shell commands: the working directory is
+/// already jailed (see `resolve_cwd`); this stops the command's own
+/// path arguments from reaching outside the bot's machine workspace —
+/// the accident this exists to prevent is a bot deleting or reading
+/// the USER's files on the host OS. It is an accident-and-casual-escape
+/// jail, not a boundary against a deliberately adversarial process
+/// (that takes an OS-level sandbox); the approval gate still vets
+/// every shell call before this runs.
+fn guard_argv_paths(argv: &[String], cwd: &Path, root: &Path) -> Result<(), ToolError> {
+    for raw in &argv[1..] {
+        if raw.contains("://") {
+            continue;
+        }
+        let value = if raw.starts_with('-') {
+            match raw.split_once('=') {
+                Some((_, v)) => v,
+                None => continue,
+            }
+        } else {
+            raw.as_str()
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if path_token_outside(value, root, cwd) {
+            return Err(ToolError::Blocked(format!(
+                "path '{value}' is outside this bot's machine workspace ({}) — bots run inside their own machine, and the user's files outside it are off-limits. Work inside the workspace, or ask the user for help with outside files.",
+                root.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Truncate a captured stream at 100 KiB, like the Python `_truncate`.
@@ -227,7 +315,7 @@ impl Tool for ShellRun {
                 ("cmd", "string", "Command: a string (shlex-split, never a shell) or an argv array"),
                 ("command", "string", "Alias of `cmd` — accepted in its place."),
                 ("timeout", "integer", "Seconds before the process is killed (default 30)"),
-                ("cwd", "string", "Working directory, confined to the tool root"),
+                ("cwd", "string", "Working directory, confined to this bot's machine workspace"),
             ],
             &["cmd"],
         )
@@ -247,6 +335,7 @@ impl Tool for ShellRun {
         check_dangerous(&argv)?;
         let timeout_s = opt_u64(&args, "timeout", 30).clamp(1, 3600);
         let cwd = resolve_cwd(args.get("cwd").and_then(Value::as_str))?;
+        guard_argv_paths(&argv, &cwd, &active_root().canonicalize().map_err(ToolError::Io)?)?;
 
         let mut command = tokio::process::Command::new(&argv[0]);
         command
@@ -403,7 +492,7 @@ impl Tool for ShellBg {
             &[
                 ("cmd", "string", "Command: a string (shlex-split, never a shell) or an argv array"),
                 ("command", "string", "Alias of `cmd` — accepted in its place."),
-                ("cwd", "string", "Working directory, confined to the tool root"),
+                ("cwd", "string", "Working directory, confined to this bot's machine workspace"),
             ],
             &["cmd"],
         )
@@ -420,6 +509,7 @@ impl Tool for ShellBg {
         let argv = split_cmd(&args)?;
         check_dangerous(&argv)?;
         let cwd = resolve_cwd(args.get("cwd").and_then(Value::as_str))?;
+        guard_argv_paths(&argv, &cwd, &active_root().canonicalize().map_err(ToolError::Io)?)?;
 
         // Capture combined stdout+stderr to a per-job log file so the
         // output stays readable via process_output (previously Stdio::null
@@ -883,4 +973,34 @@ mod tests {
         assert!(out["stdout_spilled_to"].is_null());
         assert_eq!(out["stdout"].as_str().unwrap().trim(), "hi");
     }
+    #[test]
+    fn argv_path_guard_keeps_the_bot_inside_its_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let cwd = root.clone();
+        let ok = |argv: &[&str]| {
+            let v: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            guard_argv_paths(&v, &cwd, &root).is_ok()
+        };
+        let blocked = |argv: &[&str]| !ok(argv);
+
+        // Ordinary work inside the workspace passes.
+        assert!(ok(&["cat", "notes.txt"]));
+        assert!(ok(&["cat", "sub/dir/file.txt"]));
+        assert!(ok(&["echo", "xin chào/bạn"]));
+        assert!(ok(&["curl", "https://example.com/a/b"]));
+        assert!(ok(&["tool", "--out=dist/app.js"]));
+        let inside = format!("{}/a.txt", root.display());
+        assert!(ok(&["cat", inside.as_str()]));
+
+        // The user's files outside the machine are off-limits.
+        assert!(blocked(&["cat", "/etc/passwd"]));
+        assert!(blocked(&["rm", "-rf", "/home/user/Documents"]));
+        assert!(blocked(&["cat", "../../etc/passwd"]));
+        assert!(blocked(&["cat", "~/.ssh/id_rsa"]));
+        assert!(blocked(&["tool", "--out=/etc/cron.d/x"]));
+        assert!(blocked(&["type", "C:\\Users\\Son\\file.txt"]));
+        assert!(blocked(&["cat", "\\\\server\\share\\f.txt"]));
+    }
+
 }
