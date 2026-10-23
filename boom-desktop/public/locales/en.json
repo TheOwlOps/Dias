@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "Bot browser",
+    "connectError": "Couldn't connect to the bot's browser",
     "expand": "Full screen",
     "collapse": "Back to side panel",
     "waiting": "Waiting for the bot's screen…",

@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "봇 브라우저",
+    "connectError": "봇의 브라우저에 연결할 수 없습니다",
     "expand": "전체 화면",
     "collapse": "사이드 패널로 돌아가기",
     "waiting": "봇의 화면을 기다리는 중…",

@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "机器人浏览器",
+    "connectError": "无法连接到机器人的浏览器",
     "expand": "全屏",
     "collapse": "返回侧边面板",
     "waiting": "正在等待机器人的屏幕…",

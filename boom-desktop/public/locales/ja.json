@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "ボットのブラウザ",
+    "connectError": "ボットのブラウザに接続できませんでした",
     "expand": "全画面",
     "collapse": "サイドパネルに戻す",
     "waiting": "ボットの画面を待っています…",

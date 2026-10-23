@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "Bot-Browser",
+    "connectError": "Verbindung zum Browser des Bots fehlgeschlagen",
     "expand": "Vollbild",
     "collapse": "Zurück zum Seitenpanel",
     "waiting": "Warte auf den Bildschirm des Bots…",

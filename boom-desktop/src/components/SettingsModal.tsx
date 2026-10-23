@@ -9,7 +9,6 @@
  * Sections:
  *   - Appearance / Notifications / About: SettingsPage
  *   - Plugins (Providers + Tools): ToolManager
- *   - Activity: ActivityFeed
  *   - Approvals: ApprovalsPanel
  *   - Usage: UsageCost
  *   - Browser logins: BrowserLoginsSettings
@@ -17,7 +16,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity,
   Bell,
   Coins,
   Info,
@@ -33,7 +31,6 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { ActivityFeed } from "./ActivityFeed";
 import { BrowserLoginsSettings } from "./BrowserLoginsSettings";
 import { ApprovalsPanel } from "./ApprovalsPanel";
 import { UsageCost } from "./UsageCost";
@@ -50,7 +47,6 @@ export type SettingsSection =
   | "appearance"
   | "notifications"
   | "about"
-  | "activity"
   | "approvals"
   | "tools"
   | "usage"
@@ -65,7 +61,6 @@ const SECTIONS: Array<{
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
-  { id: "activity", icon: Activity, keywords: ["activity", "event", "history"] },
   { id: "approvals", icon: ShieldCheck, keywords: ["approval", "approve", "permission", "duyet", "ask first", "allow"] },
   { id: "usage", icon: Coins, keywords: ["usage", "cost", "price", "tokens", "billing", "chi phi"] },
   { id: "browserLogins", icon: KeyRound, keywords: ["browser", "login", "password", "saved logins", "website", "sign in", "trinh duyet", "dang nhap", "mat khau"] },
@@ -222,7 +217,6 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
                 initialTab={section === "tools" ? "tools" : "providers"}
               />
             )}
-            {section === "activity" && <ActivityFeed />}
             {section === "approvals" && <ApprovalsPanel />}
             {section === "usage" && <UsageCost />}
             {section === "browserLogins" && <BrowserLoginsSettings />}

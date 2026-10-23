@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "Navegador del bot",
+    "connectError": "No se pudo conectar con el navegador del bot",
     "expand": "Pantalla completa",
     "collapse": "Volver al panel lateral",
     "waiting": "Esperando la pantalla del bot…",

@@ -951,6 +951,7 @@
   },
   "browserView": {
     "title": "Trình duyệt của bot",
+    "connectError": "Không kết nối được tới trình duyệt của bot",
     "expand": "Toàn màn hình",
     "collapse": "Về panel bên",
     "waiting": "Đang chờ màn hình của bot…",

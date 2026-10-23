@@ -357,6 +357,8 @@ function systemChromeCandidates() {
       path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
       path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
       path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
       path.join(pf, "Chromium", "Application", "chrome.exe"),
     ];
   }
