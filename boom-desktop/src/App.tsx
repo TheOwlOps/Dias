@@ -12,6 +12,8 @@ import {
   getGroups,
   getGroupPreviewLegacy,
   previewFromGroup,
+  reconcileGroups,
+  reconcilePreviews,
 } from "./lib/botGroups";
 import UpdateChecker from "./components/UpdateChecker";
 import { LanguageProvider } from "./lib/language";
@@ -162,7 +164,10 @@ export default function App() {
     setLoadingGroups(true);
     try {
       const list = await getGroups();
-      setGroups(list);
+      // F7 (perf-sidebar-audit): reconcile by value so groups whose
+      // rendered fields did not change keep their object identity and
+      // their memoized sidebar rows skip the re-render.
+      setGroups((prev) => reconcileGroups(prev, list));
       // Last-message previews come embedded in the list response
       // (`last_message`) — one fetch total on a current backend.
       const map: Record<string, GroupPreview> = {};
@@ -182,7 +187,7 @@ export default function App() {
         );
         for (const pv of fetched) if (pv) map[pv.groupId] = pv;
       }
-      setGroupPreviews(map);
+      setGroupPreviews((prev) => reconcilePreviews(prev, map));
     } catch {
       // Honest degradation: groups section stays empty, chat unaffected.
     } finally {
@@ -200,8 +205,13 @@ export default function App() {
     type: "success" | "error";
   } | null>(null);
 
-  const showToast = (message: string, type: "success" | "error" = "success") =>
-    setToast((prev) => ({ id: (prev?.id ?? 0) + 1, message, type }));
+  // Stable identity (F4 prerequisite): the body only uses the
+  // functional setToast form, so an empty-deps callback is safe.
+  const showToast = useCallback(
+    (message: string, type: "success" | "error" = "success") =>
+      setToast((prev) => ({ id: (prev?.id ?? 0) + 1, message, type })),
+    [],
+  );
 
   const handleUseBot = async (id: string) => {
     try {
@@ -359,12 +369,18 @@ export default function App() {
     [bots, groups],
   );
 
-  const sidebarProps = {
-    collapsed: sidebarCollapsed,
-    onToggle: () => setSidebarCollapsed((v) => !v),
-    bots,
-    activeBotId,
-    onSelectBot: (id: string) => {
+  // Sidebar handlers with stable identities (F1–F4, perf-sidebar-
+  // audit): inline arrows here used to break the memoized rows'
+  // shallow compare on every App render. Bodies only use stable
+  // setters / refs; onSelectBot additionally reads activeBotId, so its
+  // identity changes exactly when the active bot does (rows re-render
+  // then anyway via their `active` prop).
+  const handleToggleSidebar = useCallback(
+    () => setSidebarCollapsed((v) => !v),
+    [],
+  );
+  const handleSelectBot = useCallback(
+    (id: string) => {
       // Clicking the already-active bot toggles its info panel.
       if (id === activeBotId) {
         setBotPanelOpen((v) => !v);
@@ -376,20 +392,19 @@ export default function App() {
       setActiveGroupId(null);
       setMobileNavOpen(false);
     },
-    groups,
-    groupPreviews,
-    loadingGroups,
-    activeGroupId,
-    onSelectGroup: (id: string) => {
-      setActiveGroupId(id);
-      setMobileNavOpen(false);
-    },
-    onNewChat: () => {
-      setActiveSession(null);
-      setActiveGroupId(null);
-      setMobileNavOpen(false);
-    },
-    onBotsChanged: (selectBotId?: string) => {
+    [activeBotId],
+  );
+  const handleSelectGroup = useCallback((id: string) => {
+    setActiveGroupId(id);
+    setMobileNavOpen(false);
+  }, []);
+  const handleNewChat = useCallback(() => {
+    setActiveSession(null);
+    setActiveGroupId(null);
+    setMobileNavOpen(false);
+  }, []);
+  const handleBotsChanged = useCallback(
+    (selectBotId?: string) => {
       // Sidebar did an inline create/rename/delete — refresh the roster.
       void listBots()
         .then((list) => {
@@ -413,12 +428,45 @@ export default function App() {
         });
       setMobileNavOpen(false);
     },
-    onCreateGroup: () => {
-      setCreatingGroup(true);
-      setMobileNavOpen(false);
+    [showToast],
+  );
+  const handleCreateGroup = useCallback(() => {
+    setCreatingGroup(true);
+    setMobileNavOpen(false);
+  }, []);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenMarketplace = useCallback(
+    () => setMarketplaceOpen(true),
+    [],
+  );
+  // F5: stable GroupChatView callbacks (loadGroups is already stable).
+  const handleGroupDeleted = useCallback(
+    (id: string) => {
+      setActiveGroupId((prev) => (prev === id ? null : prev));
+      void loadGroups();
     },
-    onOpenSettings: () => setSettingsOpen(true),
-    onOpenMarketplace: () => setMarketplaceOpen(true),
+    [loadGroups],
+  );
+  const handleGroupChanged = useCallback(() => {
+    void loadGroups();
+  }, [loadGroups]);
+
+  const sidebarProps = {
+    collapsed: sidebarCollapsed,
+    onToggle: handleToggleSidebar,
+    bots,
+    activeBotId,
+    onSelectBot: handleSelectBot,
+    groups,
+    groupPreviews,
+    loadingGroups,
+    activeGroupId,
+    onSelectGroup: handleSelectGroup,
+    onNewChat: handleNewChat,
+    onBotsChanged: handleBotsChanged,
+    onCreateGroup: handleCreateGroup,
+    onOpenSettings: handleOpenSettings,
+    onOpenMarketplace: handleOpenMarketplace,
   };
 
   return (
@@ -450,11 +498,8 @@ export default function App() {
             <GroupChatView
               groupId={activeGroupId}
               onClose={() => setActiveGroupId(null)}
-              onDeleted={(id) => {
-                setActiveGroupId((prev) => (prev === id ? null : prev));
-                void loadGroups();
-              }}
-              onChanged={() => void loadGroups()}
+              onDeleted={handleGroupDeleted}
+              onChanged={handleGroupChanged}
             />
           ) : (
             <ChatView

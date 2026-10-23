@@ -32,6 +32,8 @@ const SK_STACK_STYLE: React.CSSProperties = { padding: "4px 2px" };
 const DELETE_ERROR_STYLE: React.CSSProperties = { color: "#e5484d" };
 const GROUP_SKELETON_INDICES = [0, 1] as const;
 const BOT_SKELETON_INDICES = [0, 1, 2, 3, 4] as const;
+/** Stable fallback for a group missing from the row-data map. */
+const EMPTY_MEMBERS: BotRef[] = [];
 
 type SidebarEntry =
   | { key: string; kind: "group"; group: BotGroup }
@@ -364,26 +366,27 @@ function groupMembers(group: BotGroup, bots: Bot[]): BotRef[] {
  * object references the parent handed Sidebar (entries are derived from the
  * memoized `filteredGroups`), `active` is a boolean and `onSelect` is
  * Sidebar's `onSelectGroup` prop passed straight through, so unchanged
- * groups bail out when Sidebar re-renders.
+ * groups bail out when Sidebar re-renders. `members` / `chiefName` are
+ * precomputed by Sidebar's groupRowData memo (F8) — the row no longer
+ * receives the whole roster, whose identity used to break this memo
+ * whenever any bot changed.
  */
 const GroupRow = memo(function GroupRow({
   group,
-  bots,
+  members,
+  chiefName,
   preview,
   active,
   onSelect,
 }: {
   group: BotGroup;
-  bots: Bot[];
+  members: BotRef[];
+  chiefName?: string;
   preview?: GroupPreview;
   active: boolean;
   onSelect(id: string): void;
 }) {
   const { t } = useLanguage();
-  const members = groupMembers(group, bots);
-  const chief = group.chief_bot_id
-    ? bots.find((b) => b.id === group.chief_bot_id)
-    : undefined;
   const previewText =
     preview?.kind === "photo"
       ? t("sidebar.photoPreview")
@@ -411,10 +414,10 @@ const GroupRow = memo(function GroupRow({
       <span className="teammate-meta">
         <span className="teammate-name-row">
           <span className="teammate-name">{group.name}</span>
-          {chief && (
+          {chiefName && (
             <span className="teammate-chief-badge" title={t("group.chiefTitle")}>
               <Crown size={10} aria-hidden="true" />
-              {chief.name}
+              {chiefName}
             </span>
           )}
           {time && <span className="teammate-time">{time}</span>}
@@ -530,6 +533,46 @@ export default function Sidebar({
     ],
     [filteredGroups, filtered],
   );
+
+  // F8 (perf-sidebar-audit): per-group member refs + chief name,
+  // computed once here instead of inside every row from the whole
+  // roster. A signature cache keeps the SAME members array identity
+  // across recomputes while nothing about the members changed, so
+  // GroupRow's memo survives roster refreshes that don't touch it.
+  const rowDataCacheRef = useRef(
+    new Map<string, { sig: string; data: { members: BotRef[]; chiefName?: string } }>(),
+  );
+  const groupRowData = useMemo(() => {
+    const cache = rowDataCacheRef.current;
+    const out = new Map<string, { members: BotRef[]; chiefName?: string }>();
+    for (const g of groups) {
+      const memberBots = g.bot_ids
+        .map((id) => bots.find((b) => b.id === id))
+        .filter((b): b is Bot => b !== undefined);
+      const chiefBot = g.chief_bot_id
+        ? bots.find((b) => b.id === g.chief_bot_id)
+        : undefined;
+      const sig =
+        memberBots
+          .map(
+            (b) =>
+              `${b.id}|${b.name}|${b.avatar_emoji ?? ""}|${b.avatar_variant ?? ""}|${b.avatar_color ?? ""}`,
+          )
+          .join(";") + `#${chiefBot?.name ?? ""}`;
+      const hit = cache.get(g.id);
+      if (hit && hit.sig === sig) {
+        out.set(g.id, hit.data);
+        continue;
+      }
+      const data = {
+        members: groupMembers(g, bots),
+        chiefName: chiefBot?.name,
+      };
+      cache.set(g.id, { sig, data });
+      out.set(g.id, data);
+    }
+    return out;
+  }, [groups, bots]);
 
   const orderedEntries = useMemo(() => {
     const order = dragOrder ?? savedOrder;
@@ -680,7 +723,7 @@ export default function Sidebar({
                 title={g.name}
                 aria-label={g.name}
               >
-                <MemberAvatarStack bots={groupMembers(g, bots)} size={36} layout="grid" chiefId={g.chief_bot_id ?? undefined} />
+                <MemberAvatarStack bots={groupRowData.get(g.id)?.members ?? EMPTY_MEMBERS} size={36} layout="grid" chiefId={g.chief_bot_id ?? undefined} />
               </button>
             ))}
           </div>
@@ -771,7 +814,8 @@ export default function Sidebar({
               {e.kind === "group" ? (
                 <GroupRow
                   group={e.group}
-                  bots={bots}
+                  members={groupRowData.get(e.group.id)?.members ?? EMPTY_MEMBERS}
+                  chiefName={groupRowData.get(e.group.id)?.chiefName}
                   preview={groupPreviews[e.group.id]}
                   active={e.group.id === activeGroupId}
                   onSelect={onSelectGroup}

@@ -703,6 +703,61 @@ export function previewFromGroup(group: BotGroup): GroupPreview | null {
 }
 
 /**
+ * Value equality for the group fields a sidebar row actually renders
+ * (F7, perf-sidebar-audit). `last_message` is deliberately excluded:
+ * previews flow through the preview map, whose own reconciliation
+ * below handles their identity — a group whose only change is a new
+ * last message keeps its object and lets the preview prop drive the
+ * row's re-render.
+ */
+export function sameGroupValue(a: BotGroup, b: BotGroup): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.chief_bot_id === b.chief_bot_id &&
+    a.created_at === b.created_at &&
+    a.bot_ids.length === b.bot_ids.length &&
+    a.bot_ids.every((id, i) => id === b.bot_ids[i])
+  );
+}
+
+/**
+ * F7: keep the previous object for every group unchanged by value, so
+ * memoized rows skip re-rendering after a reload that changed nothing
+ * for them. New or changed groups take the fresh object; order follows
+ * `next`.
+ */
+export function reconcileGroups(prev: BotGroup[], next: BotGroup[]): BotGroup[] {
+  const byId = new Map(prev.map((g) => [g.id, g]));
+  return next.map((g) => {
+    const p = byId.get(g.id);
+    return p && sameGroupValue(p, g) ? p : g;
+  });
+}
+
+/** F7, preview twin of reconcileGroups (same identity contract). */
+export function reconcilePreviews(
+  prev: Record<string, GroupPreview>,
+  next: Record<string, GroupPreview>,
+): Record<string, GroupPreview> {
+  const out: Record<string, GroupPreview> = {};
+  for (const [id, pv] of Object.entries(next)) {
+    const p = prev[id];
+    out[id] =
+      p &&
+      p.groupId === pv.groupId &&
+      p.text === pv.text &&
+      p.created_at === pv.created_at &&
+      p.kind === pv.kind &&
+      p.bot_id === pv.bot_id &&
+      p.bot_name === pv.bot_name
+        ? p
+        : pv;
+  }
+  return out;
+}
+
+/**
  * LEGACY fallback for backends that predate `last_message` (§4.4 of the
  * preview design). Fetches full detail — never call per-group when the
  * list response already carries `last_message`. Only invoked when the

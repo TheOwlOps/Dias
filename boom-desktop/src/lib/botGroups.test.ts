@@ -6,6 +6,9 @@ import {
   parseGroupMessage,
   parseGroupMessageResult,
   previewFromGroup,
+  reconcileGroups,
+  reconcilePreviews,
+  sameGroupValue,
 } from "./botGroups";
 import type { BotGroup, BotRef } from "./botGroups";
 
@@ -837,5 +840,64 @@ describe("lib/botGroups parseGroupMessageResult reply stream fields", () => {
     expect(result.replies[0].thought).toBeUndefined();
     expect(result.replies[0].narration).toBeUndefined();
     expect(result.replies[0].synthesis).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. reconcileGroups / reconcilePreviews — F7 identity contract
+// ---------------------------------------------------------------------------
+
+describe("lib/botGroups reconcile (F7)", () => {
+  it("sameGroupValue compares bot_ids by value, not reference", () => {
+    const a = parseGroup(baseGroup());
+    const b = parseGroup(baseGroup());
+    expect(a.bot_ids).not.toBe(b.bot_ids);
+    expect(sameGroupValue(a, b)).toBe(true);
+    expect(sameGroupValue(a, parseGroup(baseGroup({ name: "Other" })))).toBe(false);
+    expect(sameGroupValue(a, parseGroup(baseGroup({ bot_ids: ["a"] })))).toBe(false);
+    expect(sameGroupValue(a, parseGroup(baseGroup({ chief_bot_id: "b" })))).toBe(false);
+  });
+
+  it("keeps the previous object for unchanged groups, takes fresh ones for changed", () => {
+    const g1 = parseGroup(baseGroup());
+    const g2 = parseGroup(baseGroup({ id: "g2", name: "Two" }));
+    const g1Same = parseGroup(baseGroup());
+    const g2Renamed = parseGroup(baseGroup({ id: "g2", name: "Two renamed" }));
+    const out = reconcileGroups([g1, g2], [g1Same, g2Renamed]);
+    expect(out[0]).toBe(g1);
+    expect(out[1]).toBe(g2Renamed);
+  });
+
+  it("follows next order and drops removed groups", () => {
+    const g1 = parseGroup(baseGroup());
+    const g2 = parseGroup(baseGroup({ id: "g2" }));
+    const out = reconcileGroups([g1, g2], [parseGroup(baseGroup({ id: "g2" }))]);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toBe(g2);
+  });
+
+  it("a last_message-only change keeps group identity (previews reconcile separately)", () => {
+    const before = groupWithLast({ bot_id: "a", bot_name: "A", text: "one", created_at: 1 });
+    const after = groupWithLast({ bot_id: "a", bot_name: "A", text: "two", created_at: 2 });
+    expect(sameGroupValue(before, after)).toBe(true);
+    expect(reconcileGroups([before], [after])[0]).toBe(before);
+  });
+
+  it("reconcilePreviews keeps identity for unchanged previews only", () => {
+    const pv1 = previewFromGroup(
+      groupWithLast({ bot_id: "a", bot_name: "A", text: "hi", created_at: 10 }),
+    )!;
+    const pv1Same = previewFromGroup(
+      groupWithLast({ bot_id: "a", bot_name: "A", text: "hi", created_at: 10 }),
+    )!;
+    const pv1New = previewFromGroup(
+      groupWithLast({ bot_id: "a", bot_name: "A", text: "newer", created_at: 11 }),
+    )!;
+    expect(pv1).not.toBe(pv1Same);
+    const out = reconcilePreviews({ g1: pv1 }, { g1: pv1Same });
+    expect(out.g1).toBe(pv1);
+    const out2 = reconcilePreviews({ g1: pv1 }, { g1: pv1New });
+    expect(out2.g1).toBe(pv1New);
+    expect(reconcilePreviews({ g1: pv1 }, {})).toEqual({});
   });
 });
