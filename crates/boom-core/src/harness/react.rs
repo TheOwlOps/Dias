@@ -879,6 +879,12 @@ fn execute_council<'a>(
         // brief; a second failure is terminal.
         let mut retry_notes: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
+        // Peer-review revision notes, keyed by task id: the issues a
+        // reviewer cited when failing a task that gets its one
+        // revision round.
+        let mut revision_notes: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut review_skip_noted = false;
 
         loop {
             // Propagate upstream failures to dependents.
@@ -921,6 +927,21 @@ fn execute_council<'a>(
                 if let Some(note) = retry_notes.get(id) {
                     task_text.push_str(&format!(
                         "\n\nYour previous attempt failed the mechanical gate: {note} Fix that in this attempt."
+                    ));
+                }
+                if let Some(issues) = revision_notes.get(id) {
+                    let prev_summary = row
+                        .packet
+                        .as_ref()
+                        .map(|p| p.summary.clone())
+                        .unwrap_or_default();
+                    task_text.push_str(&format!(
+                        "\n\nA peer reviewer FAILED your previous attempt. Previous summary: {prev_summary}\nCited issues you must address:\n{}",
+                        issues
+                            .iter()
+                            .map(|i| format!("- {i}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
                     ));
                 }
                 specs.push(WorkerSpec {
@@ -1011,6 +1032,151 @@ fn execute_council<'a>(
                 board.notes.push(format!(
                     "Task '{id}' failed: its worker run ended without a report (panic)."
                 ));
+            }
+
+            // Peer-review phase: a fresh isolated reviewer turn (it
+            // never sees the worker's process, only the brief, the
+            // criteria and the packet) judges each fresh accepted
+            // packet. Pass → the packet is attested and downstream
+            // tasks may treat it as a verified premise. Fail → ONE
+            // revision round for the worker, then ONE re-review; a
+            // second fail marks the task disputed and the Lead
+            // arbitrates from the evidence. A reviewer that fails or
+            // produces no verdict never counts as a pass.
+            let reviewable: Vec<String> = board
+                .rows
+                .iter()
+                .filter(|r| {
+                    (r.status == council::ROW_COMPLETED || r.status == council::ROW_PARTIAL)
+                        && r.task.review
+                        && r.review_rounds < 2
+                        && r.packet
+                            .as_ref()
+                            .map(|p| p.review.is_none())
+                            .unwrap_or(false)
+                })
+                .map(|r| r.task.id.clone())
+                .collect();
+            if !reviewable.is_empty() {
+                if board.budget_state() == council::BudgetState::Exhausted {
+                    if !review_skip_noted {
+                        review_skip_noted = true;
+                        board.notes.push(
+                            "Budget cap reached before peer review — the affected packets are delivered UNREVIEWED."
+                                .to_string(),
+                        );
+                    }
+                    let _ = board.save();
+                } else {
+                    struct ReviewSpec {
+                        id: String,
+                        task_text: String,
+                    }
+                    let mut rspecs = Vec::with_capacity(reviewable.len());
+                    for id in &reviewable {
+                        let Some(row) = board.row(id) else { continue };
+                        let Some(packet) = &row.packet else { continue };
+                        rspecs.push(ReviewSpec {
+                            id: id.clone(),
+                            task_text: council::reviewer_task_text(&row.task, packet),
+                        });
+                    }
+                    for spec in &rspecs {
+                        if let Some(row) = board.row_mut(&spec.id) {
+                            row.review_rounds += 1;
+                        }
+                    }
+                    let _ = board.save();
+                    let caps = CapturedContexts::capture();
+                    let mut rset = tokio::task::JoinSet::new();
+                    for spec in rspecs {
+                        let shared_c = shared.clone();
+                        let caps_c = caps.clone();
+                        rset.spawn(async move {
+                            let outcome = caps_c
+                                .scope_around(async move {
+                                    run_subagent_turn(&shared_c, &spec.task_text, "", None).await
+                                })
+                                .await;
+                            (spec.id, outcome)
+                        });
+                    }
+                    while let Some(joined) = rset.join_next().await {
+                        let Ok((id, outcome)) = joined else { continue };
+                        let verdict = council::parse_review_verdict(&outcome.report_json);
+                        let cost = price_pair.map(|p| {
+                            council::turn_cost(outcome.input_tokens, outcome.output_tokens, p)
+                        });
+                        board.add_spend(cost);
+                        let (verdict_str, issues): (String, Vec<String>) = match &verdict {
+                            council::ReviewVerdict::Pass => ("pass".to_string(), Vec::new()),
+                            council::ReviewVerdict::Fail(iss) => {
+                                ("fail".to_string(), iss.clone())
+                            }
+                            council::ReviewVerdict::Unavailable => {
+                                ("unavailable".to_string(), Vec::new())
+                            }
+                        };
+                        let record = council::ReviewRecord {
+                            verdict: verdict_str,
+                            issues: issues.clone(),
+                            input_tokens: outcome.input_tokens,
+                            output_tokens: outcome.output_tokens,
+                            cost_usd: cost,
+                        };
+                        match verdict {
+                            council::ReviewVerdict::Pass => {
+                                if let Some(row) = board.row_mut(&id) {
+                                    if let Some(packet) = row.packet.as_mut() {
+                                        packet.review = Some(record);
+                                    }
+                                    row.status = council::ROW_ATTESTED.to_string();
+                                }
+                            }
+                            council::ReviewVerdict::Fail(_) => {
+                                let can_revise =
+                                    board.row(&id).map(|r| r.revisions < 1).unwrap_or(false);
+                                if let Some(row) = board.row_mut(&id) {
+                                    if let Some(packet) = row.packet.as_mut() {
+                                        packet.review = Some(record);
+                                    }
+                                    if can_revise {
+                                        row.revisions += 1;
+                                        row.status = council::ROW_PENDING.to_string();
+                                    } else {
+                                        row.status = council::ROW_DISPUTED.to_string();
+                                    }
+                                }
+                                if can_revise {
+                                    revision_notes.insert(id.clone(), issues);
+                                } else {
+                                    board.notes.push(format!(
+                                        "Task '{id}' is DISPUTED: peer review failed it again after its revision — the Lead arbitrates from the packet and the cited issues."
+                                    ));
+                                }
+                            }
+                            council::ReviewVerdict::Unavailable => {
+                                if let Some(row) = board.row_mut(&id) {
+                                    if let Some(packet) = row.packet.as_mut() {
+                                        packet.review = Some(record);
+                                    }
+                                }
+                                board.notes.push(format!(
+                                    "Task '{id}' could not be peer-reviewed (reviewer unavailable) — its packet is delivered unreviewed, NOT attested."
+                                ));
+                            }
+                        }
+                        if board.budget_state() == council::BudgetState::Warned
+                            && !board.budget_warned
+                        {
+                            board.budget_warned = true;
+                            board.notes.push(
+                                "Budget warning: spend crossed 80% of the cap.".to_string(),
+                            );
+                        }
+                        let _ = board.save();
+                    }
+                }
             }
         }
 

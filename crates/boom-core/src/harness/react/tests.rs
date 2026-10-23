@@ -1632,3 +1632,156 @@ async fn parallel_tool_calls_keep_bot_factory_context() {
         "parallel tool calls must see the turn's bot identity, got {tool_msgs:?}"
     );
 }
+
+// -- council engine ---------------------------------------------------
+
+/// Content-routing fake for the council test: the Lead convenes a
+/// fixed 4-task council (a → b chain, one flawed task that must be
+/// revised after peer review, one independent task). Worker and
+/// reviewer turns are recognized by their subagent system prompt and
+/// answered from the message content, so the DAG/review interleaving
+/// can run in any order.
+struct CouncilRouteLlm;
+
+fn closing_report(summary: &str) -> LlmResponse {
+    let body = json!({
+        "status": "completed",
+        "summary": summary,
+        "evidence": ["did the thing"],
+        "errors": [],
+    });
+    resp(&format!("Report:\n```json\n{body}\n```"), vec![])
+}
+
+#[async_trait]
+impl LlmClient for CouncilRouteLlm {
+    fn model_id(&self) -> Option<String> {
+        Some("gpt-5".to_string())
+    }
+
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        let all: String = messages
+            .iter()
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let last_user = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        if all.contains("You are a SUBAGENT") {
+            if last_user.contains("PEER REVIEWER") {
+                // Judge the worker's summary specifically — the
+                // acceptance text itself names the marker.
+                if last_user.contains("Summary: bad result MARKER_BAD") {
+                    return Ok(closing_report(
+                        "VERDICT: fail\n- the result still contains MARKER_BAD; the acceptance criterion is unmet",
+                    ));
+                }
+                return Ok(closing_report("VERDICT: pass\nevery criterion is backed by the evidence"));
+            }
+            if last_user.contains("TASK_BAD") {
+                if last_user.contains("peer reviewer FAILED") {
+                    return Ok(closing_report("bad task fixed properly"));
+                }
+                return Ok(closing_report("bad result MARKER_BAD"));
+            }
+            if last_user.contains("TASK_B") {
+                if last_user.contains("A done") {
+                    return Ok(closing_report("B built on A"));
+                }
+                return Ok(closing_report("B missing its input"));
+            }
+            if last_user.contains("TASK_A") {
+                return Ok(closing_report("A done"));
+            }
+            if last_user.contains("TASK_C") {
+                return Ok(closing_report("C done"));
+            }
+            return Ok(closing_report("generic worker done"));
+        }
+        // Lead turns.
+        if all.contains("council_id") {
+            return Ok(resp("council synthesized", vec![]));
+        }
+        Ok(resp(
+            "",
+            vec![tc(
+                "c1",
+                "run_council",
+                json!({
+                    "goal": "test council goal",
+                    "tasks": [
+                        {"id": "a", "title": "TASK_A", "brief": "TASK_A: produce the base result", "acceptance": ["base result exists"]},
+                        {"id": "b", "title": "TASK_B", "brief": "TASK_B: build on the base result", "acceptance": ["uses task a output"], "depends_on": ["a"]},
+                        {"id": "bad", "title": "TASK_BAD", "brief": "TASK_BAD: produce a clean result", "acceptance": ["no MARKER_BAD in the result"]},
+                        {"id": "c", "title": "TASK_C", "brief": "TASK_C: independent work", "acceptance": ["c result exists"]}
+                    ]
+                }),
+            )],
+        ))
+    }
+}
+
+#[tokio::test]
+async fn council_runs_dag_with_peer_review_and_revision() {
+    let llm: Arc<dyn LlmClient> = Arc::new(CouncilRouteLlm);
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 0 }),
+        HarnessConfig::default(),
+        vec![schema("run_council")],
+    );
+    let r = h.run_turn("convene a council").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let obs = r
+        .steps
+        .iter()
+        .filter_map(|s| s.observation.as_deref())
+        .find(|o| o.contains("council_id"))
+        .expect("the council report must reach the Lead as an observation")
+        .to_string();
+    let report: Value = serde_json::from_str(&obs).unwrap();
+    let by_id: HashMap<String, Value> = report["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["id"].as_str().unwrap().to_string(), t.clone()))
+        .collect();
+    // Happy path tasks are attested by peer review.
+    assert_eq!(by_id["a"]["status"], "attested", "report: {obs}");
+    assert_eq!(by_id["c"]["status"], "attested");
+    // The dependent task consumed its upstream packet as a premise.
+    assert_eq!(by_id["b"]["status"], "attested");
+    assert!(
+        by_id["b"]["summary"].as_str().unwrap().contains("B built on A"),
+        "b must receive a's packet, report: {obs}"
+    );
+    // The flawed task was failed by its reviewer, revised once,
+    // re-reviewed, and only then attested.
+    assert_eq!(by_id["bad"]["status"], "attested", "report: {obs}");
+    assert_eq!(by_id["bad"]["revisions"], 1);
+    assert_eq!(by_id["bad"]["review_rounds"], 2);
+    assert!(by_id["bad"]["summary"].as_str().unwrap().contains("fixed"));
+    assert_eq!(by_id["bad"]["review"]["verdict"], "pass");
+    // Real usage was priced at standard list prices.
+    let spent = report["budget"]["spent_usd"].as_f64().unwrap();
+    assert!(spent > 0.0, "spend must be priced, report: {obs}");
+    assert_eq!(report["price_source"], "standard-list 2026-10-23");
+    // The board persisted and closed out.
+    let run_id = report["council_id"].as_str().unwrap();
+    let board = council::CouncilBoard::load_from(&council::council_dir(), run_id)
+        .expect("board must persist under $BOOM_HOME/council");
+    assert_eq!(board.status, "completed");
+    assert_eq!(board.rows.len(), 4);
+}

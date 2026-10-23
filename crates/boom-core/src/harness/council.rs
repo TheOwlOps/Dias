@@ -477,7 +477,16 @@ pub struct TaskPacket {
 pub struct CouncilRow {
     pub task: CouncilTaskInput,
     pub status: String,
+    /// Worker turns run for this task (initial + mechanical retry +
+    /// post-review revision).
     pub attempts: u32,
+    /// Reviewer turns run for this task (cap 2: initial review + one
+    /// re-review after a revision).
+    #[serde(default)]
+    pub review_rounds: u32,
+    /// Worker re-runs caused by a failed review (cap 1).
+    #[serde(default)]
+    pub revisions: u32,
     pub packet: Option<TaskPacket>,
 }
 
@@ -544,6 +553,8 @@ impl CouncilBoard {
                     task,
                     status: ROW_PENDING.to_string(),
                     attempts: 0,
+                    review_rounds: 0,
+                    revisions: 0,
                     packet: None,
                 })
                 .collect(),
@@ -919,6 +930,8 @@ pub fn render_report(board: &CouncilBoard) -> Value {
                 "title": row.task.title,
                 "status": row.status,
                 "attempts": row.attempts,
+                "review_rounds": row.review_rounds,
+                "revisions": row.revisions,
                 "summary": packet.map(|p| p.summary.clone()),
                 "evidence": packet.map(|p| p.evidence.clone()).unwrap_or_default(),
                 "errors": packet.map(|p| p.errors.clone()).unwrap_or_default(),
