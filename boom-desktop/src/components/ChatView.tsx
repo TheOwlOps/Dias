@@ -796,29 +796,38 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           window.cancelAnimationFrame(tokenRaf.current);
           tokenRaf.current = null;
         }
+        // A turn the user stopped produces no answer: settle quietly
+        // instead of leaving an empty bubble behind.
+        const stoppedEmpty = "cancelled" in (res.errors ?? {}) && !res.reply.trim();
         if (wasStreaming) {
           const sid = streamingId.current;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === sid
-                ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart, plan: planRef.current ?? undefined }
-                : m,
-            ),
-          );
+          if (stoppedEmpty && sid) {
+            setMessages((prev) => prev.filter((m) => m.id !== sid));
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === sid
+                  ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart, plan: planRef.current ?? undefined }
+                  : m,
+              ),
+            );
+          }
           setLiveStreamId(null);
           // No typewriter replay: the reply already streamed in live.
         } else {
-          const reply: ChatMessage = {
-            id: uid(),
-            role: "assistant",
-            text: res.reply,
-            ts: Date.now(),
-            thoughts: steps,
-            turnMs: Date.now() - turnStart,
-            plan: planRef.current ?? undefined,
-          };
-          setMessages((prev) => [...prev, reply]);
-          setTypingId(reply.id); // start the typewriter reveal animation
+          if (!stoppedEmpty) {
+            const reply: ChatMessage = {
+              id: uid(),
+              role: "assistant",
+              text: res.reply,
+              ts: Date.now(),
+              thoughts: steps,
+              turnMs: Date.now() - turnStart,
+              plan: planRef.current ?? undefined,
+            };
+            setMessages((prev) => [...prev, reply]);
+            setTypingId(reply.id); // start the typewriter reveal animation
+          }
         }
         setLastStrategy(
           (["auto", "react", "dag", "mass"] as const).includes(res.strategy as Strategy)
@@ -827,7 +836,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         );
         setNoProvider(false); // a reply proves a provider is configured
         // Notify (sound + browser notification) when the bot finishes.
-        notifyTaskComplete(activeBot ? activeBot.name : "Boom", t("chat.replyDoneNotify"));
+        if (!stoppedEmpty) {
+          notifyTaskComplete(activeBot ? activeBot.name : "Boom", t("chat.replyDoneNotify"));
+        }
       } catch (err) {
         // Remove the pre-created empty streaming message on failure.
         const sid = streamingId.current;

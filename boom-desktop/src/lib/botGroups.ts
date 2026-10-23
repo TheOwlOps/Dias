@@ -89,6 +89,8 @@ export interface GroupReply {
   thought?: string;
   /** Sealed pre-tool narration segments of this turn, when sent. */
   narration?: string;
+  /** True when this entry only marks a user-stopped turn (no message). */
+  cancelled?: boolean;
   /** True when this reply is the chief's consolidated synthesis answer. */
   synthesis?: boolean;
 }
@@ -246,6 +248,7 @@ function parseGroupReply(v: unknown): GroupReply {
     plan: parsePlanSteps(v.plan),
     thought: optNonEmptyString(v.thought),
     narration: optNonEmptyString(v.narration),
+    cancelled: v.cancelled === true ? true : undefined,
     synthesis: v.synthesis === true ? true : undefined,
   };
 }
@@ -423,7 +426,9 @@ export function parseGroupMessageResult(body: unknown): GroupMessageResult {
         }
       : undefined;
   return {
-    replies: body.replies.map(parseGroupReply),
+    // Cancelled entries are control markers for stopped turns, not
+    // messages — never render them as (empty) bubbles.
+    replies: body.replies.map(parseGroupReply).filter((r) => !r.cancelled),
     chief,
     newDms: Array.isArray(body.new_dms) ? (body.new_dms as BotDM[]) : [],
     delegated,
@@ -521,7 +526,7 @@ export async function apiMessageGroup(groupId: string, text: string, fromBotId?:
   if (!isRecord(body) || !Array.isArray(body.replies)) {
     throw new Error("malformed response: POST /api/bot-groups/:id/message");
   }
-  return body.replies.map(parseGroupReply);
+  return body.replies.map(parseGroupReply).filter((r) => !r.cancelled);
 }
 
 export async function apiToggleReaction(

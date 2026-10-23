@@ -718,7 +718,7 @@ impl WiredHarness {
                 let mut errors = Map::new();
                 errors.insert(
                     "cancelled".to_string(),
-                    serde_json::Value::Bool(true),
+                    serde_json::Value::String("cancelled".to_string()),
                 );
                 return Ok((
                     sstate::TurnResult {
@@ -908,7 +908,7 @@ impl WiredHarness {
                 if turn.stop_reason == "cancelled" {
                     errors.insert(
                         "cancelled".to_string(),
-                        serde_json::Value::Bool(true),
+                        serde_json::Value::String("cancelled".to_string()),
                     );
                 }
                 Ok(sstate::TurnResult {
