@@ -13,26 +13,23 @@ import { AvatarPicker } from "./AvatarPicker";
 
 /**
  * CreateBotDialog — Grok-style create flow (GROK_CLONE_SPEC.md):
- * large centered avatar preview, a row of color dots, the face picker
- * plus an emoji row, name / role / instructions fields, a "Suggestions"
+ * large centered avatar preview, a row of color dots, the icon
+ * picker, name / role / instructions fields, a "Suggestions"
  * grid of starter templates, and a full-width black pill submit.
  *
  * Every selection writes through the existing create-bot API fields
- * (avatar_color / avatar_variant / avatar_emoji on BotDraft). Picking a
- * suggestion fills name / description / instructions and carries the
- * template's tools + skills into the draft, exactly like
- * BotTemplatePicker creates them.
+ * (avatar_color / avatar_variant on BotDraft). Grok's dialog offers
+ * colors + icons, not emojis, so this dialog sends no avatar_emoji —
+ * the bot renders its picked icon glyph. Picking a suggestion fills
+ * name / description / instructions and carries the template's tools
+ * + skills into the draft, exactly like BotTemplatePicker creates them.
  */
 
-/** The 10 Grok palette dots from the spec. */
+/** Grok's 12 creation-dialog colors, as observed in the video. */
 const GROK_COLORS = [
-  "#4f8ff7", "#ff7a59", "#3ecf8e", "#a882ff", "#ff8fb2",
-  "#ffb020", "#2dd4bf", "#ff5c5c", "#7c6cf7", "#45c4b0",
+  "#6b4a2f", "#e5484d", "#f76b15", "#ffb224", "#30a46c", "#12a594",
+  "#0091ff", "#2f7cf6", "#8e4ec6", "#d6409f", "#404040", "#b8b8b8",
 ];
-
-/** Icon-avatar choices; persisted via avatar_emoji (default stays "🤖",
- *  the value this dialog has always sent). */
-const EMOJI_CHOICES = ["🤖", "🦉", "🐱", "🦊", "🐼", "🦁", "🐳", "🦄", "🌟", "🔥"];
 
 export function CreateBotDialog({
   onCreated,
@@ -45,8 +42,8 @@ export function CreateBotDialog({
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
   const [avatarVariant, setAvatarVariant] = useState<BotAvatarVariant | null>(null);
-  const [avatarColor, setAvatarColor] = useState(GROK_COLORS[2]);
-  const [avatarEmoji, setAvatarEmoji] = useState("🤖");
+  // Grok's dialog opens with the blue disc selected.
+  const [avatarColor, setAvatarColor] = useState(GROK_COLORS[7]);
   const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<string | null>(null);
   const [templateExtras, setTemplateExtras] = useState<{
@@ -85,7 +82,6 @@ export function CreateBotDialog({
     setInstructions(tpl.system_prompt);
     setAvatarVariant(isAvatarVariant(tpl.avatar_variant) ? tpl.avatar_variant : null);
     if (/^#[0-9a-fA-F]{6}$/.test(tpl.avatar_color)) setAvatarColor(tpl.avatar_color);
-    setAvatarEmoji("🤖");
     setTemplateExtras({
       allowed_tools: tpl.allowed_tools,
       skill_names: tpl.skill_names,
@@ -103,7 +99,7 @@ export function CreateBotDialog({
         name: trimmed,
         description: description.trim(),
         system_prompt: instructions.trim(),
-        avatar_emoji: avatarEmoji,
+        avatar_emoji: "",
         avatar_variant: avatarVariant,
         avatar_color: avatarColor,
         allowed_tools: templateExtras?.allowed_tools ?? [],
@@ -162,7 +158,6 @@ export function CreateBotDialog({
             size={76}
             status="online"
             color={avatarColor}
-            emoji={avatarEmoji}
           />
         </div>
 
@@ -185,7 +180,7 @@ export function CreateBotDialog({
           ))}
         </div>
 
-        {/* Face choices (shared picker) */}
+        {/* Icon choices (shared picker) */}
         <div className="mb-3 flex justify-center">
           <AvatarPicker
             botId="new"
@@ -196,26 +191,6 @@ export function CreateBotDialog({
             size={34}
             color={avatarColor}
           />
-        </div>
-
-        {/* Icon (emoji) choices */}
-        <div className="mb-6 flex flex-wrap justify-center gap-1.5">
-          {EMOJI_CHOICES.map((e) => (
-            <button
-              key={e}
-              type="button"
-              onClick={() => setAvatarEmoji(e)}
-              className={`flex h-9 w-9 items-center justify-center rounded-full text-[17px] transition-colors ${
-                avatarEmoji === e
-                  ? "bg-[var(--surface-2)] ring-2 ring-[var(--accent)]"
-                  : "hover:bg-[var(--surface-2)]"
-              }`}
-              aria-label={e}
-              aria-pressed={avatarEmoji === e}
-            >
-              {e}
-            </button>
-          ))}
         </div>
 
         {/* Name / role / instructions */}

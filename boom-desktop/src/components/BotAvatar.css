@@ -1,33 +1,26 @@
-/* BotAvatar.css — Grok Bot style blob-face avatars (GROK_CLONE_SPEC).
+/* BotAvatar.css — Grok-style bot avatars.
  *
- * A squircle (border-radius ~34%) filled with the bot's color (inline
- * background) + a simple SVG face (dot eyes + smile arc; face styles:
- * smile / grin / sleepy / happy). A chosen emoji renders centered on
- * the squircle instead. Working state = a soft pulsing ring in
- * --status-working. Motion is transform/opacity only and disabled
- * under `prefers-reduced-motion`.
+ * A flat, solid-color CIRCLE (disc) with a single white pictogram
+ * glyph centered on it. No gradients, borders, or shadows on the
+ * disc. The glyph is an inline SVG (see IconGlyph in BotAvatar.tsx);
+ * its negative-space cutouts use --blob-bg, the disc color.
  *
- * Motion language (Grok video: smooth, never twitchy): every animated
- * avatar breathes continuously — a slow 4.5s scale swell on the
- * wrapper, so even an idle bot is visibly alive. State motions sit on
- * the inner SVG and run slow with eased curves (1.4–2.4s): the eyes
- * glide rather than snap, the working ring swells gently. Nothing here
- * runs faster than ~1.4s except the blink itself.
+ * Motion is deliberately quiet — Grok's avatars are static in the
+ * video. Idle motion is only the slow breathing swell; status
+ * motions are slow glyph moves + the working ring. Everything is
+ * transform/opacity only and disabled under prefers-reduced-motion.
  */
 
 .blob-avatar {
-  --blob-eye: #18181b;
+  --blob-bg: #4f8ff7;
   --blob-glow: rgba(0, 0, 0, 0.18);
-  --ex: 0px;
-  --ey: 0px;
-  --escale: 1;
 
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  border-radius: 34%;
+  border-radius: 50%;
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
@@ -41,11 +34,19 @@
   transform-origin: center;
 }
 
-/* Continuous idle life: a slow breathing swell on the wrapper, so the
- * avatar is never frozen between blinks. Runs on every animated,
- * non-offline avatar (drawn faces and emoji alike); state motions on
- * the inner SVG compose with it because they animate a different
- * element. Hover replaces it with a one-shot hop, then it resumes. */
+/* Centered emoji icon avatar (chosen emoji, not the default owl). */
+.blob-avatar-emoji {
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* --- idle life ----------------------------------------------------- */
+
+/* Continuous slow breathing swell on the wrapper, so the avatar is
+ * never frozen. Runs on every animated, non-offline avatar (glyphs
+ * and emoji alike); status motions on the inner SVG compose with it
+ * because they animate a different element. Hover replaces it with
+ * a one-shot hop, then it resumes. */
 .blob-avatar:not(.blob-avatar--static):not(.blob-avatar--offline) {
   animation: blob-breathe 4.5s ease-in-out infinite;
 }
@@ -54,69 +55,14 @@
   50%      { transform: scale(1.035) translateY(-0.5px); }
 }
 
-/* Centered emoji icon avatar (chosen emoji, not the default owl). */
-.blob-avatar-emoji {
-  line-height: 1;
-  pointer-events: none;
-}
-
-/* --- face ---------------------------------------------------------- */
-
-.blob-face-follow {
-  color: var(--blob-eye);
-  transform: translate(var(--ex), var(--ey)) scale(var(--escale));
-  transform-box: fill-box;
-  transform-origin: center;
-  /* Eyes glide to a new look target instead of snapping (the video's
-   * avatars drift smoothly; a fast transition reads as a twitch). */
-  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.blob-eyes-dart {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.blob-eye {
-  fill: var(--blob-eye);
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: blob-blink 4.8s ease-in-out infinite;
-}
-.blob-eye:nth-of-type(2) { animation-delay: 0.06s; }
-
-.blob-face-stroke {
-  stroke: var(--blob-eye);
-  fill: none;
-  stroke-linecap: round;
-}
-
-.blob-face-fill {
-  fill: var(--blob-eye);
-}
-
-.blob-face-zzz {
-  font-family: inherit;
-  font-weight: 700;
-  opacity: 0.75;
-}
-
-@keyframes blob-blink {
-  0%, 90%, 100% { transform: scaleY(1); }
-  92.5%         { transform: scaleY(0.4); }
-  94.5%         { transform: scaleY(0.08); }
-  96.5%         { transform: scaleY(0.4); }
-}
-
 /* --- status layers ------------------------------------------------- */
 
-/* Online: soft tinted glow around the squircle. */
+/* Online: soft tinted glow around the disc. */
 .blob-avatar--glow {
   filter: drop-shadow(0 0 6px var(--blob-glow));
 }
 
-/* Working: soft pulsing ring in --status-working (spec motion:
- * 1.6s ease-in-out infinite) + a fast focused eye flick. */
+/* Working: soft pulsing ring in --status-working. */
 .blob-avatar--working::after {
   content: "";
   position: absolute;
@@ -131,63 +77,28 @@
   0%, 100% { box-shadow: 0 0 0 1.5px var(--status-working, #a882ff); opacity: 0.45; }
   50%      { box-shadow: 0 0 0 4px var(--status-working, #a882ff); opacity: 1; }
 }
-.blob-avatar--working .blob-eyes-dart {
-  animation: blob-dart 1.8s ease-in-out infinite;
-}
 
-/* Thinking: gentle tilt + eyes drift side to side, slow. */
+/* Thinking / waiting: the glyph tilts gently side to side. */
 .blob-avatar--thinking .blob-avatar-svg {
   animation: blob-tilt 1.8s ease-in-out infinite;
+}
+.blob-avatar--waiting .blob-avatar-svg {
+  animation: blob-tilt 2.4s ease-in-out infinite;
 }
 @keyframes blob-tilt {
   0%, 100% { transform: rotate(-3deg); }
   50%      { transform: rotate(3deg); }
 }
-.blob-avatar--thinking .blob-eyes-dart {
-  animation: blob-dart 1.8s ease-in-out infinite;
-}
-@keyframes blob-dart {
-  0%, 100% { transform: translateX(-4px); }
-  50%      { transform: translateX(4px); }
-}
 
-/* Speaking (while the bot is REPLYING): a soft squash-and-stretch bob. */
-.blob-avatar--speaking .blob-avatar-svg {
-  animation: blob-speak-bob 1.4s ease-in-out infinite;
-}
-@keyframes blob-speak-bob {
-  0%, 100% { transform: scale(1, 1) rotate(0deg); }
-  30%      { transform: scale(1.05, 0.95) rotate(-1.2deg); }
-  55%      { transform: scale(0.98, 1.03) rotate(1deg); }
-  80%      { transform: scale(1.03, 0.97) rotate(-0.5deg); }
-}
-/* While talking, blinks come a little more often — feels alive. */
-.blob-avatar--speaking .blob-eye,
-.blob-avatar--streaming .blob-eye {
-  animation-duration: 2.7s;
-}
-
-/* Streaming: a smooth reading sway while the reply streams; the face
- * looks toward the text (right) as it appears. */
+/* Speaking / streaming: the glyph swells softly while the reply
+ * comes out. */
+.blob-avatar--speaking .blob-avatar-svg,
 .blob-avatar--streaming .blob-avatar-svg {
-  animation: blob-stream-sway 2.3s ease-in-out infinite;
+  animation: blob-glyph-pulse 1.4s ease-in-out infinite;
 }
-@keyframes blob-stream-sway {
-  0%, 100% { transform: rotate(-2.5deg); }
-  50%      { transform: rotate(2.5deg); }
-}
-.blob-avatar--streaming .blob-face-follow {
-  --ex: 4px;
-  --ey: 1px;
-}
-.blob-avatar--streaming .blob-eyes-dart {
-  animation: blob-read-dart 2.3s ease-in-out infinite;
-}
-@keyframes blob-read-dart {
-  0%, 100% { transform: translate(0, 0); }
-  25%      { transform: translate(2.5px, 0.5px); }
-  50%      { transform: translate(0.5px, 1.5px); }
-  75%      { transform: translate(3px, 0); }
+@keyframes blob-glyph-pulse {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.08); }
 }
 
 /* Happy: joyful hop when a turn completes. */
@@ -200,14 +111,6 @@
   60%  { transform: translateY(0) scale(1.07, 0.9); }
   80%  { transform: translateY(-2px) scale(0.98, 1.03); }
   100% { transform: translateY(0) scale(1, 1); }
-}
-
-/* Waiting: slow side-to-side glance, waiting for input/help. */
-.blob-avatar--waiting .blob-avatar-svg {
-  animation: blob-tilt 2.4s ease-in-out infinite;
-}
-.blob-avatar--waiting .blob-eyes-dart {
-  animation: blob-dart 2.4s ease-in-out infinite;
 }
 
 /* Blocked: droop + dim, needs help. */
@@ -226,26 +129,21 @@
 .blob-avatar--offline {
   filter: grayscale(0.92) brightness(0.74);
 }
-.blob-avatar--offline .blob-avatar-svg,
-.blob-avatar--offline .blob-eye {
+.blob-avatar--offline .blob-avatar-svg {
   animation: none;
 }
 
 /* Static: no motion at all (animated=false). */
-.blob-avatar--static .blob-avatar-svg,
-.blob-avatar--static .blob-eye,
-.blob-avatar--static .blob-eyes-dart {
+.blob-avatar--static .blob-avatar-svg {
   animation: none;
 }
 
 /* --- hover interaction --------------------------------------------- */
 
-/* Hop once on hover; eyes widen slightly. The selector repeats the
- * breathing exclusions so its specificity ties with the breathing rule
- * and, coming later in the file, wins while hovering. */
+/* Hop once on hover. The selector repeats the breathing exclusions
+ * so its specificity beats the breathing rule while hovering. */
 .blob-avatar:not(.blob-avatar--static):not(.blob-avatar--offline):hover {
   animation: blob-hop 0.55s ease;
-  --escale: 1.14;
 }
 
 /* --- accessibility --------------------------------------------------- */
@@ -253,9 +151,7 @@
 @media (prefers-reduced-motion: reduce) {
   .blob-avatar,
   .blob-avatar:hover,
-  .blob-avatar-svg,
-  .blob-eyes-dart,
-  .blob-eye {
+  .blob-avatar-svg {
     animation: none;
   }
   .blob-avatar--working::after {
@@ -264,11 +160,5 @@
   }
   .blob-avatar {
     transition: none;
-  }
-  .blob-face-follow {
-    transition: none;
-  }
-  .blob-avatar:hover {
-    --escale: 1;
   }
 }

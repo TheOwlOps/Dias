@@ -2,13 +2,13 @@ import { BotAvatar, BOT_AVATAR_VARIANTS, type BotAvatarVariant } from "./BotAvat
 import { useLanguage } from "../lib/language";
 
 /**
- * AvatarPicker — Grok-style face chooser for bots.
+ * AvatarPicker — Grok-style icon chooser for bots.
  *
- * A row of the face styles (smile / grin / sleepy / happy), each
- * previewed as a BotAvatar on the currently chosen body color; the
- * selected one gets a ring highlight. Clicking the selected face
- * again clears back to "auto" (hash-derived). Used when editing a
- * bot in BotPanel (and anywhere a variant needs picking).
+ * The twelve icon choices (robot first), each previewed as a
+ * BotAvatar disc on the currently chosen color; the selected one
+ * gets a ring highlight. Clicking the selected icon again clears
+ * back to "auto" (hash-derived). Used when editing a bot in BotPanel
+ * (and anywhere a variant needs picking).
  */
 export function AvatarPicker({
   botId,
@@ -29,7 +29,7 @@ export function AvatarPicker({
   const { t } = useLanguage();
   return (
     <div
-      className="grid grid-cols-4 gap-2"
+      className="grid grid-cols-6 gap-2"
       role="radiogroup"
       aria-label={t("avatarPicker.label")}
     >
