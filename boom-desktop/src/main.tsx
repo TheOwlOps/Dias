@@ -7,12 +7,16 @@ import App from "./App";
 // on cold start until the user opened Settings.
 try {
   const savedTheme: unknown = JSON.parse(window.localStorage.getItem("boom.theme") ?? "null");
-  if (savedTheme === "light") {
+  // Grok clone (2026-10-24): light is the default look, as in the Grok Bot
+  // app. Only an explicitly saved "dark" choice keeps the dark theme.
+  if (savedTheme !== "dark") {
     document.documentElement.classList.add("light");
     document.documentElement.dataset.theme = "light";
   }
 } catch {
-  /* invalid stored value — the default dark theme applies */
+  /* invalid stored value — the default light theme applies */
+  document.documentElement.classList.add("light");
+  document.documentElement.dataset.theme = "light";
 }
 // Order matters: design tokens first, then shared animation vocabulary,
 // then semantic component styles (which reference both).

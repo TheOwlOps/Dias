@@ -289,7 +289,9 @@
     "memberCount": "{count} members",
     "memberCountOne": "{count} member",
     "templateBots": "Starter bots",
-    "photoPreview": "📷 Photo"
+    "photoPreview": "📷 Photo",
+    "working": "Working…",
+    "moreUnread": "More unread"
   },
   "group": {
     "active": "active",
@@ -520,7 +522,15 @@
       "daily": "Daily at {time}",
       "lastRun": "Last run {when}",
       "nextRun": "Next {when}",
-      "paused": "Paused"
+      "paused": "Paused",
+      "weekly": "{days} at {time}",
+      "day1": "Mon",
+      "day2": "Tue",
+      "day3": "Wed",
+      "day4": "Thu",
+      "day5": "Fri",
+      "day6": "Sat",
+      "day7": "Sun"
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "Could not publish the template. Please try again.",
       "cancel": "Cancel",
       "nameRequired": "A template name is required."
+    }
+  },
+  "createBot": {
+    "getStarted": "Get started"
+  },
+  "botPanel": {
+    "screenOf": "{name}'s screen",
+    "openScreen": "Open screen",
+    "routine": {
+      "createButton": "Create routine",
+      "createFailed": "Couldn't create the routine. Please try again.",
+      "created": "Routine created",
+      "minutesLabel": "minutes",
+      "nameLabel": "Name",
+      "namePlaceholder": "e.g. Morning price check",
+      "presetDaily": "Daily",
+      "presetWeekdays": "Weekdays",
+      "presetWeekly": "Weekly",
+      "presetEvery": "Every N min",
+      "promptLabel": "Task",
+      "promptPlaceholder": "What should the bot do when this runs?",
+      "scheduleLabel": "Schedule"
+    }
+  },
+  "onboarding": {
+    "question": "What should I mainly help you with?",
+    "opt": {
+      "work": {
+        "label": "Work & projects",
+        "desc": "Projects, plans, and getting things done"
+      },
+      "writing": {
+        "label": "Writing & comms",
+        "desc": "Emails, documents, and messages"
+      },
+      "research": {
+        "label": "Research & digests",
+        "desc": "Find, read, and summarize information"
+      },
+      "busywork": {
+        "label": "Busywork & reminders",
+        "desc": "Schedules, reminders, and routine tasks"
+      },
+      "other": {
+        "label": "Something else",
+        "desc": "I'll describe it myself"
+      }
+    },
+    "msg": {
+      "work": "I'd like your help with work and projects.",
+      "writing": "I'd like your help with writing and communication.",
+      "research": "I'd like your help with research and summaries.",
+      "busywork": "I'd like your help with reminders and routine tasks."
     }
   }
 }

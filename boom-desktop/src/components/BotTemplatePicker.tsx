@@ -97,13 +97,13 @@ export function BotTemplatePicker({
       role="presentation"
     >
       <div
-        className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-[520px] flex-col rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-float)]"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={t("templates.title")}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-7 pt-6 pb-4">
           <div>
             <h2 className="text-base font-semibold text-[var(--text)]">
               {t("templates.title")}
@@ -116,13 +116,13 @@ export function BotTemplatePicker({
             type="button"
             onClick={onCancel}
             aria-label={t("common.close")}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--bg)] hover:text-[var(--text)]"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-3 py-2">
+        <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-5 py-4">
           {loadError && (
             <p className="px-2 py-6 text-center text-sm text-red-400">{loadError}</p>
           )}
@@ -141,14 +141,14 @@ export function BotTemplatePicker({
                 role="checkbox"
                 aria-checked={checked}
                 onClick={() => toggle(tpl.key)}
-                className={`flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-[var(--bg)] ${
-                  checked ? "bg-[var(--bg)]" : ""
+                className={`flex w-full items-center gap-3 rounded-[var(--radius-card)] border border-[var(--border)] px-3 py-3 text-left transition-colors hover:bg-[var(--surface-2)] ${
+                  checked ? "bg-[var(--surface-2)] ring-2 ring-[var(--accent)]" : ""
                 }`}
               >
                 <span
                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
                     checked
-                      ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--bg)]"
+                      ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]"
                       : "border-[var(--border)] text-transparent"
                   }`}
                   aria-hidden="true"
@@ -187,7 +187,7 @@ export function BotTemplatePicker({
           </p>
         )}
 
-        <div className="flex items-center justify-between border-t border-[var(--border)] px-5 py-3">
+        <div className="flex items-center justify-between border-t border-[var(--border)] px-7 py-4">
           <button
             type="button"
             onClick={toggleAll}
@@ -203,7 +203,7 @@ export function BotTemplatePicker({
               type="button"
               onClick={onCancel}
               disabled={creating}
-              className="rounded-xl px-4 py-2 text-sm font-medium text-[var(--muted)] hover:bg-[var(--bg)] hover:text-[var(--text)] disabled:opacity-50"
+              className="rounded-full px-4 py-2 text-sm font-medium text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:opacity-50"
             >
               {t("common.cancel")}
             </button>
@@ -211,7 +211,7 @@ export function BotTemplatePicker({
               type="button"
               onClick={() => void createSelected()}
               disabled={selected.size === 0 || creating}
-              className="flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--bg)] disabled:opacity-50"
+              className="flex h-10 items-center gap-2 rounded-full bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] disabled:opacity-40"
             >
               {creating && <Loader2 className="h-4 w-4 animate-spin" />}
               {t("templates.add")} ({selected.size})

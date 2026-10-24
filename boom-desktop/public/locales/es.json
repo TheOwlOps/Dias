@@ -289,7 +289,9 @@
     "memberCount": "{count} miembros",
     "memberCountOne": "{count} miembro",
     "templateBots": "Bots iniciales",
-    "photoPreview": "📷 Foto"
+    "photoPreview": "📷 Foto",
+    "working": "Trabajando…",
+    "moreUnread": "Más sin leer"
   },
   "group": {
     "active": "activo",
@@ -520,7 +522,15 @@
       "daily": "A diario a las {time}",
       "lastRun": "Última vez {when}",
       "nextRun": "Siguiente {when}",
-      "paused": "En pausa"
+      "paused": "En pausa",
+      "weekly": "{days} a las {time}",
+      "day1": "lun",
+      "day2": "mar",
+      "day3": "mié",
+      "day4": "jue",
+      "day5": "vie",
+      "day6": "sáb",
+      "day7": "dom"
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "No se pudo publicar la plantilla. Inténtalo de nuevo.",
       "cancel": "Cancelar",
       "nameRequired": "Se requiere un nombre para la plantilla."
+    }
+  },
+  "createBot": {
+    "getStarted": "Empezar"
+  },
+  "botPanel": {
+    "screenOf": "Pantalla de {name}",
+    "openScreen": "Abrir pantalla",
+    "routine": {
+      "createButton": "Crear rutina",
+      "createFailed": "No se pudo crear la rutina. Inténtalo de nuevo.",
+      "created": "Rutina creada",
+      "minutesLabel": "minutos",
+      "nameLabel": "Nombre",
+      "namePlaceholder": "p. ej., Revisión de precios matutina",
+      "presetDaily": "Diario",
+      "presetWeekdays": "Días laborables",
+      "presetWeekly": "Semanal",
+      "presetEvery": "Cada N min",
+      "promptLabel": "Tarea",
+      "promptPlaceholder": "¿Qué debe hacer el bot cuando se ejecute?",
+      "scheduleLabel": "Horario"
+    }
+  },
+  "onboarding": {
+    "question": "¿En qué debería ayudarte principalmente?",
+    "opt": {
+      "work": {
+        "label": "Trabajo y proyectos",
+        "desc": "Proyectos, planes y tareas"
+      },
+      "writing": {
+        "label": "Redacción y comunicación",
+        "desc": "Correos, documentos y mensajes"
+      },
+      "research": {
+        "label": "Investigación y resúmenes",
+        "desc": "Buscar, leer y resumir información"
+      },
+      "busywork": {
+        "label": "Tareas menores y recordatorios",
+        "desc": "Horarios, recordatorios y tareas rutinarias"
+      },
+      "other": {
+        "label": "Otra cosa",
+        "desc": "Lo describo yo mismo"
+      }
+    },
+    "msg": {
+      "work": "Quiero tu ayuda con trabajo y proyectos.",
+      "writing": "Quiero tu ayuda con redacción y comunicación.",
+      "research": "Quiero tu ayuda con investigación y resúmenes.",
+      "busywork": "Quiero tu ayuda con recordatorios y tareas rutinarias."
     }
   }
 }

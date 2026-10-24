@@ -6,6 +6,11 @@
    override at the end of this file targets the same element. */
 .sidebar {
   --danger-action: #e5484d;
+  /* Grok clone: sidebar surface with a hairline right border. The light
+     theme's #f7f7f5 tint ([data-theme="light"] .sidebar in theme.css)
+     out-specifies this and still applies. */
+  background: var(--surface);
+  border-right: 1px solid var(--border);
 }
 
 .teammate-list {
@@ -18,29 +23,107 @@
   padding: 2px 0;
 }
 
+/* ---- Grok clone: header create pill, search, unread pill ---- */
+
+/* The create affordance is a full-width black pill; the collapse toggle
+   keeps its slot at the header's right edge. */
+.sidebar .sidebar-header-actions {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-create-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-create-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.sidebar-create-btn:hover {
+  background: var(--accent-hover);
+}
+
+.sidebar-create-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Search (Grok clone): rounded 10 on --surface-2, borderless at rest;
+   the focus ring/border from tokens/components.css still applies. */
+.sidebar .sidebar-search input {
+  border-radius: 10px;
+  border-color: transparent;
+  background: var(--surface-2);
+}
+
+.sidebar .sidebar-search input:focus {
+  border-color: var(--accent);
+}
+
+/* "More unread" pill: centered at the top of the roster while any
+   conversation has unread activity. */
+.sidebar-more-unread {
+  align-self: center;
+  margin: 2px auto 4px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+  color: var(--link);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.sidebar-more-unread:hover {
+  background: var(--surface-2);
+}
+
 .teammate-item {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   padding: 8px 10px;
   border: none;
-  border-radius: var(--radius-control);
+  border-radius: 12px;
   background: transparent;
   color: var(--text);
   font-family: var(--font-body);
   text-align: left;
   cursor: pointer;
-  transition: background-color 150ms ease;
+  transition: background-color 120ms ease;
 }
 
+/* Grok clone: hover is --surface-2 at 60%; the active row is solid. */
 .teammate-item:hover {
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
 }
 
 .teammate-item.active {
-  background: color-mix(in srgb, var(--text) 8%, var(--surface-2));
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--surface-2);
 }
 
 .teammate-item.active .teammate-name {
@@ -59,27 +142,18 @@
   line-height: 0;
 }
 
-/* Grok Bot's unread signal: a blue dot on the avatar stack, with the
-   name and preview lit up until the group is opened. */
+/* Grok Bot's unread signal: bold name + an 8px blue dot at the row's
+   right edge, until the conversation is opened. */
 .teammate-unread-dot {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 9px;
-  height: 9px;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #2f7cf6;
-  border: 2px solid var(--bg);
-  z-index: 1;
 }
 
-.teammate-item.has-unread .teammate-preview {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.teammate-item.has-unread .teammate-time {
-  color: #5ea2ff;
+.teammate-item.has-unread .teammate-name {
+  font-weight: 700;
 }
 
 .teammate-presence {
@@ -97,6 +171,10 @@
   background: var(--accent);
 }
 
+.teammate-presence.working {
+  background: var(--status-working);
+}
+
 .teammate-meta {
   flex: 1;
   min-width: 0;
@@ -106,7 +184,7 @@
 }
 
 .teammate-name {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -119,6 +197,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Working presence line (Grok clone): replaces the preview while the
+   bot is mid-turn. */
+.teammate-preview-working {
+  color: var(--status-working);
 }
 
 /* Collapsed (68px) rail: avatar-only teammates stack. */
@@ -349,7 +433,7 @@
    (it also carries .sidebar-dragging while a drag is in flight), so the
    grab/grabbing affordance lives on that wrapper. */
 .teammate-list [data-sidebar-key] {
-  border-radius: var(--radius-control);
+  border-radius: 12px;
   cursor: grab;
 }
 .teammate-list .sidebar-dragging {
@@ -357,28 +441,15 @@
   cursor: grabbing;
 }
 
-/* ---- Light theme parity (Scope A) ----
-   tokens/theme.css forces the light sidebar background to #efefef,
-   while the base hover/active rules above use --surface-2 (#ededed
-   in light) — nearly invisible on that sidebar. The
-   [data-theme="light"] prefix out-specifies the base rules
-   regardless of import order. */
-[data-theme="light"] .teammate-item:hover,
-[data-theme="light"] .teammate-rail-item:hover {
-  background: var(--surface);
-}
-
-[data-theme="light"] .teammate-item.active,
-[data-theme="light"] .teammate-rail-item.active {
-  background: var(--surface);
-  box-shadow: inset 2px 0 0 var(--text), 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
-/* Presence-dot ring must match the light sidebar background:
-   #efefef, from [data-theme="light"] .sidebar in tokens/theme.css —
-   not --surface, which is white in the light theme. */
+/* ---- Light theme parity ----
+   The Grok-clone base rules above are token-driven and read correctly
+   on the light sidebar (#f7f7f5 per [data-theme="light"] .sidebar in
+   tokens/theme.css, against --surface-2 #f0f0ef), so no hover/active
+   overrides remain here. Only the presence-dot ring still needs the
+   literal sidebar tint: it must match the sidebar background, not
+   --surface, which is white in the light theme. */
 [data-theme="light"] .teammate-presence {
-  border-color: #efefef;
+  border-color: #f7f7f5;
 }
 
 /* Darker danger for contrast on light backgrounds. This targets

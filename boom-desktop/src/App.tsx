@@ -388,7 +388,7 @@ export default function App() {
       {/* Left column — desktop sidebar (260px, 68px when collapsed) */}
       <div
         className={`hidden shrink-0 overflow-hidden border-r border-[var(--border)] bg-[var(--surface)] md:block ${
-          sidebarCollapsed ? "w-[68px]" : "w-[260px]"
+          sidebarCollapsed ? "w-[68px]" : "w-[300px]"
         }`}
       >
         <Sidebar {...sidebarProps} />
@@ -445,7 +445,7 @@ export default function App() {
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
-          <div className="panel-slide-in-left absolute inset-y-0 left-0 w-[280px] max-w-[85vw] border-r border-[var(--border)] bg-[var(--surface)]">
+          <div className="panel-slide-in-left absolute inset-y-0 left-0 w-[300px] max-w-[85vw] border-r border-[var(--border)] bg-[var(--surface)]">
             <Sidebar
               {...sidebarProps}
               collapsed={false}

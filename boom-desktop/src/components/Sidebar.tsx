@@ -197,6 +197,11 @@ const TeammateRow = memo(function TeammateRow({
   const { t } = useLanguage();
   const online = bot.is_active;
   const preview = (bot.description ?? "").trim() || t("sidebar.noDescription");
+  // Working presence (Grok clone): the row shows a "working" subtitle in
+  // --status-working while the bot is mid-turn. The Bot payload does not
+  // carry the flag yet, so it is read as an optional field — absent means
+  // the description preview shows, exactly as before.
+  const working = (bot as { working?: boolean }).working === true;
 
   // Stable callbacks for the memoized RenameRow: inline closures here would
   // hand it new props on every TeammateRow render and defeat its memo.
@@ -300,16 +305,20 @@ const TeammateRow = memo(function TeammateRow({
           name={bot.name}
           emoji={bot.avatar_emoji}
           size={40}
-          status={online ? "online" : "offline"}
+          status={working ? "working" : online ? "online" : "offline"}
         />
         <span
-          className={`teammate-presence${online ? " online" : ""}`}
+          className={`teammate-presence${online ? " online" : ""}${working ? " working" : ""}`}
           aria-hidden="true"
         />
       </span>
       <span className="teammate-meta">
         <span className="teammate-name">{bot.name}</span>
-        <span className="teammate-preview">{preview}</span>
+        {working ? (
+          <span className="teammate-preview teammate-preview-working">{t("sidebar.working")}</span>
+        ) : (
+          <span className="teammate-preview">{preview}</span>
+        )}
       </span>
       <span className="teammate-hover-actions">
         <button
@@ -412,7 +421,6 @@ const GroupRow = memo(function GroupRow({
     >
       <span className="teammate-avatar-wrap">
         <MemberAvatarStack bots={members} size={40} layout="grid" chiefId={group.chief_bot_id ?? undefined} />
-        {unread && <span className="teammate-unread-dot" aria-hidden="true" />}
       </span>
       <span className="teammate-meta">
         <span className="teammate-name-row">
@@ -427,6 +435,7 @@ const GroupRow = memo(function GroupRow({
         </span>
         <span className="teammate-preview">{previewText}</span>
       </span>
+      {unread && <span className="teammate-unread-dot" aria-hidden="true" />}
     </button>
   );
 });
@@ -624,6 +633,33 @@ export default function Sidebar({
     );
   }, [baseEntries, savedOrder, dragOrder]);
 
+  // Unread predicate — the single source both the group rows and the
+  // "More unread" pill read: a group is unread when its latest preview is
+  // newer than the last time it was open (and it is not the open one).
+  // Bots carry no preview/last-activity data in the sidebar payload, so
+  // unread stays group-only, as before.
+  const isGroupUnread = useCallback(
+    (id: string) =>
+      id !== activeGroupId &&
+      !!groupPreviews[id] &&
+      groupPreviews[id].created_at > (seenGroups[id] ?? ""),
+    [activeGroupId, groupPreviews, seenGroups],
+  );
+  const unreadGroupCount = useMemo(
+    () =>
+      orderedEntries.reduce(
+        (n, e) => (e.kind === "group" && isGroupUnread(e.group.id) ? n + 1 : n),
+        0,
+      ),
+    [orderedEntries, isGroupUnread],
+  );
+  const firstUnreadGroupId = useMemo(() => {
+    for (const e of orderedEntries) {
+      if (e.kind === "group" && isGroupUnread(e.group.id)) return e.group.id;
+    }
+    return null;
+  }, [orderedEntries, isGroupUnread]);
+
   const beginDrag = useCallback((e: React.PointerEvent, key: string) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
@@ -787,9 +823,10 @@ export default function Sidebar({
     <aside className="sidebar" role="navigation" aria-label={t("sidebar.teammates")}>
       <div className="sidebar-header">
         <div className="sidebar-header-actions">
-          <div className="relative" ref={menuRef}>
-            <button className="icon-btn accent" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
-              <Plus size={18} />
+          <div className="relative sidebar-create-wrap" ref={menuRef}>
+            <button type="button" className="sidebar-create-btn" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
+              <Plus size={16} aria-hidden="true" />
+              <span>{t("sidebar.createBot")}</span>
             </button>
             {menuOpen && (
               <div role="menu" className="absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
@@ -830,6 +867,17 @@ export default function Sidebar({
       </div>
 
       <nav className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
+        {/* "More unread" pill (Grok clone): jumps to the first conversation
+            with unread activity in the current list order. */}
+        {unreadGroupCount > 0 && firstUnreadGroupId && (
+          <button
+            type="button"
+            className="sidebar-more-unread"
+            onClick={() => onSelectGroup(firstUnreadGroupId)}
+          >
+            {t("sidebar.moreUnread")}
+          </button>
+        )}
         {/* Groups first, then individual bots — single unified list like Grok. */}
         {/* Group skeleton only while groups are loading AND no group data yet —
             existing entries must never vanish just because a source reloads. */}
@@ -863,11 +911,7 @@ export default function Sidebar({
                   chiefName={groupRowData.get(e.group.id)?.chiefName}
                   preview={groupPreviews[e.group.id]}
                   active={e.group.id === activeGroupId}
-                  unread={
-                    e.group.id !== activeGroupId &&
-                    !!groupPreviews[e.group.id] &&
-                    groupPreviews[e.group.id].created_at > (seenGroups[e.group.id] ?? "")
-                  }
+                  unread={isGroupUnread(e.group.id)}
                   onSelect={onSelectGroup}
                 />
               ) : (

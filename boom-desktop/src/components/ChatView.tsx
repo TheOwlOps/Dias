@@ -13,6 +13,7 @@ import { BotAvatar } from "./BotAvatar";
 import BackendStatus from "./BackendStatus";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
+import { OnboardingCards } from "./OnboardingCards";
 import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
@@ -1010,7 +1011,17 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         )}
 
         {messages.length === 0 && !sending && !loadingHistory && (
-          <div className="flex-1" />
+          <div className="flex flex-1 items-center justify-center">
+            <OnboardingCards
+              onPick={(text) => {
+                if (text === null) {
+                  inputRef.current?.focus();
+                } else {
+                  void send(text);
+                }
+              }}
+            />
+          </div>
         )}
 
         {messages.map((msg) => {

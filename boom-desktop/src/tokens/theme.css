@@ -8,17 +8,17 @@
  * ------------------------------------------------------------------ */
 
 :root {
-  /* Monochrome palette (dark default): dark gray / white / grays only.
-     Softer than pure black — matches Grokbot's dark gray aesthetic.
-     Semantic states (success/warning/danger) are carried by shade
-     intensity + icons, never by hue. */
-  --bg: #1a1a1a;
-  --surface: #1e1e1e;
-  --surface-2: #262626;
-  --border: rgba(255, 255, 255, 0.08);
-  --text: #fafafa;
-  --muted: #a1a1aa;
+  /* Grok clone palette (2026-10-24): the dark variant is Grok's
+     near-black — pure-black canvas, #0e0e0e panels, white primary.
+     Light (below) is the default look, as in the Grok Bot app. */
+  --bg: #000000;
+  --surface: #0e0e0e;
+  --surface-2: #1a1a1a;
+  --border: rgba(255, 255, 255, 0.09);
+  --text: #f5f5f5;
+  --muted: #9a9a97;
   --accent: #ffffff;
+  --accent-fg: #0f0f0f;
   --link: #5ea2ff;
   --accent-hover: #e4e4e7;
   --success: #d4d4d8;
@@ -48,25 +48,28 @@
 
   /* Channel triplets for tailwind opacity support (bg-bg/80 etc).
      Same values as the hex tokens above, space-separated RGB channels. */
-  --bg-rgb: 26 26 26;
-  --surface-rgb: 30 30 30;
-  --surface-2-rgb: 38 38 38;
-  --text-rgb: 250 250 250;
-  --muted-rgb: 161 161 170;
+  --bg-rgb: 0 0 0;
+  --surface-rgb: 14 14 14;
+  --surface-2-rgb: 26 26 26;
+  --text-rgb: 245 245 245;
+  --muted-rgb: 154 154 151;
   --accent-rgb: 255 255 255;
   --accent-hover-rgb: 228 228 231;
   --success-rgb: 212 212 216;
   --warning-rgb: 113 113 122;
   --danger-rgb: 255 255 255;
 
-  /* Typography */
-  --font-display: "Outfit", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-body: "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Typography — Inter first (Grok's UI face); Work Sans stays as the
+     offline fallback ahead of the system stack. */
+  --font-display: "Inter", "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Inter", "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  /* Shape */
-  --radius-card: 10px;
-  --radius-control: 8px;
+  /* Shape — Grok clone radii: generous cards/modals/bubbles. */
+  --radius-card: 16px;
+  --radius-modal: 24px;
+  --radius-bubble: 18px;
+  --radius-control: 10px;
   --radius-pill: 999px;
 }
 
@@ -76,14 +79,15 @@
   /* Grok-style light: a soft gray-white canvas, pure-white panels on
      top of it, hairline borders. The old theme had --bg and --surface
      BOTH pure white, so every layer melted into one flat sheet. */
-  --bg: #f7f7f7;
+  --bg: #f7f7f5;
   --surface: #ffffff;
-  --surface-2: #ededed;
-  --border: rgba(0, 0, 0, 0.1);
-  --text: #0d0d0d;
-  --muted: #6f6f6f;
-  --accent: #0d0d0d;
-  --link: #2563eb;
+  --surface-2: #f0f0ef;
+  --border: rgba(0, 0, 0, 0.08);
+  --text: #0f0f0f;
+  --muted: #6f6f6c;
+  --accent: #0f0f0f;
+  --accent-fg: #ffffff;
+  --link: #2f7cf6;
   --accent-hover: #262626;
   --success: #52525b;
   --warning: #a1a1aa;
@@ -108,12 +112,12 @@
     0 1px 2px rgba(16, 16, 16, 0.06),
     0 18px 42px rgba(16, 16, 16, 0.12);
 
-  --bg-rgb: 247 247 247;
+  --bg-rgb: 247 247 245;
   --surface-rgb: 255 255 255;
-  --surface-2-rgb: 237 237 237;
-  --text-rgb: 13 13 13;
-  --muted-rgb: 111 111 111;
-  --accent-rgb: 13 13 13;
+  --surface-2-rgb: 240 240 239;
+  --text-rgb: 15 15 15;
+  --muted-rgb: 111 111 108;
+  --accent-rgb: 15 15 15;
   --accent-hover-rgb: 38 38 38;
   --success-rgb: 82 82 91;
   --warning-rgb: 161 161 170;
@@ -124,7 +128,7 @@
    deeper than the canvas, and the composer is a white floating pill
    with a soft shadow instead of a flat gray slab. */
 [data-theme="light"] .sidebar {
-  background: #efefef;
+  background: #f7f7f5;
 }
 
 [data-theme="light"] .gc-composer {

@@ -290,11 +290,12 @@
   flex: 1;
   min-width: 0;
   resize: none;
-  border-radius: 24px;
+  border-radius: 20px;
   border: 1px solid var(--border);
+  box-shadow: var(--shadow-float);
   background: var(--surface);
   color: var(--text);
-  padding: 10px 18px;
+  padding: 12px 18px;
   font-family: var(--font-body, "Work Sans", system-ui, sans-serif);
   font-size: 15px;
   line-height: 1.5;
@@ -541,13 +542,17 @@
  * Reply quote bar above the composer.
  * ------------------------------------------------------------------ */
 
+/* Grok clone: the group composer floats as a card like the 1:1 one —
+   no top hairline slab. */
 .tc-composer-wrap {
   flex-shrink: 0;
-  border-top: 1px solid var(--border);
+  border-top: none;
+  padding: 4px 16px 14px;
 }
 
 .tc-composer-wrap .tc-composer {
   border-top: none;
+  padding: 0;
 }
 
 .tc-quote-bar {

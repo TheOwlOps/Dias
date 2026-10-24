@@ -289,7 +289,9 @@
     "memberCount": "{count} thành viên",
     "memberCountOne": "{count} thành viên",
     "templateBots": "Bot mẫu",
-    "photoPreview": "📷 Ảnh"
+    "photoPreview": "📷 Ảnh",
+    "working": "Đang làm việc…",
+    "moreUnread": "Còn tin chưa đọc"
   },
   "group": {
     "active": "đang hoạt động",
@@ -520,7 +522,15 @@
       "daily": "Hằng ngày lúc {time}",
       "lastRun": "Chạy lần cuối {when}",
       "nextRun": "Lần tới {when}",
-      "paused": "Đã tắt"
+      "paused": "Đã tắt",
+      "weekly": "{days} lúc {time}",
+      "day1": "T2",
+      "day2": "T3",
+      "day3": "T4",
+      "day4": "T5",
+      "day5": "T6",
+      "day6": "T7",
+      "day7": "CN"
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "Không đăng được mẫu. Vui lòng thử lại.",
       "cancel": "Hủy",
       "nameRequired": "Cần nhập tên mẫu."
+    }
+  },
+  "createBot": {
+    "getStarted": "Bắt đầu"
+  },
+  "botPanel": {
+    "screenOf": "Màn hình của {name}",
+    "openScreen": "Mở màn hình",
+    "routine": {
+      "createButton": "Tạo lịch trình",
+      "createFailed": "Không tạo được lịch trình. Vui lòng thử lại.",
+      "created": "Đã tạo lịch trình",
+      "minutesLabel": "phút",
+      "nameLabel": "Tên",
+      "namePlaceholder": "VD: Kiểm tra giá buổi sáng",
+      "presetDaily": "Hằng ngày",
+      "presetWeekdays": "Ngày thường",
+      "presetWeekly": "Hằng tuần",
+      "presetEvery": "Mỗi N phút",
+      "promptLabel": "Việc cần làm",
+      "promptPlaceholder": "Bot cần làm gì khi lịch này chạy?",
+      "scheduleLabel": "Lịch"
+    }
+  },
+  "onboarding": {
+    "question": "Việc chính bạn muốn tôi giúp là gì?",
+    "opt": {
+      "work": {
+        "label": "Công việc & dự án",
+        "desc": "Dự án, kế hoạch và hoàn thành công việc"
+      },
+      "writing": {
+        "label": "Viết lách & liên lạc",
+        "desc": "Email, tài liệu và tin nhắn"
+      },
+      "research": {
+        "label": "Nghiên cứu & tổng hợp",
+        "desc": "Tìm, đọc và tóm tắt thông tin"
+      },
+      "busywork": {
+        "label": "Việc vặt & nhắc nhở",
+        "desc": "Lịch trình, nhắc việc và việc định kỳ"
+      },
+      "other": {
+        "label": "Việc khác",
+        "desc": "Tôi sẽ tự mô tả"
+      }
+    },
+    "msg": {
+      "work": "Tôi muốn bạn giúp về công việc và dự án.",
+      "writing": "Tôi muốn bạn giúp viết lách và liên lạc.",
+      "research": "Tôi muốn bạn giúp nghiên cứu và tổng hợp thông tin.",
+      "busywork": "Tôi muốn bạn giúp nhắc việc và các việc định kỳ."
     }
   }
 }

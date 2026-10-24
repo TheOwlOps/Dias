@@ -23,7 +23,7 @@
 }
 
 .gc-column {
-  max-width: 800px;
+  max-width: 780px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -76,12 +76,15 @@
 
 .gc-row-user .gc-main { align-items: flex-end; }
 .gc-row-bot .gc-main { align-items: flex-start; }
+/* Grok clone: bot replies are documents that flow across the whole
+   reading column, not narrow bubbles. */
+.gc-row-bot .gc-main { max-width: 100%; }
 
 /* -- Bubbles -------------------------------------------------------- */
 
 .gc-bubble {
   padding: 14px 20px;
-  border-radius: 24px;
+  border-radius: var(--radius-bubble);
   font-size: 15px;
   line-height: 1.65;
   overflow-wrap: break-word;
@@ -92,24 +95,25 @@
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-/* Bot: clean flat bubble. */
+/* Bot: NO bubble (Grok clone) — the reply is a document on the canvas;
+   cards inside it (Thoughts, plans) carry their own surfaces. */
 .gc-bubble-bot {
-  background: var(--surface-2);
+  background: transparent;
   color: var(--text);
-  border-top-left-radius: 8px;
   border: none;
   box-shadow: none;
+  padding: 2px 0;
 }
 
 .gc-bubble-bot:hover {
   box-shadow: none;
 }
 
-/* User: clean pill like the reference. */
+/* User: soft gray bubble, Grok-style. */
 .gc-bubble-user {
-  background: color-mix(in srgb, var(--text) 12%, var(--surface));
+  background: var(--surface-2);
   color: var(--text);
-  border-top-right-radius: 8px;
+  border-top-right-radius: 6px;
   border: none;
   box-shadow: none;
 }
@@ -142,7 +146,7 @@
 .gc-md th, .gc-md td { border: 1px solid var(--border); padding: 7px 12px; text-align: left; }
 .gc-md th { background: color-mix(in srgb, var(--text) 6%, transparent); font-weight: 600; }
 .gc-md hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
-.gc-md a { color: var(--accent); }
+.gc-md a { color: var(--link); }
 
 /* -- Timestamp + hover actions -------------------------------------- */
 
@@ -241,33 +245,27 @@
 .gc-composer-wrap { padding: 10px 20px 28px; }
 
 .gc-composer-inner {
-  max-width: 680px;
+  max-width: 780px;
   margin: 0 auto;
-  /* Smooth horizontal shrink/expand — soft spring when chatting. */
-  transition: max-width 0.45s cubic-bezier(0.34, 1.3, 0.64, 1);
-}
-
-/* Expand slightly when focused/typing for breathing room. */
-.gc-composer:focus-within .gc-composer-inner,
-.gc-composer-wrap:focus-within .gc-composer-inner {
-  max-width: 720px;
 }
 
 .gc-composer {
-  /* Rounded pill (kept): + · textarea · model chip · send in one row. */
+  /* Grok clone: a floating white card — hairline border, soft float
+     shadow, 20px radius — not a flat gray pill. */
   display: flex;
   align-items: center;
   gap: 6px;
-  background: var(--surface-2);
-  border: none;
-  border-radius: 28px;
-  padding: 6px 6px 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: var(--shadow-float);
+  padding: 8px 8px 8px 12px;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .gc-composer:focus-within {
-  border-color: transparent;
-  box-shadow: none;
+  border-color: color-mix(in srgb, var(--text) 18%, transparent);
+  box-shadow: var(--shadow-float);
 }
 
 /* Input wrapper: plain CSS (not Tailwind) so the composer layout never
@@ -323,10 +321,10 @@
   transition: transform 0.15s ease, opacity 0.15s ease, background 0.2s ease;
 }
 
-/* Ready to send: solid like the reference's active state. */
+/* Ready to send: solid black (light) / white (dark) Grok circle. */
 .gc-send:not(:disabled) {
-  background: var(--text);
-  color: var(--bg);
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 
 .gc-send:hover:not(:disabled) { transform: scale(1.07); }
@@ -452,10 +450,15 @@
 
 /* -- Thoughts (Grok-style collapsible reasoning timeline) -------------- */
 
+/* Grok clone: the steps live in a bordered card on the canvas. */
 .thoughts {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   max-width: 100%;
   font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px 14px;
 }
 
 .thoughts-toggle {
@@ -521,7 +524,7 @@
    reasoning prose) — tool calls are an execution log and are never
    rendered (Son's call, 2026-10-23). */
 .thoughts-body {
-  margin: 2px 0 4px 12px;
+  margin: 2px 0 4px 2px;
   animation: gc-thoughts-in 0.3s ease;
 }
 
@@ -1030,3 +1033,45 @@
 .gc-send.gc-stop:hover {
   background: color-mix(in srgb, #ef4444 30%, transparent);
 }
+
+/* -- System lines + relay rows (Grok clone) --------------------------- */
+
+/* Centered gray event line with flanking hairlines (routine created,
+   bot joined, settings changed…). */
+.sys-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px auto;
+  max-width: 780px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.sys-line::before,
+.sys-line::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* "Message from <Bot>" cross-chat relay row: avatar + label + time,
+   the whole row opens that bot's conversation. */
+.relay-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.relay-row:hover { background: var(--surface-2); }
+.relay-row .relay-from { font-weight: 600; }
+.relay-row .relay-time { margin-left: auto; color: var(--muted); font-size: 11.5px; }

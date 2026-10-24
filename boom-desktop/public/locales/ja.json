@@ -289,7 +289,9 @@
     "memberCount": "{count} 人のメンバー",
     "memberCountOne": "{count} 人のメンバー",
     "templateBots": "スターターボット",
-    "photoPreview": "📷 写真"
+    "photoPreview": "📷 写真",
+    "working": "作業中…",
+    "moreUnread": "未読がまだあります"
   },
   "group": {
     "active": "アクティブ",
@@ -520,7 +522,15 @@
       "daily": "毎日 {time}",
       "lastRun": "前回 {when}",
       "nextRun": "次回 {when}",
-      "paused": "停止中"
+      "paused": "停止中",
+      "weekly": "{days} {time}",
+      "day1": "月",
+      "day2": "火",
+      "day3": "水",
+      "day4": "木",
+      "day5": "金",
+      "day6": "土",
+      "day7": "日"
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "テンプレートを公開できませんでした。もう一度お試しください。",
       "cancel": "キャンセル",
       "nameRequired": "テンプレート名が必要です。"
+    }
+  },
+  "createBot": {
+    "getStarted": "始める"
+  },
+  "botPanel": {
+    "screenOf": "{name}の画面",
+    "openScreen": "画面を開く",
+    "routine": {
+      "createButton": "ルーティンを作成",
+      "createFailed": "ルーティンを作成できませんでした。もう一度お試しください。",
+      "created": "ルーティンを作成しました",
+      "minutesLabel": "分",
+      "nameLabel": "名前",
+      "namePlaceholder": "例：朝の価格チェック",
+      "presetDaily": "毎日",
+      "presetWeekdays": "平日",
+      "presetWeekly": "毎週",
+      "presetEvery": "N分ごと",
+      "promptLabel": "タスク",
+      "promptPlaceholder": "実行時にボットに何をさせますか？",
+      "scheduleLabel": "スケジュール"
+    }
+  },
+  "onboarding": {
+    "question": "主に何をお手伝いしましょうか？",
+    "opt": {
+      "work": {
+        "label": "仕事とプロジェクト",
+        "desc": "プロジェクト、計画、タスクの実行"
+      },
+      "writing": {
+        "label": "文章と連絡",
+        "desc": "メール、ドキュメント、メッセージ"
+      },
+      "research": {
+        "label": "調査と要約",
+        "desc": "情報を探して読み、要約します"
+      },
+      "busywork": {
+        "label": "雑務とリマインダー",
+        "desc": "予定、リマインダー、定期タスク"
+      },
+      "other": {
+        "label": "その他",
+        "desc": "自分で説明します"
+      }
+    },
+    "msg": {
+      "work": "仕事とプロジェクトを手伝ってください。",
+      "writing": "文章作成とコミュニケーションを手伝ってください。",
+      "research": "調査と要約を手伝ってください。",
+      "busywork": "リマインダーと定期タスクを手伝ってください。"
     }
   }
 }

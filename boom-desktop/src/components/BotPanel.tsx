@@ -5,13 +5,14 @@
  * as chips, channel bindings. Inline editing directly in the panel —
  * no Settings modal trip needed.
  */
-import { useEffect, useState } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus } from "lucide-react";
 import type { Bot } from "../lib/types";
-import { updateBot, API_BASE } from "../lib/api";
+import { updateBot, API_BASE, getBrowserStatus, type BrowserBotStatus } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import { formatSmartTime } from "../lib/formatTime";
 import ShareTemplateDialog from "./ShareTemplateDialog";
+import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
 import { AvatarPicker } from "./AvatarPicker";
 import { BOT_AVATAR_COLORS, botColor } from "./BotAvatar";
@@ -37,15 +38,26 @@ function Chip({ label }: { label: string }) {
  */
 interface CronJobView {
   id: string;
+  name?: string | null;
   prompt: string;
   schedule:
-    | { EveryMinutes?: { minutes?: number }; DailyAt?: { time?: string } }
-    | { kind?: string; minutes?: number; time?: string };
+    | {
+        EveryMinutes?: { minutes?: number };
+        DailyAt?: { time?: string };
+        WeeklyAt?: { weekdays?: number[]; time?: string };
+      }
+    | { kind?: string; minutes?: number; time?: string; weekdays?: number[] };
   enabled: boolean;
   last_run_at?: number | null;
   next_run_at?: number | null;
   disabled_reason?: string | null;
 }
+
+/** Schedule shapes accepted by POST /api/bots/{id}/crons. */
+type RoutineSchedule =
+  | { kind: "daily_at"; time: string }
+  | { kind: "every_minutes"; minutes: number }
+  | { kind: "weekly_at"; weekdays: number[]; time: string };
 
 /** Next-run label: clock time today, short date + time beyond that.
  *  (formatSmartTime is past-only — it renders "" for future times.) */
@@ -62,49 +74,232 @@ function formatNextRun(epochSec: number): string {
     : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 
-function scheduleText(job: CronJobView, t: (k: string, p?: Record<string, string | number>) => string): string {
+type TranslateFn = (k: string, p?: Record<string, string | number>) => string;
+
+/** Weekday list in words, compressing runs of 3+ into "Mon–Fri". */
+function formatDays(days: number[], t: TranslateFn): string {
+  const uniq = [...new Set(days.filter((d) => d >= 1 && d <= 7))].sort((a, b) => a - b);
+  if (uniq.length === 0) return "";
+  const label = (d: number) => t(`bot.routines.day${d}`);
+  const parts: string[] = [];
+  let i = 0;
+  while (i < uniq.length) {
+    let j = i;
+    while (j + 1 < uniq.length && uniq[j + 1] === uniq[j] + 1) j++;
+    if (j - i + 1 >= 3) parts.push(`${label(uniq[i])}–${label(uniq[j])}`);
+    else for (let k = i; k <= j; k++) parts.push(label(uniq[k]));
+    i = j + 1;
+  }
+  return parts.join(", ");
+}
+
+function scheduleText(job: CronJobView, t: TranslateFn): string {
   // The core serializes schedules internally tagged:
-  // {kind:"every_minutes",minutes} | {kind:"daily_at",time}.
+  // {kind:"every_minutes",minutes} | {kind:"daily_at",time} |
+  // {kind:"weekly_at",weekdays,time} — with PascalCase variants in
+  // some payloads; defend against both, like the original code did.
   const sch = job.schedule as {
     kind?: string;
     minutes?: number;
     time?: string;
+    weekdays?: number[];
     EveryMinutes?: { minutes?: number };
     DailyAt?: { time?: string };
+    WeeklyAt?: { weekdays?: number[]; time?: string };
   };
   const minutes = sch.kind === "every_minutes" ? sch.minutes : sch.EveryMinutes?.minutes;
   const time = sch.kind === "daily_at" ? sch.time : sch.DailyAt?.time;
+  const weekdays = sch.kind === "weekly_at" ? sch.weekdays : sch.WeeklyAt?.weekdays;
+  const weeklyTime = sch.kind === "weekly_at" ? sch.time : sch.WeeklyAt?.time;
   if (minutes != null) return t("bot.routines.every", { n: minutes });
+  if (weekdays && weekdays.length > 0 && weeklyTime) {
+    return t("bot.routines.weekly", { days: formatDays(weekdays, t), time: weeklyTime });
+  }
   if (time) return t("bot.routines.daily", { time });
   return "";
 }
 
 /**
+ * Screen card — Grok Bot's "<Bot>'s screen" panel pattern. Collapsed
+ * it is a thumbnail-style status area fed by the existing browser pool
+ * status (current page + tier); expanding embeds the existing
+ * BrowserViewPanel (its own SSE stream and control arbitration) —
+ * no new streaming stack is built here.
+ */
+function BotScreenCard({ bot }: { bot: Bot }) {
+  const { t } = useLanguage();
+  const [status, setStatus] = useState<BrowserBotStatus | null>(null);
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<BrowserViewMode>("side");
+
+  useEffect(() => {
+    if (open) return; // the embedded panel polls status itself
+    let live = true;
+    const poll = async () => {
+      try {
+        const s = await getBrowserStatus();
+        if (live) setStatus(s.bots.find((b) => b.bot_id === bot.id) ?? null);
+      } catch {
+        // Status is advisory; keep the last known entry.
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 15_000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [bot.id, open]);
+
+  const tierLabel =
+    status == null
+      ? ""
+      : status.tier === "hot"
+        ? t("browserView.tierHot")
+        : status.tier === "warm"
+          ? t("browserView.tierWarm")
+          : t("browserView.tierCold");
+
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <Monitor size={14} aria-hidden="true" />
+        {t("botPanel.screenOf", { name: bot.name })}
+      </h3>
+      {open ? (
+        <div className="botpanel-screen-embed">
+          <BrowserViewPanel
+            botId={bot.id}
+            botName={bot.name}
+            mode={mode}
+            onModeChange={setMode}
+            onClose={() => {
+              setOpen(false);
+              setMode("side");
+            }}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="botpanel-screen-thumb">
+            <Monitor size={26} aria-hidden="true" />
+            <span className="botpanel-screen-url">
+              {status?.last_url ?? t("browserView.urlNone")}
+            </span>
+            {status && <span className="botpanel-screen-tier">{tierLabel}</span>}
+          </div>
+          <button
+            type="button"
+            className="botpanel-pill-btn"
+            onClick={() => setOpen(true)}
+          >
+            <Monitor size={14} aria-hidden="true" />
+            {t("botPanel.openScreen")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+type RoutinePreset = "daily" | "weekdays" | "weekly" | "every";
+
+/**
  * Routines — the bot's scheduled jobs, Grok Bot's Routines panel
- * pattern: a status dot (green = active, gray = paused), the schedule
- * in words, and a blue chip for the last run. Read-only: routines are
- * created by the bot itself through its cron tools. Backed by
- * GET /api/bots/{id}/crons.
+ * pattern: a status dot (green = active, gray = paused), the routine
+ * name, the schedule in words, and a blue chip for the last run.
+ * Listed via GET /api/bots/{id}/crons; the "+ Create routine" pill at
+ * the bottom opens an inline form that POSTs to the same endpoint.
  */
 function BotRoutines({ botId }: { botId: string }) {
   const { t } = useLanguage();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [created, setCreated] = useState(false);
+  const [name, setName] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [preset, setPreset] = useState<RoutinePreset>("daily");
+  const [time, setTime] = useState("09:00");
+  const [weekdaySel, setWeekdaySel] = useState<number[]>([1]);
+  const [minutes, setMinutes] = useState("30");
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`);
+      const d = await r.json();
+      setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
+    } catch {
+      setJobs([]);
+    }
+  }, [botId]);
 
   useEffect(() => {
-    let live = true;
-    fetch(`${API_BASE}/api/bots/${botId}/crons`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (!live) return;
-        setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
-      })
-      .catch(() => {
-        if (live) setJobs([]);
+    void load();
+  }, [load]);
+
+  const minutesNum = Number.parseInt(minutes, 10);
+  const canSubmit =
+    !busy &&
+    prompt.trim().length > 0 &&
+    (preset === "every"
+      ? Number.isFinite(minutesNum) && minutesNum >= 5
+      : time !== "" && (preset !== "weekly" || weekdaySel.length > 0));
+
+  const toggleDay = (d: number) =>
+    setWeekdaySel((prev) =>
+      prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d],
+    );
+
+  const submit = async () => {
+    let schedule: RoutineSchedule;
+    if (preset === "daily") schedule = { kind: "daily_at", time };
+    else if (preset === "weekdays")
+      schedule = { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time };
+    else if (preset === "weekly")
+      schedule = {
+        kind: "weekly_at",
+        weekdays: [...weekdaySel].sort((a, b) => a - b),
+        time,
+      };
+    else schedule = { kind: "every_minutes", minutes: minutesNum };
+
+    setBusy(true);
+    setFormError(null);
+    try {
+      const body: { name?: string; prompt: string; schedule: RoutineSchedule } = {
+        prompt: prompt.trim(),
+        schedule,
+      };
+      if (name.trim()) body.name = name.trim();
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
       });
-    return () => {
-      live = false;
-    };
-  }, [botId]);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(
+          String(
+            (d as { error?: string }).error ??
+              t("botPanel.routine.createFailed"),
+          ),
+        );
+      }
+      setName("");
+      setPrompt("");
+      setFormOpen(false);
+      setCreated(true);
+      await load();
+    } catch (e) {
+      setFormError(
+        e instanceof Error ? e.message : t("botPanel.routine.createFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   if (jobs === null) return null;
   return (
@@ -117,29 +312,181 @@ function BotRoutines({ botId }: { botId: string }) {
         <p className="botpanel-note">{t("bot.routines.empty")}</p>
       ) : (
         <div className="botpanel-routines">
-          {jobs.map((job) => (
-            <div key={job.id} className="botpanel-routine">
-              <span
-                className={`botpanel-routine-dot${job.enabled ? " is-on" : ""}`}
-                aria-hidden="true"
-              />
-              <div className="botpanel-routine-main">
-                <p className="botpanel-routine-prompt">{job.prompt}</p>
-                <p className="botpanel-routine-meta">
-                  {job.enabled ? scheduleText(job, t) : t("bot.routines.paused")}
-                  {job.next_run_at != null && job.enabled && (
-                    <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
+          {jobs.map((job) => {
+            const title = job.name?.trim() ? job.name : job.prompt;
+            return (
+              <div key={job.id} className="botpanel-routine">
+                <span
+                  className={`botpanel-routine-dot${job.enabled ? " is-on" : ""}`}
+                  aria-hidden="true"
+                />
+                <div className="botpanel-routine-main">
+                  <p className="botpanel-routine-name">{title}</p>
+                  {job.name?.trim() && job.prompt && job.prompt !== job.name && (
+                    <p className="botpanel-routine-prompt">{job.prompt}</p>
                   )}
-                </p>
+                  <p className="botpanel-routine-meta">
+                    {job.enabled ? scheduleText(job, t) : t("bot.routines.paused")}
+                    {job.next_run_at != null && job.enabled && (
+                      <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
+                    )}
+                  </p>
+                </div>
+                {job.last_run_at != null && (
+                  <span className="botpanel-run-chip">
+                    {t("bot.routines.lastRun", { when: formatSmartTime(job.last_run_at * 1000) })}
+                  </span>
+                )}
               </div>
-              {job.last_run_at != null && (
-                <span className="botpanel-run-chip">
-                  {t("bot.routines.lastRun", { when: formatSmartTime(job.last_run_at * 1000) })}
-                </span>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+
+      {formOpen ? (
+        <form
+          className="botpanel-routine-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <label className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.nameLabel")}</span>
+            <input
+              className="botpanel-routine-input"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("botPanel.routine.namePlaceholder")}
+              disabled={busy}
+            />
+          </label>
+
+          <div className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.scheduleLabel")}</span>
+            <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.scheduleLabel")}>
+              {(
+                [
+                  ["daily", "botPanel.routine.presetDaily"],
+                  ["weekdays", "botPanel.routine.presetWeekdays"],
+                  ["weekly", "botPanel.routine.presetWeekly"],
+                  ["every", "botPanel.routine.presetEvery"],
+                ] as Array<[RoutinePreset, string]>
+              ).map(([p, key]) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`botpanel-preset-chip${preset === p ? " is-active" : ""}`}
+                  aria-pressed={preset === p}
+                  disabled={busy}
+                  onClick={() => setPreset(p)}
+                >
+                  {t(key)}
+                </button>
+              ))}
+            </div>
+            {preset === "weekly" && (
+              <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.presetWeekly")}>
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`botpanel-preset-chip${weekdaySel.includes(d) ? " is-active" : ""}`}
+                    aria-pressed={weekdaySel.includes(d)}
+                    disabled={busy}
+                    onClick={() => toggleDay(d)}
+                  >
+                    {t(`bot.routines.day${d}`)}
+                  </button>
+                ))}
+              </div>
+            )}
+            {preset !== "every" ? (
+              <input
+                type="time"
+                className="botpanel-routine-input botpanel-routine-time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                disabled={busy}
+                aria-label={t("botPanel.routine.scheduleLabel")}
+              />
+            ) : (
+              <>
+                <input
+                  type="number"
+                  className="botpanel-routine-input botpanel-routine-time"
+                  value={minutes}
+                  min={5}
+                  step={1}
+                  onChange={(e) => setMinutes(e.target.value)}
+                  disabled={busy}
+                  aria-label={t("botPanel.routine.minutesLabel")}
+                />
+                <span className="botpanel-field-hint">{t("botPanel.routine.minutesLabel")}</span>
+              </>
+            )}
+          </div>
+
+          <label className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.promptLabel")}</span>
+            <textarea
+              className="botpanel-routine-textarea"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder={t("botPanel.routine.promptPlaceholder")}
+              rows={3}
+              disabled={busy}
+            />
+          </label>
+
+          {formError && (
+            <p className="botpanel-form-error" role="alert">
+              {formError}
+            </p>
+          )}
+
+          <div className="botpanel-form-actions">
+            <button
+              type="submit"
+              className="botpanel-pill-btn botpanel-form-save"
+              disabled={!canSubmit}
+            >
+              {busy ? t("common.loading") : t("common.save")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-ghost-btn"
+              disabled={busy}
+              onClick={() => {
+                setFormOpen(false);
+                setFormError(null);
+              }}
+            >
+              {t("common.cancel")}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="botpanel-pill-btn"
+            onClick={() => {
+              setFormOpen(true);
+              setCreated(false);
+              setFormError(null);
+            }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            {t("botPanel.routine.createButton")}
+          </button>
+          {created && (
+            <p className="botpanel-routine-created">
+              <Check size={13} aria-hidden="true" />
+              {t("botPanel.routine.created")}
+            </p>
+          )}
+        </>
       )}
     </div>
   );
@@ -417,6 +764,8 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
           )
         )}
       </div>
+
+      <BotScreenCard bot={bot} />
 
       {editing ? (
         <div className="botpanel-section">

@@ -895,15 +895,54 @@ pub async fn get_machine_grants(Path(bot_id): Path<String>) -> Json<Value> {
 }
 
 /// `GET /api/bots/{id}/crons` → the bot's scheduled routines from
-/// `$BOOM_HOME/crons.json` (see `tools::cron`). Read-only: routines
-/// are created by bots through the cron tools; the desktop panel
-/// only displays them (Grok Bot's Routines panel pattern).
+/// `$BOOM_HOME/crons.json` (see `tools::cron`), for the desktop
+/// Routines panel (Grok Bot's Routines panel pattern).
 pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
     let jobs = crate::tools::cron::list_jobs_at(
         &crate::server::state::boom_home_dir(),
         Some(&bot_id),
     );
     Json(json!({ "bot_id": bot_id, "crons": jobs }))
+}
+
+/// `POST /api/bots/{id}/crons` `{name?, prompt, schedule}` → create a
+/// routine for the bot from the desktop Routines panel. Validation and
+/// guardrails are exactly the cron tools' (`tools::cron::parse_schedule`
+/// + `add_job_named_at`); the scheduler picks the job up from
+/// `crons.json` like any tool-created job.
+pub async fn create_bot_cron(
+    Path(bot_id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let prompt = body
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("prompt is required"))?;
+    let name = body.get("name").and_then(Value::as_str);
+    let schedule_v = body
+        .get("schedule")
+        .cloned()
+        .ok_or_else(|| ApiError::bad_request("schedule is required"))?;
+    let schedule = crate::tools::cron::parse_schedule(&schedule_v).map_err(|e| match e {
+        crate::tools::ToolError::NotFound(m) => ApiError::not_found(m),
+        other => ApiError::bad_request(other.to_string()),
+    })?;
+    let job = crate::tools::cron::add_job_named_at(
+        &crate::server::state::boom_home_dir(),
+        &bot_id,
+        name,
+        prompt,
+        schedule,
+        None,
+        crate::server::state::now_epoch(),
+    )
+    .map_err(|e| match e {
+        crate::tools::ToolError::NotFound(m) => ApiError::not_found(m),
+        other => ApiError::bad_request(other.to_string()),
+    })?;
+    Ok(Json(json!({ "bot_id": bot_id, "cron": job })))
 }
 
 /// `PUT /api/bots/{id}/machine-grants` `{paths: [...]}` — replace the

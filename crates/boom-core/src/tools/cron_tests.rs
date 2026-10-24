@@ -102,6 +102,49 @@ fn next_run_daily_missed_collapses_to_next_single_occurrence() {
     assert!(next > stale);
 }
 
+// -- next_run_after: weekly -------------------------------------------
+
+fn today_weekday() -> u8 {
+    use chrono::Datelike;
+    (Local::now().weekday().num_days_from_monday() + 1) as u8
+}
+
+#[test]
+fn next_run_weekly_later_today_stays_today() {
+    // Base: today 08:00 local. Weekly on today's weekday at 09:30
+    // → today 09:30.
+    let base = local_epoch_today_at(8, 0, 0);
+    let s = CronSchedule::WeeklyAt {
+        weekdays: vec![today_weekday()],
+        time: "09:30".into(),
+    };
+    assert_eq!(next_run_after(&s, base), local_epoch_today_at(9, 30, 0));
+}
+
+#[test]
+fn next_run_weekly_already_passed_rolls_a_full_week() {
+    // Base: today 08:00 local. Weekly on today's weekday at 07:15
+    // already passed → the same weekday next week (+7 days).
+    let base = local_epoch_today_at(8, 0, 0);
+    let s = CronSchedule::WeeklyAt {
+        weekdays: vec![today_weekday()],
+        time: "07:15".into(),
+    };
+    assert_eq!(next_run_after(&s, base), local_epoch_today_at(7, 15, 7));
+}
+
+#[test]
+fn next_run_weekly_picks_the_nearest_listed_day() {
+    // Every weekday listed at 07:15, base today 08:00 → tomorrow,
+    // exactly like daily.
+    let base = local_epoch_today_at(8, 0, 0);
+    let s = CronSchedule::WeeklyAt {
+        weekdays: vec![1, 2, 3, 4, 5, 6, 7],
+        time: "07:15".into(),
+    };
+    assert_eq!(next_run_after(&s, base), local_epoch_today_at(7, 15, 1));
+}
+
 // -- parse_hhmm --------------------------------------------------------
 
 #[test]

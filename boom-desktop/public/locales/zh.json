@@ -289,7 +289,9 @@
     "memberCount": "{count} 名成员",
     "memberCountOne": "{count} 名成员",
     "templateBots": "预设机器人",
-    "photoPreview": "📷 照片"
+    "photoPreview": "📷 照片",
+    "working": "工作中…",
+    "moreUnread": "更多未读"
   },
   "group": {
     "active": "活跃",
@@ -520,7 +522,15 @@
       "daily": "每天 {time}",
       "lastRun": "上次运行 {when}",
       "nextRun": "下次 {when}",
-      "paused": "已暂停"
+      "paused": "已暂停",
+      "weekly": "{days} {time}",
+      "day1": "周一",
+      "day2": "周二",
+      "day3": "周三",
+      "day4": "周四",
+      "day5": "周五",
+      "day6": "周六",
+      "day7": "周日"
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "无法发布模板。请重试。",
       "cancel": "取消",
       "nameRequired": "模板名称为必填项。"
+    }
+  },
+  "createBot": {
+    "getStarted": "开始使用"
+  },
+  "botPanel": {
+    "screenOf": "{name} 的屏幕",
+    "openScreen": "打开屏幕",
+    "routine": {
+      "createButton": "创建日程任务",
+      "createFailed": "创建失败，请重试。",
+      "created": "已创建日程任务",
+      "minutesLabel": "分钟",
+      "nameLabel": "名称",
+      "namePlaceholder": "例如：早间价格检查",
+      "presetDaily": "每天",
+      "presetWeekdays": "工作日",
+      "presetWeekly": "每周",
+      "presetEvery": "每 N 分钟",
+      "promptLabel": "任务",
+      "promptPlaceholder": "运行时让机器人做什么？",
+      "scheduleLabel": "日程"
+    }
+  },
+  "onboarding": {
+    "question": "你主要想让我帮你做什么？",
+    "opt": {
+      "work": {
+        "label": "工作与项目",
+        "desc": "项目、计划与任务推进"
+      },
+      "writing": {
+        "label": "写作与沟通",
+        "desc": "邮件、文档和消息"
+      },
+      "research": {
+        "label": "研究与摘要",
+        "desc": "查找、阅读并总结信息"
+      },
+      "busywork": {
+        "label": "杂务与提醒",
+        "desc": "日程、提醒和例行任务"
+      },
+      "other": {
+        "label": "其他事情",
+        "desc": "我自己来描述"
+      }
+    },
+    "msg": {
+      "work": "我想请你帮忙处理工作和项目。",
+      "writing": "我想请你帮忙写作和沟通。",
+      "research": "我想请你帮忙研究和总结信息。",
+      "busywork": "我想请你帮忙提醒和例行任务。"
     }
   }
 }

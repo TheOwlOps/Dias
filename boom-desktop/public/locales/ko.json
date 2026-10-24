@@ -289,7 +289,9 @@
     "memberCount": "멤버 {count}명",
     "memberCountOne": "멤버 {count}명",
     "templateBots": "스타터 봇",
-    "photoPreview": "📷 사진"
+    "photoPreview": "📷 사진",
+    "working": "작업 중…",
+    "moreUnread": "읽지 않은 메시지 더 보기"
   },
   "group": {
     "active": "활동 중",
@@ -520,7 +522,15 @@
       "daily": "매일 {time}",
       "lastRun": "마지막 실행 {when}",
       "nextRun": "다음 {when}",
-      "paused": "일시 중지"
+      "paused": "일시 중지",
+      "weekly": "{days} {time}",
+      "day1": "월",
+      "day2": "화",
+      "day3": "수",
+      "day4": "목",
+      "day5": "금",
+      "day6": "토",
+      "day7": "일"
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "템플릿을 게시할 수 없습니다. 다시 시도해 주세요.",
       "cancel": "취소",
       "nameRequired": "템플릿 이름이 필요합니다."
+    }
+  },
+  "createBot": {
+    "getStarted": "시작하기"
+  },
+  "botPanel": {
+    "screenOf": "{name}의 화면",
+    "openScreen": "화면 열기",
+    "routine": {
+      "createButton": "루틴 만들기",
+      "createFailed": "루틴을 만들지 못했습니다. 다시 시도해 주세요.",
+      "created": "루틴이 생성되었습니다",
+      "minutesLabel": "분",
+      "nameLabel": "이름",
+      "namePlaceholder": "예: 아침 가격 확인",
+      "presetDaily": "매일",
+      "presetWeekdays": "평일",
+      "presetWeekly": "매주",
+      "presetEvery": "N분마다",
+      "promptLabel": "작업",
+      "promptPlaceholder": "실행될 때 봇이 무엇을 해야 하나요?",
+      "scheduleLabel": "일정"
+    }
+  },
+  "onboarding": {
+    "question": "주로 어떤 일을 도와드릴까요?",
+    "opt": {
+      "work": {
+        "label": "업무 및 프로젝트",
+        "desc": "프로젝트, 계획, 업무 처리"
+      },
+      "writing": {
+        "label": "글쓰기 및 소통",
+        "desc": "이메일, 문서, 메시지"
+      },
+      "research": {
+        "label": "조사 및 요약",
+        "desc": "정보를 찾아 읽고 요약합니다"
+      },
+      "busywork": {
+        "label": "잡무 및 알림",
+        "desc": "일정, 알림, 정기 작업"
+      },
+      "other": {
+        "label": "기타",
+        "desc": "직접 설명할게요"
+      }
+    },
+    "msg": {
+      "work": "업무와 프로젝트를 도와주세요.",
+      "writing": "글쓰기와 커뮤니케이션을 도와주세요.",
+      "research": "조사와 요약을 도와주세요.",
+      "busywork": "알림과 정기 작업을 도와주세요."
     }
   }
 }

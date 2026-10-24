@@ -4,13 +4,16 @@
 //! human message triggering it: `cron_add` creates one, `cron_list`
 //! shows them, `cron_remove` deletes one. Jobs persist at
 //! `$BOOM_HOME/crons.json`:
-//! `{ "jobs": [{id, bot_id, prompt, schedule, enabled, created_at,
-//! last_run_at, next_run_at, deliver_to?, consecutive_failures,
-//! disabled_reason?, history}] }` (times are epoch seconds).
+//! `{ "jobs": [{id, bot_id, name?, prompt, schedule, enabled,
+//! created_at, last_run_at, next_run_at, deliver_to?,
+//! consecutive_failures, disabled_reason?, history}] }` (times are
+//! epoch seconds).
 //!
-//! Exactly two schedule kinds in v1:
-//! `{ "kind": "every_minutes", "minutes": N }` and
-//! `{ "kind": "daily_at", "time": "HH:MM" }` (server-local wall time).
+//! Exactly three schedule kinds in v1:
+//! `{ "kind": "every_minutes", "minutes": N }`,
+//! `{ "kind": "daily_at", "time": "HH:MM" }` and
+//! `{ "kind": "weekly_at", "weekdays": [1..7], "time": "HH:MM" }`
+//! (server-local wall time; weekdays are 1 = Monday … 7 = Sunday).
 //! No cron-expression syntax, no per-job timezone.
 //!
 //! Guardrails (borrowed from the OpenBot study):
@@ -120,12 +123,19 @@ pub struct CronOutcome {
 pub enum CronSchedule {
     EveryMinutes { minutes: u32 },
     DailyAt { time: String },
+    /// Fire at `time` on each listed weekday (1 = Monday … 7 = Sunday).
+    WeeklyAt { weekdays: Vec<u8>, time: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CronJob {
     pub id: String,
     pub bot_id: String,
+    /// Human-given routine name (desktop Routines panel). Bots creating
+    /// jobs through the cron tools leave it unset; listings fall back
+    /// to the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub prompt: String,
     pub schedule: CronSchedule,
     pub enabled: bool,
@@ -220,7 +230,41 @@ pub fn next_run_after(schedule: &CronSchedule, base: i64) -> i64 {
             let (hh, mm) = parse_hhmm(time).unwrap_or((0, 0));
             next_daily_after(base, hh, mm)
         }
+        CronSchedule::WeeklyAt { weekdays, time } => {
+            let (hh, mm) = parse_hhmm(time).unwrap_or((0, 0));
+            next_weekly_after(base, weekdays, hh, mm)
+        }
     }
+}
+
+/// The next local `HH:MM` strictly after `base` whose weekday
+/// (1 = Monday … 7 = Sunday) is in `weekdays`. An empty weekday set
+/// never matches inside the 8-day scan window and falls back to
+/// +7 days so a malformed job still fires roughly weekly instead of
+/// spinning.
+fn next_weekly_after(base: i64, weekdays: &[u8], hh: u32, mm: u32) -> i64 {
+    use chrono::{Datelike, Local, TimeZone};
+    let base_local = match Local.timestamp_opt(base, 0) {
+        chrono::LocalResult::Single(dt) => dt,
+        _ => return base + 7 * 86_400,
+    };
+    let today = base_local.date_naive();
+    for add in 0..=7 {
+        let date = today + chrono::Days::new(add);
+        let weekday = (date.weekday().num_days_from_monday() + 1) as u8;
+        if !weekdays.contains(&weekday) {
+            continue;
+        }
+        if let Some(naive) = date.and_hms_opt(hh, mm, 0) {
+            if let chrono::LocalResult::Single(ts) = Local.from_local_datetime(&naive) {
+                let epoch = ts.timestamp();
+                if epoch > base {
+                    return epoch;
+                }
+            }
+        }
+    }
+    base + 7 * 86_400
 }
 
 fn next_daily_after(base: i64, hh: u32, mm: u32) -> i64 {
@@ -247,8 +291,10 @@ fn next_daily_after(base: i64, hh: u32, mm: u32) -> i64 {
 }
 
 /// Validate a schedule object from tool args and normalize it
-/// (`daily_at` times are stored zero-padded).
-fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
+/// (times are stored zero-padded; weekly weekday lists are stored
+/// sorted and deduplicated). Public so the HTTP routes validate
+/// schedules exactly the way the cron tools do.
+pub fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
     let obj = v
         .as_object()
         .ok_or_else(|| ToolError::InvalidArgs("schedule must be an object".into()))?;
@@ -285,8 +331,52 @@ fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
                 time: format!("{hh:02}:{mm:02}"),
             })
         }
+        Some("weekly_at") => {
+            let raw_days = obj
+                .get("weekdays")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ToolError::InvalidArgs("schedule.weekdays is required".into())
+                })?;
+            let mut weekdays: Vec<u8> = Vec::new();
+            for d in raw_days {
+                let n = d.as_u64().ok_or_else(|| {
+                    ToolError::InvalidArgs(
+                        "schedule.weekdays must be numbers 1 (Mon) – 7 (Sun)".into(),
+                    )
+                })?;
+                if !(1..=7).contains(&n) {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "schedule.weekdays entries must be 1 (Mon) – 7 (Sun), got {n}"
+                    )));
+                }
+                let n = n as u8;
+                if !weekdays.contains(&n) {
+                    weekdays.push(n);
+                }
+            }
+            if weekdays.is_empty() {
+                return Err(ToolError::InvalidArgs(
+                    "schedule.weekdays must list at least one day".into(),
+                ));
+            }
+            weekdays.sort_unstable();
+            let time = obj
+                .get("time")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::InvalidArgs("schedule.time is required".into()))?;
+            let (hh, mm) = parse_hhmm(time).ok_or_else(|| {
+                ToolError::InvalidArgs(format!(
+                    "schedule.time must be HH:MM (00:00–23:59), got '{time}'"
+                ))
+            })?;
+            Ok(CronSchedule::WeeklyAt {
+                weekdays,
+                time: format!("{hh:02}:{mm:02}"),
+            })
+        }
         _ => Err(ToolError::InvalidArgs(
-            "schedule.kind must be 'every_minutes' or 'daily_at'".into(),
+            "schedule.kind must be 'every_minutes', 'daily_at' or 'weekly_at'".into(),
         )),
     }
 }
@@ -358,6 +448,21 @@ pub fn add_job_at(
     deliver_to: Option<&str>,
     now: i64,
 ) -> Result<CronJob, ToolError> {
+    add_job_named_at(home, bot_id, None, prompt, schedule, deliver_to, now)
+}
+
+/// [`add_job_at`] with an optional human-given routine name (the
+/// desktop Routines panel collects one; the cron tools do not).
+#[allow(clippy::too_many_arguments)]
+pub fn add_job_named_at(
+    home: &Path,
+    bot_id: &str,
+    name: Option<&str>,
+    prompt: &str,
+    schedule: CronSchedule,
+    deliver_to: Option<&str>,
+    now: i64,
+) -> Result<CronJob, ToolError> {
     if let CronSchedule::EveryMinutes { minutes } = &schedule {
         if *minutes < MIN_INTERVAL_MINUTES {
             return Err(ToolError::InvalidArgs(format!(
@@ -386,9 +491,14 @@ pub fn add_job_at(
              (max {MAX_ACTIVE_JOBS_PER_BOT} per bot) — remove one first"
         )));
     }
+    let name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let job = CronJob {
         id: new_job_id(),
         bot_id: bot_id.to_string(),
+        name,
         prompt: prompt.to_string(),
         next_run_at: next_run_after(&schedule, now),
         schedule,

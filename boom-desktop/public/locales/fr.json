@@ -289,7 +289,9 @@
     "memberCount": "{count} membres",
     "memberCountOne": "{count} membre",
     "templateBots": "Bots de démarrage",
-    "photoPreview": "📷 Photo"
+    "photoPreview": "📷 Photo",
+    "working": "En train de travailler…",
+    "moreUnread": "Plus de non-lus"
   },
   "group": {
     "active": "actif",
@@ -520,7 +522,15 @@
       "daily": "Chaque jour à {time}",
       "lastRun": "Dernière exécution {when}",
       "nextRun": "Prochaine {when}",
-      "paused": "En pause"
+      "paused": "En pause",
+      "weekly": "{days} à {time}",
+      "day1": "lun.",
+      "day2": "mar.",
+      "day3": "mer.",
+      "day4": "jeu.",
+      "day5": "ven.",
+      "day6": "sam.",
+      "day7": "dim."
     }
   },
   "command": {
@@ -1047,6 +1057,59 @@
       "failed": "Impossible de publier le modèle. Veuillez réessayer.",
       "cancel": "Annuler",
       "nameRequired": "Un nom de modèle est requis."
+    }
+  },
+  "createBot": {
+    "getStarted": "Commencer"
+  },
+  "botPanel": {
+    "screenOf": "Écran de {name}",
+    "openScreen": "Ouvrir l'écran",
+    "routine": {
+      "createButton": "Créer une routine",
+      "createFailed": "Impossible de créer la routine. Réessayez.",
+      "created": "Routine créée",
+      "minutesLabel": "minutes",
+      "nameLabel": "Nom",
+      "namePlaceholder": "ex. : Vérification des prix du matin",
+      "presetDaily": "Quotidien",
+      "presetWeekdays": "Jours ouvrés",
+      "presetWeekly": "Hebdomadaire",
+      "presetEvery": "Toutes les N min",
+      "promptLabel": "Tâche",
+      "promptPlaceholder": "Que doit faire le bot à l'exécution ?",
+      "scheduleLabel": "Horaire"
+    }
+  },
+  "onboarding": {
+    "question": "Pour quoi dois-je principalement vous aider ?",
+    "opt": {
+      "work": {
+        "label": "Travail et projets",
+        "desc": "Projets, plans et exécution"
+      },
+      "writing": {
+        "label": "Rédaction et communication",
+        "desc": "E-mails, documents et messages"
+      },
+      "research": {
+        "label": "Recherche et synthèses",
+        "desc": "Trouver, lire et résumer l'information"
+      },
+      "busywork": {
+        "label": "Petites tâches et rappels",
+        "desc": "Horaires, rappels et tâches routinières"
+      },
+      "other": {
+        "label": "Autre chose",
+        "desc": "Je décris moi-même"
+      }
+    },
+    "msg": {
+      "work": "J'aimerais votre aide pour le travail et les projets.",
+      "writing": "J'aimerais votre aide pour la rédaction et la communication.",
+      "research": "J'aimerais votre aide pour la recherche et les synthèses.",
+      "busywork": "J'aimerais votre aide pour les rappels et les tâches routinières."
     }
   }
 }
