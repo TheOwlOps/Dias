@@ -64,6 +64,11 @@ export interface SidebarProps {
   /** Called after a bot is created/renamed/deleted inline — parent refreshes the list.
    *  Receives the new bot's id when a bot was just created (to auto-select it). */
   onBotsChanged(selectBotId?: string): void;
+  /** Bots currently mid-turn (reported by ChatView via App). Their rows show
+   *  the working presence + avatar motion. Optional — absent means only the
+   *  legacy per-bot `working` field is consulted (which the backend never
+   *  sets, so rows would never light up). */
+  workingBotIds?: ReadonlySet<string>;
 }
 
 function Logo({ collapsed }: { collapsed: boolean }) {
@@ -184,11 +189,14 @@ const TeammateRow = memo(function TeammateRow({
   active,
   onSelect,
   onBotsChanged,
+  working: workingProp = false,
 }: {
   bot: Bot;
   active: boolean;
   onSelect(id: string): void;
   onBotsChanged(): void;
+  /** True while this bot is mid-turn (from the parent's working set). */
+  working?: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -198,10 +206,12 @@ const TeammateRow = memo(function TeammateRow({
   const online = bot.is_active;
   const preview = (bot.description ?? "").trim() || t("sidebar.noDescription");
   // Working presence (Grok clone): the row shows a "working" subtitle in
-  // --status-working while the bot is mid-turn. The Bot payload does not
-  // carry the flag yet, so it is read as an optional field — absent means
-  // the description preview shows, exactly as before.
-  const working = (bot as { working?: boolean }).working === true;
+  // --status-working while the bot is mid-turn. The parent's working set
+  // (reported by ChatView) is the live source; the legacy per-bot field
+  // is kept as a fallback — the backend never sets it, so on its own the
+  // row would never light up.
+  const working =
+    workingProp || (bot as { working?: boolean }).working === true;
 
   // Stable callbacks for the memoized RenameRow: inline closures here would
   // hand it new props on every TeammateRow render and defeat its memo.
@@ -457,6 +467,7 @@ export default function Sidebar({
   onOpenSettings,
   onOpenMarketplace,
   onBotsChanged,
+  workingBotIds,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -784,7 +795,7 @@ export default function Sidebar({
                 name={b.name}
                 emoji={b.avatar_emoji}
                 size={36}
-                status={b.is_active ? "online" : "offline"}
+                status={workingBotIds?.has(b.id) ? "working" : b.is_active ? "online" : "offline"}
               />
             </button>
           ))}
@@ -920,6 +931,7 @@ export default function Sidebar({
                   active={e.bot.id === activeBotId}
                   onSelect={onSelectBot}
                   onBotsChanged={onBotsChanged}
+                  working={workingBotIds?.has(e.bot.id) ?? false}
                 />
               )}
             </div>

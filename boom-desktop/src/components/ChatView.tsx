@@ -85,9 +85,16 @@ type Props = {
    * bots and hiding newly created ones.
    */
   bots: BotInfo[];
+  /**
+   * Reports the bot currently mid-turn (its id while `sending`, else
+   * null) so the parent can light up the roster row's working presence
+   * and avatar motion. Without this the sidebar never learns a bot is
+   * working — the Bot payload carries no such flag.
+   */
+  onTurnActive?: (botId: string | null) => void;
 };
 
-export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, loadingHistory = false, bots }: Props) {
+export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, loadingHistory = false, bots, onTurnActive }: Props) {
   const { t } = useLanguage();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Grok-style per-conversation draft: typing is preserved when switching
@@ -307,6 +314,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   }, [bots]);
 
   const activeBot: BotInfo | null = bots.find((b) => b.id === activeBotId) ?? null;
+
+  // Report the working bot to the parent while a turn runs, so the
+  // sidebar row can show its working presence + avatar motion. Clears
+  // when the turn settles or the bot switches.
+  useEffect(() => {
+    onTurnActive?.(sending && activeBot ? activeBot.id : null);
+    return () => onTurnActive?.(null);
+  }, [sending, activeBot, onTurnActive]);
 
   // The browser panel is per-bot: switching bots closes it (its unmount
   // releases any control hold and stops that bot's screencast stream).

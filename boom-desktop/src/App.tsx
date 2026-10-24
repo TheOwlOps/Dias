@@ -92,6 +92,9 @@ function noop(): void {
   /* intentionally empty — see comment above */
 }
 
+/** Shared empty set for the working-bot prop — a fresh Set() every render would defeat row memoization. */
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
 export default function App() {
   // Global shortcuts: Cmd/Ctrl+K → command palette, Cmd/Ctrl+, → settings
   // (dispatches window CustomEvents; App listens for the settings one).
@@ -138,6 +141,19 @@ export default function App() {
   }, []);
   /** Right-side bot info panel — open by default when a bot is selected. */
   const [botPanelOpen, setBotPanelOpen] = useState(true);
+  /**
+   * The bot currently mid-turn in 1:1 chat (reported by ChatView via
+   * onTurnActive). Drives the sidebar row's working presence + avatar
+   * motion — the Bot payload itself carries no working flag.
+   */
+  const [workingBotId, setWorkingBotId] = useState<string | null>(null);
+  const handleTurnActive = useCallback((botId: string | null) => {
+    setWorkingBotId(botId);
+  }, []);
+  const workingBotIds = useMemo(
+    () => (workingBotId ? new Set([workingBotId]) : EMPTY_SET),
+    [workingBotId],
+  );
   // Bot groups (sidebar "Groups" section + full-page group chat).
   const [groups, setGroups] = useState<BotGroup[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(false);
@@ -373,6 +389,7 @@ export default function App() {
     onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
     onOpenMarketplace: () => setMarketplaceOpen(true),
+    workingBotIds,
   };
 
   return (
@@ -414,6 +431,7 @@ export default function App() {
               onOpenSettings={() => setSettingsOpen(true)}
               onBotApi={handleBotApi}
               bots={bots}
+              onTurnActive={handleTurnActive}
             />
           )}
         </div>

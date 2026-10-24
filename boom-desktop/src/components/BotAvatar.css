@@ -6,6 +6,13 @@
  * the squircle instead. Working state = a soft pulsing ring in
  * --status-working. Motion is transform/opacity only and disabled
  * under `prefers-reduced-motion`.
+ *
+ * Motion language (Grok video: smooth, never twitchy): every animated
+ * avatar breathes continuously — a slow 4.5s scale swell on the
+ * wrapper, so even an idle bot is visibly alive. State motions sit on
+ * the inner SVG and run slow with eased curves (1.4–2.4s): the eyes
+ * glide rather than snap, the working ring swells gently. Nothing here
+ * runs faster than ~1.4s except the blink itself.
  */
 
 .blob-avatar {
@@ -34,6 +41,19 @@
   transform-origin: center;
 }
 
+/* Continuous idle life: a slow breathing swell on the wrapper, so the
+ * avatar is never frozen between blinks. Runs on every animated,
+ * non-offline avatar (drawn faces and emoji alike); state motions on
+ * the inner SVG compose with it because they animate a different
+ * element. Hover replaces it with a one-shot hop, then it resumes. */
+.blob-avatar:not(.blob-avatar--static):not(.blob-avatar--offline) {
+  animation: blob-breathe 4.5s ease-in-out infinite;
+}
+@keyframes blob-breathe {
+  0%, 100% { transform: scale(1) translateY(0); }
+  50%      { transform: scale(1.035) translateY(-0.5px); }
+}
+
 /* Centered emoji icon avatar (chosen emoji, not the default owl). */
 .blob-avatar-emoji {
   line-height: 1;
@@ -47,7 +67,9 @@
   transform: translate(var(--ex), var(--ey)) scale(var(--escale));
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 0.12s ease-out;
+  /* Eyes glide to a new look target instead of snapping (the video's
+   * avatars drift smoothly; a fast transition reads as a twitch). */
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .blob-eyes-dart {
@@ -80,8 +102,10 @@
 }
 
 @keyframes blob-blink {
-  0%, 91%, 100% { transform: scaleY(1); }
+  0%, 90%, 100% { transform: scaleY(1); }
+  92.5%         { transform: scaleY(0.4); }
   94.5%         { transform: scaleY(0.08); }
+  96.5%         { transform: scaleY(0.4); }
 }
 
 /* --- status layers ------------------------------------------------- */
@@ -108,28 +132,28 @@
   50%      { box-shadow: 0 0 0 4px var(--status-working, #a882ff); opacity: 1; }
 }
 .blob-avatar--working .blob-eyes-dart {
-  animation: blob-dart 0.45s ease-in-out infinite;
+  animation: blob-dart 1.8s ease-in-out infinite;
 }
 
-/* Thinking: gentle tilt + eyes dart side to side. */
+/* Thinking: gentle tilt + eyes drift side to side, slow. */
 .blob-avatar--thinking .blob-avatar-svg {
-  animation: blob-tilt 1.1s ease-in-out infinite;
+  animation: blob-tilt 1.8s ease-in-out infinite;
 }
 @keyframes blob-tilt {
   0%, 100% { transform: rotate(-3deg); }
   50%      { transform: rotate(3deg); }
 }
 .blob-avatar--thinking .blob-eyes-dart {
-  animation: blob-dart 0.9s ease-in-out infinite;
+  animation: blob-dart 1.8s ease-in-out infinite;
 }
 @keyframes blob-dart {
-  0%, 100% { transform: translateX(-6px); }
-  50%      { transform: translateX(6px); }
+  0%, 100% { transform: translateX(-4px); }
+  50%      { transform: translateX(4px); }
 }
 
 /* Speaking (while the bot is REPLYING): a soft squash-and-stretch bob. */
 .blob-avatar--speaking .blob-avatar-svg {
-  animation: blob-speak-bob 1.05s ease-in-out infinite;
+  animation: blob-speak-bob 1.4s ease-in-out infinite;
 }
 @keyframes blob-speak-bob {
   0%, 100% { transform: scale(1, 1) rotate(0deg); }
@@ -216,8 +240,10 @@
 
 /* --- hover interaction --------------------------------------------- */
 
-/* Hop once on hover; eyes widen slightly. */
-.blob-avatar:hover {
+/* Hop once on hover; eyes widen slightly. The selector repeats the
+ * breathing exclusions so its specificity ties with the breathing rule
+ * and, coming later in the file, wins while hovering. */
+.blob-avatar:not(.blob-avatar--static):not(.blob-avatar--offline):hover {
   animation: blob-hop 0.55s ease;
   --escale: 1.14;
 }

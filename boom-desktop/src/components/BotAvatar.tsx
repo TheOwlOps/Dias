@@ -342,7 +342,7 @@ export const BotAvatar = memo(function BotAvatar({
                 el.style.removeProperty("--ey");
               }
               loop();
-            }, 800);
+            }, 1500);
           } else {
             loop();
           }
