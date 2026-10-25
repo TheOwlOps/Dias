@@ -323,25 +323,26 @@ pub struct Bot {
     pub is_active: bool,
 }
 
-/// Avatar shapes of the clay avatar system, in the same order the
-/// frontend uses, followed by legacy shape names from earlier avatar
-/// systems. Legacy names stay accepted so bots created before the
-/// clay system keep validating; the frontend maps them onto current
-/// shapes when rendering.
+/// Avatar shapes of the grokbot-web avatar system, in the same
+/// order the frontend uses, followed by legacy shape names from
+/// earlier avatar systems. Legacy names stay accepted so bots
+/// created before this system keep validating; the frontend maps
+/// them onto current shapes when rendering.
 pub const AVATAR_VARIANTS: &[&str] = &[
-    "circle", "pebble", "squircle", "capsule", "triangle", "hexagon",
-    "cloud", "droplet",
-    "flower", "blob", "hat", "amoeba", "drop", "gem", "star", "oval",
-    "wave", "puff",
+    "blob", "pebble", "bean", "egg", "squircle", "tablet", "capsule",
+    "cylinder", "hex", "gem", "crystal", "wedge", "shield", "dome",
+    "arch", "cloud", "teardrop", "leaf",
+    "circle", "triangle", "hexagon", "droplet", "flower", "hat",
+    "amoeba", "drop", "star", "oval", "wave", "puff",
 ];
 
-/// Avatar faces (white eye pairs) of the clay avatar system, in the
-/// same order the frontend uses. A variant is stored as `<shape>` or
-/// `<shape>.<face>`.
+/// Avatar faces (eye expressions) of the grokbot-web avatar system,
+/// in the same order the frontend uses. A variant is stored as
+/// `<shape>` or `<shape>.<face>`.
 pub const AVATAR_FACES: &[&str] = &[
     "neutral", "attentive", "surprised", "excited", "happy", "laughing",
     "angry", "sad", "scared", "suspicious", "confused", "curious",
-    "proud", "shy", "unimpressed", "sleepy",
+    "proud", "shy", "unimpressed", "sleepy", "playful", "celebrate",
 ];
 
 /// Normalize a user-supplied avatar color: `None`/empty → `None`;

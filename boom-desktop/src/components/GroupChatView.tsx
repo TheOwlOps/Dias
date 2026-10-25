@@ -1456,7 +1456,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     name={chief.name}
                     emoji={chief.avatar_emoji}
                     size={38}
-                    status={workingBotIds.has(chief.id) ? "online" : "idle"}
+                    status={workingBotIds.has(chief.id) ? "working" : "idle"}
                   />
                   <div className="group-coordinator-main">
                     <span>{t("group.chief")}</span>
@@ -1511,7 +1511,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                           name={m.name}
                           emoji={m.avatar_emoji}
                           size={36}
-                          status={working ? "online" : "idle"}
+                          status={working ? "working" : "idle"}
                         />
                         <div className="group-member-main">
                           <div className="group-member-name-row">
@@ -1609,7 +1609,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                           name={b.bot_name}
                           emoji={botById.get(b.bot_id)?.avatar_emoji}
                           size={28}
-                          status="online"
+                          status={b.mood as React.ComponentProps<typeof BotAvatar>["status"]}
                         />
                         <div>
                           <strong>{b.bot_name}</strong>

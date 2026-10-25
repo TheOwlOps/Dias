@@ -14,14 +14,14 @@ import { useLanguage } from "../lib/language";
 /**
  * AvatarPicker — the avatar maker's Look (and Move) controls.
  *
- * Shape grid: the 8 clay silhouettes. Face grid: the 16 white
- * eye-pairs. Every tile is a live BotAvatar preview in the bot's
- * current colour, exactly like the studio's thumbnails. The stored
- * value is the variant string "<shape>.<face>"; clicking the
- * already-selected tile clears back to "auto" (look derived from
- * the bot id). When `onPlayAnimation` is wired, a Move grid with
- * all 15 of the maker's animations appears — tapping one plays it
- * on the caller's large preview.
+ * Shape grid: the 18 grokbot silhouettes. Face grid: the 18 eye
+ * expressions. Every tile is a live BotAvatar preview in the bot's
+ * current colour. The stored value is the variant string
+ * "<shape>.<face>"; clicking the already-selected tile clears
+ * back to "auto" (look derived from the bot id). When
+ * `onPlayAnimation` is wired, a Move grid with all 15 one-shot
+ * animations appears — tapping one plays it on the caller's large
+ * preview.
  */
 export function AvatarPicker({
   botId,
