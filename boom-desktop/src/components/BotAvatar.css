@@ -4,98 +4,177 @@
 .gw-emoji { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; line-height: 1; z-index: 2; }
 
 /* ------------------------------------------------------------------
- * Activity FX — Boom's bloub-style body language for live statuses,
- * layered AROUND the grokbot engine (the silhouette itself is never
- * distorted): the canvas wrapper (.gw-fx-body) rocks / leans /
- * squash-stretches / hops, while ::before/::after draw halos and
- * ripples behind it. Resting statuses carry no gw-fx-* class.
+ * Activity FX v2 — bloub-style body language layered AROUND the
+ * grokbot engine (the silhouette itself is never redrawn). Every
+ * live status stacks up to three layers, all tinted with the bot's
+ * own colour (--gw-ink, set inline by BotAvatar):
+ *   aura    — a soft radial glow breathing behind the avatar
+ *   accents — thought dots / orbiting sparks / sound ripples / burst
+ *   body    — springy rock, bounce, squash-stretch, hop on the
+ *             canvas wrapper (.gw-fx-body)
+ * Resting avatars get nothing, except a slow breath on heroes.
  * ------------------------------------------------------------------ */
 .gw-fx-body { display: block; width: 100%; height: 100%; position: relative; z-index: 1; will-change: transform; }
 .gw-avatar::before,
 .gw-avatar::after {
-  content: ""; position: absolute; border-radius: 50%;
-  pointer-events: none; opacity: 0; z-index: 0;
+  content: ""; position: absolute; pointer-events: none; opacity: 0; z-index: 0;
 }
 
-/* thinking — a slow rock while the model reasons, soft glow breathing */
-.gw-fx-thinking .gw-fx-body { transform-origin: 50% 82%; animation: gw-rock 2.4s ease-in-out infinite; }
+/* resting hero — a slow, calm breath */
+.gw-fx-breath .gw-fx-body { transform-origin: 50% 88%; animation: gw-breath 3.8s ease-in-out infinite; }
+@keyframes gw-breath {
+  0%, 100% { transform: scale(1, 1) translateY(0); }
+  50% { transform: scale(1.022, 1.03) translateY(-0.6%); }
+}
+
+/* thinking — springy rock + rising thought dots + aura */
+.gw-fx-thinking .gw-fx-body { transform-origin: 50% 82%; animation: gw-rock 2.2s ease-in-out infinite; }
 .gw-fx-thinking::after {
-  inset: -14%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 68%);
-  animation: gw-glow 2.4s ease-in-out infinite;
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 32%, transparent) 0%, color-mix(in srgb, var(--gw-ink) 10%, transparent) 46%, transparent 70%);
+  animation: gw-aura 2.2s ease-in-out infinite;
+}
+.gw-fx-thinking::before {
+  top: -34%; right: -30%; width: 62%; height: 62%;
+  background:
+    radial-gradient(circle at 20% 80%, var(--gw-ink) 0 11%, transparent 12.5%),
+    radial-gradient(circle at 50% 52%, var(--gw-ink) 0 13%, transparent 14.5%),
+    radial-gradient(circle at 80% 22%, var(--gw-ink) 0 15%, transparent 16.5%);
+  animation: gw-think-dots 1.9s ease-in-out infinite;
 }
 @keyframes gw-rock {
-  0%, 100% { transform: rotate(-2.4deg) translateY(0); }
-  50% { transform: rotate(2.4deg) translateY(-1.5%); }
+  0%, 100% { transform: rotate(-3.6deg) translateY(0); }
+  50% { transform: rotate(3.6deg) translateY(-2.2%); }
 }
-@keyframes gw-glow {
-  0%, 100% { opacity: 0.25; transform: scale(0.92); }
-  50% { opacity: 0.8; transform: scale(1.05); }
+@keyframes gw-aura {
+  0%, 100% { opacity: 0.45; transform: scale(0.94); }
+  50% { opacity: 0.95; transform: scale(1.07); }
+}
+@keyframes gw-think-dots {
+  0% { opacity: 0; transform: translateY(14%) scale(0.8); }
+  30% { opacity: 0.95; }
+  70% { opacity: 0.95; }
+  100% { opacity: 0; transform: translateY(-12%) scale(1.08); }
 }
 
-/* working — quick lean left/right under a rotating halo arc */
-.gw-fx-working .gw-fx-body { transform-origin: 50% 90%; animation: gw-lean 0.9s ease-in-out infinite alternate; }
+/* working — energetic bounce-lean + orbiting spark pair + fast aura */
+.gw-fx-working .gw-fx-body { transform-origin: 50% 90%; animation: gw-work-bounce 0.8s cubic-bezier(.34, 1.3, .64, 1) infinite; }
+.gw-fx-working::after {
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 34%, transparent) 0%, color-mix(in srgb, var(--gw-ink) 10%, transparent) 46%, transparent 70%);
+  animation: gw-aura 1.6s ease-in-out infinite;
+}
 .gw-fx-working::before {
-  inset: -9%; opacity: 1;
-  background: conic-gradient(from 0deg, transparent 0deg, transparent 250deg, var(--status-working) 320deg, transparent 360deg);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
-  animation: gw-spin 1.5s linear infinite;
+  inset: -17%;
+  background:
+    radial-gradient(circle at 50% 1.5%, var(--gw-ink) 0 4.5%, transparent 5.5%),
+    radial-gradient(circle at 50% 98.5%, color-mix(in srgb, var(--gw-ink) 55%, transparent) 0 3.5%, transparent 4.5%);
+  animation: gw-orbit 2.1s linear infinite;
 }
-@keyframes gw-lean {
-  from { transform: rotate(-1.6deg) translateX(-1.5%); }
-  to { transform: rotate(1.6deg) translateX(1.5%); }
+@keyframes gw-work-bounce {
+  0%, 100% { transform: rotate(-2.2deg) translateY(0); }
+  30% { transform: rotate(0deg) translateY(-4.5%); }
+  55% { transform: rotate(2.2deg) translateY(0); }
+  80% { transform: rotate(0deg) translateY(-2.5%); }
 }
-@keyframes gw-spin { to { transform: rotate(360deg); } }
+@keyframes gw-orbit { to { transform: rotate(360deg); } }
 
-/* speaking/streaming — squash & stretch talk bounce + voice ripples */
-.gw-fx-speaking .gw-fx-body { transform-origin: 50% 88%; animation: gw-squash 0.9s ease-in-out infinite; }
+/* speaking/streaming — multi-beat talk squash + twin sound ripples */
+.gw-fx-speaking .gw-fx-body { transform-origin: 50% 88%; animation: gw-talk 1.05s cubic-bezier(.34, 1.35, .64, 1) infinite; }
+.gw-fx-speaking::before,
 .gw-fx-speaking::after {
-  inset: 0; border: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  animation: gw-ripple 1.8s ease-out infinite;
+  inset: 0; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--gw-ink) 60%, transparent);
+  animation: gw-ripple 1.7s ease-out infinite;
 }
-@keyframes gw-squash {
-  0%, 100% { transform: scale(1, 1); }
-  30% { transform: scale(1.05, 0.95); }
-  55% { transform: scale(0.97, 1.04); }
-  75% { transform: scale(1.02, 0.98); }
+.gw-fx-speaking::after { animation-delay: 0.85s; }
+@keyframes gw-talk {
+  0%, 100% { transform: scale(1, 1) rotate(0deg); }
+  18% { transform: scale(1.09, 0.92) rotate(-1deg); }
+  38% { transform: scale(0.94, 1.08) rotate(0.8deg); }
+  58% { transform: scale(1.05, 0.96) rotate(-0.6deg); }
+  78% { transform: scale(0.98, 1.03) rotate(0.3deg); }
 }
 @keyframes gw-ripple {
-  0% { opacity: 0.55; transform: scale(0.82); }
-  70% { opacity: 0; transform: scale(1.4); }
-  100% { opacity: 0; transform: scale(1.4); }
+  0% { opacity: 0.75; transform: scale(0.8); }
+  70% { opacity: 0; transform: scale(1.5); }
+  100% { opacity: 0; transform: scale(1.5); }
 }
 
-/* listening — attentive sway + a slow, faint ripple (user is typing) */
-.gw-fx-listening .gw-fx-body { transform-origin: 50% 85%; animation: gw-sway 3s ease-in-out infinite; }
+/* listening — attentive sway + one slow faint ripple + gentle aura */
+.gw-fx-listening .gw-fx-body { transform-origin: 50% 85%; animation: gw-sway 2.6s ease-in-out infinite; }
 .gw-fx-listening::after {
-  inset: 0; border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 26%, transparent) 0%, color-mix(in srgb, var(--gw-ink) 8%, transparent) 46%, transparent 70%);
+  animation: gw-aura 2.6s ease-in-out infinite;
+}
+.gw-fx-listening::before {
+  inset: 0; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--gw-ink) 40%, transparent);
   animation: gw-ripple 2.8s ease-out infinite;
 }
 @keyframes gw-sway {
-  0%, 100% { transform: rotate(-1.3deg); }
-  50% { transform: rotate(1.3deg) translateY(-1%); }
+  0%, 100% { transform: rotate(-1.8deg) translateY(0); }
+  50% { transform: rotate(1.8deg) translateY(-1.6%); }
 }
 
-/* happy — the little hop when a turn lands (status itself is brief) */
-.gw-fx-happy .gw-fx-body { transform-origin: 50% 90%; animation: gw-hop 0.55s ease-in-out 2; }
+/* happy — big springy hop + ring-and-dots burst (turn just landed) */
+.gw-fx-happy .gw-fx-body { transform-origin: 50% 90%; animation: gw-hop 0.6s cubic-bezier(.34, 1.56, .64, 1) 2; }
+.gw-fx-happy::after {
+  inset: 0; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--gw-ink) 65%, transparent);
+  animation: gw-burst-ring 0.9s ease-out 1 both;
+}
+.gw-fx-happy::before {
+  inset: -34%;
+  background:
+    radial-gradient(circle at 50% 0%, var(--gw-ink) 0 4%, transparent 5%),
+    radial-gradient(circle at 93% 25%, var(--gw-ink) 0 4%, transparent 5%),
+    radial-gradient(circle at 93% 75%, var(--gw-ink) 0 4%, transparent 5%),
+    radial-gradient(circle at 50% 100%, var(--gw-ink) 0 4%, transparent 5%),
+    radial-gradient(circle at 7% 75%, var(--gw-ink) 0 4%, transparent 5%),
+    radial-gradient(circle at 7% 25%, var(--gw-ink) 0 4%, transparent 5%);
+  animation: gw-burst-dots 0.9s ease-out 1 both;
+}
 @keyframes gw-hop {
   0%, 100% { transform: translateY(0) scale(1, 1); }
-  35% { transform: translateY(-13%) scale(0.98, 1.03); }
-  70% { transform: translateY(0) scale(1.04, 0.94); }
+  35% { transform: translateY(-16%) scale(0.96, 1.05); }
+  68% { transform: translateY(0) scale(1.08, 0.9); }
+  85% { transform: translateY(-5%) scale(0.99, 1.01); }
+}
+@keyframes gw-burst-ring {
+  0% { opacity: 0.85; transform: scale(0.75); }
+  100% { opacity: 0; transform: scale(1.45); }
+}
+@keyframes gw-burst-dots {
+  0% { opacity: 0; transform: scale(0.55) rotate(0deg); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.12) rotate(24deg); }
 }
 
-/* waiting — a calm breathing glow */
+/* waiting — calm bob + slow aura */
+.gw-fx-waiting .gw-fx-body { transform-origin: 50% 88%; animation: gw-bob 3.2s ease-in-out infinite; }
 .gw-fx-waiting::after {
-  inset: -14%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 68%);
-  animation: gw-glow 2.8s ease-in-out infinite;
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 24%, transparent) 0%, color-mix(in srgb, var(--gw-ink) 8%, transparent) 46%, transparent 70%);
+  animation: gw-aura 3.2s ease-in-out infinite;
+}
+@keyframes gw-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2.4%); }
 }
 
-/* blocked — a short double-shake, then still, on a slow loop */
+/* blocked — a short double-shake, then still, on a slow loop + red aura */
 .gw-fx-blocked .gw-fx-body { animation: gw-shake 2.6s ease-in-out infinite; }
+.gw-fx-blocked::after {
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--status-recording) 26%, transparent) 0%, transparent 68%);
+  animation: gw-aura 2.6s ease-in-out infinite;
+}
 @keyframes gw-shake {
   0%, 22%, 100% { transform: translateX(0); }
-  4% { transform: translateX(-4%); }
-  8% { transform: translateX(4%); }
+  4% { transform: translateX(-4.5%); }
+  8% { transform: translateX(4.5%); }
   12% { transform: translateX(-3%); }
   16% { transform: translateX(2%); }
 }

@@ -213,11 +213,12 @@ const SHOT_MS: Record<BotAvatarAnimation, number> = {
 
 /** Boom's activity FX layer (BotAvatar.css): while a bot works, the
  *  avatar gets bloub-style body language ON TOP of the engine's own
- *  state — thinking rocks, working leans under a rotating halo,
- *  speaking squash-stretches with ripples, listening sways, happy
- *  hops. The engine's silhouette is never touched (no distortion);
- *  the motion lives on a wrapper + halo pseudo-elements. Resting
- *  statuses get no FX. */
+ *  state — an aura in the bot's own colour, rising thought dots,
+ *  orbiting sparks, multi-beat squash-stretch with twin sound
+ *  ripples, a confetti burst when a turn lands. The engine's
+ *  silhouette is never redrawn; the motion lives on a wrapper +
+ *  pseudo-elements fed by the --gw-ink colour variable below.
+ *  Resting statuses get no FX, except a gentle breath on heroes. */
 const STATUS_FX: Partial<Record<BotAvatarStatus, string>> = {
   thinking: "gw-fx-thinking",
   working: "gw-fx-working",
@@ -372,7 +373,10 @@ export const BotAvatar = memo(function BotAvatar({
     };
   }, [follow]);
 
-  const fxClass = animated && !previewState ? STATUS_FX[status] : undefined;
+  const fxClass =
+    animated && !previewState
+      ? (STATUS_FX[status] ?? (size >= 56 ? "gw-fx-breath" : undefined))
+      : undefined;
 
   return (
     <span
@@ -385,7 +389,7 @@ export const BotAvatar = memo(function BotAvatar({
       ]
         .filter(Boolean)
         .join(" ")}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, "--gw-ink": ink } as React.CSSProperties}
       role="img"
       aria-label={name}
       title={name}

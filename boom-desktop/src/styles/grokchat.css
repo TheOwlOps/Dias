@@ -634,11 +634,12 @@
   .thoughts-chevron { transition: none; }
 }
 
-/* -- Avatar-as-status: premium halo (Grok Bot style) -------------------- */
-/* Deliberate accent: purple ONLY means "this bot is actively working".
-   Working/thinking gets a rotating conic arc ring (a halo with a gap,
-   not a flat pulsing border) over a breathing glow; speaking/streaming
-   gets a slower, softer expanding ring. Both ride the avatar wrapper. */
+/* -- Avatar-as-status -------------------------------------------------- */
+/* Working/speaking visuals live in BotAvatar's own FX layer now
+   (BotAvatar.css, gw-fx-*): a bot-coloured aura, orbiting sparks and
+   sound ripples. The old violet conic halo that used to ride these
+   classes was retired — it read harsh and doubled with the FX layer.
+   These hooks remain only for layout. */
 
 .gc-avatar-working,
 .gc-avatar-speaking {
@@ -648,60 +649,6 @@
 .tc-msg-avatar.gc-avatar-working,
 .tc-msg-avatar.gc-avatar-speaking {
   align-self: flex-start;
-}
-
-.gc-avatar-working {
-  animation: gc-halo-breathe 2.2s ease-in-out infinite;
-}
-
-@keyframes gc-halo-breathe {
-  0%, 100% { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--status-working) 35%, transparent)); }
-  50% { filter: drop-shadow(0 0 10px color-mix(in srgb, var(--status-working) 70%, transparent)); }
-}
-
-.gc-avatar-working::after {
-  content: "";
-  position: absolute;
-  inset: -4px;
-  border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    var(--status-working) 100deg,
-    transparent 190deg,
-    color-mix(in srgb, var(--status-working) 55%, transparent) 280deg,
-    transparent 360deg
-  );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
-  animation: gc-halo-spin 1.4s linear infinite;
-  pointer-events: none;
-}
-
-@keyframes gc-halo-spin {
-  to { transform: rotate(360deg); }
-}
-
-.gc-avatar-speaking::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--status-working) 65%, transparent);
-  animation: gc-speaking-ring 1.9s ease-out infinite;
-  pointer-events: none;
-}
-
-@keyframes gc-speaking-ring {
-  0% { transform: scale(0.98); opacity: 0.75; }
-  70% { opacity: 0.18; }
-  100% { transform: scale(1.28); opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gc-avatar-working { animation: none; }
-  .gc-avatar-working::after { animation: none; opacity: 0.8; }
-  .gc-avatar-speaking::after { animation: none; opacity: 0.5; }
 }
 
 /* -- Responsive ---------------------------------------------------------- */
