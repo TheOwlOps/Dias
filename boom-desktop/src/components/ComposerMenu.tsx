@@ -102,7 +102,7 @@ export function ComposerMenuWithPill() {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={`gc-plus-btn flex h-8 w-8 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]${open ? " gc-plus-open" : ""}`}
+        className={`gc-plus-btn flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]${open ? " gc-plus-open" : ""}`}
         aria-label={t("composer.addAttachmentOrChangeModel")}
         aria-expanded={open}
       >

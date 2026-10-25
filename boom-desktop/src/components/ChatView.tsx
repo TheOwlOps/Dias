@@ -1255,8 +1255,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               void send();
             }}
           >
-            <ComposerMenuWithPill />
-            <ComposerModeChips mode={composerMode} onChange={setComposerMode} />
             <div className="gc-input-wrap">
               <textarea
               ref={inputRef}
@@ -1270,6 +1268,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               aria-label={t("chat.messageInput")}
             />
             </div>
+            <div className="gc-composer-foot">
+              <div className="gc-composer-tools">
+                <ComposerMenuWithPill />
+                <ComposerModeChips mode={composerMode} onChange={setComposerMode} />
+              </div>
+              <div className="gc-composer-right">
             <ComposerProviderChip />
             <ComposerVoiceButton />
             {sending ? (
@@ -1292,6 +1296,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 <SendHorizonal size={16} />
               </button>
             )}
+              </div>
+            </div>
           </form>
         </div>
       </div>

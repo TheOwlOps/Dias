@@ -12,7 +12,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy, RotateCcw, XCircle } from 'lucide-react';
+import { Check, Copy, Download, RotateCcw, XCircle } from 'lucide-react';
 import type { ChatMessage } from '../lib/types';
 import { useLanguage } from '../lib/language';
 import { PageLinkCards } from './PageCard';
@@ -53,22 +53,46 @@ export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
     timer.current = window.setTimeout(() => setCopied(false), 1500);
   }, [code]);
 
+  const download = useCallback(() => {
+    const ext = (lang ?? 'txt').replace(/[^a-z0-9]/gi, '') || 'txt';
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `code.${ext}`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [code, lang]);
+
+  const iconBtn: React.CSSProperties = {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    width: 26, height: 26, background: 'transparent', border: 'none',
+    borderRadius: 7, color: 'var(--muted)', cursor: 'pointer',
+  };
+
+  // chat-grok pattern: an outer soft card holds the language label and
+  // icon actions; the code itself sits on an inner white card.
   return (
-    <div style={{ background: 'var(--im-code-bg, var(--surface-2))', border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden', margin: '8px 0' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 12px', borderBottom: '1px solid var(--border)' }}>
+    <div style={{ background: 'var(--im-code-bg, var(--surface-2))', borderRadius: 14, padding: 10, margin: '10px 0' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px 8px' }}>
         <span style={{ fontSize: 12, fontFamily: MONO, color: 'var(--muted)' }}>{lang ?? 'code'}</span>
-        <button
-          type="button" onClick={copy}
-          aria-label={copied ? t('chat.copiedCode') : t('chat.copyCode')}
-          style={{ ...ghostBtn, color: copied ? 'var(--success)' : 'var(--muted)', borderColor: copied ? 'var(--success)' : 'var(--border)' }}
-        >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-          {copied ? t('chat.copied') : t('chat.copy')}
-        </button>
+        <span style={{ display: 'inline-flex', gap: 2 }}>
+          <button type="button" onClick={download} aria-label={t('chat.downloadCode')} style={iconBtn}>
+            <Download size={15} />
+          </button>
+          <button
+            type="button" onClick={copy}
+            aria-label={copied ? t('chat.copiedCode') : t('chat.copyCode')}
+            style={{ ...iconBtn, color: copied ? 'var(--success)' : 'var(--muted)' }}
+          >
+            {copied ? <Check size={15} /> : <Copy size={15} />}
+          </button>
+        </span>
       </div>
-      <pre style={{ margin: 0, padding: 12, overflowX: 'auto', fontFamily: MONO, fontSize: 13, lineHeight: 1.6, color: 'var(--text)' }}>
-        <code>{code}</code>
-      </pre>
+      <div style={{ background: 'var(--surface)', borderRadius: 10, overflow: 'hidden' }}>
+        <pre style={{ margin: 0, padding: 14, overflowX: 'auto', fontFamily: MONO, fontSize: 13, lineHeight: 1.6, color: 'var(--text)' }}>
+          <code>{code}</code>
+        </pre>
+      </div>
     </div>
   );
 }

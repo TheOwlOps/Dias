@@ -13,7 +13,7 @@
   background: var(--bg);
 }
 
-/* Scroll area + centered reading column (Grok-style, max ~800px). */
+/* Scroll area + centered reading column (chat-grok pattern: max-w-4xl). */
 .gc-scroll {
   flex: 1;
   min-height: 0;
@@ -23,7 +23,7 @@
 }
 
 .gc-column {
-  max-width: 780px;
+  max-width: 896px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -109,12 +109,14 @@
   box-shadow: none;
 }
 
-/* User: soft gray bubble, Grok-style. */
+/* User: white bubble, hairline border, 24px radius with one small
+   bottom-right corner (aisdkagents chat-grok pattern). */
 .gc-bubble-user {
-  background: var(--surface-2);
+  background: var(--surface);
   color: var(--text);
-  border-top-right-radius: 6px;
-  border: none;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  border-bottom-right-radius: 6px;
   box-shadow: none;
 }
 
@@ -127,15 +129,16 @@
 
 .gc-md > *:first-child { margin-top: 0; }
 .gc-md > *:last-child { margin-bottom: 0; }
-.gc-md p { margin: 0 0 10px; }
+.gc-md p { margin: 0 0 12px; }
 .gc-md p:last-child { margin-bottom: 0; }
 .gc-md ul, .gc-md ol { margin: 0 0 10px; padding-left: 22px; }
-.gc-md li { margin: 3px 0; }
+.gc-md li { margin: 5px 0; }
 .gc-md li > ul, .gc-md li > ol { margin: 4px 0; }
-.gc-md h1, .gc-md h2, .gc-md h3, .gc-md h4 { margin: 14px 0 8px; line-height: 1.35; }
-.gc-md h1 { font-size: 1.25em; }
-.gc-md h2 { font-size: 1.15em; }
-.gc-md h3 { font-size: 1.05em; }
+.gc-md h1, .gc-md h2, .gc-md h3, .gc-md h4 { margin: 20px 0 10px; line-height: 1.3; font-weight: 700; letter-spacing: -0.01em; }
+.gc-md h1 { font-size: 2em; }
+.gc-md h2 { font-size: 1.55em; }
+.gc-md h3 { font-size: 1.28em; }
+.gc-md h4 { font-size: 1.1em; }
 .gc-md blockquote {
   margin: 0 0 10px;
   padding: 6px 14px;
@@ -245,23 +248,36 @@
 .gc-composer-wrap { padding: 10px 20px 28px; }
 
 .gc-composer-inner {
-  max-width: 780px;
+  max-width: 896px;
   margin: 0 auto;
 }
 
 .gc-composer {
-  /* Grok clone: a floating white card — hairline border, soft float
-     shadow, 20px radius — not a flat gray pill. */
+  /* chat-grok pattern: floating card, 28px radius, textarea on top
+     and a footer row of tools underneath. */
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 20px;
+  border-radius: 28px;
   box-shadow: var(--shadow-float);
-  padding: 8px 8px 8px 12px;
+  padding: 10px 10px 8px 14px;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
+
+.gc-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.gc-composer-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gc-composer-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.gc-composer .gc-input { padding: 6px 8px; font-size: 15.5px; }
 
 .gc-composer:focus-within {
   border-color: color-mix(in srgb, var(--text) 18%, transparent);
@@ -308,8 +324,8 @@
 
 .gc-send {
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   border: 0;
   background: color-mix(in srgb, var(--text) 32%, var(--surface-2));
@@ -452,13 +468,14 @@
 
 /* Grok clone: the steps live in a bordered card on the canvas. */
 .thoughts {
+  /* chat-grok pattern: reasoning is a bare disclosure line on the
+     canvas ("Thought for N seconds"), not a boxed card. */
   margin-bottom: 10px;
   max-width: 100%;
   font-size: 13px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 8px 14px;
+  background: transparent;
+  border: none;
+  padding: 0 2px;
 }
 
 .thoughts-toggle {

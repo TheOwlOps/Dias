@@ -137,6 +137,7 @@ export function AvatarPicker({
                   name={a}
                   size={26}
                   animated={false}
+                  previewState={a}
                   color={color}
                 />
                 <span className="max-w-full truncate text-[9px] capitalize text-[var(--muted)]">
