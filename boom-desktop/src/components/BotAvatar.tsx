@@ -428,6 +428,44 @@ export const BotAvatar = memo(function BotAvatar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anticsOk]);
 
+  /* Thinking escalation (FX v5): the longer the model reasons, the
+   * richer the show — stage 2 (4s+) fattens the thought-bubble
+   * stream and deepens the rock; stage 3 (11s+) runs the stream hot,
+   * beats the aura like a heartbeat, and pops an idea spark (or a
+   * quick swirl) over the head every few seconds. Resets the moment
+   * the phase changes. */
+  const thinking = animated && !previewState && status === "thinking";
+  const [thinkStage, setThinkStage] = useState(0);
+  useEffect(() => {
+    if (!thinking) {
+      setThinkStage(0);
+      return;
+    }
+    setThinkStage(0);
+    const t1 = window.setTimeout(() => setThinkStage(1), 4000);
+    const t2 = window.setTimeout(() => setThinkStage(2), 11000);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [thinking]);
+  useEffect(() => {
+    if (!thinking || thinkStage < 1) return;
+    let flip = false;
+    const iv = window.setInterval(() => {
+      if (document.hidden || shotRef.current) return;
+      flip = !flip;
+      if (flip) flashFx("gw-fx-spark", 1100);
+      else flashFx("gw-fx-swirl", 1200);
+    }, 4600);
+    return () => window.clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thinking, thinkStage]);
+  const thinkStageClass =
+    thinking && !flash && !shot && thinkStage > 0
+      ? `gw-think-${thinkStage + 1}`
+      : "";
+
   const effectiveState: GrokBotState = previewState
     ? (ANIM_STATE[previewState] ?? faceState)
     : (shot ?? statusState ?? faceState);
@@ -485,6 +523,7 @@ export const BotAvatar = memo(function BotAvatar({
         "gw-avatar",
         offline ? "gw--offline" : "",
         fxClass ?? "",
+        thinkStageClass,
         pokeable ? "gw-pokeable" : "",
         className ?? "",
       ]
