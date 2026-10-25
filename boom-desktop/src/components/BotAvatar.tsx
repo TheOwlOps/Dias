@@ -1,29 +1,27 @@
 // BotAvatar.tsx — bot avatars for Boom desktop, rendered by the
-// bloub engine (src/components/bloub/): a faithful, measurement-based
-// recreation of the x.ai Grok Bot avatar by Jérémy Perret (MIT —
-// see bloub/LICENSE-bloub.txt). One flat-filled silhouette morphs
-// between states; the eyes are real holes punched through the body
-// (SVG mask), leaning \\ at ~26°, and they track the cursor on large
-// avatars. Boom stores a bot's look as avatar_variant
-// "<shape>[.<face>]" plus a hex colour; this file maps those onto
-// the engine's shapes / expressions / states:
+// grokbot engine (src/components/grokbot/): a Canvas 2D port of
+// nasawz/GrokBot by Coiggahou2002 (BSD-3-Clause — see
+// grokbot/LICENSE-grokbot.txt), used the way the library intends:
+// the engine is created once per mount (GrokBotView), the avatar
+// is driven purely by STATE, and no expression is ever pinned —
+// autoExpression stays on so each state's expression pool cycles
+// on the engine's own rhythm, morphing on its damped spring
+// (default springFrequency 7). Boom stores a bot's look as
+// avatar_variant "<shape>[.<face>]" plus a hex colour; this file
+// maps those onto the engine's shapes / states:
 //
-//   status idle      -> state idle        one-shots (Move grid):
-//   status thinking  -> state thinking    wink, wide-eyes -> wide,
-//   status working   -> state wide        notification -> notify,
-//   status waiting   -> state notify      exclamation -> exclaim,
-//   status blocked   -> state alert       sleep, egg, hexagon, play,
-//   status happy     -> burst, then idle  orbit, swirl, burst, comet
-//   status offline   -> state sleep (+ grayscale)
+//   face    -> the bot's home state (FACE_STATE), its resting
+//              personality while nothing is happening
+//   status  -> the live work phase, overriding the home state
+//              (listening / thinking / working / dictating /
+//              excited when a turn lands, … — STATUS_STATE)
+//   Move    -> one-shot states (ANIM_STATE) for the panel's Move
+//              grid; "spin" is imperative and reserved for
+//              special, user-triggered moments only
 
-import { memo, useEffect, useId, useRef, useState } from "react";
-import { BotEngine, type BotFrame } from "./bloub/engine";
-import { SHAPE_BY_ID } from "./bloub/skins";
-import { EXPRESSION_BY_ID, type BotExpression } from "./bloub/expressions";
-import { STATE_BY_ID, type StateId } from "./bloub/states";
-import { DEMI_VIEWBOX, RAYON } from "./bloub/repere";
-import { NOTIF_BLUE } from "./bloub/decor";
-import { clamp, easings } from "./bloub/math";
+import { memo, useEffect, useRef, useState } from "react";
+import { GrokBotView, type GrokBotHandle } from "./grokbot/react";
+import type { GrokBotShape, GrokBotState } from "./grokbot/types";
 import "./BotAvatar.css";
 
 export type BotAvatarStatus =
@@ -36,18 +34,24 @@ export type BotAvatarStatus =
   | "waiting"
   | "blocked"
   | "happy"
+  | "listening"
   | "streaming";
 
+/** The pickable silhouettes — only grokbot-web's clean, symmetric
+ *  shapes. The leaning/squashed ones (bean, egg, gem, crystal,
+ *  wedge, shield, cloud, teardrop, leaf) read as deformed at chat
+ *  sizes and are excluded everywhere; stored bots that carry one
+ *  map onto a kept shape (LEGACY_SHAPE_MAP). */
 export const BOT_AVATAR_SHAPES = [
-  "circle", "pebble", "squircle", "capsule",
-  "triangle", "hexagon", "cloud", "droplet",
+  "blob", "pebble", "squircle", "tablet", "capsule",
+  "cylinder", "hex", "dome", "arch",
 ] as const;
 export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
 
 export const BOT_AVATAR_FACES = [
   "neutral", "attentive", "surprised", "excited", "happy", "laughing",
   "angry", "sad", "scared", "suspicious", "confused", "curious",
-  "proud", "shy", "unimpressed", "sleepy",
+  "proud", "shy", "unimpressed", "sleepy", "playful", "celebrate",
 ] as const;
 export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 
@@ -55,15 +59,15 @@ export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 export const BOT_AVATAR_VARIANTS = BOT_AVATAR_SHAPES;
 export type BotAvatarVariant = BotAvatarShape;
 
-/** The maker's 15 animations, in studio order. */
+/** The 15 Move-grid one-shots. */
 export const BOT_AVATAR_ANIMATIONS = [
-  "idle", "thinking", "wink", "wide-eyes", "alert", "notification",
-  "exclamation", "sleep", "egg", "hexagon", "play", "orbit",
-  "swirl", "burst", "comet",
+  "thinking", "searching", "working", "excited", "surprised",
+  "laughing", "celebrate", "playful", "bouncing", "spin", "sleep",
+  "notifying", "angry", "scared", "humming",
 ] as const;
 export type BotAvatarAnimation = (typeof BOT_AVATAR_ANIMATIONS)[number];
 
-/** The maker's 12 colour swatches (bloub's measured palette). */
+/** The 12 colour swatches. */
 export const BOT_AVATAR_COLORS = [
   "#0a0a0c", "#8b5e3c", "#e8483f", "#f08a24", "#f0b429", "#3ecf8e",
   "#2fbfa0", "#3b93f0", "#8b5cf6", "#e152b0", "#a3a3a3", "#f1efe9",
@@ -76,18 +80,20 @@ export const BOT_AVATAR_COLORS = [
 export const DEFAULT_BOT_EMOJI = "🦉";
 const STOCK_EMOJIS = new Set(["🦉", "🤖"]);
 
-/** Shape names from earlier avatar systems + the short-lived disc
- *  icon keys, mapped onto current shapes so old bots keep a sensible
- *  silhouette. */
+/** Shape names from earlier avatar systems (disc icons and the
+ *  previous clay catalogue), mapped onto grokbot shapes so old bots
+ *  keep a sensible silhouette. */
 const LEGACY_SHAPE_MAP: Record<string, BotAvatarShape> = {
-  blob: "pebble", amoeba: "pebble", wave: "pebble", puff: "cloud",
-  oval: "capsule", drop: "droplet", gem: "hexagon", hat: "circle",
-  flower: "circle", star: "circle",
-  robot: "squircle", clapper: "squircle", camera: "circle",
-  ghost: "droplet", flame: "droplet", bell: "circle", play: "triangle",
-  scissors: "triangle", chart: "squircle", pen: "capsule",
-  music: "circle",
-  smile: "circle", grin: "circle", sleepy: "circle", happy: "circle",
+  circle: "blob", triangle: "hex", hexagon: "hex", droplet: "dome",
+  amoeba: "pebble", wave: "pebble", puff: "blob", oval: "capsule",
+  drop: "dome", hat: "blob", flower: "blob", star: "blob",
+  robot: "squircle", clapper: "squircle", camera: "blob",
+  ghost: "dome", flame: "dome", bell: "blob", play: "hex",
+  scissors: "hex", chart: "squircle", pen: "capsule", music: "blob",
+  smile: "blob", grin: "blob", sleepy: "blob", happy: "blob",
+  bean: "blob", egg: "dome", gem: "squircle", crystal: "tablet",
+  wedge: "hex", shield: "blob", cloud: "blob", teardrop: "dome",
+  leaf: "dome",
 };
 
 /** Faces implied by a few legacy bare words. */
@@ -151,7 +157,9 @@ export function botShape(botId: string): BotAvatarShape {
   return BOT_AVATAR_SHAPES[botHue(botId) % BOT_AVATAR_SHAPES.length];
 }
 export function botFace(botId: string): BotAvatarFace {
-  return BOT_AVATAR_FACES[Math.floor(botHue(botId) / 8) % BOT_AVATAR_FACES.length];
+  return BOT_AVATAR_FACES[
+    Math.floor(botHue(botId) / BOT_AVATAR_SHAPES.length) % BOT_AVATAR_FACES.length
+  ];
 }
 /** Compat alias (older callers asked for a single variant). */
 export const botVariant = botShape;
@@ -160,199 +168,59 @@ export const botVariant = botShape;
  *  of the 12 swatches. */
 export function botColor(botId: string, override?: string | null): string {
   if (override && /^#[0-9a-fA-F]{6}$/.test(override)) return override;
-  return BOT_AVATAR_COLORS[botHue(botId) % BOT_AVATAR_COLORS.length];
+  return BOT_AVATAR_COLORS[botHue(botId) % 12];
 }
 
-/* --- Boom <-> bloub mappings --------------------------------------- */
+/* --- Boom <-> grokbot mappings -------------------------------------- */
 
-const SHAPE_FR: Record<BotAvatarShape, string> = {
-  circle: "cercle", pebble: "galet", squircle: "squircle", capsule: "capsule",
-  triangle: "triangle", hexagon: "hexagone", cloud: "nuage", droplet: "goutte",
+/** Each face rests in the engine state of the same name/feeling. */
+const FACE_STATE: Record<BotAvatarFace, GrokBotState> = {
+  neutral: "idle", attentive: "listening", surprised: "surprised",
+  excited: "excited", happy: "happy", laughing: "laughing",
+  angry: "angry", sad: "sad", scared: "scared",
+  suspicious: "suspicious", confused: "confused", curious: "curious",
+  proud: "proud", shy: "shy", unimpressed: "bored", sleepy: "drowsy",
+  playful: "playful", celebrate: "celebrate",
 };
 
-const FACE_FR: Record<BotAvatarFace, string> = {
-  neutral: "neutre", attentive: "attentif", surprised: "surpris",
-  excited: "excite", happy: "heureux", laughing: "hilare", angry: "colere",
-  sad: "triste", scared: "effraye", suspicious: "mefiant",
-  confused: "confus", curious: "curieux", proud: "fier", shy: "timide",
-  unimpressed: "blase", sleepy: "somnolent",
+/** Live work phases that take over from the home state:
+ *  listening while the user types, thinking while the model
+ *  reasons, working while tools run, dictating while the reply
+ *  streams, excited the moment a turn lands. */
+const STATUS_STATE: Partial<Record<BotAvatarStatus, GrokBotState>> = {
+  listening: "listening", thinking: "thinking", working: "working",
+  waiting: "notifying", blocked: "alerting", speaking: "dictating",
+  streaming: "dictating", happy: "excited", offline: "sleeping",
 };
 
-const ANIM_STATE: Record<BotAvatarAnimation, StateId> = {
-  idle: "idle", thinking: "thinking", wink: "wink", "wide-eyes": "wide",
-  alert: "alert", notification: "notify", exclamation: "exclaim",
-  sleep: "sleep", egg: "egg", hexagon: "hexagon", play: "play",
-  orbit: "orbit", swirl: "swirl", burst: "burst", comet: "comet",
+/** Move-grid one-shots. `spin` is imperative (engine spin()), not a
+ *  state — hence null. */
+const ANIM_STATE: Record<BotAvatarAnimation, GrokBotState | null> = {
+  thinking: "thinking", searching: "searching", working: "working",
+  excited: "excited", surprised: "surprised", laughing: "laughing",
+  celebrate: "celebrate", playful: "playful", bouncing: "bouncing",
+  spin: null, sleep: "sleeping", notifying: "notifying",
+  angry: "angry", scared: "scared", humming: "humming",
 };
 
-const STATUS_STATE: Record<BotAvatarStatus, StateId> = {
-  online: "idle", offline: "sleep", thinking: "thinking", idle: "idle",
-  speaking: "idle", working: "wide", waiting: "notify", blocked: "alert",
-  happy: "idle", streaming: "idle",
+/** How long a one-shot holds before the avatar falls back. */
+const SHOT_MS: Record<BotAvatarAnimation, number> = {
+  thinking: 2600, searching: 2600, working: 2600, excited: 2600,
+  surprised: 2600, laughing: 2800, celebrate: 2800, playful: 2600,
+  bouncing: 3200, spin: 1300, sleep: 3200, notifying: 2600,
+  angry: 2600, scared: 2600, humming: 3000,
 };
 
-/** Characteristic mid-pose time (s) for frozen Move-grid previews. */
-const FROZEN_AT: Record<BotAvatarAnimation, number> = {
-  idle: 0.6, thinking: 1.1, wink: 0.5, "wide-eyes": 0.7, alert: 1.2,
-  notification: 0.9, exclamation: 1.1, sleep: 1.4, egg: 0.9,
-  hexagon: 0.8, play: 1.1, orbit: 1.7, swirl: 0.7, burst: 0.8, comet: 1.1,
-};
+const ZERO_GAZE = { x: 0, y: 0 };
 
-function shapeRadii(shape: BotAvatarShape): number[] | null {
-  return SHAPE_BY_ID.get(SHAPE_FR[shape])?.radii ?? null;
-}
-
-function expressionFor(face: BotAvatarFace): BotExpression | null {
-  return EXPRESSION_BY_ID.get(FACE_FR[face]) ?? null;
-}
-
-/* --- frame rendering ------------------------------------------------- */
-
-function FrameSvg({
-  frame,
-  ink,
-  uid,
-  size,
-  emoji,
-}: {
-  frame: BotFrame;
-  ink: string;
-  uid: string;
-  size: number;
-  emoji: string | null;
-}) {
-  const maskId = `bloub-mask-${uid}`;
-  const dot = (d: BotFrame["dots"][number], key: string) => {
-    const fill = d.color ?? ink;
-    const opacity = d.depth === undefined ? d.opacity : d.opacity * (1 - d.depth * 0.8);
-    return d.d ? (
-      <path
-        key={key}
-        d={d.d}
-        fill={fill}
-        opacity={opacity}
-        transform={`translate(${d.x} ${d.y}) rotate(${d.rot ?? 0}) scale(${RAYON})`}
-      />
-    ) : (
-      <circle key={key} cx={d.x} cy={d.y} r={d.r} fill={fill} opacity={opacity} />
-    );
-  };
-  return (
-    <svg
-      className="bloub-svg"
-      viewBox={`${-DEMI_VIEWBOX} ${-DEMI_VIEWBOX} ${DEMI_VIEWBOX * 2} ${DEMI_VIEWBOX * 2}`}
-      width={size}
-      height={size}
-      aria-hidden="true"
-    >
-      <defs>
-        <mask
-          id={maskId}
-          maskUnits="userSpaceOnUse"
-          x={-DEMI_VIEWBOX}
-          y={-DEMI_VIEWBOX}
-          width={DEMI_VIEWBOX * 2}
-          height={DEMI_VIEWBOX * 2}
-        >
-          <path d={frame.bodyPath} fill="#fff" />
-          {frame.eyes.map((eye, i) => (
-            <path key={i} d={eye.d} transform={eye.matrix} opacity={eye.alpha} fill="#000" />
-          ))}
-          {frame.notch && (
-            <circle cx={frame.notch.x} cy={frame.notch.y} r={frame.notch.r} fill="#000" />
-          )}
-        </mask>
-        {frame.arcs.map((arc) => (
-          <linearGradient
-            key={arc.id}
-            id={`${uid}-${arc.id}`}
-            gradientUnits="userSpaceOnUse"
-            x1={arc.grad.x1}
-            y1={arc.grad.y1}
-            x2={arc.grad.x2}
-            y2={arc.grad.y2}
-          >
-            {arc.grad.stops.map((c, i) => (
-              <stop
-                key={i}
-                offset={arc.grad.stops.length > 1 ? i / (arc.grad.stops.length - 1) : 0}
-                stopColor={c}
-              />
-            ))}
-          </linearGradient>
-        ))}
-      </defs>
-
-      {/* Back halves of the orbit rings (occluded by the body). */}
-      <g fill="none" strokeLinecap="round">
-        {frame.arcs.map((arc) => (
-          <path
-            key={`b${arc.id}`}
-            d={arc.back}
-            stroke={`url(#${uid}-${arc.id})`}
-            strokeWidth={arc.width}
-            opacity={arc.opacity}
-          />
-        ))}
-      </g>
-
-      {frame.dotsBehind && (
-        <g>{frame.dots.map((d, i) => dot(d, `pb${i}`))}</g>
-      )}
-
-      <g opacity={frame.bodyAlpha}>
-        {/* Paper underlay: the eyes are holes, so whatever sits
-            behind the body must not leak through them (orbit rings
-            and burst particles pass behind). Filled with the page
-            background token so the holes read as the surface. */}
-        <path
-          d={frame.bodyPath}
-          style={{ fill: "var(--bg)" }}
-          stroke="rgba(135,135,135,0.28)"
-          strokeWidth={1.6}
-        />
-        <g mask={`url(#${maskId})`}>
-          <rect
-            x={-DEMI_VIEWBOX}
-            y={-DEMI_VIEWBOX}
-            width={DEMI_VIEWBOX * 2}
-            height={DEMI_VIEWBOX * 2}
-            fill={ink}
-          />
-        </g>
-      </g>
-
-      {!frame.dotsBehind && <g>{frame.dots.map((d, i) => dot(d, `pf${i}`))}</g>}
-
-      {frame.notif && (
-        <circle cx={frame.notif.x} cy={frame.notif.y} r={frame.notif.r} fill={NOTIF_BLUE} />
-      )}
-
-      <g fill="none" strokeLinecap="round">
-        {frame.arcs.map((arc) => (
-          <path
-            key={`f${arc.id}`}
-            d={arc.front}
-            stroke={`url(#${uid}-${arc.id})`}
-            strokeWidth={arc.width}
-            opacity={arc.opacity}
-          />
-        ))}
-      </g>
-
-      {emoji && (
-        <text
-          x="0"
-          y="0"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fontSize={128}
-        >
-          {emoji}
-        </text>
-      )}
-    </svg>
-  );
+/** Eye colour that stays readable on the body colour: dark eyes on
+ *  near-white bodies, warm white everywhere else. */
+function eyeColorFor(ink: string): string {
+  const r = parseInt(ink.slice(1, 3), 16);
+  const g = parseInt(ink.slice(3, 5), 16);
+  const b = parseInt(ink.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.72 ? "#26282c" : "#fffdf7";
 }
 
 /* --- component ------------------------------------------------------- */
@@ -372,19 +240,22 @@ interface BotAvatarProps {
   size?: number;
   /** Motion/state variant. Defaults to "idle". */
   status?: BotAvatarStatus;
-  /** When false, render one frozen frame (no loop). Defaults to true. */
+  /** When false, no automatic motion (picker tiles). Defaults to true. */
   animated?: boolean;
   className?: string;
   /** Custom body colour — overrides the stored/hash colour. */
   color?: string;
-  /** One-shot animation to play (Move-grid previews). Change
-   *  `playNonce` to replay the same animation. */
+  /** One-shot animation to play (Move grid). Change `playNonce` to
+   *  replay the same animation. */
   playAnimation?: BotAvatarAnimation | null;
   playNonce?: number;
-  /** Frozen previews (picker tiles): render this state instead of
-   *  the status state, at `frozenAt` seconds into it. */
+  /** Static previews (Move tiles): show this animation's state
+   *  instead of the status state. */
   previewState?: BotAvatarAnimation;
-  frozenAt?: number;
+  /** Track the pointer with gaze + head turn. Defaults to on for
+   *  heroes (>= 56px); the chat header passes it explicitly so the
+   *  bot watches the user work in the chat window. */
+  followGaze?: boolean;
 }
 
 export const BotAvatar = memo(function BotAvatar({
@@ -400,190 +271,93 @@ export const BotAvatar = memo(function BotAvatar({
   playAnimation,
   playNonce,
   previewState,
-  frozenAt,
+  followGaze,
 }: BotAvatarProps) {
   const look = resolveAvatarLook(botId, avatarVariant);
   const ink = botColor(botId, color);
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const eyeColor = eyeColorFor(ink);
   const customEmoji = emoji && !STOCK_EMOJIS.has(emoji) ? emoji : null;
   const offline = status === "offline";
-  const frozen = !animated || frozenAt !== undefined;
 
-  const baseState: StateId = previewState
-    ? ANIM_STATE[previewState]
-    : STATUS_STATE[status];
+  const faceState = FACE_STATE[look.face];
+  const statusState = STATUS_STATE[status];
+  const engineShape: GrokBotShape = look.shape;
 
-  const engineRef = useRef<BotEngine | null>(null);
+  const botRef = useRef<GrokBotHandle | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
-  const clockRef = useRef(0);
-  const baseRef = useRef(baseState);
-  baseRef.current = baseState;
-  const returnTimer = useRef<number | null>(null);
 
-  const makeEngine = () => {
-    const e = new BotEngine(
-      RAYON,
-      baseRef.current,
-      shapeRadii(look.shape),
-      expressionFor(look.face),
-    );
-    engineRef.current = e;
-    return e;
+  /* One-shots: a temporary state that clears itself after SHOT_MS. */
+  const [shot, setShot] = useState<GrokBotState | null>(null);
+  const shotTimer = useRef<number | null>(null);
+  const playShot = (state: GrokBotState, ms: number) => {
+    setShot(state);
+    if (shotTimer.current !== null) window.clearTimeout(shotTimer.current);
+    shotTimer.current = window.setTimeout(() => setShot(null), ms);
   };
-  if (engineRef.current === null) makeEngine();
-
-  const frozenTime = frozenAt ?? (previewState ? FROZEN_AT[previewState] : FROZEN_AT.idle);
-  const [frame, setFrame] = useState<BotFrame>(() =>
-    engineRef.current!.sample(frozen ? frozenTime : 0),
+  useEffect(
+    () => () => {
+      if (shotTimer.current !== null) window.clearTimeout(shotTimer.current);
+    },
+    [],
   );
 
-  /* Frozen rendering: resample once whenever the inputs change. */
+  /* Move-grid one-shots (hero). */
   useEffect(() => {
-    if (!frozen) return;
-    const e = makeEngine();
-    setFrame(e.sample(frozenTime));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frozen, frozenTime, previewState, look.shape, look.face, ink]);
-
-  /* Live loop. */
-  const follow = !frozen && size >= 56;
-  useEffect(() => {
-    if (frozen) return;
-    const engine = engineRef.current!;
-    let raf = 0;
-    let last = 0;
-    let acc = 0;
-    const small = size < 56;
-    const tick = (ms: number) => {
-      raf = requestAnimationFrame(tick);
-      const dt = last ? Math.min((ms - last) / 1000, 0.064) : 0;
-      last = ms;
-      clockRef.current += dt;
-      acc += dt;
-      // Small avatars (rosters) sample at ~20 fps; heroes at full rate.
-      if (small && acc < 0.05) return;
-      acc = 0;
-      setFrame(engine.sample(clockRef.current));
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [frozen, size]);
-
-  /* Status drives the base state; entering "happy" celebrates with
-   * a burst first. */
-  const firstStatus = useRef(true);
-  useEffect(() => {
-    if (frozen) return;
-    const engine = engineRef.current!;
-    if (firstStatus.current) {
-      firstStatus.current = false;
+    if (!animated || !playAnimation) return;
+    if (playAnimation === "spin") {
+      botRef.current?.spin({ turns: 1, durationMs: 1200 });
       return;
     }
-    if (returnTimer.current !== null) window.clearTimeout(returnTimer.current);
-    if (status === "happy") {
-      engine.setState("burst", clockRef.current);
-      returnTimer.current = window.setTimeout(() => {
-        engine.setState(baseRef.current, clockRef.current);
-      }, (STATE_BY_ID.get("burst")?.duration ?? 2.6) * 1000);
-      return;
-    }
-    engine.setState(baseState, clockRef.current);
+    playShot(ANIM_STATE[playAnimation]!, SHOT_MS[playAnimation]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, frozen]);
+  }, [playAnimation, playNonce]);
 
-  /* Look (shape/face) morphs. */
-  const firstLook = useRef(true);
-  useEffect(() => {
-    if (frozen) return;
-    const engine = engineRef.current!;
-    if (firstLook.current) {
-      firstLook.current = false;
-      return;
-    }
-    engine.setShape(shapeRadii(look.shape), clockRef.current);
-    engine.setExpression(expressionFor(look.face), clockRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [look.shape, look.face, frozen]);
+  const effectiveState: GrokBotState = previewState
+    ? (ANIM_STATE[previewState] ?? faceState)
+    : (shot ?? statusState ?? faceState);
 
-  /* Move-grid one-shots. */
-  useEffect(() => {
-    if (frozen || !playAnimation) return;
-    const engine = engineRef.current!;
-    const state = ANIM_STATE[playAnimation];
-    if (returnTimer.current !== null) window.clearTimeout(returnTimer.current);
-    engine.setState(state, clockRef.current);
-    returnTimer.current = window.setTimeout(() => {
-      engine.setState(baseRef.current, clockRef.current);
-    }, (STATE_BY_ID.get(state)?.duration ?? 2) * 1000);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playAnimation, playNonce, frozen]);
-
-  /* Cursor gaze on large avatars (heroes, dialog preview): the eyes
-   * live on a sphere in the engine; here we only feed it the pointer
-   * target, normalised on the half-window like the original. */
+  /* Cursor gaze (heroes, dialog preview, chat header): feed the
+   * engine the pointer position normalised on the half-window. */
+  const follow = animated && (size >= 56 || followGaze === true) && !previewState;
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const lastGazeRef = useRef({ x: 0, y: 0 });
+  const [gaze, setGaze] = useState(ZERO_GAZE);
   useEffect(() => {
     if (!follow) return;
-    const engine = engineRef.current!;
-    let pointer: { x: number; y: number } | null = null;
-    let aiming = false;
-    let turnSince = 0;
     const onMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
-      pointer = { x: e.clientX, y: e.clientY };
-    };
-    const onLeave = () => {
-      pointer = null;
+      pointerRef.current = { x: e.clientX, y: e.clientY };
     };
     window.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerleave", onLeave);
     const iv = window.setInterval(() => {
-      const clock = clockRef.current;
-      if (!STATE_BY_ID.get(engine.state)?.baseFace) {
-        if (aiming) {
-          engine.setLook(null, clock);
-          aiming = false;
-        }
-        return;
-      }
-      if (!aiming) turnSince = clock;
-      aiming = true;
       const el = wrapRef.current;
-      const r = el?.getBoundingClientRect();
-      if (!r || r.width === 0) return;
-      const nx = pointer
-        ? clamp((pointer.x - (r.left + r.width / 2)) / Math.max(1, window.innerWidth / 2), -1, 1)
-        : 0;
-      const ny = pointer
-        ? clamp((pointer.y - (r.top + r.height / 2)) / Math.max(1, window.innerHeight / 2), -1, 1)
-        : 0;
-      const tour = easings.easeOutQuint(clamp((clock - turnSince) / 1.1));
-      engine.setLook(
-        {
-          yaw: nx * 16,
-          pitch: 10 - ny * 13,
-          mix: tour,
-          spin: 0,
-          wander: pointer ? 0 : 1,
-        },
-        clock,
+      const p = pointerRef.current;
+      if (!el || !p) return;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0) return;
+      const clamp11 = (v: number) => Math.max(-1, Math.min(1, v));
+      const nx = clamp11(
+        (p.x - (r.left + r.width / 2)) / Math.max(1, window.innerWidth / 2),
       );
-    }, 50);
+      const ny = clamp11(
+        (p.y - (r.top + r.height / 2)) / Math.max(1, window.innerHeight / 2),
+      );
+      const last = lastGazeRef.current;
+      if (Math.abs(nx - last.x) > 0.03 || Math.abs(ny - last.y) > 0.03) {
+        lastGazeRef.current = { x: nx, y: ny };
+        setGaze({ x: nx, y: ny });
+      }
+    }, 60);
     return () => {
       window.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerleave", onLeave);
       window.clearInterval(iv);
-      engine.setLook(null, clockRef.current);
     };
   }, [follow]);
 
   return (
     <span
       ref={wrapRef}
-      className={[
-        "bloub-avatar",
-        offline ? "bloub--offline" : "",
-        className ?? "",
-      ]
+      className={["gw-avatar", offline ? "gw--offline" : "", className ?? ""]
         .filter(Boolean)
         .join(" ")}
       style={{ width: size, height: size }}
@@ -591,7 +365,25 @@ export const BotAvatar = memo(function BotAvatar({
       aria-label={name}
       title={name}
     >
-      <FrameSvg frame={frame} ink={ink} uid={uid} size={size} emoji={customEmoji} />
+      <GrokBotView
+        ref={botRef}
+        state={effectiveState}
+        shape={engineShape}
+        expression={null}
+        gaze={follow ? gaze : ZERO_GAZE}
+        turn={follow ? gaze.x * 0.3 : 0}
+        autoBlink={animated}
+        autoExpression={animated}
+        theme={{ bodyColor: ink, eyeColor }}
+        size={size}
+        label={name}
+        style={{ width: size, height: size, display: "block" }}
+      />
+      {customEmoji && (
+        <span className="gw-emoji" style={{ fontSize: Math.round(size * 0.52) }}>
+          {customEmoji}
+        </span>
+      )}
     </span>
   );
 });

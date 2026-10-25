@@ -964,7 +964,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             name={activeBot.name}
             emoji={activeBot.avatar_emoji}
             size={32}
-            status={sending ? avatarMood : "online"}
+            status={sending ? avatarMood : input.trim() ? "listening" : "online"}
+            followGaze
           />
         ) : (
           <BoomiAvatar size={32} alt={t("chat.boomiAvatarAlt")} />
