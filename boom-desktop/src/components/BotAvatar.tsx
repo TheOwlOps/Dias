@@ -18,10 +18,26 @@
 //   Move    -> one-shot states (ANIM_STATE) for the panel's Move
 //              grid; "spin" is imperative and reserved for
 //              special, user-triggered moments only
+//
+// A second engine lives alongside: bloub (src/components/bloub/,
+// Jérémy Perret, MIT), mounted through BloubView for the moves
+// that are uniquely bloub's measured body-morphs — the thinking
+// dot-morph (the ball BECOMES the middle dot) takes over the
+// thinking phase, and bloub's wink / wide / alert / notify /
+// exclaim / egg / hexagon / play / orbit / burst / comet play as
+// one-shots (Move grid "Bloub" section, pokes). The grokbot face
+// stays the resting face; bloub is grafted on top, not swapped in.
 
 import { memo, useEffect, useRef, useState } from "react";
 import { GrokBotView, type GrokBotHandle } from "./grokbot/react";
 import type { GrokBotShape, GrokBotState } from "./grokbot/types";
+import { BloubView } from "./bloub/BloubView";
+import { STATE_BY_ID as BLOUB_STATE_BY_ID, type StateId as BloubStateId } from "./bloub/states";
+import { SHAPE_BY_ID as BLOUB_SHAPE_BY_ID } from "./bloub/skins";
+import {
+  EXPRESSION_BY_ID as BLOUB_EXPRESSION_BY_ID,
+  type BotExpression as BloubExpression,
+} from "./bloub/expressions";
 import "./BotAvatar.css";
 
 export type BotAvatarStatus =
@@ -59,13 +75,31 @@ export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 export const BOT_AVATAR_VARIANTS = BOT_AVATAR_SHAPES;
 export type BotAvatarVariant = BotAvatarShape;
 
-/** The 15 Move-grid one-shots. */
+/** The 14 grokbot Move-grid one-shots. */
 export const BOT_AVATAR_ANIMATIONS = [
   "thinking", "searching", "working", "excited", "surprised",
   "laughing", "celebrate", "playful", "spin", "sleep",
   "notifying", "angry", "scared", "humming",
 ] as const;
-export type BotAvatarAnimation = (typeof BOT_AVATAR_ANIMATIONS)[number];
+export type GrokAnimation = (typeof BOT_AVATAR_ANIMATIONS)[number];
+
+/** Bloub's signature moves, grafted as one-shots (Move grid
+ *  "Bloub" section). Each name maps to a measured bloub state in
+ *  BLOUB_ANIM_STATE below and renders through BloubView. */
+export const BOT_AVATAR_BLOUB_ANIMATIONS = [
+  "bloub-wink", "bloub-wide", "bloub-alert", "bloub-notify",
+  "bloub-exclaim", "bloub-egg", "bloub-hexagon", "bloub-play",
+  "bloub-orbit", "bloub-burst", "bloub-comet",
+] as const;
+export type BloubAnimation = (typeof BOT_AVATAR_BLOUB_ANIMATIONS)[number];
+
+export type BotAvatarAnimation = GrokAnimation | BloubAnimation;
+
+/** Every Move-grid tile, grokbot first, then bloub. */
+export const BOT_AVATAR_MOVE_LIST: BotAvatarAnimation[] = [
+  ...BOT_AVATAR_ANIMATIONS,
+  ...BOT_AVATAR_BLOUB_ANIMATIONS,
+];
 
 /** The 12 colour swatches. */
 export const BOT_AVATAR_COLORS = [
@@ -195,7 +229,7 @@ const STATUS_STATE: Partial<Record<BotAvatarStatus, GrokBotState>> = {
 
 /** Move-grid one-shots. `spin` is imperative (engine spin()), not a
  *  state — hence null. */
-const ANIM_STATE: Record<BotAvatarAnimation, GrokBotState | null> = {
+const ANIM_STATE: Record<GrokAnimation, GrokBotState | null> = {
   thinking: "thinking", searching: "searching", working: "working",
   excited: "excited", surprised: "surprised", laughing: "laughing",
   celebrate: "celebrate", playful: "playful",
@@ -204,12 +238,61 @@ const ANIM_STATE: Record<BotAvatarAnimation, GrokBotState | null> = {
 };
 
 /** How long a one-shot holds before the avatar falls back. */
-const SHOT_MS: Record<BotAvatarAnimation, number> = {
+const SHOT_MS: Record<GrokAnimation, number> = {
   thinking: 2600, searching: 2600, working: 2600, excited: 2600,
   surprised: 2600, laughing: 2800, celebrate: 2800, playful: 2600,
   spin: 1300, sleep: 3200, notifying: 2600,
   angry: 2600, scared: 2600, humming: 3000,
 };
+
+/* --- Boom <-> bloub mappings -------------------------------------- */
+
+/** Bloub move name -> bloub's measured state id. */
+const BLOUB_ANIM_STATE: Record<BloubAnimation, BloubStateId> = {
+  "bloub-wink": "wink", "bloub-wide": "wide", "bloub-alert": "alert",
+  "bloub-notify": "notify", "bloub-exclaim": "exclaim", "bloub-egg": "egg",
+  "bloub-hexagon": "hexagon", "bloub-play": "play", "bloub-orbit": "orbit",
+  "bloub-burst": "burst", "bloub-comet": "comet",
+};
+
+/** Characteristic mid-pose time (s) for frozen bloub Move tiles. */
+const BLOUB_FROZEN_AT: Record<BloubStateId, number> = {
+  idle: 0.6, thinking: 1.1, wink: 0.5, wide: 0.7, alert: 1.2,
+  notify: 0.9, exclaim: 1.1, sleep: 1.4, egg: 0.9, hexagon: 0.8,
+  play: 1.1, orbit: 1.7, swirl: 0.7, burst: 0.8, comet: 1.15,
+};
+
+/** Boom shapes -> bloub silhouettes (French ids in bloub's skins). */
+const BLOUB_SHAPE_FR: Record<BotAvatarShape, string> = {
+  blob: "cercle", pebble: "galet", squircle: "squircle", tablet: "squircle",
+  capsule: "capsule", cylinder: "capsule", hex: "hexagone", dome: "goutte",
+  arch: "cercle",
+};
+
+/** Boom faces -> bloub expressions. Faces bloub has no expression
+ *  for (playful, celebrate) fall back to its default face. */
+const BLOUB_FACE_FR: Partial<Record<BotAvatarFace, string>> = {
+  neutral: "neutre", attentive: "attentif", surprised: "surpris",
+  excited: "excite", happy: "heureux", laughing: "hilare",
+  angry: "colere", sad: "triste", scared: "effraye",
+  suspicious: "mefiant", confused: "confus", curious: "curieux",
+  proud: "fier", shy: "timide", unimpressed: "blase", sleepy: "somnolent",
+};
+
+function bloubRadii(shape: BotAvatarShape): number[] | null {
+  return BLOUB_SHAPE_BY_ID.get(BLOUB_SHAPE_FR[shape])?.radii ?? null;
+}
+
+function bloubExpression(face: BotAvatarFace): BloubExpression | null {
+  const id = BLOUB_FACE_FR[face];
+  return id ? BLOUB_EXPRESSION_BY_ID.get(id) ?? null : null;
+}
+
+const isBloubAnimation = (a: BotAvatarAnimation): a is BloubAnimation =>
+  (BOT_AVATAR_BLOUB_ANIMATIONS as readonly string[]).includes(a);
+
+/** Bloub moves a poke can land on — a wink, a burst, a comet. */
+const BLOUB_POKE_POOL: BloubStateId[] = ["wink", "burst", "comet"];
 
 /** Boom's activity FX layer (BotAvatar.css): while a bot works, the
  *  avatar gets bloub-style body language ON TOP of the engine's own
@@ -369,9 +452,33 @@ export const BotAvatar = memo(function BotAvatar({
     [],
   );
 
+  /* Bloub one-shots: while one is active the bloub renderer takes
+   *  over the body for the state's measured duration, then the
+   *  grokbot face returns. */
+  const [bloubShot, setBloubShot] = useState<BloubStateId | null>(null);
+  const bloubTimer = useRef<number | null>(null);
+  const playBloubShot = (state: BloubStateId) => {
+    setBloubShot(state);
+    if (bloubTimer.current !== null) window.clearTimeout(bloubTimer.current);
+    const ms = (BLOUB_STATE_BY_ID.get(state)?.duration ?? 2) * 1000;
+    bloubTimer.current = window.setTimeout(() => setBloubShot(null), ms);
+  };
+  useEffect(
+    () => () => {
+      if (bloubTimer.current !== null) window.clearTimeout(bloubTimer.current);
+    },
+    [],
+  );
+  const bloubShotRef = useRef<BloubStateId | null>(null);
+  bloubShotRef.current = bloubShot;
+
   /* Move-grid one-shots (hero). */
   useEffect(() => {
     if (!animated || !playAnimation) return;
+    if (isBloubAnimation(playAnimation)) {
+      playBloubShot(BLOUB_ANIM_STATE[playAnimation]);
+      return;
+    }
     if (playAnimation === "spin") {
       botRef.current?.spin({ turns: 1, durationMs: 1200 });
       flashFx("gw-fx-swirl", 1300);
@@ -388,10 +495,15 @@ export const BotAvatar = memo(function BotAvatar({
   shotRef.current = shot;
   const pokeable = animated && !previewState && !customEmoji && size >= 32;
   const poke = () => {
-    if (!pokeable || shotRef.current) return;
+    if (!pokeable || shotRef.current || bloubShotRef.current) return;
     if (Math.random() < 0.16) {
       botRef.current?.spin({ turns: 1, durationMs: 1200 });
       flashFx("gw-fx-swirl", 1300);
+      return;
+    }
+    if (Math.random() < 0.3) {
+      const pick = BLOUB_POKE_POOL[Math.floor(Math.random() * BLOUB_POKE_POOL.length)];
+      playBloubShot(pick);
       return;
     }
     const pick = POKE_POOL[Math.floor(Math.random() * POKE_POOL.length)];
@@ -414,7 +526,7 @@ export const BotAvatar = memo(function BotAvatar({
     const fire = () => {
       if (!alive) return;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (!document.hidden && !reduced && !shotRef.current && Math.random() < 0.7) {
+      if (!document.hidden && !reduced && !shotRef.current && !bloubShotRef.current && Math.random() < 0.7) {
         const pick = ANTIC_POOL[Math.floor(Math.random() * ANTIC_POOL.length)];
         playShot(pick.state, pick.ms);
       }
@@ -467,8 +579,22 @@ export const BotAvatar = memo(function BotAvatar({
       : "";
 
   const effectiveState: GrokBotState = previewState
-    ? (ANIM_STATE[previewState] ?? faceState)
+    ? (ANIM_STATE[previewState as GrokAnimation] ?? faceState)
     : (shot ?? statusState ?? faceState);
+
+  /* Bloub rendering decision: a frozen bloub tile (preview), a
+   * live bloub one-shot, or — the graft's centrepiece — bloub's
+   * own thinking animation for the whole reasoning phase at chat
+   * sizes (28px+), where bloub's dot-morph reads best. Below that
+   * the grokbot thinking state stays. */
+  const bloubPreviewState: BloubStateId | null =
+    previewState && isBloubAnimation(previewState)
+      ? BLOUB_ANIM_STATE[previewState]
+      : null;
+  const bloubThinking = thinking && size >= 28;
+  const bloubState: BloubStateId | null =
+    bloubPreviewState ?? bloubShot ?? (bloubThinking ? "thinking" : null);
+  const bloubActive = bloubState !== null && !customEmoji;
 
   /* Cursor gaze (heroes, dialog preview, chat header): feed the
    * engine the pointer position normalised on the half-window. */
@@ -524,6 +650,9 @@ export const BotAvatar = memo(function BotAvatar({
         offline ? "gw--offline" : "",
         fxClass ?? "",
         thinkStageClass,
+        bloubActive && bloubState === "thinking" && !bloubPreviewState
+          ? "gw-bloub-thinking"
+          : "",
         pokeable ? "gw-pokeable" : "",
         className ?? "",
       ]
@@ -542,20 +671,33 @@ export const BotAvatar = memo(function BotAvatar({
       title={name}
     >
       <span className="gw-fx-body">
-        <GrokBotView
-          ref={botRef}
-          state={effectiveState}
-          shape={engineShape}
-          expression={null}
-          gaze={follow ? gaze : ZERO_GAZE}
-          turn={follow ? gaze.x * 0.3 : 0}
-          autoBlink={animated}
-          autoExpression={animated}
-          theme={{ bodyColor: ink, eyeColor }}
-          size={size}
-          label={name}
-          style={{ width: size, height: size, display: "block" }}
-        />
+        {bloubActive ? (
+          <BloubView
+            ink={ink}
+            size={size}
+            state={bloubState}
+            shapeRadii={bloubRadii(look.shape)}
+            expression={bloubExpression(look.face)}
+            frozenAt={bloubPreviewState ? BLOUB_FROZEN_AT[bloubPreviewState] : undefined}
+            followGaze={follow && !bloubPreviewState}
+            name={name}
+          />
+        ) : (
+          <GrokBotView
+            ref={botRef}
+            state={effectiveState}
+            shape={engineShape}
+            expression={null}
+            gaze={follow ? gaze : ZERO_GAZE}
+            turn={follow ? gaze.x * 0.3 : 0}
+            autoBlink={animated}
+            autoExpression={animated}
+            theme={{ bodyColor: ink, eyeColor }}
+            size={size}
+            label={name}
+            style={{ width: size, height: size, display: "block" }}
+          />
+        )}
       </span>
       {customEmoji && (
         <span className="gw-emoji" style={{ fontSize: Math.round(size * 0.52) }}>
