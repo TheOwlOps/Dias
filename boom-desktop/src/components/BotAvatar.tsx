@@ -211,6 +211,24 @@ const SHOT_MS: Record<BotAvatarAnimation, number> = {
   angry: 2600, scared: 2600, humming: 3000,
 };
 
+/** Boom's activity FX layer (BotAvatar.css): while a bot works, the
+ *  avatar gets bloub-style body language ON TOP of the engine's own
+ *  state — thinking rocks, working leans under a rotating halo,
+ *  speaking squash-stretches with ripples, listening sways, happy
+ *  hops. The engine's silhouette is never touched (no distortion);
+ *  the motion lives on a wrapper + halo pseudo-elements. Resting
+ *  statuses get no FX. */
+const STATUS_FX: Partial<Record<BotAvatarStatus, string>> = {
+  thinking: "gw-fx-thinking",
+  working: "gw-fx-working",
+  speaking: "gw-fx-speaking",
+  streaming: "gw-fx-speaking",
+  listening: "gw-fx-listening",
+  happy: "gw-fx-happy",
+  waiting: "gw-fx-waiting",
+  blocked: "gw-fx-blocked",
+};
+
 const ZERO_GAZE = { x: 0, y: 0 };
 
 /** Eye colour that stays readable on the body colour: dark eyes on
@@ -354,10 +372,17 @@ export const BotAvatar = memo(function BotAvatar({
     };
   }, [follow]);
 
+  const fxClass = animated && !previewState ? STATUS_FX[status] : undefined;
+
   return (
     <span
       ref={wrapRef}
-      className={["gw-avatar", offline ? "gw--offline" : "", className ?? ""]
+      className={[
+        "gw-avatar",
+        offline ? "gw--offline" : "",
+        fxClass ?? "",
+        className ?? "",
+      ]
         .filter(Boolean)
         .join(" ")}
       style={{ width: size, height: size }}
@@ -365,20 +390,22 @@ export const BotAvatar = memo(function BotAvatar({
       aria-label={name}
       title={name}
     >
-      <GrokBotView
-        ref={botRef}
-        state={effectiveState}
-        shape={engineShape}
-        expression={null}
-        gaze={follow ? gaze : ZERO_GAZE}
-        turn={follow ? gaze.x * 0.3 : 0}
-        autoBlink={animated}
-        autoExpression={animated}
-        theme={{ bodyColor: ink, eyeColor }}
-        size={size}
-        label={name}
-        style={{ width: size, height: size, display: "block" }}
-      />
+      <span className="gw-fx-body">
+        <GrokBotView
+          ref={botRef}
+          state={effectiveState}
+          shape={engineShape}
+          expression={null}
+          gaze={follow ? gaze : ZERO_GAZE}
+          turn={follow ? gaze.x * 0.3 : 0}
+          autoBlink={animated}
+          autoExpression={animated}
+          theme={{ bodyColor: ink, eyeColor }}
+          size={size}
+          label={name}
+          style={{ width: size, height: size, display: "block" }}
+        />
+      </span>
       {customEmoji && (
         <span className="gw-emoji" style={{ fontSize: Math.round(size * 0.52) }}>
           {customEmoji}

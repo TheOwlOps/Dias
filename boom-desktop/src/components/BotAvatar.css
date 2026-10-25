@@ -1,4 +1,107 @@
 .gw-avatar { position: relative; display: inline-block; flex: none; line-height: 0; }
 .gw-avatar canvas { display: block; }
 .gw--offline { filter: grayscale(1); opacity: 0.55; }
-.gw-emoji { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; line-height: 1; }
+.gw-emoji { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; line-height: 1; z-index: 2; }
+
+/* ------------------------------------------------------------------
+ * Activity FX — Boom's bloub-style body language for live statuses,
+ * layered AROUND the grokbot engine (the silhouette itself is never
+ * distorted): the canvas wrapper (.gw-fx-body) rocks / leans /
+ * squash-stretches / hops, while ::before/::after draw halos and
+ * ripples behind it. Resting statuses carry no gw-fx-* class.
+ * ------------------------------------------------------------------ */
+.gw-fx-body { display: block; width: 100%; height: 100%; position: relative; z-index: 1; will-change: transform; }
+.gw-avatar::before,
+.gw-avatar::after {
+  content: ""; position: absolute; border-radius: 50%;
+  pointer-events: none; opacity: 0; z-index: 0;
+}
+
+/* thinking — a slow rock while the model reasons, soft glow breathing */
+.gw-fx-thinking .gw-fx-body { transform-origin: 50% 82%; animation: gw-rock 2.4s ease-in-out infinite; }
+.gw-fx-thinking::after {
+  inset: -14%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 68%);
+  animation: gw-glow 2.4s ease-in-out infinite;
+}
+@keyframes gw-rock {
+  0%, 100% { transform: rotate(-2.4deg) translateY(0); }
+  50% { transform: rotate(2.4deg) translateY(-1.5%); }
+}
+@keyframes gw-glow {
+  0%, 100% { opacity: 0.25; transform: scale(0.92); }
+  50% { opacity: 0.8; transform: scale(1.05); }
+}
+
+/* working — quick lean left/right under a rotating halo arc */
+.gw-fx-working .gw-fx-body { transform-origin: 50% 90%; animation: gw-lean 0.9s ease-in-out infinite alternate; }
+.gw-fx-working::before {
+  inset: -9%; opacity: 1;
+  background: conic-gradient(from 0deg, transparent 0deg, transparent 250deg, var(--status-working) 320deg, transparent 360deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  animation: gw-spin 1.5s linear infinite;
+}
+@keyframes gw-lean {
+  from { transform: rotate(-1.6deg) translateX(-1.5%); }
+  to { transform: rotate(1.6deg) translateX(1.5%); }
+}
+@keyframes gw-spin { to { transform: rotate(360deg); } }
+
+/* speaking/streaming — squash & stretch talk bounce + voice ripples */
+.gw-fx-speaking .gw-fx-body { transform-origin: 50% 88%; animation: gw-squash 0.9s ease-in-out infinite; }
+.gw-fx-speaking::after {
+  inset: 0; border: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: gw-ripple 1.8s ease-out infinite;
+}
+@keyframes gw-squash {
+  0%, 100% { transform: scale(1, 1); }
+  30% { transform: scale(1.05, 0.95); }
+  55% { transform: scale(0.97, 1.04); }
+  75% { transform: scale(1.02, 0.98); }
+}
+@keyframes gw-ripple {
+  0% { opacity: 0.55; transform: scale(0.82); }
+  70% { opacity: 0; transform: scale(1.4); }
+  100% { opacity: 0; transform: scale(1.4); }
+}
+
+/* listening — attentive sway + a slow, faint ripple (user is typing) */
+.gw-fx-listening .gw-fx-body { transform-origin: 50% 85%; animation: gw-sway 3s ease-in-out infinite; }
+.gw-fx-listening::after {
+  inset: 0; border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  animation: gw-ripple 2.8s ease-out infinite;
+}
+@keyframes gw-sway {
+  0%, 100% { transform: rotate(-1.3deg); }
+  50% { transform: rotate(1.3deg) translateY(-1%); }
+}
+
+/* happy — the little hop when a turn lands (status itself is brief) */
+.gw-fx-happy .gw-fx-body { transform-origin: 50% 90%; animation: gw-hop 0.55s ease-in-out 2; }
+@keyframes gw-hop {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  35% { transform: translateY(-13%) scale(0.98, 1.03); }
+  70% { transform: translateY(0) scale(1.04, 0.94); }
+}
+
+/* waiting — a calm breathing glow */
+.gw-fx-waiting::after {
+  inset: -14%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 68%);
+  animation: gw-glow 2.8s ease-in-out infinite;
+}
+
+/* blocked — a short double-shake, then still, on a slow loop */
+.gw-fx-blocked .gw-fx-body { animation: gw-shake 2.6s ease-in-out infinite; }
+@keyframes gw-shake {
+  0%, 22%, 100% { transform: translateX(0); }
+  4% { transform: translateX(-4%); }
+  8% { transform: translateX(4%); }
+  12% { transform: translateX(-3%); }
+  16% { transform: translateX(2%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gw-avatar .gw-fx-body,
+  .gw-avatar::before,
+  .gw-avatar::after { animation: none !important; }
+}
