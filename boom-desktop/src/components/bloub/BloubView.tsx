@@ -1,10 +1,10 @@
 // BloubView.tsx — the bloub engine (Jérémy Perret, MIT — see
 // LICENSE-bloub.txt in this folder) as a standalone renderer.
 //
-// Boom's avatar face is grokbot (BotAvatar.tsx); bloub lives here
-// as the second engine, mounted by BotAvatar for the moves that
-// are uniquely bloub's: the thinking dot-morph (the ball BECOMES
-// the middle dot), the "!" alert/exclaim body swaps, the orbit
+// Boom's avatar is bloub (BotAvatar.tsx); this file is its
+// renderer, mounted by BotAvatar for every phase: the thinking
+// dot-morph (the ball BECOMES the middle dot), the "!" alert/exclaim
+// body swaps, the orbit
 // triangle with its racing eyes and rings, burst collapse with
 // particles behind, the comet ribbons, the notify dot pop. All
 // motion comes from bloub's own measured pose functions

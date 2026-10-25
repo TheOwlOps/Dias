@@ -1,7 +1,6 @@
 import {
   BotAvatar,
   BOT_AVATAR_ANIMATIONS,
-  BOT_AVATAR_BLOUB_ANIMATIONS,
   BOT_AVATAR_FACES,
   BOT_AVATAR_SHAPES,
   parseAvatarVariant,
@@ -15,7 +14,7 @@ import { useLanguage } from "../lib/language";
 /**
  * AvatarPicker — the avatar maker's Look (and Move) controls.
  *
- * Shape grid: the 18 grokbot silhouettes. Face grid: the 18 eye
+ * Shape grid: the 9 bloub silhouettes. Face grid: the 18 eye
  * expressions. Every tile is a live BotAvatar preview in the bot's
  * current colour. The stored value is the variant string
  * "<shape>.<face>"; clicking the already-selected tile clears
@@ -143,34 +142,6 @@ export function AvatarPicker({
                 />
                 <span className="max-w-full truncate text-[9px] capitalize text-[var(--muted)]">
                   {a}
-                </span>
-              </button>
-            ))}
-          </div>
-          <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-            Bloub
-          </div>
-          <div className="grid grid-cols-5 gap-1.5">
-            {BOT_AVATAR_BLOUB_ANIMATIONS.map((a) => (
-              <button
-                key={a}
-                type="button"
-                onClick={() => onPlayAnimation(a)}
-                className="flex flex-col items-center gap-0.5 rounded-xl p-1 transition-colors hover:bg-[var(--surface-2)]"
-                aria-label={a}
-                title={a}
-              >
-                <BotAvatar
-                  botId={botId}
-                  avatarVariant={value}
-                  name={a}
-                  size={26}
-                  animated={false}
-                  previewState={a}
-                  color={color}
-                />
-                <span className="max-w-full truncate text-[9px] capitalize text-[var(--muted)]">
-                  {a.replace("bloub-", "")}
                 </span>
               </button>
             ))}
