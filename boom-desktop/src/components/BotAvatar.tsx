@@ -62,7 +62,7 @@ export type BotAvatarVariant = BotAvatarShape;
 /** The 15 Move-grid one-shots. */
 export const BOT_AVATAR_ANIMATIONS = [
   "thinking", "searching", "working", "excited", "surprised",
-  "laughing", "celebrate", "playful", "bouncing", "spin", "sleep",
+  "laughing", "celebrate", "playful", "spin", "sleep",
   "notifying", "angry", "scared", "humming",
 ] as const;
 export type BotAvatarAnimation = (typeof BOT_AVATAR_ANIMATIONS)[number];
@@ -198,7 +198,7 @@ const STATUS_STATE: Partial<Record<BotAvatarStatus, GrokBotState>> = {
 const ANIM_STATE: Record<BotAvatarAnimation, GrokBotState | null> = {
   thinking: "thinking", searching: "searching", working: "working",
   excited: "excited", surprised: "surprised", laughing: "laughing",
-  celebrate: "celebrate", playful: "playful", bouncing: "bouncing",
+  celebrate: "celebrate", playful: "playful",
   spin: null, sleep: "sleeping", notifying: "notifying",
   angry: "angry", scared: "scared", humming: "humming",
 };
@@ -207,7 +207,7 @@ const ANIM_STATE: Record<BotAvatarAnimation, GrokBotState | null> = {
 const SHOT_MS: Record<BotAvatarAnimation, number> = {
   thinking: 2600, searching: 2600, working: 2600, excited: 2600,
   surprised: 2600, laughing: 2800, celebrate: 2800, playful: 2600,
-  bouncing: 3200, spin: 1300, sleep: 3200, notifying: 2600,
+  spin: 1300, sleep: 3200, notifying: 2600,
   angry: 2600, scared: 2600, humming: 3000,
 };
 
@@ -231,17 +231,38 @@ const STATUS_FX: Partial<Record<BotAvatarStatus, string>> = {
 };
 
 /** Extra wrapper FX for Move-grid one-shots, while the shot state
- *  is on the hero: bouncing gets a big springy bounce, laughing a
- *  joyful jiggle, playful a rocking tilt; celebrate/excited reuse
- *  the happy burst, humming the listening sway. */
+ *  is on the hero: laughing gets a joyful jiggle, playful a
+ *  rocking tilt; celebrate gets the comet
+ *  burst, excited the happy burst, humming the listening sway,
+ *  sleeping the Zzz drift, surprised a startle pop, orbit a swirl. */
 const SHOT_FX: Partial<Record<GrokBotState, string>> = {
-  bouncing: "gw-fx-bounce",
   laughing: "gw-fx-laugh",
   playful: "gw-fx-play",
-  celebrate: "gw-fx-happy",
+  celebrate: "gw-fx-comet",
   excited: "gw-fx-happy",
   humming: "gw-fx-listening",
+  sleeping: "gw-fx-sleep",
+  surprised: "gw-fx-pop",
+  orbit: "gw-fx-swirl",
 };
+
+/** Bloub-style playfulness: poking a live avatar (click/tap) plays
+ *  a random trick, and idle heroes entertain themselves with a
+ *  random antic every so often. */
+const POKE_POOL: { state: GrokBotState; ms: number }[] = [
+  { state: "laughing", ms: 2800 },
+  { state: "celebrate", ms: 2800 },
+  { state: "surprised", ms: 2000 },
+  { state: "orbit", ms: 2600 },
+  { state: "playful", ms: 2600 },
+];
+const ANTIC_POOL: { state: GrokBotState; ms: number }[] = [
+  { state: "humming", ms: 3000 },
+  { state: "playful", ms: 2600 },
+  { state: "surprised", ms: 2000 },
+  { state: "orbit", ms: 2600 },
+  { state: "waking", ms: 2200 },
+];
 
 const ZERO_GAZE = { x: 0, y: 0 };
 
@@ -333,16 +354,79 @@ export const BotAvatar = memo(function BotAvatar({
     [],
   );
 
+  /* Timed wrapper-FX flashes (spin swirl, …) independent of shots. */
+  const [flash, setFlash] = useState<string | null>(null);
+  const flashTimer = useRef<number | null>(null);
+  const flashFx = (cls: string, ms: number) => {
+    setFlash(cls);
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => setFlash(null), ms);
+  };
+  useEffect(
+    () => () => {
+      if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    },
+    [],
+  );
+
   /* Move-grid one-shots (hero). */
   useEffect(() => {
     if (!animated || !playAnimation) return;
     if (playAnimation === "spin") {
       botRef.current?.spin({ turns: 1, durationMs: 1200 });
+      flashFx("gw-fx-swirl", 1300);
       return;
     }
     playShot(ANIM_STATE[playAnimation]!, SHOT_MS[playAnimation]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playAnimation, playNonce]);
+
+  /* Poke: a click/tap on a live avatar plays a random trick —
+   *  the bloub "chọc là nó phản ứng" delight. Picker previews and
+   *  emoji avatars are excluded; an active shot is never cut. */
+  const shotRef = useRef<GrokBotState | null>(null);
+  shotRef.current = shot;
+  const pokeable = animated && !previewState && !customEmoji && size >= 32;
+  const poke = () => {
+    if (!pokeable || shotRef.current) return;
+    if (Math.random() < 0.16) {
+      botRef.current?.spin({ turns: 1, durationMs: 1200 });
+      flashFx("gw-fx-swirl", 1300);
+      return;
+    }
+    const pick = POKE_POOL[Math.floor(Math.random() * POKE_POOL.length)];
+    playShot(pick.state, pick.ms);
+  };
+
+  /* Idle antics: big heroes entertain themselves every so often
+   *  while nothing is happening — a hum, a wiggle, a startle, an
+   *  orbit — then settle again. Never during a turn, never when
+   *  the tab is hidden or the user prefers reduced motion. */
+  const anticsOk =
+    animated && !previewState && size >= 56 && (status === "idle" || status === "online");
+  useEffect(() => {
+    if (!anticsOk) return;
+    let alive = true;
+    let timer = 0;
+    const schedule = () => {
+      timer = window.setTimeout(fire, 7000 + Math.random() * 8000);
+    };
+    const fire = () => {
+      if (!alive) return;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!document.hidden && !reduced && !shotRef.current && Math.random() < 0.7) {
+        const pick = ANTIC_POOL[Math.floor(Math.random() * ANTIC_POOL.length)];
+        playShot(pick.state, pick.ms);
+      }
+      schedule();
+    };
+    schedule();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anticsOk]);
 
   const effectiveState: GrokBotState = previewState
     ? (ANIM_STATE[previewState] ?? faceState)
@@ -388,9 +472,10 @@ export const BotAvatar = memo(function BotAvatar({
 
   const fxClass =
     animated && !previewState
-      ? ((shot ? SHOT_FX[shot] : undefined) ??
+      ? (flash ??
+        (shot ? SHOT_FX[shot] : undefined) ??
         STATUS_FX[status] ??
-        (size >= 56 ? "gw-fx-breath" : undefined))
+        (size >= 56 ? (offline ? "gw-fx-sleep" : "gw-fx-breath") : undefined))
       : undefined;
 
   return (
@@ -400,10 +485,18 @@ export const BotAvatar = memo(function BotAvatar({
         "gw-avatar",
         offline ? "gw--offline" : "",
         fxClass ?? "",
+        pokeable ? "gw-pokeable" : "",
         className ?? "",
       ]
         .filter(Boolean)
         .join(" ")}
+      onPointerDown={
+        pokeable
+          ? (e) => {
+              if (e.button === 0) poke();
+            }
+          : undefined
+      }
       style={{ width: size, height: size, "--gw-ink": ink } as React.CSSProperties}
       role="img"
       aria-label={name}
