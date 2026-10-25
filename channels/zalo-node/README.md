@@ -1,0 +1,124 @@
+# Boom Zalo Node bridge (zca-js)
+
+A Zalo **Personal** channel bridge for Boom, written in Node on top of
+the unofficial [`zca-js`](https://zca-js.tdung.com/) library. It is a
+**drop-in replacement** for the Python bridge in
+`channels/zalo-personal/` — same HTTP contract, same port, same
+security model — and adds the full action surface popularised by
+[monas-team/zaloclaw](https://github.com/monas-team/zaloclaw) (MIT;
+this bridge is an independent implementation against the public
+zca-js API, organised after zaloclaw's published action reference).
+
+> ⚠️ **Unofficial API.** Zalo offers no API for personal accounts and
+> its ToS does not allow automation. zca-js is reverse-engineered;
+> Zalo may rate-limit or lock accounts that automate. Use a secondary
+> account. This project is not affiliated with Zalo / VNG.
+
+## Why a second bridge?
+
+| | Python bridge (`zalo-personal`) | This bridge (`zalo-node`) |
+| --- | --- | --- |
+| Library | `zalo-api` (zlapi), polling every 5s | `zca-js`, real-time WebSocket listener |
+| Actions | ~20 endpoints | the compat endpoints **plus 155 actions** (groups, friends, polls, reminders, quick messages, auto-reply, catalog…) |
+| Runtime | Python (PyInstaller binary) | Node ≥ 20 (no build step, plain ESM) |
+
+The desktop app keeps working unchanged: it already speaks this HTTP
+contract via `boom-desktop/src/lib/zaloPersonal.ts` and adopts any
+bridge whose `instance_id` matches `$BOOM_HOME/.zalo_bridge_id`.
+
+**Not yet wired:** the Tauri launcher still downloads/starts the
+Python bridge binary (`zalo-bridge-v1` release asset). Pointing the
+launcher at this Node bridge (or bundling it as a sidecar) is the
+follow-up step; until then, run it manually as below — the desktop
+will adopt it on port 17890 like any other bridge instance.
+
+## Run
+
+```bash
+cd channels/zalo-node
+npm install
+BOOM_HOME=~/.boom node server.js
+```
+
+On first boot there are no saved credentials, so the bridge starts a
+QR login: open `http://127.0.0.1:17890/qr` and scan it with the Zalo
+app. Credentials are saved (mode 0600) to
+`$BOOM_HOME/zalo_personal/credentials.json`; later boots log in
+directly. The bridge prints `BOOM_ZALO_BRIDGE_TOKEN=<hex>` on stdout —
+the per-boot token every POST must present as `X-Bridge-Token`.
+
+Environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BOOM_HOME` | `~/.boom` | Boom state directory |
+| `BOOM_ZALO_BRIDGE_PORT` | `17890` | Listen port (127.0.0.1 only) |
+| `BOOM_ZALO_WELCOME` | `Chào mừng {name} đã tham gia nhóm! 🎉` | Group-join welcome template (empty disables) |
+| `BOOM_ZALO_PASSIVE` | — | `1` enables the passive group-history JSONL log (`recall-group-history`) |
+| `BOOM_ZALO_AUTOLOGIN` | on | `0` boots the HTTP server without logging in (tests) |
+| `BOOM_ZALO_LANGUAGE` | `vi` | zca-js language |
+| `BOOM_ZALO_USER_AGENT` | Chrome/Windows UA | User agent for login |
+
+## HTTP contract (compat)
+
+Identical to the Python bridge: `GET /status`, `GET /qr`,
+`GET /messages` (drain), `GET /events` (SSE), and POST `/send`,
+`/react`, `/recall`, `/send-image`, `/send-file`, `/send-voice`,
+`/send-sticker`, `/group/rename|avatar|add-deputy|kick|block`,
+`GET /group/members`, `POST /find-user`, `GET /user-info`,
+`POST /lookup-phone`, `/lookup-qr`, `/qr-lookup-image` (PNG only).
+Success is `{"ok": true}`; errors are `{"error": "..."}` with the
+same status codes (400/401/403/404/415/502/503).
+
+Inbound messages keep the Python queue shape
+`{id, thread_id, thread_type, author_id, text, ts}` (plus additive
+`cli_msg_id` / `author_name`). Only text messages enter the queue —
+same as the Python bridge.
+
+## Actions (new)
+
+`GET /actions` lists the catalogue; `POST /action` executes:
+
+```json
+{ "action": "send", "threadId": "123456789", "message": "Hello", "isGroup": false }
+→ { "ok": true, "result": { ... } }
+```
+
+155 actions covering zaloclaw's groups: messaging (16), friends
+(17 + 2 deprecated), groups & invites (30), polls (6), reminders (6),
+conversations (17), quick messages & auto-reply (8), profile &
+account (13), block & access control (12 — the non-Zalo ones are
+bridge-local lists enforced on inbound messages), catalog & products
+(8, Business), notes & boards (4), account settings (3), utilities
+(5), passive history (2), channel control (3), lookups (2), plus a
+`raw` escape hatch that calls any zca-js `api` method by name.
+
+Honesty rules baked in:
+
+- Actions whose zca-js method could not be confirmed from the public
+  docs dispatch through candidate method names; if the installed
+  zca-js build exposes none of them, the action returns **501** with
+  the names tried — never a fake success.
+- Zalo-deprecated endpoints (`get-online-friends`, `get-close-friends`,
+  `get-group-chat-history`) return **410** with an explanation.
+- `self-update` (an OpenClaw concept) returns **501**.
+
+## Security
+
+Same model as the Python bridge: loopback bind only; `Host` header
+must be the bridge's own loopback address (anti DNS-rebinding); POSTs
+require the per-boot `X-Bridge-Token` and
+`Content-Type: application/json`; per-boot `instance_id` file (0600)
+for desktop adoption; credentials file 0600; attachment paths must
+resolve inside `$BOOM_HOME`; request bodies capped at 64 KB; message
+content is never logged (ids/types only).
+
+## Tests
+
+```bash
+npm test   # node --test — boots the bridge offline, checks the contract
+```
+
+Live behaviour (real sends, group admin, polls…) requires scanning
+the QR with a real Zalo account once; the smoke tests deliberately
+cover everything that can be verified without one.

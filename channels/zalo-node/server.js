@@ -1,0 +1,467 @@
+// Boom Zalo Node bridge — HTTP server.
+//
+// Drop-in replacement for channels/zalo-personal/bridge.py (Python):
+// the Boom desktop (lib/zaloPersonal.ts + the Tauri launcher) talks
+// to this exact contract, so the frontend needs no changes:
+//
+//   GET  /status            -> {status, error, qr_available, reactions,
+//                              instance_id, bridge, account}
+//   GET  /qr                -> PNG QR code (404 when unavailable/expired)
+//   GET  /messages          -> drain inbound message queue
+//   GET  /events            -> SSE stream (messages + group events)
+//   POST /send /react /recall /send-image /send-file /send-voice
+//        /send-sticker /group/* /find-user /lookup-phone /lookup-qr
+//        /qr-lookup-image   -> same bodies as the Python bridge
+//
+// New surface (zaloclaw parity):
+//   GET  /actions           -> [{name, desc}] — the action catalogue
+//   POST /action            -> {action, ...params} generic dispatcher
+//   POST /logout            -> drop the saved Zalo session
+//
+// Security (mirrors the Python bridge exactly):
+//   * binds 127.0.0.1 only;
+//   * every request's Host header must be this bridge's own loopback
+//     address (anti DNS-rebinding);
+//   * every POST needs the per-boot X-Bridge-Token (printed to stdout
+//     as BOOM_ZALO_BRIDGE_TOKEN=<hex> for the launcher to capture)
+//     and Content-Type: application/json;
+//   * per-boot instance_id written (0600) to $BOOM_HOME/.zalo_bridge_id
+//     — the desktop only adopts a listener whose id matches;
+//   * request bodies capped; message content never logged.
+
+import http from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  loadConfig,
+  ensureDir,
+  newInstanceId,
+  newBridgeToken,
+  validId,
+  validText,
+  parseThreadType,
+  safePath,
+  cloneJsonSafe,
+  extractUidFromZaloLink,
+  REACTIONS,
+  MAX_BODY_BYTES,
+} from "./src/util.js";
+import { BridgeState } from "./src/state.js";
+import { ZaloManager } from "./src/zalo.js";
+import { createActions, HttpError } from "./src/actions.js";
+
+const log = (...args) =>
+  console.log(new Date().toISOString(), "[zalo-node]", ...args);
+
+function json(res, obj, code = 200) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function errJson(res, msg, code) {
+  json(res, { error: msg }, code);
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new HttpError(413, "request body too large");
+    }
+    chunks.push(chunk);
+  }
+  if (total === 0) throw new HttpError(400, "invalid JSON body");
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new HttpError(400, "invalid JSON body");
+    }
+    return parsed;
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(400, "invalid JSON body");
+  }
+}
+
+export async function startBridge(overrides = {}) {
+  const config = { ...loadConfig(), ...overrides };
+  ensureDir(config.stateDir);
+  const state = new BridgeState(config);
+  const zalo = new ZaloManager(config, state);
+  const actions = createActions({
+    config,
+    state,
+    zalo,
+    getApi: () => zalo.getApi(),
+  });
+
+  const instanceId = newInstanceId();
+  const bridgeToken = newBridgeToken();
+  try {
+    fs.writeFileSync(config.instanceIdPath, instanceId, { mode: 0o600 });
+    fs.chmodSync(config.instanceIdPath, 0o600);
+  } catch (e) {
+    log("could not write instance id file:", String(e?.message ?? e));
+  }
+
+  const runAction = async (name, params) => {
+    const action = actions.get(name);
+    if (!action) throw new HttpError(404, `unknown action '${name}'`);
+    return action.run(params ?? {});
+  };
+
+  // -- compat helpers -------------------------------------------------
+  const needConnected = () => {
+    if (!zalo.getApi()) throw new HttpError(503, "not connected to Zalo");
+  };
+  const checkThread = (body) => {
+    const tt = parseThreadType(body.thread_type);
+    if (!tt) throw new HttpError(400, "thread_type must be 'user' or 'group'");
+    return tt;
+  };
+
+  const compatPost = {
+    "/send": async (b) => {
+      if (!validId(String(b.to ?? ""))) throw new HttpError(400, "field 'to' invalid");
+      if (!validText(b.text)) throw new HttpError(400, "field 'text' invalid");
+      checkThread(b);
+      const r = await runAction("send", {
+        threadId: b.to,
+        message: b.text,
+        thread_type: b.thread_type,
+        mentions: b.mentions,
+      });
+      return {
+        ok: true,
+        msg_id: r?.message?.msgId != null ? String(r.message.msgId) : null,
+      };
+    },
+    "/react": async (b) => {
+      if (!validId(String(b.msg_id ?? ""))) throw new HttpError(400, "msg_id invalid");
+      if (!validId(String(b.to ?? ""))) throw new HttpError(400, "field 'to' invalid");
+      checkThread(b);
+      if (!REACTIONS.includes(b.emoji)) {
+        throw new HttpError(400, "emoji must be one of the 14 supported");
+      }
+      await runAction("add-reaction", {
+        msgId: b.msg_id,
+        cliMsgId: b.cli_msg_id ?? "",
+        threadId: b.to,
+        thread_type: b.thread_type,
+        icon: b.emoji,
+      });
+      return { ok: true };
+    },
+    "/recall": async (b) => {
+      if (!validId(String(b.msg_id ?? ""))) throw new HttpError(400, "msg_id invalid");
+      if (!validId(String(b.to ?? ""))) throw new HttpError(400, "field 'to' invalid");
+      checkThread(b);
+      await runAction("undo-message", {
+        msgId: b.msg_id,
+        cliMsgId: b.cli_msg_id ?? "",
+        threadId: b.to,
+        thread_type: b.thread_type,
+      });
+      return { ok: true };
+    },
+    "/send-image": async (b) => {
+      await runAction("send-image", {
+        threadId: b.to, thread_type: b.thread_type,
+        filePath: b.file_path, caption: b.caption,
+      });
+      return { ok: true };
+    },
+    "/send-file": async (b) => {
+      await runAction("send-file", {
+        threadId: b.to, thread_type: b.thread_type,
+        filePath: b.file_path, caption: b.caption,
+      });
+      return { ok: true };
+    },
+    "/send-voice": async (b) => {
+      await runAction("send-voice", {
+        threadId: b.to, thread_type: b.thread_type,
+        voiceUrl: b.file_path,
+      });
+      return { ok: true };
+    },
+    "/send-sticker": async (b) => {
+      await runAction("send-sticker", {
+        threadId: b.to, thread_type: b.thread_type, keyword: b.keyword,
+      });
+      return { ok: true };
+    },
+    "/group/rename": async (b) => {
+      await runAction("rename-group", { groupId: b.group_id, groupName: b.name });
+      return { ok: true };
+    },
+    "/group/avatar": async (b) => {
+      await runAction("change-group-avatar", { groupId: b.group_id, filePath: b.file_path });
+      return { ok: true };
+    },
+    "/group/add-deputy": async (b) => {
+      await runAction("add-group-admin", { groupId: b.group_id, userId: b.uid });
+      return { ok: true };
+    },
+    "/group/kick": async (b) => {
+      await runAction("remove-from-group", { groupId: b.group_id, memberIds: [b.uid] });
+      return { ok: true };
+    },
+    "/group/block": async (b) => {
+      await runAction("block-group-member", { groupId: b.group_id, userId: b.uid });
+      return { ok: true };
+    },
+    "/find-user": async (b) => {
+      const r = await runAction("find-user", { phoneNumber: b.phone });
+      return cloneJsonSafe(r);
+    },
+    "/lookup-phone": async (b) => {
+      const r = await runAction("lookup-phone", { phone: b.phone });
+      return cloneJsonSafe(r);
+    },
+    "/lookup-qr": async (b) => {
+      const r = await runAction("lookup-qr", { qr_data: b.qr_data });
+      return cloneJsonSafe(r);
+    },
+    "/qr-lookup-image": async (b) => {
+      const file = safePath(config, b.file_path, [".png"]);
+      if (!file) {
+        throw new HttpError(400, "file_path invalid or outside $BOOM_HOME (PNG only)");
+      }
+      needConnected();
+      let payload = null;
+      try {
+        const { PNG } = await import("pngjs");
+        const jsQR = (await import("jsqr")).default;
+        const png = PNG.sync.read(fs.readFileSync(file));
+        const code = jsQR(
+          new Uint8ClampedArray(png.data),
+          png.width,
+          png.height,
+        );
+        payload = code?.data ?? null;
+      } catch (e) {
+        throw new HttpError(502, `QR decode failed: ${String(e?.message ?? e).slice(0, 120)}`);
+      }
+      if (!payload) throw new HttpError(404, "no QR code found in image");
+      const uid = extractUidFromZaloLink(payload);
+      if (!uid) throw new HttpError(400, "QR payload is not a Zalo profile link");
+      const info = await runAction("get-user-info", { userId: uid });
+      return { uid, profile: cloneJsonSafe(info) };
+    },
+  };
+  compatPost["/qr-lookup"] = compatPost["/lookup-qr"];
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://127.0.0.1");
+      const pathname = url.pathname;
+      const actualPort = server.address()?.port ?? config.port;
+
+      // Host check on every request (anti DNS-rebinding).
+      const host = (req.headers.host || "").trim().toLowerCase();
+      if (host !== `127.0.0.1:${actualPort}` && host !== `localhost:${actualPort}`) {
+        errJson(res, "forbidden: unexpected Host header", 403);
+        return;
+      }
+
+      if (req.method === "GET") {
+        if (pathname === "/status") {
+          json(res, state.statusPayload(instanceId));
+          return;
+        }
+        if (pathname === "/qr") {
+          if (!state.qrAvailable()) {
+            errJson(res, "QR code not available or expired", 404);
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": "image/png",
+            "Content-Length": state.qrPng.length,
+            "Cache-Control": "no-store",
+          });
+          res.end(state.qrPng);
+          return;
+        }
+        if (pathname === "/messages") {
+          json(res, state.drainMessages());
+          return;
+        }
+        if (pathname === "/events") {
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
+          for (const ev of state.drainEvents()) {
+            res.write(`data: ${JSON.stringify(ev)}\n\n`);
+          }
+          state.sseClients.add(res);
+          const hb = setInterval(() => {
+            try {
+              res.write(":hb\n\n");
+            } catch {
+              clearInterval(hb);
+            }
+          }, 15_000);
+          req.on("close", () => {
+            clearInterval(hb);
+            state.sseClients.delete(res);
+          });
+          return;
+        }
+        if (pathname === "/actions") {
+          json(
+            res,
+            [...actions.values()].map((a) => ({ name: a.name, desc: a.desc })),
+          );
+          return;
+        }
+        if (pathname === "/group/members") {
+          needConnected();
+          const groupId = url.searchParams.get("group_id") || "";
+          if (!validId(groupId)) throw new HttpError(400, "group_id invalid");
+          const api = zalo.getApi();
+          const info = await api.getGroupInfo(groupId);
+          const g = info?.gridInfoMap?.[groupId] ?? {};
+          let ids = [];
+          if (Array.isArray(g.memVerList)) {
+            ids = g.memVerList.map((s) => String(s).split("_")[0]);
+          } else if (Array.isArray(g.memberIds)) {
+            ids = g.memberIds.map(String);
+          } else if (Array.isArray(g.currentMembers)) {
+            ids = g.currentMembers.map((m) => String(m.id ?? m.uid ?? ""));
+          }
+          ids = ids.filter(Boolean);
+          let profiles = {};
+          if (ids.length) {
+            const mp = await api.getGroupMembersInfo(ids, groupId);
+            profiles = mp?.changed_profiles ?? mp?.profiles ?? {};
+          }
+          const members = ids.map((uid) => {
+            const p = profiles[uid] ?? {};
+            return {
+              uid,
+              name: p.displayName || p.zaloName || p.username || "",
+              avatar: p.avatar || "",
+            };
+          });
+          json(res, members);
+          return;
+        }
+        if (pathname === "/user-info") {
+          needConnected();
+          const uid = url.searchParams.get("uid") || "";
+          if (!validId(uid)) throw new HttpError(400, "uid invalid");
+          const info = await runAction("get-user-info", { userId: uid });
+          json(res, cloneJsonSafe(info));
+          return;
+        }
+        errJson(res, "not found", 404);
+        return;
+      }
+
+      if (req.method === "POST") {
+        // Layered ingress auth: token -> content-type (Host already done).
+        const token = req.headers["x-bridge-token"] || "";
+        const expected = Buffer.from(bridgeToken);
+        const got = Buffer.from(String(token));
+        if (got.length !== expected.length || !timingSafeEqual(got, expected)) {
+          errJson(res, "unauthorized: missing or invalid X-Bridge-Token", 401);
+          return;
+        }
+        const ctype = (req.headers["content-type"] || "")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+        if (ctype !== "application/json") {
+          errJson(res, "unsupported media type: Content-Type must be application/json", 415);
+          return;
+        }
+        const body = await readJsonBody(req);
+
+        if (pathname === "/action") {
+          const name = String(body.action ?? "");
+          const params = { ...body };
+          delete params.action;
+          try {
+            const result = await runAction(name, params);
+            json(res, { ok: true, result: cloneJsonSafe(result ?? null) });
+          } catch (e) {
+            if (e instanceof HttpError) errJson(res, e.message, e.status);
+            else errJson(res, String(e?.message ?? e).slice(0, 300), 502);
+          }
+          return;
+        }
+        if (pathname === "/logout") {
+          await zalo.logout();
+          json(res, { ok: true });
+          return;
+        }
+        const handler = compatPost[pathname];
+        if (!handler) {
+          errJson(res, "not found", 404);
+          return;
+        }
+        try {
+          const out = await handler(body);
+          json(res, out);
+        } catch (e) {
+          if (e instanceof HttpError) errJson(res, e.message, e.status);
+          else {
+            log(`handler ${pathname} failed:`, String(e?.message ?? e));
+            errJson(res, "operation failed", 502);
+          }
+        }
+        return;
+      }
+
+      errJson(res, "method not allowed", 405);
+    } catch (e) {
+      if (e instanceof HttpError) errJson(res, e.message, e.status);
+      else {
+        log("request failed:", String(e?.message ?? e));
+        if (!res.headersSent) errJson(res, "internal error", 500);
+      }
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(config.port, "127.0.0.1", resolve);
+  });
+  const actualPort = server.address().port;
+  // The launcher captures exactly this line from stdout.
+  console.log(`BOOM_ZALO_BRIDGE_TOKEN=${bridgeToken}`);
+  log(`Zalo Node bridge listening on http://127.0.0.1:${actualPort}`);
+
+  if (config.autologin) {
+    zalo.start().catch((e) => {
+      log("login flow failed:", String(e?.message ?? e));
+      state.setStatus(
+        "error",
+        `login failed: ${String(e?.message ?? e).slice(0, 200)}`,
+      );
+    });
+  }
+
+  return { server, state, zalo, actions, config, instanceId, bridgeToken, port: actualPort };
+}
+
+const isMain =
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  startBridge().catch((e) => {
+    console.error("[zalo-node] fatal:", String(e?.message ?? e));
+    process.exit(1);
+  });
+}
