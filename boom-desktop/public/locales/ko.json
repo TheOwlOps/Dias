@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "아바타 선택",
-    "autoHint": "선택하지 않으면 봇 이름에서 자동 얼굴이 생성됩니다."
+    "autoHint": "선택 안 함 = 봇 ID로 자동 생성되는 모습.",
+    "shape": "모양",
+    "face": "얼굴",
+    "move": "움직임"
   },
   "templates": {
     "title": "스타터 봇",

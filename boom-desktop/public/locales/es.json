@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "Elegir avatar",
-    "autoHint": "Sin seleccionar = cara automática a partir del nombre del bot."
+    "autoHint": "Sin elegir = aspecto automático según el bot.",
+    "shape": "Forma",
+    "face": "Cara",
+    "move": "Movimiento"
   },
   "templates": {
     "title": "Bots iniciales",

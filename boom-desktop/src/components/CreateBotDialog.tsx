@@ -5,31 +5,27 @@ import type { Bot, BotDraft, BotTemplate } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import {
   BotAvatar,
-  BOT_AVATAR_VARIANTS,
+  BOT_AVATAR_COLORS,
   isAvatarVariant,
-  type BotAvatarVariant,
 } from "./BotAvatar";
 import { AvatarPicker } from "./AvatarPicker";
 
 /**
- * CreateBotDialog — Grok-style create flow (GROK_CLONE_SPEC.md):
- * large centered avatar preview, a row of color dots, the icon
- * picker, name / role / instructions fields, a "Suggestions"
- * grid of starter templates, and a full-width black pill submit.
+ * CreateBotDialog — Grok-style create flow: large centered clay
+ * avatar preview, the maker's colour dots, shape + face pickers,
+ * name / role / instructions fields, a "Suggestions" grid of starter
+ * templates, and a full-width black pill submit.
  *
  * Every selection writes through the existing create-bot API fields
- * (avatar_color / avatar_variant on BotDraft). Grok's dialog offers
- * colors + icons, not emojis, so this dialog sends no avatar_emoji —
- * the bot renders its picked icon glyph. Picking a suggestion fills
- * name / description / instructions and carries the template's tools
- * + skills into the draft, exactly like BotTemplatePicker creates them.
+ * (avatar_color / avatar_variant on BotDraft); the variant carries
+ * "<shape>.<face>". This dialog sends no avatar_emoji — the bot
+ * renders its clay look. Picking a suggestion fills name /
+ * description / instructions and carries the template's tools +
+ * skills into the draft, exactly like BotTemplatePicker creates them.
  */
 
-/** Grok's 12 creation-dialog colors, as observed in the video. */
-const GROK_COLORS = [
-  "#6b4a2f", "#e5484d", "#f76b15", "#ffb224", "#30a46c", "#12a594",
-  "#0091ff", "#2f7cf6", "#8e4ec6", "#d6409f", "#404040", "#b8b8b8",
-];
+/** The maker's default look: Circle + Neutral + Blue. */
+const DEFAULT_LOOK = "circle.neutral";
 
 export function CreateBotDialog({
   onCreated,
@@ -41,9 +37,9 @@ export function CreateBotDialog({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
-  const [avatarVariant, setAvatarVariant] = useState<BotAvatarVariant | null>(null);
-  // Grok's dialog opens with the blue disc selected.
-  const [avatarColor, setAvatarColor] = useState(GROK_COLORS[7]);
+  const [avatarVariant, setAvatarVariant] = useState<string | null>(DEFAULT_LOOK);
+  // The maker opens on the blue swatch.
+  const [avatarColor, setAvatarColor] = useState(BOT_AVATAR_COLORS[7]);
   const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<string | null>(null);
   const [templateExtras, setTemplateExtras] = useState<{
@@ -80,7 +76,7 @@ export function CreateBotDialog({
     setName(tpl.name);
     setDescription(tpl.description);
     setInstructions(tpl.system_prompt);
-    setAvatarVariant(isAvatarVariant(tpl.avatar_variant) ? tpl.avatar_variant : null);
+    setAvatarVariant(isAvatarVariant(tpl.avatar_variant) ? tpl.avatar_variant : DEFAULT_LOOK);
     if (/^#[0-9a-fA-F]{6}$/.test(tpl.avatar_color)) setAvatarColor(tpl.avatar_color);
     setTemplateExtras({
       allowed_tools: tpl.allowed_tools,
@@ -115,7 +111,7 @@ export function CreateBotDialog({
     }
   };
 
-  const previewVariant = avatarVariant ?? BOT_AVATAR_VARIANTS[0];
+  const previewVariant = avatarVariant ?? DEFAULT_LOOK;
   const fieldClass =
     "w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 text-[var(--text)] outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)] disabled:opacity-50";
 
@@ -163,7 +159,7 @@ export function CreateBotDialog({
 
         {/* Color dots */}
         <div className="mb-4 flex flex-wrap justify-center gap-2.5">
-          {GROK_COLORS.map((c) => (
+          {BOT_AVATAR_COLORS.map((c) => (
             <button
               key={c}
               type="button"
@@ -180,14 +176,12 @@ export function CreateBotDialog({
           ))}
         </div>
 
-        {/* Icon choices (shared picker) */}
-        <div className="mb-3 flex justify-center">
+        {/* Shape + face choices (shared picker) */}
+        <div className="mb-3">
           <AvatarPicker
             botId="new"
             value={avatarVariant}
-            onChange={(v) =>
-              setAvatarVariant(isAvatarVariant(v) ? v : null)
-            }
+            onChange={setAvatarVariant}
             size={34}
             color={avatarColor}
           />

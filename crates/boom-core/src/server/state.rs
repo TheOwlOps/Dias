@@ -323,10 +323,25 @@ pub struct Bot {
     pub is_active: bool,
 }
 
-/// The 12 blob avatar shapes, in the same order the frontend uses.
+/// Avatar shapes of the clay avatar system, in the same order the
+/// frontend uses, followed by legacy shape names from earlier avatar
+/// systems. Legacy names stay accepted so bots created before the
+/// clay system keep validating; the frontend maps them onto current
+/// shapes when rendering.
 pub const AVATAR_VARIANTS: &[&str] = &[
-    "flower", "blob", "hat", "amoeba", "squircle", "drop", "gem", "star",
-    "cloud", "oval", "wave", "puff",
+    "circle", "pebble", "squircle", "capsule", "triangle", "hexagon",
+    "cloud", "droplet",
+    "flower", "blob", "hat", "amoeba", "drop", "gem", "star", "oval",
+    "wave", "puff",
+];
+
+/// Avatar faces (white eye pairs) of the clay avatar system, in the
+/// same order the frontend uses. A variant is stored as `<shape>` or
+/// `<shape>.<face>`.
+pub const AVATAR_FACES: &[&str] = &[
+    "neutral", "attentive", "surprised", "excited", "happy", "laughing",
+    "angry", "sad", "scared", "suspicious", "confused", "curious",
+    "proud", "shy", "unimpressed", "sleepy",
 ];
 
 /// Normalize a user-supplied avatar color: `None`/empty → `None`;
@@ -357,11 +372,25 @@ pub fn normalize_avatar_color(raw: Option<&str>) -> Result<Option<String>, Strin
 pub fn normalize_avatar_variant(raw: Option<&str>) -> Result<Option<String>, String> {
     match raw.map(str::trim) {
         None | Some("") => Ok(None),
-        Some(v) if AVATAR_VARIANTS.contains(&v) => Ok(Some(v.to_string())),
-        Some(v) => Err(format!(
-            "unknown avatar_variant '{v}'; expected one of: {}",
-            AVATAR_VARIANTS.join(", ")
-        )),
+        Some(v) => {
+            let lower = v.to_lowercase();
+            let mut parts = lower.split('.');
+            let shape = parts.next().unwrap_or("");
+            let face = parts.next();
+            let extra = parts.next();
+            if extra.is_some()
+                || !AVATAR_VARIANTS.contains(&shape)
+                || face.is_some_and(|f| !AVATAR_FACES.contains(&f))
+            {
+                return Err(format!(
+                    "unknown avatar_variant '{v}'; expected '<shape>' or '<shape>.<face>' \
+                     with shape one of: {} and face one of: {}",
+                    AVATAR_VARIANTS.join(", "),
+                    AVATAR_FACES.join(", ")
+                ));
+            }
+            Ok(Some(lower))
+        }
     }
 }
 

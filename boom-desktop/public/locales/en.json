@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "Choose avatar",
-    "autoHint": "Unselected = auto face from bot name."
+    "autoHint": "Unselected = auto look from bot id.",
+    "shape": "Shape",
+    "face": "Face",
+    "move": "Move"
   },
   "templates": {
     "title": "Starter bots",

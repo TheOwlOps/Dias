@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "Avatar wählen",
-    "autoHint": "Nicht gewählt = automatisches Gesicht aus dem Bot-Namen."
+    "autoHint": "Nicht gewählt = Aussehen automatisch aus der Bot-ID.",
+    "shape": "Form",
+    "face": "Gesicht",
+    "move": "Bewegung"
   },
   "templates": {
     "title": "Starter-Bots",

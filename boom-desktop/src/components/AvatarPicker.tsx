@@ -1,67 +1,154 @@
-import { BotAvatar, BOT_AVATAR_VARIANTS, type BotAvatarVariant } from "./BotAvatar";
+import {
+  BotAvatar,
+  BOT_AVATAR_ANIMATIONS,
+  BOT_AVATAR_FACES,
+  BOT_AVATAR_SHAPES,
+  parseAvatarVariant,
+  resolveAvatarLook,
+  type BotAvatarAnimation,
+  type BotAvatarFace,
+  type BotAvatarShape,
+} from "./BotAvatar";
 import { useLanguage } from "../lib/language";
 
 /**
- * AvatarPicker — Grok-style icon chooser for bots.
+ * AvatarPicker — the avatar maker's Look (and Move) controls.
  *
- * The twelve icon choices (robot first), each previewed as a
- * BotAvatar disc on the currently chosen color; the selected one
- * gets a ring highlight. Clicking the selected icon again clears
- * back to "auto" (hash-derived). Used when editing a bot in BotPanel
- * (and anywhere a variant needs picking).
+ * Shape grid: the 8 clay silhouettes. Face grid: the 16 white
+ * eye-pairs. Every tile is a live BotAvatar preview in the bot's
+ * current colour, exactly like the studio's thumbnails. The stored
+ * value is the variant string "<shape>.<face>"; clicking the
+ * already-selected tile clears back to "auto" (look derived from
+ * the bot id). When `onPlayAnimation` is wired, a Move grid with
+ * all 15 of the maker's animations appears — tapping one plays it
+ * on the caller's large preview.
  */
 export function AvatarPicker({
   botId,
   value,
   onChange,
-  size = 44,
+  size = 40,
   color,
+  onPlayAnimation,
 }: {
-  /** Bot id (only used to seed the hash fallback; pass "new" when creating). */
   botId: string;
-  /** Currently selected variant, or null for "auto" (hash-derived). */
   value: string | null;
-  onChange(v: string | null): void;
+  onChange: (v: string | null) => void;
   size?: number;
-  /** Body color for the previews; undefined = per-bot hash color. */
   color?: string;
+  onPlayAnimation?: (a: BotAvatarAnimation) => void;
 }) {
   const { t } = useLanguage();
+  const explicit = parseAvatarVariant(value);
+  const shown = resolveAvatarLook(botId, value);
+
+  const pickShape = (shape: BotAvatarShape) => {
+    if (explicit && explicit.shape === shape) onChange(null);
+    else onChange(`${shape}.${shown.face}`);
+  };
+  const pickFace = (face: BotAvatarFace) => {
+    if (explicit && explicit.face === face) onChange(null);
+    else onChange(`${shown.shape}.${face}`);
+  };
+
+  const tileClass = (selected: boolean) =>
+    `flex items-center justify-center rounded-xl p-1 transition-colors ${
+      selected
+        ? "bg-[var(--surface-2)] ring-2 ring-[var(--accent)]"
+        : "hover:bg-[var(--surface-2)]"
+    }`;
+
   return (
-    <div
-      className="grid grid-cols-6 gap-2"
-      role="radiogroup"
-      aria-label={t("avatarPicker.label")}
-    >
-      {BOT_AVATAR_VARIANTS.map((v: BotAvatarVariant) => {
-        const selected = value === v;
-        return (
-          <button
-            key={v}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            title={v}
-            onClick={() => onChange(selected ? null : v)}
-            className={`flex items-center justify-center rounded-2xl bg-[var(--surface-2)] p-1.5 transition-transform hover:scale-110 ${
-              selected
-                ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]"
-                : "opacity-80 hover:opacity-100"
-            }`}
-          >
-            {/* Pass the variant explicitly so the preview shows exactly it. */}
-            <BotAvatar
-              botId={botId}
-              avatarVariant={v}
-              name={v}
-              size={size}
-              status="idle"
-              animated={false}
-              color={color}
-            />
-          </button>
-        );
-      })}
+    <div className="space-y-3">
+      <div>
+        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+          {t("avatarPicker.shape")}
+        </div>
+        <div className="grid grid-cols-4 gap-1.5" role="radiogroup" aria-label={t("avatarPicker.shape")}>
+          {BOT_AVATAR_SHAPES.map((shape) => (
+            <button
+              key={shape}
+              type="button"
+              role="radio"
+              aria-checked={explicit?.shape === shape}
+              aria-label={shape}
+              onClick={() => pickShape(shape)}
+              className={tileClass(explicit?.shape === shape)}
+            >
+              <BotAvatar
+                botId={botId}
+                avatarVariant={`${shape}.${shown.face}`}
+                name={shape}
+                size={size}
+                animated={false}
+                color={color}
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+          {t("avatarPicker.face")}
+        </div>
+        <div className="grid grid-cols-4 gap-1.5" role="radiogroup" aria-label={t("avatarPicker.face")}>
+          {BOT_AVATAR_FACES.map((face) => (
+            <button
+              key={face}
+              type="button"
+              role="radio"
+              aria-checked={explicit?.face === face}
+              aria-label={face}
+              onClick={() => pickFace(face)}
+              className={tileClass(explicit?.face === face)}
+            >
+              <BotAvatar
+                botId={botId}
+                avatarVariant={`${shown.shape}.${face}`}
+                name={face}
+                size={size}
+                animated={false}
+                color={color}
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {onPlayAnimation && (
+        <div>
+          <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+            {t("avatarPicker.move")}
+          </div>
+          <div className="grid grid-cols-5 gap-1.5">
+            {BOT_AVATAR_ANIMATIONS.map((a) => (
+              <button
+                key={a}
+                type="button"
+                onClick={() => onPlayAnimation(a)}
+                className="flex flex-col items-center gap-0.5 rounded-xl p-1 transition-colors hover:bg-[var(--surface-2)]"
+                aria-label={a}
+                title={a}
+              >
+                <BotAvatar
+                  botId={botId}
+                  avatarVariant={value}
+                  name={a}
+                  size={26}
+                  animated={false}
+                  color={color}
+                />
+                <span className="max-w-full truncate text-[9px] capitalize text-[var(--muted)]">
+                  {a}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <p className="text-[11px] text-[var(--muted)]">{t("avatarPicker.autoHint")}</p>
     </div>
   );
 }

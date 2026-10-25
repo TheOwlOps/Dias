@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "Choisir un avatar",
-    "autoHint": "Non sélectionné = visage automatique d'après le nom du bot."
+    "autoHint": "Non choisi = apparence auto selon le bot.",
+    "shape": "Forme",
+    "face": "Visage",
+    "move": "Mouvement"
   },
   "templates": {
     "title": "Bots de démarrage",

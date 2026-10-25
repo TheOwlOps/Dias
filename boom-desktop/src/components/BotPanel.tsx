@@ -13,7 +13,7 @@ import { useLanguage } from "../lib/language";
 import { formatSmartTime } from "../lib/formatTime";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatar, type BotAvatarAnimation } from "./BotAvatar";
 import { AvatarPicker } from "./AvatarPicker";
 import { BOT_AVATAR_COLORS, botColor } from "./BotAvatar";
 import "./BotPanel.css";
@@ -602,6 +602,18 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
   const [systemPrompt, setSystemPrompt] = useState(bot.system_prompt ?? "");
   const [avatarVariant, setAvatarVariant] = useState<string | null>(bot.avatar_variant ?? null);
   const [avatarColor, setAvatarColor] = useState<string | null>(bot.avatar_color ?? null);
+  // Move-grid previews: one-shots play on the hero avatar; "thinking"
+  // is a status, so it previews as a brief hero status override.
+  const [heroAnim, setHeroAnim] = useState<{ name: BotAvatarAnimation; nonce: number } | null>(null);
+  const [heroThinking, setHeroThinking] = useState(false);
+  const playHeroAnimation = (a: BotAvatarAnimation) => {
+    if (a === "thinking") {
+      setHeroThinking(true);
+      window.setTimeout(() => setHeroThinking(false), 2200);
+    } else if (a !== "idle") {
+      setHeroAnim({ name: a, nonce: Date.now() });
+    }
+  };
   const [providerId, setProviderId] = useState<string>(bot.provider_id ?? "");
   const [model, setModel] = useState<string>(bot.model ?? "");
   const [providers, setProviders] = useState<Array<{ id: string; name: string; models: string[]; saved_model?: string | null }>>([]);
@@ -680,8 +692,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
           name={bot.name}
           emoji={bot.avatar_emoji}
           size={76}
-          status="online"
+          status={heroThinking ? "thinking" : "online"}
           color={editing ? (avatarColor ?? undefined) : (bot.avatar_color ?? undefined)}
+          playAnimation={heroAnim?.name}
+          playNonce={heroAnim?.nonce}
         />
         {editing && (
           <div className="mt-3 w-full space-y-2">
@@ -719,6 +733,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
               onChange={setAvatarVariant}
               size={40}
               color={botColor(bot.id, avatarColor)}
+              onPlayAnimation={playHeroAnimation}
             />
             <div className="flex flex-wrap gap-2 pt-1">
               {BOT_AVATAR_COLORS.map((c) => (

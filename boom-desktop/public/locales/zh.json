@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "选择头像",
-    "autoHint": "不选 = 根据名称自动分配形象。"
+    "autoHint": "未选择 = 按机器人 ID 自动生成外观。",
+    "shape": "形状",
+    "face": "表情",
+    "move": "动作"
   },
   "templates": {
     "title": "预设机器人",

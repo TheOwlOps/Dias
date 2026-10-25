@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "アバターを選択",
-    "autoHint": "未選択 = ボット名から自動生成される顔。"
+    "autoHint": "未選択 = ボットIDから自動生成される見た目。",
+    "shape": "かたち",
+    "face": "顔",
+    "move": "動き"
   },
   "templates": {
     "title": "スターターボット",

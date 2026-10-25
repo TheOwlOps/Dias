@@ -861,7 +861,10 @@
   },
   "avatarPicker": {
     "label": "Chọn avatar",
-    "autoHint": "Bỏ chọn = tự chọn mặt theo tên bot."
+    "autoHint": "Bỏ chọn = tự chọn hình + mặt theo bot.",
+    "shape": "Hình dạng",
+    "face": "Khuôn mặt",
+    "move": "Chuyển động"
   },
   "templates": {
     "title": "Bot mẫu",
