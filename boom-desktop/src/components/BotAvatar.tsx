@@ -230,6 +230,19 @@ const STATUS_FX: Partial<Record<BotAvatarStatus, string>> = {
   blocked: "gw-fx-blocked",
 };
 
+/** Extra wrapper FX for Move-grid one-shots, while the shot state
+ *  is on the hero: bouncing gets a big springy bounce, laughing a
+ *  joyful jiggle, playful a rocking tilt; celebrate/excited reuse
+ *  the happy burst, humming the listening sway. */
+const SHOT_FX: Partial<Record<GrokBotState, string>> = {
+  bouncing: "gw-fx-bounce",
+  laughing: "gw-fx-laugh",
+  playful: "gw-fx-play",
+  celebrate: "gw-fx-happy",
+  excited: "gw-fx-happy",
+  humming: "gw-fx-listening",
+};
+
 const ZERO_GAZE = { x: 0, y: 0 };
 
 /** Eye colour that stays readable on the body colour: dark eyes on
@@ -375,7 +388,9 @@ export const BotAvatar = memo(function BotAvatar({
 
   const fxClass =
     animated && !previewState
-      ? (STATUS_FX[status] ?? (size >= 56 ? "gw-fx-breath" : undefined))
+      ? ((shot ? SHOT_FX[shot] : undefined) ??
+        STATUS_FX[status] ??
+        (size >= 56 ? "gw-fx-breath" : undefined))
       : undefined;
 
   return (

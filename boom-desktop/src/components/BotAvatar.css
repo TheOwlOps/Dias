@@ -20,11 +20,22 @@
   content: ""; position: absolute; pointer-events: none; opacity: 0; z-index: 0;
 }
 
-/* resting hero — a slow, calm breath */
+/* resting hero — a slow, calm breath + an occasional twinkle */
 .gw-fx-breath .gw-fx-body { transform-origin: 50% 88%; animation: gw-breath 3.8s ease-in-out infinite; }
+.gw-fx-breath::after {
+  top: -7%; right: -5%; width: 24%; height: 24%;
+  background: radial-gradient(circle, #ffffff 0 16%, color-mix(in srgb, var(--gw-ink) 65%, transparent) 32%, transparent 68%);
+  clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+  animation: gw-twinkle 5.6s ease-in-out infinite;
+}
 @keyframes gw-breath {
   0%, 100% { transform: scale(1, 1) translateY(0); }
   50% { transform: scale(1.022, 1.03) translateY(-0.6%); }
+}
+@keyframes gw-twinkle {
+  0%, 68%, 100% { opacity: 0; transform: scale(0.5) rotate(0deg); }
+  80% { opacity: 0.95; transform: scale(1) rotate(24deg); }
+  90% { opacity: 0.4; transform: scale(0.8) rotate(40deg); }
 }
 
 /* thinking — springy rock + rising thought dots + aura */
@@ -68,8 +79,9 @@
   inset: -17%;
   background:
     radial-gradient(circle at 50% 1.5%, var(--gw-ink) 0 4.5%, transparent 5.5%),
-    radial-gradient(circle at 50% 98.5%, color-mix(in srgb, var(--gw-ink) 55%, transparent) 0 3.5%, transparent 4.5%);
-  animation: gw-orbit 2.1s linear infinite;
+    radial-gradient(circle at 50% 98.5%, color-mix(in srgb, var(--gw-ink) 55%, transparent) 0 3.5%, transparent 4.5%),
+    radial-gradient(circle at 1.5% 50%, color-mix(in srgb, var(--gw-ink) 75%, transparent) 0 3%, transparent 4%);
+  animation: gw-orbit 2.4s linear infinite;
 }
 @keyframes gw-work-bounce {
   0%, 100% { transform: rotate(-2.2deg) translateY(0); }
@@ -80,12 +92,17 @@
 @keyframes gw-orbit { to { transform: rotate(360deg); } }
 
 /* speaking/streaming — multi-beat talk squash + twin sound ripples */
-.gw-fx-speaking .gw-fx-body { transform-origin: 50% 88%; animation: gw-talk 1.05s cubic-bezier(.34, 1.35, .64, 1) infinite; }
+.gw-fx-speaking .gw-fx-body { transform-origin: 50% 88%; animation: gw-talk 1.05s cubic-bezier(.34, 1.35, .64, 1) infinite, gw-speak-glow 1.05s ease-in-out infinite; }
 .gw-fx-speaking::before,
 .gw-fx-speaking::after {
   inset: 0; border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--gw-ink) 60%, transparent);
-  animation: gw-ripple 1.7s ease-out infinite;
+  animation: gw-ripple 1.9s ease-out infinite;
+}
+@keyframes gw-speak-glow {
+  0%, 100% { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--gw-ink) 18%, transparent)); }
+  38% { filter: drop-shadow(0 0 7px color-mix(in srgb, var(--gw-ink) 42%, transparent)); }
+  58% { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--gw-ink) 28%, transparent)); }
 }
 .gw-fx-speaking::after { animation-delay: 0.85s; }
 @keyframes gw-talk {
@@ -115,7 +132,10 @@
 }
 @keyframes gw-sway {
   0%, 100% { transform: rotate(-1.8deg) translateY(0); }
-  50% { transform: rotate(1.8deg) translateY(-1.6%); }
+  28% { transform: rotate(1.4deg) translateY(-1.4%); }
+  44% { transform: rotate(0.6deg) translateY(1.6%); }
+  58% { transform: rotate(-0.4deg) translateY(1.8%); }
+  76% { transform: rotate(-1.4deg) translateY(-0.6%); }
 }
 
 /* happy — big springy hop + ring-and-dots burst (turn just landed) */
@@ -152,20 +172,30 @@
   100% { opacity: 0; transform: scale(1.12) rotate(24deg); }
 }
 
-/* waiting — calm bob + slow aura */
-.gw-fx-waiting .gw-fx-body { transform-origin: 50% 88%; animation: gw-bob 3.2s ease-in-out infinite; }
+/* waiting — a slow pendulum sway + calm aura */
+.gw-fx-waiting .gw-fx-body { transform-origin: 50% 12%; animation: gw-pendulum 3.4s ease-in-out infinite; }
 .gw-fx-waiting::after {
   inset: -24%; border-radius: 50%;
   background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 24%, transparent) 0%, color-mix(in srgb, var(--gw-ink) 8%, transparent) 46%, transparent 70%);
   animation: gw-aura 3.2s ease-in-out infinite;
 }
-@keyframes gw-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-2.4%); }
+@keyframes gw-pendulum {
+  0%, 100% { transform: rotate(-2.6deg) translateY(0); }
+  50% { transform: rotate(2.6deg) translateY(-1%); }
 }
 
-/* blocked — a short double-shake, then still, on a slow loop + red aura */
+/* blocked — a short double-shake, then still, on a slow loop + red aura + ring pulse */
 .gw-fx-blocked .gw-fx-body { animation: gw-shake 2.6s ease-in-out infinite; }
+.gw-fx-blocked::before {
+  inset: -3%; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--status-recording) 70%, transparent);
+  animation: gw-blocked-ring 2.2s ease-in-out infinite;
+}
+@keyframes gw-blocked-ring {
+  0%, 100% { opacity: 0; transform: scale(0.96); }
+  45% { opacity: 0.85; transform: scale(1.05); }
+  60% { opacity: 0.5; transform: scale(1.07); }
+}
 .gw-fx-blocked::after {
   inset: -24%; border-radius: 50%;
   background: radial-gradient(circle, color-mix(in srgb, var(--status-recording) 26%, transparent) 0%, transparent 68%);
@@ -177,6 +207,44 @@
   8% { transform: translateX(4.5%); }
   12% { transform: translateX(-3%); }
   16% { transform: translateX(2%); }
+}
+
+/* -- Move-grid one-shot FX (heroes, while a shot state plays) --------- */
+
+/* bouncing — big springy hops with squash landings */
+.gw-fx-bounce .gw-fx-body { transform-origin: 50% 92%; animation: gw-bounce-big 0.92s cubic-bezier(.34, 1.3, .64, 1) infinite; }
+.gw-fx-bounce::after {
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 26%, transparent) 0%, transparent 68%);
+  animation: gw-aura 0.92s ease-in-out infinite;
+}
+@keyframes gw-bounce-big {
+  0%, 100% { transform: translateY(0) scale(1.06, 0.92); }
+  22% { transform: translateY(-19%) scale(0.95, 1.06); }
+  45% { transform: translateY(-22%) scale(1, 1); }
+  68% { transform: translateY(0) scale(1.07, 0.91); }
+  84% { transform: translateY(-7%) scale(0.98, 1.02); }
+}
+
+/* laughing — a joyful jiggle, quick little shakes with a bob */
+.gw-fx-laugh .gw-fx-body { transform-origin: 50% 85%; animation: gw-laugh-jiggle 0.55s ease-in-out infinite; }
+.gw-fx-laugh::after {
+  inset: -24%; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gw-ink) 28%, transparent) 0%, transparent 68%);
+  animation: gw-aura 1.1s ease-in-out infinite;
+}
+@keyframes gw-laugh-jiggle {
+  0%, 100% { transform: rotate(-2.6deg) translateY(0); }
+  25% { transform: rotate(2.4deg) translateY(-3.4%); }
+  50% { transform: rotate(-2deg) translateY(-1%); }
+  75% { transform: rotate(2.6deg) translateY(-3%); }
+}
+
+/* playful — a rocking-horse tilt, side to side with a dip */
+.gw-fx-play .gw-fx-body { transform-origin: 50% 88%; animation: gw-play-rock 1.5s ease-in-out infinite; }
+@keyframes gw-play-rock {
+  0%, 100% { transform: rotate(-5deg) translateY(0); }
+  50% { transform: rotate(5deg) translateY(-2.6%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
