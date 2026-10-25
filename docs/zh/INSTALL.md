@@ -54,9 +54,9 @@ cd boom-mobile/android
 仅 Zalo 个人号需要。App **首次使用自动下载**预构建二进制——或手动构建：
 
 ```bash
-cd channels/zalo-personal
-pip install -r requirements.txt
-pyinstaller bridge.spec   # → dist/
+cd channels/zalo-node
+npm install
+npm run build:sea   # → dist/
 ```
 
 ---

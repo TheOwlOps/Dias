@@ -22,10 +22,10 @@ const STATUS_POLL_MS = 3_000;
  * Talks directly to the separate Zalo bridge process over HTTP — not through
  * the Rust backend. The Rust backend can auto-start / stop that process
  * (`start_zalo_bridge` command): on first use it lazy-downloads the
- * standalone `zalo-bridge` binary (~30MB, one time, no Python needed) from
- * the `zalo-bridge-v1` GitHub release into `$BOOM_HOME/bin/`, verifies its
- * SHA256, and reuses it afterwards. The bridge restores its saved session
- * so a relaunch skips the QR scan.
+ * standalone `zalo-node-bridge` binary (one time, no Node needed) from
+ * the `zalo-node-bridge-v1` GitHub release into `$BOOM_HOME/bin/`,
+ * verifies its SHA256, and reuses it afterwards. The bridge restores
+ * its saved session so a relaunch skips the QR scan.
  */
 export default function ZaloPersonalConnect({
   onConnected,
@@ -241,7 +241,7 @@ export default function ZaloPersonalConnect({
           {t("zalo.manualRun")}
         </p>
         <code className="block rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 font-mono text-[11px] text-[var(--text)]">
-          python channels/zalo-personal/bridge.py
+          node channels/zalo-node/server.js
         </code>
         <p className="text-[11px] text-[var(--muted)]">
           {t("zalo.unofficialWarning")}

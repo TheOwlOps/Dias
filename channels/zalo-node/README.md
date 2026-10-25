@@ -1,10 +1,9 @@
 # Boom Zalo Node bridge (zca-js)
 
 A Zalo **Personal** channel bridge for Boom, written in Node on top of
-the unofficial [`zca-js`](https://zca-js.tdung.com/) library. It is a
-**drop-in replacement** for the Python bridge in
-`channels/zalo-personal/` — same HTTP contract, same port, same
-security model — and adds the full action surface popularised by
+the unofficial [`zca-js`](https://zca-js.tdung.com/) library. It
+replaced Boom's former Python bridge, keeping the same HTTP contract,
+same port, and same security model, and adds the full action surface popularised by
 [monas-team/zaloclaw](https://github.com/monas-team/zaloclaw) (MIT;
 this bridge is an independent implementation against the public
 zca-js API, organised after zaloclaw's published action reference).
@@ -26,11 +25,13 @@ The desktop app keeps working unchanged: it already speaks this HTTP
 contract via `boom-desktop/src/lib/zaloPersonal.ts` and adopts any
 bridge whose `instance_id` matches `$BOOM_HOME/.zalo_bridge_id`.
 
-**Not yet wired:** the Tauri launcher still downloads/starts the
-Python bridge binary (`zalo-bridge-v1` release asset). Pointing the
-launcher at this Node bridge (or bundling it as a sidecar) is the
-follow-up step; until then, run it manually as below — the desktop
-will adopt it on port 17890 like any other bridge instance.
+**Wired into the desktop:** the Tauri launcher lazy-downloads the
+standalone build of this bridge (Node SEA single executable, see
+`scripts/build-sea.mjs`) from the `zalo-node-bridge-v1` GitHub release
+into `$BOOM_HOME/bin/zalo-node-bridge`, verifies its SHA256, and starts
+it on demand. Dev checkouts fall back to `node channels/zalo-node/server.js`.
+You can also run it manually as below — the desktop will adopt it on
+port 17890 like any other bridge instance.
 
 ## Run
 
@@ -39,6 +40,18 @@ cd channels/zalo-node
 npm install
 BOOM_HOME=~/.boom node server.js
 ```
+
+## Packaging (standalone binary)
+
+```bash
+npm run build:sea   # → dist/zalo-node-bridge-<platform>-<arch>
+```
+
+Bundles the bridge into a single Node SEA executable (no Node, no
+node_modules on the target machine). `.github/workflows/zalo-bridge.yml`
+builds the per-OS binaries and publishes them to the
+`zalo-node-bridge-v1` release, which is where the desktop app
+lazy-downloads from.
 
 On first boot there are no saved credentials, so the bridge starts a
 QR login: open `http://127.0.0.1:17890/qr` and scan it with the Zalo

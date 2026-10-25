@@ -47,7 +47,6 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../../channels/zalo-personal/bridge.py": "zalo-personal/bridge.py",
       "../../tools/browser-sidecar": "browser-sidecar"
     },
     "targets": "all",

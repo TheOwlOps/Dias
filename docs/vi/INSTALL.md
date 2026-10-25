@@ -54,9 +54,9 @@ Cần Android SDK + JDK 17.
 Chỉ cần nếu dùng tài khoản Zalo cá nhân. App **tự tải** binary có sẵn khi dùng lần đầu — hoặc build tay:
 
 ```bash
-cd channels/zalo-personal
-pip install -r requirements.txt
-pyinstaller bridge.spec   # → dist/
+cd channels/zalo-node
+npm install
+npm run build:sea   # → dist/
 ```
 
 ---

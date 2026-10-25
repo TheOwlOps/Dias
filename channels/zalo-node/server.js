@@ -1,8 +1,8 @@
 // Boom Zalo Node bridge — HTTP server.
 //
-// Drop-in replacement for channels/zalo-personal/bridge.py (Python):
-// the Boom desktop (lib/zaloPersonal.ts + the Tauri launcher) talks
-// to this exact contract, so the frontend needs no changes:
+// This bridge (Node + zca-js) replaced the old Python bridge; the Boom
+// desktop (lib/zaloPersonal.ts + the Tauri launcher) talks to this
+// exact contract, so the frontend needs no changes:
 //
 //   GET  /status            -> {status, error, qr_available, reactions,
 //                              instance_id, bridge, account}
@@ -18,7 +18,7 @@
 //   POST /action            -> {action, ...params} generic dispatcher
 //   POST /logout            -> drop the saved Zalo session
 //
-// Security (mirrors the Python bridge exactly):
+// Security:
 //   * binds 127.0.0.1 only;
 //   * every request's Host header must be this bridge's own loopback
 //     address (anti DNS-rebinding);
@@ -30,6 +30,7 @@
 //   * request bodies capped; message content never logged.
 
 import http from "node:http";
+import { isSea } from "node:sea";
 import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -456,9 +457,15 @@ export async function startBridge(overrides = {}) {
   return { server, state, zalo, actions, config, instanceId, bridgeToken, port: actualPort };
 }
 
+// Auto-start only when run as the main entry: either directly
+// (`node server.js`) or as a Node SEA single executable (the shipped
+// form — there argv[1] is the executable itself, so the import.meta
+// check cannot match; `isSea()` covers that case). Importing this
+// module (tests) never auto-starts.
 const isMain =
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+  isSea() ||
+  (process.argv[1] &&
+    import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href);
 if (isMain) {
   startBridge().catch((e) => {
     console.error("[zalo-node] fatal:", String(e?.message ?? e));

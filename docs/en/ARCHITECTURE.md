@@ -29,7 +29,7 @@ Boom/
 │           ├── proxy/        # Logging / retry / rate-limit wrapper
 │           └── wiring.rs     # Dependency injection: builds the harness
 ├── channels/
-│   └── zalo-personal/        # Python bridge (lazy-downloaded binary)
+│   └── zalo-node/            # Node bridge (lazy-downloaded binary)
 ├── skills/                   # Agent skills (markdown playbooks)
 └── docs/                     # ← you are here (vi / en / zh)
 ```
@@ -69,7 +69,7 @@ Real API implementations behind a `ChannelAdapter` trait:
 - **Discord** — verify/send/poll (Message Content Intent required)
 - **Messenger** — Graph API + Facebook OAuth login flow
 - **Slack / WhatsApp / LINE / Zalo OA** — real verify + send; webhooks for inbound
-- **Zalo Personal** — separate Python bridge (`channels/zalo-personal/`), QR login, auto-start, lazy-downloaded PyInstaller binary (~16–37 MB)
+- **Zalo Personal** — separate Node bridge (`channels/zalo-node/`, zca-js), QR login, auto-start, lazy-downloaded Node SEA binary
 
 Channel tokens live in `$BOOM_HOME/channels/<id>.json` (0600).
 
@@ -160,6 +160,6 @@ SQLite (`$BOOM_HOME/boom.db`), all secrets 0600:
 |----------|----------|--------|
 | Desktop | `.github/workflows/desktop.yml` (Tauri) | `.msi` / `.dmg` / `.AppImage` + updater sigs |
 | Android | `.github/workflows/mobile.yml` (Gradle) | `boom-android-debug.apk` |
-| Zalo bridge | `.github/workflows/zalo-bridge.yml` (PyInstaller) | per-OS binary on `zalo-bridge-v1` release |
+| Zalo bridge | `.github/workflows/zalo-bridge.yml` (Node SEA) | per-OS binary on `zalo-node-bridge-v1` release |
 
 Auto-update: Tauri updater with signed `latest.json`.

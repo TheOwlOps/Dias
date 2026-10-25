@@ -67,16 +67,15 @@ Native Android UI; backend integration lands in a later milestone.
 
 ---
 
-## 🌉 Zalo Personal Bridge — `channels/zalo-personal` (Python)
+## 🌉 Zalo Personal Bridge — `channels/zalo-node` (Node)
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| `zalo-api` / `zlapi` | 2.1.0 | Unofficial Zalo personal API |
-| `pyzbar` | 0.1.9 (pinned) | QR-code scanning for login |
-| `Pillow` | 13.0.0 (pinned) | Image handling |
-| [PyInstaller](https://pyinstaller.org) | — | Standalone binary per OS |
+| `zca-js` | ^2.0.0 | Unofficial Zalo personal API |
+| `qrcode` / `pngjs` / `jsqr` | — | QR login + QR lookup |
+| Node SEA | — | Standalone binary per OS (single executable) |
 
-Shipped as a **lazy-downloaded binary** (~16–37 MB) from the `zalo-bridge-v1` GitHub release — the desktop installer stays lean. Speaks to the Rust core over `127.0.0.1:17890` (per-boot auth token).
+Shipped as a **lazy-downloaded binary** from the `zalo-node-bridge-v1` GitHub release — the desktop installer stays lean. Speaks to the Rust core over `127.0.0.1:17890` (per-boot auth token).
 
 ---
 

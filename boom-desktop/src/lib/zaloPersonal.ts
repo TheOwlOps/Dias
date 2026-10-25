@@ -1,8 +1,8 @@
 /**
  * Zalo Personal bridge client.
  *
- * The Zalo Personal bridge is a separate minimal Python process
- * (`channels/zalo-personal/bridge.py`) running at 127.0.0.1:PORT
+ * The Zalo Personal bridge is a separate minimal Node process
+ * (`channels/zalo-node/`, zca-js) running at 127.0.0.1:PORT
  * (default 17890). It is NOT part of the Rust backend — it speaks the
  * unofficial Zalo personal API via QR login.
  *

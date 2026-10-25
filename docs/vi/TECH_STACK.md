@@ -67,16 +67,15 @@ App Android native; tích hợp backend ở milestone sau.
 
 ---
 
-## 🌉 Bridge Zalo Personal — `channels/zalo-personal` (Python)
+## 🌉 Bridge Zalo Personal — `channels/zalo-node` (Node)
 
 | Package | Phiên bản | Để làm gì |
 |---------|-----------|-----------|
-| `zalo-api` / `zlapi` | 2.1.0 | API Zalo cá nhân (không chính thức) |
-| `pyzbar` | 0.1.9 (ghim) | Quét QR đăng nhập |
-| `Pillow` | 13.0.0 (ghim) | Xử lý ảnh |
-| [PyInstaller](https://pyinstaller.org) | — | Đóng binary độc lập theo OS |
+| `zca-js` | ^2.0.0 | API Zalo cá nhân (không chính thức) |
+| `qrcode` / `pngjs` / `jsqr` | — | QR đăng nhập + tra QR |
+| Node SEA | — | Đóng binary độc lập theo OS (single executable) |
 
-Phân phối dạng **binary tải tự động** (~16–37 MB) từ GitHub release `zalo-bridge-v1` — bộ cài desktop vẫn nhẹ. Nói chuyện với Rust core qua `127.0.0.1:17890` (token auth theo mỗi lần khởi động).
+Phân phối dạng **binary tải tự động** từ GitHub release `zalo-node-bridge-v1` — bộ cài desktop vẫn nhẹ. Nói chuyện với Rust core qua `127.0.0.1:17890` (token auth theo mỗi lần khởi động).
 
 ---
 

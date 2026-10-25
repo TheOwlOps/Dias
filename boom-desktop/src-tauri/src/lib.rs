@@ -413,44 +413,46 @@ fn get_backend_error(stderr: State<StderrBuffer>) -> String {
 //
 // The Zalo Personal bridge is a *separate* minimal process speaking the
 // unofficial Zalo personal API via QR login. It ships as a standalone
-// PyInstaller binary (`zalo-bridge` / `zalo-bridge.exe`) published on the
-// `zalo-bridge-v1` GitHub release — the desktop installers do NOT bundle
-// it, so they stay the same size. On first use (explicit user action via
-// the `start_zalo_bridge` command) the backend downloads the matching
-// binary into `$BOOM_HOME/bin/`, verifies its SHA256, and reuses it
-// afterwards. Dev checkouts and platforms without a published binary fall
-// back to `python channels/zalo-personal/bridge.py`.
+// Node SEA binary (`zalo-node-bridge` / `zalo-node-bridge.exe` — the
+// zca-js bridge in `channels/zalo-node/`, bundled into a single
+// executable) published on the `zalo-node-bridge-v1` GitHub release —
+// the desktop installers do NOT bundle it, so they stay the same size.
+// On first use (explicit user action via the `start_zalo_bridge`
+// command) the backend downloads the matching binary into
+// `$BOOM_HOME/bin/`, verifies its SHA256, and reuses it afterwards.
+// Dev checkouts and platforms without a published binary fall back to
+// `node channels/zalo-node/server.js`.
 //
 // It is optional: the app must keep working when the download fails and
-// no Python exists, so every failure here is a logged warning, never a
+// no Node exists, so every failure here is a logged warning, never a
 // crash.
 //
 // Session persistence lives inside the bridge itself
-// (`$BOOM_HOME/zalo_personal/session.json`, mode 0600): a relaunch reuses
-// the saved cookies and skips the QR scan.
+// (`$BOOM_HOME/zalo_personal/credentials.json`, mode 0600): a relaunch
+// reuses the saved credentials and skips the QR scan.
 // ---------------------------------------------------------------------------
 
 /// GitHub release tag hosting the prebuilt Zalo bridge binaries.
 /// Separate from the desktop installer releases.
-const ZALO_BRIDGE_RELEASE_TAG: &str = "zalo-bridge-v1";
+const ZALO_BRIDGE_RELEASE_TAG: &str = "zalo-node-bridge-v1";
 
 /// Prebuilt binary asset name for this platform, matching the
 /// `zalo-bridge.yml` workflow matrix. Platforms without a published asset
 /// (Intel macOS, Linux ARM) intentionally 404 so the caller falls back to
-/// `python bridge.py`.
+/// `node server.js`.
 fn zalo_bridge_asset_name() -> &'static str {
     if cfg!(target_os = "windows") {
-        "zalo-bridge-windows-x86_64.exe"
+        "zalo-node-bridge-windows-x86_64.exe"
     } else if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") {
-            "zalo-bridge-macos-arm64"
+            "zalo-node-bridge-macos-arm64"
         } else {
-            "zalo-bridge-macos-x86_64"
+            "zalo-node-bridge-macos-x86_64"
         }
     } else if cfg!(target_arch = "aarch64") {
-        "zalo-bridge-linux-aarch64"
+        "zalo-node-bridge-linux-aarch64"
     } else {
-        "zalo-bridge-linux-x86_64"
+        "zalo-node-bridge-linux-x86_64"
     }
 }
 
@@ -465,15 +467,15 @@ fn boom_home_dir() -> std::path::PathBuf {
 /// Install location of the lazy-downloaded bridge binary.
 fn zalo_bridge_bin_path() -> std::path::PathBuf {
     let exe = if cfg!(target_os = "windows") {
-        "zalo-bridge.exe"
+        "zalo-node-bridge.exe"
     } else {
-        "zalo-bridge"
+        "zalo-node-bridge"
     };
     boom_home_dir().join("bin").join(exe)
 }
 
 /// Download the prebuilt bridge binary for this platform from the
-/// `zalo-bridge-v1` GitHub release into `dest` (`$BOOM_HOME/bin/`), verifying
+/// `zalo-node-bridge-v1` GitHub release into `dest` (`$BOOM_HOME/bin/`), verifying
 /// its SHA256 against the published `<asset>.sha256` file. The download is
 /// streamed to `<dest>.part`, hash-checked, then atomically renamed.
 ///
@@ -587,7 +589,7 @@ async fn download_zalo_bridge_binary(
 }
 
 /// Ensure the standalone bridge binary exists in `$BOOM_HOME/bin/`,
-/// downloading it from the `zalo-bridge-v1` release on first use.
+/// downloading it from the `zalo-node-bridge-v1` release on first use.
 /// Emits `zalo-bridge-download` progress events. Returns the binary path.
 async fn ensure_zalo_bridge_binary(
     app: &tauri::AppHandle,
@@ -628,14 +630,18 @@ fn zalo_bridge_port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&zalo_bridge_addr(port), Duration::from_millis(300)).is_ok()
 }
 
-/// Locate `bridge.py`. Search order:
+/// Locate the bridge's `server.js`. Search order:
 /// 1. Dev repo checkout: walk up from the executable directory looking for
-///    `channels/zalo-personal/bridge.py`.
-/// 2. Bundled resource (packaged app): `<resource_dir>/zalo-personal/bridge.py`
-///    (tauri.conf.json maps `channels/zalo-personal/bridge.py` there).
-/// 3. Next to the executable: `<exe_dir>/zalo-personal/bridge.py`.
-fn find_zalo_bridge_script(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
-    const REL: &str = "channels/zalo-personal/bridge.py";
+///    `channels/zalo-node/server.js` (its `node_modules/` must be installed
+///    — `npm install` in that directory).
+/// 2. Next to the executable: `<exe_dir>/zalo-node/server.js` (manual
+///    installs that ship the script + node_modules alongside).
+///
+/// Packaged apps do not bundle the script: they use the downloaded SEA
+/// binary (see `ensure_zalo_bridge_binary`). This fallback exists for dev
+/// checkouts and platforms without a published binary.
+fn find_zalo_bridge_script(_app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    const REL: &str = "channels/zalo-node/server.js";
     // 1. Dev: walk up from the executable directory (covers both
     // `cargo run` in src-tauri and a dev-built bundle).
     if let Ok(mut dir) = std::env::current_exe() {
@@ -650,19 +656,10 @@ fn find_zalo_bridge_script(app: &tauri::AppHandle) -> Option<std::path::PathBuf>
             }
         }
     }
-    // 2. Bundled resource (packaged app).
-    if let Ok(res_dir) = app.path().resource_dir() {
-        for sub in ["zalo-personal/bridge.py", "resources/zalo-personal/bridge.py"] {
-            let candidate = res_dir.join(sub);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    // 3. Next to the executable (manual installs).
+    // 2. Next to the executable (manual installs).
     if let Ok(mut dir) = std::env::current_exe() {
         dir.pop();
-        let candidate = dir.join("zalo-personal/bridge.py");
+        let candidate = dir.join("zalo-node/server.js");
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -670,10 +667,10 @@ fn find_zalo_bridge_script(app: &tauri::AppHandle) -> Option<std::path::PathBuf>
     None
 }
 
-/// Pick a Python interpreter: `python3` first, then `python`.
-/// Returns `None` when neither is on PATH — the bridge is then skipped.
-fn find_python() -> Option<String> {
-    for name in ["python3", "python"] {
+/// Pick a Node.js runtime for the script fallback.
+/// Returns `None` when `node` is not on PATH — the bridge is then skipped.
+fn find_node() -> Option<String> {
+    for name in ["node"] {
         let ok = std::process::Command::new(name)
             .arg("--version")
             .stdout(std::process::Stdio::null())
@@ -718,7 +715,7 @@ fn zalo_bridge_child_alive(state: &State<ZaloBridgeProcess>) -> bool {
     alive
 }
 
-/// Spawn the bridge program (standalone binary, or `python bridge.py`) and
+/// Spawn the bridge program (standalone binary, or `node server.js`) and
 /// track the child. The caller must have checked the port / existing child.
 fn spawn_bridge_child(
     state: &State<ZaloBridgeProcess>,
@@ -788,8 +785,8 @@ fn spawn_bridge_child(
 /// Spawn the bridge if it is not already running. Idempotent: a live tracked
 /// child or an already-listening port is reused.
 ///
-/// Prefers the downloaded standalone binary (`$BOOM_HOME/bin/zalo-bridge`);
-/// falls back to `python bridge.py` (dev checkouts / platforms without a
+/// Prefers the downloaded standalone binary (`$BOOM_HOME/bin/zalo-node-bridge`);
+/// falls back to `node server.js` (dev checkouts / platforms without a
 /// published binary). Never downloads here — auto-start must not surprise
 /// the user with a ~30MB download; downloading happens only in the
 /// `start_zalo_bridge` command (explicit user action).
@@ -829,24 +826,24 @@ fn spawn_zalo_bridge(
         ));
     }
 
-    // 2. Python fallback.
+    // 2. Node script fallback.
     let script = find_zalo_bridge_script(app).ok_or_else(|| {
-        "bridge.py not found (looked in dev repo path, bundled resources, and next to the executable)".to_string()
+        "server.js not found (looked in dev repo path and next to the executable)".to_string()
     })?;
-    let python = find_python()
-        .ok_or_else(|| "no Python interpreter on PATH (tried python3, python)".to_string())?;
-    spawn_bridge_child(state, std::path::Path::new(&python), &[script.as_path()])?;
+    let node = find_node()
+        .ok_or_else(|| "no Node.js runtime on PATH (tried node)".to_string())?;
+    spawn_bridge_child(state, std::path::Path::new(&node), &[script.as_path()])?;
     Ok(format!(
         "zalo bridge starting on 127.0.0.1:{} ({} {})",
         port,
-        python,
+        node,
         script.display()
     ))
 }
 
 /// Background task for the `start_zalo_bridge` command: ensure the
 /// standalone binary (downloading it on first use, with progress events),
-/// spawn it, or fall back to `python bridge.py`.
+/// spawn it, or fall back to `node server.js`.
 /// Emits a final `zalo-bridge-download` {phase: done|error} event.
 async fn ensure_and_spawn_zalo_bridge(app: tauri::AppHandle) {
     let state: State<ZaloBridgeProcess> = app.state();
@@ -882,18 +879,18 @@ async fn ensure_and_spawn_zalo_bridge(app: tauri::AppHandle) {
             }
         },
         Err(e) => {
-            // 2. Python fallback (offline, or platform without a binary).
-            log::warn!("[zalo-bridge] binary unavailable ({}); python fallback", e);
+            // 2. Node script fallback (offline, or platform without a binary).
+            log::warn!("[zalo-bridge] binary unavailable ({}); node fallback", e);
             match spawn_zalo_bridge(&app, &state) {
                 Ok(msg) => {
-                    log::info!("[zalo-bridge] python fallback: {}", msg);
+                    log::info!("[zalo-bridge] node fallback: {}", msg);
                     let _ = app.emit(
                         "zalo-bridge-download",
                         serde_json::json!({ "phase": "done" }),
                     );
                 }
                 Err(e2) => {
-                    log::warn!("[zalo-bridge] python fallback failed: {}", e2);
+                    log::warn!("[zalo-bridge] node fallback failed: {}", e2);
                     let _ = app.emit(
                         "zalo-bridge-download",
                         serde_json::json!({
@@ -949,11 +946,12 @@ fn zalo_bridge_status(state: State<ZaloBridgeProcess>) -> String {
 }
 
 /// Start the Zalo bridge (no-op if already running).
-/// On first use this downloads the standalone binary (~30MB) from the
-/// `zalo-bridge-v1` GitHub release — with `zalo-bridge-download` progress
-/// events for the UI — verifies its SHA256, and reuses the cached
-/// `$BOOM_HOME/bin/` copy afterwards. Falls back to `python bridge.py`
-/// when the download fails. Returns immediately; never throws.
+/// On first use this downloads the standalone binary from the
+/// `zalo-node-bridge-v1` GitHub release — with `zalo-bridge-download`
+/// progress events for the UI — verifies its SHA256, and reuses the
+/// cached `$BOOM_HOME/bin/` copy afterwards. Falls back to
+/// `node server.js` when the download fails. Returns immediately;
+/// never throws.
 #[tauri::command]
 fn start_zalo_bridge(app: tauri::AppHandle, state: State<ZaloBridgeProcess>) -> String {
     let port = zalo_bridge_port();
@@ -1148,9 +1146,9 @@ pub fn run() {
             }
             // Auto-start the Zalo Personal bridge on launch (best effort, no
             // download here): prefers the previously downloaded standalone
-            // binary, else `python bridge.py`. The bridge restores its saved
+            // binary, else `node server.js`. The bridge restores its saved
             // session and skips the QR scan on relaunch. A missing binary
-            // and missing Python only log a warning — the app window must
+            // and missing Node only log a warning — the app window must
             // still open.
             let zstate: State<ZaloBridgeProcess> = app.state();
             match spawn_zalo_bridge(app.handle(), &zstate) {

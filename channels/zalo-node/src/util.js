@@ -1,10 +1,9 @@
 // Shared helpers for the Boom Zalo Node bridge.
 //
-// Everything here is dependency-free. Conventions mirror the Python
-// bridge (channels/zalo-personal/bridge.py) so the two bridges honour
-// the same security contract: loopback only, per-boot token, session
-// files mode 0600, file paths confined to $BOOM_HOME, capped inputs,
-// and message content is never logged (ids/types only).
+// Everything here is dependency-free. Security contract: loopback
+// only, per-boot token, session files mode 0600, file paths confined
+// to $BOOM_HOME, capped inputs, and message content is never logged
+// (ids/types only).
 
 import fs from "node:fs";
 import path from "node:path";

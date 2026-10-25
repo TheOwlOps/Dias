@@ -29,7 +29,7 @@ Boom/
 │           ├── proxy/        # 日志 / 重试 / 限流包装器
 │           └── wiring.rs     # 依赖注入：组装 harness
 ├── channels/
-│   └── zalo-personal/        # Python 桥接（自动下载二进制）
+│   └── zalo-node/            # Node 桥接（自动下载二进制）
 ├── skills/                   # Agent 技能（markdown playbook）
 └── docs/                     # ← 你在这里（vi / en / zh）
 ```
@@ -69,7 +69,7 @@ flowchart TB
 - **Discord** —— 校验/发送/轮询（需开启 Message Content Intent）
 - **Messenger** —— Graph API + 内置 Facebook OAuth 登录
 - **Slack / WhatsApp / LINE / Zalo OA** —— 真实校验与发送；Webhook 接收消息
-- **Zalo 个人号** —— 独立 Python 桥接（`channels/zalo-personal/`），扫码登录、自启动、PyInstaller 二进制自动下载（~16–37 MB）
+- **Zalo 个人号** —— 独立 Node 桥接（`channels/zalo-node/`，zca-js），扫码登录、自启动、Node SEA 二进制自动下载
 
 渠道 Token 存于 `$BOOM_HOME/channels/<id>.json`（0600 权限）。
 
@@ -160,6 +160,6 @@ SQLite（`$BOOM_HOME/boom.db`），所有密钥文件 0600：
 |----------|-----------|--------|
 | 桌面端 | `.github/workflows/desktop.yml`（Tauri） | `.msi` / `.dmg` / `.AppImage` + 更新签名 |
 | 安卓 | `.github/workflows/mobile.yml`（Gradle） | `boom-android-debug.apk` |
-| Zalo 桥接 | `.github/workflows/zalo-bridge.yml`（PyInstaller） | 各系统二进制，发布于 `zalo-bridge-v1` |
+| Zalo 桥接 | `.github/workflows/zalo-bridge.yml`（Node SEA） | 各系统二进制，发布于 `zalo-node-bridge-v1` |
 
 自动更新：Tauri updater，经签名的 `latest.json`。

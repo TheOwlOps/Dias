@@ -29,7 +29,7 @@ Boom/
 │           ├── proxy/        # Wrapper log / retry / rate-limit
 │           └── wiring.rs     # Tiêm phụ thuộc: dựng harness
 ├── channels/
-│   └── zalo-personal/        # Bridge Python (binary tải tự động)
+│   └── zalo-node/            # Bridge Node (binary tải tự động)
 ├── skills/                   # Skill cho agent (playbook markdown)
 └── docs/                     # ← anh đang ở đây (vi / en / zh)
 ```
@@ -69,7 +69,7 @@ Triển khai API thật sau trait `ChannelAdapter`:
 - **Discord** — verify/gửi/poll (cần bật Message Content Intent)
 - **Messenger** — Graph API + luồng đăng nhập Facebook OAuth
 - **Slack / WhatsApp / LINE / Zalo OA** — verify + gửi thật; webhook nhận tin
-- **Zalo Personal** — bridge Python riêng (`channels/zalo-personal/`), đăng nhập QR, tự khởi động, binary PyInstaller tải tự động (~16–37 MB)
+- **Zalo Personal** — bridge Node riêng (`channels/zalo-node/`, zca-js), đăng nhập QR, tự khởi động, binary Node SEA tải tự động
 
 Token kênh lưu ở `$BOOM_HOME/channels/<id>.json` (0600).
 
@@ -160,6 +160,6 @@ SQLite (`$BOOM_HOME/boom.db`), mọi secret 0600:
 |----------|-----------|--------|
 | Desktop | `.github/workflows/desktop.yml` (Tauri) | `.msi` / `.dmg` / `.AppImage` + chữ ký updater |
 | Android | `.github/workflows/mobile.yml` (Gradle) | `boom-android-debug.apk` |
-| Zalo bridge | `.github/workflows/zalo-bridge.yml` (PyInstaller) | binary theo OS trên release `zalo-bridge-v1` |
+| Zalo bridge | `.github/workflows/zalo-bridge.yml` (Node SEA) | binary theo OS trên release `zalo-node-bridge-v1` |
 
 Tự động cập nhật: Tauri updater ký số qua `latest.json`.

@@ -67,16 +67,15 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 
 ---
 
-## 🌉 Zalo 个人号桥接 —— `channels/zalo-personal`（Python）
+## 🌉 Zalo 个人号桥接 —— `channels/zalo-node`（Node）
 
 | 包 | 版本 | 用途 |
 |---------|---------|---------|
-| `zalo-api` / `zlapi` | 2.1.0 | Zalo 个人号非官方 API |
-| `pyzbar` | 0.1.9（锁定） | 扫码登录 |
-| `Pillow` | 13.0.0（锁定） | 图像处理 |
-| [PyInstaller](https://pyinstaller.org) | —— | 各系统独立二进制 |
+| `zca-js` | ^2.0.0 | Zalo 个人号非官方 API |
+| `qrcode` / `pngjs` / `jsqr` | —— | 扫码登录 + QR 查询 |
+| Node SEA | —— | 各系统独立二进制（单文件可执行） |
 
-以**自动下载的二进制**形式分发（~16–37 MB），来自 GitHub `zalo-bridge-v1` release——桌面安装包保持轻量。通过 `127.0.0.1:17890` 与 Rust 核心通信（每次启动独立鉴权 Token）。
+以**自动下载的二进制**形式分发，来自 GitHub `zalo-node-bridge-v1` release——桌面安装包保持轻量。通过 `127.0.0.1:17890` 与 Rust 核心通信（每次启动独立鉴权 Token）。
 
 ---
 

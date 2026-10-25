@@ -54,9 +54,9 @@ Requires Android SDK + JDK 17.
 Only needed for Zalo Personal accounts. The app **auto-downloads** the prebuilt binary on first use — or build manually:
 
 ```bash
-cd channels/zalo-personal
-pip install -r requirements.txt
-pyinstaller bridge.spec   # → dist/
+cd channels/zalo-node
+npm install
+npm run build:sea   # → dist/
 ```
 
 ---
