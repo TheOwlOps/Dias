@@ -135,7 +135,7 @@ const MAX_TEXT_CHARS = 8000;
 const MAX_ELEMENTS = 200;
 const MAX_BATCH_FIELDS = 12;
 const MAX_SNAPSHOT_OPTIONS = 20;
-const NAV_TIMEOUT_MS = 60_000;
+const NAV_TIMEOUT_MS = envInt("BOOM_BROWSER_NAV_TIMEOUT_MS", 60_000);
 const MAX_CONTEXTS_PER_SHARD = 6;
 const SAVE_DEBOUNCE_MS = 2_000;
 
@@ -261,6 +261,22 @@ let sharedRelay = null;
 function getProxyOption() {
   if (!proxyOptPromise) {
     proxyOptPromise = (async () => {
+      // Boom core hands the sidecar a ready-to-use proxy in
+      // BOOM_EGRESS_PROXY: either the upstream URL (no credentials)
+      // or the core's own credential-free local CONNECT relay
+      // (when the upstream needs preemptive auth). It always wins
+      // over the raw env vars — it is the same egress, resolved by
+      // the core from env AND from Boom's own settings file, which
+      // a GUI-launched app has no shell env to inherit from.
+      const boomEgress = (process.env.BOOM_EGRESS_PROXY || "").trim();
+      if (boomEgress) {
+        try {
+          const u = new URL(boomEgress);
+          return { server: `${u.protocol}//${u.host}` };
+        } catch {
+          // fall through to the env path below
+        }
+      }
       const raw =
         process.env.https_proxy ||
         process.env.HTTPS_PROXY ||
@@ -1607,14 +1623,44 @@ const handlers = {
       );
     }
     const b = await ensureBotPage(botId);
+    let navNote = null;
     try {
       await b.page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
     } catch (e) {
-      throw new RpcError(-32003, "NAV_FAILED", `navigation to ${url} failed: ${String(e).slice(0, 300)}`);
+      // Heavy pages (news sites with endless trackers and ads) often
+      // never reach domcontentloaded inside the timeout even though
+      // the article itself has rendered — measured live: vnexpress,
+      // NDTV and Google Search all timed out through a slow proxy
+      // while curl fetched them fine. If the page did navigate and
+      // has a usable DOM, stop the load and snapshot what is there
+      // (flagged as partial) instead of failing the whole open.
+      let usable = false;
+      try {
+        const state = await b.page.evaluate(() => ({
+          href: location.href,
+          ready: document.readyState,
+          hasBody: Boolean(document.body),
+          textLen: document.body ? document.body.innerText.length : 0,
+        }));
+        usable =
+          /^https?:\/\//i.test(state.href) &&
+          state.hasBody &&
+          (state.ready !== "loading" || state.textLen > 0);
+      } catch {}
+      if (!usable) {
+        throw new RpcError(-32003, "NAV_FAILED", `navigation to ${url} failed: ${String(e).slice(0, 300)}`);
+      }
+      try {
+        await b.page.evaluate(() => window.stop());
+      } catch {}
+      navNote =
+        `page did not finish loading within ${Math.round(NAV_TIMEOUT_MS / 1000)}s; ` +
+        "this snapshot shows the partially loaded page (loading was stopped)";
     }
     await settle(b.page);
     b.usedAt = Date.now();
     const snap = await takeSnapshot(botId, b.page);
+    if (navNote) snap.navigation_note = navNote;
     scheduleSave(botId);
     return snap;
   },
