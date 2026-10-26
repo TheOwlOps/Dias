@@ -246,7 +246,7 @@
 
 /* -- Composer --------------------------------------------------------- */
 
-.gc-composer-wrap { padding: 10px 20px 28px; }
+.gc-composer-wrap { padding: 8px 20px 16px; }
 
 .gc-composer-inner {
   max-width: 896px;
@@ -254,35 +254,30 @@
 }
 
 .gc-composer {
-  /* chat-grok pattern: floating card, 28px radius, textarea on top
-     and a footer row of tools underneath. */
+  /* Grok pill: ONE row — [+ circle] [text] [voice] [send circle] —
+     fully round while the draft is a single line (~40px tall);
+     .is-multi (toggled by autoresize) squares it off to 20px as
+     the text wraps, with the buttons anchored to the bottom row. */
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 28px;
-  box-shadow: var(--shadow-float);
-  padding: 10px 10px 8px 14px;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  border-radius: 999px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  padding: 4px;
+  transition: border-color 0.2s ease, border-radius 0.15s ease;
 }
 
-.gc-composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 2px;
+.gc-composer.is-multi {
+  border-radius: 20px;
 }
 
-.gc-composer-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.gc-composer-right { display: flex; align-items: center; gap: 6px; flex: none; }
-.gc-composer .gc-input { padding: 6px 8px; font-size: 15.5px; }
+.gc-composer .gc-input { padding: 5px 2px 5px 4px; font-size: 15px; line-height: 22px; }
 
 .gc-composer:focus-within {
   border-color: color-mix(in srgb, var(--text) 18%, transparent);
-  box-shadow: var(--shadow-float);
 }
 
 /* Input wrapper: plain CSS (not Tailwind) so the composer layout never
@@ -325,12 +320,14 @@
 
 .gc-send {
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: 0;
-  background: color-mix(in srgb, var(--text) 32%, var(--surface-2));
-  color: var(--text);
+  /* Grok: the send circle is ALWAYS the solid accent circle; with
+     an empty draft only the arrow dims, the button never greys out. */
+  background: var(--accent);
+  color: var(--accent-fg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -338,42 +335,11 @@
   transition: transform 0.15s ease, opacity 0.15s ease, background 0.2s ease;
 }
 
-/* Ready to send: solid black (light) / white (dark) Grok circle. */
-.gc-send:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-
 .gc-send:hover:not(:disabled) { transform: scale(1.07); }
 
-/* Compact provider chip inside the composer bar — "model · Effort ▾". */
-.gc-provider-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-  padding: 4px 8px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease;
-  max-width: 46%;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.gc-provider-chip:hover { color: var(--text); background: var(--surface); }
-.gc-provider-model {
-  font-family: var(--font-mono, monospace);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.gc-provider-dot { opacity: 0.6; }
 .gc-send:active:not(:disabled) { transform: scale(0.96); }
-.gc-send:disabled { opacity: 0.3; cursor: default; }
+.gc-send:disabled { cursor: default; }
+.gc-send:disabled svg { opacity: 0.35; }
 
 /* -- Status cards (error / provider prompt) ---------------------------- */
 
@@ -673,8 +639,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border: 0;
   border-radius: 50%;
   background: transparent;
@@ -684,7 +650,7 @@
   flex: none;
 }
 
-.gc-voice-btn:hover { color: var(--text); background: var(--surface); }
+.gc-voice-btn:hover { color: var(--text); background: var(--surface-2); }
 
 /* No speech-capable provider: dimmed, explains itself on click. */
 .gc-voice-btn.gc-voice-off { opacity: 0.45; }

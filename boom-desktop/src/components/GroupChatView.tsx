@@ -1377,7 +1377,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         />
         <button
           type="button"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--text)]"
           aria-label={t("composer.addFile")}
           title={t("composer.addFile")}
           onClick={() => attachInputRef.current?.click()}
@@ -1390,7 +1390,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             onChange={(e) => setFromBotId(e.target.value)}
             aria-label={t("group.sendAs")}
             title={t("group.sendAsTitle")}
-            className="tc-select max-w-32 shrink-0 rounded-full px-3 py-2 text-sm"
+            className="tc-select max-w-28 shrink-0 rounded-full px-2.5 py-1.5 text-[13px]"
           >
             <option value="">{t("group.everyone")}</option>
             {members.map((m) => (

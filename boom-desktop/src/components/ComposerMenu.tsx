@@ -20,9 +20,11 @@ function effortLabelKey(id: Effort): string {
 }
 
 /**
- * Composer "+" button only (pill moved to header).
- * Click to open the menu: add file/folder, switch model.
- * Effort is per-provider (Settings → Providers), never set here.
+ * Composer "+" button — the only control on the composer bar
+ * besides voice and send (Grok pill layout). Its menu carries:
+ * add file/folder, switch model, and the active provider's
+ * reasoning effort (stored per provider, same config route
+ * Settings uses).
  */
 export function ComposerMenuWithPill() {
   const [open, setOpen] = useState(false);
@@ -97,12 +99,34 @@ export function ComposerMenuWithPill() {
     }
   };
 
+  // Effort is stored per provider; the config route keeps the saved
+  // key/model when only {provider_id, effort} is sent.
+  const setEffort = async (effort: Effort) => {
+    if (!activeProvider || switching) return;
+    setSwitching(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/providers/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider_id: activeProvider, effort }),
+      });
+      if (res.ok) load();
+    } catch {
+      // ignore
+    } finally {
+      setSwitching(false);
+    }
+  };
+  const activeEffort = (
+    providers.find((p) => p.id === activeProvider)?.effort ?? null
+  )?.toLowerCase();
+
   return (
     <div ref={ref} className="relative flex shrink-0 items-center gap-1.5">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={`gc-plus-btn flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]${open ? " gc-plus-open" : ""}`}
+        className={`gc-plus-btn flex h-8 w-8 items-center justify-center rounded-full border border-transparent bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--text)]${open ? " gc-plus-open" : ""}`}
         aria-label={t("composer.addAttachmentOrChangeModel")}
         aria-expanded={open}
       >
@@ -194,6 +218,32 @@ export function ComposerMenuWithPill() {
                 )}
               </div>
             ))}
+          </div>
+
+          <div className="border-t border-[var(--border)]" />
+
+          <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+            {t("composer.effortLevel")}
+          </div>
+          <div className="p-1.5 pt-0">
+            {(["low", "medium", "high"] as Effort[]).map((e) => {
+              const isActive = activeEffort === e;
+              return (
+                <button
+                  key={e}
+                  type="button"
+                  onClick={() => {
+                    void setEffort(e);
+                    setOpen(false);
+                  }}
+                  disabled={switching || !activeProvider}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:opacity-50"
+                >
+                  <span className="flex-1">{t(effortLabelKey(e))}</span>
+                  {isActive && <Check size={14} aria-hidden="true" className="shrink-0 text-green-500" />}
+                </button>
+              );
+            })}
           </div>
 
         </div>
@@ -468,70 +518,6 @@ export function MessageSpeakButton({ text }: { text: string }) {
       </button>
       {error && <div className="gc-voice-hint">{error}</div>}
     </span>
-  );
-}
-
-/**
- * Compact provider chip INSIDE the composer's bottom bar (right side):
- * "antigra · Medium ▾" in small muted text, Claude-Code style. Clicking
- * opens the + menu's model list so the user can switch.
- */
-export function ComposerProviderChip() {
-  const [activeProvider, setActiveProvider] = useState<string | null>(null);
-  const [activeModel, setActiveModel] = useState<string | null>(null);
-  const [providerName, setProviderName] = useState<string | null>(null);
-  const [effort, setEffort] = useState<string | null>(null);
-  const { t } = useLanguage();
-
-  useEffect(() => {
-    const load = () => {
-      fetch(`${API_BASE}/api/providers`)
-        .then((r) => (r.ok ? r.json() : Promise.reject()))
-        .then((body: { providers?: ProviderInfo[]; active?: string | null }) => {
-          const activeId = body.active ?? null;
-          setActiveProvider(activeId);
-          if (activeId) {
-            const p = (body.providers ?? []).find((x) => x.id === activeId);
-            setActiveModel(
-              (p as { saved_model?: string | null })?.saved_model ??
-                p?.models[0] ??
-                activeId,
-            );
-            setProviderName(p?.name ?? null);
-            setEffort(p?.effort ?? null);
-          } else {
-            setActiveModel(null);
-            setProviderName(null);
-            setEffort(null);
-          }
-        })
-        .catch(() => {});
-    };
-    load();
-    const id = setInterval(load, 5000);
-    return () => clearInterval(id);
-  }, []);
-
-  if (!activeProvider || !activeModel) return null;
-  const shortProvider = (providerName ?? activeProvider).split(" (")[0];
-  return (
-    <button
-      type="button"
-      className="gc-provider-chip"
-      onClick={() =>
-        window.dispatchEvent(new CustomEvent("boom:open-model-menu"))
-      }
-      title={`${shortProvider} · ${activeModel}`}
-    >
-      <span className="gc-provider-model">{activeModel}</span>
-      {effort && (
-        <>
-          <span className="gc-provider-dot" aria-hidden="true">·</span>
-          <span>{t(effortLabelKey(effort as Effort))}</span>
-        </>
-      )}
-      <ChevronDown size={11} aria-hidden="true" />
-    </button>
   );
 }
 

@@ -18,7 +18,7 @@ import { Thoughts } from "./Thoughts";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerProviderChip, ComposerVoiceButton, MessageSpeakButton } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerVoiceButton, MessageSpeakButton } from "./ComposerMenu";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -385,6 +385,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const autoresize = useCallback((el: HTMLTextAreaElement) => {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+    // Pill geometry: one line stays fully round; once the text
+    // wraps, the composer squares off to the multi-line radius.
+    el.closest(".gc-composer")?.classList.toggle("is-multi", el.scrollHeight > 34);
   }, []);
 
   // Same stale-measure guard as GroupChatView: re-measure after
@@ -1256,6 +1259,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               void send();
             }}
           >
+            <ComposerMenuWithPill />
             <div className="gc-input-wrap">
               <textarea
               ref={inputRef}
@@ -1269,12 +1273,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               aria-label={t("chat.messageInput")}
             />
             </div>
-            <div className="gc-composer-foot">
-              <div className="gc-composer-tools">
-                <ComposerMenuWithPill />
-              </div>
-              <div className="gc-composer-right">
-            <ComposerProviderChip />
             <ComposerVoiceButton />
             {sending ? (
               <button
@@ -1296,8 +1294,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 <SendHorizonal size={16} />
               </button>
             )}
-              </div>
-            </div>
           </form>
         </div>
       </div>

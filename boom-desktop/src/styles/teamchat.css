@@ -290,21 +290,17 @@
   flex: 1;
   min-width: 0;
   resize: none;
-  border-radius: 20px;
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-float);
-  background: var(--surface);
+  border: none;
+  background: transparent;
   color: var(--text);
-  padding: 12px 18px;
+  padding: 5px 4px;
   font-family: var(--font-body, "Work Sans", system-ui, sans-serif);
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 22px;
   outline: none;
 }
 
 .tc-input::placeholder { color: var(--muted); }
-
-.tc-input:focus { border-color: var(--muted); }
 
 .tc-input:disabled {
   opacity: 0.6;
@@ -312,8 +308,8 @@
 }
 
 .tc-send {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   border: none;
   border-radius: 999px;
@@ -856,18 +852,20 @@
 
 .group-conversation .tc-composer-wrap {
   margin: 0 14px 14px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 22px;
+  border-radius: 24px;
   background: color-mix(in srgb, var(--surface) 86%, transparent);
   box-shadow: var(--shadow-float);
 }
 
 .group-conversation .tc-composer {
-  padding: 10px;
+  padding: 2px 0;
+  gap: 6px;
 }
 
 .group-conversation .tc-input {
-  background: var(--bg);
+  background: transparent;
 }
 
 /* ---------------- Inspector ---------------- */
