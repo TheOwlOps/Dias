@@ -82,6 +82,10 @@ export interface McpServerStatus {
   name: string;
   command: string;
   args: string[];
+  /** "stdio" (default) or "http" — carried so a full-config PUT round-trips. */
+  transport: string;
+  /** Endpoint URL for http servers; "" for stdio servers. */
+  url: string;
   env_keys: string[];
   disabled: boolean;
   running: boolean;
@@ -95,6 +99,10 @@ export interface McpServerConfig {
   args: string[];
   env: Record<string, string>;
   disabled: boolean;
+  /** Set only when round-tripping an existing http server entry. */
+  transport?: string;
+  /** Set only when round-tripping an existing http server entry. */
+  url?: string;
 }
 
 export interface ChatReply {

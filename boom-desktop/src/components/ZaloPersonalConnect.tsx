@@ -7,6 +7,7 @@ import {
   type ZaloPersonalBridgeStatus,
 } from "../lib/zaloPersonal";
 import { useLanguage } from "../lib/language";
+import { isTauriEnvironment } from "../lib/appVersion";
 
 const btnCls =
   "inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--text))] disabled:opacity-50";
@@ -122,6 +123,15 @@ export default function ZaloPersonalConnect({
   /** Start the bridge via the Tauri backend (lazy-downloads the standalone
    *  binary on first use, with progress events). */
   const startBridge = useCallback(async () => {
+    // Outside the Tauri shell there is no native bridge to invoke —
+    // show the friendly guidance instead of leaking the internal
+    // `@tauri-apps/api` error ("transformCallback" / missing
+    // __TAURI_INTERNALS__). Real Tauri errors still surface verbatim.
+    if (!isTauriEnvironment()) {
+      setPhase("offline");
+      setStartMsg(t("zalo.startUnavailableInBrowser"));
+      return;
+    }
     setStarting(true);
     setStartMsg("");
     setDownloadPct(null);
@@ -155,18 +165,45 @@ export default function ZaloPersonalConnect({
       setStartMsg(msg);
       // The bridge may need to download ~30MB on first use — poll until it
       // answers (up to ~5 minutes), the progress event keeps the UI alive.
+      let cameUp = false;
       for (let i = 0; i < 150; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         if (downloadFailedRef.current) break;
-        if (await checkBridgeRunning()) break;
+        if (await checkBridgeRunning()) {
+          cameUp = true;
+          break;
+        }
+      }
+      if (downloadFailedRef.current) {
+        // The download listener already set the offline phase and the
+        // concrete error message — don't overwrite either.
+        return;
+      }
+      if (!cameUp) {
+        // Poll budget exhausted with the bridge still silent: land on
+        // the offline phase with a clear final error instead of leaving
+        // the start message hanging as if it were still starting.
+        setPhase("offline");
+        setStartMsg(`${t("zalo.startFailed")}: ${t("zalo.startTimeout")}`);
+        return;
       }
       await start();
     } catch (e) {
-      setStartMsg(
-        e instanceof Error
-          ? `${t("zalo.startFailed")}: ${e.message}`
-          : t("zalo.startBridgeFailed")
-      );
+      setPhase("offline");
+      const raw = e instanceof Error ? e.message : String(e ?? "");
+      const tauriUnavailable =
+        !isTauriEnvironment() ||
+        raw.includes("transformCallback") ||
+        raw.includes("__TAURI");
+      if (tauriUnavailable) {
+        setStartMsg(t("zalo.startUnavailableInBrowser"));
+      } else {
+        setStartMsg(
+          e instanceof Error
+            ? `${t("zalo.startFailed")}: ${e.message}`
+            : t("zalo.startBridgeFailed")
+        );
+      }
     } finally {
       unlisten?.();
       setStarting(false);

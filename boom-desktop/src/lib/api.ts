@@ -575,6 +575,8 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     name: reqString(v.name, 'mcp.name'),
     command: typeof v.command === 'string' ? v.command : '',
     args: isStringArray(v.args) ? v.args : [],
+    transport: typeof v.transport === 'string' ? v.transport : 'stdio',
+    url: typeof v.url === 'string' ? v.url : '',
     env_keys: isStringArray(v.env_keys) ? v.env_keys : [],
     disabled: v.disabled === true,
     running: v.running === true,
@@ -613,6 +615,27 @@ export async function getBoomMcpServer(): Promise<BoomMcpServerInfo> {
   const res = await fetch(`${API_BASE}/api/mcp/boom-server`);
   if (!res.ok) return { available: false, command: null };
   return (await res.json()) as BoomMcpServerInfo;
+}
+
+export interface FacebookPersonalServerInfo {
+  /** Absolute path of the bundled bridge binary (may not exist). */
+  path: string | null;
+  /** True when the bundled bridge binary is present on disk. */
+  available: boolean;
+  /** True when a saved Facebook login session (appstate.json) exists. */
+  session_present: boolean;
+}
+
+/**
+ * Where the bundled facebook-personal bridge lives + whether a login
+ * session is saved. `available: false` means this build does not bundle
+ * the bridge — callers must say so instead of writing an MCP config
+ * that can never spawn.
+ */
+export async function getFacebookPersonalServer(): Promise<FacebookPersonalServerInfo> {
+  const res = await fetch(`${API_BASE}/api/mcp/facebook-personal-server`);
+  if (!res.ok) return { path: null, available: false, session_present: false };
+  return (await res.json()) as FacebookPersonalServerInfo;
 }
 
 export function listMcpServers(): Promise<McpServerStatus[]> {
@@ -710,53 +733,6 @@ export function isProviderNotConfiguredError(err: unknown): err is BackendUnreac
     isBackendUnreachableError(err) &&
     err.detail === PROVIDER_NOT_CONFIGURED_ERROR
   );
-}
-
-/* ---------------- Zalo Personal ----------------------------------------- */
-
-/**
- * Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
- *   GET  /api/channels/zalo-personal/status -> { connected: boolean, phone_masked: string | null }
- *   POST /api/channels/zalo-personal/login  -> { phone, password } -> { connected: boolean, phone_masked: string | null }
- *   POST /api/channels/zalo-personal/logout -> { ok: true }
- *
- * Zalo Personal uses an unofficial API — credentials are only ever sent over
- * this call; the client never stores them (localStorage included).
- */
-export interface ZaloPersonalStatus {
-  /** Whether the personal Zalo account is currently connected. */
-  connected: boolean;
-  /** Masked phone number (e.g. "09***1234"), or null when not connected. */
-  phoneMasked: string | null;
-}
-
-/**
- * Parse GET /api/channels/zalo-personal/status and
- * POST /api/channels/zalo-personal/login responses.
- * `phone_masked` is optional — absent/null means "not masked by the backend".
- */
-function parseZaloPersonalStatus(v: unknown, path: string): ZaloPersonalStatus {
-  if (!isRecord(v)) throw new Error(`malformed response: ${path}`);
-  if (typeof v.connected !== 'boolean') throw new Error(`malformed response: ${path} — connected must be a boolean`);
-  return {
-    connected: v.connected,
-    phoneMasked: v.phone_masked === undefined ? null : nullableString(v.phone_masked, 'zalo-personal.phone_masked'),
-  };
-}
-
-export function zaloPersonalStatus(): Promise<ZaloPersonalStatus> {
-  return getJson('/api/channels/zalo-personal/status', (v) =>
-    parseZaloPersonalStatus(v, 'GET /api/channels/zalo-personal/status'));
-}
-
-export function zaloPersonalLogin(phone: string, password: string): Promise<ZaloPersonalStatus> {
-  return sendJson('POST', '/api/channels/zalo-personal/login',
-    (v) => parseZaloPersonalStatus(v, 'POST /api/channels/zalo-personal/login'),
-    { phone, password });
-}
-
-export function zaloPersonalLogout(): Promise<void> {
-  return sendJson('POST', '/api/channels/zalo-personal/logout', () => undefined);
 }
 
 /* ---------------- Ollama ----------------------------------------------- */

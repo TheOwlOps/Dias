@@ -10,13 +10,17 @@ import ChannelLogo from "./ChannelLogo";
 import ChannelConnectDialog from "./ChannelConnectDialog";
 import MessengerOAuthConnect from "./MessengerOAuthConnect";
 import ZaloPersonalConnect from "./ZaloPersonalConnect";
+import FacebookPersonalConnect from "./FacebookPersonalConnect";
 import {
   disconnectChannel,
   getChannels,
+  getFacebookPersonalServer,
   listBots,
+  listMcpServers,
   setChannelBinding,
   testChannel,
 } from "../lib/api";
+import { checkBridgeRunning, getZaloPersonalStatus } from "../lib/zaloPersonal";
 import { useLanguage } from "../lib/language";
 import type { Bot, ChannelState, ChannelStatus } from "../lib/types";
 
@@ -30,6 +34,7 @@ function capitalize(s: string): string {
 /** Pretty display names for channels whose id isn't a clean single word. */
 const CHANNEL_DISPLAY_NAMES: Record<string, string> = {
   "zalo-personal": "Zalo Personal",
+  "facebook-personal": "Facebook Personal",
 };
 
 function displayName(channel: ChannelStatus): string {
@@ -48,6 +53,7 @@ function ChannelIcon({ name }: { name: string }) {
     "line",
     "zalo",
     "zalo-personal",
+    "facebook-personal",
     "feishu",
   ].includes(id);
   if (known) return <ChannelLogo channelId={id} size={18} className="shrink-0" />;
@@ -156,6 +162,7 @@ function ChannelRow({
   onBindingChange,
   onMessengerConnected,
   onZaloPersonalConnected,
+  onFacebookPersonalChanged,
 }: {
   channel: ChannelStatus;
   expanded: boolean;
@@ -170,6 +177,7 @@ function ChannelRow({
   onBindingChange(botId: string | null, autoReply: boolean): void;
   onMessengerConnected(): void;
   onZaloPersonalConnected(): void;
+  onFacebookPersonalChanged(): void;
 }) {
   const { t } = useLanguage();
   const connected = channel.state === "connected";
@@ -177,6 +185,7 @@ function ChannelRow({
   const name = displayName(channel);
   const isMessenger = channel.id === "messenger";
   const isZaloPersonal = channel.id === "zalo-personal";
+  const isFacebookPersonal = channel.id === "facebook-personal";
 
   return (
     <li>
@@ -226,8 +235,11 @@ function ChannelRow({
               onManualConnect={onConnect}
             />
           ) : isZaloPersonal ? (
-            /* Zalo Personal: QR login via the separate Python bridge process. */
+            /* Zalo Personal: QR login via the bridge bundled with the app. */
             <ZaloPersonalConnect onConnected={onZaloPersonalConnected} />
+          ) : isFacebookPersonal ? (
+            /* Facebook Personal: MCP bridge registration + session state. */
+            <FacebookPersonalConnect onChanged={onFacebookPersonalChanged} />
           ) : (
             <div className="flex gap-1.5 pt-0.5">
               {connected ? (
@@ -249,7 +261,7 @@ function ChannelRow({
               )}
             </div>
           )}
-          {connected && !isZaloPersonal && (
+          {connected && !isZaloPersonal && !isFacebookPersonal && (
             <ChannelBindingControls
               channel={channel}
               bots={bots}
@@ -288,11 +300,48 @@ export default function ChannelAccordion({ query }: { query: string }) {
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [testNotes, setTestNotes] = useState<Record<string, string>>({});
   /**
-   * Zalo Personal runs as a separate Python bridge process, not through the
-   * Rust backend — its connection state is tracked locally. The bridge's
-   * own /status endpoint is the source of truth when the row is expanded.
+   * Zalo Personal runs as a separate bridge process bundled with the
+   * app, not through the Rust backend — its connection state is probed
+   * from the bridge's own /status endpoint on mount and on every
+   * refresh, so a bridge that is already running reads as connected
+   * without anyone opening the panel first.
    */
   const [zaloPersonalConnected, setZaloPersonalConnected] = useState(false);
+  /**
+   * Facebook Personal is likewise absent from the backend channel
+   * list: it is an MCP server + a saved cookie session. Its row state
+   * is probed from the MCP server list + the bridge info endpoint.
+   */
+  const [facebookPersonalConnected, setFacebookPersonalConnected] =
+    useState(false);
+
+  const probeZaloPersonal = useCallback(async () => {
+    try {
+      if (!(await checkBridgeRunning())) {
+        setZaloPersonalConnected(false);
+        return;
+      }
+      const s = await getZaloPersonalStatus();
+      setZaloPersonalConnected(s.status === "connected");
+    } catch {
+      /* probe failed — keep the previous state */
+    }
+  }, []);
+
+  const probeFacebookPersonal = useCallback(async () => {
+    try {
+      const [srv, servers] = await Promise.all([
+        getFacebookPersonalServer(),
+        listMcpServers(),
+      ]);
+      const entry = servers.find((s) => s.name === "facebook-personal");
+      setFacebookPersonalConnected(
+        !!entry && !entry.disabled && srv.session_present,
+      );
+    } catch {
+      /* probe failed — keep the previous state */
+    }
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -309,7 +358,10 @@ export default function ChannelAccordion({ query }: { query: string }) {
     } catch {
       /* keep previous list */
     }
-  }, []);
+    // Synthetic rows probe their real state alongside the channel list.
+    void probeZaloPersonal();
+    void probeFacebookPersonal();
+  }, [probeZaloPersonal, probeFacebookPersonal]);
 
   useEffect(() => {
     load();
@@ -383,8 +435,9 @@ export default function ChannelAccordion({ query }: { query: string }) {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    // Zalo Personal is a synthetic row: its bridge runs as a separate Python
-    // process, so it never appears in the backend channel list.
+    // Zalo Personal and Facebook Personal are synthetic rows: neither
+    // appears in the backend channel list (a separate bridge process /
+    // an MCP server, not registry channels).
     const zaloPersonal: ChannelStatus = {
       id: "zalo-personal",
       name: "zalo-personal",
@@ -395,15 +448,26 @@ export default function ChannelAccordion({ query }: { query: string }) {
       bot_id: null,
       auto_reply: false,
     };
-    const all = [...(channels ?? []), zaloPersonal];
+    const facebookPersonal: ChannelStatus = {
+      id: "facebook-personal",
+      name: "facebook-personal",
+      state: facebookPersonalConnected ? "connected" : "not-configured",
+      detail: t("channels.facebookPersonalDetail"),
+      connected: facebookPersonalConnected,
+      // An MCP server entry, not a backend channel — no runner binding.
+      bot_id: null,
+      auto_reply: false,
+    };
+    const all = [...(channels ?? []), zaloPersonal, facebookPersonal];
     if (!q) return all;
     return all.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         "zalo personal".includes(q) ||
+        "facebook personal".includes(q) ||
         "channels".includes(q),
     );
-  }, [channels, query, zaloPersonalConnected]);
+  }, [channels, query, zaloPersonalConnected, facebookPersonalConnected]);
 
   if (channels === null) {
     if (failed) return null; // stay silent; tools list shows the error state
@@ -435,6 +499,7 @@ export default function ChannelAccordion({ query }: { query: string }) {
             }
             onMessengerConnected={() => void load()}
             onZaloPersonalConnected={() => setZaloPersonalConnected(true)}
+            onFacebookPersonalChanged={() => void probeFacebookPersonal()}
           />
         ))}
       </ul>

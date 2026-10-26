@@ -2,9 +2,9 @@
  * ChannelLogo — official brand logos for chat channels.
  *
  * SVG paths for Telegram / Discord / Messenger / Slack / WhatsApp / LINE
- * sourced from Simple Icons (CC0). Zalo / Zalo Personal / Feishu have no
- * Simple Icons entry, so they are simplified originals drawn for Boom
- * (blue rounded square + wordmark / geometric mark) — no trademarked
+ * sourced from Simple Icons (CC0). Zalo / Zalo Personal / Facebook
+ * Personal / Feishu use simplified originals drawn for Boom (blue
+ * rounded square + wordmark / geometric mark) — no trademarked
  * artwork copied.
  *
  * Rendered in brand colors by default; pass `colored={false}` for a
@@ -62,6 +62,7 @@ const BRAND: Record<string, string> = {
   line: "#06C755",
   zalo: "#0068FF",
   "zalo-personal": "#0068FF",
+  "facebook-personal": "#1877F2",
   feishu: "#3370FF",
 };
 
@@ -122,6 +123,37 @@ function ZaloPersonalMark({ colored }: { colored: boolean }): ReactNode {
         letterSpacing="-0.2"
       >
         Zalo
+      </text>
+      {/* person badge */}
+      <circle cx="18.6" cy="18.4" r="4.4" fill="#ffffff" />
+      <circle cx="18.6" cy="17.2" r="1.5" fill={blue} />
+      <path
+        d="M15.9 21.6c.3-1.7 1.4-2.6 2.7-2.6s2.4.9 2.7 2.6"
+        fill="none"
+        stroke={blue}
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </>
+  );
+}
+
+/** Facebook Personal: Facebook-blue rounded square + white "f" + person badge. */
+function FacebookPersonalMark({ colored }: { colored: boolean }): ReactNode {
+  const blue = colored ? BRAND["facebook-personal"] : "currentColor";
+  return (
+    <>
+      <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill={blue} />
+      <text
+        x="11"
+        y="16.8"
+        textAnchor="middle"
+        fontSize="11"
+        fontWeight={800}
+        fontFamily="system-ui, -apple-system, sans-serif"
+        fill="#ffffff"
+      >
+        f
       </text>
       {/* person badge */}
       <circle cx="18.6" cy="18.4" r="4.4" fill="#ffffff" />
@@ -208,6 +240,9 @@ export default function ChannelLogo({
     case "zalo-personal":
       body = <ZaloPersonalMark colored={colored} />;
       break;
+    case "facebook-personal":
+      body = <FacebookPersonalMark colored={colored} />;
+      break;
     case "feishu":
       body = <FeishuMark colored={colored} />;
       break;
@@ -237,5 +272,6 @@ export const CHANNEL_LABELS: Record<string, string> = {
   line: "LINE",
   zalo: "Zalo",
   "zalo-personal": "Zalo Personal",
+  "facebook-personal": "Facebook Personal",
   feishu: "Feishu",
 };

@@ -19,7 +19,6 @@ import ChannelConnectDialog from "./ChannelConnectDialog";
 import { disconnectChannel, getChannels, testChannel } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import type { ChannelState, ChannelStatus } from "../lib/types";
-import ZaloPersonalSetup from "./ZaloPersonalSetup";
 
 const REFRESH_MS = 30_000;
 
@@ -227,7 +226,6 @@ export function ChannelMonitor({ compact = false }: ChannelMonitorProps) {
   const { t } = useLanguage();
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [zaloOpen, setZaloOpen] = useState(false);
   /** Channel currently in the Connect dialog (full variant only). */
   const [connecting, setConnecting] = useState<ChannelStatus | null>(null);
   /** Channel ids with an in-flight disconnect or test. */
@@ -439,27 +437,6 @@ export function ChannelMonitor({ compact = false }: ChannelMonitorProps) {
         onClose={() => setConnecting(null)}
         onConnected={() => void load()}
       />
-      <button
-        type="button"
-        onClick={() => setZaloOpen(true)}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "8px 10px",
-          borderRadius: 10,
-          border: "1px dashed var(--border)",
-          background: "transparent",
-          color: "var(--muted)",
-          fontSize: 13,
-          cursor: "pointer",
-          marginTop: 4,
-        }}
-      >
-        <Smartphone size={18} />
-        <span>{t("channels.connectZaloPersonal")}</span>
-      </button>
-      <ZaloPersonalSetup open={zaloOpen} onClose={() => setZaloOpen(false)} />
     </div>
   );
 }
