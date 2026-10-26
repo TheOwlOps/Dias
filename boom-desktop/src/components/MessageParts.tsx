@@ -125,11 +125,21 @@ export const mdComponents: Components = {
  * `gc-md` (bubble skin, used by ChatView) so either parent stylesheet
  * can refine typography.
  *
- * Memoized: during the typewriter reveal ChatView re-renders on every word;
- * without memo every message (including expensive react-markdown renders)
- * would re-render too.
+ * Memoized: while a reply streams ChatView re-renders on every
+ * frame; without memo every message (including expensive
+ * react-markdown renders) would re-render too.
+ *
+ * `streaming` renders the same markdown for a partial text (the
+ * caller auto-closes open constructs); link cards wait for the
+ * settled message so a half-typed URL can't flash a broken card.
  */
-export const MessageBubble = memo(function MessageBubble({ message }: { message: ChatMessage }) {
+export const MessageBubble = memo(function MessageBubble({
+  message,
+  streaming,
+}: {
+  message: ChatMessage;
+  streaming?: boolean;
+}) {
   const isUser = message.role === 'user';
   return isUser ? (
     <div className="tc-user-text gc-user-text">{message.text}</div>
@@ -140,7 +150,7 @@ export const MessageBubble = memo(function MessageBubble({ message }: { message:
           {message.text}
         </ReactMarkdown>
       </div>
-      <PageLinkCards text={message.text} />
+      {!streaming && <PageLinkCards text={message.text} />}
     </>
   );
 });

@@ -1,6 +1,4 @@
 /* Shared helpers for ChatView. */
-import { useMemo } from "react";
-import { useLanguage } from "../lib/language";
 
 export function uid(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -14,26 +12,38 @@ export function splitWords(text: string): string[] {
 }
 
 /**
- * Plain-text renderer used while an assistant message is "typing".
- * Markdown is applied only after the reveal finishes (via MessageBubble),
- * so partially-revealed markup never renders broken mid-stream.
+ * Close the markdown constructs a mid-stream cut leaves open, so a
+ * partial reply can go through the SAME markdown renderer as the
+ * settled message: bold/code/fences render correctly while the
+ * text grows, and when the stream completes nothing reflows —
+ * the final render is pixel-identical to the last streamed one.
+ * (The old approach streamed raw plain text and swapped to
+ * markdown at the end; Son called the effect ugly, rightly.)
  */
-export function TypingText({ text, wordsShown }: { text: string; wordsShown: number }) {
-  const { t } = useLanguage();
-  const chunks = useMemo(() => splitWords(text), [text]);
-  const visible = chunks.slice(0, wordsShown);
-  return (
-    <div className="typing-plain" aria-label={t("chat.typingAria")}>
-      {visible.map((chunk: string, i: number) =>
-        i === visible.length - 1 ? (
-          <span key={i} className="typing-word">
-            {chunk}
-          </span>
-        ) : (
-          <span key={i}>{chunk}</span>
-        ),
-      )}
-      <span className="typing-caret" aria-hidden="true" />
-    </div>
-  );
+export function closePartialMarkdown(src: string): string {
+  if (!src) return src;
+  // Fenced code block left open: close it so the tail isn't
+  // swallowed into one giant code card.
+  let inFence = false;
+  for (const line of src.split("\n")) {
+    if (line.trimStart().startsWith("```")) inFence = !inFence;
+  }
+  if (inFence) return `${src}\n\`\`\``;
+  // Emphasis/code counting ignores anything inside inline code.
+  const noCode = src.replace(/`[^`\n]*`/g, "");
+  const count = (s: string, sub: string) => s.split(sub).length - 1;
+  let out = src;
+  if (count(noCode, "`") % 2 === 1) out += "`";
+  if (count(noCode, "**") % 2 === 1) out += "**";
+  if (count(noCode, "~~") % 2 === 1) out += "~~";
+  const loneStars = noCode.replace(/\*\*/g, "");
+  if (count(loneStars, "*") % 2 === 1) out += "*";
+  return out;
+}
+
+/** The first `wordsShown` word-chunks of `text`, markdown-closed. */
+export function partialMarkdown(text: string, wordsShown: number): string {
+  const chunks = splitWords(text);
+  if (wordsShown >= chunks.length) return closePartialMarkdown(text);
+  return closePartialMarkdown(chunks.slice(0, wordsShown).join(""));
 }

@@ -23,15 +23,17 @@ import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
 import "../styles/grokchat.css";
-import { uid, splitWords, TypingText } from "./chatHelpers";
+import { uid, splitWords, partialMarkdown, closePartialMarkdown } from "./chatHelpers";
 
 // TEXT REVEAL: chitchat turns stream real tokens (buffered into one
 // state write per animation frame — see the token branch in `send`);
-// agent (ReAct) replies arrive whole and are revealed word-by-word as
-// a typewriter visual effect driven by requestAnimationFrame with an
-// adaptive pace. The newest word gets the `.typing-word` CSS class
-// (fade/slide in, see ../styles/effects.css) and a blinking
-// `.typing-caret` trails the end until the reveal finishes.
+// agent (ReAct) replies arrive whole and are revealed word-by-word
+// at an adaptive pace driven by requestAnimationFrame. BOTH paths
+// render through the markdown MessageBubble with the partial text
+// auto-closed (chatHelpers.closePartialMarkdown), so the reply is
+// formatted while it grows and the settled render is identical —
+// no plain-text phase, no end-of-stream reflow. A slim caret rides
+// the last block (grokchat.css .gc-streaming).
 const NEAR_BOTTOM_PX = 80;
 const MAX_INPUT_PX = 200; // composer auto-resize cap
 const COPY_FEEDBACK_MS = 1500;
@@ -1118,9 +1120,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 )}
                 <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
                   {isTyping ? (
-                    <TypingText text={msg.text} wordsShown={revealedWords} />
+                    <div className="gc-streaming">
+                      <MessageBubble message={{ ...msg, text: partialMarkdown(msg.text, revealedWords) }} streaming />
+                    </div>
                   ) : isLive ? (
-                    <TypingText text={msg.text} wordsShown={Number.MAX_SAFE_INTEGER} />
+                    <div className="gc-streaming">
+                      <MessageBubble message={{ ...msg, text: closePartialMarkdown(msg.text) }} streaming />
+                    </div>
                   ) : (
                     <MessageBubble message={msg} />
                   )}
