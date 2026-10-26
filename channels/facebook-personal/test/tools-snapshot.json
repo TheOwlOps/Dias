@@ -1,0 +1,554 @@
+[
+  {
+    "name": "fb_add_to_group",
+    "description": "Add a user to a Messenger group thread (the account must be a member; some groups need admin approval).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "user_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_create_group",
+    "description": "Create a new Messenger group chat with the given participant user ids and an optional title, AS the logged-in account. Reports honestly if the underlying library build cannot create groups.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "participant_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "participant_ids"
+      ]
+    }
+  },
+  {
+    "name": "fb_edit_message",
+    "description": "Edit the text of a message this account previously sent. FIRE-AND-FORGET: the library publishes the edit over MQTT and provides NO confirmation that it was applied — the result therefore reports confirmed:false. Do not claim the edit succeeded beyond \"sent\".",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "Replacement text"
+        }
+      },
+      "required": [
+        "message_id",
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "fb_friend_requests",
+    "description": "List the account's incoming Facebook friend requests (who asked, with profile picture and social context). Listing only — accepting a request is a public social action and is deliberately not exposed by this bridge.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "fb_friends",
+    "description": "List the account's Facebook friends (id + name) as the chat API exposes them.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "fb_group_admin",
+    "description": "Promote a member to group admin, or demote an admin back to member, in a Messenger group thread. SENSITIVE group-administration operation: it changes who controls the group and is visible to its members — only when the user explicitly asked for this exact change.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "description": "\"promote\" or \"demote\""
+        }
+      },
+      "required": [
+        "thread_id",
+        "user_id",
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "fb_history",
+    "description": "Recent history of one thread, oldest first: messages (with reactions, mentions and the quoted original for replies) and thread event rows (renames, member changes, pins…) marked type \"event\".",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Max messages (1-50, default 20)"
+        }
+      },
+      "required": [
+        "thread_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_logout",
+    "description": "Log the personal Facebook session OUT: ends the session server-side at Facebook and deletes the local session + inbox files. The account must be logged in again from scratch (browser login or cookie import) before any other tool works. Requires confirm:true.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "confirm": {
+          "type": "boolean",
+          "description": "Must be true — this destroys the session"
+        }
+      },
+      "required": [
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "fb_mark_read",
+    "description": "Deliberately mark messages as read/seen — the deliberate counterpart of the bridge's disabled auto-marking. action \"read\" marks one thread read. action \"seen\" marks EVERYTHING seen up to now: this library's markAsSeen is account-wide, it cannot mark a single thread seen.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "description": "\"read\" (default, one thread) or \"seen\" (account-wide)"
+        }
+      },
+      "required": [
+        "thread_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_pin_message",
+    "description": "Pin or unpin a message in a thread, or list pinned-message state. Note: this library build has no parsed pinned-list API — action \"list\" returns the thread's raw lightspeed payload exactly as the library produces it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "description": "\"pin\", \"unpin\" or \"list\""
+        },
+        "message_id": {
+          "type": "string",
+          "description": "Required for pin/unpin"
+        }
+      },
+      "required": [
+        "thread_id",
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "fb_poll_messages",
+    "description": "Drain the queue of inbound events received since the last poll (the bridge listens continuously while it runs): messages and replies, plus reactions, unsends, thread events, read receipts and typing notifications, each tagged with a `type`. Returns and clears up to `limit` events.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "Max messages (1-200, default 50)"
+        }
+      }
+    }
+  },
+  {
+    "name": "fb_profile",
+    "description": "Basic public info for a Facebook user id (default: the logged-in account): name, profile URL, picture, gender. This is the account's own data API — it cannot fetch private details.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "description": "User id; omit for the logged-in account"
+        }
+      }
+    }
+  },
+  {
+    "name": "fb_react",
+    "description": "React to a message with an emoji (e.g. ❤️, 👍, 😆, 😮, 😢, 😡, or empty string to remove the reaction).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "reaction": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "reaction"
+      ]
+    }
+  },
+  {
+    "name": "fb_remove_from_group",
+    "description": "Remove a user from a Messenger group thread. Destructive and visible to the group — only when the user explicitly asked.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "user_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_rename_group",
+    "description": "Rename a Messenger group thread (sets the conversation title for everyone).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "title"
+      ]
+    }
+  },
+  {
+    "name": "fb_resolve_photo",
+    "description": "Resolve a Facebook photo id to its direct image URL.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "photo_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "photo_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_send_image",
+    "description": "Send an image file from disk to a thread, with an optional caption. The file must resolve inside BOOM_HOME when BOOM_HOME is set.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "Optional caption"
+        }
+      },
+      "required": [
+        "thread_id",
+        "file_path"
+      ]
+    }
+  },
+  {
+    "name": "fb_send_message",
+    "description": "Send a message AS the logged-in personal account to a thread (a user id for 1:1, or a group thread id): text, and optionally a sticker (sticker_id, e.g. from fb_stickers_search), a shared link (url), a big emoji (emoji + emoji_size), or a location. Optional mentions: [{tag, user_id}] where tag is the exact substring of the text to link. This really sends — use only when the user asked for this exact message.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string"
+              },
+              "user_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tag",
+              "user_id"
+            ]
+          }
+        },
+        "reply_to": {
+          "type": "string",
+          "description": "Message id to quote-reply to"
+        },
+        "sticker_id": {
+          "type": "string",
+          "description": "Sticker id to attach (see fb_stickers_search)"
+        },
+        "url": {
+          "type": "string",
+          "description": "Link to share with a preview card"
+        },
+        "emoji": {
+          "type": "string",
+          "description": "A single emoji sent big (replaces the text body, per the library)"
+        },
+        "emoji_size": {
+          "type": "string",
+          "description": "\"small\", \"medium\" (default) or \"large\"; only with emoji"
+        },
+        "location": {
+          "type": "object",
+          "properties": {
+            "latitude": {
+              "type": "number"
+            },
+            "longitude": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "latitude",
+            "longitude"
+          ],
+          "description": "Location pin to attach"
+        }
+      },
+      "required": [
+        "thread_id",
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "fb_set_nickname",
+    "description": "Set one participant's nickname inside a thread (visible to the whole thread).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "nickname": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "user_id",
+        "nickname"
+      ]
+    }
+  },
+  {
+    "name": "fb_share_contact",
+    "description": "Share a user's contact card into a thread, with an optional accompanying text. Fire-and-forget over MQTT like the library implements it — the result reports confirmed:false.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string",
+          "description": "User whose contact card to share"
+        },
+        "text": {
+          "type": "string",
+          "description": "Optional accompanying text"
+        }
+      },
+      "required": [
+        "thread_id",
+        "user_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_status",
+    "description": "Connection state of the personal Facebook session used by this bridge: whether it is logged in, and the account's user id. Never returns cookies or credentials.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "fb_stickers_search",
+    "description": "Search Facebook's sticker catalogue by keyword; results carry the sticker ids fb_send_message accepts as sticker_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "fb_thread_emoji",
+    "description": "Set a thread's default quick-reaction emoji (the big like button, e.g. ❤️ or 🔥).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "emoji": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "emoji"
+      ]
+    }
+  },
+  {
+    "name": "fb_thread_info",
+    "description": "Details of one Messenger thread — or several at once with thread_ids (max 10): name, group flag, participants with nicknames, admin ids, emoji, color, approval mode. With thread_ids the result is {threads: {<thread id>: info}}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "thread_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Batch form: up to 10 thread ids; result is keyed by thread id"
+        }
+      }
+    }
+  },
+  {
+    "name": "fb_thread_theme",
+    "description": "Set a thread's colour theme by name (matched case-insensitively, e.g. \"lavender\"), or list the available themes with action \"list\".",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "theme": {
+          "type": "string",
+          "description": "Theme name to apply"
+        },
+        "action": {
+          "type": "string",
+          "description": "\"list\" to list themes instead of setting one"
+        }
+      },
+      "required": [
+        "thread_id"
+      ]
+    }
+  },
+  {
+    "name": "fb_threads",
+    "description": "List the account's recent Messenger threads (1:1 and group chats), most recent first: thread id, name, group flag, participants, unread/message counts, last snippet.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "Max threads (1-50, default 10)"
+        }
+      }
+    }
+  },
+  {
+    "name": "fb_typing",
+    "description": "Show or hide the \"typing…\" indicator in a thread, AS the logged-in account.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "typing": {
+          "type": "boolean",
+          "description": "true to show typing, false to hide"
+        }
+      },
+      "required": [
+        "thread_id",
+        "typing"
+      ]
+    }
+  },
+  {
+    "name": "fb_unsend",
+    "description": "Unsend (recall) a message previously sent by this account. Falls back to deleting it for the account only when true unsend is unavailable in this library build.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id"
+      ]
+    }
+  }
+]

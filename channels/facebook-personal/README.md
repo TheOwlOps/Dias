@@ -4,10 +4,17 @@ A **lightweight** bridge that lets Boom drive a **personal Facebook
 account** — the same pattern as the Zalo Personal bridge
 (`channels/zalo-node/`): a standalone process holds the account's
 session and exposes actions; Boom itself never sees the password.
+(Build output is `dist/server.js`; sources live in `src/`.)
 
 ```
-Facebook (web/MQTT)  <-->  server.js (ws3-fca)  <-->  Boom core (MCP stdio)
+Facebook (web/MQTT)  <-->  dist/server.js (ws3-fca)  <-->  Boom core (MCP stdio)
 ```
+
+The bridge is TypeScript (`src/`), compiled with `npm run build`
+into `dist/` (CommonJS). The old plain-JS layout is gone; so is
+`login.js` — password login through the unofficial chat client is
+dead against current Facebook (see Setup), so the file and its
+`npm run login` script were removed rather than kept as a trap.
 
 ## Why an MCP server
 
@@ -17,7 +24,6 @@ Boom already ships an MCP client: any stdio MCP server listed in
 changes needed. The bridge is Node because the only maintained
 personal-account Facebook clients live in the JS ecosystem; the
 Python equivalent (`fbchat`) is unmaintained.
-
 ## Why ws3-fca
 
 Library survey (2026-10-26): the original `facebook-chat-api`
@@ -27,7 +33,8 @@ was archived in April 2026. The bridge therefore builds on
 [**ws3-fca**](https://github.com/nethgraves/ws3-fca) (MIT) — a full
 refactor of the FCA client that is still maintained (npm 3.5.2, May
 2026), keeps the classic FCA surface (appState login, `sendMessage`,
-`listenMqtt`, thread/user/group calls), and needs Node ≥ 20. `lib.js`
+`listenMqtt`, thread/user/group calls), and needs Node ≥ 22.
+`src/lib.ts`
 is the single seam to the library, so swapping forks later is a
 one-file change. Boom's core stays Rust; the bridge is a separate,
 optional process that is NOT bundled with the desktop app.
@@ -37,25 +44,29 @@ optional process that is NOT bundled with the desktop app.
 ```bash
 cd channels/facebook-personal
 npm install
+npm run build   # tsc: src/ -> dist/
 
 # 1) One-time session setup — COOKIE IMPORT (the supported path):
 #    Log in once in a real browser (approve the two-step check on your
 #    own device), export the facebook.com cookies (the export MUST
 #    include the httpOnly cookies c_user and xs), then:
-BOOM_HOME=~/.boom node import-cookies.js cookies.json
+BOOM_HOME=~/.boom node dist/cli/import-cookies.js cookies.json
 #    -> {"status":"connected","user_id":"..."} (session saved, mode 0600)
+#    (or use the automated browser flow: node dist/cli/login-browser.js)
 #
 #    Why not the password? Password login through the unofficial chat
 #    client is BROKEN against current Facebook: it answers
 #    "Wrong username/password" even for a correct password (verified
 #    2026-10-21 — the same credentials logged straight in on the web).
-#    login.js is kept only as a legacy experiment; do not rely on it.
+#    The old login.js password helper was removed in the TypeScript
+#    rewrite for exactly this reason.
 
 # 2) Register the bridge in Boom's MCP config ($BOOM_HOME/mcp.json):
 BOOM_HOME=~/.boom npm run register
 #    -> {"status":"registered","server":"facebook-personal",...}
-#    (register-mcp.js merges the entry in place; other servers in
-#    mcp.json are preserved and the file keeps mode 0600)
+#    (register-mcp merges the entry in place, pointing at
+#    dist/server.js; other servers in mcp.json are preserved and the
+#    file keeps mode 0600)
 ```
 
 Then restart Boom (or refresh the MCP servers) and the tools appear
@@ -64,27 +75,42 @@ as `mcp_facebook-personal_fb_*`, available to bots whose
 
 Session file: `$BOOM_HOME/facebook_personal/appstate.json`
 (override with `FB_APPSTATE_PATH`). If Facebook expires the session,
-tools say so — log in on the web again and rerun `import-cookies.js`.
+tools say so — log in on the web again and rerun `import-cookies`.
+After a successful login the bridge writes the library-refreshed
+appState back to that file (Meta rotates cookies; the rotated set is
+no longer lost on restart), and the inbound-event inbox persists
+next to it as `inbox.json`.
 
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| `fb_status` | Is the session live, and which user id |
+| `fb_status` | Is the session live, which user id, MQTT/listener liveness, last event time |
 | `fb_profile` | Basic info for a user id (default: the account) |
 | `fb_threads` | Recent Messenger threads (1:1 + groups) |
-| `fb_thread_info` | Thread details: members, nicknames, admins |
-| `fb_history` | Recent messages of a thread |
-| `fb_send_message` | Send text (mentions, quote-reply supported) |
+| `fb_thread_info` | Thread details: members, nicknames, admins (single id, or batch via `thread_ids`, max 10) |
+| `fb_history` | Thread history: messages with reactions/mentions/quoted originals, plus `type: "event"` rows |
+| `fb_send_message` | Send text, sticker, link, big emoji or location (mentions, quote-reply supported) |
 | `fb_send_image` | Send an image file (path must be inside BOOM_HOME) |
-| `fb_poll_messages` | Drain inbound messages received while running |
+| `fb_poll_messages` | Drain inbound events: messages, reactions, unsends, thread events, read receipts, typing |
 | `fb_friends` | Friend list as the chat API exposes it |
+| `fb_friend_requests` | Incoming friend requests (list only — accepting is not exposed) |
 | `fb_create_group` | Create a group chat (if the library build supports it) |
 | `fb_add_to_group` / `fb_remove_from_group` | Group membership admin |
+| `fb_group_admin` | Promote/demote a group admin (sensitive) |
 | `fb_rename_group` | Set a group thread's title |
 | `fb_set_nickname` | Set a member's nickname in a thread |
 | `fb_react` | React to a message |
 | `fb_unsend` | Recall a sent message (fallback: delete for self) |
+| `fb_pin_message` | Pin/unpin a message; `list` returns the library's raw payload |
+| `fb_thread_theme` / `fb_thread_emoji` | Set or list thread themes; set the thread emoji |
+| `fb_typing` | Show/hide the typing indicator |
+| `fb_mark_read` | Deliberately mark a thread read, or everything seen (account-wide) |
+| `fb_stickers_search` | Search the sticker catalogue (ids feed `fb_send_message`) |
+| `fb_edit_message` | Edit a sent message — fire-and-forget, result says `confirmed: false` |
+| `fb_share_contact` | Share a user's contact card into a thread |
+| `fb_resolve_photo` | Resolve a photo id to its direct URL |
+| `fb_logout` | End the session server-side and delete local session files (requires `confirm: true`) |
 
 ## Scope — honest limits
 
@@ -101,4 +127,4 @@ tools say so — log in on the web again and rerun `import-cookies.js`.
 * **Security:** the server speaks stdio only (no network listener).
   The session file is mode 0600. Message bodies are never logged
   (stderr carries diagnostics only). The password exists only in the
-  `login.js` process memory during the one-time login.
+  `login-browser` process memory during the one-time web login.

@@ -1,10 +1,11 @@
 // Offline smoke test for the Facebook Personal MCP bridge.
 //
-// Boots server.js over stdio with NO session present and speaks the
-// NDJSON JSON-RPC subset Boom's MCP client uses. Verifies the
-// handshake, the tool catalog, and that a tool call without a session
-// fails honestly (connected:false) instead of crashing. No network,
-// no Facebook account involved.
+// Boots dist/server.js (built by the pretest step) over stdio with
+// NO session present and speaks the NDJSON JSON-RPC subset Boom's
+// MCP client uses. Verifies the handshake, the tool catalog, and
+// that a tool call without a session fails honestly
+// (connected:false) instead of crashing. No network, no Facebook
+// account involved.
 
 "use strict";
 
@@ -15,7 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const SERVER = path.join(__dirname, "..", "server.js");
+const SERVER = path.join(__dirname, "..", "dist", "server.js");
 
 function startBridge() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "fb-bridge-test-"));
@@ -65,11 +66,16 @@ test("bridge handshake, tool catalog, honest no-session status", async () => {
   try {
     const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
     assert.equal(init.result.serverInfo.name, "boom-facebook-personal");
+    // serverInfo.version must come from package.json, not a literal.
+    assert.equal(
+      init.result.serverInfo.version,
+      require("../package.json").version
+    );
 
     const list = await rpc("tools/list", {});
     const names = list.result.tools.map((t) => t.name);
-    assert.equal(names.length, 16, `expected 16 tools, got ${names.length}: ${names.join(",")}`);
-    for (const expected of ["fb_status", "fb_threads", "fb_send_message", "fb_poll_messages", "fb_unsend"]) {
+    assert.equal(names.length, 28, `expected 28 tools, got ${names.length}: ${names.join(",")}`);
+    for (const expected of ["fb_status", "fb_threads", "fb_send_message", "fb_poll_messages", "fb_unsend", "fb_friend_requests", "fb_pin_message", "fb_thread_theme", "fb_group_admin", "fb_stickers_search", "fb_edit_message", "fb_logout"]) {
       assert.ok(names.includes(expected), `missing tool ${expected}`);
     }
 

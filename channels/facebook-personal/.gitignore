@@ -1,3 +1,7 @@
 node_modules/
 appstate.json
 *.log
+dist/
+browser-profile/
+login-state.png
+.cookies-harvest.json

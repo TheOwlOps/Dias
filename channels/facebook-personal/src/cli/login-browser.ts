@@ -30,23 +30,28 @@
 //
 // Session output: $FB_APPSTATE_PATH | $BOOM_HOME/facebook_personal/
 // appstate.json (mode 0600, written by import-cookies.js).
+//
+// TypeScript port note: this is a straight language port of the
+// original login-browser.js — the login state machine (including
+// the checkpoint/captcha interaction) is unchanged in this wave.
 
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
-const net = require("net");
-const dns = require("dns");
-const http = require("http");
-const { spawnSync } = require("child_process");
-const { chromium } = require("playwright-core");
+import { spawnSync } from "child_process";
+import * as dns from "dns";
+import * as fs from "fs";
+import * as http from "http";
+import * as net from "net";
+import * as path from "path";
+import { chromium, type BrowserContext, type Page } from "playwright-core";
+import { appStatePath } from "../config";
 
 // The VM egress proxy demands PREEMPTIVE Basic auth on CONNECT (the
 // curl style). Chromium only answers 407 challenges, so its tunnels
 // die with ERR_TUNNEL_CONNECTION_FAILED. This relay accepts plain
 // CONNECTs from the local Chromium and re-issues them upstream with
 // the Authorization header attached from the start.
-async function startAuthRelay(proxyUrl) {
+async function startAuthRelay(
+  proxyUrl: string
+): Promise<{ port: number; close: () => void }> {
   const u = new URL(proxyUrl);
   const upstreamHost = await dns.promises.lookup(u.hostname, { family: 4 }).then(
     (r) => r.address,
@@ -62,8 +67,8 @@ async function startAuthRelay(proxyUrl) {
     res.writeHead(501);
     res.end();
   });
-  server.on("connect", (req, clientSocket, head) => {
-    const target = req.url;
+  server.on("connect", (req, clientSocket: net.Socket, head: Buffer) => {
+    const target = req.url as string;
     const upstream = net.connect(upstreamPort, upstreamHost, () => {
       upstream.write(
         `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n` +
@@ -72,7 +77,7 @@ async function startAuthRelay(proxyUrl) {
       if (head && head.length) upstream.write(head);
     });
     let buf = Buffer.alloc(0);
-    const onData = (chunk) => {
+    const onData = (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
       const idx = buf.indexOf("\r\n\r\n");
       if (idx === -1) return;
@@ -94,8 +99,9 @@ async function startAuthRelay(proxyUrl) {
     upstream.on("error", () => clientSocket.destroy());
     clientSocket.on("error", () => upstream.destroy());
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { port: server.address().port, close: () => server.close() };
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as net.AddressInfo;
+  return { port: addr.port, close: () => server.close() };
 }
 
 const CHROME_CANDIDATES = [
@@ -104,25 +110,20 @@ const CHROME_CANDIDATES = [
     process.env.HOME || "/home/hatch",
     ".cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
   ),
-].filter(Boolean);
+].filter(Boolean) as string[];
 
-function appStatePath() {
-  if (process.env.FB_APPSTATE_PATH) return process.env.FB_APPSTATE_PATH;
-  if (process.env.BOOM_HOME) {
-    return path.join(process.env.BOOM_HOME, "facebook_personal", "appstate.json");
-  }
-  return path.join(__dirname, "appstate.json");
-}
-
-function say(obj) {
+function say(obj: unknown): void {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-function readCredentials() {
+function readCredentials(): { email: string; password: string } {
   if (process.env.FB_LOGIN_FILE) {
     const p = process.env.FB_LOGIN_FILE;
     try {
-      const data = JSON.parse(fs.readFileSync(p, "utf8"));
+      const data = JSON.parse(fs.readFileSync(p, "utf8")) as {
+        email?: string;
+        password?: string;
+      };
       return { email: data.email || "", password: data.password || "" };
     } finally {
       try {
@@ -136,7 +137,7 @@ function readCredentials() {
   };
 }
 
-function readCodeFile(codeFile) {
+function readCodeFile(codeFile: string): string {
   try {
     const code = fs.readFileSync(codeFile, "utf8").trim();
     if (code) {
@@ -170,10 +171,10 @@ const BAD_PASSWORD_PATTERNS = [
   /sai mật khẩu/i,
 ];
 
-async function pageText(page) {
+async function pageText(page: Page): Promise<string> {
   // Checkpoint screens render inside iframes; gather text from all
   // frames so the state patterns can match what the user would see.
-  const parts = [];
+  const parts: string[] = [];
   for (const f of page.frames()) {
     try {
       const t = await f.evaluate(() => document.body.innerText.slice(0, 3000));
@@ -183,7 +184,7 @@ async function pageText(page) {
   return parts.join("\n").slice(0, 5000);
 }
 
-async function main() {
+async function main(): Promise<void> {
   const sessionPath = appStatePath();
   const sessionDir = path.dirname(sessionPath);
   fs.mkdirSync(sessionDir, { recursive: true });
@@ -198,7 +199,7 @@ async function main() {
     process.exit(2);
   }
 
-  const launchOpts = {
+  const launchOpts: Parameters<typeof chromium.launchPersistentContext>[1] = {
     executablePath,
     headless: false,
     // The sandbox egress proxy TLS-intercepts with a private CA that
@@ -230,11 +231,11 @@ async function main() {
   }
 
   say({ status: "starting", profile: profileDir });
-  const context = await chromium.launchPersistentContext(profileDir, launchOpts);
+  const context: BrowserContext = await chromium.launchPersistentContext(profileDir, launchOpts);
   const page = context.pages()[0] || (await context.newPage());
 
   let announced = "";
-  async function announce(state, extra) {
+  async function announce(state: string, extra?: Record<string, unknown>): Promise<void> {
     if (state === announced) return;
     announced = state;
     try {
@@ -243,7 +244,7 @@ async function main() {
     say(Object.assign({ status: state }, extra || {}));
   }
 
-  async function harvest() {
+  async function harvest(): Promise<void> {
     await announce("harvesting");
     const cookies = await context.cookies();
     const fb = cookies
@@ -280,7 +281,7 @@ async function main() {
     process.exit(res.status === 0 ? 0 : 1);
   }
 
-  async function loggedIn() {
+  async function loggedIn(): Promise<boolean> {
     const cookies = await context.cookies();
     if (!cookies.some((c) => c.name === "c_user")) return false;
     const url = page.url();
@@ -347,7 +348,7 @@ async function main() {
   // name/type hooks; the accessibility role is the stable locator.
   // After clicking, verify the submission actually started (spinner,
   // navigation or a checkpoint) and retry the click if it did not.
-  async function trySubmit(round) {
+  async function trySubmit(round: number): Promise<boolean> {
     const byRole = page.getByRole("button", { name: /log in|đăng nhập/i });
     if ((await byRole.count().catch(() => 0)) > 0) {
       await byRole
@@ -403,7 +404,7 @@ async function main() {
     say({ status: "submit_not_confirmed" });
   }
 
-  const failedReqs = [];
+  const failedReqs: string[] = [];
   page.on("requestfailed", (r) => {
     if (failedReqs.length < 20) {
       failedReqs.push(

@@ -16,27 +16,36 @@
 //   [{"name":"c_user","value":"...","domain":".facebook.com","path":"/","expires":...}, ...]
 //
 // The cookies are validated by actually logging in with them, then
-// saved in ws3-fca appState format to the usual session
-// path ($FB_APPSTATE_PATH | $BOOM_HOME/facebook_personal/appstate.json),
+// saved in ws3-fca appState format to the usual session path
+// ($FB_APPSTATE_PATH | $BOOM_HOME/facebook_personal/appstate.json),
 // mode 0600. Cookie values are never printed or logged.
+//
+// Status is a single JSON line on STDOUT (written via
+// process.stdout.write directly); library logging is redirected to
+// stderr. The pre-TS version redirected console.log itself and then
+// used it for the status line, so the status silently went to
+// stderr and callers reading stdout (login-browser's harvest) got
+// nothing.
 
-"use strict";
+import * as fs from "fs";
+import * as path from "path";
+import { appStatePath, loginOptions } from "../config";
+import { appStateOf, currentUserID, fbLogin } from "../lib";
 
-console.log = (...a) => console.error(...a);
+console.log = (...a: unknown[]) => console.error(...a);
 
-const fs = require("fs");
-const path = require("path");
-const { fbLogin: login, currentUserID, appStateOf } = require("./lib");
-
-function appStatePath() {
-  if (process.env.FB_APPSTATE_PATH) return process.env.FB_APPSTATE_PATH;
-  if (process.env.BOOM_HOME) {
-    return path.join(process.env.BOOM_HOME, "facebook_personal", "appstate.json");
-  }
-  return path.join(__dirname, "appstate.json");
+function say(obj: unknown): void {
+  process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-function toAppState(cookies) {
+interface BrowserCookie {
+  name?: string;
+  value?: string;
+  domain?: string;
+  path?: string;
+}
+
+function toAppState(cookies: BrowserCookie[]): unknown[] {
   const now = new Date().toISOString();
   return cookies
     .filter((c) => c && c.name && typeof c.value === "string")
@@ -51,59 +60,48 @@ function toAppState(cookies) {
     }));
 }
 
-async function main() {
+async function main(): Promise<void> {
   const file = process.argv[2];
   if (!file) {
-    console.log(JSON.stringify({ status: "error", error: "usage: node import-cookies.js <cookies.json>" }));
+    say({ status: "error", error: "usage: node import-cookies.js <cookies.json>" });
     process.exit(2);
   }
-  let cookies;
+  let cookies: BrowserCookie[];
   try {
-    cookies = JSON.parse(fs.readFileSync(file, "utf8"));
+    cookies = JSON.parse(fs.readFileSync(file, "utf8")) as BrowserCookie[];
   } catch (e) {
-    console.log(JSON.stringify({ status: "error", error: `cannot read cookies file: ${e.message}` }));
+    say({ status: "error", error: `cannot read cookies file: ${e instanceof Error ? e.message : String(e)}` });
     process.exit(2);
   }
   const names = new Set(cookies.map((c) => c.name));
   for (const required of ["c_user", "xs"]) {
     if (!names.has(required)) {
-      console.log(
-        JSON.stringify({
-          status: "error",
-          error: `cookies file is missing "${required}" — the export must include httpOnly cookies`,
-        })
-      );
+      say({
+        status: "error",
+        error: `cookies file is missing "${required}" — the export must include httpOnly cookies`,
+      });
       process.exit(3);
     }
   }
   const appState = toAppState(cookies);
-  const options = {
-    logLevel: "silent",
-    selfListen: false,
-    listenEvents: false,
-    updatePresence: false,
-    userAgent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-  };
-  if (process.env.HTTPS_PROXY || process.env.https_proxy) {
-    options.proxy = process.env.HTTPS_PROXY || process.env.https_proxy;
-  }
+  const options = loginOptions({ listenEvents: false });
 
   const timer = setTimeout(() => {
-    console.log(JSON.stringify({ status: "error", error: "validation login timed out after 60s" }));
+    say({ status: "error", error: "validation login timed out after 60s" });
     process.exit(5);
   }, 60_000);
 
-  login({ appState }, options, (err, api) => {
+  fbLogin({ appState }, options, (err, api) => {
     clearTimeout(timer);
     if (err) {
-      console.log(
-        JSON.stringify({
-          status: "error",
-          error: `session rejected by Facebook: ${String(err.error || err).slice(0, 200)}`,
-        })
-      );
+      say({
+        status: "error",
+        error: `session rejected by Facebook: ${String(
+          err && typeof err === "object" && "error" in err
+            ? (err as { error: unknown }).error
+            : err
+        ).slice(0, 200)}`,
+      });
       process.exit(1);
     }
     const p = appStatePath();
@@ -113,14 +111,12 @@ async function main() {
     // expect; otherwise save the converted cookies (same cookie set).
     fs.writeFileSync(p, JSON.stringify(appStateOf(api, appState)), { mode: 0o600 });
     fs.chmodSync(p, 0o600);
-    console.log(
-      JSON.stringify({ status: "connected", user_id: currentUserID(api), appstate: p })
-    );
+    say({ status: "connected", user_id: currentUserID(api), appstate: p });
     process.exit(0);
   });
 }
 
 main().catch((e) => {
-  console.log(JSON.stringify({ status: "error", error: String(e).slice(0, 300) }));
+  say({ status: "error", error: String(e).slice(0, 300) });
   process.exit(1);
 });
