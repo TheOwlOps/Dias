@@ -512,10 +512,13 @@
   align-items: center;
   gap: 4px;
   font-weight: 600;
-  color: var(--text);
-  /* Grok Bot's mention pills are blue. */
-  background: color-mix(in srgb, #2f7cf6 24%, transparent);
-  color: color-mix(in srgb, #3b82f6 38%, var(--text));
+  /* Grok Bot's mention pills are unmistakably blue. The old
+     color-mix (38% blue into the text color over a 24% wash)
+     rendered as a dim grey pill — a tagged bot replied but the
+     @tag never visibly "lit up" (Son, 2026-10-26). Theme tokens
+     now carry a saturated blue on both themes. */
+  background: var(--mention-bg);
+  color: var(--mention-text);
   border-radius: 999px;
   padding: 1px 7px 1px 2px;
   margin: 0 1px;

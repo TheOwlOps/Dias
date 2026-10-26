@@ -23,6 +23,8 @@
   --accent: #ffffff;
   --accent-fg: #0f0f0f;
   --link: #5ea2ff;
+  --mention-bg: rgba(47, 124, 246, 0.32);
+  --mention-text: #8ec2ff;
   --accent-hover: #e4e4e7;
   --success: #d4d4d8;
   --warning: #71717a;
@@ -92,6 +94,8 @@
   --accent: #0f0f0f;
   --accent-fg: #ffffff;
   --link: #2f7cf6;
+  --mention-bg: rgba(47, 124, 246, 0.18);
+  --mention-text: #0f5fe8;
   --accent-hover: #262626;
   --success: #52525b;
   --warning: #a1a1aa;
