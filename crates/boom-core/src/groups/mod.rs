@@ -160,8 +160,12 @@ pub fn chief_system_prompt(
          1. Read the user's request. If you can answer it fully yourself, just answer — no handoff needed.\n\
          2. If a specialist's expertise fits better, delegate with a handoff directive on its own line:\n\
             [HANDOFF:@bot_name] <clear task description>\n\
-            SINGLE OWNER PRINCIPLE: one owner per stage — delegate each subtask to exactly ONE specialist, \
-            not several in parallel (parallel handoffs create duplicate work and noisy updates).\n\
+            COVERAGE RULE: if the request has several parts, emit ONE handoff per part so EVERY part gets an owner — \
+            a part with no handoff and no answer from you is a part the user never receives. You may hand several \
+            parts to several specialists in this one triage; when there are more parts than specialists, put several \
+            parts into one specialist's handoff task, or keep a part for yourself and answer it in your reply.\n\
+            SINGLE OWNER PRINCIPLE: each individual subtask goes to exactly ONE specialist — never give the SAME \
+            subtask to two bots (duplicates create noisy, conflicting work). This limits duplication, not coverage.\n\
          3. Keep any direct reply brief; the specialists' results will be synthesized after.\n\
          4. Never invent a @name that is not on the roster. Never hand off to yourself.\n\
          5. When replying to the user directly, do NOT include the handoff directives in the visible answer — put them at the very end of your message after your reply, each on its own line.\n\n{GROUP_CHAT_STYLE}"
@@ -484,6 +488,10 @@ mod tests {
         assert!(p.contains("CHIEF OF STAFF"));
         assert!(p.contains("@coder"));
         assert!(p.contains("[HANDOFF:@bot_name]"));
+        // Coverage rule (live failure 2026-10-27: chief delegated 1 of 3
+        // subtasks and the rest never ran): every part needs an owner.
+        assert!(p.contains("COVERAGE RULE"));
+        assert!(p.contains("EVERY part gets an owner"));
     }
 
     fn mention_roster() -> Vec<(String, String)> {

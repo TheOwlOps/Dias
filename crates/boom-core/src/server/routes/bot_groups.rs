@@ -926,8 +926,10 @@ where
 
 /// Invoke a handoff target: run the specialist's turn on `task`, persist
 /// the stripped reply, and return `(reply_json, nested_handoffs)`.
-/// Nested handoffs are parsed but NOT auto-executed (one level only —
-/// prevents infinite delegation loops).
+/// Nested handoffs are parsed and returned, not executed here — the
+/// chief flow runs them as one extra wave (and drops that wave's own
+/// nested directives), so delegation chains are two waves deep at most
+/// and cannot loop.
 async fn invoke_handoff(
     state: &AppState,
     group: &BotGroup,
@@ -1485,9 +1487,17 @@ async fn chief_triage_flow(
     let chief_visible = strip_handoff_lines(&triage_raw);
 
     // 2. Delegate to specialists (dedupe targets, skip self-handoff).
+    //    Specialists may hand off in turn (the specialist prompt promises
+    //    [HANDOFF:@name] works): those nested directives run as ONE extra
+    //    wave below. Wave-2 handoffs themselves are not executed — the
+    //    chain stops at two waves, so delegation cannot loop. (Live
+    //    failure 2026-10-27: nested handoffs were parsed then dropped, so
+    //    a specialist's onward delegation silently never ran.)
+    const MAX_SPECIALIST_TURNS: usize = 8;
     let mut seen_targets = std::collections::HashSet::new();
     let mut replies = Vec::new();
     let mut specialist_results: Vec<(String, String)> = Vec::new();
+    let mut nested_handoffs: Vec<(crate::groups::Handoff, String, String)> = Vec::new();
     for h in &handoffs {
         let Some(target_id) = resolve_handoff_target(&h.target_name, &roster_pairs) else {
             continue; // unknown @name — ignore rather than fail the turn
@@ -1500,8 +1510,45 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": chief.id, "bot_name": chief.name,
                     "detail": format!("{} -> {}", chief.name, h.target_name) }),
         );
-        let (rj, _nested) = invoke_handoff(
+        let (rj, nested) = invoke_handoff(
             state, group, &chief_id, &target_id, &h.task, "user", progress.clone(), images, mode,
+        )
+        .await?;
+        if let (Some(name), Some(reply)) = (
+            rj.get("bot_name").and_then(|v| v.as_str()),
+            rj.get("reply").and_then(|v| v.as_str()),
+        ) {
+            specialist_results.push((name.to_string(), reply.to_string()));
+            nested_handoffs.extend(
+                nested
+                    .into_iter()
+                    .map(|n| (n, target_id.clone(), name.to_string())),
+            );
+        }
+        replies.push(rj);
+    }
+
+    // 2b. Nested wave: execute the specialists' own handoffs, one extra
+    //     level. Targets that already ran a turn, the chief, and unknown
+    //     names are skipped (a bot that already reported is not re-run);
+    //     the synthesis coverage rule backstops any part still missing.
+    for (h, from_id, from_name) in &nested_handoffs {
+        if specialist_results.len() >= MAX_SPECIALIST_TURNS {
+            break;
+        }
+        let Some(target_id) = resolve_handoff_target(&h.target_name, &roster_pairs) else {
+            continue;
+        };
+        if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
+            continue;
+        }
+        emit_group_event(
+            &progress,
+            json!({ "phase": "handoff", "bot_id": from_id, "bot_name": from_name,
+                    "detail": format!("{} -> {}", from_name, h.target_name) }),
+        );
+        let (rj, _deeper) = invoke_handoff(
+            state, group, &chief_id, &target_id, &h.task, from_name, progress.clone(), images, mode,
         )
         .await?;
         if let (Some(name), Some(reply)) = (
@@ -1529,7 +1576,7 @@ async fn chief_triage_flow(
             .join("\n\n");
         let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
         let synth_prompt = format!(
-            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing.",
+            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing. COVERAGE CHECK: before writing, go through the USER REQUEST part by part and confirm each part is covered by a specialist result above. If a part is missing, research and answer it YOURSELF with your tools during this turn and include it — never write that a part is still pending, being collected, or will be updated later: this synthesis is the final answer, there is no later turn.",
             group.name, text, results_text
         );
         let (synth_reply, synth_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
