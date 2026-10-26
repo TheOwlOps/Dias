@@ -4,7 +4,7 @@ Boom's agent skills live in `skills/` — each skill is a directory containing a
 
 > **Source of truth:** scanned `skills/**/SKILL.md` on `main`.
 > **Total: 40 skills** (one `SKILL.md` file = one skill) across 10 top-level skill packs.
-> Archived skills live in `skills-archived/` and can be restored with `git mv`.
+> Archived skills were kept in `skills-archived/` until 2026-10-27, when that folder was deleted (no code referenced or loaded it). Individual skills can still be recovered from git history — see the note at the end of this file.
 
 | Group | Skills |
 |-------|--------|
@@ -116,9 +116,9 @@ Boom's agent skills live in `skills/` — each skill is a directory containing a
 
 ---
 
-## Archived skills
+## Archived skills (folder deleted 2026-10-27)
 
-22 skill packs moved to `skills-archived/` (restorable with `git mv skills-archived/<name> skills/<name>`):
+22 skill packs were moved to `skills-archived/` when the active set was trimmed; the archive folder itself was deleted on 2026-10-27 because nothing referenced or loaded it. To recover a pack, restore it from the parent of the deletion commit (find it with `git log --all --oneline -- skills-archived/`), e.g. `git checkout <parent-commit> -- skills-archived/<name>`, then move it under `skills/`:
 
 `api-designer`, `apple`, `ast-refactor`, `autonomous-ai-agents`, `backup-manager`, `creative`, `cron-manager`, `data-validator`, `db-helper`, `deployer`, `devops`, `doc-researcher`, `env-setup`, `feature-watch`, `index-cache`, `log-analyzer`, `note-taking`, `notify-hub`, `perf-optimizer`, `rea`, `refactor-assistant`, `social-media`.
 
