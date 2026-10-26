@@ -82,6 +82,25 @@ function ModalShell({
   // below does not re-run (and steal focus) on re-renders.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // Exit motion (Grok-smooth, Son 2026-10-26): closes the shell
+  // itself owns (overlay click, Escape) play a 140ms fade-out
+  // before the caller's onClose unmounts the modal. Entrance is
+  // the shared .fade-in / .dialog-pop-in pair (<=180ms, no bounce).
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const requestClose = () => {
+    if (closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(() => onCloseRef.current(), 140);
+  };
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
   // Capture the element that opened the modal during the first render —
   // before the DOM commits. Reading document.activeElement inside the
   // effect instead would be too late for children with autoFocus (the
@@ -116,7 +135,7 @@ function ModalShell({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onCloseRef.current();
+        requestCloseRef.current();
         return;
       }
       if (e.key !== "Tab") return;
@@ -153,8 +172,8 @@ function ModalShell({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onClose}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 ${closing ? "fade-out" : "fade-in"}`}
+      onClick={requestClose}
       role="dialog"
       aria-modal="true"
       aria-label={label}
@@ -162,7 +181,7 @@ function ModalShell({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`mx-auto max-h-[90vh] w-full min-w-0 overflow-y-auto rounded-lg bg-[var(--surface)] p-4 sm:p-5 ${maxWidth}`}
+        className={`mx-auto max-h-[90vh] w-full min-w-0 overflow-y-auto rounded-lg bg-[var(--surface)] p-4 sm:p-5 ${maxWidth} ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
         onClick={(e) => e.stopPropagation()}
       >
         {children}

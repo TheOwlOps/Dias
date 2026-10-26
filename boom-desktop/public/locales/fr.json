@@ -860,13 +860,6 @@
     "viewPage": "Voir la page",
     "openInBrowser": "Ouvrir dans le navigateur"
   },
-  "avatarPicker": {
-    "label": "Choisir un avatar",
-    "autoHint": "Non choisi = apparence auto selon le bot.",
-    "shape": "Forme",
-    "face": "Visage",
-    "move": "Mouvement"
-  },
   "templates": {
     "title": "Bots de démarrage",
     "subtitle": "Cochez pour ajouter — chaque bot a son propre avatar, ses outils et ses compétences.",
@@ -1083,7 +1076,13 @@
       "promptLabel": "Tâche",
       "promptPlaceholder": "Que doit faire le bot à l'exécution ?",
       "scheduleLabel": "Horaire"
-    }
+    },
+    "tabDetails": "Détails",
+    "tabLibrary": "Bibliothèque",
+    "tabComputer": "Ordinateur",
+    "addLabel": "Ajouter un libellé",
+    "skills": "Compétences",
+    "noSkills": "Aucune compétence attachée"
   },
   "onboarding": {
     "question": "Pour quoi dois-je principalement vous aider ?",

@@ -860,13 +860,6 @@
     "viewPage": "페이지 보기",
     "openInBrowser": "브라우저에서 열기"
   },
-  "avatarPicker": {
-    "label": "아바타 선택",
-    "autoHint": "선택 안 함 = 봇 ID로 자동 생성되는 모습.",
-    "shape": "모양",
-    "face": "얼굴",
-    "move": "움직임"
-  },
   "templates": {
     "title": "스타터 봇",
     "subtitle": "체크하면 추가됩니다 — 각 봇마다 고유한 아바타, 도구, 스킬이 있습니다.",
@@ -1083,7 +1076,13 @@
       "promptLabel": "작업",
       "promptPlaceholder": "실행될 때 봇이 무엇을 해야 하나요?",
       "scheduleLabel": "일정"
-    }
+    },
+    "tabDetails": "세부 정보",
+    "tabLibrary": "라이브러리",
+    "tabComputer": "컴퓨터",
+    "addLabel": "라벨 추가",
+    "skills": "스킬",
+    "noSkills": "연결된 스킬 없음"
   },
   "onboarding": {
     "question": "주로 어떤 일을 도와드릴까요?",

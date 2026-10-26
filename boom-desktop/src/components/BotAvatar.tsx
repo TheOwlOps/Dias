@@ -1,32 +1,43 @@
 // BotAvatar.tsx — bot avatars for Boom desktop, rendered by the
-// bloub engine (src/components/bloub/): Jérémy Perret's
-// measurement-based recreation of the Grok Bot avatar (MIT — see
+// avatar engine in src/components/bloub/ (vendored from Rogue's
+// @theowlops/rogue-avatar-core — Jérémy Perret's bloub, MIT — see
 // bloub/LICENSE-bloub.txt), mounted through BloubView. Flat body,
 // eyes cut through the silhouette, every pose a measured function
 // of time. Boom stores a bot's look as avatar_variant
 // "<shape>[.<face>]" plus a hex colour; this file maps those onto
-// bloub's silhouettes / expressions:
+// the engine's silhouettes / expressions:
 //
-//   shape   -> bloub silhouette radii (BLOUB_SHAPE_FR)
-//   face    -> bloub expression on the idle state (BLOUB_FACE_FR),
+//   shape   -> engine silhouette radii (BLOUB_SHAPE_FR)
+//   face    -> engine expression on the idle state (BLOUB_FACE_FR),
 //              the bot's resting personality
-//   status  -> the live work phase: thinking rotates several
-//              of bloub's own animations (the dot-morph — the
-//              ball BECOMES the middle dot — taking turns with
-//              swirl / wide / orbit), working runs a continuous
-//              cycle of bloub's motion states (play / orbit /
-//              swirl / comet / burst) so the chat avatar visibly
-//              MOVES the whole time the bot works, waiting pops
-//              the notify dot, blocked raises the alert "!".
-//   Move    -> one-shot bloub states for the panel's Move grid
-//              and for pokes / idle antics.
+//   status  -> the live work phase. Motion is FULLY AUTOMATIC
+//              and RANDOMISED (Son, 2026-10-26): there is no
+//              avatar picker and no fixed animation sequence —
+//              each phase draws states at random from its own
+//              pool, never repeating the previous draw, so the
+//              avatar keeps moving the whole time the bot works
+//              and no two turns move alike. thinking draws from
+//              the reasoning pool (ponder / thinking / swirl /
+//              wide / orbit), working from the motion pool
+//              (float / drift / spin / orbit / comet / burst /
+//              play / swirl), streaming rides its own pool
+//              (wave / sparkle / play), a finished turn draws a
+//              celebration (burst / fireworks / exclaim /
+//              confetti / heart / dance), waiting pops the
+//              notify dot, a blocked turn goes dizzy. Idle
+//              heroes breathe, blink, and every so often perform
+//              a random antic from the catalogue. bounce / hop
+//              are banned from EVERY automatic pool (Son,
+//              2026-10-25) — they exist in the catalogue only.
 //
 // (History: grokbot-web was the renderer from v0.1.5 to the bloub
 // graft; Son ordered it removed 2026-10-26 — "xoá mấy avt của
-// grokweb, để lại hết bloub" — so bloub is the only engine now.
-// The CSS activity layer in BotAvatar.css still wraps the avatar:
-// aura in the bot's colour, thought sparkles, ripples — motion on
-// a wrapper, never a redrawn silhouette.)
+// grokweb, để lại hết bloub". The manual AvatarPicker / Move
+// grid were removed the same day: a bot's look is its stored
+// identity, its motion is the engine's job. The CSS activity
+// layer in BotAvatar.css still wraps the avatar: aura in the
+// bot's colour, thought sparkles, ripples — motion on a
+// wrapper, never a redrawn silhouette.)
 
 import { memo, useEffect, useRef, useState } from "react";
 import { BloubView } from "./bloub/BloubView";
@@ -53,10 +64,16 @@ export type BotAvatarStatus =
 
 /** The stored shape keys (bot data layer). Each renders as the
  *  bloub silhouette in BLOUB_SHAPE_FR; names from earlier avatar
- *  systems map onto these (LEGACY_SHAPE_MAP). */
+ *  systems map onto these (LEGACY_SHAPE_MAP). The first 9 are the
+ *  original catalogue; the last 12 arrived with the bloub
+ *  expansion pack v0.2 (bloub's etoile/carre/diamant/…). New keys
+ *  were chosen to never collide with a legacy name, so a stored
+ *  variant always renders the silhouette it was saved with. */
 export const BOT_AVATAR_SHAPES = [
   "blob", "pebble", "squircle", "tablet", "capsule",
   "cylinder", "hex", "dome", "arch",
+  "nova", "square", "diamond", "pentagon", "octagon", "heart",
+  "sun", "bloom", "ellipse", "pill", "pear", "goo",
 ] as const;
 export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
 
@@ -64,31 +81,25 @@ export const BOT_AVATAR_FACES = [
   "neutral", "attentive", "surprised", "excited", "happy", "laughing",
   "angry", "sad", "scared", "suspicious", "confused", "curious",
   "proud", "shy", "unimpressed", "sleepy", "playful", "celebrate",
+  "inlove", "amazed", "furious", "disgusted", "sly", "dreamy",
+  "sick", "panicked", "zen", "dazzled", "mocking", "determined",
 ] as const;
 export type BotAvatarFace = (typeof BOT_AVATAR_FACES)[number];
 
-/** Kept name for existing consumers: the pickable shape keys. */
+/** Kept name for existing consumers: the stored shape keys. */
 export const BOT_AVATAR_VARIANTS = BOT_AVATAR_SHAPES;
 export type BotAvatarVariant = BotAvatarShape;
 
-/** The Move-grid one-shots: bloub's states, by their own ids.
- *  (idle is the resting state, not a move.) */
-export const BOT_AVATAR_ANIMATIONS = [
-  "thinking", "wink", "wide", "alert", "notify", "exclaim",
-  "sleep", "egg", "hexagon", "play", "orbit", "swirl",
-  "burst", "comet",
-] as const;
-export type BotAvatarAnimation = (typeof BOT_AVATAR_ANIMATIONS)[number];
-
-/** Every Move-grid tile. */
-export const BOT_AVATAR_MOVE_LIST: BotAvatarAnimation[] = [
-  ...BOT_AVATAR_ANIMATIONS,
-];
-
-/** The 12 colour swatches. */
+/** The colour swatches: the original 12 (bloub's base palette,
+ *  same order) plus the expansion pack's 24, appended so the
+ *  hash-derived colour of an existing bot never shifts. */
 export const BOT_AVATAR_COLORS = [
   "#0a0a0c", "#8b5e3c", "#e8483f", "#f08a24", "#f0b429", "#3ecf8e",
   "#2fbfa0", "#3b93f0", "#8b5cf6", "#e152b0", "#a3a3a3", "#f1efe9",
+  "#ff6f61", "#fa8072", "#f2a65a", "#3ddc97", "#6ec6e8", "#b39ddb",
+  "#c86dd7", "#d6339c", "#8e2434", "#7d8c46", "#a8a24a", "#d9b382",
+  "#5c3a21", "#64748b", "#25407a", "#22c3e6", "#e0218a", "#b8cc18",
+  "#6c3483", "#c3cbd2", "#c9a227", "#b87333", "#0fa36b", "#2456c8",
 ];
 
 /** The stock bot emojis. Bots still carrying either get the avatar;
@@ -171,19 +182,30 @@ export function botHue(botId: string): number {
   return Math.abs(h);
 }
 
+/** Hash-derivation pool sizes, frozen at the pre-expansion
+ *  catalogue (9 shapes / 18 faces). Bots without a stored variant
+ *  derive their look from the id hash; growing the picker
+ *  catalogue must never reshuffle an existing bot's shape or
+ *  face, so the hash keeps drawing from the original pools (the
+ *  first entries of each list, in their original order). */
+const HASH_SHAPE_POOL = 9;
+const HASH_FACE_POOL = 18;
+
 export function botShape(botId: string): BotAvatarShape {
-  return BOT_AVATAR_SHAPES[botHue(botId) % BOT_AVATAR_SHAPES.length];
+  return BOT_AVATAR_SHAPES[botHue(botId) % HASH_SHAPE_POOL];
 }
 export function botFace(botId: string): BotAvatarFace {
   return BOT_AVATAR_FACES[
-    Math.floor(botHue(botId) / BOT_AVATAR_SHAPES.length) % BOT_AVATAR_FACES.length
+    Math.floor(botHue(botId) / HASH_SHAPE_POOL) % HASH_FACE_POOL
   ];
 }
 /** Compat alias (older callers asked for a single variant). */
 export const botVariant = botShape;
 
 /** The bot's colour: stored colour wins, else the hash picks one
- *  of the 12 swatches. */
+ *  of the ORIGINAL 12 swatches (the modulo stays 12 on purpose —
+ *  see HASH_SHAPE_POOL: the expansion colours are picker-only, so
+ *  an existing bot's derived colour never shifts). */
 export function botColor(botId: string, override?: string | null): string {
   if (override && /^#[0-9a-fA-F]{6}$/.test(override)) return override;
   return BOT_AVATAR_COLORS[botHue(botId) % 12];
@@ -198,6 +220,10 @@ const BLOUB_SHAPE_FR: Record<BotAvatarShape, string> = {
   blob: "cercle", pebble: "galet", squircle: "squircle", tablet: "squircle",
   capsule: "capsule", cylinder: "capsule", hex: "hexagone", dome: "goutte",
   arch: "cercle",
+  // Expansion pack v0.2 silhouettes.
+  nova: "etoile", square: "carre", diamond: "diamant", pentagon: "pentagone",
+  octagon: "octogone", heart: "coeur", sun: "soleil", bloom: "fleur",
+  ellipse: "ovale", pill: "pilule", pear: "poire", goo: "blob",
 };
 
 /** Boom faces -> bloub expressions. */
@@ -208,6 +234,11 @@ const BLOUB_FACE_FR: Record<BotAvatarFace, string> = {
   suspicious: "mefiant", confused: "confus", curious: "curieux",
   proud: "fier", shy: "timide", unimpressed: "blase", sleepy: "somnolent",
   playful: "excite", celebrate: "hilare",
+  // Expansion pack v0.2 expressions.
+  inlove: "amoureux", amazed: "bahi", furious: "furieux",
+  disgusted: "degoute", sly: "sournois", dreamy: "reveur",
+  sick: "malade", panicked: "panique", zen: "zen", dazzled: "ebloui",
+  mocking: "moqueur", determined: "determine",
 };
 
 function bloubRadii(shape: BotAvatarShape): number[] | null {
@@ -218,55 +249,68 @@ function bloubExpression(face: BotAvatarFace): BloubExpression | null {
   return BLOUB_EXPRESSION_BY_ID.get(BLOUB_FACE_FR[face]) ?? null;
 }
 
-/** Characteristic mid-pose time (s) for frozen preview tiles. */
-const BLOUB_FROZEN_AT: Record<BloubStateId, number> = {
-  idle: 0.6, thinking: 1.1, wink: 0.5, wide: 0.7, alert: 1.2,
-  notify: 0.9, exclaim: 1.1, sleep: 1.4, egg: 0.9, hexagon: 0.8,
-  play: 1.1, orbit: 1.7, swirl: 0.7, burst: 0.8, comet: 1.15,
-};
 
-/** Live work phases that map onto a single bloub state. Working
- *  and thinking are NOT here — they run the WORK_CYCLE /
- *  THINK_CYCLE rotations. Speaking/listening rest on idle (the
- *  gaze + the CSS layer carry those phases). */
+/** Live work phases that map onto a single engine state.
+ *  Working, thinking, streaming/speaking and happy are NOT here —
+ *  they draw at random from their phase pools (below). Listening
+ *  rests on idle (the gaze + the CSS layer carry that phase).
+ *  A blocked/failed turn goes dizzy. */
 const STATUS_BLOUB: Partial<Record<BotAvatarStatus, BloubStateId>> = {
   waiting: "notify",
-  blocked: "alert",
+  blocked: "dizzy",
   offline: "sleep",
-  happy: "exclaim",
 };
 
-/** The working-phase motion cycle (Son, 2026-10-26: while the bot
- *  works, the chat avatar must keep MOVING — bloub's motion
- *  states rotate back to back, each for its measured duration:
- *  the swoosh triangle, the orbit spin, the swirl rings, the
- *  comet ribbon, the burst pop. */
-const WORK_CYCLE: BloubStateId[] = ["play", "orbit", "swirl", "comet", "burst"];
+/** Phase pools for the RANDOM automatic player (Son, 2026-10-26:
+ *  no fixed sequences — while a phase holds, the avatar draws a
+ *  fresh state from the phase's pool after every measured
+ *  duration, never repeating the previous draw, so the chat
+ *  avatar keeps moving and no two turns move alike).
+ *  bounce / hop are banned from EVERY pool (Son, 2026-10-25). */
+const THINK_POOL: BloubStateId[] = ["ponder", "thinking", "swirl", "wide", "orbit"];
+const WORK_POOL: BloubStateId[] = [
+  "float", "drift", "spin", "orbit", "comet", "burst", "play", "swirl",
+];
+const STREAM_POOL: BloubStateId[] = ["wave", "sparkle", "play"];
+const CELEBRATE_POOL: BloubStateId[] = [
+  "burst", "fireworks", "exclaim", "confetti", "heart", "dance",
+];
 
-/** The thinking-phase rotation (Son, 2026-10-26: don't pin the
- *  reasoning phase to ONE bloub animation either) — the
- *  dot-morph stays the anchor, taking turns with the swirl
- *  rings, the wide-eyed look and an orbit while the model
- *  reasons. */
-const THINK_CYCLE: BloubStateId[] = ["thinking", "swirl", "thinking", "wide", "orbit"];
-
-/** Rotate bloub states back to back, each for its measured
- *  duration, while `active` holds; null when inactive. */
-function useBloubCycle(active: boolean, states: BloubStateId[]): BloubStateId | null {
-  const [idx, setIdx] = useState(0);
+/** The random phase player: while `active` holds, draw states
+ *  from `pool` at random — each held for its measured duration,
+ *  never the same state twice in a row. Null when inactive. */
+function useRandomPhase(active: boolean, pool: BloubStateId[]): BloubStateId | null {
+  const [current, setCurrent] = useState<BloubStateId | null>(null);
   useEffect(() => {
     if (!active) {
-      setIdx(0);
+      setCurrent(null);
       return;
     }
-    const st = states[idx % states.length];
-    const t = window.setTimeout(
-      () => setIdx((i) => i + 1),
-      (BLOUB_STATE_BY_ID.get(st)?.duration ?? 2) * 1000,
-    );
-    return () => window.clearTimeout(t);
-  }, [active, idx, states]);
-  return active ? states[idx % states.length] : null;
+    let alive = true;
+    let timer = 0;
+    let last: BloubStateId | null = null;
+    const pick = () => {
+      if (!alive) return;
+      let next = pool[Math.floor(Math.random() * pool.length)];
+      if (pool.length > 1) {
+        while (next === last) {
+          next = pool[Math.floor(Math.random() * pool.length)];
+        }
+      }
+      last = next;
+      setCurrent(next);
+      timer = window.setTimeout(
+        pick,
+        (BLOUB_STATE_BY_ID.get(next)?.duration ?? 2) * 1000,
+      );
+    };
+    pick();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [active, pool]);
+  return active ? current : null;
 }
 
 /** Boom's activity FX layer (BotAvatar.css): while a bot works,
@@ -293,12 +337,35 @@ const SHOT_FX: Partial<Record<BloubStateId, string>> = {
   exclaim: "gw-fx-pop",
   wide: "gw-fx-pop",
   sleep: "gw-fx-sleep",
+  fireworks: "gw-fx-happy",
+  confetti: "gw-fx-happy",
+  galaxy: "gw-fx-swirl",
+  spin: "gw-fx-swirl",
+  rocket: "gw-fx-comet",
+  meteor: "gw-fx-comet",
+  heart: "gw-fx-pop",
+  love: "gw-fx-pop",
+  laugh: "gw-fx-laugh",
+  dance: "gw-fx-play",
+  halo: "gw-fx-spark",
+  sparkle: "gw-fx-spark",
+  dizzy: "gw-fx-blocked",
 };
 
-/** Poking a live avatar plays a random bloub trick; idle heroes
- *  entertain themselves with a random antic every so often. */
-const POKE_POOL: BloubStateId[] = ["wink", "exclaim", "egg", "burst", "comet"];
-const ANTIC_POOL: BloubStateId[] = ["wink", "egg", "hexagon", "play", "comet"];
+/** Poking a live avatar plays a random engine trick; idle heroes
+ *  entertain themselves with a random antic from the catalogue
+ *  every so often. No bounce/hop in either pool (Son, 2026-10-25)
+ *  — and no phase states (no sleep, no alert, no dizzy): antics
+ *  are the fun, neutral slice of the catalogue. */
+const POKE_POOL: BloubStateId[] = [
+  "wink", "exclaim", "egg", "burst", "comet", "dance", "heart", "ghost",
+  "sparkle", "rocket",
+];
+const ANTIC_POOL: BloubStateId[] = [
+  "wink", "egg", "hexagon", "play", "comet", "peek", "sparkle", "float",
+  "dance", "heart", "ghost", "wave", "vinyl", "halo", "bubbles", "star",
+  "rainbow", "spin",
+];
 
 /* --- component ------------------------------------------------------- */
 
@@ -317,18 +384,12 @@ interface BotAvatarProps {
   size?: number;
   /** Motion/state variant. Defaults to "idle". */
   status?: BotAvatarStatus;
-  /** When false, no automatic motion (picker tiles). Defaults to true. */
+  /** When false, render one frozen frame (dense list tiles).
+   *  Defaults to true. */
   animated?: boolean;
   className?: string;
   /** Custom body colour — overrides the stored/hash colour. */
   color?: string;
-  /** One-shot animation to play (Move grid). Change `playNonce` to
-   *  replay the same animation. */
-  playAnimation?: BotAvatarAnimation | null;
-  playNonce?: number;
-  /** Static previews (Move tiles): show this animation's state
-   *  instead of the status state. */
-  previewState?: BotAvatarAnimation;
   /** Track the pointer with bloub's gaze. Defaults to on for
    *  heroes (>= 56px); the chat header passes it explicitly so the
    *  bot watches the user work in the chat window. */
@@ -345,9 +406,6 @@ export const BotAvatar = memo(function BotAvatar({
   animated = true,
   className,
   color,
-  playAnimation,
-  playNonce,
-  previewState,
   followGaze,
 }: BotAvatarProps) {
   const look = resolveAvatarLook(botId, avatarVariant);
@@ -389,22 +447,29 @@ export const BotAvatar = memo(function BotAvatar({
     [],
   );
 
-  /* Move-grid one-shots (hero). Move names ARE bloub state ids. */
-  useEffect(() => {
-    if (!animated || !playAnimation) return;
-    playShot(playAnimation);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playAnimation, playNonce]);
+  /* Working: while tools run, the avatar draws motion states at
+   * random from WORK_POOL so it never sits still mid-work — and
+   * never repeats a fixed sequence. */
+  const working = animated && status === "working";
+  const workState = useRandomPhase(working, WORK_POOL);
 
-  /* Working cycle: while tools run, rotate bloub's motion states
-   * back to back so the avatar never sits still mid-work. */
-  const working = animated && !previewState && status === "working";
-  const workState = useBloubCycle(working, WORK_CYCLE);
+  /* Streaming: while the answer flows (the message row's
+   * "streaming", the header's "speaking"), random draws from
+   * STREAM_POOL — never a frozen resting face mid-stream. */
+  const streaming =
+    animated && (status === "streaming" || status === "speaking");
+  const streamState = useRandomPhase(streaming, STREAM_POOL);
 
-  /* Poke: a click/tap on a live avatar plays a random bloub
-   *  trick. Picker previews and emoji avatars are excluded; an
-   *  active shot is never cut. */
-  const pokeable = animated && !previewState && !customEmoji && size >= 32;
+  /* Celebration: while the caller holds "happy" after a finished
+   * turn, random draws from CELEBRATE_POOL, then the status
+   * falls back to idle on its own. */
+  const celebrating = animated && status === "happy";
+  const happyState = useRandomPhase(celebrating, CELEBRATE_POOL);
+
+  /* Poke: a click/tap on a live avatar plays a random engine
+   *  trick. Emoji avatars are excluded; an active shot is never
+   *  cut. */
+  const pokeable = animated && !customEmoji && size >= 32;
   const poke = () => {
     if (!pokeable || shotRef.current) return;
     if (Math.random() < 0.18) {
@@ -419,7 +484,7 @@ export const BotAvatar = memo(function BotAvatar({
    *  a turn, never when the tab is hidden or the user prefers
    *  reduced motion. */
   const anticsOk =
-    animated && !previewState && size >= 56 && (status === "idle" || status === "online");
+    animated && size >= 56 && (status === "idle" || status === "online");
   useEffect(() => {
     if (!anticsOk) return;
     let alive = true;
@@ -449,10 +514,10 @@ export const BotAvatar = memo(function BotAvatar({
    * spark (or a quick swirl) every few seconds. The dots
    * themselves are bloub's now (gw-bloub-thinking stands the CSS
    * dot stream down). Resets the moment the phase changes. */
-  const thinking = animated && !previewState && status === "thinking";
-  /* Several of bloub's own animations take turns reasoning —
-   * never pinned to the dot-morph alone. */
-  const thinkState = useBloubCycle(thinking, THINK_CYCLE);
+  const thinking = animated && status === "thinking";
+  /* Reasoning draws at random from THINK_POOL — never pinned to
+   * the dot-morph alone, never a fixed rotation. */
+  const thinkState = useRandomPhase(thinking, THINK_POOL);
   const [thinkStage, setThinkStage] = useState(0);
   useEffect(() => {
     if (!thinking) {
@@ -484,28 +549,31 @@ export const BotAvatar = memo(function BotAvatar({
       ? `gw-think-${thinkStage + 1}`
       : "";
 
-  /* The bloub state on screen: a frozen Move tile wins, then a
-   * live one-shot, then the working cycle, then the thinking
-   * rotation, then the status state, then the resting face
-   * (idle + the bot's expression). */
+  /* The engine state on screen: a live one-shot (poke / antic)
+   * wins, then the phase draws — working, thinking, streaming,
+   * celebrating — then the single-state status map, then the
+   * resting face (idle + the bot's expression). */
   const bloubState: BloubStateId =
-    previewState ?? shot ?? workState ?? thinkState ?? STATUS_BLOUB[status] ?? "idle";
-  const frozenAt =
-    !animated || previewState
-      ? BLOUB_FROZEN_AT[previewState ?? "idle"]
-      : undefined;
+    shot ??
+    workState ??
+    thinkState ??
+    streamState ??
+    happyState ??
+    STATUS_BLOUB[status] ??
+    "idle";
+  /* Non-animated tiles freeze mid-idle (a calm, readable pose). */
+  const frozenAt = !animated ? 0.9 : undefined;
 
   /* Cursor gaze (heroes, dialog preview, chat header): bloub's
    * own look system, fed by BloubView's pointer tracking. */
-  const follow = animated && (size >= 56 || followGaze === true) && !previewState;
+  const follow = animated && (size >= 56 || followGaze === true);
 
-  const fxClass =
-    animated && !previewState
-      ? (flash ??
-        (shot ? SHOT_FX[shot] : undefined) ??
-        STATUS_FX[status] ??
-        (size >= 56 ? (offline ? "gw-fx-sleep" : "gw-fx-breath") : undefined))
-      : undefined;
+  const fxClass = animated
+    ? (flash ??
+      (shot ? SHOT_FX[shot] : undefined) ??
+      STATUS_FX[status] ??
+      (size >= 56 ? (offline ? "gw-fx-sleep" : "gw-fx-breath") : undefined))
+    : undefined;
 
   return (
     <span
@@ -514,7 +582,7 @@ export const BotAvatar = memo(function BotAvatar({
         offline ? "gw--offline" : "",
         fxClass ?? "",
         thinkStageClass,
-        bloubState === "thinking" && !previewState ? "gw-bloub-thinking" : "",
+        bloubState === "thinking" ? "gw-bloub-thinking" : "",
         pokeable ? "gw-pokeable" : "",
         className ?? "",
       ]

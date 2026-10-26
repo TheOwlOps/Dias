@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 // Profils radiaux r(theta) releves au pixel sur la video de reference.
 // theta = 0 pointe vers la droite et croit dans le sens horaire (y vers le bas).
 // Unite : rayon de la boule au repos = 1.

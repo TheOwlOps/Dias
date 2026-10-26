@@ -860,13 +860,6 @@
     "viewPage": "View page",
     "openInBrowser": "Open in browser"
   },
-  "avatarPicker": {
-    "label": "Choose avatar",
-    "autoHint": "Unselected = auto look from bot id.",
-    "shape": "Shape",
-    "face": "Face",
-    "move": "Move"
-  },
   "templates": {
     "title": "Starter bots",
     "subtitle": "Tick to add — each bot has its own avatar, tools and skills.",
@@ -1083,7 +1076,13 @@
       "promptLabel": "Task",
       "promptPlaceholder": "What should the bot do when this runs?",
       "scheduleLabel": "Schedule"
-    }
+    },
+    "tabDetails": "Details",
+    "tabLibrary": "Library",
+    "tabComputer": "Computer",
+    "addLabel": "Add a label",
+    "skills": "Skills",
+    "noSkills": "No skills attached"
   },
   "onboarding": {
     "question": "What should I mainly help you with?",

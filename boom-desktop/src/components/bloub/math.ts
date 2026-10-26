@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 export const TAU = Math.PI * 2
 
 export const clamp = (v: number, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v)

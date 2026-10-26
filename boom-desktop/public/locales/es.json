@@ -860,13 +860,6 @@
     "viewPage": "Ver página",
     "openInBrowser": "Abrir en el navegador"
   },
-  "avatarPicker": {
-    "label": "Elegir avatar",
-    "autoHint": "Sin elegir = aspecto automático según el bot.",
-    "shape": "Forma",
-    "face": "Cara",
-    "move": "Movimiento"
-  },
   "templates": {
     "title": "Bots iniciales",
     "subtitle": "Marca para añadir: cada bot tiene su propio avatar, herramientas y habilidades.",
@@ -1083,7 +1076,13 @@
       "promptLabel": "Tarea",
       "promptPlaceholder": "¿Qué debe hacer el bot cuando se ejecute?",
       "scheduleLabel": "Horario"
-    }
+    },
+    "tabDetails": "Detalles",
+    "tabLibrary": "Biblioteca",
+    "tabComputer": "Equipo",
+    "addLabel": "Añadir una etiqueta",
+    "skills": "Habilidades",
+    "noSkills": "Sin habilidades adjuntas"
   },
   "onboarding": {
     "question": "¿En qué debería ayudarte principalmente?",

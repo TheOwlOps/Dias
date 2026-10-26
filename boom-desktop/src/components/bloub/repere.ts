@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 /**
  * Le repere de tout ce que le moteur rend.
  *

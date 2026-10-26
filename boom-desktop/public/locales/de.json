@@ -860,13 +860,6 @@
     "viewPage": "Seite ansehen",
     "openInBrowser": "Im Browser öffnen"
   },
-  "avatarPicker": {
-    "label": "Avatar wählen",
-    "autoHint": "Nicht gewählt = Aussehen automatisch aus der Bot-ID.",
-    "shape": "Form",
-    "face": "Gesicht",
-    "move": "Bewegung"
-  },
   "templates": {
     "title": "Starter-Bots",
     "subtitle": "Anhaken zum Hinzufügen — jeder Bot hat seinen eigenen Avatar, Tools und Skills.",
@@ -1083,7 +1076,13 @@
       "promptLabel": "Aufgabe",
       "promptPlaceholder": "Was soll der Bot bei der Ausführung tun?",
       "scheduleLabel": "Zeitplan"
-    }
+    },
+    "tabDetails": "Details",
+    "tabLibrary": "Bibliothek",
+    "tabComputer": "Computer",
+    "addLabel": "Label hinzufügen",
+    "skills": "Skills",
+    "noSkills": "Keine Skills angehängt"
   },
   "onboarding": {
     "question": "Wobei soll ich hauptsächlich helfen?",

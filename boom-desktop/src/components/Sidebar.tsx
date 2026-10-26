@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Store, Bot as BotIcon, Users, X, Pencil, Sparkles, Crown } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
@@ -190,6 +190,7 @@ const TeammateRow = memo(function TeammateRow({
   onSelect,
   onBotsChanged,
   working: workingProp = false,
+  celebrating = false,
 }: {
   bot: Bot;
   active: boolean;
@@ -197,6 +198,8 @@ const TeammateRow = memo(function TeammateRow({
   onBotsChanged(): void;
   /** True while this bot is mid-turn (from the parent's working set). */
   working?: boolean;
+  /** True for one short beat right after the bot is created. */
+  celebrating?: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -315,7 +318,7 @@ const TeammateRow = memo(function TeammateRow({
           name={bot.name}
           emoji={bot.avatar_emoji}
           size={40}
-          status={working ? "working" : online ? "online" : "offline"}
+          status={celebrating ? "happy" : working ? "working" : online ? "online" : "offline"}
         />
         <span
           className={`teammate-presence${online ? " online" : ""}${working ? " working" : ""}`}
@@ -475,6 +478,20 @@ export default function Sidebar({
   /** True while the "new bot" dialog is shown. */
   const { t } = useLanguage();
   const [creatingBot, setCreatingBot] = useState(false);
+  // A just-created bot celebrates in the list (Son, 2026-10-26):
+  // its avatar draws from the engine's celebrate pool for one
+  // short beat, then falls back to idle. (The pool itself bans
+  // bounce/hop, like every automatic pool.)
+  const [celebratingId, setCelebratingId] = useState<string | null>(null);
+  const celebrateTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (celebrateTimer.current !== null) {
+        window.clearTimeout(celebrateTimer.current);
+      }
+    },
+    [],
+  );
   const [showTemplates, setShowTemplates] = useState(false);
 
   // Unread tracking for groups (Grok Bot's blue unread dot): a group is
@@ -734,6 +751,14 @@ export default function Sidebar({
   const handleBotCreated = useCallback(
     (bot: Bot) => {
       setCreatingBot(false);
+      setCelebratingId(bot.id);
+      if (celebrateTimer.current !== null) {
+        window.clearTimeout(celebrateTimer.current);
+      }
+      celebrateTimer.current = window.setTimeout(
+        () => setCelebratingId(null),
+        2800,
+      );
       onBotsChanged(bot.id);
     },
     [onBotsChanged],
@@ -760,18 +785,10 @@ export default function Sidebar({
             <Plus size={18} />
           </button>
           {menuOpen && (
-            <div role="menu" className="absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
-              <button type="button" role="menuitem" onClick={closeAnd(onNewChat)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
-                <Plus size={15} className="shrink-0 text-[var(--muted)]" />
-                {t("sidebar.newChat")}
-              </button>
+            <div role="menu" className="menu-pop-in absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
               <button type="button" role="menuitem" onClick={closeAnd(startCreatingBot)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                 <BotIcon size={15} className="shrink-0 text-[var(--muted)]" />
                 {t("sidebar.createBot")}
-              </button>
-              <button type="button" role="menuitem" onClick={closeAnd(() => setShowTemplates(true))} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
-                <Sparkles size={15} className="shrink-0 text-[var(--muted)]" />
-                {t("sidebar.templateBots")}
               </button>
               <button type="button" role="menuitem" onClick={closeAnd(onCreateGroup)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                 <Users size={15} className="shrink-0 text-[var(--muted)]" />
@@ -795,7 +812,7 @@ export default function Sidebar({
                 name={b.name}
                 emoji={b.avatar_emoji}
                 size={36}
-                status={workingBotIds?.has(b.id) ? "working" : b.is_active ? "online" : "offline"}
+                status={celebratingId === b.id ? "happy" : workingBotIds?.has(b.id) ? "working" : b.is_active ? "online" : "offline"}
               />
             </button>
           ))}
@@ -840,18 +857,10 @@ export default function Sidebar({
               <span>{t("sidebar.createBot")}</span>
             </button>
             {menuOpen && (
-              <div role="menu" className="absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
-                <button type="button" role="menuitem" onClick={closeAnd(onNewChat)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
-                  <Plus size={15} className="shrink-0 text-[var(--muted)]" />
-                  {t("sidebar.newChat")}
-                </button>
+              <div role="menu" className="menu-pop-in absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
                 <button type="button" role="menuitem" onClick={closeAnd(startCreatingBot)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                   <BotIcon size={15} className="shrink-0 text-[var(--muted)]" />
                   {t("sidebar.createBot")}
-                </button>
-                <button type="button" role="menuitem" onClick={closeAnd(() => setShowTemplates(true))} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
-                  <Sparkles size={15} className="shrink-0 text-[var(--muted)]" />
-                  {t("sidebar.templateBots")}
                 </button>
                 <button type="button" role="menuitem" onClick={closeAnd(onCreateGroup)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                   <Users size={15} className="shrink-0 text-[var(--muted)]" />
@@ -932,6 +941,7 @@ export default function Sidebar({
                   onSelect={onSelectBot}
                   onBotsChanged={onBotsChanged}
                   working={workingBotIds?.has(e.bot.id) ?? false}
+                  celebrating={celebratingId === e.bot.id}
                 />
               )}
             </div>

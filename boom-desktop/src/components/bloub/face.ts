@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 import { clamp, createRng, loopNoise } from './math'
 
 /**

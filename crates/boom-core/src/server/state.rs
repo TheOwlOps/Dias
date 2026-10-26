@@ -87,9 +87,10 @@ pub struct TurnRequest {
     /// (and model) instead of the global active provider — each bot can have
     /// its own provider/model. `None` = use the global active provider.
     pub provider_override: Option<ProviderOverride>,
-    /// Composer mode chosen by the user: "chat" forces the fast path
-    /// (single LLM call, no tools), "cowork" forces the full agent
-    /// (ReAct) loop even for greetings. `None`/`"auto"` = heuristic.
+    /// Legacy composer mode ("chat" / "cowork"). The mode toggle
+    /// was removed 2026-10-26 — routing is fully automatic in the
+    /// harness and this field is always `None` at every boundary;
+    /// it stays only so existing constructors keep compiling.
     pub mode: Option<String>,
     /// The bot this turn speaks as, when it belongs to one — used for
     /// per-bot usage attribution. `None` for the user's main chat.
@@ -331,6 +332,12 @@ pub struct Bot {
 pub const AVATAR_VARIANTS: &[&str] = &[
     "blob", "pebble", "squircle", "tablet", "capsule",
     "cylinder", "hex", "dome", "arch",
+    // Bloub expansion pack v0.2 silhouettes (frontend keys; the
+    // renderer maps them onto bloub's etoile/carre/diamant/…).
+    // Chosen to never collide with a legacy name below, so a
+    // stored variant keeps rendering the shape it was saved with.
+    "nova", "square", "diamond", "pentagon", "octagon", "heart",
+    "sun", "bloom", "ellipse", "pill", "pear", "goo",
     "circle", "triangle", "hexagon", "droplet", "flower", "hat",
     "amoeba", "drop", "star", "oval", "wave", "puff",
     "bean", "egg", "gem", "crystal", "wedge", "shield", "cloud",
@@ -344,6 +351,9 @@ pub const AVATAR_FACES: &[&str] = &[
     "neutral", "attentive", "surprised", "excited", "happy", "laughing",
     "angry", "sad", "scared", "suspicious", "confused", "curious",
     "proud", "shy", "unimpressed", "sleepy", "playful", "celebrate",
+    // Bloub expansion pack v0.2 expressions (amoureux/bahi/furieux/…).
+    "inlove", "amazed", "furious", "disgusted", "sly", "dreamy",
+    "sick", "panicked", "zen", "dazzled", "mocking", "determined",
 ];
 
 /// Normalize a user-supplied avatar color: `None`/empty → `None`;

@@ -860,13 +860,6 @@
     "viewPage": "ページを表示",
     "openInBrowser": "ブラウザで開く"
   },
-  "avatarPicker": {
-    "label": "アバターを選択",
-    "autoHint": "未選択 = ボットIDから自動生成される見た目。",
-    "shape": "かたち",
-    "face": "顔",
-    "move": "動き"
-  },
   "templates": {
     "title": "スターターボット",
     "subtitle": "チェックして追加 — 各ボットには専用のアバター、ツール、スキルがあります。",
@@ -1083,7 +1076,13 @@
       "promptLabel": "タスク",
       "promptPlaceholder": "実行時にボットに何をさせますか？",
       "scheduleLabel": "スケジュール"
-    }
+    },
+    "tabDetails": "詳細",
+    "tabLibrary": "ライブラリ",
+    "tabComputer": "コンピュータ",
+    "addLabel": "ラベルを追加",
+    "skills": "スキル",
+    "noSkills": "スキルは未設定です"
   },
   "onboarding": {
     "question": "主に何をお手伝いしましょうか？",

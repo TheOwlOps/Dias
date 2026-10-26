@@ -860,13 +860,6 @@
     "viewPage": "Xem trang",
     "openInBrowser": "Mở trong trình duyệt"
   },
-  "avatarPicker": {
-    "label": "Chọn avatar",
-    "autoHint": "Bỏ chọn = tự chọn hình + mặt theo bot.",
-    "shape": "Hình dạng",
-    "face": "Khuôn mặt",
-    "move": "Chuyển động"
-  },
   "templates": {
     "title": "Bot mẫu",
     "subtitle": "Tích chọn để thêm — mỗi bot có avatar, công cụ và kỹ năng riêng.",
@@ -1083,7 +1076,13 @@
       "promptLabel": "Việc cần làm",
       "promptPlaceholder": "Bot cần làm gì khi lịch này chạy?",
       "scheduleLabel": "Lịch"
-    }
+    },
+    "tabDetails": "Chi tiết",
+    "tabLibrary": "Thư viện",
+    "tabComputer": "Máy tính",
+    "addLabel": "Thêm nhãn",
+    "skills": "Kỹ năng",
+    "noSkills": "Chưa gắn kỹ năng nào"
   },
   "onboarding": {
     "question": "Việc chính bạn muốn tôi giúp là gì?",

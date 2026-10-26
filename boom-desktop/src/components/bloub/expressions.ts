@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 import { EYE_H, EYE_SPLIT, EYE_W, REST_GAZE, type HeadGaze } from './face'
 import { lerp } from './math'
 import type { EyeCfg } from './states'
@@ -24,6 +24,18 @@ import type { EyeCfg } from './states'
  */
 /** Enumeres pour que la couche i18n verifie leurs traductions a la compilation. */
 export type ExpressionId =
+  | 'amoureux'
+  | 'bahi'
+  | 'furieux'
+  | 'degoute'
+  | 'sournois'
+  | 'reveur'
+  | 'malade'
+  | 'panique'
+  | 'zen'
+  | 'ebloui'
+  | 'moqueur'
+  | 'determine'
   | 'neutre'
   | 'attentif'
   | 'surpris'
@@ -165,6 +177,84 @@ export const EXPRESSIONS: BotExpression[] = [
     gaze: { yaw: 6, pitch: -9, roll: -3 },
     split: 16,
     eyes: pair(0.2, 0.42, 0, 0.42)
+  },
+  {
+    // pack d'extension : yeux ronds et regard leve, le classique « coeur »
+    id: 'amoureux',
+    gaze: { yaw: 8, pitch: -6, roll: -4 },
+    split: 17,
+    eyes: pair(0.3, 0.3)
+  },
+  {
+    id: 'bahi',
+    gaze: { yaw: 2, pitch: -10, roll: 0 },
+    split: 19.5,
+    eyes: pair(0.42, 0.62)
+  },
+  {
+    // un cran au-dessus de `colere` : inclinaison a 34deg, yeux en fentes
+    id: 'furieux',
+    gaze: { yaw: 3, pitch: 10, roll: 0 },
+    split: 16.5,
+    eyes: pair(0.36, 0.14, 34)
+  },
+  {
+    // asymetrique : un oeil plisse de travers, l'autre tombe
+    id: 'degoute',
+    gaze: { yaw: -10, pitch: 4, roll: 5 },
+    split: 16,
+    eyes: [eye(0.3, 0.13, 16), eye(0.26, 0.36, -6)]
+  },
+  {
+    id: 'sournois',
+    gaze: { yaw: -24, pitch: 8, roll: -5 },
+    split: 16,
+    eyes: pair(0.32, 0.13, 10)
+  },
+  {
+    // paupieres lourdes a 70 %, regard perdu en haut a gauche
+    id: 'reveur',
+    gaze: { yaw: -16, pitch: -16, roll: -6 },
+    split: 16.5,
+    eyes: pair(0.2, 0.34, 0, 0.7)
+  },
+  {
+    id: 'malade',
+    gaze: { yaw: 4, pitch: -6, roll: 6 },
+    split: 15.5,
+    eyes: pair(0.28, 0.16, -14)
+  },
+  {
+    id: 'panique',
+    gaze: { yaw: 0, pitch: -22, roll: 0 },
+    split: 20,
+    eyes: pair(0.42, 0.62)
+  },
+  {
+    // fentes calmes, aucun angle : la serenite ne penche pas
+    id: 'zen',
+    gaze: { yaw: 5, pitch: 5, roll: 0 },
+    split: 16.5,
+    eyes: pair(0.3, 0.1)
+  },
+  {
+    id: 'ebloui',
+    gaze: { yaw: 6, pitch: -18, roll: 0 },
+    split: 19,
+    eyes: pair(0.38, 0.5, -12)
+  },
+  {
+    // un oeil ferme en tiret large, l'autre bien ouvert : la moquerie
+    id: 'moqueur',
+    gaze: { yaw: 14, pitch: 4, roll: -8 },
+    split: 16,
+    eyes: [eye(0.44, 0.09), eye(0.22, 0.42)]
+  },
+  {
+    id: 'determine',
+    gaze: { yaw: 4, pitch: 12, roll: 0 },
+    split: 17,
+    eyes: pair(0.34, 0.18, 22)
   }
 ]
 

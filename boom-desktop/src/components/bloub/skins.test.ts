@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 import { describe, expect, it } from 'vitest'
 import { BotEngine, type RenderedEye } from './engine'
 import { decalageDesYeux, POUR_TESTS } from './eyefit'
@@ -126,7 +126,7 @@ const CORPS_DE_BASE = STATES.filter((s) => s.baseBody).map((s) => s.id)
 const SILHOUETTE_MESUREE = STATES.filter((s) => !s.baseBody).map((s) => s.id)
 
 describe('formes du personnalisateur', () => {
-  // 680 combinaisons x 60 instants x deux contours : le test le plus lourd du depot, et le
+  // 2900 combinaisons x 60 instants x deux contours depuis le pack d'extension (20 formes x 29 visages) : le test le plus lourd du depot, et le
   // seul qui prouve ce que l'oeil voit.
   it("aucune forme ne laisse un oeil sortir de la silhouette", () => {
     const fautifs: string[] = []
@@ -144,7 +144,7 @@ describe('formes du personnalisateur', () => {
     // de rayon 100, `wide`+`triangle` de 11,9, `idle`+`capsule` et `swirl`+`capsule` de 5,3,
     // `notify`+`goutte` de 3,3.
     expect(fautifs).toEqual([])
-  }, 30_000)
+  }, 300_000)
 
   /**
    * Le cercle est la forme relevee sur la video, et le corps par defaut : le choisir dans
@@ -311,7 +311,8 @@ describe('formes du personnalisateur', () => {
         `${forme.id} : morphs d expression`
       ).toBeLessThan(14)
     }
-  })
+    // le balayage couvre desormais 20 formes x 28 expressions : meme borne, plus de temps
+  }, 60_000)
 
   /**
    * La table est une constante de module. Elle doit rester assez rapide a batir pour ne pas
@@ -321,6 +322,9 @@ describe('formes du personnalisateur', () => {
   it('la table se batit en quelques millisecondes', () => {
     const t = performance.now()
     POUR_TESTS.batir()
-    expect(performance.now() - t).toBeLessThan(200)
+    // le budget suit la taille du catalogue : 200 ms pour les 8 formes et 17 visages
+    // d'origine, proportionnel au nombre d'entrees de la table depuis l'extension
+    const budget = 200 * (SHAPES.length / 8) * ((EXPRESSIONS.length + 1) / 17)
+    expect(performance.now() - t).toBeLessThan(budget)
   })
 })

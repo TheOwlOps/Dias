@@ -5,27 +5,21 @@ import type { Bot, BotDraft, BotTemplate } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import {
   BotAvatar,
-  BOT_AVATAR_COLORS,
   isAvatarVariant,
 } from "./BotAvatar";
-import { AvatarPicker } from "./AvatarPicker";
 
 /**
- * CreateBotDialog — Grok-style create flow: large centered clay
- * avatar preview, the maker's colour dots, shape + face pickers,
- * name / role / instructions fields, a "Suggestions" grid of starter
- * templates, and a full-width black pill submit.
+ * CreateBotDialog — Grok-style create flow: large centered avatar
+ * preview, name / role / instructions fields, a "Suggestions"
+ * grid of starter templates, and a full-width black pill submit.
  *
- * Every selection writes through the existing create-bot API fields
- * (avatar_color / avatar_variant on BotDraft); the variant carries
- * "<shape>.<face>". This dialog sends no avatar_emoji — the bot
- * renders its clay look. Picking a suggestion fills name /
- * description / instructions and carries the template's tools +
- * skills into the draft, exactly like BotTemplatePicker creates them.
+ * There is NO avatar picker (Son, 2026-10-26): a new bot's look
+ * is assigned automatically — with no stored variant the renderer
+ * derives a stable shape / face / colour from the bot id hash.
+ * Picking a suggestion fills name / description / instructions
+ * and carries the template's bundled look + tools + skills into
+ * the draft, exactly like BotTemplatePicker creates them.
  */
-
-/** The maker's default look: Circle + Neutral + Blue. */
-const DEFAULT_LOOK = "circle.neutral";
 
 export function CreateBotDialog({
   onCreated,
@@ -37,9 +31,10 @@ export function CreateBotDialog({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
-  const [avatarVariant, setAvatarVariant] = useState<string | null>(DEFAULT_LOOK);
-  // The maker opens on the blue swatch.
-  const [avatarColor, setAvatarColor] = useState(BOT_AVATAR_COLORS[7]);
+  // Null = auto look (id hash). Only a picked template sets these,
+  // from its own bundled identity.
+  const [avatarVariant, setAvatarVariant] = useState<string | null>(null);
+  const [avatarColor, setAvatarColor] = useState<string | null>(null);
   const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<string | null>(null);
   const [templateExtras, setTemplateExtras] = useState<{
@@ -48,6 +43,21 @@ export function CreateBotDialog({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Exit motion (Grok-smooth, Son 2026-10-26): closing plays a
+  // 140ms fade-out, then the parent unmounts us.
+  const [closing, setClosing] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+  const requestClose = () => {
+    if (saving || closing) return;
+    setClosing(true);
+    closeTimer.current = window.setTimeout(onCancel, 140);
+  };
   const { t } = useLanguage();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -76,8 +86,8 @@ export function CreateBotDialog({
     setName(tpl.name);
     setDescription(tpl.description);
     setInstructions(tpl.system_prompt);
-    setAvatarVariant(isAvatarVariant(tpl.avatar_variant) ? tpl.avatar_variant : DEFAULT_LOOK);
-    if (/^#[0-9a-fA-F]{6}$/.test(tpl.avatar_color)) setAvatarColor(tpl.avatar_color);
+    setAvatarVariant(isAvatarVariant(tpl.avatar_variant) ? tpl.avatar_variant : null);
+    setAvatarColor(/^#[0-9a-fA-F]{6}$/.test(tpl.avatar_color) ? tpl.avatar_color : null);
     setTemplateExtras({
       allowed_tools: tpl.allowed_tools,
       skill_names: tpl.skill_names,
@@ -111,21 +121,20 @@ export function CreateBotDialog({
     }
   };
 
-  const previewVariant = avatarVariant ?? DEFAULT_LOOK;
   const fieldClass =
     "w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3.5 text-[var(--text)] outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)] disabled:opacity-50";
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={onCancel}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 ${closing ? "fade-out" : "fade-in"}`}
+      onClick={requestClose}
       role="presentation"
     >
       <div
-        className="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-7 shadow-[var(--shadow-float)]"
+        className={`max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-7 shadow-[var(--shadow-float)] ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape") onCancel();
+          if (e.key === "Escape") requestClose();
         }}
         role="dialog"
         aria-modal="true"
@@ -137,7 +146,7 @@ export function CreateBotDialog({
           </h2>
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             aria-label={t("common.close")}
             className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
           >
@@ -145,45 +154,20 @@ export function CreateBotDialog({
           </button>
         </div>
 
-        {/* Avatar preview */}
+        {/* Avatar preview — the auto-assigned look, seeded from
+            the name being typed (the same id-hash mechanism a
+            saved bot's look derives from), or the picked
+            template's bundled look. Alive: at hero size the
+            engine breathes, blinks, follows the pointer and
+            performs idle antics. Not editable. */}
         <div className="mb-4 flex justify-center">
           <BotAvatar
-            botId="new-preview"
-            avatarVariant={previewVariant}
+            botId={name.trim() ? `new-${name.trim().toLowerCase()}` : "new-preview"}
+            avatarVariant={avatarVariant}
             name={name || "?"}
             size={76}
             status="online"
-            color={avatarColor}
-          />
-        </div>
-
-        {/* Color dots */}
-        <div className="mb-4 flex flex-wrap justify-center gap-2.5">
-          {BOT_AVATAR_COLORS.map((c) => (
-            <button
-              key={c}
-              type="button"
-              onClick={() => setAvatarColor(c)}
-              className={`h-7 w-7 rounded-full transition-transform hover:scale-110 ${
-                avatarColor === c
-                  ? "ring-2 ring-[var(--text)] ring-offset-2 ring-offset-[var(--surface)]"
-                  : ""
-              }`}
-              style={{ backgroundColor: c }}
-              aria-label={c}
-              aria-pressed={avatarColor === c}
-            />
-          ))}
-        </div>
-
-        {/* Shape + face choices (shared picker) */}
-        <div className="mb-3">
-          <AvatarPicker
-            botId="new"
-            value={avatarVariant}
-            onChange={setAvatarVariant}
-            size={34}
-            color={avatarColor}
+            color={avatarColor ?? undefined}
           />
         </div>
 
@@ -282,7 +266,7 @@ export function CreateBotDialog({
         </button>
         <button
           type="button"
-          onClick={onCancel}
+          onClick={requestClose}
           disabled={saving}
           className="mt-2 w-full py-1.5 text-sm font-medium text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
         >

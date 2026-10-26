@@ -860,13 +860,6 @@
     "viewPage": "查看页面",
     "openInBrowser": "在浏览器中打开"
   },
-  "avatarPicker": {
-    "label": "选择头像",
-    "autoHint": "未选择 = 按机器人 ID 自动生成外观。",
-    "shape": "形状",
-    "face": "表情",
-    "move": "动作"
-  },
   "templates": {
     "title": "预设机器人",
     "subtitle": "勾选添加 — 每个机器人都有专属头像、工具和技能。",
@@ -1083,7 +1076,13 @@
       "promptLabel": "任务",
       "promptPlaceholder": "运行时让机器人做什么？",
       "scheduleLabel": "日程"
-    }
+    },
+    "tabDetails": "详情",
+    "tabLibrary": "库",
+    "tabComputer": "电脑",
+    "addLabel": "添加标签",
+    "skills": "技能",
+    "noSkills": "未附加技能"
   },
   "onboarding": {
     "question": "你主要想让我帮你做什么？",

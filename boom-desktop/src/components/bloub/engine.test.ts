@@ -1,4 +1,4 @@
-// Portions © 2026 Jérémy Perret — bloub (MIT). See LICENSE-bloub.txt in this folder.
+// Portions © 2026 Jérémy Perret — bloub (MIT), vendored from @theowlops/rogue-avatar-core. See LICENSE-bloub.txt in this folder.
 import { describe, expect, it } from 'vitest'
 import { BotEngine } from './engine'
 import { radiusAtAngle } from './shape'
@@ -188,14 +188,14 @@ describe('forme personnalisee', () => {
 
 describe('etats', () => {
   /**
-   * La sequence est le CATALOGUE : les 14 etats releves sur la video, ceux que
+   * La sequence est le CATALOGUE : les 14 etats releves sur la video plus les 52 du pack d'extension, ceux que
    * la palette propose et que la planche montre. Tout etat hors sequence est une
    * transition d'interface, choisie et non mesuree — il ne doit donc jamais
    * apparaitre dans le catalogue, et le rester est precisement ce qu'on verifie.
    */
-  it('garde les 14 etats de la video dans la sequence, et rien d autre', () => {
-    expect(SEQUENCE).toHaveLength(14)
-    expect(new Set(SEQUENCE).size).toBe(14)
+  it('garde les 66 etats du catalogue dans la sequence, et rien d autre', () => {
+    expect(SEQUENCE).toHaveLength(66)
+    expect(new Set(SEQUENCE).size).toBe(66)
     for (const id of SEQUENCE) expect(STATES.some((s) => s.id === id), id).toBe(true)
   })
 
