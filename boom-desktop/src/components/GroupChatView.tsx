@@ -1049,7 +1049,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           const fullTs = formatFullTime(m.created_at);
           const targetName = isYou ? t("group.you") : m.bot_name;
           return (
-            <div key={m.id} className="msg-row">
+            <div key={m.id} className={`msg-row${isYou ? " msg-row--you" : ""}`}>
               {/* Hover actions: reply + quick reactions (Grok style). */}
               <div className="msg-actions" role="toolbar" aria-label={t("group.messageActions")}>
                 <button
@@ -1074,7 +1074,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   </button>
                 ))}
               </div>
-              <div className="msg-appear tc-msg">
+              <div className={`msg-appear tc-msg ${isYou ? "tc-msg--you" : "tc-msg--bot"}`}>
                 <div className="tc-msg-avatar">
                   {isYou ? (
                     <span className="tc-user-chip" aria-hidden="true">
@@ -1172,7 +1172,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           const ref = botById.get(b.bot_id);
           return (
             <div key={b.bot_id} className="msg-row">
-              <div className="msg-appear tc-msg">
+              <div className="msg-appear tc-msg tc-msg--bot">
                 <div
                   className={`tc-msg-avatar${
                     !b.done && (b.mood === "working" || b.mood === "thinking")

@@ -165,6 +165,43 @@
   min-width: 0;
 }
 
+/* Two-sided chat layout (Son 2026-10-26): bots speak from the LEFT
+   in a surface bubble, the user from the RIGHT in a raised bubble.
+   The sender name + time stay above the bubble on both sides, and
+   the live streaming rows use the bot side so a reply never jumps
+   when it settles. */
+.tc-msg--bot .tc-msg-main {
+  align-items: flex-start;
+}
+
+.tc-msg--bot .tc-msg-body {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px 18px 18px 18px;
+  padding: 8px 12px;
+  max-width: 88%;
+}
+
+.tc-msg--you {
+  flex-direction: row-reverse;
+}
+
+.tc-msg--you .tc-msg-main {
+  align-items: flex-end;
+}
+
+.tc-msg--you .tc-msg-head {
+  flex-direction: row-reverse;
+}
+
+.tc-msg--you .tc-msg-body {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 18px 4px 18px 18px;
+  padding: 8px 12px;
+  max-width: 78%;
+}
+
 /* System rows (handoff notices, local slash-command output): a quiet
    centered line, not a bot bubble — no avatar/name/toolbar (the render
    slice in GroupChatView owns that markup). The modifier may sit on

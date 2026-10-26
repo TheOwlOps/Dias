@@ -443,6 +443,13 @@
   pointer-events: auto;
 }
 
+/* User rows in group chat sit on the right — their hover toolbar
+   mirrors to the left edge so it never covers the user's bubble. */
+.msg-row--you .msg-actions {
+  right: auto;
+  left: 8px;
+}
+
 .msg-action-btn {
   display: inline-flex;
   align-items: center;
