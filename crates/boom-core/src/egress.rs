@@ -179,7 +179,7 @@ pub async fn local_proxy_url() -> Option<String> {
 fn upstream_parts(url: &str) -> Option<(String, u16, String)> {
     let u = reqwest::Url::parse(url).ok()?;
     let host = u.host_str()?.to_string();
-    let port = u.port_or_known_port().unwrap_or(3128);
+    let port = u.port_or_known_default().unwrap_or(3128);
     let user = url_decode(u.username());
     let pass = u.password().map(url_decode).unwrap_or_default();
     use base64::Engine;
