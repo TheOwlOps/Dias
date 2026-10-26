@@ -151,6 +151,131 @@ fn engine_headers() -> HashMap<String, String> {
 }
 
 // ---------------------------------------------------------------------------
+// Channel health: typed suspension (the SearXNG pattern) + index groups
+// ---------------------------------------------------------------------------
+
+/// Why a channel call failed — the suspension length depends on it.
+/// A channel behind a bot wall must not be retried in a hot loop:
+/// every retry costs a full timeout AND keeps the IP flagged.
+/// SearXNG suspends walled engines for 24h because its instance IPs
+/// are shared and precious; Boom runs on one user's own IP, where
+/// walls are usually rate windows that clear in about an hour, so
+/// the durations are scaled to that (see `suspension_secs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FailKind {
+    /// 401/402/403 or an explicit CAPTCHA — the engine is walling us.
+    Walled,
+    /// HTTP 429 — asked to slow down.
+    RateLimited,
+    /// Timeouts, DNS, 5xx, parse failures, other statuses.
+    Other,
+}
+
+fn classify_failure(err: &str) -> FailKind {
+    let e = err.to_lowercase();
+    if e.contains("captcha")
+        || e.contains("status 403")
+        || e.contains("status 402")
+        || e.contains("status 401")
+    {
+        FailKind::Walled
+    } else if e.contains("status 429") {
+        FailKind::RateLimited
+    } else {
+        FailKind::Other
+    }
+}
+
+/// How long a channel stays out of the fan-out after a failure:
+/// walled → 1h, rate-limited → 15min, ordinary failures escalate
+/// 5s per consecutive error (SearXNG's formula), capped at 120s.
+fn suspension_secs(kind: FailKind, consecutive_errors: u32) -> u64 {
+    match kind {
+        FailKind::Walled => 3_600,
+        FailKind::RateLimited => 900,
+        FailKind::Other => (consecutive_errors.max(1) as u64 * 5).min(120),
+    }
+}
+
+#[derive(Default)]
+struct ChannelHealth {
+    consecutive_errors: u32,
+    suspended_until: Option<Instant>,
+}
+
+static CHANNEL_HEALTH: LazyLock<Mutex<HashMap<&'static str, ChannelHealth>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn channel_suspended(name: &str) -> bool {
+    let Ok(map) = CHANNEL_HEALTH.lock() else {
+        return false;
+    };
+    match map.get(name) {
+        Some(h) => h
+            .suspended_until
+            .map(|t| t > Instant::now())
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+fn record_channel_failure(name: &'static str, kind: FailKind) {
+    if let Ok(mut map) = CHANNEL_HEALTH.lock() {
+        let h = map.entry(name).or_default();
+        h.consecutive_errors += 1;
+        let secs = suspension_secs(kind, h.consecutive_errors);
+        h.suspended_until = Some(Instant::now() + Duration::from_secs(secs));
+    }
+}
+
+fn record_channel_success(name: &str) {
+    if let Ok(mut map) = CHANNEL_HEALTH.lock() {
+        if let Some(h) = map.get_mut(name) {
+            h.consecutive_errors = 0;
+            h.suspended_until = None;
+        }
+    }
+}
+
+/// Per-channel budget inside one fan-out: a single slow or walled
+/// channel must not hold the whole search hostage (SearXNG gives
+/// every engine its own small timeout for the same reason). The
+/// caller's `total` stays the outer bound for the whole operation.
+fn channel_timeout(total: u64) -> u64 {
+    (total * 2 / 3).clamp(3, 10).min(total.max(3))
+}
+
+/// Which upstream index a channel really draws on. Corroboration
+/// must count INDEPENDENT indexes, not channel names: DuckDuckGo's
+/// web results are largely syndicated from Bing and Qwant is a Bing
+/// partner, so DDG+Bing agreeing is ONE vote, not two (the
+/// correlation-group pattern from websearch-skill; same reason
+/// Yahoo Japan — a Google frontend — must never count as a second
+/// index next to Google).
+pub(crate) fn independence_group(source: &str) -> &str {
+    match source {
+        "bing" | "duckduckgo" | "qwant" => "bing-index",
+        "googlenews" => "google-index",
+        "github" => "github",
+        other => other,
+    }
+}
+
+/// `(corroborated, distinct independent groups)` for a merged hit's
+/// "+"-joined source list. Corroborated means 2+ independent
+/// indexes produced this URL — the honest form of "verified".
+pub(crate) fn corroboration(source: &str) -> (bool, usize) {
+    let mut groups: Vec<&str> = Vec::new();
+    for s in source.split('+') {
+        let g = independence_group(s.trim());
+        if !groups.contains(&g) {
+            groups.push(g);
+        }
+    }
+    (groups.len() >= 2, groups.len())
+}
+
+// ---------------------------------------------------------------------------
 // Regions: one country code drives every backend's locale parameters
 // ---------------------------------------------------------------------------
 
@@ -168,6 +293,9 @@ pub(crate) struct Region {
     news_hl: &'static str,
     news_gl: &'static str,
     news_ceid: &'static str,
+    /// Qwant locale (`fr_FR`, …); empty = Qwant has no edition for
+    /// this region and stays out of the fan-out.
+    qwant_locale: &'static str,
 }
 
 /// Map an ISO-ish country code ("in", "vn", "uk", …) to its region.
@@ -200,6 +328,23 @@ pub(crate) fn region_for(code: &str) -> Region {
         "ae" => ("ae", "ae-en", "AE", "en-AE", "en-AE", "AE", "AE:en"),
         _ => ("", "", "", "", "en-US", "US", "US:en"),
     };
+    // Qwant editions exist mainly for Europe + the anglophone world.
+    let qwant_locale = match canon {
+        "fr" => "fr_FR",
+        "de" => "de_DE",
+        "it" => "it_IT",
+        "es" => "es_ES",
+        "gb" => "en_GB",
+        "us" => "en_US",
+        "ca" => "en_CA",
+        "au" => "en_AU",
+        "in" => "en_IN",
+        "sg" => "en_SG",
+        "ph" => "en_PH",
+        "my" => "en_MY",
+        "ae" => "en_AE",
+        _ => "",
+    };
     Region {
         code: canon,
         ddg_kl,
@@ -208,6 +353,7 @@ pub(crate) fn region_for(code: &str) -> Region {
         news_hl,
         news_gl,
         news_ceid,
+        qwant_locale,
     }
 }
 
@@ -543,6 +689,56 @@ async fn search_gnews(
     Ok(parse_gnews_rss(&body, max))
 }
 
+/// Parse Qwant's JSON API response. Shape per Qwant's v3 API (the
+/// same contract SearXNG's qwant engine consumes):
+/// `data.result.items[]` with `title` / `url` / `desc`.
+fn parse_qwant_json(body: &str, max: usize) -> Vec<SearchHit> {
+    let tag_re = Regex::new(r"<[^>]+>").expect("hardcoded regex");
+    let Ok(json) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(items) = json["data"]["result"]["items"].as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(max)
+        .filter_map(|it| {
+            let title = unescape_entities(strip_tags(&tag_re, it["title"].as_str()?).trim());
+            let url = it["url"].as_str()?.to_string();
+            if title.is_empty() || !url.starts_with("http") {
+                return None;
+            }
+            let snippet =
+                unescape_entities(strip_tags(&tag_re, it["desc"].as_str().unwrap_or("")).trim());
+            Some(SearchHit {
+                title,
+                url,
+                snippet,
+                source: "qwant".to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Qwant backend: keyless JSON API (no HTML scraping), localized
+/// via `locale` for the regions Qwant publishes editions for —
+/// mainly Europe + the anglophone world (see `Region::qwant_locale`).
+async fn search_qwant(
+    query: &str,
+    max: usize,
+    timeout: u64,
+    region: &Region,
+) -> Result<Vec<SearchHit>, String> {
+    let url = format!(
+        "https://api.qwant.com/v3/search/web?q={}&locale={}&count=10&offset=0&safesearch=1",
+        url_encode(query),
+        region.qwant_locale,
+    );
+    let body = fetch_backend(&url, timeout).await?;
+    Ok(parse_qwant_json(&body, max))
+}
+
 /// GitHub repository search API backend (keyless; sorted by stars).
 /// Snippets carry the star count so repo answers show real numbers.
 async fn search_github_repos(query: &str, max: usize, timeout: u64) -> Result<Vec<SearchHit>, String> {
@@ -587,14 +783,52 @@ async fn search_github_repos(query: &str, max: usize, timeout: u64) -> Result<Ve
 // web_search
 // ---------------------------------------------------------------------------
 
+/// What one channel slot did in a fan-out.
+enum ChanOutcome {
+    /// Not wanted for this query — never ran.
+    Skipped,
+    /// Wanted, but cooling down after repeated failures — never ran.
+    Suspended,
+    Done(Result<Vec<SearchHit>, String>),
+}
+
+/// Run one channel if wanted and not suspended, recording the
+/// outcome in the channel-health table. The future is only polled
+/// when the channel actually runs, so a suspended channel costs
+/// nothing and — just as important — sends nothing that would keep
+/// its IP flagged.
+async fn run_channel<Fut>(
+    name: &'static str,
+    wanted: bool,
+    fut: Fut,
+) -> (&'static str, ChanOutcome)
+where
+    Fut: std::future::Future<Output = Result<Vec<SearchHit>, String>>,
+{
+    if !wanted {
+        return (name, ChanOutcome::Skipped);
+    }
+    if channel_suspended(name) {
+        return (name, ChanOutcome::Suspended);
+    }
+    let res = fut.await;
+    match &res {
+        Ok(_) => record_channel_success(name),
+        Err(e) => record_channel_failure(name, classify_failure(e)),
+    }
+    (name, ChanOutcome::Done(res))
+}
+
 /// One full backend fan-out for `query`: merged hits, the sources
 /// that produced them, failure notes, and how many backends answered
 /// at all (0 = everything is down, distinct from "no results").
 ///
 /// Channels: DuckDuckGo + Bing always; Google News RSS when
 /// `want_news` (news-shaped query, explicit region, or forced);
-/// GitHub's repo API when the query is about repos. Every channel
-/// is localized by `region`.
+/// GitHub's repo API when the query is about repos; Qwant's JSON
+/// API where the region has a Qwant edition. Every channel is
+/// localized by `region`, runs under its own per-channel timeout,
+/// and is skipped while suspended after repeated failures.
 pub(crate) async fn search_all(
     query: &str,
     max_results: usize,
@@ -603,49 +837,51 @@ pub(crate) async fn search_all(
     want_news: bool,
 ) -> (Vec<SearchHit>, Vec<String>, Vec<String>, usize) {
     let want_github = query_is_about_repos(query);
-    let (ddg_res, bing_res, gh_res, news_res) = tokio::join!(
-        search_ddg(query, max_results, timeout, region),
-        search_bing(query, max_results, timeout, region),
-        async {
-            if want_github {
-                search_github_repos(query, max_results, timeout).await
-            } else {
-                Ok(Vec::new())
-            }
-        },
-        async {
-            if want_news {
-                search_gnews(query, max_results, timeout, region).await
-            } else {
-                Ok(Vec::new())
-            }
-        }
+    let want_qwant = !region.qwant_locale.is_empty();
+    let ct = channel_timeout(timeout);
+    let outcomes = tokio::join!(
+        run_channel("duckduckgo", true, search_ddg(query, max_results, ct, region)),
+        run_channel("bing", true, search_bing(query, max_results, ct, region)),
+        run_channel(
+            "github",
+            want_github,
+            search_github_repos(query, max_results, ct)
+        ),
+        run_channel(
+            "googlenews",
+            want_news,
+            search_gnews(query, max_results, ct, region)
+        ),
+        run_channel(
+            "qwant",
+            want_qwant,
+            search_qwant(query, max_results, ct, region)
+        ),
     );
     let mut lists: Vec<Vec<SearchHit>> = Vec::new();
     let mut sources: Vec<String> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     let mut answered = 0usize;
-    for (name, res) in [
-        ("duckduckgo", ddg_res),
-        ("bing", bing_res),
-        ("github", gh_res),
-        ("googlenews", news_res),
+    for (name, outcome) in [
+        outcomes.0,
+        outcomes.1,
+        outcomes.2,
+        outcomes.3,
+        outcomes.4,
     ] {
-        if !want_github && name == "github" {
-            continue;
-        }
-        if !want_news && name == "googlenews" {
-            continue;
-        }
-        match res {
-            Ok(hits) => {
+        match outcome {
+            ChanOutcome::Skipped => {}
+            ChanOutcome::Suspended => failures.push(format!(
+                "{name}: suspended (cooling down after repeated failures)"
+            )),
+            ChanOutcome::Done(Ok(hits)) => {
                 answered += 1;
                 if !hits.is_empty() {
                     sources.push(name.to_string());
                     lists.push(hits);
                 }
             }
-            Err(e) => failures.push(format!("{name}: {e}")),
+            ChanOutcome::Done(Err(e)) => failures.push(format!("{name}: {e}")),
         }
     }
     if lists.is_empty() {
@@ -738,9 +974,11 @@ impl Tool for WebSearch {
     fn description(&self) -> &str {
         "Search the web across MULTIPLE channels at once (DuckDuckGo + Bing merged and ranked; \
          Google News joins for news-shaped queries, when a `region` is given, or with `news: true`; \
+         Qwant joins for European/anglophone regions; \
          GitHub's repository API joins automatically for repo/GitHub queries). No API key needed. \
          Returns title/URL/snippet/source per result. A result marked `corroborated: true` was \
-         found independently by 2+ channels — prefer those for contested facts, and use the \
+         found by 2+ INDEPENDENT indexes (channels sharing one index — DuckDuckGo/Bing/Qwant — \
+         count once; see `independent_groups`) — prefer those for contested facts, and use the \
          Google News results' publication dates to check a story is actually current. \
          Use for factual lookups, current events, documentation, or finding a page to read next. \
          For GitHub TRENDING repos specifically, use `github_trending` -- it reads the real \
@@ -853,14 +1091,17 @@ impl Tool for WebSearch {
         let results: Vec<Value> = merged
             .iter()
             .map(|h| {
+                // Corroboration counts INDEPENDENT indexes, not
+                // channel names: channels sharing one upstream
+                // index (DuckDuckGo/Bing/Qwant) count once.
+                let (corr, groups) = corroboration(&h.source);
                 serde_json::json!({
                     "title": h.title,
                     "url": h.url,
                     "snippet": h.snippet,
                     "source": h.source,
-                    // Found independently by 2+ channels (the merged
-                    // source string lists them, "+"-joined).
-                    "corroborated": h.source.contains('+'),
+                    "corroborated": corr,
+                    "independent_groups": groups,
                 })
             })
             .collect();
@@ -1080,6 +1321,79 @@ pub(crate) fn extract_text(html: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_classification_and_suspension_schedule() {
+        assert_eq!(classify_failure("status 403"), FailKind::Walled);
+        assert_eq!(classify_failure("Status 402"), FailKind::Walled);
+        assert_eq!(classify_failure("captcha challenge"), FailKind::Walled);
+        assert_eq!(classify_failure("status 429"), FailKind::RateLimited);
+        assert_eq!(classify_failure("status 500"), FailKind::Other);
+        assert_eq!(classify_failure("operation timed out"), FailKind::Other);
+        assert_eq!(suspension_secs(FailKind::Walled, 1), 3_600);
+        assert_eq!(suspension_secs(FailKind::RateLimited, 3), 900);
+        assert_eq!(suspension_secs(FailKind::Other, 1), 5);
+        assert_eq!(suspension_secs(FailKind::Other, 10), 50);
+        assert_eq!(suspension_secs(FailKind::Other, 100), 120);
+    }
+
+    #[test]
+    fn channel_health_suspends_then_resets() {
+        // Unique channel names: the health table is process-global
+        // and tests run in parallel.
+        assert!(!channel_suspended("testchan-a"));
+        record_channel_failure("testchan-a", FailKind::Other);
+        assert!(channel_suspended("testchan-a"));
+        record_channel_success("testchan-a");
+        assert!(!channel_suspended("testchan-a"));
+        assert!(!channel_suspended("testchan-b"));
+    }
+
+    #[test]
+    fn per_channel_timeout_is_a_fraction_of_total() {
+        assert_eq!(channel_timeout(12), 8);
+        assert_eq!(channel_timeout(20), 10);
+        assert_eq!(channel_timeout(60), 10);
+        assert_eq!(channel_timeout(3), 3);
+    }
+
+    #[test]
+    fn corroboration_counts_independent_indexes_not_channels() {
+        // DDG, Bing and Qwant share one upstream index family.
+        assert_eq!(corroboration("duckduckgo+bing"), (false, 1));
+        assert_eq!(corroboration("duckduckgo+qwant"), (false, 1));
+        // Bing family + Google News = two independent indexes.
+        assert_eq!(corroboration("bing+googlenews"), (true, 2));
+        assert_eq!(corroboration("duckduckgo+googlenews"), (true, 2));
+        assert_eq!(corroboration("bing"), (false, 1));
+        assert_eq!(corroboration("bing+googlenews+github"), (true, 3));
+    }
+
+    #[test]
+    fn region_qwant_locale_only_where_editions_exist() {
+        assert_eq!(region_for("fr").qwant_locale, "fr_FR");
+        assert_eq!(region_for("us").qwant_locale, "en_US");
+        assert_eq!(region_for("in").qwant_locale, "en_IN");
+        assert_eq!(region_for("vn").qwant_locale, "");
+        assert_eq!(region_for("jp").qwant_locale, "");
+    }
+
+    #[test]
+    fn qwant_json_parsing() {
+        let body = r#"{"status":"success","data":{"result":{"items":[
+            {"title":"Sensex <b>today</b>","url":"https://example.com/a","desc":"Market &amp; more"},
+            {"title":"Second","url":"https://example.org/b","desc":""},
+            {"title":"","url":"https://bad.example/c","desc":"no title"}
+        ]}}}"#;
+        let hits = parse_qwant_json(body, 10);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Sensex today");
+        assert_eq!(hits[0].url, "https://example.com/a");
+        assert_eq!(hits[0].snippet, "Market & more");
+        assert_eq!(hits[0].source, "qwant");
+        assert!(parse_qwant_json("not json", 10).is_empty());
+        assert!(parse_qwant_json("{}", 10).is_empty());
+    }
 
     #[test]
     fn ddg_redirect_unwraps() {
