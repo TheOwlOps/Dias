@@ -19,6 +19,7 @@ pub mod connectors;
 pub mod groups;
 pub mod harness;
 pub mod providers;
+pub mod egress;
 pub mod proxy;
 pub mod server;
 pub mod storage;

@@ -382,6 +382,27 @@ async fn spawn_sidecar(
     // ($BOOM_HOME, else ~/.boom) — say so explicitly instead of
     // relying on environment inheritance alone.
     cmd.env("BOOM_HOME", boom_home_dir());
+    // Egress proxy, explicit for the same reason: a GUI-launched
+    // Boom has no shell env, so inheritance alone loses a proxy
+    // configured in Boom's own settings. `local_proxy_url` starts
+    // the core's credential-free CONNECT relay when the upstream
+    // proxy needs preemptive auth (Chromium cannot answer 407
+    // challenges with credentials in the URL); the sidecar prefers
+    // BOOM_EGRESS_PROXY over the raw env vars. The standard vars
+    // are also forwarded (resolved value) so any other network code
+    // inside the sidecar process sees the same egress.
+    if let Some(local) = crate::egress::local_proxy_url().await {
+        cmd.env("BOOM_EGRESS_PROXY", &local);
+        for key in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"] {
+            cmd.env(key, &local);
+        }
+        if let Ok(v) = std::env::var("NO_PROXY") {
+            cmd.env("NO_PROXY", v);
+        }
+        if let Ok(v) = std::env::var("no_proxy") {
+            cmd.env("no_proxy", v);
+        }
+    }
     let mut child = cmd.spawn().map_err(|e| {
         ToolError::Other(format!(
             "failed to spawn browser sidecar ({} {}): {e}",
@@ -867,6 +888,8 @@ impl Tool for BrowserOpen {
          with refs like \"e3\" — pass a ref to browser_click / browser_type. Only http/https URLs. \
          Each bot has its own browser profile: its logins and cookies persist across calls and restarts, \
          and are never shared with other bots. Refs stay valid until the next snapshot or navigation. \
+         Heavy pages that do not finish loading in time return a snapshot of the partially loaded page \
+         with a `navigation_note` field (loading was stopped) instead of an error — work from it or re-open. \
          Act on the page the user named: if that page offers no way to do what was asked, report that — \
          never silently substitute another page (the result carries the full honesty rules)."
     }

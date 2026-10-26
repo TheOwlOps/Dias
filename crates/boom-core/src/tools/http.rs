@@ -26,13 +26,27 @@ static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 pub(crate) fn client() -> &'static reqwest::Client {
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            let mut builder = reqwest::Client::builder()
                 // We follow redirects manually so each hop is SSRF-checked.
                 .redirect(reqwest::redirect::Policy::none())
                 // Validating DNS resolver: closes the DNS-rebinding TOCTOU
                 // between the `ssrf_check_url` pre-check and connect time.
                 .dns_resolver(std::sync::Arc::new(SsrfGuardResolver))
-                .user_agent("boom-core-tools/0.1 (+https://github.com/TheOwlOps/Boom)")
+                .user_agent("boom-core-tools/0.1 (+https://github.com/TheOwlOps/Boom)");
+            // A proxy configured through Boom's own settings
+            // (BOOM_PROXY_URL / $BOOM_HOME/egress.json) is applied
+            // explicitly — reqwest's system-proxy only reads env, so
+            // a GUI-launched app would otherwise miss it. Env proxies
+            // stay with system-proxy (proven, honours NO_PROXY). An
+            // unparseable or unsupported (e.g. SOCKS without the
+            // feature) value falls back to system behaviour instead
+            // of breaking every request.
+            if let Some(url) = crate::egress::config_proxy_url() {
+                if let Ok(proxy) = reqwest::Proxy::all(&url) {
+                    builder = builder.proxy(proxy);
+                }
+            }
+            builder
                 .build()
                 .expect("reqwest client must build")
         })
@@ -59,24 +73,17 @@ fn dns_err(message: String) -> DnsError {
     Box::new(std::io::Error::new(std::io::ErrorKind::Other, message))
 }
 
-/// True when an explicit HTTP(S) proxy is configured. Behind a proxy the
-/// local process never opens a socket to the target host itself — the proxy
-/// does — so validating the *proxy's* address here would only break
-/// legitimate corporate proxies (the proxy host comes from local env
-/// config, not from the tool's URL argument). The URL-host pre-check in
-/// `super::ssrf_check_url` still ran before this.
+/// True when an explicit HTTP(S) proxy is configured — through the
+/// process env OR through Boom's own settings (`BOOM_PROXY_URL` /
+/// `$BOOM_HOME/egress.json`, see [`crate::egress`]). Behind a proxy
+/// the local process never opens a socket to the target host itself
+/// — the proxy does — so validating the *proxy's* address here
+/// would only break legitimate corporate proxies (the proxy host
+/// comes from local config, not from the tool's URL argument). The
+/// URL-host pre-check in `super::ssrf_check_url` still ran before
+/// this.
 fn proxy_env_present() -> bool {
-    const PROXY_VARS: [&str; 6] = [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ];
-    PROXY_VARS
-        .iter()
-        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+    crate::egress::proxy_url().is_some()
 }
 
 impl Resolve for SsrfGuardResolver {
