@@ -3,7 +3,7 @@
 //! Spawns MCP servers as subprocesses over stdio (JSON-RPC 2.0) and exposes
 //! each server's tools as native Boom tools named `mcp_<server>_<tool>`.
 //! Servers are configured in `$BOOM_HOME/mcp.json` (Claude-Desktop-style
-//! `{"mcpServers": {...}}`, file mode 0600):
+//! `{"mcp_servers": {...}}`, file mode 0600):
 //!
 //! ```json
 //! {

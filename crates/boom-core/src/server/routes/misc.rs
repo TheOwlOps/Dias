@@ -1,5 +1,5 @@
 //! Remaining routes: logs, activity, sessions, channels/status, dag/status,
-//! skills, updates/check, and the zalo-personal channel endpoints.
+//! skills, and updates/check.
 
 use std::collections::HashMap;
 
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::super::{
     now_epoch, parse_ts_iso,
     state::{AppState, ACTIVITY_FRESH_SEC, LOG_MAX},
-    ApiError, JsonBody, ZaloLoginError,
+    ApiError, JsonBody,
 };
 
 // ---------------------------------------------------------------------------
@@ -1058,108 +1058,6 @@ pub async fn updates_check(State(state): State<AppState>) -> Result<Json<Value>,
 }
 
 // ---------------------------------------------------------------------------
-// Zalo-personal channel
-// ---------------------------------------------------------------------------
-
-/// `GET /api/channels/zalo-personal/status` →
-/// `{connected: bool, phone_masked: str | null}`.
-/// The raw phone number is never exposed.
-///
-/// NOTE: the default [`ZaloPersonal`](super::super::ZaloPersonal) backend is
-/// the honest [`NoZalo`](super::super::defaults::NoZalo) stub — the Rust core
-/// does not implement the Zalo personal protocol yet (see its rustdoc for
-/// why, and the roadmap). Status therefore reports `connected: false`
-/// until a real adapter is wired.
-pub async fn zalo_status(State(state): State<AppState>) -> Json<Value> {
-    let (connected, phone_masked) = state.zalo.status();
-    Json(json!({ "connected": connected, "phone_masked": phone_masked }))
-}
-
-/// `POST /api/channels/zalo-personal/logout` — always safe, even with no
-/// session → 200 `{ok: true}`.
-pub async fn zalo_logout(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    match state.zalo.logout() {
-        Ok(()) => Ok(Json(json!({ "ok": true }))),
-        Err(_) => Err(ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "failed to log out of zalo-personal",
-        )),
-    }
-}
-
-/// Replace credential substrings before they can reach a response or log.
-fn scrub(text: &str, phone: &str, password: &str) -> String {
-    text.replace(password, "***").replace(phone, "***")
-}
-
-/// `POST /api/channels/zalo-personal/login` — body `{phone, password}` →
-/// 200 `{ok: true, connected: true, phone_masked}`. Missing phone/password →
-/// 400. The password is never echoed into the response or the logs.
-///
-/// NOTE: with the default [`NoZalo`](super::super::defaults::NoZalo)
-/// backend every login answers 500 `"zalo-personal adapter is unavailable"`
-/// — the honest contract until a real adapter is wired (roadmap in
-/// [`NoZalo`](super::super::defaults::NoZalo)'s rustdoc). This 500 is never
-/// turned into a fake success.
-pub async fn zalo_login(
-    State(state): State<AppState>,
-    JsonBody(body): JsonBody,
-) -> Result<Json<Value>, ApiError> {
-    let phone = match body.get("phone").and_then(|v| v.as_str()) {
-        Some(p) if !p.trim().is_empty() => p.trim().to_string(),
-        _ => return Err(ApiError::bad_request("phone is required")),
-    };
-    let password = match body.get("password").and_then(|v| v.as_str()) {
-        Some(p) if !p.is_empty() => p.to_string(),
-        _ => return Err(ApiError::bad_request("password is required")),
-    };
-
-    let result = state.zalo.login(&phone, &password).await;
-    // Scrub credential substrings before they can reach a response or a log,
-    // then drop the cleartext reference as soon as the call returns.
-    match result {
-        Ok(phone_masked) => {
-            drop(password);
-            Ok(Json(
-                json!({ "ok": true, "connected": true, "phone_masked": phone_masked }),
-            ))
-        }
-        Err(ZaloLoginError::Unavailable) => {
-            drop(password);
-            state.api_log("zalo-personal login error: adapter unavailable");
-            Err(ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "zalo-personal adapter is unavailable",
-            ))
-        }
-        Err(ZaloLoginError::InvalidCredentials(msg)) => {
-            let msg = scrub(&msg, &phone, &password);
-            drop(password);
-            let msg = if msg.trim().is_empty() {
-                "invalid credentials".to_string()
-            } else {
-                msg
-            };
-            Err(ApiError::bad_request(msg))
-        }
-        Err(ZaloLoginError::Failed(msg)) => {
-            let msg = scrub(&msg, &phone, &password);
-            drop(password);
-            let msg = if msg.trim().is_empty() {
-                "zalo-personal login failed".to_string()
-            } else {
-                msg
-            };
-            state.api_log(format!("zalo-personal login failed: {msg}"));
-            Err(ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                msg,
-            ))
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Interactive report pages ("artifacts")
 // ---------------------------------------------------------------------------
 
@@ -1248,14 +1146,12 @@ pub async fn set_sidebar_order(
 
 #[cfg(test)]
 mod tests {
-    use axum::response::IntoResponse;
-
     use crate::server::channels::FileChannelRegistry;
     use crate::server::defaults::{
-        EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, NoZalo,
+        EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness,
         StaticProviderRegistry,
     };
-    use crate::server::state::{AppState, NewBot, Storage, TurnError, TurnRequest, TurnResult};
+    use crate::server::state::{AppState, NewBot, TurnError, TurnRequest, TurnResult};
     use crate::server::{BoxFuture, Harness};
     use super::*;
     use std::collections::VecDeque;
@@ -1330,25 +1226,6 @@ mod tests {
             || tg["detail"].as_str().unwrap().contains("Token")
             || tg["detail"].as_str().unwrap().contains("kết nối"),
             "unexpected telegram detail: {}", tg["detail"]);
-    }
-
-    #[tokio::test]
-    async fn zalo_login_without_adapter_stays_500_unavailable() {
-        let state = AppState::with_defaults_at_skills_dir(None);
-        let mut body = serde_json::Map::new();
-        body.insert("phone".to_string(), Value::String("0123456789".to_string()));
-        body.insert("password".to_string(), Value::String("secret".to_string()));
-        let err = zalo_login(State(state), JsonBody(body)).await.unwrap_err();
-        assert_eq!(err.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-        // Contract: exact message, and the phone/password never leak.
-        let resp = err.into_response();
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(text.contains("zalo-personal adapter is unavailable"), "body: {text}");
-        assert!(!text.contains("0123456789"), "phone leaked: {text}");
-        assert!(!text.contains("secret"), "password leaked: {text}");
     }
 
     // -- auto-compact decision -------------------------------------------
@@ -1430,7 +1307,6 @@ mod tests {
             providers: Arc::new(StaticProviderRegistry::default()),
             storage: Arc::new(MemoryStorage::new()),
             updater: Arc::new(GithubUpdater::new("test")),
-            zalo: Arc::new(NoZalo),
             channels: Arc::new(FileChannelRegistry::new()),
             version: "test".to_string(),
             start: Instant::now(),

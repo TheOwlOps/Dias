@@ -15,7 +15,7 @@ use super::*;
 use crate::server::{
     channels::FileChannelRegistry,
     defaults::{
-        EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, NoZalo,
+        EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness,
         StaticProviderRegistry,
     },
     state::{BoxFuture, ChannelRegistry, Harness, NewBot, TurnResult},
@@ -74,7 +74,6 @@ fn make_state(
         providers: Arc::new(StaticProviderRegistry::default()),
         storage,
         updater: Arc::new(GithubUpdater::new("test")),
-        zalo: Arc::new(NoZalo),
         channels,
         version: "test".to_string(),
         start: Instant::now(),

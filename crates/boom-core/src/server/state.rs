@@ -961,26 +961,6 @@ pub trait Updater: Send + Sync {
     fn check(&self) -> BoxFuture<'_, Result<UpdateInfo, String>>;
 }
 
-/// Zalo-personal login failure kinds.
-#[derive(Clone, Debug)]
-pub enum ZaloLoginError {
-    /// 500 `"zalo-personal adapter is unavailable"`.
-    Unavailable,
-    /// 400 with a scrubbed message (Python: `ValueError`).
-    InvalidCredentials(String),
-    /// 500 with a scrubbed message (Python: `RuntimeError` / other).
-    Failed(String),
-}
-
-/// Zalo-personal channel adapter (Python:
-/// `gateway.channels.zalo_personal.ZaloPersonalAdapter`). The raw phone
-/// number is never exposed — only `phone_masked`.
-pub trait ZaloPersonal: Send + Sync {
-    fn status(&self) -> (bool, Option<String>);
-    fn logout(&self) -> Result<(), String>;
-    fn login(&self, phone: &str, password: &str) -> BoxFuture<'_, Result<Option<String>, ZaloLoginError>>;
-}
-
 // ---------------------------------------------------------------------------
 // Channels
 // ---------------------------------------------------------------------------
@@ -1442,7 +1422,6 @@ pub struct AppState {
     pub providers: Arc<dyn ProviderRegistry>,
     pub storage: Arc<dyn Storage>,
     pub updater: Arc<dyn Updater>,
-    pub zalo: Arc<dyn ZaloPersonal>,
     /// Real channel connections (Telegram Bot API) + honest `unsupported`
     /// states for the platforms this build does not implement.
     pub channels: Arc<dyn ChannelRegistry>,

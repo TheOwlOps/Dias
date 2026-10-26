@@ -10,7 +10,7 @@ use super::super::bots::message_bot;
 use super::*;
 use crate::server::channels::FileChannelRegistry;
 use crate::server::defaults::{
-    EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, NoZalo, StaticProviderRegistry,
+    EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, StaticProviderRegistry,
 };
 use crate::harness::TurnPhase;
 use crate::server::state::{GroupMessageMeta, GroupPlanStep, NewBot, TurnResult};
@@ -65,7 +65,6 @@ fn test_state(harness: Arc<dyn Harness>) -> AppState {
         providers: Arc::new(StaticProviderRegistry::default()),
         storage: Arc::new(MemoryStorage::new()),
         updater: Arc::new(GithubUpdater::new("test")),
-        zalo: Arc::new(NoZalo),
         channels: Arc::new(FileChannelRegistry::new()),
         version: "test".to_string(),
         start: Instant::now(),

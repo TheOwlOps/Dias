@@ -1280,59 +1280,6 @@ fn compare_versions(a: &str, b: &str) -> i32 {
     0
 }
 
-// ---------------------------------------------------------------------------
-// Zalo-personal: unavailable stub
-// ---------------------------------------------------------------------------
-
-/// Zalo-personal is an optional channel: without the adapter the routes stay
-/// honest — status reports disconnected, login answers 500
-/// `"zalo-personal adapter is unavailable"`, logout is always safe (200).
-/// Mirrors the Python handlers' adapter-missing branches.
-///
-/// ## Status: not implemented (honest stub, not a placeholder success)
-///
-/// The Python backend implements this channel in
-/// `gateway/channels/zalo_personal.py` on top of the third-party `zlapi`
-/// library, which imitates the Zalo *web client* (unofficial API — Zalo may
-/// lock accounts that automate this way; the Python adapter itself warns to
-/// use a throwaway account only).
-///
-/// A Rust port is **not** a mechanical translation: `zlapi`'s login is a
-/// proprietary multi-step handshake (custom crypto, device IMEI, session
-/// cookies persisted to `~/.boom/zalo_personal_session.json` at 0600) with
-/// no public protocol spec and no Rust client. Reimplementing it means
-/// reimplementing an undocumented, ToS-grey protocol — out of scope for the
-/// dependency-free core, and the wrong place to hide such risk.
-///
-/// ## Roadmap (when this becomes real)
-///
-/// 1. Port the *session* mechanics, not the password flow: the Python
-///    adapter never stores the password, only session cookies + phone +
-///    IMEI in `zalo_personal_session.json` (0600). The Rust adapter must
-///    do the same.
-/// 2. Login must keep the current contract: missing phone/password → 400,
-///    bad credentials → 400 (message scrubbed of phone/password),
-///    transport/adapter failure → 500 (scrubbed), and the raw phone number
-///    must never appear in any response or log (only `phone_masked`).
-/// 3. Until then the 500 `"zalo-personal adapter is unavailable"` contract
-///    stays exactly as-is — it is the honest answer, not a bug to paper
-///    over with a fake success.
-pub struct NoZalo;
-
-impl ZaloPersonal for NoZalo {
-    fn status(&self) -> (bool, Option<String>) {
-        (false, None)
-    }
-
-    fn logout(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn login(&self, _phone: &str, _password: &str) -> BoxFuture<'_, Result<Option<String>, ZaloLoginError>> {
-        Box::pin(async { Err(ZaloLoginError::Unavailable) })
-    }
-}
-
 /// Build a provider client from the currently-active provider config in
 /// `$BOOM_HOME/providers.json`, re-read on every call so a config saved
 /// after startup (via `POST /api/providers/config`) takes effect without
@@ -1640,7 +1587,6 @@ impl AppState {
             providers: providers as Arc<dyn ProviderRegistry>,
             storage,
             updater: Arc::new(GithubUpdater::new(version.clone())),
-            zalo: Arc::new(NoZalo),
             // Real channel connections: Telegram via the Bot API, persisted
             // to $BOOM_HOME/channels.json (0600). Other platforms report
             // `unsupported` honestly.

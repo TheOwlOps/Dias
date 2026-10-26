@@ -5,7 +5,7 @@
 //! ```text
 //! GET    /api/health  /api/version  /api/updates/check  /api/logs
 //!        /api/activity  /api/sessions  /api/channels  /api/channels/status
-//!        /api/channels/zalo-personal/status  /api/dag/status
+//!        /api/dag/status
 //!        /api/tools  /api/skills  /api/groups  /api/bots
 //!        /api/bot-groups  /api/bot-groups/{id}
 //!        /api/providers  /api/providers/ollama/status
@@ -18,7 +18,6 @@
 //!        /api/marketplace/uninstall
 //!        /api/channels/{id}/connect  /api/channels/{id}/disconnect
 //!        /api/channels/{id}/test  /api/channels/{id}/binding
-//!        /api/channels/zalo-personal/login  /api/channels/zalo-personal/logout
 //! PUT    /api/bots/{id}
 //! DELETE /api/bots/{id}  /api/bot-groups/{id}
 //!        /api/bot-groups/{id}/bots/{bot_id}
@@ -54,7 +53,7 @@ pub use state::{
     Harness, LogEntry,
     MarketplaceError, NewBot, OllamaStatus, PluginMeta, ProviderConfig, ProviderConfigError,
     ProviderMeta, ProviderRegistry, SessionSummary, Storage, StorageError, ToolInfo, ToolRegistry, TurnError,
-    TurnRequest, TurnResult, UpdateInfo, Updater, ZaloLoginError, ZaloPersonal,
+    TurnRequest, TurnResult, UpdateInfo, Updater,
     ACTIVITY_FRESH_SEC, CHAT_STRATEGIES, KNOWN_CHANNELS, LOG_MAX, MAX_BODY_BYTES,
 };
 
@@ -392,18 +391,6 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(routes::channels::channel_operation),
         )
         .route("/api/channels/status", get(misc::channels_status))
-        .route(
-            "/api/channels/zalo-personal/status",
-            get(misc::zalo_status),
-        )
-        .route(
-            "/api/channels/zalo-personal/login",
-            post(misc::zalo_login),
-        )
-        .route(
-            "/api/channels/zalo-personal/logout",
-            post(misc::zalo_logout),
-        )
         // dag
         .route("/api/dag/status", get(misc::dag_status))
         // logs / activity / sessions
@@ -482,6 +469,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(mcp::refresh_mcp_server),
         )
         .route("/api/mcp/boom-server", get(mcp::boom_server))
+        .route(
+            "/api/mcp/facebook-personal-server",
+            get(mcp::facebook_personal_server),
+        )
         // bot groups (multi-bot chat rooms)
         .route(
             "/api/bot-groups",

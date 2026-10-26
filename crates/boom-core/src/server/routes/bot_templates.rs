@@ -688,7 +688,6 @@ mod publish_use_tests {
             providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
             storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
             updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
-            zalo: Arc::new(crate::server::defaults::NoZalo),
             channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
             version: "test".to_string(),
             start: std::time::Instant::now(),

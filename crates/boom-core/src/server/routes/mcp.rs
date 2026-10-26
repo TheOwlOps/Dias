@@ -11,6 +11,8 @@
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
 
+use std::path::{Path as FsPath, PathBuf};
+
 use axum::{
     extract::{Path, State},
     Json,
@@ -183,6 +185,50 @@ pub async fn boom_server() -> Json<Value> {
     }))
 }
 
+/// Path of a bundled sidecar binary sitting next to the current
+/// executable (Tauri externalBin layout), or `None` when the current
+/// exe path cannot be determined.
+fn sidecar_sibling(exe_name: &str) -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(exe_name)))
+}
+
+/// JSON payload for `GET /api/mcp/facebook-personal-server`, split out
+/// from the handler so tests can drive it with fixture paths.
+/// `session_present` reflects a saved bridge session at
+/// `$BOOM_HOME/facebook_personal/appstate.json` — the file the
+/// facebook-personal bridge writes after a successful browser login.
+fn facebook_personal_payload(path: Option<&FsPath>, home: &FsPath) -> Value {
+    json!({
+        "path": path.map(|p| p.to_string_lossy().to_string()),
+        "available": path.map(|p| p.exists()).unwrap_or(false),
+        "session_present": home
+            .join("facebook_personal")
+            .join("appstate.json")
+            .is_file(),
+    })
+}
+
+/// `GET /api/mcp/facebook-personal-server` — where the bundled
+/// `facebook-personal-bridge` sidecar lives (same externalBin layout
+/// as `boom-mcp`). The desktop panel uses this to register the bridge
+/// as an MCP server and to show whether a login session already
+/// exists. `available` is false in dev builds where the sidecar was
+/// never bundled — reported honestly, like [`boom_server`].
+pub async fn facebook_personal_server() -> Json<Value> {
+    let exe_name = if cfg!(windows) {
+        "facebook-personal-bridge.exe"
+    } else {
+        "facebook-personal-bridge"
+    };
+    let path = sidecar_sibling(exe_name);
+    Json(facebook_personal_payload(
+        path.as_deref(),
+        &super::super::state::boom_home_dir(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +244,40 @@ mod tests {
     #[test]
     fn parse_server_config_rejects_non_object() {
         assert!(parse_server_config(&json!("nope")).is_err());
+    }
+
+    #[test]
+    fn facebook_personal_payload_reports_missing_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        // No binary at the resolved path → available:false, path still
+        // reported so the panel can show where it looked.
+        let missing = dir.path().join("facebook-personal-bridge");
+        let payload = facebook_personal_payload(Some(&missing), dir.path());
+        assert_eq!(payload["available"], json!(false));
+        assert_eq!(
+            payload["path"],
+            json!(missing.to_string_lossy().to_string())
+        );
+        // No exe path at all → path:null, available:false.
+        let payload = facebook_personal_payload(None, dir.path());
+        assert_eq!(payload["available"], json!(false));
+        assert!(payload["path"].is_null());
+    }
+
+    #[test]
+    fn facebook_personal_payload_detects_binary_and_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("facebook-personal-bridge");
+        std::fs::write(&bin, b"bin").unwrap();
+        let payload = facebook_personal_payload(Some(&bin), dir.path());
+        assert_eq!(payload["available"], json!(true));
+        // No session file yet.
+        assert_eq!(payload["session_present"], json!(false));
+
+        let session_dir = dir.path().join("facebook_personal");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(session_dir.join("appstate.json"), b"[]").unwrap();
+        let payload = facebook_personal_payload(Some(&bin), dir.path());
+        assert_eq!(payload["session_present"], json!(true));
     }
 }
