@@ -36,7 +36,10 @@ use async_trait::async_trait;
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 
-use super::web::{fetch_page_text, filter_relevant, search_all, simplify_query, SearchHit};
+use super::web::{
+    fetch_page_text, filter_relevant, query_is_news, region_for, search_all, simplify_query,
+    Region, SearchHit,
+};
 use super::{opt_str, req_str, schema_of, Tool, ToolError};
 use crate::harness::types::{LlmClient, Message};
 
@@ -219,12 +222,15 @@ pub(crate) struct SourceDigest {
 
 /// Search one query with the web_search quality rules: simplify-retry
 /// when the backend answers a conversational query with almost nothing,
-/// then drop zero-overlap junk hits.
-async fn search_one(query: &str) -> (Vec<SearchHit>, usize) {
-    let (hits, _sources, _failures, up) = search_all(query, 6, 20).await;
+/// then drop zero-overlap junk hits. `region` localizes every channel;
+/// the Google News channel joins for news-shaped queries or any
+/// explicit region (dated headlines are the verification payload).
+async fn search_one(query: &str, region: &Region) -> (Vec<SearchHit>, usize) {
+    let want_news = query_is_news(query) || !region.code.is_empty();
+    let (hits, _sources, _failures, up) = search_all(query, 6, 20, region, want_news).await;
     if hits.len() < 2 {
         if let Some(simple) = simplify_query(query) {
-            let (h2, _s, _f, up2) = search_all(&simple, 6, 20).await;
+            let (h2, _s, _f, up2) = search_all(&simple, 6, 20, region, want_news).await;
             if h2.len() > hits.len() {
                 return (filter_relevant(query, h2), up.max(up2));
             }
@@ -235,8 +241,8 @@ async fn search_one(query: &str) -> (Vec<SearchHit>, usize) {
 
 /// Run a batch of sub-queries in parallel; returns merged ranked sources
 /// plus how many search backends answered at all (0 = all down).
-async fn search_round(queries: &[String]) -> (Vec<RankedSource>, usize) {
-    let futs = queries.iter().map(|q| search_one(q));
+async fn search_round(queries: &[String], region: &Region) -> (Vec<RankedSource>, usize) {
+    let futs = queries.iter().map(|q| search_one(q, region));
     let results = join_all(futs).await;
     let mut backends_up = 0usize;
     let mut per_query = Vec::new();
@@ -346,6 +352,11 @@ impl Tool for DeepResearch {
                     "string",
                     "\"standard\" (default): plan + parallel search + read + digest. \"deep\": adds a gap-check and a second search round",
                 ),
+                (
+                    "region",
+                    "string",
+                    "Country code (in, vn, us, gb, jp, kr, cn, ...) to research that country's editions of every channel. Default: global",
+                ),
             ],
             &["question"],
         )
@@ -354,6 +365,7 @@ impl Tool for DeepResearch {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let question = req_str(&args, "question")?;
         let deep = opt_str(&args, "depth", "standard") == "deep";
+        let region = region_for(opt_str(&args, "region", ""));
         let have_llm = llm_client().is_some();
         let mut notes: Vec<String> = Vec::new();
 
@@ -391,7 +403,7 @@ impl Tool for DeepResearch {
 
         // 2–4. Broaden, read, digest.
         let fetch_cap = if deep { 10 } else { 6 };
-        let (ranked, backends_up) = search_round(&sub_queries).await;
+        let (ranked, backends_up) = search_round(&sub_queries, &region).await;
         if backends_up == 0 {
             return Err(ToolError::Other(
                 "deep_research: every search backend is unreachable right now — \
@@ -422,7 +434,7 @@ impl Tool for DeepResearch {
                         "Deep round 2 searched the gaps: {}",
                         gaps.join(" | ")
                     ));
-                    let (ranked2, _up) = search_round(&gaps).await;
+                    let (ranked2, _up) = search_round(&gaps, &region).await;
                     let fresh: Vec<RankedSource> = ranked2
                         .into_iter()
                         .filter(|r| !seen_urls.contains(&r.url))

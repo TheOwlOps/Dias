@@ -60,7 +60,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::http::{fetch_url, Fetched};
-use super::{opt_u64, req_str, schema_of, Tool, ToolError};
+use super::{opt_str, opt_u64, req_str, schema_of, Tool, ToolError};
 
 /// Remove every `<...>` tag from HTML-ish text.
 fn strip_tags(re: &Regex, s: &str) -> String {
@@ -148,6 +148,88 @@ const BROWSER_UA: &str =
 
 fn engine_headers() -> HashMap<String, String> {
     HashMap::from([("User-Agent".to_string(), BROWSER_UA.to_string())])
+}
+
+// ---------------------------------------------------------------------------
+// Regions: one country code drives every backend's locale parameters
+// ---------------------------------------------------------------------------
+
+/// A search region. The same country code localizes DuckDuckGo
+/// (`kl`), Bing (`cc`/`mkt`) and Google News (`hl`/`gl`/`ceid`), so
+/// "search India" means the Indian editions of every channel, not
+/// the US edition mentioning India. `code == ""` is the global
+/// default (no locale params, US-edition news).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Region {
+    pub(crate) code: &'static str,
+    ddg_kl: &'static str,
+    bing_cc: &'static str,
+    bing_mkt: &'static str,
+    news_hl: &'static str,
+    news_gl: &'static str,
+    news_ceid: &'static str,
+}
+
+/// Map an ISO-ish country code ("in", "vn", "uk", …) to its region.
+/// Unknown codes fall back to the global default.
+pub(crate) fn region_for(code: &str) -> Region {
+    let c = code.trim().to_lowercase();
+    let (canon, ddg_kl, bing_cc, bing_mkt, news_hl, news_gl, news_ceid) = match c.as_str() {
+        "in" => ("in", "in-en", "IN", "en-IN", "en-IN", "IN", "IN:en"),
+        "vn" => ("vn", "vn-vi", "VN", "vi-VN", "vi", "VN", "VN:vi"),
+        "us" => ("us", "us-en", "US", "en-US", "en-US", "US", "US:en"),
+        "gb" | "uk" => ("gb", "uk-en", "GB", "en-GB", "en-GB", "GB", "GB:en"),
+        "jp" => ("jp", "jp-ja", "JP", "ja-JP", "ja", "JP", "JP:ja"),
+        "kr" => ("kr", "kr-ko", "KR", "ko-KR", "ko", "KR", "KR:ko"),
+        "cn" => ("cn", "cn-zh", "CN", "zh-CN", "zh-CN", "CN", "CN:zh-Hans"),
+        "tw" => ("tw", "tw-zh", "TW", "zh-TW", "zh-TW", "TW", "TW:zh-Hant"),
+        "de" => ("de", "de-de", "DE", "de-DE", "de", "DE", "DE:de"),
+        "fr" => ("fr", "fr-fr", "FR", "fr-FR", "fr", "FR", "FR:fr"),
+        "au" => ("au", "au-en", "AU", "en-AU", "en-AU", "AU", "AU:en"),
+        "sg" => ("sg", "sg-en", "SG", "en-SG", "en-SG", "SG", "SG:en"),
+        "id" => ("id", "id-id", "ID", "id-ID", "id", "ID", "ID:id"),
+        "th" => ("th", "th-th", "TH", "th-TH", "th", "TH", "TH:th"),
+        "ph" => ("ph", "ph-en", "PH", "en-PH", "en-PH", "PH", "PH:en"),
+        "my" => ("my", "my-ms", "MY", "ms-MY", "ms-MY", "MY", "MY:ms"),
+        "br" => ("br", "br-pt", "BR", "pt-BR", "pt-BR", "BR", "BR:pt-419"),
+        "mx" => ("mx", "mx-es", "MX", "es-MX", "es-MX", "MX", "MX:es-419"),
+        "es" => ("es", "es-es", "ES", "es-ES", "es", "ES", "ES:es"),
+        "it" => ("it", "it-it", "IT", "it-IT", "it", "IT", "IT:it"),
+        "ca" => ("ca", "ca-en", "CA", "en-CA", "en-CA", "CA", "CA:en"),
+        "ru" => ("ru", "ru-ru", "RU", "ru-RU", "ru", "RU", "RU:ru"),
+        "ae" => ("ae", "ae-en", "AE", "en-AE", "en-AE", "AE", "AE:en"),
+        _ => ("", "", "", "", "en-US", "US", "US:en"),
+    };
+    Region {
+        code: canon,
+        ddg_kl,
+        bing_cc,
+        bing_mkt,
+        news_hl,
+        news_gl,
+        news_ceid,
+    }
+}
+
+/// Markers that make a query news-shaped: the Google News channel
+/// joins the fan-out for these (and whenever a region is requested),
+/// because dated headlines are what verification needs.
+const NEWS_MARKERS: &[&str] = &[
+    "news",
+    "latest",
+    "breaking",
+    "today",
+    "headlines",
+    "hôm nay",
+    "tin tức",
+    "tin mới",
+    "mới nhất",
+    "thời sự",
+];
+
+pub(crate) fn query_is_news(query: &str) -> bool {
+    let q = query.to_lowercase();
+    NEWS_MARKERS.iter().any(|m| q.contains(m))
 }
 
 /// Parse DuckDuckGo HTML results.
@@ -359,18 +441,106 @@ async fn fetch_backend(url: &str, timeout: u64) -> Result<String, String> {
     Ok(fetched.body)
 }
 
-/// DuckDuckGo backend.
-async fn search_ddg(query: &str, max: usize, timeout: u64) -> Result<Vec<SearchHit>, String> {
-    let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(query));
+/// DuckDuckGo backend (region-localized via `kl` when set).
+async fn search_ddg(
+    query: &str,
+    max: usize,
+    timeout: u64,
+    region: &Region,
+) -> Result<Vec<SearchHit>, String> {
+    let mut url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(query));
+    if !region.ddg_kl.is_empty() {
+        url.push_str(&format!("&kl={}", region.ddg_kl));
+    }
     let body = fetch_backend(&url, timeout).await?;
     Ok(parse_ddg_html(&body, max))
 }
 
-/// Bing backend.
-async fn search_bing(query: &str, max: usize, timeout: u64) -> Result<Vec<SearchHit>, String> {
-    let url = format!("https://www.bing.com/search?q={}&count=20", url_encode(query));
+/// Bing backend (region-localized via `cc` + `mkt` when set).
+async fn search_bing(
+    query: &str,
+    max: usize,
+    timeout: u64,
+    region: &Region,
+) -> Result<Vec<SearchHit>, String> {
+    let mut url = format!("https://www.bing.com/search?q={}&count=20", url_encode(query));
+    if !region.bing_cc.is_empty() {
+        url.push_str(&format!("&cc={}&mkt={}", region.bing_cc, region.bing_mkt));
+    }
     let body = fetch_backend(&url, timeout).await?;
     Ok(parse_bing_html(&body, max))
+}
+
+/// Extract one XML tag's text from an RSS item block, unwrapping
+/// CDATA and unescaping entities.
+fn xml_tag(block: &str, tag: &str) -> String {
+    let re = Regex::new(&format!(r"(?s)<{tag}(?:\s[^>]*)?>(.*?)</{tag}>")).expect("hardcoded regex");
+    let Some(cap) = re.captures(block) else {
+        return String::new();
+    };
+    let raw = cap[1].trim();
+    let raw = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    unescape_entities(raw.trim())
+}
+
+/// Parse a Google News RSS feed into hits. Item titles arrive as
+/// "Headline - Publisher"; the snippet carries publisher + the
+/// publication date verbatim — dates are the verification payload
+/// (a result claiming to be today's news can be checked against
+/// its own pubDate).
+fn parse_gnews_rss(body: &str, max: usize) -> Vec<SearchHit> {
+    let item_re = Regex::new(r"(?s)<item>(.*?)</item>").expect("hardcoded regex");
+    let mut hits = Vec::new();
+    for block in item_re.captures_iter(body) {
+        if hits.len() >= max {
+            break;
+        }
+        let inner = &block[1];
+        let title = xml_tag(inner, "title");
+        let url = xml_tag(inner, "link");
+        if title.is_empty() || !url.starts_with("http") {
+            continue;
+        }
+        let source_name = xml_tag(inner, "source");
+        let pub_date = xml_tag(inner, "pubDate");
+        let snippet = match (source_name.is_empty(), pub_date.is_empty()) {
+            (false, false) => format!("{source_name} · {pub_date}"),
+            (false, true) => source_name,
+            (true, false) => pub_date,
+            (true, true) => String::new(),
+        };
+        hits.push(SearchHit {
+            title,
+            url,
+            snippet,
+            source: "googlenews".to_string(),
+        });
+    }
+    hits
+}
+
+/// Google News backend: the RSS search endpoint for the region's
+/// edition. It answers on networks where the HTML engines bot-wall
+/// scrapers (RSS has no such wall), and every hit carries a real
+/// publication date — the strongest quick freshness check.
+async fn search_gnews(
+    query: &str,
+    max: usize,
+    timeout: u64,
+    region: &Region,
+) -> Result<Vec<SearchHit>, String> {
+    let url = format!(
+        "https://news.google.com/rss/search?q={}&hl={}&gl={}&ceid={}",
+        url_encode(query),
+        region.news_hl,
+        region.news_gl,
+        url_encode(region.news_ceid),
+    );
+    let body = fetch_backend(&url, timeout).await?;
+    Ok(parse_gnews_rss(&body, max))
 }
 
 /// GitHub repository search API backend (keyless; sorted by stars).
@@ -420,18 +590,32 @@ async fn search_github_repos(query: &str, max: usize, timeout: u64) -> Result<Ve
 /// One full backend fan-out for `query`: merged hits, the sources
 /// that produced them, failure notes, and how many backends answered
 /// at all (0 = everything is down, distinct from "no results").
+///
+/// Channels: DuckDuckGo + Bing always; Google News RSS when
+/// `want_news` (news-shaped query, explicit region, or forced);
+/// GitHub's repo API when the query is about repos. Every channel
+/// is localized by `region`.
 pub(crate) async fn search_all(
     query: &str,
     max_results: usize,
     timeout: u64,
+    region: &Region,
+    want_news: bool,
 ) -> (Vec<SearchHit>, Vec<String>, Vec<String>, usize) {
     let want_github = query_is_about_repos(query);
-    let (ddg_res, bing_res, gh_res) = tokio::join!(
-        search_ddg(query, max_results, timeout),
-        search_bing(query, max_results, timeout),
+    let (ddg_res, bing_res, gh_res, news_res) = tokio::join!(
+        search_ddg(query, max_results, timeout, region),
+        search_bing(query, max_results, timeout, region),
         async {
             if want_github {
                 search_github_repos(query, max_results, timeout).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            if want_news {
+                search_gnews(query, max_results, timeout, region).await
             } else {
                 Ok(Vec::new())
             }
@@ -445,8 +629,12 @@ pub(crate) async fn search_all(
         ("duckduckgo", ddg_res),
         ("bing", bing_res),
         ("github", gh_res),
+        ("googlenews", news_res),
     ] {
         if !want_github && name == "github" {
+            continue;
+        }
+        if !want_news && name == "googlenews" {
             continue;
         }
         match res {
@@ -548,9 +736,12 @@ impl Tool for WebSearch {
         "web_search"
     }
     fn description(&self) -> &str {
-        "Search the web across MULTIPLE backends at once (DuckDuckGo + Bing merged and ranked; \
-         GitHub's repository API joins in automatically for repo/GitHub queries). No API key needed. \
-         Returns title/URL/snippet/source per result. \
+        "Search the web across MULTIPLE channels at once (DuckDuckGo + Bing merged and ranked; \
+         Google News joins for news-shaped queries, when a `region` is given, or with `news: true`; \
+         GitHub's repository API joins automatically for repo/GitHub queries). No API key needed. \
+         Returns title/URL/snippet/source per result. A result marked `corroborated: true` was \
+         found independently by 2+ channels — prefer those for contested facts, and use the \
+         Google News results' publication dates to check a story is actually current. \
          Use for factual lookups, current events, documentation, or finding a page to read next. \
          For GitHub TRENDING repos specifically, use `github_trending` -- it reads the real \
          trending page (stars today), which a general search cannot reproduce. \
@@ -559,6 +750,9 @@ impl Tool for WebSearch {
          information sought (Vietnamese facts → Vietnamese keywords) — full-sentence questions \
          ('giá vàng hôm nay bao nhiêu một lượng') make the backends drift to unrelated pages, \
          while keywords ('giá vàng SJC hôm nay') return the actual sources. \
+         `region` is a country code (in, vn, us, gb, jp, kr, cn, tw, de, fr, au, sg, id, th, ph, \
+         my, br, mx, es, it, ca, ru, ae) that searches THAT country's editions of every channel \
+         (e.g. region \"in\" for Indian news/prices from Indian sources, not US pages about India). \
          Set `fetch_top: true` to also fetch the full text of the top result in one call \
          (saves a round-trip when you need details, not just links). \
          The snippets ARE citable evidence: when a fact you need (a price, a date, a figure) \
@@ -575,6 +769,16 @@ impl Tool for WebSearch {
                 ("max_results", "integer", "Max results to return (default 8)"),
                 ("timeout", "integer", "Timeout in seconds (default 12)"),
                 ("fetch_top", "boolean", "Also fetch the top result's full text (default false)"),
+                (
+                    "region",
+                    "string",
+                    "Country code to localize every channel (in, vn, us, gb, jp, kr, cn, de, fr, au, ...). Default: global/US editions",
+                ),
+                (
+                    "news",
+                    "boolean",
+                    "Force the Google News channel on (dated headlines for verification). Default: auto for news-shaped queries",
+                ),
             ],
             &["query"],
         )
@@ -584,9 +788,14 @@ impl Tool for WebSearch {
         let max_results = opt_u64(&args, "max_results", 8).clamp(1, 20) as usize;
         let timeout = opt_u64(&args, "timeout", 12).clamp(3, 60);
         let fetch_top = args.get("fetch_top").and_then(|v| v.as_bool()).unwrap_or(false);
+        let region = region_for(opt_str(&args, "region", ""));
+        let want_news = args.get("news").and_then(|v| v.as_bool()).unwrap_or(false)
+            || !region.code.is_empty()
+            || query_is_news(&query);
 
-        // Cache hit: skip the network entirely.
-        let cache_key = format!("{query}|{max_results}");
+        // Cache hit: skip the network entirely. Region and the news
+        // channel change the result set, so both are in the key.
+        let cache_key = format!("{query}|{max_results}|{}|{want_news}", region.code);
         if let Ok(mut cache) = SEARCH_CACHE.lock() {
             if let Some(cached) = cache.get(&cache_key) {
                 if let Ok(v) = serde_json::from_str::<Value>(&cached) {
@@ -595,10 +804,10 @@ impl Tool for WebSearch {
             }
         }
 
-        // Fan out to every backend in parallel; each is independent,
+        // Fan out to every channel in parallel; each is independent,
         // so one being down/slow/empty cannot sink the search.
         let (mut merged, mut sources, failures, answered) =
-            search_all(&query, max_results, timeout).await;
+            search_all(&query, max_results, timeout, &region, want_news).await;
 
         // Conversational queries defeat the backends: measured live,
         // "giá vàng SJC hôm nay bao nhiêu 1 lượng" returned ZERO hits
@@ -608,7 +817,8 @@ impl Tool for WebSearch {
         let mut simplified_query: Option<String> = None;
         if merged.len() < 2 {
             if let Some(simple) = simplify_query(&query) {
-                let (m2, s2, _, _) = search_all(&simple, max_results, timeout).await;
+                let (m2, s2, _, _) =
+                    search_all(&simple, max_results, timeout, &region, want_news).await;
                 if m2.len() > merged.len() {
                     merged = m2;
                     sources = s2;
@@ -648,16 +858,27 @@ impl Tool for WebSearch {
                     "url": h.url,
                     "snippet": h.snippet,
                     "source": h.source,
+                    // Found independently by 2+ channels (the merged
+                    // source string lists them, "+"-joined).
+                    "corroborated": h.source.contains('+'),
                 })
             })
             .collect();
+        let verified_count = results
+            .iter()
+            .filter(|r| r["corroborated"].as_bool().unwrap_or(false))
+            .count();
 
         let mut out = serde_json::json!({
             "query": query,
             "results": results,
             "count": results.len(),
             "sources": sources,
+            "verified_count": verified_count,
         });
+        if !region.code.is_empty() {
+            out["region"] = serde_json::json!(region.code);
+        }
         if let Some(simple) = &simplified_query {
             out["simplified_query"] = serde_json::json!(simple);
         }
@@ -977,6 +1198,61 @@ mod tests {
         assert!(query_is_about_repos("github trending repos"));
         assert!(query_is_about_repos("best rust repositories"));
         assert!(!query_is_about_repos("thời tiết hôm nay"));
+    }
+
+    #[test]
+    fn region_mapping_localizes_every_channel() {
+        let india = region_for("IN");
+        assert_eq!(india.code, "in");
+        assert_eq!(india.ddg_kl, "in-en");
+        assert_eq!(india.bing_cc, "IN");
+        assert_eq!(india.bing_mkt, "en-IN");
+        assert_eq!(india.news_gl, "IN");
+        assert_eq!(india.news_ceid, "IN:en");
+        let vn = region_for("vn");
+        assert_eq!(vn.news_hl, "vi");
+        assert_eq!(vn.bing_mkt, "vi-VN");
+        // "uk" is the common alias for GB.
+        assert_eq!(region_for("uk").code, "gb");
+        // Unknown / empty → global default: no locale params for the
+        // HTML engines, US edition for news.
+        let global = region_for("xx");
+        assert_eq!(global.code, "");
+        assert!(global.ddg_kl.is_empty());
+        assert!(global.bing_cc.is_empty());
+        assert_eq!(global.news_gl, "US");
+        assert_eq!(region_for("").code, "");
+    }
+
+    #[test]
+    fn gnews_rss_parses_items_with_dates() {
+        let rss = r#"<?xml version="1.0"?><rss><channel>
+          <item><title>Markets hit record high - Economic Times</title>
+            <link>https://news.google.com/rss/articles/ABC123</link>
+            <pubDate>Tue, 27 Oct 2026 04:30:00 GMT</pubDate>
+            <source url="https://economictimes.indiatimes.com">Economic Times</source></item>
+          <item><title><![CDATA[Giá vàng tăng &amp; lập đỉnh]]></title>
+            <link>https://news.google.com/rss/articles/DEF456</link>
+            <pubDate>Tue, 27 Oct 2026 05:00:00 GMT</pubDate>
+            <source url="https://vnexpress.net">VnExpress</source></item>
+          <item><title>No link item</title></item>
+        </channel></rss>"#;
+        let hits = parse_gnews_rss(rss, 8);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Markets hit record high - Economic Times");
+        assert_eq!(hits[0].source, "googlenews");
+        assert!(hits[0].snippet.contains("Economic Times"));
+        assert!(hits[0].snippet.contains("27 Oct 2026"));
+        assert_eq!(hits[1].title, "Giá vàng tăng & lập đỉnh");
+    }
+
+    #[test]
+    fn news_queries_detected() {
+        assert!(query_is_news("india news today"));
+        assert!(query_is_news("tin tức mới nhất"));
+        assert!(query_is_news("breaking: bão đổ bộ"));
+        assert!(!query_is_news("rust programming language"));
+        assert!(!query_is_news("giá vàng SJC"));
     }
 
     #[tokio::test]
