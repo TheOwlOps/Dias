@@ -220,7 +220,7 @@ pub async fn set_active(
     Ok(Json(json!({ "ok": true, "bot": bot })))
 }
 
-/// `POST /api/bots/{id}/message` — body `{text, from_name?, mode?,
+/// `POST /api/bots/{id}/message` — body `{text, from_name?,
 /// session_id?, images?}` → 200 `{ok: true, bot_id, reply}`.
 ///
 /// One real harness turn as this bot (its own system prompt + tool
@@ -277,10 +277,8 @@ pub async fn message_bot(
         }
         None => default_session.clone(),
     };
-    let mode = match body.get("mode").and_then(|v| v.as_str()) {
-        Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
-        _ => None,
-    };
+    // Routing is automatic — a client-sent "mode" is ignored.
+    let mode: Option<String> = None;
     let reply = run_bot_message_turn(&state, &bot, &text, &from_name, &session_id, mode, images)
         .await
         .map_err(|e| match e {

@@ -789,11 +789,13 @@ impl WiredHarness {
         let adapter =
             ProviderLlmAdapter::new(active.client, model.clone()).with_effort(active.effort);
         // Fast path: simple chitchat skips the ReAct loop entirely.
-        // The composer's mode toggle overrides the heuristic: "chat"
-        // forces the fast path, "cowork" forces the agent loop. Two
-        // exceptions escalate to the agent loop even in "chat" mode,
-        // because the fast path has no tools and could only answer
-        // from stale memory:
+        // There is NO manual mode any more (Son removed the Chat /
+        // Cowork composer toggle 2026-10-26): the bot reads the
+        // prompt and routes itself. Chitchat (is_chitchat) takes the
+        // fast path; EVERYTHING else runs the agent loop with tools.
+        // Two signals escalate even a chat-shaped prompt, because the
+        // fast path has no tools and could only answer from stale
+        // memory:
         // 1. a question that needs LIVE external data (today's
         //    trending repos, news, prices, weather, a URL to read);
         // 2. a prompt the research router scores Deep — explicit
@@ -805,9 +807,8 @@ impl WiredHarness {
         let needs_live = needs_live_data(&req.prompt);
         let depth = classify_research_depth(&req.prompt);
         let wants_deep = depth == ResearchDepth::Deep;
-        let force_fast = req.mode.as_deref() == Some("chat") && !needs_live && !wants_deep;
-        let force_agent = req.mode.as_deref() == Some("cowork") || needs_live || wants_deep;
-        if force_fast || (!force_agent && is_chitchat(&req.prompt)) {
+        let force_agent = needs_live || wants_deep;
+        if !force_agent && is_chitchat(&req.prompt) {
             let (result, usage) = self.run_chitchat_turn(&adapter, &req).await?;
             // Persistent usage/cost ledger: the fast path records with
             // the same call as the ReAct path below — one record per

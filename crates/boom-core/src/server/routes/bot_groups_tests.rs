@@ -1062,7 +1062,7 @@ async fn group_chief_turn_honors_provider_override() {
 }
 
 #[tokio::test]
-async fn group_turns_share_mode_and_specialist_override() {
+async fn group_turns_share_specialist_override_mode_ignored() {
     let turns = Arc::new(Mutex::new(Vec::new()));
     let harness = Arc::new(TurnCaptureHarness {
         turns: turns.clone(),
@@ -1096,9 +1096,10 @@ async fn group_turns_share_mode_and_specialist_override() {
     // Synthesis (chief again): still no override.
     assert_eq!(turns[2].bot_id.as_deref(), Some(b1.as_str()));
     assert!(turns[2].provider_id.is_none(), "turns: {turns:?}");
-    // Every turn of this one message shares the requested mode.
+    // The client-sent mode is ignored (routing is automatic now):
+    // every turn of this message runs with mode None.
     assert!(
-        turns.iter().all(|t| t.mode.as_deref() == Some("cowork")),
+        turns.iter().all(|t| t.mode.is_none()),
         "turns: {turns:?}"
     );
 }
@@ -1129,11 +1130,12 @@ async fn group_mention_turn_honors_mentioned_bots_override() {
     assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
     assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
     assert_eq!(turns[0].model.as_deref(), Some("model-two"));
-    assert_eq!(turns[0].mode.as_deref(), Some("chat"));
+    // Client-sent "chat" mode is ignored — routing is automatic.
+    assert!(turns[0].mode.is_none(), "turns: {turns:?}");
 }
 
 #[tokio::test]
-async fn group_fanout_turn_honors_override_and_mode() {
+async fn group_fanout_turn_honors_override() {
     let turns = Arc::new(Mutex::new(Vec::new()));
     let harness = Arc::new(TurnCaptureHarness {
         turns: turns.clone(),
@@ -1160,7 +1162,8 @@ async fn group_fanout_turn_honors_override_and_mode() {
     assert_eq!(turns[0].bot_id.as_deref(), Some(b2.as_str()));
     assert_eq!(turns[0].provider_id.as_deref(), Some("prov-two"));
     assert_eq!(turns[0].model.as_deref(), Some("model-two"));
-    assert_eq!(turns[0].mode.as_deref(), Some("cowork"));
+    // Client-sent "cowork" mode is ignored — routing is automatic.
+    assert!(turns[0].mode.is_none(), "turns: {turns:?}");
 }
 
 #[tokio::test]

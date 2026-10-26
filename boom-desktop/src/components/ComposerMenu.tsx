@@ -202,40 +202,6 @@ export function ComposerMenuWithPill() {
   );
 }
 
-export type ComposerMode = "chat" | "cowork";
-
-/**
- * Mode switch inside the composer (Claude-Code style chips):
- * Chat = fast reply, no tools. Cowork = full agent loop with tools.
- * The mode is sent with every turn and enforced by the backend.
- */
-export function ComposerModeChips({
-  mode,
-  onChange,
-}: {
-  mode: ComposerMode;
-  onChange: (m: ComposerMode) => void;
-}) {
-  const { t } = useLanguage();
-  const chip = (m: ComposerMode, label: string) => (
-    <button
-      key={m}
-      type="button"
-      className={`gc-mode-chip${mode === m ? " gc-mode-chip-active" : ""}`}
-      onClick={() => onChange(m)}
-      aria-pressed={mode === m}
-    >
-      {label}
-    </button>
-  );
-  return (
-    <div className="gc-mode-chips" role="group" aria-label="Mode">
-      {chip("chat", t("composer.modeChat"))}
-      {chip("cowork", t("composer.modeCowork"))}
-    </div>
-  );
-}
-
 /** Longest dictation clip: the upload stays small (opus ≈ 16 KB/s)
  * and Whisper-style endpoints cap at 25 MB anyway. */
 const MAX_RECORD_MS = 120_000;

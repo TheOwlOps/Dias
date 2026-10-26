@@ -983,7 +983,7 @@ async fn invoke_handoff(
 /// in group order (legacy behavior), each with the team roster in context
 /// so they can hand off via `[HANDOFF:@name]` (one level deep).
 ///
-/// Body `{text, from_bot_id?, mode?}` → 200 `{ok: true, replies: [...],
+/// Body `{text, from_bot_id?}` → 200 `{ok: true, replies: [...],
 /// chief_reply?}`. Blank `text` → 400, unknown group/sender → 404, no LLM
 /// provider → 503, agent busy → 429, failed turn → 500. Replies are never
 /// faked.
@@ -1023,13 +1023,9 @@ pub async fn post_group_message(
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(ApiError::bad_request("from_bot_id must be a string")),
     };
-    // Composer mode with exactly the 1:1 route's semantics: only
-    // "chat" / "cowork" are honored; anything else (or absent) means
-    // auto. Every bot turn this message triggers shares the mode.
-    let mode = match body.get("mode").and_then(|v| v.as_str()) {
-        Some(m @ ("chat" | "cowork")) => Some(m.to_string()),
-        _ => None,
-    };
+    // No composer mode any more: every turn routes automatically
+    // in the harness. A client-sent "mode" is ignored (None).
+    let mode: Option<String> = None;
     // Threading: the message this one replies to, when the composer
     // was in reply mode. Stored on the message (reply_to_id) and used
     // to give the bots the parent context for this dispatch.
