@@ -155,10 +155,14 @@ test("POST /action with unknown action is 404", async () => {
   assert.equal(r.status, 404);
 });
 
-test("POST /action deprecated Zalo endpoint answers 410", async () => {
+test("POST /action legacy endpoint now calls the real API (503 offline, not a hard-coded 410)", async () => {
+  // Wave 2: get-online-friends / get-close-friends / get-group-chat-history
+  // call the real zca-js methods. Offline that is an honest 503; the 410
+  // mapping now only happens when Zalo itself returns an API error for
+  // the endpoint (covered by the mock-API dispatcher tests).
   const r = await request("POST", "/action", {
     headers: authHeaders(),
     body: { action: "get-online-friends" },
   });
-  assert.equal(r.status, 410);
+  assert.equal(r.status, 503);
 });

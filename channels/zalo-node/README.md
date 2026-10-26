@@ -19,7 +19,7 @@ zca-js API, organised after zaloclaw's published action reference).
 | --- | --- | --- |
 | Library | `zalo-api` (zlapi), polling every 5s | `zca-js`, real-time WebSocket listener |
 | Actions | ~20 endpoints | the compat endpoints **plus 155 actions** (groups, friends, polls, reminders, quick messages, auto-reply, catalog…) |
-| Runtime | Python (PyInstaller binary) | Node ≥ 20 (no build step, plain ESM) |
+| Runtime | Python (PyInstaller binary) | Node ≥ 20 (ESM; TypeScript sources compiled in place, see Development) |
 
 The desktop app keeps working unchanged: it already speaks this HTTP
 contract via `boom-desktop/src/lib/zaloPersonal.ts` and adopts any
@@ -33,11 +33,30 @@ it on demand. Dev checkouts fall back to `node channels/zalo-node/server.js`.
 You can also run it manually as below — the desktop will adopt it on
 port 17890 like any other bridge instance.
 
+## Development (TypeScript)
+
+Sources are being migrated to TypeScript module by module (so far
+`src/util.ts` and `src/state.ts`; the rest are still plain ESM).
+`tsc` emits `.js` in place, so the runtime layout — and the desktop's
+`server.js` dev fallback — is unchanged. After editing a `.ts` file,
+rebuild before running or testing:
+
+```bash
+npm run build       # tsc: src/*.ts -> src/*.js (in place)
+npm run typecheck   # tsc --noEmit
+npm test            # builds first, then runs the smoke tests
+```
+
+zca-js's bundled types are broken under `moduleResolution: NodeNext`
+(its exports map re-exports a directory), so the bridge carries a
+local shim for the used API surface in `src/types/zca-js.d.ts`.
+
 ## Run
 
 ```bash
 cd channels/zalo-node
 npm install
+npm run build   # needed once (and after editing any .ts source)
 BOOM_HOME=~/.boom node server.js
 ```
 
