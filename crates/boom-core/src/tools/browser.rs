@@ -605,6 +605,22 @@ pub fn manager() -> &'static BrowserManager {
     MANAGER.get_or_init(BrowserManager::new)
 }
 
+/// Open `url` in the current turn's bot's real browser (or the
+/// shared "default" profile outside a bot turn) and return the
+/// snapshot `{title, url, text, elements}`. This is the programmatic
+/// path `web_fetch` falls back to when a site walls the plain HTTP
+/// fetcher: the page renders in a genuine browser, and if a human
+/// check appears it is the USER who can clear it in the live view —
+/// nothing here solves or evades challenges. Respects the same
+/// "visit" permission as the `browser_open` tool.
+pub(crate) async fn open_in_browser(url: &str) -> Result<Value, ToolError> {
+    check_permission("visit")?;
+    let bot_id = resolve_bot_id(&Value::Null);
+    manager()
+        .call("open", json!({ "url": url, "bot_id": bot_id }))
+        .await
+}
+
 // ---------------------------------------------------------------------------
 // Which bot a call browses as
 // ---------------------------------------------------------------------------

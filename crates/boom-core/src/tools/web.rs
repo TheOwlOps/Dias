@@ -1175,6 +1175,115 @@ pub(crate) async fn fetch_page_text(url: &str, timeout: u64) -> Result<String, T
 }
 
 // ---------------------------------------------------------------------------
+// Bot-wall detection + real-browser fallback for web_fetch
+// ---------------------------------------------------------------------------
+
+/// Body markers of the major bot-wall / challenge vendors. A 200
+/// carrying one of these is not the page — it is the wall's
+/// interstitial (Cloudflare "Just a moment", DataDome, PerimeterX,
+/// Imperva/Incapsula, Google's "unusual traffic" page…).
+const WALL_MARKERS: &[&str] = &[
+    "just a moment",
+    "attention required",
+    "cf-challenge",
+    "challenges.cloudflare.com",
+    "captcha-delivery",
+    "datadome",
+    "are you a robot",
+    "verify you are a human",
+    "please verify you are a human",
+    "px-captcha",
+    "perimeterx",
+    "incapsula",
+    "access to this page has been denied",
+    "unusual traffic from your computer",
+    "our systems have detected unusual traffic",
+];
+
+fn contains_wall_marker(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    WALL_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Did the plain fetch hit a bot wall (or a JavaScript shell whose
+/// content only exists after a browser runs it)?
+/// - 401/403: the server refused the fetcher outright.
+/// - 2xx with a wall marker in the body: a challenge interstitial.
+/// - 2xx, nearly no extracted text, but a large script-heavy body:
+///   an SPA shell (price boards, dashboards) — the text the caller
+///   wants is rendered by JavaScript, which the plain fetcher
+///   never runs.
+fn fetch_looks_walled(status: u16, body: &str, text_len: usize) -> bool {
+    if status == 401 || status == 403 {
+        return true;
+    }
+    if !(200..300).contains(&status) {
+        return false;
+    }
+    if contains_wall_marker(body) {
+        return true;
+    }
+    text_len < 200 && body.len() > 20_000 && body.matches("<script").count() >= 3
+}
+
+/// Is the browser itself looking at a human check (or an outright
+/// refusal page)? If so the fallback must say so plainly instead of
+/// presenting the wall page as the page's content. The "Access
+/// Denied" check is title-only on purpose: an article ABOUT access
+/// denied is real content, but a page TITLED that is the wall.
+fn snapshot_looks_challenged(title: &str, text: &str) -> bool {
+    contains_wall_marker(title)
+        || contains_wall_marker(text)
+        || title.to_lowercase().contains("access denied")
+}
+
+/// Re-read a walled page through the current bot's real browser and
+/// shape the outcome as a `web_fetch` result. Returns the result
+/// plus whether it is safe to cache (a challenge outcome is NOT
+/// cached — the user may clear the check a minute later).
+async fn browser_fallback(url: &str, max_chars: usize) -> Result<(Value, bool), ToolError> {
+    let snap = super::browser::open_in_browser(url).await?;
+    let title = snap["title"].as_str().unwrap_or_default().to_string();
+    let text = snap["text"].as_str().unwrap_or_default().to_string();
+    let final_url = snap["url"]
+        .as_str()
+        .unwrap_or(url)
+        .to_string();
+    if snapshot_looks_challenged(&title, &text) {
+        return Ok((
+            serde_json::json!({
+                "url": url,
+                "final_url": final_url,
+                "via": "browser",
+                "challenge": true,
+                "title": title,
+                "text": text.chars().take(max_chars).collect::<String>(),
+                "note": "The plain fetch was blocked by this site's bot wall, and the bot's \
+                         real browser is ALSO facing a human check (CAPTCHA / challenge) on \
+                         this page. The user can clear it in the bot's live browser view; \
+                         afterwards retry web_fetch or read the page with browser_snapshot. \
+                         Do NOT present the challenge page as the page's content.",
+            }),
+            false,
+        ));
+    }
+    let truncated = text.len() > max_chars;
+    Ok((
+        serde_json::json!({
+            "url": url,
+            "final_url": final_url,
+            "via": "browser",
+            "title": title,
+            "text": text.chars().take(max_chars).collect::<String>(),
+            "truncated": truncated,
+            "note": "The plain HTTP fetch was blocked by this site's bot wall (or the page \
+                     needs JavaScript), so this text was rendered by the bot's real browser.",
+        }),
+        true,
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // web_fetch — download a page and extract readable text
 // ---------------------------------------------------------------------------
 
@@ -1187,10 +1296,12 @@ impl Tool for WebFetch {
     fn description(&self) -> &str {
         "Fetch one web page and extract its title and readable text (SSRF-protected, follows redirects). \
          Use when you have a specific URL to read -- typically a URL found via `web_search`. \
-         Do NOT use to discover URLs -- use `web_search` first. Do NOT use for pages needing login or JavaScript rendering. \
-         Pages that load their data with JavaScript (price boards, dashboards) often return little or \
-         no text — that is a property of the page, not a reason to give up: fall back to the \
-         `web_search` snippets for that page or try another result. \
+         Do NOT use to discover URLs -- use `web_search` first. \
+         If the plain fetch hits a bot wall (403, a CAPTCHA/challenge page) or the page is a \
+         JavaScript shell (price boards, dashboards), web_fetch automatically retries through \
+         the bot's real browser and returns the rendered text, marked \"via\": \"browser\". \
+         If the browser itself faces a human check, the result has \"challenge\": true — tell \
+         the user they can clear it in the live browser view, then retry. \
          `url` is required and must be http(s)."
     }
     fn schema(&self) -> Value {
@@ -1219,12 +1330,6 @@ impl Tool for WebFetch {
         }
 
         let fetched = fetch_url("GET", &url, &HashMap::new(), None, timeout).await?;
-        if !(200..300).contains(&fetched.status) {
-            return Err(ToolError::Http(format!(
-                "fetch returned status {}",
-                fetched.status
-            )));
-        }
 
         let is_html = fetched
             .headers
@@ -1232,11 +1337,36 @@ impl Tool for WebFetch {
             .map(|ct| ct.contains("html"))
             .unwrap_or(true);
 
-        let (title, text) = if is_html {
+        let (title, text) = if !(200..300).contains(&fetched.status) {
+            (String::new(), String::new())
+        } else if is_html {
             extract_text(&fetched.body)
         } else {
             (String::new(), fetched.body.clone())
         };
+
+        // Bot wall or JavaScript shell: retry once through the
+        // bot's real browser. If the browser path is unavailable or
+        // refused (sidecar missing, "visit" permission denied), fall
+        // through to the plain outcome — the status error or thin
+        // text — instead of masking it behind a browser error.
+        if fetch_looks_walled(fetched.status, &fetched.body, text.len()) {
+            if let Ok((out, cacheable)) = browser_fallback(&url, max_chars).await {
+                if cacheable {
+                    if let Ok(mut cache) = FETCH_CACHE.lock() {
+                        cache.put(cache_key, out.to_string());
+                    }
+                }
+                return Ok(out);
+            }
+        }
+
+        if !(200..300).contains(&fetched.status) {
+            return Err(ToolError::Http(format!(
+                "fetch returned status {}",
+                fetched.status
+            )));
+        }
 
         let truncated = text.len() > max_chars;
         let text: String = text.chars().take(max_chars).collect();
@@ -1393,6 +1523,75 @@ mod tests {
         assert_eq!(hits[0].source, "qwant");
         assert!(parse_qwant_json("not json", 10).is_empty());
         assert!(parse_qwant_json("{}", 10).is_empty());
+    }
+
+    #[test]
+    fn wall_detection_by_status_and_body() {
+        // Refusals trigger the browser fallback; other errors don't.
+        assert!(fetch_looks_walled(403, "anything", 0));
+        assert!(fetch_looks_walled(401, "anything", 0));
+        assert!(!fetch_looks_walled(404, "not found", 9));
+        assert!(!fetch_looks_walled(500, "boom", 4));
+        assert!(!fetch_looks_walled(429, "slow down", 9));
+        // Challenge interstitials served with a 200.
+        assert!(fetch_looks_walled(
+            200,
+            "<title>Just a moment...</title> challenges.cloudflare.com",
+            40
+        ));
+        assert!(fetch_looks_walled(
+            200,
+            "<div>geo.captcha-delivery.com datadome</div>",
+            30
+        ));
+        assert!(fetch_looks_walled(
+            200,
+            "Our systems have detected unusual traffic from your computer network",
+            70
+        ));
+        // A normal article: long text, no markers — no fallback.
+        assert!(!fetch_looks_walled(
+            200,
+            "<html><body><p>A perfectly ordinary article.</p></body></html>",
+            5_000
+        ));
+    }
+
+    #[test]
+    fn wall_detection_js_shell() {
+        // Big script-heavy body, almost no extracted text → shell.
+        let shell = format!(
+            "<html><head>{}</head><body><div id=\"root\"></div>{}</body></html>",
+            "<script src=\"/a.js\"></script>".repeat(3),
+            "<script>window.x=1</script>".repeat(800)
+        );
+        assert!(shell.len() > 20_000);
+        assert!(fetch_looks_walled(200, &shell, 42));
+        // Same shape but small: not worth a browser round-trip.
+        let small = "<html><body><script>1</script><script>2</script><script>3</script></body></html>";
+        assert!(!fetch_looks_walled(200, small, 0));
+        // Big page WITH real text (long article, many scripts for
+        // ads/analytics): not a shell.
+        assert!(!fetch_looks_walled(200, &shell, 30_000));
+    }
+
+    #[test]
+    fn snapshot_challenge_detection() {
+        assert!(snapshot_looks_challenged("Just a moment...", "checking"));
+        assert!(snapshot_looks_challenged(
+            "Example",
+            "Please verify you are a human to continue"
+        ));
+        // A refusal page served to the browser itself (seen live
+        // from NDTV): the title gives it away even with no markers.
+        assert!(snapshot_looks_challenged(
+            "Access Denied",
+            "You don't have permission to access this page."
+        ));
+        assert!(!snapshot_looks_challenged(
+            "Sensex today",
+            "The market rose 483 points in Mumbai trading."
+        ));
     }
 
     #[test]
