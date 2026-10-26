@@ -400,6 +400,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
   }, []);
 
+  // Same stale-measure guard as GroupChatView: re-measure after
+  // React commits the current value, so a programmatic clear
+  // (send) shrinks the composer immediately instead of leaving it
+  // pinned at the sent message's height.
+  useEffect(() => {
+    if (inputRef.current) autoresize(inputRef.current);
+  }, [input, autoresize]);
+
   // When the draft is restored (session switch), resize the textarea to fit.
   useEffect(() => {
     if (inputRef.current) autoresize(inputRef.current);

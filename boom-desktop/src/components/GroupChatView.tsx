@@ -307,6 +307,17 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
   }, []);
 
+  // Re-measure AFTER React commits the current value. The direct
+  // autoresize() calls (send, group switch) run in the same tick as
+  // setInput(""), so they still measure the pre-clear long text and
+  // pin the composer at its old height — the box stayed ballooned
+  // for the whole turn after sending (Son, 2026-10-26). Keyed on
+  // the input value, this effect always measures what's actually
+  // in the box, so the composer shrinks back the moment it empties.
+  useEffect(() => {
+    if (inputRef.current) autoresize(inputRef.current);
+  }, [input, autoresize]);
+
   const members = useMemo(
     () =>
       (group?.bot_ids ?? [])
