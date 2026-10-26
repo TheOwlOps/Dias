@@ -798,10 +798,6 @@
 @media (prefers-reduced-motion: reduce) {
   .gc-stream-doing-text { animation: none; }
 }
-.gc-stream-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .gc-stream-caret {
   display: inline-block;
   width: 2px;

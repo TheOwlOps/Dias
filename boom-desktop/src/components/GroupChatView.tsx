@@ -55,6 +55,7 @@ import {
   getBotsRef,
 } from "../lib/botGroups";
 import { BotAvatar } from "./BotAvatar";
+import { closePartialMarkdown } from "./chatHelpers";
 import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
@@ -1185,35 +1186,63 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     <span className="tc-msg-name">{b.bot_name}</span>
                   </div>
                   <div className="tc-msg-body">
-                    {b.plan.length > 0 &&
-                      (() => {
-                        const current =
-                          [...b.plan].reverse().find((s2) => s2.status === "in_progress") ??
-                          b.plan[b.plan.length - 1];
-                        const doneCount = b.plan.filter((s2) => s2.status === "done").length;
-                        return (
-                          <div className="gc-stream-doing" aria-live="polite">
-                            <span className="gc-stream-doing-text">{current.text}</span>
-                            <span className="gc-stream-doing-count">
-                              {doneCount}/{b.plan.length}
-                            </span>
-                          </div>
-                        );
-                      })()}
-                    {b.thought && (
-                      <div className="gc-stream-thought">
-                        {b.thought.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
-                      </div>
-                    )}
-                    {b.narration && (
-                      <div className="gc-stream-narration">
-                        {b.narration.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
-                      </div>
-                    )}
-                    <span className="gc-stream-text">
-                      {b.text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "")}
-                    </span>
-                    {!b.done && <span className="gc-stream-caret" aria-hidden="true" />}
+                    {(() => {
+                      // Grok-style live row: ONE whisper status line
+                      // (current plan step; before text flows, the
+                      // latest narration line stands in), then the
+                      // answer itself streaming AS MARKDOWN through the
+                      // same renderer as the settled message — no
+                      // stacked thought/narration blocks, no plain-text
+                      // blob that snaps into formatting at the end.
+                      // Thought + narration remain on the persisted
+                      // message as stream extras.
+                      const clean = b.text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "");
+                      const current =
+                        b.plan.length > 0
+                          ? ([...b.plan]
+                              .reverse()
+                              .find((s2) => s2.status === "in_progress") ??
+                            b.plan[b.plan.length - 1])
+                          : undefined;
+                      const narrationLine =
+                        !current && !clean
+                          ? b.narration
+                              .split("\n")
+                              .map((l) => l.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "").trim())
+                              .filter(Boolean)
+                              .pop()
+                          : undefined;
+                      const statusText = current?.text ?? narrationLine;
+                      const doneCount = b.plan.filter((s2) => s2.status === "done").length;
+                      return (
+                        <>
+                          {statusText && (
+                            <div className="gc-stream-doing" aria-live="polite">
+                              <span className="gc-stream-doing-text">{statusText}</span>
+                              {current && (
+                                <span className="gc-stream-doing-count">
+                                  {doneCount}/{b.plan.length}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {clean ? (
+                            <div className={b.done ? undefined : "gc-streaming"}>
+                              <GroupMessageBody
+                                text={closePartialMarkdown(clean)}
+                                members={members}
+                                markdown
+                              />
+                            </div>
+                          ) : (
+                            !b.done &&
+                            !statusText && (
+                              <span className="gc-stream-caret" aria-hidden="true" />
+                            )
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -1347,7 +1376,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             onChange={(e) => setFromBotId(e.target.value)}
             aria-label={t("group.sendAs")}
             title={t("group.sendAsTitle")}
-            className="max-w-32 shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
+            className="tc-select max-w-32 shrink-0 rounded-full px-3 py-2 text-sm"
           >
             <option value="">{t("group.everyone")}</option>
             {members.map((m) => (
@@ -1570,6 +1599,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     value={addBotId}
                     onChange={(e) => setAddBotId(e.target.value)}
                     aria-label={t("group.botToAdd")}
+                    className="tc-select"
                   >
                     <option value="">{t("group.addABot")}</option>
                     {addableBots.map((b) => (

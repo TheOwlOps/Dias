@@ -25,7 +25,7 @@ use super::super::{
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
 use crate::groups::{
     chief_system_prompt, parse_handoffs, resolve_handoff_target, roster_line,
-    specialist_group_prompt, strip_handoff_lines,
+    sanitize_group_text, specialist_group_prompt, strip_handoff_lines,
 };
 use crate::groups::dm::{
     dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
@@ -519,6 +519,11 @@ fn persist_reply(
             "cancelled": true,
         }));
     }
+    // Group chat shows conversation, never raw tool output: strip any
+    // JSON dump the turn pasted before it reaches the thread (and the
+    // chief's synthesis input, which reads this same reply).
+    let cleaned = sanitize_group_text(text);
+    let text = cleaned.as_str();
     state
         .storage
         .add_bot_group_message(group_id, &bot.id, &bot.name, text, &meta)
@@ -947,7 +952,7 @@ async fn invoke_handoff(
         base_prompt.as_deref().unwrap_or(""),
     ));
     let prompt = format!(
-        "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
+        "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now, then report back to the group as a chat message in your own words — never paste raw tool output. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
     let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
         run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress, images, mode).await
@@ -1528,7 +1533,7 @@ async fn chief_triage_flow(
             .join("\n\n");
         let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
         let synth_prompt = format!(
-            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user: merge the results, resolve conflicts, keep it concise and in character. Do not mention handoffs or internal routing.",
+            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing.",
             group.name, text, results_text
         );
         let (synth_reply, synth_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {

@@ -164,7 +164,7 @@ pub fn chief_system_prompt(
             not several in parallel (parallel handoffs create duplicate work and noisy updates).\n\
          3. Keep any direct reply brief; the specialists' results will be synthesized after.\n\
          4. Never invent a @name that is not on the roster. Never hand off to yourself.\n\
-         5. When replying to the user directly, do NOT include the handoff directives in the visible answer — put them at the very end of your message after your reply, each on its own line."
+         5. When replying to the user directly, do NOT include the handoff directives in the visible answer — put them at the very end of your message after your reply, each on its own line.\n\n{GROUP_CHAT_STYLE}"
     )
 }
 
@@ -202,8 +202,138 @@ pub fn specialist_group_prompt(
          \n\
          SHARED FILES: all bots in this group share the directory /workspace/ (use the shared_write / shared_read tools).\n\
          When you save a file for another bot, write the file first, then end your message with:\n\
-         📁 Saved to /workspace/<filename>"
+         📁 Saved to /workspace/<filename>\n\n{GROUP_CHAT_STYLE}"
     )
+}
+
+/// Chat etiquette shared by the chief and specialist group prompts.
+///
+/// The failure this prevents (seen live, 2026-10-26): a specialist pasted
+/// a raw Bing search JSON into the group and the chief quoted the dump
+/// into the synthesis — the thread read as disjointed machine output
+/// instead of teammates talking. Grok Bot's design rule is that
+/// bot-to-group payloads are chat text only; tool output stays internal.
+pub const GROUP_CHAT_STYLE: &str = "GROUP CHAT STYLE — this thread is a conversation between teammates, not a report:\n\
+- Write like a teammate chatting: short and natural. A few sentences is the norm; use a list only when the content truly needs one.\n\
+- NEVER paste raw tool output into the group: no JSON, no search-result dumps, no HTML, no logs, no file contents. Summarize what you found in your own words — the 2-4 points that actually matter.\n\
+- Build on the conversation: react to what the previous speaker said (address them as @name) before adding your part. Never restart the topic as if nobody had spoken.\n\
+- One clear owner per stage: when your part is done, hand over conversationally and let the next owner speak.";
+
+/// Minimum length for a bare JSON span to count as a tool-output dump.
+const JSON_DUMP_MIN: usize = 300;
+
+/// Clean a bot reply before it is persisted as a group message: strip
+/// fenced ```json blocks and bare JSON objects/arrays of
+/// [`JSON_DUMP_MIN`]+ chars that parse as JSON (search/tool dumps).
+/// Legit code fences (rust/python/…) and short inline JSON survive.
+/// If nothing conversational remains, a one-line placeholder stands in —
+/// the turn did run; the chief's synthesis carries the content.
+pub fn sanitize_group_text(text: &str) -> String {
+    // 1. Drop fenced ```json blocks.
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_json_fence = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if in_json_fence {
+            if t.starts_with("```") {
+                in_json_fence = false;
+            }
+            continue;
+        }
+        if t.starts_with("```") && t[3..].trim().eq_ignore_ascii_case("json") {
+            in_json_fence = true;
+            continue;
+        }
+        kept.push(line);
+    }
+    let stage1 = kept.join("\n");
+    // 2. Drop bare JSON spans that parse and are long enough to be dumps.
+    let stage2 = strip_bare_json_dumps(&stage1);
+    // 3. Collapse the blank gaps the removals leave behind.
+    let mut out = String::with_capacity(stage2.len());
+    let mut blanks = 0;
+    for line in stage2.lines() {
+        if line.trim().is_empty() {
+            blanks += 1;
+            if blanks <= 1 {
+                out.push('\n');
+            }
+        } else {
+            blanks = 0;
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    let out = out.trim().to_string();
+    if out.is_empty() && !text.trim().is_empty() {
+        return "Đã xử lý xong phần việc này.".to_string();
+    }
+    out
+}
+
+/// Remove bare (unfenced) JSON values of [`JSON_DUMP_MIN`]+ chars that
+/// parse as JSON. Span boundaries are ASCII (`{`/`}`/`"`), so every
+/// slice lands on a UTF-8 char boundary.
+fn strip_bare_json_dumps(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' || bytes[i] == b'[' {
+            if let Some(end) = json_span_end(text, i) {
+                let span = &text[i..=end];
+                if span.chars().count() >= JSON_DUMP_MIN
+                    && serde_json::from_str::<serde_json::Value>(span).is_ok()
+                {
+                    out.push_str(&text[last..i]);
+                    i = end + 1;
+                    last = i;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// End index (inclusive) of the balanced JSON value starting at `start`
+/// (which must be `{` or `[`), honoring strings and escapes. `None` if
+/// the value never balances within the input.
+fn json_span_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut i = start;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Strip handoff directive lines from a reply before showing it to the user,
@@ -247,6 +377,52 @@ mod tests {
                 task: "write the parser".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn sanitize_strips_fenced_json_block() {
+        let raw = "Mình tra được 3 ý chính.\n\n```json\n{\"results\": [{\"title\": \"x\"}]}\n```\n\nTóm lại thị trường đang nóng.";
+        let out = sanitize_group_text(raw);
+        assert!(out.contains("Mình tra được 3 ý chính."));
+        assert!(out.contains("Tóm lại thị trường đang nóng."));
+        assert!(!out.contains("results"));
+    }
+
+    #[test]
+    fn sanitize_strips_bare_search_json_dump() {
+        let dump = format!(
+            "{{\"query\": \"app hoc tieng anh\", \"results\": [{}]}}",
+            (0..12)
+                .map(|i| format!("{{\"title\": \"Result {i}\", \"snippet\": \"{}\" }}", "noi dung ".repeat(6)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(dump.chars().count() >= JSON_DUMP_MIN);
+        let raw = format!("Đây là kết quả mình tìm được:\n{dump}\nHai app nổi bật nhất là A và B.");
+        let out = sanitize_group_text(&raw);
+        assert!(out.contains("Hai app nổi bật nhất là A và B."));
+        assert!(!out.contains("\"results\""));
+    }
+
+    #[test]
+    fn sanitize_keeps_code_fences_and_short_json() {
+        let raw = "Ví dụ:\n\n```rust\nfn main() { println!(\"hi\"); }\n```\n\nCấu hình mẫu: {\"port\": 8080, \"debug\": true} là đủ.";
+        let out = sanitize_group_text(raw);
+        assert!(out.contains("```rust"));
+        assert!(out.contains("\"port\": 8080"));
+    }
+
+    #[test]
+    fn sanitize_pure_dump_becomes_placeholder() {
+        let dump = format!("{{\"a\": \"{}\"}}", "x".repeat(400));
+        let out = sanitize_group_text(&dump);
+        assert_eq!(out, "Đã xử lý xong phần việc này.");
+    }
+
+    #[test]
+    fn sanitize_keeps_plain_prose_untouched() {
+        let raw = "Mình đồng ý với @Writer — mở đầu nên ngắn.\nPhần của mình: chọn tông màu pastel.";
+        assert_eq!(sanitize_group_text(raw), raw);
     }
 
     #[test]

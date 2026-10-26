@@ -1563,3 +1563,27 @@
   font-weight: 600;
   color: var(--text);
 }
+
+/* Native <select> restyle: without appearance:none the OS chrome
+ * ignores the theme and paints a glaring white pill next to the
+ * composer in dark mode (Son flagged it 2026-10-26). A themed
+ * surface + a drawn chevron keeps it inside the design system. */
+.tc-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--surface-2);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239a9a97' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding-right: 26px;
+  cursor: pointer;
+}
+.tc-select option {
+  background: var(--surface);
+  color: var(--text);
+}
+.group-add-bot select.tc-select {
+  padding-right: 26px;
+}

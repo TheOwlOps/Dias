@@ -8,6 +8,9 @@
  * ------------------------------------------------------------------ */
 
 :root {
+  /* Native controls (select popups, scrollbars, form widgets)
+     follow the app theme instead of the OS default. */
+  color-scheme: dark;
   /* Grok clone palette (2026-10-24): the dark variant is Grok's
      near-black — pure-black canvas, #0e0e0e panels, white primary.
      Light (below) is the default look, as in the Grok Bot app. */
@@ -76,6 +79,7 @@
 /* Light theme: monochrome inverted. Toggle via
    <html data-theme="light"> or document.documentElement.dataset.theme. */
 [data-theme="light"] {
+  color-scheme: light;
   /* Grok-style light: a soft gray-white canvas, pure-white panels on
      top of it, hairline borders. The old theme had --bg and --surface
      BOTH pure white, so every layer melted into one flat sheet. */
