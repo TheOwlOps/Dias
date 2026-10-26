@@ -75,7 +75,7 @@ Native Android UI; backend integration lands in a later milestone.
 | `qrcode` / `pngjs` / `jsqr` | — | QR login + QR lookup |
 | Node SEA | — | Standalone binary per OS (single executable) |
 
-Shipped as a **lazy-downloaded binary** from the `zalo-node-bridge-v1` GitHub release — the desktop installer stays lean. Speaks to the Rust core over `127.0.0.1:17890` (per-boot auth token).
+Ships **bundled in the desktop installer** (Tauri `externalBin`, next to the app executable — the Facebook Personal bridge ships the same way), so end users never download anything extra. The old lazy download from the `zalo-node-bridge-v1` GitHub release remains only as a last-resort fallback (spawn order: bundled → previously downloaded → dev `node server.js` → download). Speaks to the Rust core over `127.0.0.1:17890` (per-boot auth token).
 
 ---
 

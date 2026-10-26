@@ -51,7 +51,9 @@
     },
     "targets": "all",
     "externalBin": [
-      "binaries/boom-mcp"
+      "binaries/boom-mcp",
+      "binaries/zalo-node-bridge",
+      "binaries/facebook-personal-bridge"
     ]
   },
   "identifier": "com.theowlops.boom",

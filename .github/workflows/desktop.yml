@@ -110,6 +110,44 @@ jobs:
           fi
         shell: bash
 
+      # Channel bridges (Zalo + Facebook Personal, Node SEA) ship inside
+      # the installer too — tauri.conf externalBin expects
+      # binaries/<bridge>-<triple>[.exe] in src-tauri, staged BEFORE tauri
+      # build, same as boom-mcp above. Each runner builds its own
+      # platform's SEA (the channel build-sea.mjs injects into the
+      # runner's Node binary), so no cross-injection is needed here.
+      - name: Build channel bridge sidecars (Zalo + Facebook SEA)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          case "${{ matrix.target }}" in
+            x86_64-pc-windows-msvc)   PLAT="windows-x86_64"; EXT=".exe" ;;
+            x86_64-unknown-linux-gnu) PLAT="linux-x86_64";   EXT="" ;;
+            x86_64-apple-darwin)      PLAT="macos-x86_64";   EXT="" ;;
+            aarch64-apple-darwin)     PLAT="macos-arm64";    EXT="" ;;
+            *) echo "unsupported target: ${{ matrix.target }}" >&2; exit 1 ;;
+          esac
+          build_bridge() {
+            local dir="$1" name="$2"
+            echo "== building $name ($PLAT) from $dir =="
+            if [ ! -f "$dir/scripts/build-sea.mjs" ]; then
+              echo "error: $dir/scripts/build-sea.mjs missing - cannot bundle $name" >&2
+              exit 1
+            fi
+            ( cd "$dir"
+              npm ci --no-audit --no-fund
+              # TypeScript channels compile first (soft check: only when
+              # the channel's package.json defines a "build" script).
+              if node -e "process.exit((require('./package.json').scripts || {}).build ? 0 : 1)"; then
+                npm run build
+              fi
+              ASSET_NAME="$name-$PLAT$EXT" node scripts/build-sea.mjs )
+            mkdir -p boom-desktop/src-tauri/binaries
+            cp "$dir/dist/$name-$PLAT$EXT" "boom-desktop/src-tauri/binaries/$name-${{ matrix.target }}$EXT"
+          }
+          build_bridge channels/zalo-node zalo-node-bridge
+          build_bridge channels/facebook-personal facebook-personal-bridge
+        shell: bash
+
       - name: Build Tauri
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
         env:

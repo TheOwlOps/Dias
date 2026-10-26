@@ -75,7 +75,7 @@ Boom 的全部技术，按组件划分。没有装饰性条目——每一项都
 | `qrcode` / `pngjs` / `jsqr` | —— | 扫码登录 + QR 查询 |
 | Node SEA | —— | 各系统独立二进制（单文件可执行） |
 
-以**自动下载的二进制**形式分发，来自 GitHub `zalo-node-bridge-v1` release——桌面安装包保持轻量。通过 `127.0.0.1:17890` 与 Rust 核心通信（每次启动独立鉴权 Token）。
+以**随桌面安装包捆绑**形式分发（Tauri `externalBin`，位于应用可执行文件旁——Facebook 个人号桥接同理），最终用户无需额外下载。原先从 GitHub `zalo-node-bridge-v1` release 自动下载的路径仅保留为最后兜底（启动顺序：捆绑版 → 先前已下载版 → 开发用 `node server.js` → 重新下载）。通过 `127.0.0.1:17890` 与 Rust 核心通信（每次启动独立鉴权 Token）。
 
 ---
 

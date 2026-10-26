@@ -75,7 +75,7 @@ App Android native; tích hợp backend ở milestone sau.
 | `qrcode` / `pngjs` / `jsqr` | — | QR đăng nhập + tra QR |
 | Node SEA | — | Đóng binary độc lập theo OS (single executable) |
 
-Phân phối dạng **binary tải tự động** từ GitHub release `zalo-node-bridge-v1` — bộ cài desktop vẫn nhẹ. Nói chuyện với Rust core qua `127.0.0.1:17890` (token auth theo mỗi lần khởi động).
+Phân phối **đóng gói sẵn trong bộ cài desktop** (Tauri `externalBin`, đặt cạnh file chạy của app — bridge Facebook Personal cũng vậy) nên người dùng cuối không phải tải thêm gì. Đường tải tự động từ GitHub release `zalo-node-bridge-v1` chỉ còn là fallback cuối (thứ tự chạy: bản đóng gói → bản đã tải trước đó → `node server.js` cho dev → tải mới). Nói chuyện với Rust core qua `127.0.0.1:17890` (token auth theo mỗi lần khởi động).
 
 ---
 

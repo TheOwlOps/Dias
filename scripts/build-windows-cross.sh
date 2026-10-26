@@ -63,6 +63,78 @@ command -v cargo-xwin >/dev/null 2>&1 || {
 }
 cargo xwin --version
 
+# Build one channel bridge (Node SEA) for Windows and stage it into
+# src-tauri/binaries/ under the target-triple name Tauri externalBin
+# expects. The channel's scripts/build-sea.mjs injects the bundle into
+# the *host* Node binary, so on this Linux host its raw output is an
+# ELF wearing an .exe name — detect that (PE magic check) and re-inject
+# the same SEA blob into the official Windows Node binary cached under
+# ~/workspace/zalo-sea-build/ (the route used for the hand-built
+# zalo-node-bridge-v1 assets). BOOM_WIN_NODE_EXE overrides its location.
+build_bridge_sea() {
+  local channel_dir="$1" name="$2"
+  local asset="${name}-windows-x86_64.exe"
+  local staged="$REPO_DIR/boom-desktop/src-tauri/binaries/${name}-x86_64-pc-windows-msvc.exe"
+  echo "    -- $name: building SEA in $channel_dir"
+  if [ ! -f "$REPO_DIR/$channel_dir/scripts/build-sea.mjs" ]; then
+    echo "ERROR: $channel_dir/scripts/build-sea.mjs missing - cannot bundle $name." >&2
+    echo "       (The Facebook bridge SEA script lands with the facebook-personal channel work; re-run once it exists.)" >&2
+    exit 1
+  fi
+  (
+    cd "$REPO_DIR/$channel_dir"
+    if [ ! -d node_modules ]; then
+      npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+    fi
+    # TypeScript channels compile first (soft check: only when the
+    # channel's package.json defines a "build" script).
+    if node -e "process.exit((require('./package.json').scripts || {}).build ? 0 : 1)"; then
+      npm run build
+    fi
+    ASSET_NAME="$asset" node scripts/build-sea.mjs
+  )
+  local out="$REPO_DIR/$channel_dir/dist/$asset"
+  if [ ! -f "$out" ]; then
+    echo "ERROR: SEA build did not produce $out" >&2
+    exit 1
+  fi
+  if [ "$(head -c 2 "$out" | od -An -tx1 | tr -d ' \n')" != "4d5a" ]; then
+    echo "    -- $name: SEA output is not a Windows PE (host-Node base); re-injecting blob into Windows Node..."
+    local win_node="${BOOM_WIN_NODE_EXE:-}"
+    if [ -z "$win_node" ]; then
+      win_node="$(ls "$HOME"/workspace/zalo-sea-build/node-v*-win-x64/node.exe 2>/dev/null | sort -V | tail -1 || true)"
+    fi
+    if [ -z "$win_node" ] || [ ! -f "$win_node" ]; then
+      echo "ERROR: no Windows node.exe found for SEA re-injection." >&2
+      echo "       Download a Node 22 win-x64 zip from https://nodejs.org/dist/, extract it" >&2
+      echo "       under ~/workspace/zalo-sea-build/ or set BOOM_WIN_NODE_EXE to its node.exe." >&2
+      exit 1
+    fi
+    local blob
+    blob="$(node -e "
+      const path = require('path');
+      const cfg = require('$REPO_DIR/$channel_dir/dist/sea-config.json');
+      console.log(path.isAbsolute(cfg.output) ? cfg.output : path.join('$REPO_DIR/$channel_dir', cfg.output));
+    ")"
+    cp "$win_node" "$out"
+    (cd "$REPO_DIR/$channel_dir" && node --input-type=module -e "
+      import { inject } from 'postject';
+      import fs from 'node:fs';
+      await inject(process.argv[1], 'NODE_SEA_BLOB', fs.readFileSync(process.argv[2]), {
+        sentinelFuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
+      });
+      console.log('[sea] re-injected blob into Windows node.exe');
+    " "$out" "$blob")
+    if [ "$(head -c 2 "$out" | od -An -tx1 | tr -d ' \n')" != "4d5a" ]; then
+      echo "ERROR: re-injected $name binary is still not a Windows PE." >&2
+      exit 1
+    fi
+  fi
+  mkdir -p "$(dirname "$staged")"
+  cp "$out" "$staged"
+  echo "    -- $name: staged $staged ($(du -h "$staged" | cut -f1))"
+}
+
 echo "==> [3.5/4] Building boom-mcp sidecar (MCP server for connectors)..."
 # The desktop bundles boom-mcp.exe next to the app exe (tauri
 # externalBin). It must exist BEFORE tauri build, with the
@@ -73,6 +145,13 @@ cargo xwin build -p boom-core --bin boom-mcp --target x86_64-pc-windows-msvc --r
 mkdir -p "$REPO_DIR/boom-desktop/src-tauri/binaries"
 cp "$REPO_DIR/target/x86_64-pc-windows-msvc/release/boom-mcp.exe" \
    "$REPO_DIR/boom-desktop/src-tauri/binaries/boom-mcp-x86_64-pc-windows-msvc.exe"
+
+echo "==> [3.6/4] Building channel bridge sidecars (Zalo + Facebook, Node SEA)..."
+# Both bridges ship inside the installer (tauri externalBin, next to
+# the app exe) so end users never hit the private-repo download 404.
+# They must exist BEFORE tauri build, like boom-mcp above.
+build_bridge_sea "channels/zalo-node" "zalo-node-bridge"
+build_bridge_sea "channels/facebook-personal" "facebook-personal-bridge"
 
 echo "==> [4/4] Building (tauri build --bundles nsis)..."
 # shellcheck disable=SC1091
