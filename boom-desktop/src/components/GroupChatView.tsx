@@ -1188,15 +1188,26 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   <div className="tc-msg-body">
                     {(() => {
                       // Grok-style live row: ONE whisper status line
-                      // (current plan step; before text flows, the
-                      // latest narration line stands in), then the
-                      // answer itself streaming AS MARKDOWN through the
-                      // same renderer as the settled message — no
-                      // stacked thought/narration blocks, no plain-text
-                      // blob that snaps into formatting at the end.
-                      // Thought + narration remain on the persisted
-                      // message as stream extras.
-                      const clean = b.text.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "");
+                      // (the current plan step), then the answer itself
+                      // streaming AS MARKDOWN through the same renderer
+                      // as the settled message — no stacked
+                      // thought/narration blocks, no plain-text blob
+                      // that snaps into formatting at the end. Thought
+                      // + narration remain on the persisted message as
+                      // stream extras.
+                      //
+                      // The body is the bot's FULL reply so far —
+                      // sealed segments (narration) plus the segment
+                      // currently streaming. Rendering only the current
+                      // segment would collapse the row at every segment
+                      // boundary (the visible text teleports into the
+                      // narration buffer), which reads as stutter;
+                      // the combined text grows monotonically, exactly
+                      // like the persisted reply it settles into.
+                      const full = [b.narration, b.text]
+                        .filter((s) => s.trim())
+                        .join("\n\n");
+                      const clean = full.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "");
                       const current =
                         b.plan.length > 0
                           ? ([...b.plan]
@@ -1204,15 +1215,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                               .find((s2) => s2.status === "in_progress") ??
                             b.plan[b.plan.length - 1])
                           : undefined;
-                      const narrationLine =
-                        !current && !clean
-                          ? b.narration
-                              .split("\n")
-                              .map((l) => l.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "").trim())
-                              .filter(Boolean)
-                              .pop()
-                          : undefined;
-                      const statusText = current?.text ?? narrationLine;
+                      const statusText = current?.text;
                       const doneCount = b.plan.filter((s2) => s2.status === "done").length;
                       return (
                         <>
