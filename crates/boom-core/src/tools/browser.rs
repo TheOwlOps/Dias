@@ -105,7 +105,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, Mutex};
 
-use super::{node_runtime, opt_bool, opt_str, req_str, schema_of, Tool, ToolError};
+use super::{node_runtime, opt_bool, opt_str, req_str, schema_of, ssrf_check_url, Tool, ToolError};
 use crate::connectors::secret_store;
 use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
 use crate::server::state::boom_home_dir;
@@ -613,12 +613,41 @@ pub fn manager() -> &'static BrowserManager {
 /// check appears it is the USER who can clear it in the live view —
 /// nothing here solves or evades challenges. Respects the same
 /// "visit" permission as the `browser_open` tool.
+/// M1 (audit A3): the plain fetcher re-validates every redirect hop
+/// with `ssrf_check_url`, but Chromium follows redirects internally
+/// inside the sidecar — this Rust layer cannot intercept hop-by-hop.
+/// The strongest equivalent guard available here is therefore:
+/// validate the requested URL before handing it to the sidecar, and
+/// validate the final URL the sidecar reports before returning any
+/// content. Residual risk: an intermediate hop to a private address
+/// that redirects back out to a public final URL is not visible from
+/// this layer.
+async fn ssrf_check_browser_url(url: &str) -> Result<(), ToolError> {
+    ssrf_check_url(url).await?;
+    Ok(())
+}
+
+/// Validate the final URL in a sidecar snapshot (`url` field) the
+/// same way as the requested URL. A missing/empty final URL is not
+/// an error here — there is simply nothing extra to validate.
+async fn check_snapshot_final_url(snap: &Value) -> Result<(), ToolError> {
+    if let Some(final_url) = snap.get("url").and_then(Value::as_str) {
+        if !final_url.trim().is_empty() {
+            ssrf_check_url(final_url).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn open_in_browser(url: &str) -> Result<Value, ToolError> {
     check_permission("visit")?;
+    ssrf_check_browser_url(url).await?;
     let bot_id = resolve_bot_id(&Value::Null);
-    manager()
+    let snap = manager()
         .call("open", json!({ "url": url, "bot_id": bot_id }))
-        .await
+        .await?;
+    check_snapshot_final_url(&snap).await?;
+    Ok(snap)
 }
 
 // ---------------------------------------------------------------------------
@@ -632,6 +661,15 @@ fn context_bot_id() -> Option<String> {
         .try_with(|ctx| ctx.requester_bot_id.clone())
         .ok()
         .filter(|s| !s.trim().is_empty())
+}
+
+/// The current turn's effective bot id (no explicit argument).
+/// `web_fetch` uses exactly this identity to namespace
+/// browser-rendered cache entries, so content rendered by one
+/// bot's authenticated profile is never served to another bot
+/// (audit A3-N1).
+pub(crate) fn current_bot_id() -> String {
+    resolve_bot_id(&Value::Null)
 }
 
 /// Resolve the effective bot id for a browser call: an explicit
@@ -921,10 +959,15 @@ impl Tool for BrowserOpen {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         check_permission("visit")?;
         let url = req_str(&args, "url")?;
+        // M1: SSRF-check the requested URL before the sidecar sees
+        // it, and the final URL after navigation (see
+        // `ssrf_check_browser_url` for the residual hop-by-hop gap).
+        ssrf_check_browser_url(&url).await?;
         let bot_id = resolve_bot_id(&args);
         let mut result = manager()
             .call("open", json!({ "url": url, "bot_id": bot_id }))
             .await?;
+        check_snapshot_final_url(&result).await?;
         attach_honesty_rules(&mut result);
         Ok(result)
     }
@@ -1635,6 +1678,48 @@ rl.on("line", (line) => {
             .scope(ctx, async { resolve_bot_id(&json!({ "bot_id": "arg-bot" })) })
             .await;
         assert_eq!(resolved, "arg-bot");
+    }
+
+    #[tokio::test]
+    async fn browser_path_rejects_private_urls_before_sidecar() {
+        // M1: private / loopback / link-local URLs must be refused
+        // on the browser path before any sidecar call. The temp home
+        // holds no permissions file, so "visit" is allowed and the
+        // refusal observed is the SSRF check itself.
+        let _home = temp_home();
+        for url in [
+            "http://127.0.0.1:9/admin",
+            "http://10.0.0.5/admin",
+            "http://192.168.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+        ] {
+            let err = BrowserOpen
+                .execute(json!({ "url": url }))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("blocked"), "url={url} err={err}");
+            let err = open_in_browser(url).await.unwrap_err().to_string();
+            assert!(err.contains("blocked"), "url={url} err={err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_final_url_is_ssrf_checked() {
+        // A public request that lands (via Chromium-internal
+        // redirects) on a private final URL must not return content.
+        let snap = json!({ "url": "http://169.254.169.254/latest/meta-data/", "text": "secret" });
+        let err = check_snapshot_final_url(&snap)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("blocked"), "err={err}");
+        // A public IP-literal final URL passes (no DNS involved).
+        let ok = json!({ "url": "http://93.184.216.34/page", "text": "fine" });
+        assert!(check_snapshot_final_url(&ok).await.is_ok());
+        // Missing final URL: nothing extra to validate.
+        assert!(check_snapshot_final_url(&json!({ "text": "x" })).await.is_ok());
     }
 
     #[tokio::test]

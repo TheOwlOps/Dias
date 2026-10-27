@@ -220,37 +220,67 @@ pub(crate) struct SourceDigest {
     pub digest: String,
 }
 
+/// Format per-channel search failures as ONE evidence-pack note
+/// (de-duplicated), or `None` when nothing failed. M6c: failures
+/// used to be bound as `_failures` and dropped entirely, so a
+/// degraded search looked identical to a complete one.
+pub(crate) fn search_failure_note(failures: &[String]) -> Option<String> {
+    let mut uniq: Vec<&str> = Vec::new();
+    for f in failures {
+        if !uniq.contains(&f.as_str()) {
+            uniq.push(f.as_str());
+        }
+    }
+    if uniq.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Some search channels failed during research: {}",
+            uniq.join("; ")
+        ))
+    }
+}
+
 /// Search one query with the web_search quality rules: simplify-retry
 /// when the backend answers a conversational query with almost nothing,
 /// then drop zero-overlap junk hits. `region` localizes every channel;
 /// the Google News channel joins for news-shaped queries or any
 /// explicit region (dated headlines are the verification payload).
-async fn search_one(query: &str, region: &Region) -> (Vec<SearchHit>, usize) {
+/// Also returns the per-channel failure notes from BOTH fan-outs
+/// (M6c) so callers can surface a degraded search honestly.
+async fn search_one(query: &str, region: &Region) -> (Vec<SearchHit>, usize, Vec<String>) {
     let want_news = query_is_news(query) || !region.code.is_empty();
-    let (hits, _sources, _failures, up) = search_all(query, 6, 20, region, want_news).await;
+    let (hits, _sources, mut failures, up) = search_all(query, 6, 20, region, want_news).await;
     if hits.len() < 2 {
         if let Some(simple) = simplify_query(query) {
-            let (h2, _s, _f, up2) = search_all(&simple, 6, 20, region, want_news).await;
+            let (h2, _s, f2, up2) = search_all(&simple, 6, 20, region, want_news).await;
+            failures.extend(f2);
             if h2.len() > hits.len() {
-                return (filter_relevant(query, h2), up.max(up2));
+                return (filter_relevant(query, h2), up.max(up2), failures);
             }
         }
     }
-    (filter_relevant(query, hits), up)
+    (filter_relevant(query, hits), up, failures)
 }
 
-/// Run a batch of sub-queries in parallel; returns merged ranked sources
-/// plus how many search backends answered at all (0 = all down).
-async fn search_round(queries: &[String], region: &Region) -> (Vec<RankedSource>, usize) {
+/// Run a batch of sub-queries in parallel; returns merged ranked sources,
+/// how many search backends answered at all (0 = all down), and the
+/// per-channel failures across the whole round (M6c).
+async fn search_round(
+    queries: &[String],
+    region: &Region,
+) -> (Vec<RankedSource>, usize, Vec<String>) {
     let futs = queries.iter().map(|q| search_one(q, region));
     let results = join_all(futs).await;
     let mut backends_up = 0usize;
     let mut per_query = Vec::new();
-    for (q, (hits, up)) in queries.iter().zip(results) {
+    let mut failures: Vec<String> = Vec::new();
+    for (q, (hits, up, f)) in queries.iter().zip(results) {
         backends_up = backends_up.max(up);
+        failures.extend(f);
         per_query.push((q.clone(), hits));
     }
-    (merge_hits(per_query), backends_up)
+    (merge_hits(per_query), backends_up, failures)
 }
 
 /// Fetch + digest the top `cap` ranked sources in parallel. Sources that
@@ -403,7 +433,10 @@ impl Tool for DeepResearch {
 
         // 2–4. Broaden, read, digest.
         let fetch_cap = if deep { 10 } else { 6 };
-        let (ranked, backends_up) = search_round(&sub_queries, &region).await;
+        let (ranked, backends_up, round_failures) = search_round(&sub_queries, &region).await;
+        if let Some(note) = search_failure_note(&round_failures) {
+            notes.push(note);
+        }
         if backends_up == 0 {
             return Err(ToolError::Other(
                 "deep_research: every search backend is unreachable right now — \
@@ -434,7 +467,10 @@ impl Tool for DeepResearch {
                         "Deep round 2 searched the gaps: {}",
                         gaps.join(" | ")
                     ));
-                    let (ranked2, _up) = search_round(&gaps, &region).await;
+                    let (ranked2, _up, round2_failures) = search_round(&gaps, &region).await;
+                    if let Some(note) = search_failure_note(&round2_failures) {
+                        notes.push(note);
+                    }
                     let fresh: Vec<RankedSource> = ranked2
                         .into_iter()
                         .filter(|r| !seen_urls.contains(&r.url))
@@ -526,6 +562,24 @@ mod tests {
         assert!(pack.contains("[1] Example — https://example.com"));
         assert!(pack.contains("Fact one."));
         assert!(pack.contains("2+ independent sources"));
+    }
+
+    #[test]
+    fn search_failure_note_dedups_and_surfaces_failures() {
+        // M6c: failures become a visible note in the evidence pack.
+        assert_eq!(search_failure_note(&[]), None);
+        let note = search_failure_note(&[
+            "bing: status 500".to_string(),
+            "bing: status 500".to_string(),
+            "qwant: suspended (cooling down after repeated failures)".to_string(),
+        ])
+        .expect("failures must produce a note");
+        assert!(note.contains("bing: status 500"), "note: {note}");
+        assert_eq!(note.matches("bing: status 500").count(), 1);
+        assert!(note.contains("qwant"), "note: {note}");
+        // And the note actually reaches the pack the caller reads.
+        let pack = render_pack("Q?", &["q".to_string()], &[], &[note]);
+        assert!(pack.contains("Note: Some search channels failed"), "pack: {pack}");
     }
 
     #[test]

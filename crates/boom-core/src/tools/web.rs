@@ -203,14 +203,26 @@ struct ChannelHealth {
     suspended_until: Option<Instant>,
 }
 
-static CHANNEL_HEALTH: LazyLock<Mutex<HashMap<&'static str, ChannelHealth>>> =
+static CHANNEL_HEALTH: LazyLock<Mutex<HashMap<String, ChannelHealth>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn channel_suspended(name: &str) -> bool {
+/// L2 (audit A3): health is keyed by channel AND region — a Qwant
+/// failure for one region's edition must not suspend Qwant for
+/// every other region. The global key (empty region) stays the
+/// plain channel name; regional keys are `"{name}|{region}"`.
+fn health_key(name: &str, region: &str) -> String {
+    if region.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}|{region}")
+    }
+}
+
+fn channel_suspended(name: &str, region: &str) -> bool {
     let Ok(map) = CHANNEL_HEALTH.lock() else {
         return false;
     };
-    match map.get(name) {
+    match map.get(&health_key(name, region)) {
         Some(h) => h
             .suspended_until
             .map(|t| t > Instant::now())
@@ -219,18 +231,18 @@ fn channel_suspended(name: &str) -> bool {
     }
 }
 
-fn record_channel_failure(name: &'static str, kind: FailKind) {
+fn record_channel_failure(name: &str, region: &str, kind: FailKind) {
     if let Ok(mut map) = CHANNEL_HEALTH.lock() {
-        let h = map.entry(name).or_default();
+        let h = map.entry(health_key(name, region)).or_default();
         h.consecutive_errors += 1;
         let secs = suspension_secs(kind, h.consecutive_errors);
         h.suspended_until = Some(Instant::now() + Duration::from_secs(secs));
     }
 }
 
-fn record_channel_success(name: &str) {
+fn record_channel_success(name: &str, region: &str) {
     if let Ok(mut map) = CHANNEL_HEALTH.lock() {
-        if let Some(h) = map.get_mut(name) {
+        if let Some(h) = map.get_mut(&health_key(name, region)) {
             h.consecutive_errors = 0;
             h.suspended_until = None;
         }
@@ -797,8 +809,28 @@ enum ChanOutcome {
 /// when the channel actually runs, so a suspended channel costs
 /// nothing and — just as important — sends nothing that would keep
 /// its IP flagged.
+///
+/// M3 (audit A3): an `Ok` with ZERO hits is NOT a success. Every
+/// parser returns `Ok(vec![])` on a wall / parse failure, so
+/// counting empty as success reset the suspension counters on
+/// exactly the responses that should have tripped them. Empty is
+/// recorded as an ordinary (`Other`) failure. This cannot
+/// distinguish a walled parse from a genuinely empty healthy
+/// response — that distinction is not available at this layer —
+/// and the cost of the ambiguity is only the short `Other`
+/// suspension (seconds), while the cost of the old behaviour was
+/// walls never suspending at all.
+///
+/// L2 race note: the suspended-check and the outcome recording are
+/// separate lock acquisitions around the `.await` — they cannot be
+/// one acquisition without holding a std mutex across the network
+/// call, which would serialise every search. The remaining race is
+/// benign: parallel fan-outs may all pass the check before the
+/// first failure lands, but each recording is atomic, and the
+/// suspension takes full effect from the next fan-out.
 async fn run_channel<Fut>(
     name: &'static str,
+    region: &str,
     wanted: bool,
     fut: Fut,
 ) -> (&'static str, ChanOutcome)
@@ -808,13 +840,14 @@ where
     if !wanted {
         return (name, ChanOutcome::Skipped);
     }
-    if channel_suspended(name) {
+    if channel_suspended(name, region) {
         return (name, ChanOutcome::Suspended);
     }
     let res = fut.await;
     match &res {
-        Ok(_) => record_channel_success(name),
-        Err(e) => record_channel_failure(name, classify_failure(e)),
+        Ok(hits) if !hits.is_empty() => record_channel_success(name, region),
+        Ok(_) => record_channel_failure(name, region, FailKind::Other),
+        Err(e) => record_channel_failure(name, region, classify_failure(e)),
     }
     (name, ChanOutcome::Done(res))
 }
@@ -839,21 +872,36 @@ pub(crate) async fn search_all(
     let want_github = query_is_about_repos(query);
     let want_qwant = !region.qwant_locale.is_empty();
     let ct = channel_timeout(timeout);
+    // Health is keyed per region (L2); the GitHub channel is not
+    // region-localized, so it keeps the global (empty-region) key.
     let outcomes = tokio::join!(
-        run_channel("duckduckgo", true, search_ddg(query, max_results, ct, region)),
-        run_channel("bing", true, search_bing(query, max_results, ct, region)),
+        run_channel(
+            "duckduckgo",
+            region.code,
+            true,
+            search_ddg(query, max_results, ct, region)
+        ),
+        run_channel(
+            "bing",
+            region.code,
+            true,
+            search_bing(query, max_results, ct, region)
+        ),
         run_channel(
             "github",
+            "",
             want_github,
             search_github_repos(query, max_results, ct)
         ),
         run_channel(
             "googlenews",
+            region.code,
             want_news,
             search_gnews(query, max_results, ct, region)
         ),
         run_channel(
             "qwant",
+            region.code,
             want_qwant,
             search_qwant(query, max_results, ct, region)
         ),
@@ -875,8 +923,15 @@ pub(crate) async fn search_all(
                 "{name}: suspended (cooling down after repeated failures)"
             )),
             ChanOutcome::Done(Ok(hits)) => {
-                answered += 1;
-                if !hits.is_empty() {
+                // M3: zero hits (wall / empty parse) does not count
+                // as answered and is surfaced as a failure note, so
+                // it can neither reset suspension nor hide silently.
+                if hits.is_empty() {
+                    failures.push(format!(
+                        "{name}: no results (empty or walled response)"
+                    ));
+                } else {
+                    answered += 1;
                     sources.push(name.to_string());
                     lists.push(hits);
                 }
@@ -888,6 +943,32 @@ pub(crate) async fn search_all(
         return (Vec::new(), sources, failures, answered);
     }
     (merge_hits(lists, max_results), sources, failures, answered)
+}
+
+/// How many channels a fan-out for this query attempts — must
+/// mirror the `wanted` flags in `search_all` (DuckDuckGo + Bing
+/// always; the rest are conditional).
+fn attempted_channels(query: &str, region: &Region, want_news: bool) -> usize {
+    let mut n = 2; // duckduckgo + bing
+    if query_is_about_repos(query) {
+        n += 1;
+    }
+    if want_news {
+        n += 1;
+    }
+    if !region.qwant_locale.is_empty() {
+        n += 1;
+    }
+    n
+}
+
+/// M4 (audit A3): a search result may only be cached when the
+/// fan-out was COMPLETE — every attempted channel answered and no
+/// failure was recorded this round. A partial (degraded) fan-out
+/// must never be frozen into the 1h search cache: it would outlive
+/// the very suspension / outage that degraded it.
+fn search_cacheable(answered: usize, attempted: usize, failures: &[String]) -> bool {
+    attempted > 0 && answered == attempted && failures.is_empty()
 }
 
 /// Question tails that make HTML search backends drift or return
@@ -1044,7 +1125,7 @@ impl Tool for WebSearch {
 
         // Fan out to every channel in parallel; each is independent,
         // so one being down/slow/empty cannot sink the search.
-        let (mut merged, mut sources, failures, answered) =
+        let (mut merged, mut sources, mut failures, mut answered) =
             search_all(&query, max_results, timeout, &region, want_news).await;
 
         // Conversational queries defeat the backends: measured live,
@@ -1055,11 +1136,19 @@ impl Tool for WebSearch {
         let mut simplified_query: Option<String> = None;
         if merged.len() < 2 {
             if let Some(simple) = simplify_query(&query) {
-                let (m2, s2, _, _) =
+                // M6b: the retry's failures are merged in, never
+                // discarded — a degraded round stays visible.
+                let (m2, s2, f2, a2) =
                     search_all(&simple, max_results, timeout, &region, want_news).await;
+                for f in f2 {
+                    if !failures.contains(&f) {
+                        failures.push(f);
+                    }
+                }
                 if m2.len() > merged.len() {
                     merged = m2;
                     sources = s2;
+                    answered = a2;
                     simplified_query = Some(simple);
                 }
             }
@@ -1074,13 +1163,19 @@ impl Tool for WebSearch {
                     failures.join("; ")
                 )));
             }
-            // Backends answered but found nothing.
-            return Ok(serde_json::json!({
+            // Backends answered but found nothing. Failures from
+            // the other channels are still reported (M6b).
+            let mut out = serde_json::json!({
                 "query": query,
                 "results": [],
                 "count": 0,
                 "sources": sources,
-            }));
+            });
+            if !failures.is_empty() {
+                out["failures"] = serde_json::json!(failures);
+                out["degraded"] = serde_json::json!(true);
+            }
+            return Ok(out);
         }
 
         // Drop junk hits that share no word with the query (measured:
@@ -1123,6 +1218,12 @@ impl Tool for WebSearch {
         if let Some(simple) = &simplified_query {
             out["simplified_query"] = serde_json::json!(simple);
         }
+        // M6b: any channel failure this round (either fan-out) is
+        // part of the result, not only of the total-failure error.
+        if !failures.is_empty() {
+            out["failures"] = serde_json::json!(failures);
+            out["degraded"] = serde_json::json!(true);
+        }
 
         // fetch_top: save the LLM a round-trip by fetching the best result now.
         if fetch_top {
@@ -1143,14 +1244,35 @@ impl Tool for WebSearch {
             }
         }
 
-        // Cache the response (without top_content — that's fetched fresh).
-        if !fetch_top {
+        // Cache the response (without top_content — that's fetched
+        // fresh). M4: only a COMPLETE fan-out is cached — see
+        // `search_cacheable`. A degraded result is returned to this
+        // caller but never frozen for the next hour.
+        if !fetch_top
+            && search_cacheable(
+                answered,
+                attempted_channels(
+                    simplified_query.as_deref().unwrap_or(&query),
+                    &region,
+                    want_news,
+                ),
+                &failures,
+            )
+        {
             if let Ok(mut cache) = SEARCH_CACHE.lock() {
                 cache.put(cache_key, out.to_string());
             }
         }
         Ok(out)
     }
+}
+
+/// L3 (audit A3): may this extracted page text be cached / served
+/// as the page's content? Walled (interstitial / JS-shell, by the
+/// same detection `web_fetch` uses) or empty text must never be
+/// frozen into the 30-minute fetch cache as if it were content.
+fn page_text_cacheable(status: u16, body: &str, text: &str) -> bool {
+    !text.trim().is_empty() && !fetch_looks_walled(status, body, text.len())
 }
 
 /// Fetch a page and extract its readable text. Uses the fetch cache.
@@ -1168,6 +1290,19 @@ pub(crate) async fn fetch_page_text(url: &str, timeout: u64) -> Result<String, T
         )));
     }
     let (_title, text) = extract_text(&fetched.body);
+    // L3: walled / empty text is surfaced honestly as an error
+    // (callers already handle `Err`: web_search's fetch_top reports
+    // `top_content_error`, research digests fall back to the search
+    // snippet) and is NOT cached. The full browser fallback is a
+    // deliberate non-goal here — this helper is the cheap
+    // many-sources path; `web_fetch` owns the browser escalation.
+    if !page_text_cacheable(fetched.status, &fetched.body, &text) {
+        return Err(ToolError::Http(
+            "fetch returned a bot-wall / JavaScript-shell page or no readable text \
+             (not cached; use web_fetch for the browser-rendered version)"
+                .to_string(),
+        ));
+    }
     if let Ok(mut cache) = FETCH_CACHE.lock() {
         cache.put(url.to_string(), text.clone());
     }
@@ -1205,6 +1340,11 @@ fn contains_wall_marker(text: &str) -> bool {
     WALL_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// Extracted-text length below which a page counts as "thin" —
+/// the existing JS-shell heuristic's threshold, reused for the
+/// wall-marker check (M5).
+const THIN_TEXT_LEN: usize = 200;
+
 /// Did the plain fetch hit a bot wall (or a JavaScript shell whose
 /// content only exists after a browser runs it)?
 /// - 401/403: the server refused the fetcher outright.
@@ -1220,10 +1360,14 @@ fn fetch_looks_walled(status: u16, body: &str, text_len: usize) -> bool {
     if !(200..300).contains(&status) {
         return false;
     }
-    if contains_wall_marker(body) {
+    // M5: a wall REPLACES the page's content, so a marker only
+    // counts as a wall when the extracted text is thin. A long
+    // article that merely embeds a DataDome script, or is ABOUT
+    // DataDome/PerimeterX, is content — not a wall.
+    if text_len < THIN_TEXT_LEN && contains_wall_marker(body) {
         return true;
     }
-    text_len < 200 && body.len() > 20_000 && body.matches("<script").count() >= 3
+    text_len < THIN_TEXT_LEN && body.len() > 20_000 && body.matches("<script").count() >= 3
 }
 
 /// Is the browser itself looking at a human check (or an outright
@@ -1232,9 +1376,52 @@ fn fetch_looks_walled(status: u16, body: &str, text_len: usize) -> bool {
 /// Denied" check is title-only on purpose: an article ABOUT access
 /// denied is real content, but a page TITLED that is the wall.
 fn snapshot_looks_challenged(title: &str, text: &str) -> bool {
+    // M5: scan only the title and a bounded prefix of the text. A
+    // challenge page leads with its markers; a long rendered
+    // article that mentions "datadome" deep in the body is content,
+    // not a challenge.
+    let prefix: String = text.chars().take(500).collect();
     contains_wall_marker(title)
-        || contains_wall_marker(text)
+        || contains_wall_marker(&prefix)
         || title.to_lowercase().contains("access denied")
+}
+
+/// L4 (audit A3 residual): `truncated` must report whether the
+/// character-based truncation actually cut anything. Comparing
+/// BYTE length (`text.len()`) against a CHARACTER limit flags
+/// multibyte text (e.g. Vietnamese) as truncated when nothing
+/// was cut.
+fn is_truncated(text: &str, max_chars: usize) -> bool {
+    text.chars().count() > max_chars
+}
+
+/// A3-N1: the cache key for a browser-rendered result. Browser
+/// content is rendered in ONE bot's authenticated profile, so it
+/// is namespaced by that bot's id — the same identity
+/// `browser::open_in_browser` resolves (`browser::current_bot_id`).
+/// Plain-fetch results keep the shared `{url}|{max_chars}` key:
+/// they are unauthenticated public content, safe to share.
+fn browser_cache_key(url: &str, max_chars: usize, bot_id: &str) -> String {
+    format!("{url}|{max_chars}|browser-bot:{bot_id}")
+}
+
+/// L1 (audit A3): may a browser snapshot be cached as the
+/// requested page's content? Only when it carries real text AND
+/// the browser actually landed on the requested host. A redirect
+/// to a homepage / login / error page on another host, an empty
+/// render, or a snapshot with no final URL at all is returned to
+/// the caller but never cached as the target's content.
+fn browser_snapshot_cacheable(text: &str, requested_url: &str, final_url: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    match (
+        super::browser::normalize_host(requested_url),
+        super::browser::normalize_host(final_url),
+    ) {
+        (Some(req), Some(fin)) => req == fin,
+        _ => false,
+    }
 }
 
 /// Re-read a walled page through the current bot's real browser and
@@ -1245,10 +1432,12 @@ async fn browser_fallback(url: &str, max_chars: usize) -> Result<(Value, bool), 
     let snap = super::browser::open_in_browser(url).await?;
     let title = snap["title"].as_str().unwrap_or_default().to_string();
     let text = snap["text"].as_str().unwrap_or_default().to_string();
-    let final_url = snap["url"]
-        .as_str()
-        .unwrap_or(url)
-        .to_string();
+    let final_url_raw = snap["url"].as_str().unwrap_or_default().to_string();
+    let final_url = if final_url_raw.is_empty() {
+        url.to_string()
+    } else {
+        final_url_raw.clone()
+    };
     if snapshot_looks_challenged(&title, &text) {
         return Ok((
             serde_json::json!({
@@ -1267,7 +1456,9 @@ async fn browser_fallback(url: &str, max_chars: usize) -> Result<(Value, bool), 
             false,
         ));
     }
-    let truncated = text.len() > max_chars;
+    let truncated = is_truncated(&text, max_chars);
+    // L1: cacheable only with non-empty text on the requested host.
+    let cacheable = browser_snapshot_cacheable(&text, url, &final_url_raw);
     Ok((
         serde_json::json!({
             "url": url,
@@ -1279,7 +1470,7 @@ async fn browser_fallback(url: &str, max_chars: usize) -> Result<(Value, bool), 
             "note": "The plain HTTP fetch was blocked by this site's bot wall (or the page \
                      needs JavaScript), so this text was rendered by the bot's real browser.",
         }),
-        true,
+        cacheable,
     ))
 }
 
@@ -1390,12 +1581,24 @@ impl Tool for WebFetch {
         let max_chars = opt_u64(&args, "max_chars", 20_000).clamp(100, 200_000) as usize;
         let timeout = opt_u64(&args, "timeout", 20).clamp(3, 60);
 
-        // Cache hit: return instantly.
+        // Cache hit: return instantly. A3-N1: browser-rendered
+        // entries live under a per-bot key (this bot's identity,
+        // the same one the browser fallback will browse as), so
+        // check that key first, then the shared plain-fetch key.
+        // Another bot's browser entry is under ITS key and is
+        // never consulted here.
         let cache_key = format!("{url}|{max_chars}");
+        let browser_key = browser_cache_key(
+            &url,
+            max_chars,
+            &super::browser::current_bot_id(),
+        );
         if let Ok(mut cache) = FETCH_CACHE.lock() {
-            if let Some(cached) = cache.get(&cache_key) {
-                if let Ok(v) = serde_json::from_str::<Value>(&cached) {
-                    return Ok(v);
+            for key in [&browser_key, &cache_key] {
+                if let Some(cached) = cache.get(key) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&cached) {
+                        return Ok(v);
+                    }
                 }
             }
         }
@@ -1430,8 +1633,11 @@ impl Tool for WebFetch {
             match walled_plan(browser_fallback(&url, max_chars).await) {
                 WalledPlan::UseBrowser(out, cacheable) => {
                     if cacheable {
+                        // A3-N1: browser-rendered content is
+                        // cached ONLY under the per-bot key, never
+                        // the shared plain-fetch key.
                         if let Ok(mut cache) = FETCH_CACHE.lock() {
-                            cache.put(cache_key, out.to_string());
+                            cache.put(browser_key, out.to_string());
                         }
                     }
                     return Ok(out);
@@ -1449,7 +1655,7 @@ impl Tool for WebFetch {
             )));
         }
 
-        let truncated = text.len() > max_chars;
+        let truncated = is_truncated(&text, max_chars);
         let text: String = text.chars().take(max_chars).collect();
 
         let (out, cacheable) = build_plain_fetch_result(
@@ -1556,12 +1762,151 @@ mod tests {
     fn channel_health_suspends_then_resets() {
         // Unique channel names: the health table is process-global
         // and tests run in parallel.
-        assert!(!channel_suspended("testchan-a"));
-        record_channel_failure("testchan-a", FailKind::Other);
-        assert!(channel_suspended("testchan-a"));
-        record_channel_success("testchan-a");
-        assert!(!channel_suspended("testchan-a"));
-        assert!(!channel_suspended("testchan-b"));
+        assert!(!channel_suspended("testchan-a", ""));
+        record_channel_failure("testchan-a", "", FailKind::Other);
+        assert!(channel_suspended("testchan-a", ""));
+        record_channel_success("testchan-a", "");
+        assert!(!channel_suspended("testchan-a", ""));
+        assert!(!channel_suspended("testchan-b", ""));
+    }
+
+    #[test]
+    fn channel_health_is_scoped_by_region() {
+        // L2: suspending a channel for one region must not suspend
+        // it for another region (or globally).
+        record_channel_failure("testchan-region", "in", FailKind::Walled);
+        assert!(channel_suspended("testchan-region", "in"));
+        assert!(!channel_suspended("testchan-region", "vn"));
+        assert!(!channel_suspended("testchan-region", ""));
+        record_channel_success("testchan-region", "in");
+        assert!(!channel_suspended("testchan-region", "in"));
+    }
+
+    #[tokio::test]
+    async fn empty_channel_result_is_a_failure_not_a_success() {
+        // M3: an Ok(vec![]) (wall / empty parse) records a failure
+        // and suspends, instead of resetting the health counters.
+        let (name, outcome) = run_channel(
+            "testchan-empty",
+            "zz",
+            true,
+            async { Ok::<Vec<SearchHit>, String>(Vec::new()) },
+        )
+        .await;
+        assert_eq!(name, "testchan-empty");
+        assert!(matches!(outcome, ChanOutcome::Done(Ok(_))));
+        assert!(
+            channel_suspended("testchan-empty", "zz"),
+            "empty result must record a failure (short Other suspension)"
+        );
+        record_channel_success("testchan-empty", "zz");
+    }
+
+    #[tokio::test]
+    async fn non_empty_channel_result_records_success() {
+        let hit = SearchHit {
+            title: "t".to_string(),
+            url: "https://example.com".to_string(),
+            snippet: String::new(),
+            source: "testchan-nonempty".to_string(),
+        };
+        let (_, _) = run_channel(
+            "testchan-nonempty",
+            "zz",
+            true,
+            async { Ok::<Vec<SearchHit>, String>(vec![hit]) },
+        )
+        .await;
+        assert!(!channel_suspended("testchan-nonempty", "zz"));
+    }
+
+    #[test]
+    fn search_cacheable_only_for_a_complete_fanout() {
+        // M4: partial fan-outs (failures, or fewer answers than
+        // attempted channels) are never cached; complete ones are.
+        assert!(search_cacheable(3, 3, &[]));
+        assert!(!search_cacheable(2, 3, &[]));
+        assert!(!search_cacheable(3, 3, &["bing: status 500".to_string()]));
+        assert!(!search_cacheable(0, 0, &[]));
+        // Attempted mirrors search_all's wanted channels.
+        let global = region_for("");
+        assert_eq!(attempted_channels("rust language", &global, false), 2);
+        assert_eq!(attempted_channels("rust language news today", &global, true), 3);
+        assert_eq!(attempted_channels("github repos", &global, false), 3);
+        assert_eq!(attempted_channels("rust language", &region_for("fr"), false), 3);
+    }
+
+    #[test]
+    fn browser_cache_key_isolates_bots() {
+        // A3-N1: the same URL rendered for two bots keys
+        // differently; the same bot keys stably; and a browser key
+        // never collides with the shared plain-fetch key.
+        let a = browser_cache_key("https://example.com/x", 1000, "bot-a");
+        let a2 = browser_cache_key("https://example.com/x", 1000, "bot-a");
+        let b = browser_cache_key("https://example.com/x", 1000, "bot-b");
+        assert_eq!(a, a2);
+        assert_ne!(a, b);
+        assert_ne!(a, format!("{}|{}", "https://example.com/x", 1000));
+        // Behavioural check against a real cache: bot A's entry is
+        // not returned under bot B's key.
+        let mut cache = TtlCache::new(1800, 10);
+        cache.put(a.clone(), "bot-a-secret-page".to_string());
+        assert_eq!(cache.get(&a).as_deref(), Some("bot-a-secret-page"));
+        assert_eq!(cache.get(&b), None);
+    }
+
+    #[test]
+    fn browser_snapshot_cacheable_needs_text_and_same_host() {
+        // L1.
+        assert!(browser_snapshot_cacheable(
+            "real article text",
+            "https://example.com/a",
+            "https://example.com/a?x=1"
+        ));
+        assert!(!browser_snapshot_cacheable(
+            "real article text",
+            "https://example.com/a",
+            "https://login.other.example/"
+        ));
+        assert!(!browser_snapshot_cacheable(
+            "   ",
+            "https://example.com/a",
+            "https://example.com/a"
+        ));
+        assert!(!browser_snapshot_cacheable(
+            "real article text",
+            "https://example.com/a",
+            ""
+        ));
+    }
+
+    #[test]
+    fn page_text_never_caches_walled_or_empty() {
+        // L3.
+        assert!(page_text_cacheable(
+            200,
+            "<html><body><p>ordinary article</p></body></html>",
+            &"ordinary article ".repeat(40)
+        ));
+        assert!(!page_text_cacheable(200, "<html>datadome wall</html>", "datadome wall"));
+        assert!(!page_text_cacheable(
+            200,
+            "<html><body>hi</body></html>",
+            "   "
+        ));
+    }
+
+    #[test]
+    fn truncated_flag_counts_characters_not_bytes() {
+        // L4: Vietnamese text — byte length exceeds the char limit
+        // long before any character would actually be cut.
+        let six = "á".repeat(6); // 6 chars, 12 bytes
+        assert!(!is_truncated(&six, 10));
+        assert!(is_truncated(&six, 5));
+        let phrase = "giá vàng hôm nay"; // 16 chars, >16 bytes
+        assert_eq!(phrase.chars().count(), 16);
+        assert!(!is_truncated(phrase, 16));
+        assert!(is_truncated(phrase, 15));
     }
 
     #[test]
@@ -1658,6 +2003,32 @@ mod tests {
         // Big page WITH real text (long article, many scripts for
         // ads/analytics): not a shell.
         assert!(!fetch_looks_walled(200, &shell, 30_000));
+    }
+
+    #[test]
+    fn wall_marker_in_a_long_article_is_not_a_wall() {
+        // M5a: a long article that embeds / discusses a wall vendor
+        // is content. The marker only counts when the extracted
+        // text is thin (a wall replaces content).
+        let body = "<html><head><script src=\"https://geo.captcha-delivery.com/datadome.js\"></script></head>\
+                    <body><article>A long investigation of DataDome and PerimeterX.</article></body></html>";
+        assert!(!fetch_looks_walled(200, body, 5_000));
+        // The same marker with thin extracted text IS a wall.
+        assert!(fetch_looks_walled(200, body, 40));
+    }
+
+    #[test]
+    fn snapshot_challenge_scans_only_title_and_prefix() {
+        // M5b: a legit rendered article mentioning a wall vendor
+        // deep in its text is not a challenge.
+        let long_text = format!("{} datadome", "filler word ".repeat(60));
+        assert!(long_text.find("datadome").unwrap() > 500);
+        assert!(!snapshot_looks_challenged("Quarterly results", &long_text));
+        // A marker inside the bounded prefix still counts.
+        assert!(snapshot_looks_challenged(
+            "Quarterly results",
+            "datadome challenge page"
+        ));
     }
 
     #[test]
