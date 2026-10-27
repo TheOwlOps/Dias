@@ -953,7 +953,68 @@
     "commandRequired": "Nhập lệnh chạy.",
     "boomTitle": "Boom MCP Server",
     "boomDesc": "Phơi các dịch vụ đã kết nối của Boom (Email, Facebook, Gmail, GitHub…) thành công cụ MCP chuẩn cho bot của Boom và các MCP client khác. Dùng chính tài khoản bạn đã kết nối ở tab Kết nối.",
-    "boomEnable": "Bật"
+    "boomEnable": "Bật",
+    "verified": "Nhà phát hành đã xác minh",
+    "badge": {
+      "keyless": "Không cần key",
+      "free_key": "Key miễn phí",
+      "freemium": "Freemium",
+      "paid": "Trả phí"
+    },
+    "catalog": {
+      "featuredTitle": "Nổi bật",
+      "communityTitle": "Cộng đồng — chưa kiểm chứng",
+      "communityWarning": "Mục cộng đồng chưa được Boom kiểm chứng. Hãy xem kỹ mọi cấu hình trước khi cài.",
+      "communityHint": "Không cài trực tiếp server cộng đồng tại đây — sao chép cấu hình của chúng và dùng ô dán cấu hình bên dưới, nơi mọi server đều qua bước duyệt bắt buộc.",
+      "empty": "Chưa có mục nào trong catalog.",
+      "loading": "Đang tải catalog…",
+      "install": "Cài đặt"
+    },
+    "import": {
+      "title": "Nhập từ cấu hình dán vào",
+      "hint": "Dán cấu hình MCP (JSON kiểu Claude / VS Code / Cursor) hoặc liên kết boom://mcp/install. Mọi server đều được duyệt trước khi cài bất cứ thứ gì.",
+      "placeholder": "{\"mcpServers\": { … }}",
+      "blockedTitle": "Bị chặn — các server sau đã bị từ chối và không thể cài:",
+      "review": "Duyệt",
+      "reviewing": "Đang kiểm tra…"
+    },
+    "installed": {
+      "title": "Server đã cài",
+      "loading": "Đang tải danh sách server…",
+      "loadFailed": "Không tải được danh sách server MCP.",
+      "toolsToggle": "Công cụ",
+      "noTools": "Không có công cụ nào được báo cáo."
+    },
+    "approval": {
+      "approved": "Đã duyệt",
+      "pending": "Có thay đổi chờ duyệt",
+      "unapproved": "Chưa duyệt",
+      "reviewChanges": "Duyệt thay đổi",
+      "diffTitle": "Thay đổi đang chờ",
+      "toolsAdded": "Công cụ thêm mới",
+      "toolsRemoved": "Công cụ bị gỡ",
+      "toolsChanged": "Công cụ thay đổi",
+      "approve": "Duyệt"
+    },
+    "review": {
+      "title": "Duyệt server MCP",
+      "intro": "Kiểm tra chính xác server này sẽ chạy gì và truy cập gì trước khi cài. Chưa có gì được cài cho tới khi bạn xác nhận.",
+      "command": "Lệnh chạy",
+      "url": "URL server",
+      "transport": "Giao thức",
+      "envAndHeaders": "Biến môi trường & header",
+      "valuesHidden": "Giá trị đã được ẩn. Chỉ tên khóa được hiển thị.",
+      "secretsTitle": "Thông tin bí mật cần cung cấp",
+      "secretOptional": "Không bắt buộc — để trống để bỏ qua",
+      "toolEstimate": "Số công cụ dự kiến: khoảng {count}.",
+      "toolNarrowing": "Sau khi cài, bạn có thể tắt từng công cụ ngay trong danh sách server.",
+      "riskNotes": "Lưu ý rủi ro",
+      "warnings": "Cảnh báo",
+      "blocked": "Server này bị chặn và không thể cài",
+      "cancel": "Huỷ",
+      "install": "Cài đặt",
+      "installing": "Đang cài…"
+    }
   },
   "usage": {
     "title": "Chi phí sử dụng",

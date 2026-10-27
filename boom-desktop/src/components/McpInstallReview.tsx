@@ -1,0 +1,285 @@
+/**
+ * McpInstallReview — the MANDATORY review screen for every new MCP
+ * server install (catalog card, paste-import, boom:// deeplink all end
+ * here; there is no other code path that installs a new server).
+ *
+ * Security surface, deliberately un-summarized:
+ *   - stdio: the FULL command + args, untruncated, in a wrapping mono
+ *     block (no ellipsis, no line-clamp) — the user must be able to
+ *     read exactly what will be executed.
+ *   - http: the full URL, same treatment.
+ *   - env / header entries are listed by KEY NAME ONLY, values masked;
+ *     values the catalog declares as required secrets get a labelled
+ *     input (name + description) whose value goes into the install
+ *     payload — secret values are never rendered back.
+ *   - risk notes and importer warnings are shown verbatim.
+ *   - a blocked entry renders its reason and the Install button stays
+ *     disabled — blocked servers never reach installMcpServer.
+ */
+import { useMemo, useState } from "react";
+import { AlertTriangle, ShieldAlert, X } from "lucide-react";
+import { installMcpServer } from "../lib/api";
+import type { McpRequiredSecret, McpServerConfig } from "../lib/types";
+import { useLanguage } from "../lib/language";
+
+export interface McpInstallReviewProps {
+  name: string;
+  config: McpServerConfig;
+  requiredSecrets?: McpRequiredSecret[];
+  riskNotes?: string[];
+  warnings?: string[];
+  /** Set when the importer blocked this server: install is impossible. */
+  blockedReason?: string;
+  toolCountEstimate?: number;
+  /** Catalog provenance, shown when the review came from a catalog card. */
+  meta?: { publisher?: string; license?: string; licenseNote?: string; version?: string };
+  onCancel(): void;
+  /** Install succeeded (or the user dismissed a blocked review). */
+  onDone(name: string, installWarnings?: string[]): void;
+}
+
+const MASK = "••••••••";
+
+export function McpInstallReview({
+  name,
+  config,
+  requiredSecrets = [],
+  riskNotes = [],
+  warnings = [],
+  blockedReason,
+  toolCountEstimate,
+  meta,
+  onCancel,
+  onDone,
+}: McpInstallReviewProps) {
+  const { t } = useLanguage();
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const isHttp = (config.transport ?? "stdio") === "http";
+  const commandLine = useMemo(
+    () => [config.command, ...config.args].join(" ").trim(),
+    [config.command, config.args],
+  );
+  const envKeys = Object.keys(config.env ?? {});
+  const headerKeys = Object.keys(config.headers ?? {});
+
+  const install = async () => {
+    if (blockedReason !== undefined || installing) return;
+    setInstalling(true);
+    setError(null);
+    try {
+      const finalConfig: McpServerConfig = {
+        ...config,
+        env: { ...config.env },
+        ...(config.headers ? { headers: { ...config.headers } } : {}),
+      };
+      for (const secret of requiredSecrets) {
+        const value = (secretValues[secret.name] ?? "").trim();
+        if (value === "") continue; // optional — keyless installs stay keyless
+        if (secret.in === "header") {
+          finalConfig.headers = { ...(finalConfig.headers ?? {}), [secret.name]: value };
+        } else {
+          finalConfig.env[secret.name] = value;
+        }
+      }
+      const installWarnings = await installMcpServer(name, finalConfig);
+      onDone(name, installWarnings);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/70 p-4 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("mcp.review.title")}
+      onClick={onCancel}
+    >
+      <div
+        className="flex max-h-full w-full max-w-[640px] flex-col overflow-hidden rounded-[24px] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="flex items-center gap-2.5 px-6 pt-5 pb-3">
+          <ShieldAlert className="h-5 w-5 flex-none text-amber-400" aria-hidden="true" />
+          <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-[var(--text)]">
+            {t("mcp.review.title")}: {name}
+          </h2>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label={t("common.close")}
+            className="rounded-full p-1.5 text-[var(--muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+          <p className="text-[13px] leading-relaxed text-[var(--muted)]">
+            {t("mcp.review.intro")}
+          </p>
+
+          {meta && (meta.publisher || meta.version || meta.license) && (
+            <p className="mt-3 text-[13px] text-[var(--muted)]">
+              {meta.publisher && (
+                <span>
+                  {t("marketplace.by")} {meta.publisher}
+                  {"  ·  "}
+                </span>
+              )}
+              {meta.version && (
+                <span>
+                  v{meta.version}
+                  {"  ·  "}
+                </span>
+              )}
+              {meta.license && <span>{meta.license}</span>}
+            </p>
+          )}
+          {meta?.licenseNote && (
+            <p className="mt-2 rounded-xl bg-amber-500/10 px-3.5 py-2.5 text-[13px] font-medium text-amber-300">
+              {meta.licenseNote}
+            </p>
+          )}
+
+          <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+            {isHttp ? t("mcp.review.url") : t("mcp.review.command")}
+          </h3>
+          {/* Full, untruncated, wrapping — a security surface, never clamped. */}
+          <pre className="mt-1.5 whitespace-pre-wrap break-all rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5 font-mono text-[13px] leading-relaxed text-[var(--text)]">
+            {isHttp ? (config.url ?? "") : commandLine}
+          </pre>
+          <p className="mt-1.5 text-xs text-[var(--muted)]">
+            {t("mcp.review.transport")}: {isHttp ? "http" : "stdio"}
+          </p>
+
+          {(envKeys.length > 0 || headerKeys.length > 0) && (
+            <>
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.review.envAndHeaders")}
+              </h3>
+              <ul className="mt-1.5 space-y-1">
+                {envKeys.map((k) => (
+                  <li key={`env-${k}`} className="font-mono text-[13px] text-[var(--text)]">
+                    {k} = <span className="text-[var(--muted)]">{MASK}</span>
+                  </li>
+                ))}
+                {headerKeys.map((k) => (
+                  <li key={`hdr-${k}`} className="font-mono text-[13px] text-[var(--text)]">
+                    {k} <span className="text-[var(--muted)]">(header)</span> ={" "}
+                    <span className="text-[var(--muted)]">{MASK}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-xs text-[var(--muted)]">{t("mcp.review.valuesHidden")}</p>
+            </>
+          )}
+
+          {requiredSecrets.length > 0 && (
+            <>
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.review.secretsTitle")}
+              </h3>
+              <div className="mt-2 space-y-3">
+                {requiredSecrets.map((secret) => (
+                  <label key={`${secret.in}-${secret.name}`} className="block">
+                    <span className="font-mono text-[13px] font-medium text-[var(--text)]">
+                      {secret.name}
+                    </span>
+                    {secret.description && (
+                      <span className="mt-0.5 block text-xs text-[var(--muted)]">
+                        {secret.description}
+                      </span>
+                    )}
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={secretValues[secret.name] ?? ""}
+                      onChange={(e) =>
+                        setSecretValues((prev) => ({ ...prev, [secret.name]: e.target.value }))
+                      }
+                      placeholder={t("mcp.review.secretOptional")}
+                      className="mt-1.5 w-full rounded-xl bg-[var(--surface-2)] px-3 py-2 text-sm text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+
+          {typeof toolCountEstimate === "number" && (
+            <p className="mt-5 text-[13px] text-[var(--muted)]">
+              {t("mcp.review.toolEstimate", { count: toolCountEstimate })}{" "}
+              {t("mcp.review.toolNarrowing")}
+            </p>
+          )}
+
+          {riskNotes.length > 0 && (
+            <>
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-amber-400">
+                {t("mcp.review.riskNotes")}
+              </h3>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] leading-relaxed text-[var(--text)]">
+                {riskNotes.map((note, i) => (
+                  <li key={i}>{note}</li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {warnings.length > 0 && (
+            <>
+              <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-amber-400">
+                {t("mcp.review.warnings")}
+              </h3>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] leading-relaxed text-[var(--text)]">
+                {warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {blockedReason !== undefined && (
+            <p className="mt-5 flex items-start gap-2 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] font-medium text-red-300">
+              <AlertTriangle className="mt-0.5 h-4 w-4 flex-none" aria-hidden="true" />
+              <span>
+                {t("mcp.review.blocked")}: {blockedReason}
+              </span>
+            </p>
+          )}
+
+          {error !== null && (
+            <p className="mt-5 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] text-red-300">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <footer className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+          >
+            {t("mcp.review.cancel")}
+          </button>
+          <button
+            type="button"
+            disabled={blockedReason !== undefined || installing}
+            onClick={() => void install()}
+            className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {installing ? t("mcp.review.installing") : t("mcp.review.install")}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}

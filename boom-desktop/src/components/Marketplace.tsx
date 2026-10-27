@@ -5,8 +5,14 @@
  *   - One modal (~860px, radius 24): header with title + close, a
  *     search input, a category chips row (All / Featured / one chip
  *     per category from the template data), and a 2–3 column card
- *     grid. Templates ONLY — no Plugins/MCP tabs or tool surfaces
- *     (standing exclusion; plugins live in Settings).
+ *     grid for bot templates.
+ *   - Phase 1 adds a second tab, "MCP Servers" (the templates-only
+ *     exclusion is lifted for MCP by the Phase 1 spec): the curated
+ *     MCP catalog (featured shelf + clearly-labelled community list),
+ *     a paste-import box, and the installed-server management list.
+ *     EVERY install from this tab — catalog card, paste-import, or a
+ *     boom:// deeplink queued by App.tsx — goes through the mandatory
+ *     McpInstallReview modal first; nothing here installs directly.
  *   - Cards stay deliberately thin: blob avatar, name, "by
  *     <author>", a 2-line description, and a footer with the
  *     category label + an Add button (black pill; after a successful
@@ -23,14 +29,39 @@
  * Data: GET /api/bot-templates (built-in + user-published, merged by
  * the backend); Add = POST /api/bot-templates/{key}/use.
  */
-import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, Plus, Search, Store, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, BadgeCheck, Check, Plus, Search, Store, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
-import { listBotTemplates, useBotTemplate } from "../lib/api";
-import type { Bot, BotTemplate } from "../lib/types";
+import { getMcpCatalog, listBotTemplates, previewMcpImport, useBotTemplate } from "../lib/api";
+import type {
+  Bot,
+  BotTemplate,
+  McpCatalogEntry,
+  McpImportBlocked,
+  McpImportPreview,
+  McpRequiredSecret,
+  McpServerConfig,
+} from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
+import { McpInstallReview } from "./McpInstallReview";
+import { McpServers } from "./McpServers";
+import { drainMcpReviews, subscribeMcpReviews } from "../lib/mcpReviewBus";
 
 type View = { kind: "home" } | { kind: "detail"; key: string };
+
+type Tab = "bots" | "mcp";
+
+/** One pending mandatory review, from any entry point. */
+interface PendingReview {
+  name: string;
+  config: McpServerConfig;
+  requiredSecrets?: McpRequiredSecret[];
+  riskNotes?: string[];
+  warnings?: string[];
+  blockedReason?: string;
+  toolCountEstimate?: number;
+  meta?: { publisher?: string; license?: string; licenseNote?: string; version?: string };
+}
 
 /** Chip filter sentinels; any other value is a template category. */
 const CHIP_ALL = "all";
@@ -51,6 +82,36 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
   const [addingKey, setAddingKey] = useState<string | null>(null);
   const [addedKeys, setAddedKeys] = useState<ReadonlySet<string>>(new Set());
 
+  /* ---------------- MCP Phase 1 state ---------------- */
+  const [tab, setTab] = useState<Tab>("bots");
+  const [catalog, setCatalog] = useState<McpCatalogEntry[] | null>(null);
+  const [importText, setImportText] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importBlocked, setImportBlocked] = useState<McpImportBlocked[]>([]);
+  const [reviewQueue, setReviewQueue] = useState<PendingReview[]>([]);
+  const [installedTick, setInstalledTick] = useState(0);
+
+  /** Turn a finished import preview into queued mandatory reviews. */
+  const enqueuePreview = useCallback((preview: McpImportPreview) => {
+    if (preview.blocked.length > 0) {
+      setImportBlocked((prev) => [...prev, ...preview.blocked]);
+    }
+    if (preview.servers.length > 0) {
+      setTab("mcp");
+      setReviewQueue((prev) => [
+        ...prev,
+        ...preview.servers.map((srv) => ({
+          name: srv.name,
+          config: srv.config,
+          warnings: preview.warnings
+            .filter((w) => w.server === undefined || w.server === srv.name)
+            .map((w) => w.message),
+        })),
+      ]);
+    }
+  }, []);
+
   useEffect(() => {
     let live = true;
     listBotTemplates()
@@ -66,14 +127,134 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
   }, []);
 
   useEffect(() => {
+    let live = true;
+    getMcpCatalog()
+      .then((cat) => {
+        if (live) setCatalog(cat.entries);
+      })
+      .catch(() => {
+        if (live) setCatalog([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // Deeplink reviews queued by App.tsx (boom://mcp/install): drain on
+  // mount (cold start — App queued before we existed) and on every new
+  // queue notification while mounted (warm start).
+  useEffect(() => {
+    const drain = () => {
+      for (const preview of drainMcpReviews()) enqueuePreview(preview);
+    };
+    drain();
+    return subscribeMcpReviews(drain);
+  }, [enqueuePreview]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // The review modal owns Escape while it is open.
+      if (reviewQueue.length > 0) {
+        setReviewQueue((prev) => prev.slice(1));
+        return;
+      }
       if (view.kind !== "home") setView({ kind: "home" });
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, onClose]);
+  }, [view, onClose, reviewQueue.length]);
+
+  const runImportPreview = async () => {
+    const text = importText.trim();
+    if (text === "" || importBusy) return;
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const preview = await previewMcpImport(text);
+      setImportText("");
+      enqueuePreview(preview);
+    } catch (e) {
+      // Verbatim backend error — the user pasted it, they debug it.
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const reviewFromCatalog = (entry: McpCatalogEntry) => {
+    setReviewQueue((prev) => [
+      ...prev,
+      {
+        name: entry.name,
+        config: entry.config_template,
+        requiredSecrets: entry.required_secrets,
+        riskNotes: entry.risk_notes,
+        toolCountEstimate: entry.tool_count_estimate,
+        meta: {
+          publisher: entry.publisher,
+          license: entry.license,
+          licenseNote: entry.license_note,
+          version: entry.version,
+        },
+      },
+    ]);
+  };
+
+  const keyBadgeLabel = (badge: McpCatalogEntry["key_badge"]): string =>
+    t(`mcp.badge.${badge}`);
+
+  const catalogCard = (entry: McpCatalogEntry) => (
+    <div
+      key={entry.id}
+      className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+    >
+      <span className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--text)]">
+          {entry.name}
+        </span>
+        <span className="flex-none rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted)]">
+          v{entry.version}
+        </span>
+      </span>
+      <span className="flex items-center gap-1 text-xs text-[var(--muted)]">
+        {t("marketplace.by")} {entry.publisher}
+        {entry.verified && (
+          <BadgeCheck className="h-3.5 w-3.5 flex-none text-sky-400" aria-label={t("mcp.verified")} />
+        )}
+      </span>
+      <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
+        {entry.description}
+      </span>
+      <span className="flex flex-wrap items-center gap-1.5">
+        <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
+          {keyBadgeLabel(entry.key_badge)}
+        </span>
+        <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
+          {entry.license}
+        </span>
+        <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+          {entry.transport}
+        </span>
+      </span>
+      {entry.license_note && (
+        <span className="block rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs font-medium leading-snug text-amber-300">
+          {entry.license_note}
+        </span>
+      )}
+      <span className="mt-auto pt-1">
+        <button
+          type="button"
+          onClick={() => reviewFromCatalog(entry)}
+          className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
+        >
+          <Plus className="h-4 w-4" />
+          {t("mcp.catalog.install")}
+        </button>
+      </span>
+    </div>
+  );
 
   const categories = useMemo(() => {
     const seen: string[] = [];
@@ -248,7 +429,33 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
           </button>
         </header>
 
-        {view.kind === "home" && templates !== null && templates.length > 0 && (
+        {view.kind === "home" && (
+          <div className="flex gap-2 px-7 pb-4" role="tablist" aria-label={t("marketplace.tabsLabel")}>
+            {(
+              [
+                ["bots", t("marketplace.tabBots")],
+                ["mcp", t("mcp.title")],
+              ] as [Tab, string][]
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={tab === value}
+                onClick={() => setTab(value)}
+                className={`rounded-full border px-3.5 py-1.5 text-[13px] font-medium transition ${
+                  tab === value
+                    ? "border-transparent bg-[var(--accent)] text-[var(--accent-fg)]"
+                    : "border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {tab === "bots" && view.kind === "home" && templates !== null && templates.length > 0 && (
           <div className="px-7 pb-4">
             <div className="relative">
               <Search
@@ -277,13 +484,137 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
-          {templates === null && (
+          {tab === "mcp" && view.kind === "home" && (
+            <div>
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.installed.title")}
+              </h2>
+              <div className="mt-3">
+                <McpServers refreshTick={installedTick} />
+              </div>
+
+              <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.catalog.featuredTitle")}
+              </h2>
+              {catalog === null ? (
+                <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.loading")}</p>
+              ) : (catalog ?? []).filter((e) => e.featured).length === 0 ? (
+                <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.empty")}</p>
+              ) : (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {(catalog ?? []).filter((e) => e.featured).map((entry) => catalogCard(entry))}
+                </div>
+              )}
+
+              <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.catalog.communityTitle")}
+              </h2>
+              <p className="mt-1 text-[13px] text-amber-300">{t("mcp.catalog.communityWarning")}</p>
+              {(catalog ?? []).filter((e) => !e.featured).length === 0 ? (
+                <p className="py-6 text-sm text-[var(--muted)]">{t("mcp.catalog.empty")}</p>
+              ) : (
+                <ul className="mt-3 space-y-2">
+                  {(catalog ?? [])
+                    .filter((e) => !e.featured)
+                    .map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="rounded-2xl border border-[var(--border)] p-3.5"
+                      >
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-[var(--text)]">
+                            {entry.name}
+                          </span>
+                          <span className="text-xs text-[var(--muted)]">
+                            {t("marketplace.by")} {entry.publisher}
+                            {entry.verified && (
+                              <BadgeCheck
+                                className="ml-1 inline h-3.5 w-3.5 text-sky-400"
+                                aria-label={t("mcp.verified")}
+                              />
+                            )}
+                          </span>
+                          <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
+                            {keyBadgeLabel(entry.key_badge)}
+                          </span>
+                          <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
+                            {entry.license}
+                          </span>
+                          <span className="text-[11px] text-[var(--muted)]">v{entry.version}</span>
+                        </span>
+                        <span className="mt-1 block text-[13px] leading-snug text-[var(--muted)]">
+                          {entry.description}
+                        </span>
+                        {entry.license_note && (
+                          <span className="mt-1.5 block rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs font-medium leading-snug text-amber-300">
+                            {entry.license_note}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                </ul>
+              )}
+              <p className="mt-2 text-[13px] text-[var(--muted)]">
+                {t("mcp.catalog.communityHint")}
+              </p>
+
+              <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("mcp.import.title")}
+              </h2>
+              <p className="mt-1 text-[13px] text-[var(--muted)]">{t("mcp.import.hint")}</p>
+              <textarea
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                rows={6}
+                spellCheck={false}
+                placeholder={t("mcp.import.placeholder")}
+                aria-label={t("mcp.import.title")}
+                className="mt-3 w-full rounded-xl bg-[var(--surface-2)] p-3 font-mono text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+              />
+              {importError !== null && (
+                <p className="mt-2 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] whitespace-pre-wrap text-red-300">
+                  {importError}
+                </p>
+              )}
+              {importBlocked.length > 0 && (
+                <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/5 px-3.5 py-3">
+                  <p className="text-[13px] font-semibold text-red-300">
+                    {t("mcp.import.blockedTitle")}
+                  </p>
+                  <ul className="mt-1.5 space-y-1 text-[13px] text-[var(--text)]">
+                    {importBlocked.map((b, i) => (
+                      <li key={i}>
+                        <span className="font-mono">{b.server ?? b.package}</span>
+                        {b.package && b.server ? (
+                          <span className="font-mono text-[var(--muted)]"> ({b.package})</span>
+                        ) : null}
+                        {": "}
+                        {b.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  disabled={importBusy || importText.trim() === ""}
+                  onClick={() => void runImportPreview()}
+                  className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-40"
+                >
+                  {importBusy ? t("mcp.import.reviewing") : t("mcp.import.review")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === "bots" && templates === null && (
             <p className="py-16 text-center text-sm text-[var(--muted)]">
               {t("marketplace.loading")}
             </p>
           )}
 
-          {templates !== null && templates.length === 0 && (
+          {tab === "bots" && templates !== null && templates.length === 0 && (
             <div className="py-16 text-center">
               <p className="text-sm font-medium text-[var(--text)]">
                 {t("marketplace.catalogEmpty")}
@@ -294,7 +625,7 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
             </div>
           )}
 
-          {templates !== null && templates.length > 0 && view.kind === "home" && (
+          {tab === "bots" && templates !== null && templates.length > 0 && view.kind === "home" && (
             <>
               {visible.length === 0 ? (
                 <div className="py-16 text-center">
@@ -382,6 +713,24 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
           )}
         </div>
       </div>
+
+      {/* Mandatory MCP install review — queued one at a time from the
+          catalog, paste-import, or a boom:// deeplink. Rendered outside
+          the marketplace backdrop so its own backdrop clicks only ever
+          dismiss the review, never the whole Marketplace. */}
+      {reviewQueue.length > 0 && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <McpInstallReview
+            key={`${reviewQueue[0].name}-${reviewQueue.length}`}
+            {...reviewQueue[0]}
+            onCancel={() => setReviewQueue((prev) => prev.slice(1))}
+            onDone={() => {
+              setReviewQueue((prev) => prev.slice(1));
+              setInstalledTick((n) => n + 1);
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

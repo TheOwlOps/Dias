@@ -953,7 +953,68 @@
     "commandRequired": "Enter the command.",
     "boomTitle": "Boom MCP Server",
     "boomDesc": "Expose Boom's connected services (Email, Facebook, Gmail, GitHub…) as standard MCP tools for Boom's bots and other MCP clients. Uses the accounts you connected under the Connections tab.",
-    "boomEnable": "Enable"
+    "boomEnable": "Enable",
+    "verified": "Verified publisher",
+    "badge": {
+      "keyless": "Keyless",
+      "free_key": "Free key",
+      "freemium": "Freemium",
+      "paid": "Paid"
+    },
+    "catalog": {
+      "featuredTitle": "Featured",
+      "communityTitle": "Community — unvetted",
+      "communityWarning": "Community entries are not vetted by Boom. Review any config carefully before installing.",
+      "communityHint": "Community servers can't be installed from here — copy their config and use the paste-import below, where it goes through the same mandatory review.",
+      "empty": "No catalog entries.",
+      "loading": "Loading catalog…",
+      "install": "Install"
+    },
+    "import": {
+      "title": "Import from a pasted config",
+      "hint": "Paste an MCP config (Claude / VS Code / Cursor style JSON) or a boom://mcp/install link. Every server is reviewed before anything is installed.",
+      "placeholder": "{\"mcpServers\": { … }}",
+      "blockedTitle": "Blocked — these servers were refused and cannot be installed:",
+      "review": "Review",
+      "reviewing": "Checking…"
+    },
+    "installed": {
+      "title": "Installed servers",
+      "loading": "Loading servers…",
+      "loadFailed": "Could not load the MCP server list.",
+      "toolsToggle": "Tools",
+      "noTools": "No tools reported."
+    },
+    "approval": {
+      "approved": "Approved",
+      "pending": "Changes pending review",
+      "unapproved": "Not approved",
+      "reviewChanges": "Review changes",
+      "diffTitle": "Pending changes",
+      "toolsAdded": "Tools added",
+      "toolsRemoved": "Tools removed",
+      "toolsChanged": "Tools changed",
+      "approve": "Approve"
+    },
+    "review": {
+      "title": "Review MCP server",
+      "intro": "Check exactly what this server will run and access before installing. Nothing is installed until you confirm.",
+      "command": "Command",
+      "url": "Server URL",
+      "transport": "Transport",
+      "envAndHeaders": "Environment & headers",
+      "valuesHidden": "Values are hidden. Only the key names are shown.",
+      "secretsTitle": "Secrets to provide",
+      "secretOptional": "Optional — leave blank to skip",
+      "toolEstimate": "Expected tools: about {count}.",
+      "toolNarrowing": "After installing, you can disable individual tools from the server list.",
+      "riskNotes": "Risk notes",
+      "warnings": "Warnings",
+      "blocked": "This server is blocked and cannot be installed",
+      "cancel": "Cancel",
+      "install": "Install",
+      "installing": "Installing…"
+    }
   },
   "usage": {
     "title": "Usage cost",
