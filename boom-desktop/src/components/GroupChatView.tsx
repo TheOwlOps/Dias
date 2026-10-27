@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AtSign,
+  ChevronDown,
   Crown,
   ImagePlus,
   ArrowLeft,
@@ -48,6 +49,7 @@ import {
   apiSetGroupChief,
   apiMessageGroup,
   apiMessageGroupStream,
+  adoptServerIds,
   type GroupStreamStatus,
   apiToggleReaction,
   apiClearGroupMessages,
@@ -56,6 +58,16 @@ import {
 } from "../lib/botGroups";
 import { BotAvatar } from "./BotAvatar";
 import { closePartialMarkdown } from "./chatHelpers";
+import { useChatScroll } from "../lib/useChatScroll";
+import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
+import {
+  anchorDelta,
+  badgeLabel,
+  captureAnchor,
+  distanceFromBottom,
+  isPinnedDistance,
+  type ScrollSnapshot,
+} from "../lib/scrollMachine";
 import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
@@ -83,7 +95,6 @@ type Props = {
   onChanged?(): void;
 };
 
-const NEAR_BOTTOM_PX = 80;
 const MAX_INPUT_PX = 200;
 
 function uid(): string {
@@ -253,27 +264,181 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const nearBottomRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Pinned/detached scroll machine (P2.1, shared with ChatView via
+  // lib/useChatScroll). The group list has no single content wrapper
+  // for a ResizeObserver, so growth is followed via followIfPinned
+  // effects below. While detached the viewport never moves; arrivals
+  // feed the jump-to-latest badge and the "Unread" hairline.
+  const reducedMotion = usePrefersReducedMotion();
+  const {
+    pinned: scrollPinned,
+    unreadCount,
+    firstUnreadId,
+    onScroll: chatOnScroll,
+    notifyAppended,
+    followIfPinned,
+    jumpToLatest,
+    forcePinOnSend,
+    setPinned: setScrollPinned,
+  } = useChatScroll({
+    scrollRef: listRef,
+    sentinelRef: bottomRef,
+    conversationKey: `group:${groupId}`,
+    reducedMotion,
+  });
+
+  useEffect(() => {
+    notifyAppended(messages.map((m) => m.id));
+  }, [messages, notifyAppended]);
+
+  /* Restore-by-identity (P2.12), same contract as the DM view:
+   * {anchorMessageId, offsetPx, pinned} in localStorage per group. */
+  const [restoringScroll, setRestoringScroll] = useState(false);
+  const pendingSnapRef = useRef<ScrollSnapshot | null>(null);
+  const prevScrollKeyRef = useRef<string | null>(null);
+  const saveRafRef = useRef<number | null>(null);
+
+  const saveScrollSnapshot = useCallback((key: string | null) => {
+    const el = listRef.current;
+    if (!el || !key) return;
+    let snap: ScrollSnapshot;
+    if (isPinnedDistance(distanceFromBottom(el))) {
+      snap = { anchorId: null, offsetPx: 0, pinned: true };
+    } else {
+      const listRect = el.getBoundingClientRect();
+      const rows = Array.from(
+        el.querySelectorAll<HTMLElement>("[data-mid]"),
+      ).map((r) => {
+        const rect = r.getBoundingClientRect();
+        return {
+          id: r.dataset.mid ?? "",
+          top: rect.top - listRect.top,
+          bottom: rect.bottom - listRect.top,
+        };
+      });
+      const anchor = captureAnchor(rows);
+      snap = anchor
+        ? { anchorId: anchor.anchorId, offsetPx: anchor.offsetPx, pinned: false }
+        : { anchorId: null, offsetPx: 0, pinned: true };
+    }
+    try {
+      window.localStorage.setItem(
+        `boom.scrollpos.${key}`,
+        JSON.stringify(snap),
+      );
+    } catch {
+      /* storage unavailable — restore is best-effort */
+    }
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    chatOnScroll();
+    if (saveRafRef.current === null) {
+      saveRafRef.current = window.requestAnimationFrame(() => {
+        saveRafRef.current = null;
+        saveScrollSnapshot(prevScrollKeyRef.current);
+      });
+    }
+  }, [chatOnScroll, saveScrollSnapshot]);
+
+  // Apply a pending restore once the group's messages rendered.
+  useEffect(() => {
+    const snap = pendingSnapRef.current;
+    if (!snap) return;
+    const el = listRef.current;
+    if (!el) return;
+    if (snap.pinned || !snap.anchorId) {
+      pendingSnapRef.current = null;
+      setRestoringScroll(false);
+      return;
+    }
+    const row = el.querySelector<HTMLElement>(
+      `[data-mid="${CSS.escape(snap.anchorId)}"]`,
+    );
+    if (!row) return; // messages not rendered yet — a later commit retries
+    const listRect = el.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top - listRect.top;
+    el.scrollTop += anchorDelta(top, snap.offsetPx);
+    setScrollPinned(false);
+    pendingSnapRef.current = null;
+    setRestoringScroll(false);
+  }, [messages, groupId, setScrollPinned]);
+
+  // Group-turn clock for the aggregation line (P2.4): ticks while a
+  // turn runs so the "≥3 bots · >10s" line can appear on time.
+  const groupTurnStartRef = useRef(0);
+  const [groupTurnNow, setGroupTurnNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!sending) return;
+    const iv = window.setInterval(() => setGroupTurnNow(Date.now()), 500);
+    return () => window.clearInterval(iv);
+  }, [sending]);
+  // Set when the user pressed Stop: the resolve path then preserves
+  // the bots' partial streams as stamped messages (P2.3).
+  const stopRequestedRef = useRef(false);
+  // Generation guard (A4-H2): bumped on every group switch; load()
+  // and send() capture it at start and drop their late completions
+  // when it has moved on, instead of appending the old group's
+  // replies into the new group's transcript.
+  const groupGenRef = useRef(0);
 
   const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
   const load = useCallback(async () => {
+    // A4-H2: capture the generation — if the user switches groups
+    // while this load is in flight, its results belong to the old
+    // group and must not land (nor clear the new load's spinner).
+    const gen = groupGenRef.current;
     setLoading(true);
     setError(null);
     try {
       const [detail, refs] = await Promise.all([apiGetGroupDetail(groupId), getBotsRef()]);
+      if (gen !== groupGenRef.current) return;
       setGroup(detail.group);
       setMessages(detail.messages);
       setBots(refs);
     } catch (err) {
+      if (gen !== groupGenRef.current) return;
       setError(err instanceof Error ? err.message : t("group.loadFailed"));
     } finally {
-      setLoading(false);
+      if (gen === groupGenRef.current) setLoading(false);
     }
   }, [groupId, t]);
 
   useEffect(() => {
+    // A4-H2: a new group generation begins — in-flight load()/send()
+    // completions from the previous group are now stale.
+    groupGenRef.current += 1;
+    // A4-H2/A4-H4: reset ALL per-group turn + composer state. The old
+    // code reset only messages/input, so a thread view, a reply
+    // quote, staged images, a send error or a live stream from group
+    // A leaked into group B (blank transcript, cross-group sends).
+    setSending(false);
+    setStreamBots([]);
+    setReplyingNames([]);
+    setReplyTo(null);
+    setThreadRootId(null);
+    setAttachments([]);
+    setSendError(null);
+    setBrowserBotId(null);
+    setMention(null);
+    // Scroll restore (P2.12): stash the outgoing group's position
+    // (DOM still shows it), arm the incoming group's saved position.
+    saveScrollSnapshot(prevScrollKeyRef.current);
+    prevScrollKeyRef.current = `group:${groupId}`;
+    let snap: ScrollSnapshot | null = null;
+    try {
+      const raw = window.localStorage.getItem(
+        `boom.scrollpos.group:${groupId}`,
+      );
+      if (raw) snap = JSON.parse(raw) as ScrollSnapshot;
+    } catch {
+      /* a corrupt snapshot just means "open at the bottom" */
+    }
+    pendingSnapRef.current = snap && !snap.pinned ? snap : null;
+    setRestoringScroll(pendingSnapRef.current !== null);
     setMessages([]);
     setGroup(null);
     setError(null);
@@ -281,26 +446,21 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     setFromBotId("");
     setMembersOpen(typeof window !== "undefined" && window.innerWidth >= 1180);
     void load();
+    // saveScrollSnapshot is a stable useCallback declared with the
+    // scroll wiring above; listed deps stay as the original effect's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupId, load]);
 
-  const handleScroll = useCallback(() => {
-    const el = listRef.current;
-    if (!el) return;
-    nearBottomRef.current =
-      el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
-  }, []);
-
-  // Follow new messages only when already near the bottom.
+  // Follow growth only while pinned (the machine owns the position;
+  // a detached reader is never yanked — P2.1).
   useEffect(() => {
-    if (nearBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, sending]);
+    followIfPinned();
+  }, [messages.length, sending, followIfPinned]);
 
   // While bots stream, their bubbles grow in place — pin instantly.
   useEffect(() => {
-    if (streamBots.length > 0 && nearBottomRef.current && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
-    }
-  }, [streamBots]);
+    if (streamBots.length > 0) followIfPinned();
+  }, [streamBots, followIfPinned]);
 
   const autoresize = useCallback((el: HTMLTextAreaElement) => {
     el.style.height = "auto";
@@ -393,6 +553,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       return;
     }
     setSending(true);
+    // A4-H2: capture the group generation — if the user switches
+    // groups mid-turn, this turn's stream events and settle appends
+    // are dropped instead of landing in the new group's transcript.
+    const gen = groupGenRef.current;
+    groupTurnStartRef.current = Date.now();
+    stopRequestedRef.current = false;
     setSentPulse(true);
     window.setTimeout(() => setSentPulse(false), 320);
     setMention(null);
@@ -420,6 +586,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         sentAttachments.length > 0 ? sentAttachments.map((a) => a.dataUrl) : undefined,
     };
     setMessages((prev) => [...prev, userEntry]);
+    // Sending force-pins (P2.1).
+    forcePinOnSend();
     setAttachments([]);
     clearDraft();
     setReplyTo(null);
@@ -432,6 +600,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     let streamRaf: number | null = null;
     const flushStreams = () => {
       streamRaf = null;
+      if (gen !== groupGenRef.current) return; // A4-H2: stale turn
       setStreamBots(
         [...buffers.entries()].map(([bot_id, b]) => ({ bot_id, ...b })),
       );
@@ -453,6 +622,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       return b;
     };
     const onStatus = (st: GroupStreamStatus) => {
+      // A4-H2: stale turn (group switched mid-flight) — no handoff
+      // entries, no stream bubbles in the new group.
+      if (gen !== groupGenRef.current) return;
       if (st.phase === "handoff") {
         // A bot visibly handed work to a teammate.
         setMessages((prev) => [
@@ -519,6 +691,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           : undefined,
         sendReplyToId,
       );
+      // A4-H2: the group switched mid-turn — these replies belong to
+      // the old group (they are persisted there); drop every append.
+      if (gen !== groupGenRef.current) return;
       if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
       setStreamBots([]);
       // Snapshot each bot's live stream buffer into its persisted-shape
@@ -588,17 +763,98 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         reactions: [],
         dm_id: d.id,
       }));
-      setMessages((prev) => [...prev, ...replyEntries, ...dmEntries]);
+      // P2.3: when the user stopped the turn, a bot whose partial
+      // stream never became a settled reply (the backend filters
+      // cancelled entries out of the result) keeps its text —
+      // stamped incomplete instead of vanishing.
+      const stoppedEntries: GroupMessage[] = [];
+      if (stopRequestedRef.current) {
+        const settledIds = new Set(replyEntries.map((e) => e.bot_id));
+        for (const [botId, buf] of buffers) {
+          if (settledIds.has(botId)) continue;
+          const text = [buf.narration, buf.text]
+            .filter((s) => s.trim())
+            .join("\n\n");
+          if (!text.trim()) continue;
+          stoppedEntries.push({
+            id: uid(),
+            bot_id: botId,
+            bot_name: buf.bot_name,
+            text,
+            created_at: new Date().toISOString(),
+            reactions: [],
+            ...streamSnapshot(botId),
+            stopped: true,
+          });
+        }
+      }
+      setMessages((prev) => [
+        ...prev,
+        ...replyEntries,
+        ...dmEntries,
+        ...stoppedEntries,
+      ]);
       onChanged?.();
+      // A4-H3: the entries above carry fabricated local ids (the
+      // message endpoint's reply JSON has no id — the backend's
+      // persist_reply discards the persisted row), but reactions and
+      // threading are keyed by the SERVER id. Reconcile against a
+      // fresh detail fetch: this turn's tail adopts the server's
+      // ids, so reactions work and replies join their thread without
+      // waiting for a reload. Best-effort — on failure the local ids
+      // stay until the next full load.
+      void (async () => {
+        try {
+          const detail = await apiGetGroupDetail(groupId);
+          if (gen !== groupGenRef.current) return;
+          setMessages((prev) => {
+            const start = prev.findIndex((m) => m.id === userEntry.id);
+            if (start < 0) return prev;
+            return adoptServerIds(prev, detail.messages, start);
+          });
+        } catch {
+          /* fabricated ids remain until the next load() */
+        }
+      })();
     } catch (err) {
       if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
-      setStreamBots([]);
-      setSendError(err instanceof Error ? err.message : t("group.sendFailed"));
+      // A4-H2: a stale turn's failure must not stamp the new group.
+      if (gen === groupGenRef.current) {
+        setStreamBots([]);
+        // P2.3: an error mid-stream preserves whatever the bots had
+        // already streamed, stamped as interrupted (the text is the
+        // essential part; plan/thought snapshots are a settle-path
+        // nicety that does not apply here).
+        const partialEntries: GroupMessage[] = [];
+        for (const [botId, buf] of buffers) {
+          const text = [buf.narration, buf.text]
+            .filter((s) => s.trim())
+            .join("\n\n");
+          if (!text.trim()) continue;
+          partialEntries.push({
+            id: uid(),
+            bot_id: botId,
+            bot_name: buf.bot_name,
+            text,
+            created_at: new Date().toISOString(),
+            reactions: [],
+            stopped: true,
+          });
+        }
+        if (partialEntries.length > 0) {
+          setMessages((prev) => [...prev, ...partialEntries]);
+        }
+        setSendError(err instanceof Error ? err.message : t("group.sendFailed"));
+      }
     } finally {
-      setSending(false);
-      setReplyingNames([]);
+      // A4-H2: when the turn went stale, the switch effect already
+      // reset the new group's turn state — don't clobber it.
+      if (gen === groupGenRef.current) {
+        setSending(false);
+        setReplyingNames([]);
+      }
     }
-  }, [input, sending, groupId, fromBotId, botById, members, replyTo, threadRootId, autoresize, onChanged, t, clearDraft, attachments]);
+  }, [input, sending, groupId, fromBotId, botById, members, replyTo, threadRootId, autoresize, onChanged, t, clearDraft, attachments, forcePinOnSend]);
 
   // `/` global shortcut → focus the composer (via boom:focus-composer).
   useEffect(() => {
@@ -945,7 +1201,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       <div className="group-workspace">
         <div className="group-conversation">
       {/* Messages. */}
-      <div className="chat-messages tc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")}>
+      <div className="chat-scroll-anchor">
+      <div className="chat-messages tc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")} style={restoringScroll ? { visibility: "hidden" } : undefined}>
         {threadRootId && (
           <div className="tc-thread-bar">
             <button
@@ -1017,7 +1274,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           // survived, the marker the card parses is rebuilt from it.
           if (m.bot_id === "__dm__" || m.dm_id) {
             return (
-              <div key={m.id} className="msg-row">
+              <div key={m.id} data-mid={m.id} className="msg-row">
+                {m.id === firstUnreadId && (
+                  <div className="chat-unread-divider" role="separator">
+                    {t("chat.unreadDivider")}
+                  </div>
+                )}
                 <DmHandoffCard
                   groupId={groupId}
                   message={
@@ -1034,7 +1296,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           // header, no reply/reaction toolbar (streamfe-design §3.2).
           if (m.bot_id === "system") {
             return (
-              <div key={m.id} className="msg-row">
+              <div key={m.id} data-mid={m.id} className="msg-row">
+                {m.id === firstUnreadId && (
+                  <div className="chat-unread-divider" role="separator">
+                    {t("chat.unreadDivider")}
+                  </div>
+                )}
                 <div className="tc-msg tc-msg--system" role="note">
                   <div className="tc-msg-body">
                     <GroupMessageBody text={m.text} members={members} markdown />
@@ -1049,7 +1316,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           const fullTs = formatFullTime(m.created_at);
           const targetName = isYou ? t("group.you") : m.bot_name;
           return (
-            <div key={m.id} className={`msg-row${isYou ? " msg-row--you" : ""}`}>
+            <div key={m.id} data-mid={m.id} className={`msg-row${isYou ? " msg-row--you" : ""}`}>
+              {m.id === firstUnreadId && (
+                <div className="chat-unread-divider" role="separator">
+                  {t("chat.unreadDivider")}
+                </div>
+              )}
               {/* Hover actions: reply + quick reactions (Grok style). */}
               <div className="msg-actions" role="toolbar" aria-label={t("group.messageActions")}>
                 <button
@@ -1133,6 +1405,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                       </button>
                     )}
                     <GroupMessageBody text={m.text} members={members} markdown={!isYou} />
+                    {m.stopped && (
+                      <div className="tc-incomplete">
+                        {t("chat.stoppedIncomplete")}
+                      </div>
+                    )}
                     {m.images && m.images.length > 0 && (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {m.images.map((src, i) => (
@@ -1298,12 +1575,47 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
         <div ref={bottomRef} aria-hidden="true" />
       </div>
+      {!scrollPinned && (
+        <button
+          type="button"
+          className="chat-jump-btn"
+          onClick={jumpToLatest}
+          aria-label={
+            unreadCount > 0
+              ? `${t("chat.jumpToLatest")} — ${t("chat.newMessagesAria", { count: unreadCount })}`
+              : t("chat.jumpToLatest")
+          }
+          title={t("chat.jumpToLatest")}
+        >
+          <ChevronDown size={16} aria-hidden="true" />
+          {unreadCount > 0 && (
+            <span className="chat-jump-badge" aria-hidden="true">
+              {badgeLabel(unreadCount)}
+            </span>
+          )}
+        </button>
+      )}
+      </div>
 
       {sendError && (
         <div className="mx-4 mb-2 rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]" role="alert">
           {sendError}
         </div>
       )}
+
+      {/* Aggregation line (P2.4): with ≥3 bots working past 10s, a
+          single group-level line beats N per-bot status whispers. */}
+      {sending &&
+        streamBots.length >= 3 &&
+        streamBots.some((b) => !b.done) &&
+        groupTurnNow - groupTurnStartRef.current > 10000 && (
+          <div className="group-working-line" role="status">
+            {t("group.botsWorkingLine", {
+              working: streamBots.filter((b) => !b.done).length,
+              done: streamBots.filter((b) => b.done).length,
+            })}
+          </div>
+        )}
 
       {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
 
@@ -1438,7 +1750,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           <button
             type="button"
             className="tc-send tc-stop"
-            onClick={() => void cancelTurn({ group_id: groupId })}
+            onClick={() => {
+              stopRequestedRef.current = true;
+              void cancelTurn({ group_id: groupId });
+            }}
             aria-label={t("chat.stop")}
             title={t("chat.stop")}
           >

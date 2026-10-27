@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  adoptServerIds,
   findMentions,
   parseGroup,
   parseGroupMessage,
@@ -10,7 +11,7 @@ import {
   reconcilePreviews,
   sameGroupValue,
 } from "./botGroups";
-import type { BotGroup, BotRef } from "./botGroups";
+import type { BotGroup, BotRef, GroupMessage } from "./botGroups";
 
 /**
  * Tests for lib/botGroups parseGroup + parseGroupMessage + findMentions.
@@ -899,5 +900,92 @@ describe("lib/botGroups reconcile (F7)", () => {
     const out2 = reconcilePreviews({ g1: pv1 }, { g1: pv1New });
     expect(out2.g1).toBe(pv1New);
     expect(reconcilePreviews({ g1: pv1 }, {})).toEqual({});
+  });
+});
+
+describe("lib/botGroups adoptServerIds (A4-H3 reconcile)", () => {
+  const msg = (over: Partial<GroupMessage>): GroupMessage => ({
+    id: "local",
+    bot_id: "bot1",
+    bot_name: "Bot One",
+    text: "hello",
+    created_at: "2026-01-01T00:00:00.000Z",
+    reactions: [],
+    ...over,
+  });
+
+  it("swaps server identity into the turn tail, in order", () => {
+    const local = [
+      msg({ id: "old-1", text: "earlier" }),
+      msg({ id: "tmp-user", bot_id: "", bot_name: "You", text: "question" }),
+      msg({ id: "tmp-reply", text: "answer" }),
+    ];
+    const server = [
+      msg({ id: "srv-0", text: "earlier" }),
+      msg({ id: "srv-1", bot_id: "", text: "question" }),
+      msg({
+        id: "srv-2",
+        text: "answer",
+        reply_to_id: "srv-1",
+        reactions: [{ emoji: "👍", count: 1, reacted: false }],
+      }),
+    ];
+    const out = adoptServerIds(local, server, 1);
+    expect(out[0].id).toBe("old-1"); // before the tail: untouched
+    expect(out[1].id).toBe("srv-1");
+    expect(out[2].id).toBe("srv-2");
+    expect(out[2].reply_to_id).toBe("srv-1");
+    expect(out[2].reactions).toHaveLength(1);
+  });
+
+  it("matches handoff cards by dm_id even when the text differs", () => {
+    const local = [
+      msg({ id: "tmp-dm", bot_id: "__dm__", dm_id: "dm42", text: "[dm:dm42] rebuilt" }),
+    ];
+    const server = [
+      msg({ id: "srv-dm", bot_id: "__dm__", dm_id: "dm42", text: "[dm:dm42] persisted form" }),
+    ];
+    const out = adoptServerIds(local, server, 0);
+    expect(out[0].id).toBe("srv-dm");
+    // The local (live) text is kept; only the identity is adopted.
+    expect(out[0].text).toBe("[dm:dm42] rebuilt");
+  });
+
+  it("never adopts an id for client-only stopped partials", () => {
+    const local = [msg({ id: "tmp-stop", text: "partial…", stopped: true })];
+    const server = [msg({ id: "srv-x", text: "partial…" })];
+    const out = adoptServerIds(local, server, 0);
+    expect(out[0].id).toBe("tmp-stop");
+  });
+
+  it("keeps the local id when the server has no counterpart", () => {
+    const local = [msg({ id: "tmp-1", text: "not persisted" })];
+    const server = [msg({ id: "srv-1", text: "something else" })];
+    expect(adoptServerIds(local, server, 0)[0].id).toBe("tmp-1");
+  });
+
+  it("does not let an identical older server message steal the match", () => {
+    const filler = Array.from({ length: 8 }, (_, i) =>
+      msg({ id: `srv-old-${i}`, text: `filler ${i}` }),
+    );
+    const local = [
+      msg({ id: "keep", text: "anchor" }),
+      msg({ id: "tmp-dup", text: "same words" }),
+    ];
+    const server = [
+      msg({ id: "srv-dup-early", text: "same words" }),
+      ...filler,
+      msg({ id: "srv-anchor", text: "anchor" }),
+      msg({ id: "srv-dup", text: "same words" }),
+    ];
+    const out = adoptServerIds(local, server, 1);
+    expect(out[1].id).toBe("srv-dup");
+  });
+
+  it("returns the input unchanged for empty server or bad tailStart", () => {
+    const local = [msg({ id: "a" })];
+    expect(adoptServerIds(local, [], 0)).toBe(local);
+    expect(adoptServerIds(local, [msg({ id: "b" })], 5)).toBe(local);
+    expect(adoptServerIds(local, [msg({ id: "b" })], -1)).toBe(local);
   });
 });

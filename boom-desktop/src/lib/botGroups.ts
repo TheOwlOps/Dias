@@ -65,6 +65,12 @@ export interface GroupMessage {
   narration?: string;
   /** True when this is the chief's consolidated synthesis answer. */
   synthesis?: boolean;
+  /**
+   * Client-only (P2.3): this entry is the preserved partial text of
+   * a bot whose turn was stopped/errored mid-stream — rendered with
+   * an explicit "stopped — incomplete" stamp. Never persisted.
+   */
+  stopped?: boolean;
   /** DM conversation id, present only on DM-handoff messages. */
   dm_id?: string;
   /** The message this one replies to (threading), when threaded. */
@@ -396,6 +402,59 @@ export interface GroupStreamStatus {
 }
 
 /** The full outcome of a group message (streaming or plain). */
+/**
+ * A4-H3 reconcile: entries appended by a live turn carry fabricated
+ * local ids — the message endpoint's reply JSON has no id (the
+ * backend's `persist_reply` discards the persisted row it created),
+ * but reactions and threading are keyed by the SERVER id. After a
+ * turn settles, the caller refetches the group detail and this
+ * helper swaps the server identity into the turn's tail: entries
+ * from index `tailStart` are matched, in order, against the server
+ * list on (bot_id, text) — or on `dm_id` for handoff cards, whose
+ * local text is a rebuilt marker — and adopt the server's `id`,
+ * `reply_to_id`, `created_at` and `reactions`. Client-only entries
+ * (`stopped` partials) have no server counterpart and are skipped;
+ * unmatched entries keep their local id until the next full load.
+ * The server scan starts near the tail so an identical older message
+ * cannot steal the match.
+ */
+export function adoptServerIds(
+  local: GroupMessage[],
+  server: GroupMessage[],
+  tailStart: number,
+): GroupMessage[] {
+  if (tailStart < 0 || tailStart >= local.length || server.length === 0) {
+    return local;
+  }
+  const out = [...local];
+  let cursor = Math.max(
+    0,
+    server.length - (local.length - tailStart) - 4,
+  );
+  for (let i = tailStart; i < out.length; i++) {
+    const entry = out[i];
+    if (entry.stopped) continue;
+    for (let j = cursor; j < server.length; j++) {
+      const s = server[j];
+      const match = entry.dm_id
+        ? s.dm_id === entry.dm_id
+        : s.bot_id === entry.bot_id && s.text === entry.text;
+      if (match) {
+        out[i] = {
+          ...entry,
+          id: s.id,
+          reply_to_id: s.reply_to_id ?? entry.reply_to_id,
+          created_at: s.created_at || entry.created_at,
+          reactions: s.reactions,
+        };
+        cursor = j + 1;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 export interface GroupMessageResult {
   replies: GroupReply[];
   /** The chief's consolidated final answer (chief flow only). */

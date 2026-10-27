@@ -16,6 +16,7 @@ import {
   Type,
   Volume2,
   Wand2,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -32,6 +33,11 @@ import { useLanguage, LOCALES, type Locale } from "../lib/language";
 import { useManualUpdateCheck } from "./UpdateChecker";
 import { getAppVersion } from "../lib/appVersion";
 import { getDataDir } from "../lib/api";
+import {
+  getReduceMotionSetting,
+  setReduceMotionSetting,
+  type ReduceMotionSetting,
+} from "../lib/usePrefersReducedMotion";
 import { SETUP_COMPLETE_KEY } from "../hooks/useSetupWizard";
 import packageJson from "../../package.json";
 
@@ -492,6 +498,15 @@ export default function SettingsPage({ section: controlledSection }: { section?:
     isBoolean,
   );
   const [sound, setSound] = useStoredSetting(LS_SOUND, true, isBoolean);
+  // Reduce motion (P2.8): persisted + broadcast by the shared lib so
+  // the chat views' JS motion (reveal ticks, programmatic scroll)
+  // follows the same signal as the CSS media query.
+  const [reduceMotion, setReduceMotionState] =
+    useState<ReduceMotionSetting>(getReduceMotionSetting);
+  const setReduceMotion = (v: ReduceMotionSetting) => {
+    setReduceMotionState(v);
+    setReduceMotionSetting(v);
+  };
 
   // Current app version resolved once: Tauri native metadata in the
   // desktop shell, otherwise the build-time / package.json fallback.
@@ -594,6 +609,25 @@ export default function SettingsPage({ section: controlledSection }: { section?:
                     }))}
                     value={fontSize}
                     onChange={setFontSize}
+                  />
+                }
+              />
+              <SettingRow
+                icon={<Zap size={16} />}
+                label={t("appearance.reduceMotion")}
+                description={t("appearance.reduceMotionDesc")}
+                control={
+                  <SegmentedControl
+                    ariaLabel={t("appearance.reduceMotion")}
+                    options={[
+                      { value: "auto", label: t("appearance.auto") },
+                      { value: "on", label: t("appearance.on") },
+                      { value: "off", label: t("appearance.off") },
+                    ]}
+                    value={reduceMotion}
+                    onChange={(v) =>
+                      setReduceMotion(v as ReduceMotionSetting)
+                    }
                   />
                 }
               />

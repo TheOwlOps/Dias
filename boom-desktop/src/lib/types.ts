@@ -167,6 +167,23 @@ export interface ChatMessage {
   plan?: PlanStep[];
   /** Data URLs of images shown with this message. */
   images?: string[];
+  /**
+   * Client-only (P2.3): the turn that produced this reply ended
+   * early — "stopped" by the user or "error" mid-stream — so the
+   * text is a PARTIAL answer and renders with an explicit stamp,
+   * never as a normal completed reply. Not a wire field: history
+   * reloads don't carry it (the backend drops cancelled partials).
+   */
+  incomplete?: "stopped" | "error";
+  /**
+   * Client-only (P2.10): earlier texts of this reply kept by
+   * Regenerate, oldest first; `text` always equals
+   * `versions[versionIdx]`. Session-local — the backend has no
+   * message-version model, so a reload keeps only the latest reply.
+   */
+  versions?: string[];
+  /** Client-only: index into `versions` of the displayed text. */
+  versionIdx?: number;
 }
 
 /**
