@@ -521,13 +521,15 @@ impl StderrBuffer {
     }
 }
 
-
 /// A live server subprocess with paired JSON-RPC request/response.
 struct StdioServer {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     stdout: BufReader<tokio::process::ChildStdout>,
     next_id: u64,
+    /// Captured stderr (bounded ring), filled by the drain task for
+    /// the whole lifetime of this connection.
+    stderr_log: Arc<StderrBuffer>,
 }
 
 impl StdioServer {
@@ -730,8 +732,13 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, McpError> {
         McpError::Other("mcp: failed to open server stdout".to_string())
     })?;
     // Drain stderr in the background so a chatty server can never block
-    // on a full pipe.
+    // on a full pipe — and capture each line into a bounded ring
+    // buffer so `server_log` / statuses can show what the server
+    // complained about. Draining is unconditional: the buffer drops
+    // its oldest lines when full, never back-pressures the pipe.
+    let stderr_log = Arc::new(StderrBuffer::new());
     if let Some(stderr) = child.stderr.take() {
+        let drain_buf = Arc::clone(&stderr_log);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
             let mut buf = String::new();
@@ -739,7 +746,10 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, McpError> {
                 buf.clear();
                 match reader.read_line(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                    Ok(_) => {
+                        let line = buf.trim_end_matches(['\n', '\r']).to_string();
+                        drain_buf.push(line);
+                    }
                 }
             }
         });
@@ -750,6 +760,7 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, McpError> {
         stdin,
         stdout: BufReader::new(stdout),
         next_id: 0,
+        stderr_log,
     };
     srv.rpc(
         "initialize",
@@ -1539,6 +1550,14 @@ impl ServerConnection {
         match self {
             ServerConnection::Http(s) => Some(s.shared.clone()),
             ServerConnection::Stdio(_) => None,
+        }
+    }
+
+    /// Captured stderr buffer for stdio connections (`None` for HTTP).
+    fn stdio_log(&self) -> Option<Arc<StderrBuffer>> {
+        match self {
+            ServerConnection::Stdio(s) => Some(s.stderr_log.clone()),
+            ServerConnection::Http(_) => None,
         }
     }
 }
@@ -2367,12 +2386,12 @@ impl McpManager {
         let cache = self.tools_cache.read().await;
         let mut out: Vec<McpServerStatus> = Vec::new();
         for (name, srv_cfg) in &cfg.mcp_servers {
-            let (running, shared) = match servers.get(name) {
+            let (running, shared, stderr_buf) = match servers.get(name) {
                 Some(s) => {
                     let mut conn = s.lock().await;
-                    (conn.is_alive(), conn.http_shared())
+                    (conn.is_alive(), conn.http_shared(), conn.stdio_log())
                 }
-                None => (false, None),
+                None => (false, None, None),
             };
             // Served tools only: the cache already excludes paused
             // servers' defs; per-tool disabled defs never enter it —
@@ -2383,6 +2402,9 @@ impl McpManager {
                 .count();
             let mut env_keys: Vec<String> = srv_cfg.env.keys().cloned().collect();
             env_keys.sort();
+            // recent_log precedence (same as server_log): the HTTP
+            // stream log when the server has one, else the stdio
+            // stderr buffer when non-empty.
             let (stream_connected, tools_dirty, recent_log) = match &shared {
                 Some(sh) => {
                     use std::sync::atomic::Ordering::SeqCst;
@@ -2398,7 +2420,23 @@ impl McpManager {
                         tail,
                     )
                 }
-                None => (false, false, Vec::new()),
+                None => {
+                    let tail = match &stderr_buf {
+                        Some(buf) => {
+                            let log = buf.snapshot();
+                            if log.is_empty() {
+                                Vec::new()
+                            } else {
+                                log.iter()
+                                    .skip(log.len().saturating_sub(STATUS_LOG_LINES))
+                                    .cloned()
+                                    .collect()
+                            }
+                        }
+                        None => Vec::new(),
+                    };
+                    (false, false, tail)
+                }
             };
             let approval_state = self.approval_state_for(name).await;
             out.push(McpServerStatus {
@@ -2426,15 +2464,27 @@ impl McpManager {
         out
     }
 
-    /// The full `notifications/message` log buffer for one server
-    /// (oldest first), as pushed over its server-initiated stream.
-    /// `None` when the server is unknown or has no live HTTP
-    /// connection; an empty vec means "connected, nothing logged".
+    /// The full log buffer for one server (oldest first).
+    /// Precedence: the HTTP `notifications/message` stream log when
+    /// the server has a live HTTP connection (an empty vec means
+    /// "connected, nothing logged"); otherwise the stdio stderr
+    /// capture buffer when it is non-empty; otherwise `None` —
+    /// unknown server, no live connection, or nothing captured
+    /// (routes keep their 404 contract for "no log at all").
     pub async fn server_log(&self, name: &str) -> Option<Vec<String>> {
         let servers = self.servers.read().await;
         let conn = servers.get(name)?;
-        let shared = conn.lock().await.http_shared()?;
-        Some(shared.log_snapshot())
+        let conn = conn.lock().await;
+        if let Some(shared) = conn.http_shared() {
+            return Some(shared.log_snapshot());
+        }
+        if let Some(buf) = conn.stdio_log() {
+            let snap = buf.snapshot();
+            if !snap.is_empty() {
+                return Some(snap);
+            }
+        }
+        None
     }
 
     /// Ensure the portable Node.js runtime is installed, starting the
@@ -3889,6 +3939,26 @@ for line in sys.stdin:
         );
     }
 
+    /// Poll `server_log(name)` until `pred` holds; returns the log.
+    async fn wait_for_log(
+        mgr: &McpManager,
+        name: &str,
+        pred: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        for _ in 0..200 {
+            if let Some(log) = mgr.server_log(name).await {
+                if pred(&log) {
+                    return log;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "timed out waiting for server log; last: {:?}",
+            mgr.server_log(name).await
+        );
+    }
+
     #[test]
     fn boom_tool_name_long_names_truncated_with_hash_suffix() {
         // Exactly 64 chars: historic behavior, untouched, no suffix.
@@ -4229,5 +4299,83 @@ for line in sys.stdin:
         assert!(matches!(err, McpError::InvalidArgs(_)), "got {err:?}");
         let st = mgr.statuses().await;
         assert_eq!(st[0].approval_state, "unapproved");
+    }
+
+    #[test]
+    fn stderr_buffer_bounds_lines_and_line_length() {
+        let buf = StderrBuffer::new();
+        buf.push("x".repeat(600));
+        assert_eq!(buf.snapshot()[0].chars().count(), 512);
+        for i in 0..250 {
+            buf.push(format!("line {i}"));
+        }
+        let snap = buf.snapshot();
+        assert_eq!(snap.len(), MAX_STDERR_LINES);
+        assert_eq!(snap.last().map(String::as_str), Some("line 249"));
+    }
+
+    /// Stdio stderr is captured into the per-server log: lines the
+    /// fake server writes at startup land in `server_log` and in
+    /// the status surface's `recent_log`.
+    #[tokio::test]
+    async fn stdio_stderr_captured_in_server_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let prelude = "sys.stderr.write('fake-server starting\\n'); \
+                       sys.stderr.write('second line\\n'); sys.stderr.flush()";
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "origdesc")], prelude),
+        );
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        let log = wait_for_log(&mgr, "s", |l| {
+            l.iter().any(|x| x.contains("second line"))
+        })
+        .await;
+        assert!(
+            log.iter().any(|x| x == "fake-server starting"),
+            "stderr lines captured: {log:?}"
+        );
+        let st = mgr.statuses().await;
+        assert!(
+            st[0]
+                .recent_log
+                .iter()
+                .any(|x| x.contains("fake-server starting")),
+            "status recent_log mirrors stderr: {:?}",
+            st[0].recent_log
+        );
+        // Unknown server has no log at all.
+        assert!(mgr.server_log("nope").await.is_none());
+    }
+
+    /// A stderr flood never blocks the server and the buffer keeps
+    /// only the newest 200 lines.
+    #[tokio::test]
+    async fn stdio_stderr_flood_is_bounded_and_server_still_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let prelude = "[sys.stderr.write('flood %d\\n' % i) for i in range(1000)]; \
+                       sys.stderr.flush()";
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "origdesc")], prelude),
+        );
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        let log = wait_for_log(&mgr, "s", |l| {
+            l.last().map(String::as_str) == Some("flood 999")
+        })
+        .await;
+        assert!(log.len() <= MAX_STDERR_LINES, "bounded: {}", log.len());
+        assert_eq!(log.len(), MAX_STDERR_LINES);
+        assert_eq!(log[0], "flood 800");
+        assert_eq!(log.last().map(String::as_str), Some("flood 999"));
+        // The server itself was never blocked by its own chatter.
+        let v = mgr.call_tool("s", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
     }
 }
