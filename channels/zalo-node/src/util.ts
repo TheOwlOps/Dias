@@ -552,6 +552,10 @@ export class BoundedQueue<T> {
     this.items = [];
     return out;
   }
+  /** Non-destructive copy of the current items (oldest first). */
+  snapshot(): T[] {
+    return [...this.items];
+  }
   get size(): number {
     return this.items.length;
   }

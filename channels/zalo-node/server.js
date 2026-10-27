@@ -20,6 +20,12 @@
 //   POST /action            -> {action, ...params} generic dispatcher
 //   POST /logout            -> drop the saved Zalo session
 //
+// BBP v1 surface (additive dual-stack, see src/bbp.ts + bridge.json):
+//   GET  /bbp/v1/hello          -> hello (unauthenticated, no PII)
+//   GET  /bbp/v1/events         -> SSE envelopes (replay + live)
+//   GET  /bbp/v1/events/drain   -> bare JSON array of envelopes
+//   POST /bbp/v1/actions        -> BBP actions, response envelopes
+//
 // Error bodies are {error} plus, when the failure came from Zalo, a
 // numeric `code` field carrying the original ZaloApiError code.
 //
@@ -40,10 +46,11 @@ import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadConfig, ensureDir, newInstanceId, newBridgeToken, validId, validText, parseThreadType, safePath, cloneJsonSafe, extractUidFromZaloLink, REACTIONS, MAX_BODY_BYTES, } from "./src/util.js";
+import { loadConfig, ensureDir, newInstanceId, newBridgeToken, validId, validText, parseThreadType, safePath, cloneJsonSafe, extractUidFromZaloLink, saveJson0600, REACTIONS, MAX_BODY_BYTES, } from "./src/util.js";
 import { BridgeState } from "./src/state.js";
 import { ZaloManager } from "./src/zalo.js";
 import { createActions, HttpError } from "./src/actions.js";
+import { BbpSurface } from "./src/bbp.js";
 const log = (...args) => console.log(new Date().toISOString(), "[zalo-node]", ...args);
 function errMsg(e) {
     return e instanceof Error ? e.message : String(e);
@@ -167,6 +174,11 @@ export async function startBridge(overrides = {}) {
             throw new HttpError(404, `unknown action '${name}'`);
         return action.run(params ?? {});
     };
+    // BBP v1 dual-stack surface (additive): mirrors state traffic into
+    // its own ring buffer via the BridgeState taps and serves
+    // /bbp/v1/* beside the legacy routes below.
+    const bbp = new BbpSurface({ state, zalo, runAction, config, instanceId });
+    bbp.registerTaps();
     // -- compat helpers -------------------------------------------------
     const needConnected = () => {
         if (!zalo.getApi())
@@ -363,7 +375,7 @@ export async function startBridge(overrides = {}) {
                 // data-bearing/side-effecting GET (/messages, /events,
                 // /actions, /group/members, /user-info) requires the token;
                 // unknown paths get 401 too, so route existence is not leaked.
-                if (pathname !== "/status" && pathname !== "/qr" && !tokenOk(req)) {
+                if (pathname !== "/status" && pathname !== "/qr" && pathname !== "/bbp/v1/hello" && !tokenOk(req)) {
                     errJson(res, "unauthorized: missing or invalid X-Bridge-Token", 401);
                     return;
                 }
@@ -460,6 +472,47 @@ export async function startBridge(overrides = {}) {
                     json(res, cloneJsonSafe(info));
                     return;
                 }
+                // -- BBP v1 (additive dual-stack; token gate already applied
+                // above, with /bbp/v1/hello exempted alongside /status + /qr)
+                if (pathname === "/bbp/v1/hello") {
+                    json(res, bbp.hello());
+                    return;
+                }
+                if (pathname === "/bbp/v1/events") {
+                    res.writeHead(200, {
+                        "Content-Type": "text/event-stream",
+                        "Cache-Control": "no-cache",
+                        Connection: "keep-alive",
+                    });
+                    for (const env of bbp.drain()) {
+                        res.write(`data: ${JSON.stringify(env)}\n\n`);
+                    }
+                    // BBP-only client set — the legacy state.sseClients fan-out
+                    // is deliberately untouched.
+                    bbp.sseClients.add(res);
+                    const hb = setInterval(() => {
+                        try {
+                            res.write(`data: ${JSON.stringify(bbp.heartbeatEnvelope())}\n\n`);
+                        }
+                        catch {
+                            clearInterval(hb);
+                        }
+                    }, 15_000);
+                    req.on("close", () => {
+                        clearInterval(hb);
+                        bbp.sseClients.delete(res);
+                    });
+                    return;
+                }
+                if (pathname === "/bbp/v1/events/drain") {
+                    // Bare JSON array of envelopes (Vec<EventEnvelope>).
+                    json(res, bbp.drain(url.searchParams.get("after")));
+                    return;
+                }
+                if (pathname.startsWith("/bbp/v1/")) {
+                    errJson(res, "not found", 404);
+                    return;
+                }
                 errJson(res, "not found", 404);
                 return;
             }
@@ -494,6 +547,12 @@ export async function startBridge(overrides = {}) {
                 if (pathname === "/logout") {
                     await zalo.logout();
                     json(res, { ok: true });
+                    return;
+                }
+                if (pathname === "/bbp/v1/actions") {
+                    // handleAction always resolves to a response envelope;
+                    // every well-formed actions call answers HTTP 200.
+                    json(res, await bbp.handleAction(body), 200);
                     return;
                 }
                 const handler = compatPost[pathname];
@@ -537,13 +596,27 @@ export async function startBridge(overrides = {}) {
     // The launcher captures exactly this line from stdout.
     console.log(`BOOM_ZALO_BRIDGE_TOKEN=${bridgeToken}`);
     log(`Zalo Node bridge listening on http://127.0.0.1:${actualPort}`);
+    // BBP endpoint file (design §9.2 mechanism 2): lets a supervisor
+    // that did not spawn this process — including an ADOPTED bridge —
+    // learn the port, instance and per-boot token from the state dir.
+    // Additive new file; a failure here is logged, never fatal.
+    try {
+        saveJson0600(path.join(config.stateDir, "bbp-endpoint.json"), {
+            port: actualPort,
+            instance_id: instanceId,
+            token: bridgeToken,
+        });
+    }
+    catch (e) {
+        log("could not write bbp endpoint file:", errMsg(e));
+    }
     if (config.autologin) {
         zalo.start().catch((e) => {
             log("login flow failed:", errMsg(e));
             state.setStatus("error", `login failed: ${errMsg(e).slice(0, 200)}`);
         });
     }
-    return { server, state, zalo, actions, config, instanceId, bridgeToken, port: actualPort };
+    return { server, state, zalo, actions, config, instanceId, bridgeToken, port: actualPort, bbp };
 }
 // Auto-start only when run as the main entry: either directly
 // (`node server.js`) or as a Node SEA single executable (the shipped

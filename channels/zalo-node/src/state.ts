@@ -98,6 +98,13 @@ export class BridgeState {
   events: BoundedQueue<BridgeEvent>;
   sseClients: Set<ServerResponse>;
   access: AccessLists;
+  // BBP v1 taps (additive, optional): when set by server.ts, they are
+  // invoked at the end of pushMessage/pushEvent/setStatus so the BBP
+  // surface can mirror traffic into its own ring buffer. Unset (the
+  // default) means zero behaviour change for legacy consumers.
+  bbpMessageTap: ((msg: BridgeMessage) => void) | null;
+  bbpEventTap: ((ev: BridgeEvent) => void) | null;
+  bbpStatusTap: ((status: BridgeStatus, error: string | null) => void) | null;
 
   constructor(config: BridgeConfig) {
     this.config = config;
@@ -111,11 +118,21 @@ export class BridgeState {
     this.events = new BoundedQueue(EVENT_QUEUE_CAP);
     this.sseClients = new Set();
     this.access = this.#loadAccess();
+    this.bbpMessageTap = null;
+    this.bbpEventTap = null;
+    this.bbpStatusTap = null;
   }
 
   setStatus(status: BridgeStatus, error: string | null = null): void {
     this.status = status;
     this.error = error;
+    if (this.bbpStatusTap) {
+      try {
+        this.bbpStatusTap(status, error);
+      } catch {
+        // a BBP tap must never break the legacy state path
+      }
+    }
   }
 
   setQr(pngBuffer: Buffer): void {
@@ -143,6 +160,15 @@ export class BridgeState {
       author_id: msg.author_id,
       ts: msg.ts,
     });
+    // Only access-allowed messages reach this point (pushMessage is
+    // the gate), so the BBP message tap sees exactly the allowed set.
+    if (this.bbpMessageTap) {
+      try {
+        this.bbpMessageTap(msg);
+      } catch {
+        // a BBP tap must never break the legacy message path
+      }
+    }
   }
 
   pushEvent(ev: BridgeEvent): void {
@@ -153,6 +179,13 @@ export class BridgeState {
         res.write(line);
       } catch {
         this.sseClients.delete(res);
+      }
+    }
+    if (this.bbpEventTap) {
+      try {
+        this.bbpEventTap(ev);
+      } catch {
+        // a BBP tap must never break the legacy event path
       }
     }
   }

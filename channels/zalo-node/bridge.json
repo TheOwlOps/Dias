@@ -1,0 +1,123 @@
+{
+  "manifest_version": 1,
+  "id": "zalo-personal",
+  "display_name": "Zalo Personal",
+  "kind": "bridge",
+  "version": "0.1.0",
+  "protocol_versions": [
+    1
+  ],
+  "world": "personal",
+  "unofficial": true,
+  "runtime": {
+    "kind": "sea-binary",
+    "asset": "zalo-node-bridge",
+    "entry": null
+  },
+  "transport": {
+    "type": "http",
+    "bind": "127.0.0.1",
+    "default_port": 17890
+  },
+  "state_dir": "zalo_personal",
+  "config_schema": {
+    "type": "object",
+    "properties": {}
+  },
+  "secrets": [
+    {
+      "key": "bridge_token",
+      "storage": "per-boot",
+      "required": true
+    }
+  ],
+  "capabilities": {
+    "direct_messages": true,
+    "groups": true,
+    "threads": false,
+    "max_text_len": 4000,
+    "segments": {
+      "text": "native",
+      "mention": "native",
+      "reply": "native",
+      "image": "native",
+      "voice": "native",
+      "video": "native",
+      "file": "native",
+      "sticker": "native",
+      "location": "unsupported",
+      "contact": "unsupported",
+      "link": "native",
+      "face": "unsupported",
+      "poke": "unsupported",
+      "forward": "unsupported"
+    },
+    "edit": "unsupported",
+    "delete_for_everyone": "native",
+    "reactions": {
+      "fixed": [
+        "❤️",
+        "👍",
+        "😂",
+        "😆",
+        "😮",
+        "😭",
+        "😡",
+        "💩",
+        "🌹",
+        "💔",
+        "👎",
+        "😍",
+        "🤔",
+        "😉"
+      ]
+    },
+    "typing": true,
+    "presence": true,
+    "receipt_delivered": true,
+    "receipt_read": true,
+    "reply_window": null,
+    "media_max_bytes": null,
+    "history_backfill": "degraded",
+    "multi_account": false,
+    "pacing": null
+  },
+  "login_flows": [
+    {
+      "id": "qr",
+      "label_i18n": "loginFlow.qrTitle",
+      "steps": [
+        "display_and_wait:qr_png"
+      ]
+    }
+  ],
+  "actions": [
+    "message.send",
+    "message.react",
+    "message.delete",
+    "typing.start",
+    "conversation.get",
+    "conversation.members",
+    "user.get",
+    "account.status",
+    "account.logout"
+  ],
+  "events": [
+    "message.created",
+    "message.deleted",
+    "reaction.added",
+    "typing",
+    "receipt.delivered",
+    "receipt.read",
+    "friend.request",
+    "friend.accepted",
+    "member.joined",
+    "member.left",
+    "member.added",
+    "member.removed",
+    "conversation.renamed",
+    "login.state_changed",
+    "meta.heartbeat",
+    "meta.error"
+  ]
+}

@@ -107,6 +107,14 @@ Inbound messages keep the Python queue shape
 `cli_msg_id` / `author_name`). Only text messages enter the queue —
 same as the Python bridge.
 
+**Deprecation note (BBP migration, design §10.2.4):** the legacy
+`GET /messages`, `GET /events`, and the compat POSTs (`/send`,
+`/react`, `/recall`, `/send-image`, `/send-file`, `/send-voice`,
+`/send-sticker`, `/group/*`, …) are **deprecated, still supported** —
+they keep their exact legacy semantics (including the destructive
+drain of `/messages`) for existing consumers. New consumers should
+use the BBP v1 surface below.
+
 ## Actions (new)
 
 `GET /actions` lists the catalogue; `POST /action` executes:
@@ -144,6 +152,32 @@ require the per-boot `X-Bridge-Token` and
 for desktop adoption; credentials file 0600; attachment paths must
 resolve inside `$BOOM_HOME`; request bodies capped at 64 KB; message
 content is never logged (ids/types only).
+
+## BBP v1 (dual-stack)
+
+Alongside the legacy contract above, the bridge speaks **BBP v1**
+(the Boom Bridge Protocol; manifest in `bridge.json`, implementation
+in `src/bbp.ts`). The legacy routes are untouched — BBP is additive.
+
+| Endpoint | Auth | Meaning |
+| --- | --- | --- |
+| `GET /bbp/v1/hello` | none (bootstrap, like `/status` + `/qr`) | `{bridge_id, bridge_version, protocol_versions, instance_id, manifest_version, login_state, capabilities_hash}` — deliberately **no account PII** (no uid/name); identity is only available via the authed `account.status` action |
+| `GET /bbp/v1/events` | `X-Bridge-Token` | SSE stream of `EventEnvelope`s: replays the bounded ring buffer (500), then live events; a `meta.heartbeat` envelope is written every 15 s |
+| `GET /bbp/v1/events/drain?after=<event_id>` | `X-Bridge-Token` | Bare JSON array of envelopes after the cursor (non-destructive; unknown/stale cursor returns the whole buffer) |
+| `POST /bbp/v1/actions` | `X-Bridge-Token` + JSON | `{action_id, action, address?, params}` → `{status, retcode, data?, echo}`; every well-formed call answers HTTP 200 with the response envelope |
+
+Implemented actions: `message.send`, `message.react`,
+`message.delete`, `typing.start`, `conversation.get`,
+`conversation.members`, `user.get`, `account.status`,
+`account.logout`. Honestly unsupported (retcode 4001):
+`message.edit`, `message.unreact` (no remove-reaction in the action
+catalogue), `typing.stop` (zca-js typing is one-shot), `history.list`.
+
+**Endpoint file:** after listen, the bridge writes
+`$BOOM_HOME/zalo_personal/bbp-endpoint.json` (mode 0600) containing
+`{port, instance_id, token}` so a supervisor that did not spawn the
+process — including an adopted bridge — can find and authenticate to
+it (design §9.2 mechanism 2).
 
 ## Tests
 

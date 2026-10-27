@@ -480,6 +480,10 @@ export class BoundedQueue {
         this.items = [];
         return out;
     }
+    /** Non-destructive copy of the current items (oldest first). */
+    snapshot() {
+        return [...this.items];
+    }
     get size() {
         return this.items.length;
     }
