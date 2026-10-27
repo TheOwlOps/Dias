@@ -306,6 +306,90 @@ pub fn find_skill_dir(name: &str) -> Option<PathBuf> {
     None
 }
 
+// ---------------------------------------------------------------------------
+// Specialty skill guide injection (per-bot, whole-guide, budgeted)
+// ---------------------------------------------------------------------------
+
+/// Max bytes of ONE specialty skill guide injected into a bot's prompt.
+/// A guide larger than this is omitted whole — never truncated — because
+/// a guide cut mid-procedure teaches a half-procedure; the bot can still
+/// read the full guide on demand with `view_skill`.
+pub const SKILL_GUIDE_PER_SKILL_MAX_BYTES: usize = 6_000;
+
+/// Max total bytes of specialty skill guides injected into one bot's
+/// prompt across all its bound skills. Guides that would push the total
+/// over this budget are omitted whole (see [`assemble_skill_guides`]).
+pub const SKILL_GUIDES_TOTAL_MAX_BYTES: usize = 12_000;
+
+/// The assembled specialty-skill prompt block plus the names of any
+/// guides that were omitted whole for exceeding the byte budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillGuides {
+    pub text: String,
+    pub dropped: Vec<String>,
+}
+
+/// Read one installed skill's full guide (trimmed). `None` when the
+/// skill is missing, unreadable, or its guide is empty.
+pub fn read_skill_guide(name: &str) -> Option<String> {
+    let dir = find_skill_dir(name)?;
+    let text = std::fs::read_to_string(dir.join("SKILL.md")).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Assemble the specialty-skill prompt block from `(name, guide)` pairs
+/// in binding order. Pure: no filesystem, no globals.
+///
+/// Rules: empty guides are skipped; a guide over
+/// [`SKILL_GUIDE_PER_SKILL_MAX_BYTES`] is dropped WHOLE; a guide that
+/// would push the included-guide-bytes total over
+/// [`SKILL_GUIDES_TOTAL_MAX_BYTES`] is dropped WHOLE. Guide text is
+/// never truncated or altered. Dropped names are recorded in
+/// [`SkillGuides::dropped`] and named in a note appended to the block,
+/// so the omission is observable to the bot (which can still read each
+/// guide in full via `view_skill`). Returns `None` when no guide is
+/// included.
+pub fn assemble_skill_guides(guides: &[(String, String)]) -> Option<SkillGuides> {
+    let mut text = String::from("YOUR SPECIALTY SKILLS (follow these guides closely):");
+    let mut dropped: Vec<String> = Vec::new();
+    let mut included_bytes: usize = 0;
+    let mut any = false;
+    for (name, guide) in guides {
+        if guide.trim().is_empty() {
+            continue;
+        }
+        if guide.len() > SKILL_GUIDE_PER_SKILL_MAX_BYTES
+            || included_bytes + guide.len() > SKILL_GUIDES_TOTAL_MAX_BYTES
+        {
+            dropped.push(name.clone());
+            continue;
+        }
+        included_bytes += guide.len();
+        text.push_str(&format!("\n\n--- skill: {name} ---\n{guide}"));
+        any = true;
+    }
+    if !any {
+        return None;
+    }
+    if !dropped.is_empty() {
+        text.push_str(&format!(
+            "\n\n--- omitted skills ---\n\
+             The following specialty skills were omitted WHOLE because they exceed the \
+             skill-guide budget ({} B per skill, {} B total) \u{2014} they were NOT truncated: {}. \
+             Read each one in full with view_skill before following it.",
+            SKILL_GUIDE_PER_SKILL_MAX_BYTES,
+            SKILL_GUIDES_TOTAL_MAX_BYTES,
+            dropped.join(", ")
+        ));
+    }
+    Some(SkillGuides { text, dropped })
+}
+
 /// One-line-per-skill catalog for injection into the bot's system prompt.
 /// `None` when no skills are installed (prompt stays clean).
 /// Above this many installed skills, the per-turn catalog stops listing

@@ -106,43 +106,33 @@ fn sse_event(name: &str, payload: &Value) -> Event {
 
 /// Resolve `(system_prompt, tools)` for a bot id, mirroring Python's
 /// `_resolve_bot_context`. Unknown id → 404 `"unknown bot_id: '...'"`.
-/// Full SKILL.md guides for a bot's own specialty skills, capped so one
-/// bot's prompt stays reasonable. Missing/unreadable skills are skipped
-/// silently (the catalog line still lets the bot discover them).
+/// Full SKILL.md guides for a bot's own specialty skills, assembled
+/// whole under the per-skill / total byte budget in
+/// `tools::skills::assemble_skill_guides` — a guide is either injected
+/// verbatim or omitted whole (never truncated mid-text), and omissions
+/// are logged. Missing/unreadable skills are skipped silently (the
+/// catalog line still lets the bot discover them).
 fn bot_skill_guides(skill_names: &[String]) -> Option<String> {
     if skill_names.is_empty() {
         return None;
     }
-    let mut out = String::from("YOUR SPECIALTY SKILLS (follow these guides closely):");
-    let mut any = false;
-    for name in skill_names {
-        let dir = match crate::tools::skills::find_skill_dir(name) {
-            Some(d) => d,
-            None => continue,
-        };
-        let guide = std::fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
-        let guide = guide.trim();
-        if guide.is_empty() {
-            continue;
-        }
-        // Cap each guide so a bot with several skills doesn't blow up
-        // the prompt; the bot can re-read via view_skill if needed.
-        const CAP: usize = 6000;
-        let snippet = if guide.len() > CAP {
-            let end = guide
-                .char_indices()
-                .map(|(i, _)| i)
-                .take_while(|&i| i <= CAP)
-                .last()
-                .unwrap_or(0);
-            format!("{}…", &guide[..end])
-        } else {
-            guide.to_string()
-        };
-        out.push_str(&format!("\n\n--- skill: {name} ---\n{snippet}"));
-        any = true;
+    let guides: Vec<(String, String)> = skill_names
+        .iter()
+        .filter_map(|name| {
+            crate::tools::skills::read_skill_guide(name).map(|guide| (name.clone(), guide))
+        })
+        .collect();
+    let assembled = crate::tools::skills::assemble_skill_guides(&guides)?;
+    if !assembled.dropped.is_empty() {
+        eprintln!(
+            "[boom-core] bot_skill_guides: omitted specialty skill guide(s) whole \
+             (over the {} B per-skill / {} B total budget): {}",
+            crate::tools::skills::SKILL_GUIDE_PER_SKILL_MAX_BYTES,
+            crate::tools::skills::SKILL_GUIDES_TOTAL_MAX_BYTES,
+            assembled.dropped.join(", ")
+        );
     }
-    if any { Some(out) } else { None }
+    Some(assembled.text)
 }
 
 pub(crate) fn resolve_bot_context(

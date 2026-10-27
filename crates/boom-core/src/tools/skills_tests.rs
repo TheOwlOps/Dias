@@ -553,3 +553,151 @@ fn stage_pack_stages_valid_skips_invalid_then_approve_all() {
     assert!(list_staged_skills().is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// -- nested discovery: first-category-wins (the one collision rule the
+//    flat-wins test above does not cover) --------------------------------
+
+#[test]
+fn discover_in_search_dir_orders_duplicate_nested_by_category() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("boom-discover-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // The same skill name nested under two categories, written in
+    // reverse order: discovery must still yield them in sorted
+    // category order — that ordering is what makes the FIRST category
+    // win at merge time.
+    write_skill_desc(&root.join("bbb-cat"), "zzdup", "in bbb");
+    write_skill_desc(&root.join("aaa-cat"), "zzdup", "in aaa");
+    write_skill_desc(&root.join("aaa-cat"), "zzonly", "only nested");
+    let found = discover_in_search_dir(&root);
+    let dups: Vec<_> = found.iter().filter(|d| d.key == "zzdup").collect();
+    assert_eq!(dups.len(), 2, "both nested copies are discovered: {found:?}");
+    assert_eq!(
+        dups[0].category.as_deref(),
+        Some("aaa-cat"),
+        "first category in sorted order must come first"
+    );
+    assert_eq!(dups[1].category.as_deref(), Some("bbb-cat"));
+    assert!(
+        found
+            .iter()
+            .any(|d| d.key == "zzonly" && d.category.as_deref() == Some("aaa-cat")),
+        "nested-only skill discovered with its category"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nested_duplicate_first_category_wins() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let _home = setup_boom_home("firstcat");
+    let user = user_skills_dir();
+    // Uniquely prefixed (zzcol-*) so the ~52 shipped skills merged into
+    // the same listing cannot interfere with the assertions.
+    write_skill_desc(&user.join("zz-b-cat"), "zzcol-dup", "from the SECOND category");
+    write_skill_desc(&user.join("zz-a-cat"), "zzcol-dup", "from the FIRST category");
+
+    let skills = list_installed_skills();
+    let matches: Vec<_> = skills.iter().filter(|s| s.name == "zzcol-dup").collect();
+    assert_eq!(matches.len(), 1, "duplicate nested name must merge to one entry");
+    assert_eq!(matches[0].description, "from the FIRST category");
+    assert_eq!(matches[0].category.as_deref(), Some("zz-a-cat"));
+    // Lookup mirrors the merge rule.
+    assert_eq!(
+        find_skill_dir("zzcol-dup"),
+        Some(user.join("zz-a-cat").join("zzcol-dup"))
+    );
+}
+
+// -- specialty guide assembly (whole-guide byte budget) -------------------
+
+fn sized_guide(sentinel: &str, total_bytes: usize) -> String {
+    assert!(total_bytes >= sentinel.len());
+    format!("{sentinel}{}", "x".repeat(total_bytes - sentinel.len()))
+}
+
+#[test]
+fn assemble_guides_under_cap_includes_both_verbatim() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let a = "SENTINEL-A: do step one, then step two.".to_string();
+    let b = "SENTINEL-B: a completely different procedure.".to_string();
+    let out = assemble_skill_guides(&[
+        ("alpha".to_string(), a.clone()),
+        ("beta".to_string(), b.clone()),
+    ])
+    .expect("both guides fit");
+    assert!(out.dropped.is_empty(), "dropped: {:?}", out.dropped);
+    assert!(out
+        .text
+        .starts_with("YOUR SPECIALTY SKILLS (follow these guides closely):"));
+    // Byte-verbatim, in binding order, in the section format.
+    assert!(out.text.contains(&format!("\n\n--- skill: alpha ---\n{a}")));
+    assert!(out.text.contains(&format!("\n\n--- skill: beta ---\n{b}")));
+}
+
+#[test]
+fn assemble_guides_drops_oversized_guide_whole() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let big = sized_guide("BIGSENTINEL", SKILL_GUIDE_PER_SKILL_MAX_BYTES + 1);
+    assert_eq!(big.len(), 6_001);
+    let small = "small guide that fits".to_string();
+    let out = assemble_skill_guides(&[
+        ("big-one".to_string(), big.clone()),
+        ("small-one".to_string(), small.clone()),
+    ])
+    .expect("the small guide still assembles");
+    assert_eq!(out.dropped, ["big-one"]);
+    // Dropped WHOLE: neither the sentinel nor any 100-char prefix of
+    // the oversized guide may appear in the included sections.
+    assert!(!out.text.contains("BIGSENTINEL"));
+    assert!(!out.text.contains(&big[..100]));
+    assert!(out.text.contains(&format!("\n\n--- skill: small-one ---\n{small}")));
+    // …but the omission itself is observable and names the skill.
+    assert!(out.text.contains("big-one"), "note must name the dropped skill");
+    assert!(out.text.contains("view_skill"), "note must point at view_skill");
+}
+
+#[test]
+fn assemble_guides_drops_guide_that_would_exceed_total() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let g1 = sized_guide("FIRST", 5_000);
+    let g2 = sized_guide("SECOND", 5_000);
+    let g3 = sized_guide("THIRDSENTINEL", 5_000);
+    let out = assemble_skill_guides(&[
+        ("one".to_string(), g1),
+        ("two".to_string(), g2),
+        ("three".to_string(), g3),
+    ])
+    .expect("the first two fit the total budget");
+    // 5,000 + 5,000 = 10,000 included; the third would reach 15,000.
+    assert_eq!(out.dropped, ["three"]);
+    assert!(out.text.contains("FIRST"));
+    assert!(out.text.contains("SECOND"));
+    assert!(!out.text.contains("THIRDSENTINEL"));
+}
+
+#[test]
+fn assemble_guides_exact_budget_includes_both() {
+    let _g = TEST_LOCK.lock().unwrap();
+    let g1 = sized_guide("EXACTONE", SKILL_GUIDE_PER_SKILL_MAX_BYTES);
+    let g2 = sized_guide("EXACTTWO", SKILL_GUIDE_PER_SKILL_MAX_BYTES);
+    let out = assemble_skill_guides(&[
+        ("exact-one".to_string(), g1.clone()),
+        ("exact-two".to_string(), g2.clone()),
+    ])
+    .expect("exactly 12,000 B total is within budget");
+    assert!(out.dropped.is_empty(), "dropped: {:?}", out.dropped);
+    assert!(out.text.contains(&g1));
+    assert!(out.text.contains(&g2));
+}
+
+#[test]
+fn assemble_guides_empty_input_and_all_empty_are_none() {
+    let _g = TEST_LOCK.lock().unwrap();
+    assert!(assemble_skill_guides(&[]).is_none());
+    let all_empty: Vec<(String, String)> = vec![
+        ("blank".to_string(), String::new()),
+        ("whitespace".to_string(), "  \n\t ".to_string()),
+    ];
+    assert!(assemble_skill_guides(&all_empty).is_none());
+}
