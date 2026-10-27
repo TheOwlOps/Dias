@@ -334,9 +334,11 @@ impl<'a> BotGroupStore<'a> {
             .unwrap_or_else(|| StorageError::Sqlite(rusqlite::Error::InvalidQuery)))
     }
 
-    /// Fetches one group by id, or `None` when it does not exist.
-    pub fn get(&self, id: &str) -> Result<Option<BotGroup>> {
-        let conn = self.lock();
+    /// `get` on an already-locked connection (A2-W2-02): membership
+    /// mutations hold ONE guard across read→mutate→write, so the read
+    /// half lives here as a `&Connection` helper instead of locking
+    /// again through the public wrapper.
+    fn get_on(conn: &Connection, id: &str) -> Result<Option<BotGroup>> {
         let mut stmt = conn.prepare(
             "SELECT g.id, g.name, g.bot_ids, g.chief_bot_id, g.created_at, \
                     lm.id, lm.bot_id, lm.bot_name, lm.text, lm.created_at \
@@ -357,6 +359,24 @@ impl<'a> BotGroupStore<'a> {
             Some(row) => Ok(Some(Self::group_from_row(row)?)),
             None => Ok(None),
         }
+    }
+
+    /// Writes a group's membership + chief back on an already-locked
+    /// connection — the write half of the single-guard mutations
+    /// below. Same SQL shape as before (`bot_ids` stays a JSON array).
+    fn write_membership_on(conn: &Connection, group: &BotGroup) -> Result<()> {
+        let json = serde_json::to_string(&group.bot_ids)?;
+        conn.execute(
+            "UPDATE bot_groups SET bot_ids = ?1, chief_bot_id = ?2 WHERE id = ?3",
+            params![json, group.chief_bot_id, group.id],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches one group by id, or `None` when it does not exist.
+    pub fn get(&self, id: &str) -> Result<Option<BotGroup>> {
+        let conn = self.lock();
+        Self::get_on(&conn, id)
     }
 
     /// Lists all groups, oldest first.
@@ -420,21 +440,23 @@ impl<'a> BotGroupStore<'a> {
     /// Returns `None` when the group does not exist.
     /// The first bot ever added becomes chief when no chief is set.
     pub fn add_bot(&self, group_id: &str, bot_id: &str) -> Result<Option<BotGroup>> {
-        let mut group = match self.get(group_id)? {
+        // A2-W2-02: ONE connection guard across read→mutate→write
+        // (the `toggle_reaction` pattern). The old shape dropped the
+        // lock between `get()` and the UPDATE, so two concurrent
+        // membership changes read the same stale `bot_ids` and the
+        // last writer silently erased the other's change.
+        let conn = self.lock();
+        let mut group = match Self::get_on(&conn, group_id)? {
             Some(g) => g,
             None => return Ok(None),
         };
         if !group.bot_ids.iter().any(|b| b == bot_id) {
             group.bot_ids.push(bot_id.to_string());
-            let json = serde_json::to_string(&group.bot_ids)?;
             // First member becomes chief when none is set.
             if group.chief_bot_id.is_none() && group.bot_ids.len() == 1 {
                 group.chief_bot_id = Some(bot_id.to_string());
             }
-            self.lock().execute(
-                "UPDATE bot_groups SET bot_ids = ?1, chief_bot_id = ?2 WHERE id = ?3",
-                params![json, group.chief_bot_id, group_id],
-            )?;
+            Self::write_membership_on(&conn, &group)?;
         }
         Ok(Some(group))
     }
@@ -443,7 +465,9 @@ impl<'a> BotGroupStore<'a> {
     /// Returns `None` when the group does not exist.
     /// When the chief is removed, the first remaining member is promoted.
     pub fn remove_bot(&self, group_id: &str, bot_id: &str) -> Result<Option<BotGroup>> {
-        let mut group = match self.get(group_id)? {
+        // A2-W2-02: one guard across read→mutate→write, as in `add_bot`.
+        let conn = self.lock();
+        let mut group = match Self::get_on(&conn, group_id)? {
             Some(g) => g,
             None => return Ok(None),
         };
@@ -453,24 +477,28 @@ impl<'a> BotGroupStore<'a> {
             if group.chief_bot_id.as_deref() == Some(bot_id) {
                 group.chief_bot_id = group.bot_ids.first().cloned();
             }
-            let json = serde_json::to_string(&group.bot_ids)?;
-            self.lock().execute(
-                "UPDATE bot_groups SET bot_ids = ?1, chief_bot_id = ?2 WHERE id = ?3",
-                params![json, group.chief_bot_id, group_id],
-            )?;
+            Self::write_membership_on(&conn, &group)?;
         }
         Ok(Some(group))
     }
 
-    /// Sets the chief-of-staff bot. The caller must validate that the bot
-    /// is a group member. Returns `None` when the group does not exist.
+    /// Sets the chief-of-staff bot. Membership is validated under the
+    /// SAME guard as the write (A2-W2-02), so a concurrent
+    /// `remove_bot` cannot leave the chief pointing at a non-member:
+    /// a non-member bot is refused exactly like a missing group.
+    /// Returns `None` when the group does not exist OR the bot is not
+    /// a member of it.
     pub fn set_chief(&self, group_id: &str, bot_id: &str) -> Result<Option<BotGroup>> {
-        let mut group = match self.get(group_id)? {
+        let conn = self.lock();
+        let mut group = match Self::get_on(&conn, group_id)? {
             Some(g) => g,
             None => return Ok(None),
         };
+        if !group.bot_ids.iter().any(|b| b == bot_id) {
+            return Ok(None);
+        }
         group.chief_bot_id = Some(bot_id.to_string());
-        self.lock().execute(
+        conn.execute(
             "UPDATE bot_groups SET chief_bot_id = ?1 WHERE id = ?2",
             params![group.chief_bot_id, group_id],
         )?;
@@ -1598,5 +1626,107 @@ mod tests {
             fetched.last_message.as_ref().map(|m| &m.id),
             Some(&fresh.id)
         );
+    }
+
+    // -- A2-W2-02: membership/chief read-modify-write must hold one
+    // guard. These tests bind only to the pre-fix store surface, so
+    // they compile — and fail — on the base code.
+
+    #[test]
+    fn w2_02_parallel_add_bot_keeps_every_member() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+        // 10 fresh-state iterations: 12 barrier-released threads each
+        // add a distinct bot to the SAME group; the final membership
+        // must be exactly the union of all additions.
+        for iter in 0..10 {
+            let db = Arc::new(open_test_db());
+            let g = db.bot_groups().create("Team", &[]).expect("create");
+            let barrier = Arc::new(Barrier::new(12));
+            let mut handles = Vec::new();
+            for t in 0..12 {
+                let s = Arc::clone(&db);
+                let b = Arc::clone(&barrier);
+                let gid = g.id.clone();
+                handles.push(thread::spawn(move || {
+                    b.wait();
+                    s.bot_groups()
+                        .add_bot(&gid, &format!("bot-{t}"))
+                        .expect("add")
+                        .expect("group exists");
+                }));
+            }
+            for h in handles {
+                h.join().expect("adder thread");
+            }
+            let fetched = db
+                .bot_groups()
+                .get(&g.id)
+                .expect("get")
+                .expect("group exists");
+            let mut got = fetched.bot_ids.clone();
+            got.sort();
+            let mut want: Vec<String> = (0..12).map(|t| format!("bot-{t}")).collect();
+            want.sort();
+            assert_eq!(got, want, "iteration {iter}: membership additions were lost");
+            // The chief (auto-assigned to the first member) is a member.
+            let chief = fetched.chief_bot_id.clone().expect("chief assigned");
+            assert!(
+                fetched.bot_ids.iter().any(|b| b == &chief),
+                "iteration {iter}: chief {chief} is not a member"
+            );
+        }
+    }
+
+    #[test]
+    fn w2_02_set_chief_remove_bot_interleave_keeps_chief_member() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+        // 10 fresh-state iterations: removing bot "b" races setting
+        // "b" as chief. Whichever lands last, the persisted chief
+        // must never point at the removed (non-member) bot.
+        for iter in 0..10 {
+            let db = Arc::new(open_test_db());
+            let g = db
+                .bot_groups()
+                .create("Team", &["a".to_string(), "b".to_string(), "c".to_string()])
+                .expect("create");
+            let barrier = Arc::new(Barrier::new(2));
+            let s1 = Arc::clone(&db);
+            let b1 = Arc::clone(&barrier);
+            let gid1 = g.id.clone();
+            let remover = thread::spawn(move || {
+                b1.wait();
+                s1.bot_groups().remove_bot(&gid1, "b").expect("remove");
+            });
+            let s2 = Arc::clone(&db);
+            let gid2 = g.id.clone();
+            let setter = thread::spawn(move || {
+                barrier.wait();
+                s2.bot_groups().set_chief(&gid2, "b").expect("set chief");
+            });
+            remover.join().expect("remover thread");
+            setter.join().expect("setter thread");
+            let fetched = db
+                .bot_groups()
+                .get(&g.id)
+                .expect("get")
+                .expect("group exists");
+            assert!(
+                !fetched.bot_ids.iter().any(|b| b == "b"),
+                "iteration {iter}: removed bot is still a member"
+            );
+            assert_ne!(
+                fetched.chief_bot_id.as_deref(),
+                Some("b"),
+                "iteration {iter}: chief points at a removed bot"
+            );
+            if let Some(chief) = &fetched.chief_bot_id {
+                assert!(
+                    fetched.bot_ids.iter().any(|b| b == chief),
+                    "iteration {iter}: chief {chief} is not a member"
+                );
+            }
+        }
     }
 }
