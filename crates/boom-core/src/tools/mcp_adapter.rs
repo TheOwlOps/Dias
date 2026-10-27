@@ -4,8 +4,10 @@
 //! `ToolError` and `ToolRegistry` cannot move, and `boom-mcp` must
 //! not depend on this crate (that would be a Cargo cycle). What
 //! lives here is only the trait glue: the `Tool` adapter over an
-//! MCP tool definition, and the `McpError` → `ToolError` conversion
-//! (variant-for-variant, so error text is unchanged).
+//! MCP tool definition, the `McpError` → `ToolError` conversion
+//! (variant-for-variant, so error text is unchanged), and the
+//! `ToolCatalog` impl that lets the `boom-mcp` binary serve this
+//! registry over the MCP protocol.
 
 use std::sync::Arc;
 
@@ -13,7 +15,7 @@ use serde_json::Value;
 
 use boom_mcp::{McpError, McpManager, McpToolDef};
 
-use super::{Tool, ToolError};
+use super::{Tool, ToolError, ToolRegistry};
 
 /// A single MCP tool as a native [`Tool`].
 pub struct McpTool {
@@ -65,10 +67,44 @@ impl From<McpError> for ToolError {
     }
 }
 
+/// Serve this registry over the MCP protocol (used by the
+/// `boom-mcp` binary). Unknown tool → the protocol's -32602;
+/// execution failure → in-band `isError` (see `boom_mcp::protocol`).
+#[async_trait::async_trait]
+impl boom_mcp::protocol::ToolCatalog for ToolRegistry {
+    fn tools(&self) -> Vec<boom_mcp::protocol::ServerTool> {
+        let mut out = Vec::new();
+        for name in self.tool_names() {
+            if let Some(tool) = self.get(&name) {
+                out.push(boom_mcp::protocol::ServerTool {
+                    name: tool.name().to_string(),
+                    description: tool.description().to_string(),
+                    input_schema: tool.schema(),
+                });
+            }
+        }
+        out
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, boom_mcp::protocol::ServerCallError> {
+        use boom_mcp::protocol::ServerCallError;
+        match self.get(name) {
+            None => Err(ServerCallError::UnknownTool(name.to_string())),
+            Some(tool) => tool
+                .execute(args)
+                .await
+                .map_err(|e| ServerCallError::Failed(e.to_string())),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::ToolRegistry;
     use boom_mcp::{McpConfig, McpServerConfig};
     use serde_json::json;
     use std::collections::HashMap;
@@ -144,5 +180,30 @@ for line in sys.stdin:
         assert_eq!(statuses.len(), 1);
         assert!(statuses[0].running);
         assert_eq!(statuses[0].tool_count, 1);
+    }
+
+    /// The protocol serving boom-core's real registry: connector
+    /// tools are exposed with object schemas. (This half of the old
+    /// `mcp_server_tests` stays in boom-core — it needs
+    /// `ConnectorRegistry`, which cannot move.)
+    #[tokio::test]
+    async fn protocol_lists_connector_tools_with_schemas() {
+        let mut reg = ToolRegistry::default();
+        crate::connectors::ConnectorRegistry::new().register_all_tools(&mut reg);
+        let resp = boom_mcp::protocol::handle_message(
+            &reg,
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            env!("CARGO_PKG_VERSION"),
+        )
+        .await
+        .expect("response");
+        let tools = resp["result"]["tools"].as_array().expect("tools array");
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"email_send"), "email tools served");
+        assert!(names.contains(&"social_post"), "social (Facebook) tools served");
+        assert!(names.contains(&"gmail_search"), "gmail tools served");
+        for t in tools {
+            assert!(t["inputSchema"].is_object(), "schema object for {}", t["name"]);
+        }
     }
 }

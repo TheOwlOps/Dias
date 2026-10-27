@@ -22,9 +22,6 @@ pub mod dm;
 pub mod fs;
 pub mod http;
 mod mcp_adapter;
-pub mod mcp_server;
-#[cfg(test)]
-mod mcp_server_tests;
 pub mod pages;
 pub mod shared;
 pub mod shell;

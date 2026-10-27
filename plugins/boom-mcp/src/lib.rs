@@ -16,6 +16,10 @@
 pub mod client;
 pub mod node_runtime;
 pub mod plugin_registry;
+pub mod protocol;
+
+#[cfg(test)]
+mod protocol_tests;
 
 mod error;
 mod home;

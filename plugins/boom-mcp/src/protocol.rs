@@ -4,9 +4,11 @@
 //! Boom's connectors (Gmail, Email/IMAP, Facebook/Instagram/Threads
 //! via the social connector, GitHub, Spotify, …) already register
 //! their capabilities as Boom tools. This module serves a
-//! [`ToolRegistry`] over the standard MCP wire protocol so ANY MCP
+//! [`ToolCatalog`] over the standard MCP wire protocol so ANY MCP
 //! client (Boom itself, Claude Desktop, other agents) can connect
-//! and call them — the same tools, one protocol.
+//! and call them — the same tools, one protocol. The catalog is
+//! boom-core's `ToolRegistry`, plugged in through the trait; this
+//! crate knows nothing about the registry itself.
 //!
 //! Implemented methods (MCP spec, protocol 2025-03-26):
 //! `initialize`, `ping`, `tools/list`, `tools/call`, plus the
@@ -23,10 +25,33 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::ToolRegistry;
-
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-03-26", "2024-11-05", "2025-06-18"];
 const LATEST_PROTOCOL: &str = "2025-03-26";
+
+/// One tool as the protocol sees it: name, description, input schema.
+pub struct ServerTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Why a catalog call failed — the two outcomes the protocol keeps
+/// distinct: an unknown tool is a JSON-RPC error (-32602), an
+/// execution failure is an in-band result with `isError: true`.
+pub enum ServerCallError {
+    UnknownTool(String),
+    Failed(String),
+}
+
+/// The tool source the protocol serves. boom-core implements this
+/// for its `ToolRegistry` in its staying adapter
+/// (`tools::mcp_adapter`); this crate defines the trait so the
+/// protocol never depends on the registry (dependency cycle).
+#[async_trait::async_trait]
+pub trait ToolCatalog: Send + Sync {
+    fn tools(&self) -> Vec<ServerTool>;
+    async fn call(&self, name: &str, args: Value) -> Result<Value, ServerCallError>;
+}
 
 fn result(id: Value, value: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": value })
@@ -42,8 +67,13 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 
 /// Handle one JSON-RPC message. Returns `None` for notifications
 /// (which never get a response). Pure apart from tool execution —
-/// unit-tested in `mcp_server_tests.rs`.
-pub async fn handle_message(registry: &ToolRegistry, msg: &Value) -> Option<Value> {
+/// unit-tested in `protocol_tests.rs`.
+///
+/// `version` is the *serving binary's* version, reported as
+/// `serverInfo.version` — passed in by the caller because
+/// `env!("CARGO_PKG_VERSION")` evaluated here would report this
+/// crate's version instead of boom-core's.
+pub async fn handle_message(catalog: &dyn ToolCatalog, msg: &Value, version: &str) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let is_notification = msg.get("id").is_none() || method.starts_with("notifications/");
     if is_notification {
@@ -57,7 +87,7 @@ pub async fn handle_message(registry: &ToolRegistry, msg: &Value) -> Option<Valu
                 .get("protocolVersion")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let version = if PROTOCOL_VERSIONS.contains(&requested) {
+            let version_negotiated = if PROTOCOL_VERSIONS.contains(&requested) {
                 requested
             } else {
                 LATEST_PROTOCOL
@@ -65,11 +95,11 @@ pub async fn handle_message(registry: &ToolRegistry, msg: &Value) -> Option<Valu
             result(
                 id,
                 json!({
-                    "protocolVersion": version,
+                    "protocolVersion": version_negotiated,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": {
                         "name": "boom",
-                        "version": env!("CARGO_PKG_VERSION"),
+                        "version": version,
                     }
                 }),
             )
@@ -77,19 +107,17 @@ pub async fn handle_message(registry: &ToolRegistry, msg: &Value) -> Option<Valu
         "ping" => result(id, json!({})),
         "tools/list" => {
             let mut tools = Vec::new();
-            for name in registry.tool_names() {
-                if let Some(tool) = registry.get(&name) {
-                    let mut schema = tool.schema();
-                    // MCP requires an object schema; wrap anything else.
-                    if !schema.is_object() {
-                        schema = json!({ "type": "object", "properties": {} });
-                    }
-                    tools.push(json!({
-                        "name": tool.name(),
-                        "description": tool.description(),
-                        "inputSchema": schema,
-                    }));
+            for tool in catalog.tools() {
+                let mut schema = tool.input_schema;
+                // MCP requires an object schema; wrap anything else.
+                if !schema.is_object() {
+                    schema = json!({ "type": "object", "properties": {} });
                 }
+                tools.push(json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": schema,
+                }));
             }
             result(id, json!({ "tools": tools }))
         }
@@ -99,30 +127,30 @@ pub async fn handle_message(registry: &ToolRegistry, msg: &Value) -> Option<Valu
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match registry.get(name) {
-                None => error(id, -32602, &format!("unknown tool: {name}")),
-                Some(tool) => match tool.execute(args).await {
-                    Ok(value) => {
-                        let text = match &value {
-                            Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        };
-                        result(
-                            id,
-                            json!({
-                                "content": [{ "type": "text", "text": text }],
-                                "isError": false,
-                            }),
-                        )
-                    }
-                    Err(e) => result(
+            match catalog.call(name, args).await {
+                Err(ServerCallError::UnknownTool(n)) => {
+                    error(id, -32602, &format!("unknown tool: {n}"))
+                }
+                Err(ServerCallError::Failed(m)) => result(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": m }],
+                        "isError": true,
+                    }),
+                ),
+                Ok(value) => {
+                    let text = match &value {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    result(
                         id,
                         json!({
-                            "content": [{ "type": "text", "text": e.to_string() }],
-                            "isError": true,
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": false,
                         }),
-                    ),
-                },
+                    )
+                }
             }
         }
         _ => error(id, -32601, &format!("method not found: {method}")),
@@ -132,8 +160,8 @@ pub async fn handle_message(registry: &ToolRegistry, msg: &Value) -> Option<Valu
 
 /// Serve MCP on stdio until stdin closes. One JSON object per line,
 /// one response line per request (notifications get none).
-pub async fn serve_stdio(registry: ToolRegistry) {
-    let registry = Arc::new(registry);
+pub async fn serve_stdio(catalog: Arc<dyn ToolCatalog>, version: &str) {
+    let version = version.to_string();
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
     let mut stdout = tokio::io::stdout();
@@ -153,7 +181,7 @@ pub async fn serve_stdio(registry: ToolRegistry) {
                 continue;
             }
         };
-        if let Some(resp) = handle_message(&registry, &msg).await {
+        if let Some(resp) = handle_message(&*catalog, &msg, &version).await {
             let _ = stdout.write_all(format!("{resp}\n").as_bytes()).await;
             let _ = stdout.flush().await;
         }
