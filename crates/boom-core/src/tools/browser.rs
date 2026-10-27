@@ -67,7 +67,7 @@
 //! argument wins; otherwise the current turn's bot from the
 //! `BOT_FACTORY_CONTEXT` task-local; otherwise `"default"`.
 //!
-//! Lifecycle (mirroring [`super::mcp::McpManager`]): the sidecar is
+//! Lifecycle (mirroring [`boom_mcp::client::McpManager`]): the sidecar is
 //! spawned lazily on first use and kept alive; a dead sidecar is
 //! respawned once and the failed call retried once; a second failure
 //! surfaces as an error. Spawning problems (no Node, no sidecar
