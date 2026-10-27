@@ -651,6 +651,25 @@ pub struct WiredHarness {
     max_turns: usize,
 }
 
+/// Effective ReAct turn cap for a turn, scaled by the provider's
+/// configured reasoning effort.
+///
+/// Higher effort means the model is expected to do deeper, longer
+/// work, so it gets a higher turn floor: Low → 6, Medium → 10,
+/// High → 16. With no effort configured (`None`), the base cap is
+/// used unchanged. The result is `max(base, effort_cap)`, so an
+/// explicit [`WiredHarness::with_max_turns`] override always stays
+/// a floor and is never lowered by the effort setting.
+pub(crate) fn effective_max_turns(base: usize, effort: Option<providers::EffortLevel>) -> usize {
+    let effort_cap = match effort {
+        Some(providers::EffortLevel::Low) => 6,
+        Some(providers::EffortLevel::Medium) => 10,
+        Some(providers::EffortLevel::High) => 16,
+        None => return base,
+    };
+    base.max(effort_cap)
+}
+
 impl WiredHarness {
     pub fn new(
         make_client: Arc<
@@ -846,7 +865,7 @@ impl WiredHarness {
         );
 
         let config = HarnessConfig {
-            max_turns: self.max_turns,
+            max_turns: effective_max_turns(self.max_turns, active.effort),
             session_id: req.session_id.clone(),
             system_prompt: react_system_prompt(&req),
             progress: req.progress.clone(),

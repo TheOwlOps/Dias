@@ -1229,3 +1229,20 @@ fn research_gate_denies_deep_research_on_quick_turns() {
         BotTools::Allow(_)
     ));
 }
+
+#[test]
+fn effective_max_turns_scales_with_effort() {
+    use super::effective_max_turns;
+    use crate::providers::EffortLevel;
+
+    // No effort configured: base cap is used unchanged.
+    assert_eq!(effective_max_turns(6, None), 6);
+    // Effort floors at the default base of 6.
+    assert_eq!(effective_max_turns(6, Some(EffortLevel::Low)), 6);
+    assert_eq!(effective_max_turns(6, Some(EffortLevel::Medium)), 10);
+    assert_eq!(effective_max_turns(6, Some(EffortLevel::High)), 16);
+    // An explicit builder override stays a floor, never lowered.
+    assert_eq!(effective_max_turns(20, Some(EffortLevel::Medium)), 20);
+    // A base below the effort floor is raised to the floor.
+    assert_eq!(effective_max_turns(2, Some(EffortLevel::Low)), 6);
+}
