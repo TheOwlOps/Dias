@@ -8,6 +8,9 @@
 //! secret, so the UI can round-trip configs without seeing secrets.
 //! HTTP-transport entries instead carry `{transport: "http", url,
 //! headers}`; an empty header value likewise keeps the stored secret.
+//! `PUT /api/mcp/servers/{name}` — body is a single server config
+//! object (same fields as one entry of the whole-config PUT) →
+//! `{ok: true}`; touches only that server.
 //! `DELETE /api/mcp/servers/{name}` → `{ok: true}`.
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
@@ -140,6 +143,22 @@ pub async fn put_mcp_servers(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `PUT /api/mcp/servers/{name}` — add or update ONE server; the body
+/// is a single server config object. Other servers are not stopped
+/// or refreshed.
+pub async fn put_mcp_server(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let srv = parse_server_config(&Value::Object(body))?;
+    state.mcp.upsert_server(&name, srv).await.map_err(tool_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// `DELETE /api/mcp/servers/{name}`.
 pub async fn delete_mcp_server(
     State(state): State<AppState>,
@@ -163,24 +182,18 @@ pub async fn refresh_mcp_server(
     if name.trim().is_empty() {
         return Err(ApiError::bad_request("server name is required"));
     }
-    // Force a re-list of just this server by refreshing everything (cheap:
-    // healthy servers answer tools/list in ms).
-    let count = state.mcp.refresh().await.map_err(tool_error)?;
-    let status = state
-        .mcp
-        .statuses()
-        .await
-        .into_iter()
-        .find(|s| s.name == name)
-        .ok_or_else(|| ApiError::not_found(format!("mcp server not found: '{name}'")))?;
-    if let Some(err) = status.error {
-        return Err(ApiError::new(
-            axum::http::StatusCode::BAD_GATEWAY,
-            format!("mcp: server '{name}' failed: {err}"),
-        ));
-    }
-    let _ = count;
-    Ok(Json(json!({ "ok": true, "tool_count": status.tool_count })))
+    // Restart + relist ONLY this server; other servers are untouched.
+    let tool_count = match state.mcp.refresh_server(&name).await {
+        Ok(count) => count,
+        Err(boom_mcp::McpError::NotFound(m)) => return Err(ApiError::not_found(m)),
+        Err(e) => {
+            return Err(ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                format!("mcp: server '{name}' failed: {e}"),
+            ));
+        }
+    };
+    Ok(Json(json!({ "ok": true, "tool_count": tool_count })))
 }
 
 

@@ -1273,59 +1273,57 @@ impl McpManager {
         *self.config.write().await = cfg;
     }
 
-    /// Replace the whole config, persist it (0600), stop every server, and
-    /// refresh tool definitions in the background.
-    pub async fn save_config(self: &Arc<Self>, mut cfg: McpConfig) -> Result<(), McpError> {
-        // Validate: names and commands must be non-blank.
-        for (name, srv) in &cfg.mcp_servers {
-            if name.trim().is_empty() {
-                return Err(McpError::InvalidArgs(
-                    "mcp: server name must not be blank".to_string(),
-                ));
-            }
-            if !srv.disabled {
-                if srv.is_http() {
-                    if srv.url.trim().is_empty() {
-                        return Err(McpError::InvalidArgs(format!(
-                            "mcp: server '{name}' needs a url"
-                        )));
-                    }
-                } else if srv.command.trim().is_empty() {
+    /// Validate one server entry: the name and (unless disabled) the
+    /// command / url must be non-blank. Shared by the whole-config
+    /// [`Self::save_config`] and the per-server [`Self::upsert_server`].
+    fn validate_server_entry(name: &str, srv: &McpServerConfig) -> Result<(), McpError> {
+        if name.trim().is_empty() {
+            return Err(McpError::InvalidArgs(
+                "mcp: server name must not be blank".to_string(),
+            ));
+        }
+        if !srv.disabled {
+            if srv.is_http() {
+                if srv.url.trim().is_empty() {
                     return Err(McpError::InvalidArgs(format!(
-                        "mcp: server '{name}' needs a command"
+                        "mcp: server '{name}' needs a url"
                     )));
                 }
+            } else if srv.command.trim().is_empty() {
+                return Err(McpError::InvalidArgs(format!(
+                    "mcp: server '{name}' needs a command"
+                )));
             }
         }
-        // Merge: an empty env value means "keep the stored secret".
-        {
-            let old = self.config.read().await;
-            for (name, srv) in cfg.mcp_servers.iter_mut() {
-                if let Some(prev) = old.mcp_servers.get(name) {
-                    for (k, v) in srv.env.iter_mut() {
-                        if v.is_empty() {
-                            if let Some(kept) = prev.env.get(k) {
-                                *v = kept.clone();
-                            }
-                        }
-                    }
-                    // Same keep-the-stored-secret rule for HTTP
-                    // headers, which may carry API keys.
-                    for (k, v) in srv.headers.iter_mut() {
-                        if v.is_empty() {
-                            if let Some(kept) = prev.headers.get(k) {
-                                *v = kept.clone();
-                            }
-                        }
-                    }
-                    // Drop keys the client didn't send at all? No — the UI
-                    // always sends the full key set, so a missing key here
-                    // means "removed". Keep it simple: what's sent is final,
-                    // except empty values keep old secrets (handled above).
+        Ok(())
+    }
+
+    /// Merge stored secrets into `srv`: an empty env/header value means
+    /// "keep the stored secret" from the previous entry `prev`. (Keys
+    /// the client didn't send at all are NOT restored — the UI always
+    /// sends the full key set, so a missing key means "removed".)
+    fn merge_keep_on_empty(srv: &mut McpServerConfig, prev: &McpServerConfig) {
+        for (k, v) in srv.env.iter_mut() {
+            if v.is_empty() {
+                if let Some(kept) = prev.env.get(k) {
+                    *v = kept.clone();
                 }
             }
         }
-        let text = serde_json::to_string_pretty(&cfg)
+        // Same keep-the-stored-secret rule for HTTP headers, which may
+        // carry API keys.
+        for (k, v) in srv.headers.iter_mut() {
+            if v.is_empty() {
+                if let Some(kept) = prev.headers.get(k) {
+                    *v = kept.clone();
+                }
+            }
+        }
+    }
+
+    /// Persist `cfg` to `mcp.json` (0600 on unix).
+    fn persist_config(&self, cfg: &McpConfig) -> Result<(), McpError> {
+        let text = serde_json::to_string_pretty(cfg)
             .map_err(|e| McpError::Other(format!("mcp: failed to encode config: {e}")))?;
         if let Some(parent) = self.config_path.parent() {
             std::fs::create_dir_all(parent)
@@ -1341,6 +1339,26 @@ impl McpManager {
                 std::fs::Permissions::from_mode(0o600),
             );
         }
+        Ok(())
+    }
+
+    /// Replace the whole config, persist it (0600), stop every server, and
+    /// refresh tool definitions in the background.
+    pub async fn save_config(self: &Arc<Self>, mut cfg: McpConfig) -> Result<(), McpError> {
+        // Validate: names and commands must be non-blank.
+        for (name, srv) in &cfg.mcp_servers {
+            Self::validate_server_entry(name, srv)?;
+        }
+        // Merge: an empty env value means "keep the stored secret".
+        {
+            let old = self.config.read().await;
+            for (name, srv) in cfg.mcp_servers.iter_mut() {
+                if let Some(prev) = old.mcp_servers.get(name) {
+                    Self::merge_keep_on_empty(srv, prev);
+                }
+            }
+        }
+        self.persist_config(&cfg)?;
         // Stop everything; servers respawn lazily with the new config.
         self.stop_all().await;
         *self.config.write().await = cfg;
@@ -1352,14 +1370,61 @@ impl McpManager {
         Ok(())
     }
 
-    /// Remove one server from the config.
+    /// Add or update ONE server: validate the entry, apply the
+    /// keep-on-empty secret merge against that server's previous entry
+    /// only, persist, and stop + background-refresh ONLY that server.
+    /// Every other server keeps its connection, cached tool defs, and
+    /// recorded error.
+    pub async fn upsert_server(
+        self: &Arc<Self>,
+        name: &str,
+        mut srv: McpServerConfig,
+    ) -> Result<(), McpError> {
+        Self::validate_server_entry(name, &srv)?;
+        let mut cfg = {
+            let old = self.config.read().await;
+            if let Some(prev) = old.mcp_servers.get(name) {
+                Self::merge_keep_on_empty(&mut srv, prev);
+            }
+            old.clone()
+        };
+        cfg.mcp_servers.insert(name.to_string(), srv);
+        self.persist_config(&cfg)?;
+        *self.config.write().await = cfg;
+        self.stop_server(name).await;
+        let this = Arc::clone(self);
+        let bg_name = name.to_string();
+        tokio::spawn(async move {
+            let _ = this.refresh_server(&bg_name).await;
+        });
+        Ok(())
+    }
+
+    /// Remove one server from the config, stopping ONLY that server
+    /// (its connection, cached tool defs, and recorded error); every
+    /// other server is untouched. Returns `false` when absent.
     pub async fn remove_server(self: &Arc<Self>, name: &str) -> Result<bool, McpError> {
         let mut cfg = self.config.read().await.clone();
         if cfg.mcp_servers.remove(name).is_none() {
             return Ok(false);
         }
-        self.save_config(cfg).await?;
+        self.persist_config(&cfg)?;
+        *self.config.write().await = cfg;
+        self.stop_server(name).await;
         Ok(true)
+    }
+
+    /// Stop ONE server: shut down its connection (if any) and drop its
+    /// cached tool defs and recorded error. Other servers untouched.
+    async fn stop_server(&self, name: &str) {
+        if let Some(srv) = self.servers.write().await.remove(name) {
+            srv.lock().await.shutdown().await;
+        }
+        self.tools_cache
+            .write()
+            .await
+            .retain(|d| d.server != name);
+        self.last_error.write().await.remove(name);
     }
 
     /// Shut down every connected server (kill stdio processes, drop
@@ -1411,6 +1476,73 @@ impl McpManager {
         Ok(arc)
     }
 
+    /// Ensure `name` is running and build its tool defs from a fresh
+    /// `tools/list`. `seen` carries the boom_name collision counts
+    /// across servers (seeded by the caller) so dedupe suffixes match
+    /// a full [`Self::refresh`]. Errors are returned, not recorded —
+    /// the caller decides where they land.
+    async fn list_server_tools(
+        &self,
+        name: &str,
+        srv_cfg: &McpServerConfig,
+        seen: &mut HashMap<String, usize>,
+    ) -> Result<Vec<McpToolDef>, McpError> {
+        let running = self.ensure_running(name, srv_cfg).await?;
+        let result = {
+            let mut s = running.lock().await;
+            s.rpc("tools/list", json!({}), HANDSHAKE_TIMEOUT).await
+        }?;
+        // The list is fresh as of now: consume any pending
+        // `notifications/tools/list_changed` dirty flag.
+        if let Some(shared) = running.lock().await.http_shared() {
+            shared
+                .tools_dirty
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        let tools = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut defs: Vec<McpToolDef> = Vec::new();
+        for t in tools {
+            let tool_name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            if tool_name.is_empty() {
+                continue;
+            }
+            let mut boom_name = boom_tool_name(name, &tool_name);
+            // Dedupe collisions (`mcp_a_b-c` vs `mcp_a_b_c`).
+            if let Some(n) = seen.get(&boom_name) {
+                boom_name = format!("{boom_name}_{}", n + 1);
+            }
+            *seen.entry(boom_name.clone()).or_insert(0) += 1;
+            let description = t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut schema = t.get("inputSchema").cloned().unwrap_or(json!({}));
+            // Guarantee a valid object schema for the model.
+            if !schema.is_object() {
+                schema = json!({"type": "object"});
+            } else if schema.get("type").is_none() {
+                schema["type"] = json!("object");
+            }
+            defs.push(McpToolDef {
+                boom_name,
+                server: name.to_string(),
+                tool: tool_name.clone(),
+                description: if description.is_empty() {
+                    format!("MCP tool '{tool_name}' from server '{name}'")
+                } else {
+                    format!("[mcp:{name}] {description}")
+                },
+                input_schema: schema,
+            });
+        }
+        Ok(defs)
+    }
+
     /// (Re)list every enabled server's tools into the cache. Failures are
     /// recorded per server; one bad server never blocks the others.
     pub async fn refresh(&self) -> Result<usize, McpError> {
@@ -1424,70 +1556,11 @@ impl McpManager {
             if srv_cfg.disabled {
                 continue;
             }
-            let running = match self.ensure_running(name, srv_cfg).await {
-                Ok(r) => r,
+            match self.list_server_tools(name, srv_cfg, &mut seen).await {
+                Ok(mut server_defs) => defs.append(&mut server_defs),
                 Err(e) => {
                     errors.insert(name.clone(), e.to_string());
-                    continue;
                 }
-            };
-            let result = {
-                let mut s = running.lock().await;
-                s.rpc("tools/list", json!({}), HANDSHAKE_TIMEOUT).await
-            };
-            let result = match result {
-                Ok(r) => r,
-                Err(e) => {
-                    errors.insert(name.clone(), e.to_string());
-                    continue;
-                }
-            };
-            // The list is fresh as of now: consume any pending
-            // `notifications/tools/list_changed` dirty flag.
-            if let Some(shared) = running.lock().await.http_shared() {
-                shared
-                    .tools_dirty
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-            }
-            let tools = result
-                .get("tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for t in tools {
-                let tool_name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                if tool_name.is_empty() {
-                    continue;
-                }
-                let mut boom_name = boom_tool_name(name, &tool_name);
-                // Dedupe collisions (`mcp_a_b-c` vs `mcp_a_b_c`).
-                if let Some(n) = seen.get(&boom_name) {
-                    boom_name = format!("{boom_name}_{}", n + 1);
-                }
-                *seen.entry(boom_name.clone()).or_insert(0) += 1;
-                let description = t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let mut schema = t.get("inputSchema").cloned().unwrap_or(json!({}));
-                // Guarantee a valid object schema for the model.
-                if !schema.is_object() {
-                    schema = json!({"type": "object"});
-                } else if schema.get("type").is_none() {
-                    schema["type"] = json!("object");
-                }
-                defs.push(McpToolDef {
-                    boom_name,
-                    server: name.clone(),
-                    tool: tool_name.clone(),
-                    description: if description.is_empty() {
-                        format!("MCP tool '{tool_name}' from server '{name}'")
-                    } else {
-                        format!("[mcp:{name}] {description}")
-                    },
-                    input_schema: schema,
-                });
             }
         }
 
@@ -1495,6 +1568,62 @@ impl McpManager {
         *self.tools_cache.write().await = defs.clone();
         *self.last_error.write().await = errors;
         Ok(defs.len())
+    }
+
+    /// Restart ONE server and relist only its tools, merging the fresh
+    /// defs into the cache alongside every other server's defs —
+    /// unchanged, boom_names kept exactly. Collision dedupe is seeded
+    /// from the other servers' taken names, so a fresh def can never
+    /// steal or rename another server's tool. Only this server's
+    /// `last_error` entry is set/cleared. Returns this server's tool
+    /// count; `NotFound` when the name is not configured.
+    pub async fn refresh_server(&self, name: &str) -> Result<usize, McpError> {
+        let _guard = self.refresh_lock.lock().await;
+        let srv_cfg = {
+            let cfg = self.config.read().await;
+            cfg.mcp_servers.get(name).cloned().ok_or_else(|| {
+                McpError::NotFound(format!("mcp: unknown server '{name}'"))
+            })?
+        };
+        if srv_cfg.disabled {
+            // No tools, no error: drop any stale defs / connection.
+            self.stop_server(name).await;
+            return Ok(0);
+        }
+        // Fresh restart semantics: drop the current connection, defs,
+        // and error for this server only, then start from scratch.
+        self.stop_server(name).await;
+        let others: Vec<McpToolDef> = self
+            .tools_cache
+            .read()
+            .await
+            .iter()
+            .filter(|d| d.server != name)
+            .cloned()
+            .collect();
+        let mut seen: HashMap<String, usize> =
+            others.iter().map(|d| (d.boom_name.clone(), 1)).collect();
+        match self.list_server_tools(name, &srv_cfg, &mut seen).await {
+            Ok(fresh) => {
+                let count = fresh.len();
+                let mut merged = others;
+                merged.extend(fresh);
+                merged.sort_by(|a, b| a.boom_name.cmp(&b.boom_name));
+                *self.tools_cache.write().await = merged;
+                self.last_error.write().await.remove(name);
+                Ok(count)
+            }
+            Err(e) => {
+                let mut merged = others;
+                merged.sort_by(|a, b| a.boom_name.cmp(&b.boom_name));
+                *self.tools_cache.write().await = merged;
+                self.last_error
+                    .write()
+                    .await
+                    .insert(name.to_string(), e.to_string());
+                Err(e)
+            }
+        }
     }
 
     /// Cached tool definitions (no I/O).
@@ -1958,6 +2087,232 @@ for line in sys.stdin:
         assert_eq!(seen[CFG_KEY], json!("cfg-value-123"));
         let path = seen["PATH"].as_str().expect("PATH visible to child");
         assert!(!path.is_empty(), "PATH visible to child");
+    }
+
+    // -- per-server operations (Phase 0 fix 4) ---------------------------
+    // Fake stdio servers with DISTINCT tool names, driven end to end
+    // through McpManager against a tempdir mcp.json.
+
+    /// A fake stdio MCP server config serving a single tool named
+    /// `tool`; `tools/call` answers `"<tool>:called"`.
+    fn fake_single_tool_cfg(tool: &str) -> McpServerConfig {
+        let script = r#"python3 -c "
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    rid = req.get('id')
+    method = req.get('method')
+    if method == 'initialize':
+        res = {'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'fake'}}}
+    elif method == 'tools/list':
+        res = {'result': {'tools': [{'name': 'TOOLNAME', 'description': 'fake tool', 'inputSchema': {'type': 'object', 'properties': {}}}]}}
+    elif method == 'tools/call':
+        res = {'result': {'content': [{'type': 'text', 'text': 'TOOLNAME:called'}]}}
+    else:
+        res = {'result': {}}
+    if rid is not None: res['id'] = rid
+    res['jsonrpc'] = '2.0'
+    sys.stdout.write(json.dumps(res) + '\n'); sys.stdout.flush()
+""#
+        .replace("TOOLNAME", tool);
+        McpServerConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script],
+            ..Default::default()
+        }
+    }
+
+    /// Poll the tool cache until `pred` holds (background refreshes
+    /// land asynchronously); panic with the actual names on timeout.
+    async fn wait_for_cache(mgr: &McpManager, pred: impl Fn(&[McpToolDef]) -> bool) {
+        for _ in 0..200 {
+            if pred(&mgr.cached_tools()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let tools = mgr.cached_tools();
+        let names: Vec<&str> = tools.iter().map(|d| d.boom_name.as_str()).collect();
+        panic!("timed out waiting for tool cache; got {names:?}");
+    }
+
+    /// Boom names of the cached defs belonging to `server`, in cache order.
+    fn def_names(mgr: &McpManager, server: &str) -> Vec<String> {
+        mgr.cached_tools()
+            .iter()
+            .filter(|d| d.server == server)
+            .map(|d| d.boom_name.clone())
+            .collect()
+    }
+
+    /// Manager with servers `a` (tool `alpha`) and `b` (tool `beta`,
+    /// env TOKEN=secret-b) persisted via save_config and fully
+    /// refreshed, with no background work left pending: save_config's
+    /// background refresh is awaited via the cache, then a direct
+    /// refresh() runs last under refresh_lock.
+    async fn manager_with_ab(dir: &std::path::Path) -> Arc<McpManager> {
+        let mgr = McpManager::with_config_path(dir.join("mcp.json"));
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers
+            .insert("a".to_string(), fake_single_tool_cfg("alpha"));
+        let mut b = fake_single_tool_cfg("beta");
+        b.env.insert("TOKEN".to_string(), "secret-b".to_string());
+        cfg.mcp_servers.insert("b".to_string(), b);
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 2).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 2);
+        mgr
+    }
+
+    #[tokio::test]
+    async fn upsert_server_touches_only_that_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = manager_with_ab(dir.path()).await;
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+        assert_eq!(def_names(&mgr, "b"), vec!["mcp_b_beta"]);
+
+        // Update B: new tool name; TOKEN blanked (keep-on-empty merge
+        // must restore the stored secret), MODE added.
+        let mut new_b = fake_single_tool_cfg("beta2");
+        new_b.env.insert("TOKEN".to_string(), String::new());
+        new_b.env.insert("MODE".to_string(), "new".to_string());
+        mgr.upsert_server("b", new_b).await.unwrap();
+        // upsert kicks a background refresh_server("b"); wait for it.
+        wait_for_cache(&mgr, |defs| {
+            defs.iter().any(|d| d.boom_name == "mcp_b_beta2")
+        })
+        .await;
+
+        // A untouched: same defs, still connected, still answers.
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+        assert!(mgr.servers.read().await.contains_key("a"));
+        let v = mgr.call_tool("a", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+        // B's defs reflect the new config.
+        assert_eq!(def_names(&mgr, "b"), vec!["mcp_b_beta2"]);
+
+        // On disk: A unchanged, B updated with the secret merged back.
+        let disk: McpConfig = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disk.mcp_servers["a"].command, "sh");
+        assert_eq!(
+            disk.mcp_servers["a"].args,
+            fake_single_tool_cfg("alpha").args
+        );
+        assert!(disk.mcp_servers["b"].args[1].contains("beta2"));
+        assert_eq!(disk.mcp_servers["b"].env["TOKEN"], "secret-b");
+        assert_eq!(disk.mcp_servers["b"].env["MODE"], "new");
+
+        // A brand-new server can be upserted without disturbing A.
+        mgr.upsert_server("c", fake_single_tool_cfg("gamma"))
+            .await
+            .unwrap();
+        wait_for_cache(&mgr, |defs| {
+            defs.iter().any(|d| d.boom_name == "mcp_c_gamma")
+        })
+        .await;
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+
+        // Blank names are rejected like save_config rejects them.
+        let err = mgr
+            .upsert_server("  ", fake_single_tool_cfg("x"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::InvalidArgs(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn remove_server_touches_only_that_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = manager_with_ab(dir.path()).await;
+
+        assert!(mgr.remove_server("b").await.unwrap());
+
+        // A still connected and answering; B gone everywhere.
+        assert!(mgr.servers.read().await.contains_key("a"));
+        assert!(!mgr.servers.read().await.contains_key("b"));
+        let v = mgr.call_tool("a", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+        assert!(def_names(&mgr, "b").is_empty());
+        let cfg = mgr.config().await;
+        assert!(cfg.mcp_servers.contains_key("a"));
+        assert!(!cfg.mcp_servers.contains_key("b"));
+        let statuses = mgr.statuses().await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].name, "a");
+        assert_eq!(statuses[0].tool_count, 1);
+        assert!(statuses[0].error.is_none());
+        let disk: McpConfig = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(!disk.mcp_servers.contains_key("b"));
+
+        // Removing again reports absence and changes nothing.
+        assert!(!mgr.remove_server("b").await.unwrap());
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+    }
+
+    #[tokio::test]
+    async fn refresh_server_touches_only_that_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = manager_with_ab(dir.path()).await;
+
+        // Break B by pointing it at a command that does not exist.
+        let broken = McpServerConfig {
+            command: "boom-test-no-such-command".to_string(),
+            ..Default::default()
+        };
+        mgr.upsert_server("b", broken).await.unwrap();
+        // upsert's background refresh_server("b") records the error;
+        // wait for it to land.
+        for _ in 0..200 {
+            let st = mgr.statuses().await;
+            if st
+                .iter()
+                .find(|s| s.name == "b")
+                .map(|s| s.error.is_some())
+                == Some(true)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let statuses = mgr.statuses().await;
+        let b_status = statuses.iter().find(|s| s.name == "b").unwrap();
+        assert!(b_status.error.is_some(), "B error recorded: {statuses:?}");
+        assert_eq!(b_status.tool_count, 0);
+        let a_status = statuses.iter().find(|s| s.name == "a").unwrap();
+        assert!(a_status.error.is_none(), "A error untouched");
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+
+        // A direct refresh of the broken server errors, and still only
+        // B's state changes.
+        assert!(mgr.refresh_server("b").await.is_err());
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
+        let statuses = mgr.statuses().await;
+        assert!(
+            statuses
+                .iter()
+                .find(|s| s.name == "a")
+                .map(|s| s.error.is_none())
+                == Some(true)
+        );
+
+        // Unknown server → NotFound.
+        let err = mgr.refresh_server("nope").await.unwrap_err();
+        assert!(matches!(err, McpError::NotFound(_)), "got {err:?}");
+
+        // A is unaffected throughout and refreshes on its own.
+        let v = mgr.call_tool("a", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+        assert_eq!(mgr.refresh_server("a").await.unwrap(), 1);
+        assert_eq!(def_names(&mgr, "a"), vec!["mcp_a_alpha"]);
     }
 
     #[test]

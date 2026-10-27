@@ -462,7 +462,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         )
         .route(
             "/api/mcp/servers/{name}",
-            axum::routing::delete(mcp::delete_mcp_server),
+            axum::routing::delete(mcp::delete_mcp_server).put(mcp::put_mcp_server),
         )
         .route(
             "/api/mcp/servers/{name}/refresh",
