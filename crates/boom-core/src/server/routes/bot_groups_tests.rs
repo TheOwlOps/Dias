@@ -1486,7 +1486,7 @@ fn trace_plan_last_snapshot_wins_and_malformed_keeps_previous() {
     let mid = t.clone().finish();
     assert_eq!(
         mid.plan,
-        vec![GroupPlanStep { text: "first".to_string(), status: "pending".to_string() }]
+        vec![GroupPlanStep { text: "first".to_string(), status: "pending".to_string(), error: None }]
     );
     t.absorb(&phase(
         "plan",

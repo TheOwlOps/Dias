@@ -1898,10 +1898,12 @@ mod tests {
                 GroupPlanStep {
                     text: "Đọc file X".to_string(),
                     status: "done".to_string(),
+                    error: None,
                 },
                 GroupPlanStep {
                     text: "Viết test".to_string(),
                     status: "in_progress".to_string(),
+                    error: None,
                 },
             ],
             thought: Some("đuôi reasoning của lượt".to_string()),
@@ -2000,6 +2002,7 @@ mod tests {
             plan: vec![GroupPlanStep {
                 text: "Bước lạ".to_string(),
                 status: "bogus".to_string(),
+                error: None,
             }],
             thought: Some(String::new()),
             narration: Some("   ".to_string()),

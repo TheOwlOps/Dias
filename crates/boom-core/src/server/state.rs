@@ -488,6 +488,12 @@ pub struct BotGroupLastMessage {
 pub struct GroupPlanStep {
     pub text: String,
     pub status: String,
+    /// Why the step is blocked / could not be completed, mirroring
+    /// `tools::plan::PlanStep.error` for shape parity. Absent from
+    /// the serialized shape when `None`, so pre-existing snapshots
+    /// serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// The persisted turn trace attached to one group message
@@ -562,6 +568,7 @@ impl GroupMessageMeta {
                 .map(|s| GroupPlanStep {
                     text: s.text.clone(),
                     status: normalize_plan_status(&s.status),
+                    error: non_empty(s.error.clone()),
                 })
                 .collect(),
             thought: non_empty(self.thought.clone()),

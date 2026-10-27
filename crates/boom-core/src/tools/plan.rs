@@ -43,6 +43,13 @@ pub struct PlanStep {
     /// dependency); the step stays visible in the plan but is no
     /// longer actionable work for the turn-end gate.
     pub status: String,
+    /// Why the step is blocked / could not be completed, when the
+    /// model (or the end-of-turn settle) recorded a reason. Absent
+    /// from the serialized shape when `None`, so plans written
+    /// before this field existed — and steps that never carry a
+    /// reason — serialize byte-identically to the old shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,9 +139,16 @@ pub fn normalize_steps(raw: &Value) -> Result<Vec<PlanStep>, ToolError> {
             Some("done") => "done",
             _ => "pending",
         };
+        let error = item
+            .get("error")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| t.chars().take(MAX_STEP_CHARS).collect::<String>());
         steps.push(PlanStep {
             text: text.chars().take(MAX_STEP_CHARS).collect(),
             status: status.to_string(),
+            error,
         });
     }
     Ok(steps)
@@ -166,8 +180,10 @@ pub fn open_steps(plan: &SessionPlan) -> Vec<PlanStep> {
         .collect()
 }
 
-/// Steps not finished, `blocked` included — what the next turn
-/// needs to see so the work (and what it is stuck on) survives.
+/// Steps not finished, `blocked` included. Kept as the broad
+/// "not done yet" view of a plan; note the re-injection block and
+/// the plan gate deliberately use the narrower [`open_steps`]
+/// instead, so blocked steps are not re-presented as open work.
 pub fn unfinished_steps(plan: &SessionPlan) -> Vec<PlanStep> {
     plan.steps
         .iter()
@@ -180,20 +196,27 @@ pub fn unfinished_steps(plan: &SessionPlan) -> Vec<PlanStep> {
 /// added once the block reaches it).
 const PLAN_BLOCK_CHARS: usize = 1200;
 
-/// The re-injection block for a session whose stored plan is not
-/// finished: header + the unfinished steps only (done steps are
+/// The re-injection block for a session whose stored plan still has
+/// open work: header + the open steps only (done steps are
 /// summarized as a count), in prompt-prefix form — it ends with the
 /// same `\n---\n\n` separator the history block uses, so route
 /// handlers can concatenate it directly in front of the prompt.
-/// `None` when the session has no plan or every step is done (zero
+/// `None` when the session has no plan or no open steps (zero
 /// noise for plan-free sessions).
+///
+/// Only [`open_steps`] are re-injected: `blocked` steps are NOT open
+/// work — the model already stopped on them and disclosed them, and
+/// they wait on the user or an external unblocking. Re-injecting
+/// them as open work every turn would resurrect work the session
+/// has already given up on (and contradict the plan gate, which
+/// also uses `open_steps`).
 pub fn open_plan_block_at(path: &Path, session_id: &str) -> Option<String> {
     let plan = load_plan_at(path, session_id)?;
-    let unfinished = unfinished_steps(&plan);
+    let unfinished = open_steps(&plan);
     if unfinished.is_empty() {
         return None;
     }
-    let done = plan.steps.len() - unfinished.len();
+    let done = plan.steps.iter().filter(|s| s.status == "done").count();
     let mut block = String::from(
         "## Kế hoạch đang mở của phiên này\n\
          A plan from an earlier turn in this session is not finished yet. \
@@ -257,6 +280,51 @@ pub fn plan_gate_note(session_id: &str) -> Option<String> {
     plan_gate_note_at(&plans_path(), session_id)
 }
 
+/// The reason recorded on steps the end-of-turn settle blocks: the
+/// turn ended before the step completed.
+pub const SETTLE_ERROR: &str = "Lượt trả lời kết thúc trước khi bước này hoàn thành";
+
+/// End-of-turn settle, in place: every step still `pending` or
+/// `in_progress` becomes `blocked` with [`SETTLE_ERROR`] as its
+/// reason — the turn is over, so the step is by definition not
+/// being worked on any more, and leaving it "open" would make the
+/// next turn's gate and re-injection treat a dead plan as live
+/// work. `done` and already-`blocked` steps are untouched (a
+/// blocked step's existing `error` is preserved verbatim).
+/// Returns whether any step changed.
+pub fn settle_steps(steps: &mut [PlanStep]) -> bool {
+    let mut changed = false;
+    for step in steps.iter_mut() {
+        if step.status == "pending" || step.status == "in_progress" {
+            step.status = "blocked".to_string();
+            step.error = Some(SETTLE_ERROR.to_string());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Settle the stored plan for a session at `path` and persist it
+/// back when anything changed. Returns whether the plan changed
+/// (false when there is no plan, nothing was open, or the write
+/// failed).
+pub fn settle_plan_at(path: &Path, session_id: &str) -> bool {
+    let Some(mut plan) = load_plan_at(path, session_id) else {
+        return false;
+    };
+    if !settle_steps(&mut plan.steps) {
+        return false;
+    }
+    save_plan_at(path, session_id, plan.steps).is_ok()
+}
+
+/// Settle the stored plan for a session on the real store (see
+/// [`settle_plan_at`]). Called by the chat route when a turn ends,
+/// on both the JSON and SSE completion paths.
+pub fn settle_plan(session_id: &str) -> bool {
+    settle_plan_at(&plans_path(), session_id)
+}
+
 fn current_context() -> Result<PlanContext, ToolError> {
     PLAN_CONTEXT
         .try_with(|c| c.clone())
@@ -298,6 +366,10 @@ impl Tool for UpdatePlan {
                                 "type": "string",
                                 "enum": ["pending", "in_progress", "blocked", "done"],
                                 "description": "pending | in_progress | blocked (cannot be completed — say why in your reply) | done"
+                            },
+                            "error": {
+                                "type": "string",
+                                "description": "Why this step is blocked / could not be completed. Set it on blocked steps; omit it otherwise."
                             }
                         },
                         "required": ["text", "status"]

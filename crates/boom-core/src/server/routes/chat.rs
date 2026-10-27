@@ -56,6 +56,16 @@ pub(crate) fn clean_dm_reply(reply: &str) -> String {
     sanitize_group_text(reply)
 }
 
+/// End-of-turn plan settle, shared by both completion paths below
+/// (plain JSON and SSE): steps of the session's stored plan that are
+/// still `pending`/`in_progress` when the turn ends are marked
+/// `blocked` with the settle reason and persisted (see
+/// `tools::plan::settle_plan`). Best-effort by contract — a settle
+/// failure never fails the turn that triggered it.
+fn settle_session_plan(session_id: &str) {
+    crate::tools::plan::settle_plan(session_id);
+}
+
 /// Personality rule appended to every bot turn (1:1 and groups).
 ///
 /// The old one-liner ("warm, conversational, don't be brief") was too weak:
@@ -446,6 +456,9 @@ pub async fn chat(
             },
         )
         .await;
+        // The turn has ended (successfully or not): settle the
+        // session plan's still-open steps before replying.
+        settle_session_plan(&session_id);
         let result = result.map_err(|e| match e {
             TurnError::NotConfigured => ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -723,6 +736,9 @@ impl Stream for ChatSseStream {
                 Some(turn) => match turn.as_mut().poll(cx) {
                     Poll::Ready(result) => {
                         this.turn = None;
+                        // The turn has ended (successfully or not):
+                        // settle the session plan's still-open steps.
+                        settle_session_plan(&this.session_id);
                         if this.cancel_created {
                             crate::harness::cancel::finish(
                                 &this.cancel_key,
@@ -912,6 +928,82 @@ mod tests {
         assert!(prompt.contains("VIỆC ĐANG DỞ QWE"), "prompt: {prompt}");
         assert!(!prompt.contains("VIỆC ĐÃ XONG ZZZ"), "prompt: {prompt}");
         assert!(prompt.ends_with("tiếp tục đi em"), "prompt: {prompt}");
+    }
+
+    fn load_session_plan(session_id: &str) -> crate::tools::plan::SessionPlan {
+        let path = crate::server::state::boom_home_dir().join("plans.json");
+        crate::tools::plan::load_plan_at(&path, session_id).expect("plan stored")
+    }
+
+    #[tokio::test]
+    async fn chat_json_turn_end_settles_open_plan_steps() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        save_session_plan(
+            "chat-settle-json",
+            &[
+                ("BƯỚC ĐÃ XONG", "done"),
+                ("BƯỚC ĐANG DỞ", "in_progress"),
+                ("BƯỚC CHƯA LÀM", "pending"),
+                ("BƯỚC KẸT SẴN", "blocked"),
+            ],
+        );
+        run_chat_turn(&state, "chat-settle-json", "làm tiếp đi").await;
+        let plan = load_session_plan("chat-settle-json");
+        let by_text = |t: &str| plan.steps.iter().find(|s| s.text == t).unwrap();
+        assert_eq!(by_text("BƯỚC ĐÃ XONG").status, "done");
+        for t in ["BƯỚC ĐANG DỞ", "BƯỚC CHƯA LÀM"] {
+            assert_eq!(by_text(t).status, "blocked", "step {t}");
+            assert_eq!(
+                by_text(t).error.as_deref(),
+                Some(crate::tools::plan::SETTLE_ERROR),
+                "step {t}"
+            );
+        }
+        // Already blocked before the turn: untouched, no settle error.
+        assert_eq!(by_text("BƯỚC KẸT SẴN").status, "blocked");
+        assert_eq!(by_text("BƯỚC KẸT SẴN").error, None);
+    }
+
+    #[tokio::test]
+    async fn chat_sse_turn_end_settles_open_plan_steps() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        save_session_plan(
+            "chat-settle-sse",
+            &[("BƯỚC ĐANG DỞ SSE", "in_progress"), ("BƯỚC XONG SSE", "done")],
+        );
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("làm tiếp đi"));
+        map.insert("session_id".to_string(), json!("chat-settle-sse"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        );
+        let resp = chat(State(state.clone()), headers, JsonBody(map))
+            .await
+            .unwrap();
+        // Consume the whole stream so the turn future is polled to Ready.
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(!bytes.is_empty());
+        let plan = load_session_plan("chat-settle-sse");
+        let doing = plan
+            .steps
+            .iter()
+            .find(|s| s.text == "BƯỚC ĐANG DỞ SSE")
+            .unwrap();
+        assert_eq!(doing.status, "blocked");
+        assert_eq!(
+            doing.error.as_deref(),
+            Some(crate::tools::plan::SETTLE_ERROR)
+        );
+        let done = plan.steps.iter().find(|s| s.text == "BƯỚC XONG SSE").unwrap();
+        assert_eq!(done.status, "done");
     }
 
     #[tokio::test]

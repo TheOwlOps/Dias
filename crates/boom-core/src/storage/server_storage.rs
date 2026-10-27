@@ -358,6 +358,7 @@ fn api_meta_to_store_meta(meta: &ApiGroupMessageMeta) -> crate::storage::GroupMe
             .map(|s| crate::storage::GroupPlanStep {
                 text: s.text.clone(),
                 status: s.status.clone(),
+                error: s.error.clone(),
             })
             .collect(),
         thought: meta.thought.clone(),
@@ -378,6 +379,7 @@ fn store_meta_to_api(meta: &crate::storage::GroupMessageMeta) -> ApiGroupMessage
             .map(|s| crate::server::state::GroupPlanStep {
                 text: s.text.clone(),
                 status: s.status.clone(),
+                error: s.error.clone(),
             })
             .collect(),
         thought: meta.thought.clone(),

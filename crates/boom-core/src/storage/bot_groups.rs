@@ -32,6 +32,12 @@ use crate::server::state::{BotGroup, BotGroupLastMessage, BotGroupMessage};
 pub struct GroupPlanStep {
     pub text: String,
     pub status: String,
+    /// Why the step is blocked / could not be completed, mirroring
+    /// `tools::plan::PlanStep.error` for shape parity. Absent from
+    /// the serialized shape when `None`, so pre-existing snapshots
+    /// serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// The persisted turn trace attached to one group message
@@ -79,6 +85,7 @@ fn to_api_plan(steps: &[GroupPlanStep]) -> Vec<crate::server::state::GroupPlanSt
         .map(|s| crate::server::state::GroupPlanStep {
             text: s.text.clone(),
             status: s.status.clone(),
+            error: s.error.clone(),
         })
         .collect()
 }
@@ -112,6 +119,7 @@ impl GroupMessageMeta {
                 .map(|s| GroupPlanStep {
                     text: s.text.clone(),
                     status: normalize_plan_status(&s.status),
+                    error: non_empty(s.error.clone()),
                 })
                 .collect(),
             thought: non_empty(self.thought.clone()),
@@ -255,6 +263,7 @@ impl<'a> BotGroupStore<'a> {
             .map(|s| GroupPlanStep {
                 text: s.text.clone(),
                 status: normalize_plan_status(&s.status),
+                error: s.error.clone(),
             })
             .collect();
         // thought / narration: NULL or empty string → None (§2.3b).
@@ -1179,10 +1188,12 @@ mod tests {
                 GroupPlanStep {
                     text: "Đọc file X".to_string(),
                     status: "done".to_string(),
+                    error: None,
                 },
                 GroupPlanStep {
                     text: "Viết test".to_string(),
                     status: "in_progress".to_string(),
+                    error: None,
                 },
             ],
             thought: Some("đuôi reasoning của lượt".to_string()),
@@ -1269,6 +1280,7 @@ mod tests {
             plan: vec![GroupPlanStep {
                 text: "Bước lạ".to_string(),
                 status: "bogus".to_string(),
+                error: None,
             }],
             thought: Some(String::new()),
             narration: Some("   ".to_string()),
@@ -1303,6 +1315,7 @@ mod tests {
             plan: vec![GroupPlanStep {
                 text: "Đọc file X".to_string(),
                 status: "blocked".to_string(),
+                error: None,
             }],
             thought: Some("t".to_string()),
             narration: Some("n".to_string()),
@@ -1380,6 +1393,7 @@ mod tests {
             plan: vec![GroupPlanStep {
                 text: "Bước 1".to_string(),
                 status: "done".to_string(),
+                error: None,
             }],
             thought: Some("nghĩ".to_string()),
             narration: None,

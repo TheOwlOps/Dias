@@ -450,6 +450,7 @@ fn bot_group_message_meta_on_returned_message() {
         plan: vec![Step {
             text: "Bước 1".to_string(),
             status: "done".to_string(),
+            error: None,
         }],
         thought: Some("nghĩ".to_string()),
         narration: None,
@@ -505,8 +506,8 @@ fn bot_group_message_trace_survives_reopen() {
             .expect("create");
         let meta = GroupMessageMeta {
             plan: vec![
-                GroupPlanStep { text: "step one".into(), status: "done".into() },
-                GroupPlanStep { text: "step two".into(), status: "in_progress".into() },
+                GroupPlanStep { text: "step one".into(), status: "done".into(), error: None },
+                GroupPlanStep { text: "step two".into(), status: "in_progress".into(), error: None },
             ],
             thought: Some("reasoning tail".into()),
             narration: Some("working on it".into()),

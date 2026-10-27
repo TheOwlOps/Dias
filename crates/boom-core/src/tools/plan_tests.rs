@@ -64,6 +64,7 @@ fn plan_of(raw: &[(&str, &str)]) -> SessionPlan {
             .map(|(text, status)| PlanStep {
                 text: text.to_string(),
                 status: status.to_string(),
+                error: None,
             })
             .collect(),
         updated_at: 0,
@@ -82,7 +83,7 @@ fn open_steps_excludes_done_and_blocked() {
     let open = open_steps(&plan);
     assert_eq!(open.len(), 2);
     assert!(open.iter().all(|s| s.status == "pending" || s.status == "in_progress"));
-    // …while the re-injection set keeps blocked steps visible.
+    // …while the broad unfinished view still includes blocked steps.
     let unfinished = unfinished_steps(&plan);
     assert_eq!(unfinished.len(), 3);
     assert!(unfinished.iter().any(|s| s.status == "blocked"));
@@ -117,13 +118,28 @@ fn open_plan_block_lists_only_unfinished_with_done_count() {
     let block = open_plan_block_at(&path, "sess-open").expect("block for open plan");
     assert!(block.contains("## Kế hoạch đang mở của phiên này"), "block: {block}");
     assert!(block.contains("- [in_progress] DOING_STEP_ABC"));
-    assert!(block.contains("- [blocked] STUCK_STEP_QWE"));
     assert!(block.contains("- [pending] TODO_STEP_RTY"));
+    // Blocked steps are NOT open work: never re-injected as such.
+    assert!(!block.contains("STUCK_STEP_QWE"), "block: {block}");
     // Done steps are a count, not a line.
     assert!(!block.contains("DONE_STEP_XYZ"), "block: {block}");
     assert!(block.contains("(1/4 bước đã xong)"), "block: {block}");
     // Prompt-prefix form: the history block's separator convention.
     assert!(block.ends_with("\n---\n\n"), "block: {block:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn open_plan_block_none_when_only_blocked_steps_unfinished() {
+    let path = tmp_plan_path("block-blocked-only");
+    let steps = normalize_steps(&json!([
+        {"text": "One", "status": "done"},
+        {"text": "Stuck", "status": "blocked"},
+    ]))
+    .unwrap();
+    save_plan_at(&path, "sess-blocked-only", steps).unwrap();
+    // Nothing actionable is open, so there is nothing to re-inject.
+    assert!(open_plan_block_at(&path, "sess-blocked-only").is_none());
     let _ = std::fs::remove_file(&path);
 }
 
@@ -221,4 +237,132 @@ async fn tool_saves_and_streams_the_plan() {
     let steps: Vec<PlanStep> = serde_json::from_str(phase.detail.as_deref().unwrap()).unwrap();
     assert_eq!(steps[0].text, "Step one");
     assert_eq!(steps[1].status, "pending");
+}
+
+// -- per-step error ---------------------------------------------------
+
+#[test]
+fn normalize_steps_roundtrips_error() {
+    let steps = normalize_steps(&json!([
+        {"text": "Wait for API key", "status": "blocked", "error": "  missing API key  "},
+        {"text": "Write the code", "status": "pending"},
+        {"text": "Blank reason", "status": "blocked", "error": "   "},
+    ]))
+    .unwrap();
+    // Trimmed and kept on the step that carries one…
+    assert_eq!(steps[0].error.as_deref(), Some("missing API key"));
+    // …absent elsewhere (a blank reason counts as absent).
+    assert_eq!(steps[1].error, None);
+    assert_eq!(steps[2].error, None);
+}
+
+#[test]
+fn step_without_error_serializes_like_the_old_shape() {
+    let step = PlanStep {
+        text: "One".to_string(),
+        status: "done".to_string(),
+        error: None,
+    };
+    // Byte-identical to the pre-`error` shape: no `error` key at all.
+    assert_eq!(
+        serde_json::to_string(&step).unwrap(),
+        r#"{"text":"One","status":"done"}"#
+    );
+    let with_error = PlanStep {
+        text: "Stuck".to_string(),
+        status: "blocked".to_string(),
+        error: Some("no key".to_string()),
+    };
+    assert_eq!(
+        serde_json::to_string(&with_error).unwrap(),
+        r#"{"text":"Stuck","status":"blocked","error":"no key"}"#
+    );
+}
+
+#[test]
+fn old_shape_plans_json_still_loads() {
+    let path = tmp_plan_path("old-shape");
+    // A plans.json written before the `error` field existed.
+    std::fs::write(
+        &path,
+        r#"{"sess-old": {"steps": [{"text": "One", "status": "done"}, {"text": "Two", "status": "blocked"}], "updated_at": 5}}"#,
+    )
+    .unwrap();
+    let loaded = load_plan_at(&path, "sess-old").expect("old plan loads");
+    assert_eq!(loaded.steps.len(), 2);
+    assert_eq!(loaded.steps[0].error, None);
+    assert_eq!(loaded.steps[1].error, None);
+    assert_eq!(loaded.updated_at, 5);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn tool_roundtrips_step_error() {
+    let ctx = PlanContext {
+        session_id: format!("plan-test-error-{}", std::process::id()),
+        progress: None,
+    };
+    let session_id = ctx.session_id.clone();
+    PLAN_CONTEXT
+        .scope(ctx, async {
+            UpdatePlan
+                .execute(json!({"steps": [
+                    {"text": "Needs a key", "status": "blocked", "error": "API key missing"},
+                    {"text": "Fine", "status": "done"}
+                ]}))
+                .await
+        })
+        .await
+        .unwrap();
+    let loaded = load_plan(&session_id).expect("plan saved by the tool");
+    assert_eq!(loaded.steps[0].error.as_deref(), Some("API key missing"));
+    assert_eq!(loaded.steps[1].error, None);
+}
+
+// -- end-of-turn settle -------------------------------------------------
+
+#[test]
+fn settle_blocks_open_steps_and_persists() {
+    let path = tmp_plan_path("settle");
+    let steps = normalize_steps(&json!([
+        {"text": "DONE_STEP", "status": "done"},
+        {"text": "DOING_STEP", "status": "in_progress"},
+        {"text": "TODO_STEP", "status": "pending"},
+        {"text": "STUCK_STEP", "status": "blocked", "error": "waiting on user"},
+        {"text": "STUCK_SILENT", "status": "blocked"},
+    ]))
+    .unwrap();
+    save_plan_at(&path, "sess-settle", steps).unwrap();
+
+    assert!(settle_plan_at(&path, "sess-settle"));
+
+    // Reload from disk: the settle must be persisted, not in-memory.
+    let loaded = load_plan_at(&path, "sess-settle").expect("plan still there");
+    let by_text = |t: &str| loaded.steps.iter().find(|s| s.text == t).unwrap();
+    assert_eq!(by_text("DONE_STEP").status, "done");
+    assert_eq!(by_text("DONE_STEP").error, None);
+    for t in ["DOING_STEP", "TODO_STEP"] {
+        assert_eq!(by_text(t).status, "blocked", "step {t}");
+        assert_eq!(by_text(t).error.as_deref(), Some(SETTLE_ERROR), "step {t}");
+    }
+    // Already-blocked steps are untouched, error preserved verbatim.
+    assert_eq!(by_text("STUCK_STEP").status, "blocked");
+    assert_eq!(by_text("STUCK_STEP").error.as_deref(), Some("waiting on user"));
+    assert_eq!(by_text("STUCK_SILENT").status, "blocked");
+    assert_eq!(by_text("STUCK_SILENT").error, None);
+    // Settling again is a no-op: nothing is open any more.
+    assert!(!settle_plan_at(&path, "sess-settle"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn settle_noops_without_plan_or_open_steps() {
+    let path = tmp_plan_path("settle-noop");
+    assert!(!settle_plan_at(&path, "ghost"));
+    let steps = normalize_steps(&json!([{"text": "One", "status": "done"}])).unwrap();
+    save_plan_at(&path, "sess-done", steps).unwrap();
+    assert!(!settle_plan_at(&path, "sess-done"));
+    let loaded = load_plan_at(&path, "sess-done").unwrap();
+    assert_eq!(loaded.steps[0].status, "done");
+    let _ = std::fs::remove_file(&path);
 }
