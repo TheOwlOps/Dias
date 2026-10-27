@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus } from "lucide-react";
-import type { Bot } from "../lib/types";
+import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, getBrowserStatus, type BrowserBotStatus } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import { formatSmartTime } from "../lib/formatTime";
@@ -25,6 +25,40 @@ export interface BotPanelProps {
   onClose(): void;
   /** Called after the bot is updated — parent refreshes the roster. */
   onBotUpdated(bot: Bot): void;
+}
+
+/** Editor field values backing the BotPanel edit form. */
+export interface BotEditFields {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  providerId: string;
+  model: string;
+}
+
+/**
+ * Build the PUT /api/bots/{id} draft for an edit-save. Fields the panel
+ * does not edit (avatar, tools, channel bindings) round-trip from the
+ * bot unchanged. Provider/model come from the editor state, which the
+ * panel seeds from the bot (`bot.provider_id ?? ""`), so a save that
+ * never touched them sends the bot's pinned values back verbatim —
+ * sending "" instead would clear the pin (storage treats an empty
+ * string as an explicit clear). Exported for tests.
+ */
+export function buildBotEditDraft(bot: Bot, fields: BotEditFields): BotDraft {
+  return {
+    name: fields.name.trim(),
+    description: fields.description.trim(),
+    system_prompt: fields.systemPrompt,
+    avatar_emoji: bot.avatar_emoji ?? "",
+    avatar_variant: bot.avatar_variant ?? null,
+    avatar_color: bot.avatar_color ?? null,
+    allowed_tools: bot.allowed_tools ?? [],
+    denied_tools: bot.denied_tools ?? [],
+    channel_bindings: bot.channel_bindings ?? [],
+    provider_id: fields.providerId || "",
+    model: fields.model.trim() || "",
+  };
 }
 
 function Chip({ label }: { label: string }) {
@@ -682,19 +716,13 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
     setBusy(true);
     setError(null);
     try {
-      const updated = await updateBot(bot.id, {
-        name: name.trim(),
-        description: description.trim(),
-        system_prompt: systemPrompt,
-        avatar_emoji: bot.avatar_emoji ?? "",
-        avatar_variant: bot.avatar_variant ?? null,
-        avatar_color: bot.avatar_color ?? null,
-        allowed_tools: bot.allowed_tools ?? [],
-        denied_tools: bot.denied_tools ?? [],
-        channel_bindings: bot.channel_bindings ?? [],
-        provider_id: providerId || "",
-        model: model.trim() || "",
-      });
+      const updated = await updateBot(bot.id, buildBotEditDraft(bot, {
+        name,
+        description,
+        systemPrompt,
+        providerId,
+        model,
+      }));
       setEditing(false);
       onBotUpdated(updated);
     } catch (e) {

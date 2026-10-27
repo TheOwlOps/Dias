@@ -370,7 +370,7 @@ export async function getGoogleOAuthUrl(connectorId: string): Promise<string> {
 
 /* ---------------- Custom bots (Grok-style) -------------------------------- */
 
-function parseBot(v: unknown): Bot {
+export function parseBot(v: unknown): Bot {
   if (!isRecord(v)) throw new Error('malformed response: bot entry');
   return {
     id: reqString(v.id, 'bot.id'),
@@ -384,6 +384,11 @@ function parseBot(v: unknown): Bot {
     denied_tools: isStringArray(v.denied_tools) ? v.denied_tools : [],
     channel_bindings: isStringArray(v.channel_bindings) ? v.channel_bindings : [],
     skill_names: isStringArray(v.skill_names) ? v.skill_names : [],
+    // Per-bot provider/model pinning must round-trip: BotPanel seeds its
+    // editor from these and saves them back, where "" means "clear the
+    // pin" — dropping them here silently unpinned the bot on any save.
+    provider_id: typeof v.provider_id === 'string' ? v.provider_id : null,
+    model: typeof v.model === 'string' ? v.model : null,
     is_active: v.is_active === true,
   };
 }
