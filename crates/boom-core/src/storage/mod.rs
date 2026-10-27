@@ -247,6 +247,25 @@ impl Storage {
     pub fn kv(&self) -> KvStore<'_> {
         KvStore::new(&self.conn)
     }
+
+    /// Runs `f` with exclusive access to the shared connection
+    /// (A2-W2-04): multi-store operations that must be atomic — e.g.
+    /// a `bots` row write plus its `kv` meta write — take ONE lock
+    /// here, open a rusqlite transaction on the connection, run their
+    /// statements through the stores' `*_on` helpers, and commit; any
+    /// early return drops the transaction and rolls everything back.
+    /// Sub-store wrappers must NOT be called inside `f` (they would
+    /// try to lock the same non-reentrant mutex again).
+    pub(crate) fn with_locked_connection<T, F>(&self, f: F) -> T
+    where
+        F: FnOnce(&mut Connection) -> T,
+    {
+        let mut conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&mut conn)
+    }
 }
 
 /// Additive migration for the `bot_group_messages` turn-trace columns

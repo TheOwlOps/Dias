@@ -29,9 +29,10 @@ impl<'a> KvStore<'a> {
         self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Reads a value, or `None` when the key is absent.
-    pub fn get(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.lock();
+    /// `get` on an already-locked (or transacting) connection — the one
+    /// SQL implementation shared by the locking wrapper below and by
+    /// callers that hold the connection for a wider atomic operation.
+    pub(crate) fn get_on(conn: &Connection, key: &str) -> Result<Option<String>> {
         let mut stmt = conn.prepare("SELECT value FROM kv WHERE key = ?1")?;
         let mut rows = stmt.query(params![key])?;
         match rows.next()? {
@@ -40,9 +41,8 @@ impl<'a> KvStore<'a> {
         }
     }
 
-    /// Inserts or replaces a value.
-    pub fn set(&self, key: &str, value: &str) -> Result<()> {
-        let conn = self.lock();
+    /// `set` on an already-locked (or transacting) connection.
+    pub(crate) fn set_on(conn: &Connection, key: &str, value: &str) -> Result<()> {
         conn.execute(
             "INSERT INTO kv (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -51,11 +51,70 @@ impl<'a> KvStore<'a> {
         Ok(())
     }
 
+    /// `delete` on an already-locked (or transacting) connection.
+    pub(crate) fn delete_on(conn: &Connection, key: &str) -> Result<bool> {
+        let changed = conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
+        Ok(changed > 0)
+    }
+
+    /// Reads a value, or `None` when the key is absent.
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        Self::get_on(&conn, key)
+    }
+
+    /// Inserts or replaces a value.
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.lock();
+        Self::set_on(&conn, key, value)
+    }
+
     /// Deletes a key. Returns `false` when the key is absent.
     pub fn delete(&self, key: &str) -> Result<bool> {
         let conn = self.lock();
-        let changed = conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
-        Ok(changed > 0)
+        Self::delete_on(&conn, key)
+    }
+
+    /// Atomic read-modify-write of one raw value under a SINGLE lock
+    /// acquisition (A2-W2-01/W2-03): the closure sees the current value
+    /// and returns `(replacement, output)` — a `None` replacement leaves
+    /// the stored value untouched, so a closure can decline to write.
+    /// Because the shared connection mutex is held across the whole
+    /// read→mutate→write, no concurrent writer can slip a stale whole
+    /// value over this update (or be overwritten by it).
+    pub fn update_raw<R, F>(&self, key: &str, update: F) -> Result<R>
+    where
+        F: FnOnce(Option<&str>) -> Result<(Option<String>, R)>,
+    {
+        let conn = self.lock();
+        let old = Self::get_on(&conn, key)?;
+        let (replacement, out) = update(old.as_deref())?;
+        if let Some(value) = replacement {
+            Self::set_on(&conn, key, &value)?;
+        }
+        Ok(out)
+    }
+
+    /// Atomic read-modify-write of one JSON value under a SINGLE lock
+    /// acquisition: the JSON counterpart of [`KvStore::update_raw`].
+    /// A corrupt stored value surfaces as an error, exactly like
+    /// [`KvStore::get_json`].
+    pub fn update_json<T, R, F>(&self, key: &str, update: F) -> Result<R>
+    where
+        T: DeserializeOwned + Serialize,
+        F: FnOnce(Option<T>) -> Result<(Option<T>, R)>,
+    {
+        let conn = self.lock();
+        let old: Option<T> = match Self::get_on(&conn, key)? {
+            Some(raw) => Some(serde_json::from_str(&raw)?),
+            None => None,
+        };
+        let (replacement, out) = update(old)?;
+        if let Some(value) = replacement {
+            let raw = serde_json::to_string(&value)?;
+            Self::set_on(&conn, key, &raw)?;
+        }
+        Ok(out)
     }
 
     /// Reads a JSON-encoded value, or `None` when the key is absent.

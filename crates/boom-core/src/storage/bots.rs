@@ -75,6 +75,10 @@ impl<'a> BotStore<'a> {
     }
 
     fn exists(&self, conn: &Connection, id: &str) -> Result<bool> {
+        Self::exists_on(conn, id)
+    }
+
+    fn exists_on(conn: &Connection, id: &str) -> Result<bool> {
         let found: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM bots WHERE id = ?1)",
             params![id],
@@ -83,9 +87,11 @@ impl<'a> BotStore<'a> {
         Ok(found)
     }
 
-    /// Creates a bot. New bots start active (online). Fails on duplicate id.
-    pub fn create(&self, bot: &NewBot) -> Result<Bot> {
-        let conn = self.lock();
+    /// `create` on an already-locked (or transacting) connection —
+    /// the one SQL implementation shared by the locking wrapper and
+    /// by the transactional bot create/update/delete path in
+    /// `server_storage.rs` (A2-W2-04), so the two can never drift.
+    pub(crate) fn create_on(conn: &Connection, bot: &NewBot) -> Result<Bot> {
         conn.execute(
             "INSERT INTO bots (id, name, system_prompt, model, provider, active)
              VALUES (?1, ?2, ?3, ?4, ?5, 1)",
@@ -101,9 +107,8 @@ impl<'a> BotStore<'a> {
         })
     }
 
-    /// Fetches one bot by id, or `None` when it does not exist.
-    pub fn get(&self, id: &str) -> Result<Option<Bot>> {
-        let conn = self.lock();
+    /// `get` on an already-locked (or transacting) connection.
+    pub(crate) fn get_on(conn: &Connection, id: &str) -> Result<Option<Bot>> {
         let sql = format!("SELECT {BOT_COLUMNS} FROM bots WHERE id = ?1");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![id])?;
@@ -113,21 +118,9 @@ impl<'a> BotStore<'a> {
         }
     }
 
-    /// Lists all bots, ordered by name.
-    pub fn list(&self) -> Result<Vec<Bot>> {
-        let conn = self.lock();
-        let sql = format!("SELECT {BOT_COLUMNS} FROM bots ORDER BY name ASC, id ASC");
-        let mut stmt = conn.prepare(&sql)?;
-        let bots = stmt
-            .query_map([], Self::bot_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(bots)
-    }
-
-    /// Applies a [`BotPatch`]. Returns `false` when the id does not exist.
-    pub fn update(&self, id: &str, patch: &BotPatch) -> Result<bool> {
-        let conn = self.lock();
-        if !self.exists(&conn, id)? {
+    /// `update` on an already-locked (or transacting) connection.
+    pub(crate) fn update_on(conn: &Connection, id: &str, patch: &BotPatch) -> Result<bool> {
+        if !Self::exists_on(conn, id)? {
             return Ok(false);
         }
         // Single UPDATE with a dynamic SET clause — one round-trip instead
@@ -159,11 +152,45 @@ impl<'a> BotStore<'a> {
         Ok(true)
     }
 
+    /// `delete` on an already-locked (or transacting) connection.
+    pub(crate) fn delete_on(conn: &Connection, id: &str) -> Result<bool> {
+        let changed = conn.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    /// Creates a bot. New bots start active (online). Fails on duplicate id.
+    pub fn create(&self, bot: &NewBot) -> Result<Bot> {
+        let conn = self.lock();
+        Self::create_on(&conn, bot)
+    }
+
+    /// Fetches one bot by id, or `None` when it does not exist.
+    pub fn get(&self, id: &str) -> Result<Option<Bot>> {
+        let conn = self.lock();
+        Self::get_on(&conn, id)
+    }
+
+    /// Lists all bots, ordered by name.
+    pub fn list(&self) -> Result<Vec<Bot>> {
+        let conn = self.lock();
+        let sql = format!("SELECT {BOT_COLUMNS} FROM bots ORDER BY name ASC, id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let bots = stmt
+            .query_map([], Self::bot_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(bots)
+    }
+
+    /// Applies a [`BotPatch`]. Returns `false` when the id does not exist.
+    pub fn update(&self, id: &str, patch: &BotPatch) -> Result<bool> {
+        let conn = self.lock();
+        Self::update_on(&conn, id, patch)
+    }
+
     /// Deletes a bot. Returns `false` when the id does not exist.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let conn = self.lock();
-        let changed = conn.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
-        Ok(changed > 0)
+        Self::delete_on(&conn, id)
     }
 
     /// Marks a bot active (available). Never deactivates other bots — every
