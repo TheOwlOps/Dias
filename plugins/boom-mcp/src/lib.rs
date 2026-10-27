@@ -13,7 +13,9 @@
 //! `impl ToolCatalog for ToolRegistry`, and
 //! `impl From<McpError> for ToolError`.
 
+pub mod catalog;
 pub mod client;
+pub mod import;
 pub mod node_runtime;
 pub mod plugin_registry;
 pub mod protocol;
@@ -28,4 +30,6 @@ pub use client::{
     ApprovalDiff, ApprovalInfo, ApprovalRecord, ConfigChange, McpConfig, McpManager,
     McpServerConfig, McpServerStatus, McpToolDef,
 };
+pub use catalog::{BlockedPackage, BlockedUrlPattern, Catalog, CatalogEntry, RequiredSecret};
 pub use error::McpError;
+pub use import::{BlockedHit, ImportPreview, ImportWarning, ImportedServer};
