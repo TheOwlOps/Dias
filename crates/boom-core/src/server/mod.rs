@@ -345,6 +345,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(routes::channels::set_channel_binding),
         )
         .route(
+            "/api/channels/{id}/risk-ack",
+            post(routes::channels::set_channel_risk_ack),
+        )
+        .route(
             "/api/channels/{id}/updates",
             get(routes::channels::poll_updates),
         )

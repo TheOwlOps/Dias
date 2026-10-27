@@ -50,26 +50,143 @@ fn channel_error(e: ChannelError) -> ApiError {
 /// (Telegram additionally reports its bot username in `detail` when
 /// connected). `bot_id`/`auto_reply` are the channel's stored
 /// auto-reply binding (`bot_id` is `null` when unbound).
+/// One channel row in the `GET /api/channels` shape (shared by
+/// `list_channels` and the risk-ack route, which returns the updated
+/// row). `risk_acknowledged`/`risk_acknowledged_at` are additive
+/// (BBP P2): false/null for channels that never recorded an ack.
+fn channel_row(state: &AppState, id: &str) -> Value {
+    let info = state.channels.info(id);
+    let binding = state.channels.binding(id);
+    let risk = state.channels.risk_ack(id);
+    json!({
+        "id": info.id,
+        "name": info.name,
+        "status": info.status,
+        "supported": info.supported,
+        "detail": info.detail,
+        "bot_id": binding.bot_id,
+        "auto_reply": binding.auto_reply,
+        "risk_acknowledged": risk.acknowledged,
+        "risk_acknowledged_at": risk.acknowledged_at,
+    })
+}
+
+/// The `whatsapp-personal` row (BBP P2): a real registry channel —
+/// it has a stored config, a binding and a risk-ack state — whose
+/// metadata comes from its builtin manifest, not the legacy
+/// registry's `info` (which does not know bridge-personal ids; the
+/// existing `whatsapp` Cloud row is untouched). Status derivation:
+/// a handle registered in registry v2 → `connected`; a stored
+/// config (or a binding) without an in-effect acknowledgement →
+/// `risk_ack_required` (the distinguishable state the desktop
+/// prompts on); otherwise `not-configured`.
+fn whatsapp_personal_row(state: &AppState) -> Value {
+    use super::super::channels::model::ChannelManifest;
+    let manifest = ChannelManifest::builtin_whatsapp_personal();
+    let binding = state.channels.binding("whatsapp-personal");
+    let risk = state.channels.risk_ack("whatsapp-personal");
+    let registered = state
+        .channel_adapters
+        .adapter("whatsapp-personal")
+        .is_some();
+    let has_stored = binding.bot_id.is_some()
+        || binding.auto_reply
+        || risk.acknowledged_at.is_some()
+        || super::super::channels::stored_channel_file_exists_from(
+            &super::super::state::boom_home_dir(),
+            "whatsapp-personal",
+        );
+    let (status, detail) = if registered {
+        ("connected", None)
+    } else if !risk.acknowledged && has_stored {
+        (
+            "risk_ack_required",
+            Some(
+                "Risk acknowledgement required before WhatsApp Personal can connect"
+                    .to_string(),
+            ),
+        )
+    } else {
+        (
+            "not-configured",
+            Some(
+                "Personal WhatsApp account — QR login via the bridge built into Boom."
+                    .to_string(),
+            ),
+        )
+    };
+    json!({
+        "id": manifest.id,
+        "name": manifest.display_name,
+        "status": status,
+        "supported": true,
+        "detail": detail,
+        "bot_id": binding.bot_id,
+        "auto_reply": binding.auto_reply,
+        "risk_acknowledged": risk.acknowledged,
+        "risk_acknowledged_at": risk.acknowledged_at,
+        "unofficial": manifest.unofficial,
+        "world": "personal",
+        "default_port": manifest.transport.default_port,
+    })
+}
+
+/// The list row for any channel id (the whatsapp-personal row is
+/// manifest-derived; every other id uses the legacy registry row).
+fn channel_row_for(state: &AppState, id: &str) -> Value {
+    if id == "whatsapp-personal" {
+        whatsapp_personal_row(state)
+    } else {
+        channel_row(state, id)
+    }
+}
+
 pub async fn list_channels(State(state): State<AppState>) -> Json<Value> {
-    let channels: Vec<Value> = state
+    let mut channels: Vec<Value> = state
         .channels
         .channel_ids()
         .iter()
-        .map(|id| {
-            let info = state.channels.info(id);
-            let binding = state.channels.binding(id);
-            json!({
-                "id": info.id,
-                "name": info.name,
-                "status": info.status,
-                "supported": info.supported,
-                "detail": info.detail,
-                "bot_id": binding.bot_id,
-                "auto_reply": binding.auto_reply,
-            })
-        })
+        .map(|id| channel_row(&state, id))
         .collect();
+    // BBP P2 (additive): whatsapp-personal is a registry channel in
+    // its own right (see `whatsapp_personal_row`); the legacy
+    // `whatsapp` (Cloud) row above is untouched.
+    channels.push(whatsapp_personal_row(&state));
     Json(json!({ "channels": channels, "count": channels.len() }))
+}
+
+/// `POST /api/channels/{id}/risk-ack` — body `{acknowledged: bool}`
+/// → 200 with the updated channel row (the `list_channels` shape,
+/// plus `ok: true`).
+///
+/// Records the owner's risk acknowledgement for an unofficial
+/// (personal-account) channel. Meaningful for `whatsapp-personal`
+/// in v1 — the supervisor registers its bridge handle and conveys
+/// `account.ack_risk` only while this is acknowledged — but the
+/// value is accepted and stored generically. Conventions follow
+/// `set_channel_binding`: unknown channel → 404 (the same error
+/// the binding route gives), a non-boolean `acknowledged` → 400,
+/// absent/null → false.
+pub async fn set_channel_risk_ack(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let acknowledged = match body.get("acknowledged") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ApiError::bad_request("acknowledged must be a boolean")),
+    };
+    match state.channels.set_risk_ack(&id, acknowledged) {
+        Ok(_) => {
+            let mut row = channel_row_for(&state, &id);
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("ok".to_string(), Value::Bool(true));
+            }
+            Ok(Json(row))
+        }
+        Err(e) => Err(channel_error(e)),
+    }
 }
 
 /// `POST /api/channels/{id}/binding` — body `{bot_id?, auto_reply?}` →

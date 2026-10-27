@@ -53,9 +53,17 @@ fn display_name(id: &str) -> &'static str {
         "feishu" => "Feishu",
         "zalo" => "Zalo",
         "messenger" => "Messenger",
+        "zalo-personal" => "Zalo Personal",
+        "whatsapp-personal" => "WhatsApp Personal",
         _ => "Unknown",
     }
 }
+
+/// Bridge-personal channels (BBP): external-bridge channels that are
+/// NOT legacy registry channels (no token connect flow), but whose
+/// stored config files the registry still manages — binding writes
+/// and the P2 risk-ack store accept these ids additively.
+pub(crate) const BRIDGE_PERSONAL_CHANNELS: &[&str] = &["zalo-personal", "whatsapp-personal"];
 
 /// Channels with a real platform implementation (verify + send;
 /// Telegram and Discord also poll for ingress; Messenger/WhatsApp/LINE/
@@ -116,6 +124,18 @@ pub(crate) struct StoredChannel {
     /// any API.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     secrets: HashMap<String, String>,
+    /// BBP P2 risk gate: the owner has acknowledged the risks of
+    /// this (unofficial, personal-account) channel. Additive serde
+    /// exactly like `auto_reply`: absent/false is omitted on write,
+    /// so legacy files round-trip byte-identically in shape. Only
+    /// `whatsapp-personal` consumes the flag in v1 (supervisor
+    /// registration gate + `account.ack_risk` conveyance); it is
+    /// stored generically for any channel.
+    #[serde(default, skip_serializing_if = "is_false")]
+    risk_acknowledged: bool,
+    /// When the risk acknowledgement was recorded (ISO timestamp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    risk_acknowledged_at: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -153,6 +173,8 @@ impl std::fmt::Debug for StoredChannel {
             // Redaction fix (BBP v2): secret VALUES must never
             // print — the map prints as a placeholder, like `token`.
             .field("secrets", &"<redacted>")
+            .field("risk_acknowledged", &self.risk_acknowledged)
+            .field("risk_acknowledged_at", &self.risk_acknowledged_at)
             .finish()
     }
 }
@@ -195,6 +217,50 @@ pub(crate) fn load_stored_channel_from(base_dir: &std::path::Path, id: &str) -> 
         }
     }
     None
+}
+
+/// Load one channel's stored config WITHOUT the non-empty-token
+/// requirement of [`load_stored_channel_from`] (BBP P2): the
+/// risk-ack store must see config files that exist before any
+/// credential does (e.g. the file the risk-ack route creates for
+/// `whatsapp-personal` ahead of QR login). Same resolution order:
+/// per-channel file first, then the legacy single-file layout.
+/// Returns `None` when no file holds an entry for `id` at all.
+pub(crate) fn load_stored_channel_raw_from(
+    base_dir: &std::path::Path,
+    id: &str,
+) -> Option<StoredChannel> {
+    if let Some(filename) = safe_filename(id) {
+        let path = base_dir.join("channels").join(filename);
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(stored) = serde_json::from_str::<StoredChannel>(&raw) {
+                return Some(stored);
+            }
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(base_dir.join("channels.json")) {
+        if let Ok(doc) = serde_json::from_str::<LegacyChannelsFile>(&raw) {
+            if let Some(stored) = doc.channels.get(id) {
+                return Some(stored.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Whether any stored config entry exists for `id` (token or not) —
+/// see [`load_stored_channel_raw_from`].
+pub(crate) fn stored_channel_file_exists_from(base_dir: &std::path::Path, id: &str) -> bool {
+    load_stored_channel_raw_from(base_dir, id).is_some()
+}
+
+/// Whether the stored config for `id` carries an in-effect risk
+/// acknowledgement (BBP P2), resolved with the raw (token-agnostic)
+/// loader so a pre-login config file counts.
+pub(crate) fn risk_acknowledged_from(base_dir: &std::path::Path, id: &str) -> bool {
+    load_stored_channel_raw_from(base_dir, id)
+        .map(|s| s.risk_acknowledged)
+        .unwrap_or(false)
 }
 
 /// Keep filenames safe: only alphanumerics, dash, underscore.
@@ -754,6 +820,15 @@ impl ChannelRegistry for FileChannelRegistry {
                         .as_ref()
                         .map(|s| s.secrets.clone())
                         .unwrap_or_default(),
+                    // BBP P2: a reconnect must not silently drop a
+                    // recorded risk acknowledgement either.
+                    risk_acknowledged: existing
+                        .as_ref()
+                        .map(|s| s.risk_acknowledged)
+                        .unwrap_or(false),
+                    risk_acknowledged_at: existing
+                        .as_ref()
+                        .and_then(|s| s.risk_acknowledged_at.clone()),
                 },
             )
             .map_err(|e| ChannelError::new(500, e))?;
@@ -1150,10 +1225,13 @@ impl ChannelRegistry for FileChannelRegistry {
         bot_id: Option<&str>,
         auto_reply: bool,
     ) -> Result<ChannelBinding, ChannelError> {
-        if !KNOWN_CHANNELS.contains(&id) {
+        if !KNOWN_CHANNELS.contains(&id) && !BRIDGE_PERSONAL_CHANNELS.contains(&id) {
             return Err(ChannelError::not_found(format!("unknown channel: {id}")));
         }
-        if !Self::is_supported(id) {
+        // Bridge-personal channels (BBP) are binding-supported
+        // additively: their stored config files are registry-managed
+        // even though they have no legacy token connect flow.
+        if !Self::is_supported(id) && !BRIDGE_PERSONAL_CHANNELS.contains(&id) {
             return Err(ChannelError::bad_request(format!(
                 "{} chưa hỗ trợ trong bản này",
                 display_name(id)
@@ -1270,6 +1348,136 @@ impl ChannelRegistry for FileChannelRegistry {
                 display_name(id)
             ))),
         }
+    }
+
+    fn risk_ack(&self, id: &str) -> RiskAck {
+        match load_stored_channel_raw_from(&self.base_dir, id) {
+            Some(stored) if stored.risk_acknowledged => RiskAck {
+                acknowledged: true,
+                acknowledged_at: stored.risk_acknowledged_at.clone(),
+            },
+            _ => RiskAck::default(),
+        }
+    }
+
+    fn set_risk_ack(&self, id: &str, acknowledged: bool) -> Result<RiskAck, ChannelError> {
+        // Same conventions as `set_binding`: unknown id → 404 with
+        // the same message; a config we cannot parse is refused,
+        // never overwritten. The bridge-personal ids are known here
+        // additively (they have no legacy connect flow, and the ack
+        // is step 1 of their connect flow — before any credential
+        // exists).
+        if !KNOWN_CHANNELS.contains(&id) && !BRIDGE_PERSONAL_CHANNELS.contains(&id) {
+            return Err(ChannelError::not_found(format!("unknown channel: {id}")));
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| ChannelError::new(500, "failed to save channel config"))?;
+        let at = if acknowledged { Some(now_iso()) } else { None };
+
+        // Path 1: the per-channel file exists (any token state —
+        // the ack store predates credentials for bridge channels).
+        // Merge at the raw-JSON level and touch ONLY the two risk
+        // keys, exactly like `set_binding` touches only its two.
+        if let Some(path) = self.channel_path(id) {
+            match fs::read_to_string(&path) {
+                Ok(raw) => {
+                    let mut value: Value = serde_json::from_str(&raw).map_err(|_| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not valid JSON — refusing to overwrite it",
+                        )
+                    })?;
+                    let obj = value.as_object_mut().ok_or_else(|| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not a JSON object — refusing to overwrite it",
+                        )
+                    })?;
+                    if acknowledged {
+                        obj.insert(
+                            "risk_acknowledged".to_string(),
+                            Value::Bool(true),
+                        );
+                        obj.insert(
+                            "risk_acknowledged_at".to_string(),
+                            Value::String(at.clone().unwrap_or_default()),
+                        );
+                    } else {
+                        obj.remove("risk_acknowledged");
+                        obj.remove("risk_acknowledged_at");
+                    }
+                    let text = serde_json::to_string_pretty(&value).map_err(|e| {
+                        ChannelError::new(500, format!("failed to serialize channel config: {e}"))
+                    })?;
+                    let filename = safe_filename(id).ok_or_else(|| {
+                        ChannelError::new(500, format!("invalid channel id: {id}"))
+                    })?;
+                    atomic_write_secret(&self.channels_dir, &filename, &text).map_err(|e| {
+                        ChannelError::new(500, format!("failed to save channel config: {e}"))
+                    })?;
+                    return Ok(RiskAck {
+                        acknowledged,
+                        acknowledged_at: at,
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(ChannelError::new(
+                        500,
+                        format!("failed to read channel config: {e}"),
+                    ));
+                }
+            }
+        }
+
+        // Path 2: the effective config lives in the legacy single
+        // file (raw load: an ack must find it even without a token).
+        // Round-trip through `save_channel`, which migrates it into
+        // the per-channel file and scrubs the legacy entry.
+        if let Some(mut stored) = load_stored_channel_raw_from(&self.base_dir, id) {
+            stored.risk_acknowledged = acknowledged;
+            stored.risk_acknowledged_at = at.clone();
+            self.save_channel(id, &stored)
+                .map_err(|e| ChannelError::new(500, e))?;
+            return Ok(RiskAck {
+                acknowledged,
+                acknowledged_at: at,
+            });
+        }
+
+        // Path 3: no config anywhere. For bridge-personal channels
+        // the ack IS the first config write (it precedes QR login),
+        // so create the file — with a placeholder token in the
+        // "…-configured" convention the bridge channels already use,
+        // so the token-gated loaders (binding, supervisor spawn)
+        // resolve it like any other bridge config. Legacy channels
+        // keep `set_binding`'s answer: connect first.
+        if BRIDGE_PERSONAL_CHANNELS.contains(&id) {
+            let stored = StoredChannel {
+                token: "pending-login".to_string(),
+                bot_username: None,
+                connected_at: now_iso(),
+                bot_id: None,
+                auto_reply: false,
+                poll_channel_ids: Vec::new(),
+                account_id: None,
+                secrets: HashMap::new(),
+                risk_acknowledged: acknowledged,
+                risk_acknowledged_at: at.clone(),
+            };
+            self.save_channel(id, &stored)
+                .map_err(|e| ChannelError::new(500, e))?;
+            return Ok(RiskAck {
+                acknowledged,
+                acknowledged_at: at,
+            });
+        }
+        Err(ChannelError::bad_request(format!(
+            "{} chưa được kết nối — hãy connect trước khi xác nhận rủi ro",
+            display_name(id)
+        )))
     }
 
     /// API base override for a channel (used by bot tools).

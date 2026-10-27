@@ -1052,6 +1052,21 @@ pub struct ChannelBinding {
     pub auto_reply: bool,
 }
 
+/// The stored risk acknowledgement for one channel (BBP P2): the
+/// owner has explicitly accepted the risks of an unofficial
+/// (personal-account) channel. Only `whatsapp-personal` consumes
+/// this in v1 — its bridge handle is registered (and the bridge is
+/// told `account.ack_risk`) only while this is acknowledged — but
+/// the value is stored generically for any channel.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RiskAck {
+    /// Whether the risk is currently acknowledged.
+    pub acknowledged: bool,
+    /// When the acknowledgement was recorded (ISO timestamp), when
+    /// it is in effect.
+    pub acknowledged_at: Option<String>,
+}
+
 /// Channel failure carrying the HTTP status the route should return.
 #[derive(Clone, Debug)]
 pub struct ChannelError {
@@ -1233,6 +1248,25 @@ pub trait ChannelRegistry: Send + Sync {
     ) -> Result<ChannelBinding, ChannelError> {
         Err(ChannelError::bad_request(
             "channel binding is not supported by this registry",
+        ))
+    }
+    /// The stored risk acknowledgement for a channel (BBP P2).
+    /// Default: never acknowledged.
+    fn risk_ack(&self, _id: &str) -> RiskAck {
+        RiskAck::default()
+    }
+    /// Record (or revoke) a channel's risk acknowledgement. Must
+    /// preserve the channel's credential and every other stored
+    /// field — an ack write never clobbers the connection. Unknown
+    /// channel → 404 (same convention as `set_binding`). Default:
+    /// unsupported.
+    fn set_risk_ack(
+        &self,
+        _id: &str,
+        _acknowledged: bool,
+    ) -> Result<RiskAck, ChannelError> {
+        Err(ChannelError::bad_request(
+            "channel risk acknowledgement is not supported by this registry",
         ))
     }
     /// Raw stored token for a channel (for operation dispatch by bot
