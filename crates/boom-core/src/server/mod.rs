@@ -39,7 +39,6 @@ pub mod file_providers;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
-pub mod plugin_registry;
 pub mod routes;
 pub mod state;
 pub mod usage;

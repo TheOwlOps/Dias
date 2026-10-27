@@ -10,9 +10,10 @@ use std::collections::HashSet;
 use axum::{extract::State, Json};
 use serde_json::{json, Value};
 
+use boom_mcp::plugin_registry::{discover_plugins, find_plugin, plugins_dir};
+
 use super::super::{
     defaults::{plugin_map, tool_name_set},
-    plugin_registry::{discover_plugins, find_plugin, plugins_dir},
     state::{AppState, PluginMeta, ToolInfo},
     ApiError, JsonBody, MarketplaceError,
 };

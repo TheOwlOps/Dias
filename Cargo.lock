@@ -624,6 +624,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "boom-mcp",
  "bytes",
  "chrono",
  "dirs 5.0.1",
