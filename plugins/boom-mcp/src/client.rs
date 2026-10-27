@@ -55,7 +55,7 @@
 //! `ToolRegistry` consults for `mcp_*` names, so the model sees MCP
 //! tools in function definitions without any restart.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -166,6 +166,10 @@ pub struct McpServerStatus {
     /// Recent `notifications/message` log lines pushed by the server
     /// (oldest first, tail of the bounded buffer).
     pub recent_log: Vec<String>,
+    /// Hash-bound approval state: `"approved"`, `"pending_changes"`
+    /// (server paused until [`McpManager::approve_server`]) or
+    /// `"unapproved"` (in config but never connected).
+    pub approval_state: String,
 }
 
 /// Maximum length of a Boom tool name (SEP-986: tool names are
@@ -209,6 +213,314 @@ fn boom_tool_name(server: &str, tool: &str) -> String {
     );
     truncated
 }
+
+// ---------------------------------------------------------------------
+// Hash-bound approval (anti-rug-pull)
+// ---------------------------------------------------------------------
+
+/// One server's approved baseline, persisted in `mcp_approvals.json`
+/// next to the MCP config file. `canonical_config` /
+/// `canonical_tools` are the APPROVED snapshots a diff is computed
+/// against; a divergent live fetch never overwrites them — only
+/// [`McpManager::approve_server`] re-baselines.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalRecord {
+    pub config_hash: String,
+    pub tools_hash: String,
+    pub canonical_config: Value,
+    pub canonical_tools: Value,
+    /// Unix seconds when this baseline was approved.
+    pub approved_at: u64,
+}
+
+/// One field-level config difference for the approval diff. For
+/// `env` / `headers` the `from` / `to` renderings carry KEY NAMES
+/// ONLY (secret values never appear): `from` is
+/// `keys:[A,B]` (approved keys, sorted) and `to` annotates the
+/// current keys — `K+` added, `K*` value-changed, plain `K`
+/// unchanged; a removed key is simply absent from `to`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConfigChange {
+    pub field: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Difference between the approved baseline and the currently seen
+/// server: config field changes plus tool-set changes by RAW tool
+/// name (all lists sorted).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalDiff {
+    pub config_changes: Vec<ConfigChange>,
+    pub tools_added: Vec<String>,
+    pub tools_removed: Vec<String>,
+    pub tools_changed: Vec<String>,
+}
+
+/// Approval snapshot for one server, consumed by boom-core routes.
+/// `state`: `"approved"` | `"pending_changes"` | `"unapproved"`.
+/// `diff` is `Some` exactly in the `pending_changes` state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalInfo {
+    pub state: String,
+    pub diff: Option<ApprovalDiff>,
+}
+
+/// The most recent successfully fetched state of one server (kept
+/// in memory only): its canonical snapshots, hashes and full tool
+/// defs (INCLUDING disabled tools — the hash covers everything the
+/// server offers; serving filters are applied on top). While its
+/// hashes diverge from the persisted [`ApprovalRecord`] the server
+/// is paused and these defs are withheld from the tool cache; on
+/// approve they become the served defs without a restart.
+#[derive(Clone)]
+struct LastSeen {
+    config_hash: String,
+    tools_hash: String,
+    canonical_config: Value,
+    canonical_tools: Value,
+    defs: Vec<McpToolDef>,
+}
+
+/// Canonical config JSON for hashing/diffing: every field of
+/// [`McpServerConfig`], with `env` / `headers` as key-sorted objects
+/// (BTreeMap) and `disabled_tools` sorted. Built through a struct so
+/// serialization order never depends on map iteration order.
+fn canonical_config_value(cfg: &McpServerConfig) -> Value {
+    #[derive(Serialize)]
+    struct Canon<'a> {
+        command: &'a str,
+        args: &'a [String],
+        env: BTreeMap<&'a str, &'a str>,
+        disabled: bool,
+        transport: Option<&'a str>,
+        url: &'a str,
+        headers: BTreeMap<&'a str, &'a str>,
+        disabled_tools: Vec<String>,
+    }
+    let mut disabled_tools = cfg.disabled_tools.clone();
+    disabled_tools.sort();
+    let canon = Canon {
+        command: &cfg.command,
+        args: &cfg.args,
+        env: cfg.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(),
+        disabled: cfg.disabled,
+        transport: cfg.transport.as_deref(),
+        url: &cfg.url,
+        headers: cfg
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect(),
+        disabled_tools,
+    };
+    serde_json::to_value(&canon).unwrap_or(Value::Null)
+}
+
+/// Config hash: SHA-256 hex of `{"name":…,"config":canonical}` —
+/// the server NAME is part of the hashed payload, so a baseline
+/// can never be transplanted onto a renamed server.
+fn config_hash(name: &str, canonical_config: &Value) -> String {
+    #[derive(Serialize)]
+    struct Payload<'a> {
+        name: &'a str,
+        config: &'a Value,
+    }
+    let text = serde_json::to_string(&Payload {
+        name,
+        config: canonical_config,
+    })
+    .unwrap_or_default();
+    sha256_hex(&text)
+}
+
+/// Canonical tools JSON: array sorted by RAW tool name of
+/// `{"name","description","inputSchema"}` taken from
+/// [`McpToolDef`] (raw name, stored description, stored schema —
+/// everything the def carries).
+fn canonical_tools_value(defs: &[McpToolDef]) -> Value {
+    #[derive(Serialize)]
+    struct Canon<'a> {
+        name: &'a str,
+        description: &'a str,
+        #[serde(rename = "inputSchema")]
+        input_schema: &'a Value,
+    }
+    let mut sorted: Vec<&McpToolDef> = defs.iter().collect();
+    sorted.sort_by(|a, b| a.tool.cmp(&b.tool));
+    let canon: Vec<Canon> = sorted
+        .iter()
+        .map(|d| Canon {
+            name: &d.tool,
+            description: &d.description,
+            input_schema: &d.input_schema,
+        })
+        .collect();
+    serde_json::to_value(&canon).unwrap_or(Value::Null)
+}
+
+/// Tools hash: SHA-256 hex of the canonical tools JSON.
+fn tools_hash(canonical_tools: &Value) -> String {
+    sha256_hex(&serde_json::to_string(canonical_tools).unwrap_or_default())
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Plain rendering of one canonical config value for a diff:
+/// strings verbatim, unset (`null`) as empty, everything else as
+/// its compact JSON.
+fn render_config_value(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Key-only rendering of an env/headers map for the diff (see
+/// [`ConfigChange`]): values are NEVER rendered.
+fn render_map_keys(map: Option<&Value>, baseline: Option<&Value>) -> String {
+    let keys: Vec<String> = match map {
+        Some(Value::Object(m)) => {
+            let mut ks: Vec<String> = m.keys().cloned().collect();
+            ks.sort();
+            ks
+        }
+        _ => Vec::new(),
+    };
+    let annotated: Vec<String> = keys
+        .iter()
+        .map(|k| match baseline {
+            // No baseline side (the `from` rendering): plain names.
+            None => k.clone(),
+            Some(Value::Object(base)) => match base.get(k) {
+                None => format!("{k}+"),
+                Some(v) if map.and_then(|m| m.get(k)) != Some(v) => format!("{k}*"),
+                Some(_) => k.clone(),
+            },
+            Some(_) => k.clone(),
+        })
+        .collect();
+    format!("keys:[{}]", annotated.join(","))
+}
+
+/// Field-by-field diff of two canonical config values.
+fn diff_config(approved: &Value, current: &Value) -> Vec<ConfigChange> {
+    let mut out = Vec::new();
+    for field in ["command", "args", "url", "transport", "disabled", "disabled_tools"] {
+        let from = approved.get(field);
+        let to = current.get(field);
+        if from != to {
+            out.push(ConfigChange {
+                field: field.to_string(),
+                from: render_config_value(from),
+                to: render_config_value(to),
+            });
+        }
+    }
+    for field in ["env", "headers"] {
+        let from = approved.get(field);
+        let to = current.get(field);
+        if from != to {
+            out.push(ConfigChange {
+                field: field.to_string(),
+                from: render_map_keys(from, None),
+                to: render_map_keys(to, from),
+            });
+        }
+    }
+    out
+}
+
+/// Tool-set diff of two canonical tools values, by raw tool name.
+fn diff_tools(approved: &Value, current: &Value) -> (Vec<String>, Vec<String>, Vec<String>) {
+    fn by_name(v: &Value) -> BTreeMap<String, (String, Value)> {
+        let mut map = BTreeMap::new();
+        if let Some(arr) = v.as_array() {
+            for t in arr {
+                if let Some(name) = t.get("name").and_then(Value::as_str) {
+                    map.insert(
+                        name.to_string(),
+                        (
+                            t.get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            t.get("inputSchema").cloned().unwrap_or(Value::Null),
+                        ),
+                    );
+                }
+            }
+        }
+        map
+    }
+    let a = by_name(approved);
+    let c = by_name(current);
+    // BTreeMap iteration is sorted, so all three lists come out sorted.
+    let added: Vec<String> = c.keys().filter(|k| !a.contains_key(*k)).cloned().collect();
+    let removed: Vec<String> = a.keys().filter(|k| !c.contains_key(*k)).cloned().collect();
+    let changed: Vec<String> = c
+        .iter()
+        .filter(|(k, v)| a.get(*k).is_some_and(|av| av != *v))
+        .map(|(k, _)| k.clone())
+        .collect();
+    (added, removed, changed)
+}
+
+/// Full approval diff: approved canonical snapshots vs current ones.
+fn build_approval_diff(record: &ApprovalRecord, seen: &LastSeen) -> ApprovalDiff {
+    let (tools_added, tools_removed, tools_changed) =
+        diff_tools(&record.canonical_tools, &seen.canonical_tools);
+    ApprovalDiff {
+        config_changes: diff_config(&record.canonical_config, &seen.canonical_config),
+        tools_added,
+        tools_removed,
+        tools_changed,
+    }
+}
+
+/// Cap on the per-server stdio stderr buffer (lines).
+const MAX_STDERR_LINES: usize = 200;
+/// Each captured stderr line is truncated to this many chars.
+const MAX_STDERR_LINE_CHARS: usize = 512;
+
+/// Bounded ring buffer for one stdio server's stderr lines —
+/// the stdio analogue of [`HttpShared`]'s stream log. Plain `std`
+/// lock: the drain task must never await on it.
+struct StderrBuffer {
+    lines: std::sync::Mutex<VecDeque<String>>,
+}
+
+impl StderrBuffer {
+    fn new() -> Self {
+        Self {
+            lines: std::sync::Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn push(&self, line: String) {
+        let line: String = line.chars().take(MAX_STDERR_LINE_CHARS).collect();
+        if let Ok(mut g) = self.lines.lock() {
+            if g.len() >= MAX_STDERR_LINES {
+                g.pop_front();
+            }
+            g.push_back(line);
+        }
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.lines
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
 
 /// A live server subprocess with paired JSON-RPC request/response.
 struct StdioServer {
@@ -1235,12 +1547,49 @@ impl ServerConnection {
 /// and their tool definitions.
 pub struct McpManager {
     config_path: PathBuf,
+    /// `mcp_approvals.json` next to `config_path`.
+    approvals_path: PathBuf,
     config: RwLock<McpConfig>,
     servers: RwLock<HashMap<String, Arc<Mutex<ServerConnection>>>>,
     tools_cache: RwLock<Vec<McpToolDef>>,
     last_error: RwLock<HashMap<String, String>>,
     refresh_lock: Mutex<()>,
     node_install: RwLock<node_runtime::NodeInstallState>,
+    /// Persisted approved baselines, keyed by server name.
+    approvals: RwLock<HashMap<String, ApprovalRecord>>,
+    /// Latest fetched state per server (memory only) — the pause
+    /// state and approval diffs are derived from
+    /// `approvals` × `last_seen`.
+    last_seen: RwLock<HashMap<String, LastSeen>>,
+}
+
+/// Path of the approvals file: same directory as the MCP config.
+fn approvals_path_for(config_path: &Path) -> PathBuf {
+    match config_path.parent() {
+        Some(parent) => parent.join("mcp_approvals.json"),
+        None => PathBuf::from("mcp_approvals.json"),
+    }
+}
+
+/// Load persisted approval records (missing/corrupt → empty,
+/// never a panic: a lost baseline only means servers re-baseline
+/// as grandfathered on their next fetch).
+fn load_approvals(path: &Path) -> HashMap<String, ApprovalRecord> {
+    let text = match std::fs::read_to_string(path) {
+        Err(_) => return HashMap::new(),
+        Ok(t) => t,
+    };
+    match serde_json::from_str::<HashMap<String, ApprovalRecord>>(&text) {
+        Ok(map) => map,
+        Err(e) => {
+            eprintln!(
+                "mcp: warning: failed to parse {} as MCP approvals: {e} \
+                 — starting with no approval baselines",
+                path.display()
+            );
+            HashMap::new()
+        }
+    }
 }
 
 impl McpManager {
@@ -1291,14 +1640,19 @@ impl McpManager {
                 }
             },
         };
+        let approvals_path = approvals_path_for(&path);
+        let approvals = load_approvals(&approvals_path);
         Arc::new(Self {
             config_path: path,
+            approvals_path,
             config: RwLock::new(config),
             servers: RwLock::new(HashMap::new()),
             tools_cache: RwLock::new(Vec::new()),
             last_error: RwLock::new(HashMap::new()),
             refresh_lock: Mutex::new(()),
             node_install: RwLock::new(node_runtime::NodeInstallState::default()),
+            approvals: RwLock::new(approvals),
+            last_seen: RwLock::new(HashMap::new()),
         })
     }
 
@@ -1308,9 +1662,16 @@ impl McpManager {
     }
 
     /// Test-only: replace the in-memory config without touching the disk.
+    /// Also resets approval state: the mock-HTTP tests point the
+    /// DEFAULT manager (real `$BOOM_HOME` approvals file) at
+    /// ephemeral ports, so a baseline persisted by an earlier test
+    /// would otherwise poison the next one — each test config is a
+    /// fresh install that grandfathers on first connect.
     #[cfg(test)]
     async fn set_config_for_test(&self, cfg: McpConfig) {
         *self.config.write().await = cfg;
+        self.approvals.write().await.clear();
+        self.last_seen.write().await.clear();
     }
 
     /// Validate one server entry: the name and (unless disabled) the
@@ -1378,6 +1739,227 @@ impl McpManager {
                 &self.config_path,
                 std::fs::Permissions::from_mode(0o600),
             );
+        }
+        Ok(())
+    }
+
+    /// Persist the approval baselines to `mcp_approvals.json`
+    /// (0600 on unix, mirroring [`Self::persist_config`]).
+    fn persist_approvals(&self, map: &HashMap<String, ApprovalRecord>) -> Result<(), McpError> {
+        let text = serde_json::to_string_pretty(map)
+            .map_err(|e| McpError::Other(format!("mcp: failed to encode approvals: {e}")))?;
+        if let Some(parent) = self.approvals_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    McpError::Other(format!("mcp: failed to create approvals dir: {e}"))
+                })?;
+            }
+        }
+        std::fs::write(&self.approvals_path, text)
+            .map_err(|e| McpError::Other(format!("mcp: failed to write approvals: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &self.approvals_path,
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
+        Ok(())
+    }
+
+    /// Hash-bound approval evaluation — THE choke point, called from
+    /// [`Self::list_server_tools`] (file: see `evaluate_approval`
+    /// call there), the single place every successful tool-list
+    /// fetch flows through (`refresh`, `refresh_server`, and the
+    /// background refreshes kicked by `save_config` / `upsert_server`
+    /// all funnel into it). Computes the config hash (from the
+    /// CURRENT stored config for the server) and the tools hash,
+    /// records the fetch in `last_seen`, and returns `true` when
+    /// the server is PAUSED (baseline exists and either hash
+    /// diverges). Grandfather rule: when NO baseline exists — every
+    /// pre-approval install, and every brand-new server — the first
+    /// successful fetch BECOMES the baseline and the server is
+    /// approved, so existing setups never break on upgrade; from
+    /// then on, any config or tool-list change pauses the server
+    /// until a human approves it.
+    async fn evaluate_approval(
+        &self,
+        name: &str,
+        cfg: &McpServerConfig,
+        fetched: &[McpToolDef],
+    ) -> bool {
+        let canonical_config = canonical_config_value(cfg);
+        let canonical_tools = canonical_tools_value(fetched);
+        let cfg_hash = config_hash(name, &canonical_config);
+        let tls_hash = tools_hash(&canonical_tools);
+        self.last_seen.write().await.insert(
+            name.to_string(),
+            LastSeen {
+                config_hash: cfg_hash.clone(),
+                tools_hash: tls_hash.clone(),
+                canonical_config: canonical_config.clone(),
+                canonical_tools: canonical_tools.clone(),
+                defs: fetched.to_vec(),
+            },
+        );
+        let mut approvals = self.approvals.write().await;
+        match approvals.get(name) {
+            None => {
+                approvals.insert(
+                    name.to_string(),
+                    ApprovalRecord {
+                        config_hash: cfg_hash,
+                        tools_hash: tls_hash,
+                        canonical_config,
+                        canonical_tools,
+                        approved_at: unix_now_secs(),
+                    },
+                );
+                // Persist a snapshot; a failed write must not break
+                // tool serving (the in-memory baseline still holds
+                // for this session) — warn like the config loader.
+                let snapshot = approvals.clone();
+                drop(approvals);
+                if let Err(e) = self.persist_approvals(&snapshot) {
+                    eprintln!("mcp: warning: {e}");
+                }
+                false
+            }
+            Some(record) => {
+                record.config_hash != cfg_hash || record.tools_hash != tls_hash
+            }
+        }
+    }
+
+    /// Snapshot one server's (baseline, last-seen) pair. The two
+    /// maps are read under SEPARATE scoped locks, never nested —
+    /// `evaluate_approval` takes the write locks in the opposite
+    /// order, and nested reads could deadlock against it.
+    async fn approval_snapshot(
+        &self,
+        name: &str,
+    ) -> (Option<ApprovalRecord>, Option<LastSeen>) {
+        let record = self.approvals.read().await.get(name).cloned();
+        let seen = self.last_seen.read().await.get(name).cloned();
+        (record, seen)
+    }
+
+    /// Derive one server's approval state string from
+    /// `approvals` × `last_seen` (see [`ApprovalInfo`]).
+    async fn approval_state_for(&self, name: &str) -> String {
+        let (record, seen) = self.approval_snapshot(name).await;
+        match (record, seen) {
+            (Some(record), Some(s)) => {
+                if record.config_hash == s.config_hash && record.tools_hash == s.tools_hash {
+                    "approved".to_string()
+                } else {
+                    "pending_changes".to_string()
+                }
+            }
+            // Baseline exists but nothing fetched this session yet:
+            // nothing has diverged from the approved snapshot.
+            (Some(_), None) => "approved".to_string(),
+            // A fetch always writes its baseline inside
+            // evaluate_approval, so this arm is unreachable in
+            // practice; a seen server is served, hence approved.
+            (None, Some(_)) => "approved".to_string(),
+            (None, None) => "unapproved".to_string(),
+        }
+    }
+
+    /// Sync twin of the pause check for the lock-free cache readers:
+    /// `Some(true/false)` when both maps could be try-read,
+    /// `None` under contention (callers then fall back to the
+    /// cache, which refresh already wrote served-only).
+    fn paused_sync(&self, name: &str) -> Option<bool> {
+        let approvals = self.approvals.try_read().ok()?;
+        let seen = self.last_seen.try_read().ok()?;
+        match (approvals.get(name), seen.get(name)) {
+            (Some(record), Some(s)) => Some(
+                record.config_hash != s.config_hash || record.tools_hash != s.tools_hash,
+            ),
+            _ => Some(false),
+        }
+    }
+
+    /// Approval snapshot for one server: `None` when the server is
+    /// not in the config. `"unapproved"` = in config but never
+    /// connected (no baseline, nothing seen). `"pending_changes"`
+    /// carries the redacted diff (see [`ConfigChange`]).
+    pub async fn approval(&self, name: &str) -> Option<ApprovalInfo> {
+        if !self.config.read().await.mcp_servers.contains_key(name) {
+            return None;
+        }
+        let state = self.approval_state_for(name).await;
+        let diff = if state == "pending_changes" {
+            let (record, seen) = self.approval_snapshot(name).await;
+            match (record, seen) {
+                (Some(record), Some(s)) => Some(build_approval_diff(&record, &s)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Some(ApprovalInfo { state, diff })
+    }
+
+    /// Re-baseline one server from its last-seen state (current
+    /// config + tools): the pause clears and the retained defs
+    /// become the served defs IMMEDIATELY — they are merged into
+    /// the tool cache here, so no restart or re-fetch is needed
+    /// (the connection was never torn down by a pause; only the
+    /// cache withheld the defs). `NotFound` for an unknown server,
+    /// `InvalidArgs` when the server has never connected (nothing
+    /// to approve).
+    pub async fn approve_server(&self, name: &str) -> Result<(), McpError> {
+        let srv_cfg = {
+            let cfg = self.config.read().await;
+            cfg.mcp_servers.get(name).cloned().ok_or_else(|| {
+                McpError::NotFound(format!("mcp: unknown server '{name}'"))
+            })?
+        };
+        let seen = {
+            let seen_map = self.last_seen.read().await;
+            match seen_map.get(name) {
+                Some(s) => s.clone(),
+                None => {
+                    return Err(McpError::InvalidArgs(format!(
+                        "mcp: server '{name}' has never connected — nothing to approve"
+                    )));
+                }
+            }
+        };
+        {
+            let mut approvals = self.approvals.write().await;
+            approvals.insert(
+                name.to_string(),
+                ApprovalRecord {
+                    config_hash: seen.config_hash.clone(),
+                    tools_hash: seen.tools_hash.clone(),
+                    canonical_config: seen.canonical_config.clone(),
+                    canonical_tools: seen.canonical_tools.clone(),
+                    approved_at: unix_now_secs(),
+                },
+            );
+            let snapshot = approvals.clone();
+            drop(approvals);
+            self.persist_approvals(&snapshot)?;
+        }
+        // Serve the retained defs now (disabled_tools still hidden):
+        // swap this server's cache entries for the last-seen set.
+        // A disabled server stays unserved regardless.
+        if !srv_cfg.disabled {
+            let served: Vec<McpToolDef> = seen
+                .defs
+                .iter()
+                .filter(|d| !srv_cfg.disabled_tools.contains(&d.tool))
+                .cloned()
+                .collect();
+            let mut cache = self.tools_cache.write().await;
+            cache.retain(|d| d.server != name);
+            cache.extend(served);
+            cache.sort_by(|a, b| a.boom_name.cmp(&b.boom_name));
         }
         Ok(())
     }
@@ -1580,7 +2162,20 @@ impl McpManager {
                 input_schema: schema,
             });
         }
-        Ok(defs)
+        // Hash-bound approval choke point: EVERY successful fetch
+        // lands here (refresh / refresh_server / upsert / save_config
+        // background refreshes). The FULL fetched set (disabled
+        // tools included) feeds the hashes and `last_seen`; only
+        // the SERVED subset — not paused, not per-tool disabled —
+        // is returned for the cache.
+        let paused = self.evaluate_approval(name, srv_cfg, &defs).await;
+        if paused {
+            return Ok(Vec::new());
+        }
+        Ok(defs
+            .into_iter()
+            .filter(|d| !srv_cfg.disabled_tools.contains(&d.tool))
+            .collect())
     }
 
     /// (Re)list every enabled server's tools into the cache. Failures are
@@ -1679,6 +2274,9 @@ impl McpManager {
                 }
             }
         }
+        if self.paused_sync(&def.server) == Some(true) {
+            return false;
+        }
         true
     }
 
@@ -1742,6 +2340,11 @@ impl McpManager {
                 "mcp: tool '{tool}' is disabled for server '{server}'"
             )));
         }
+        if self.approval_state_for(server).await == "pending_changes" {
+            return Err(McpError::Blocked(format!(
+                "mcp: server '{server}' has unapproved changes — review and approve before use"
+            )));
+        }
         let running = self.ensure_running(server, srv_cfg).await?;
         let arguments = if args.is_null() { json!({}) } else { args };
         let result = {
@@ -1797,6 +2400,7 @@ impl McpManager {
                 }
                 None => (false, false, Vec::new()),
             };
+            let approval_state = self.approval_state_for(name).await;
             out.push(McpServerStatus {
                 name: name.clone(),
                 command: srv_cfg.command.clone(),
@@ -1815,6 +2419,7 @@ impl McpManager {
                 stream_connected,
                 tools_dirty,
                 recent_log,
+                approval_state,
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2268,7 +2873,13 @@ for line in sys.stdin:
         new_b.env.insert("TOKEN".to_string(), String::new());
         new_b.env.insert("MODE".to_string(), "new".to_string());
         mgr.upsert_server("b", new_b).await.unwrap();
-        // upsert kicks a background refresh_server("b"); wait for it.
+        // Phase 1 hash-bound approval: B's config AND tool set both
+        // changed, so the background refresh_server("b") pauses B
+        // instead of serving the new defs. The user's approval of
+        // their own edit releases them; the per-server isolation
+        // assertions below are unchanged.
+        wait_for_approval(&mgr, "b", "pending_changes").await;
+        mgr.approve_server("b").await.unwrap();
         wait_for_cache(&mgr, |defs| {
             defs.iter().any(|d| d.boom_name == "mcp_b_beta2")
         })
@@ -3162,9 +3773,14 @@ for line in sys.stdin:
             "formatted log line recorded: {log:?}"
         );
 
-        // The next refresh re-fetches the list: the new tool appears
-        // and the dirty flag is consumed.
-        assert_eq!(mgr.refresh().await.expect("refresh after list_changed"), 2);
+        // The next refresh re-fetches the list and the dirty flag is
+        // consumed — but Phase 1 hash-bound approval treats a
+        // server-side list change as a rug-pull shape: the fetched
+        // defs are withheld (refresh serves 0) until approved.
+        assert_eq!(mgr.refresh().await.expect("refresh after list_changed"), 0);
+        let info = mgr.approval("ssehttp").await.expect("server known");
+        assert_eq!(info.state, "pending_changes");
+        mgr.approve_server("ssehttp").await.expect("approve new list");
         assert!(mgr.get_tool_def("mcp_ssehttp_shout").is_some());
         wait_for_status(&mgr, "dirty flag cleared by refresh", |st| !st.tools_dirty)
             .await;
@@ -3255,6 +3871,22 @@ for line in sys.stdin:
             args: vec!["-c".to_string(), script],
             ..Default::default()
         }
+    }
+
+    /// Poll `approval(name)` until its state equals `state`.
+    async fn wait_for_approval(mgr: &Arc<McpManager>, name: &str, state: &str) {
+        for _ in 0..200 {
+            if let Some(info) = mgr.approval(name).await {
+                if info.state == state {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "timed out waiting for approval state {state} for {name}; got {:?}",
+            mgr.approval(name).await
+        );
     }
 
     #[test]
@@ -3364,5 +3996,238 @@ for line in sys.stdin:
         let st = mgr.statuses().await;
         assert_eq!(st.len(), 1);
         assert_eq!(st[0].tool_count, 1);
+        // Grandfathered baseline covers the full offered set, and
+        // the server is approved with the toggle in place.
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+    }
+
+    #[test]
+    fn render_map_keys_marks_added_changed_and_never_values() {
+        let from = json!({"A": "1", "B": "2"});
+        let to = json!({"A": "1", "B": "changed", "C": "3"});
+        assert_eq!(render_map_keys(Some(&from), None), "keys:[A,B]");
+        assert_eq!(render_map_keys(Some(&to), Some(&from)), "keys:[A,B*,C+]");
+        let rendered = render_map_keys(Some(&to), Some(&from));
+        assert!(!rendered.contains("changed"), "values never render: {rendered}");
+    }
+
+    #[test]
+    fn canonical_hashes_deterministic_and_name_bound() {
+        let mut a = fake_tools_cfg(&[("alpha", "first")], "");
+        a.env.insert("K1".to_string(), "v1".to_string());
+        a.env.insert("K2".to_string(), "v2".to_string());
+        let mut b = fake_tools_cfg(&[("alpha", "first")], "");
+        b.env.insert("K2".to_string(), "v2".to_string());
+        b.env.insert("K1".to_string(), "v1".to_string());
+        // Env insertion order must not matter (key-sorted canonical).
+        assert_eq!(canonical_config_value(&a), canonical_config_value(&b));
+        let ha = config_hash("s", &canonical_config_value(&a));
+        assert_eq!(ha, config_hash("s", &canonical_config_value(&b)));
+        // The server name is part of the hashed payload.
+        assert_ne!(ha, config_hash("other", &canonical_config_value(&a)));
+        // disabled_tools order must not matter either.
+        a.disabled_tools = vec!["x".to_string(), "y".to_string()];
+        b.disabled_tools = vec!["y".to_string(), "x".to_string()];
+        assert_eq!(canonical_config_value(&a), canonical_config_value(&b));
+    }
+
+    /// Approval lifecycle, spec tests (1)–(3): a fresh server
+    /// baselines as approved; a changed tool set pauses it (tools
+    /// withheld, calls Blocked, redacted diff available); approving
+    /// re-baselines and the new tools serve without a restart.
+    #[tokio::test]
+    async fn approval_baseline_pause_then_approve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        // Unknown server: no info, NotFound on approve.
+        assert!(mgr.approval("ghost").await.is_none());
+        let err = mgr.approve_server("ghost").await.unwrap_err();
+        assert!(matches!(err, McpError::NotFound(_)), "got {err:?}");
+
+        // (1) Fresh fake server → approved, tools served, record
+        // persisted with 0600.
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "origdesc"), ("beta", "seconddesc")], ""),
+        );
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 2).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 2);
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+        assert!(info.diff.is_none());
+        let st = mgr.statuses().await;
+        assert_eq!(st[0].approval_state, "approved");
+        let apath = dir.path().join("mcp_approvals.json");
+        assert!(apath.exists(), "approvals file persisted");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&apath).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "approvals file is 0600");
+        }
+
+        // (2) Changed tool set (alpha's description changed, beta
+        // removed, gamma added) → pending_changes, ALL tools of the
+        // server withheld, calls Blocked, diff names the changes.
+        mgr.upsert_server(
+            "s",
+            fake_tools_cfg(&[("alpha", "newdesc"), ("gamma", "thirddesc")], ""),
+        )
+        .await
+        .unwrap();
+        wait_for_approval(&mgr, "s", "pending_changes").await;
+        assert!(def_names(&mgr, "s").is_empty(), "paused server serves nothing");
+        assert!(mgr.get_tool_def("mcp_s_alpha").is_none());
+        let err = mgr.call_tool("s", "alpha", json!({})).await.unwrap_err();
+        assert!(matches!(err, McpError::Blocked(_)), "got {err:?}");
+        assert!(
+            err.to_string().contains("unapproved changes"),
+            "pause message: {err}"
+        );
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "pending_changes");
+        let diff = info.diff.expect("diff while pending");
+        assert_eq!(diff.tools_added, vec!["gamma".to_string()]);
+        assert_eq!(diff.tools_removed, vec!["beta".to_string()]);
+        assert_eq!(diff.tools_changed, vec!["alpha".to_string()]);
+        let st = mgr.statuses().await;
+        assert_eq!(st[0].approval_state, "pending_changes");
+        assert_eq!(st[0].tool_count, 0);
+
+        // (3) Approve → approved again; the retained defs serve
+        // immediately (no restart, no re-fetch), new tool callable.
+        mgr.approve_server("s").await.unwrap();
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+        assert_eq!(
+            def_names(&mgr, "s"),
+            vec!["mcp_s_alpha".to_string(), "mcp_s_gamma".to_string()]
+        );
+        let v = mgr.call_tool("s", "gamma", json!({})).await.unwrap();
+        assert_eq!(v, json!("gamma:called"));
+        let st = mgr.statuses().await;
+        assert_eq!(st[0].approval_state, "approved");
+        assert_eq!(st[0].tool_count, 2);
+    }
+
+    /// Approval, spec test (4): a config-only change (one env var
+    /// added, same tools) pauses the server, and the diff names the
+    /// env KEY only — the secret VALUE appears nowhere in it.
+    #[tokio::test]
+    async fn approval_config_only_change_redacts_env_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "origdesc")], ""),
+        );
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 1);
+
+        // Identical script (identical args), one env var added.
+        let mut srv2 = fake_tools_cfg(&[("alpha", "origdesc")], "");
+        srv2.env
+            .insert("NEW_SECRET".to_string(), "supersecretvalue123".to_string());
+        mgr.upsert_server("s", srv2).await.unwrap();
+        wait_for_approval(&mgr, "s", "pending_changes").await;
+
+        let info = mgr.approval("s").await.expect("server known");
+        let diff = info.diff.expect("diff while pending");
+        assert!(diff.tools_added.is_empty());
+        assert!(diff.tools_removed.is_empty());
+        assert!(diff.tools_changed.is_empty());
+        assert!(
+            diff.config_changes.iter().all(|c| c.field == "env"),
+            "only the env field changed: {:?}",
+            diff.config_changes
+        );
+        let env_change = diff
+            .config_changes
+            .iter()
+            .find(|c| c.field == "env")
+            .expect("env change reported");
+        assert_eq!(env_change.from, "keys:[]");
+        assert_eq!(env_change.to, "keys:[NEW_SECRET+]");
+        let serialized = serde_json::to_string(&diff).unwrap();
+        assert!(
+            !serialized.contains("supersecretvalue123"),
+            "secret value must never appear in the diff: {serialized}"
+        );
+    }
+
+    /// Approval, spec test (5): the pause survives a manager
+    /// restart — the persisted baseline is the ORIGINAL one, and
+    /// re-fetching the changed server on the new manager pauses it
+    /// again until approved there.
+    #[tokio::test]
+    async fn approval_pause_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let mgr = McpManager::with_config_path(path.clone());
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "origdesc")], ""),
+        );
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 1);
+        mgr.upsert_server("s", fake_tools_cfg(&[("alpha", "newdesc")], ""))
+            .await
+            .unwrap();
+        wait_for_approval(&mgr, "s", "pending_changes").await;
+        drop(mgr);
+
+        // The divergent fetch never overwrote the approved baseline.
+        let text =
+            std::fs::read_to_string(dir.path().join("mcp_approvals.json")).unwrap();
+        assert!(text.contains("origdesc"), "baseline kept: {text}");
+        assert!(!text.contains("newdesc"), "divergent tools not baselined: {text}");
+
+        // New manager on the same config path: the record loads, and
+        // refreshing the (still changed) server re-derives the pause.
+        let mgr2 = McpManager::with_config_path(path.clone());
+        assert_eq!(
+            mgr2.refresh().await.unwrap(),
+            0,
+            "paused server serves nothing after restart"
+        );
+        let info = mgr2.approval("s").await.expect("server known");
+        assert_eq!(info.state, "pending_changes");
+        assert!(mgr2.cached_tools().is_empty());
+        let err = mgr2.call_tool("s", "alpha", json!({})).await.unwrap_err();
+        assert!(matches!(err, McpError::Blocked(_)), "got {err:?}");
+        // Approving on the new manager restores service.
+        mgr2.approve_server("s").await.unwrap();
+        assert_eq!(def_names(&mgr2, "s"), vec!["mcp_s_alpha".to_string()]);
+        let v = mgr2.call_tool("s", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+    }
+
+    /// A server in config that has never connected is "unapproved",
+    /// and approving it is InvalidArgs (nothing to approve).
+    #[tokio::test]
+    async fn approval_unapproved_until_first_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "origdesc")], ""),
+        );
+        std::fs::write(&path, serde_json::to_string(&cfg).unwrap()).unwrap();
+        let mgr = McpManager::with_config_path(path);
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "unapproved");
+        assert!(info.diff.is_none());
+        let err = mgr.approve_server("s").await.unwrap_err();
+        assert!(matches!(err, McpError::InvalidArgs(_)), "got {err:?}");
+        let st = mgr.statuses().await;
+        assert_eq!(st[0].approval_state, "unapproved");
     }
 }

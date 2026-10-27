@@ -24,5 +24,8 @@ mod protocol_tests;
 mod error;
 mod home;
 
-pub use client::{McpConfig, McpManager, McpServerConfig, McpServerStatus, McpToolDef};
+pub use client::{
+    ApprovalDiff, ApprovalInfo, ApprovalRecord, ConfigChange, McpConfig, McpManager,
+    McpServerConfig, McpServerStatus, McpToolDef,
+};
 pub use error::McpError;
