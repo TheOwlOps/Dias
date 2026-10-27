@@ -76,7 +76,7 @@
 //!
 //! Resolution orders:
 //! * node: `$BOOM_HOME/bin/node` (the portable runtime from
-//!   [`super::node_runtime`]) → `node` on PATH
+//!   [`boom_mcp::node_runtime`]) → `node` on PATH
 //! * script: the manager's explicit override (tests) →
 //!   `$BOOM_BROWSER_SIDECAR` → next to the current executable
 //!   (`<exe-dir>/tools/browser-sidecar/server.mjs`, then
@@ -105,7 +105,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, Mutex};
 
-use super::{node_runtime, opt_bool, opt_str, req_str, schema_of, ssrf_check_url, Tool, ToolError};
+use boom_mcp::node_runtime;
+
+use super::{opt_bool, opt_str, req_str, schema_of, ssrf_check_url, Tool, ToolError};
 use crate::connectors::secret_store;
 use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
 use crate::server::state::boom_home_dir;

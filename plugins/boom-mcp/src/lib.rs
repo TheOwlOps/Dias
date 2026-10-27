@@ -13,6 +13,7 @@
 //! `impl ToolCatalog for ToolRegistry`, and
 //! `impl From<McpError> for ToolError`.
 
+pub mod node_runtime;
 pub mod plugin_registry;
 
 mod error;

@@ -64,7 +64,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock};
 
-use super::{node_runtime, Tool, ToolError};
+use boom_mcp::node_runtime;
+
+use super::{Tool, ToolError};
 use crate::server::state::boom_home_dir;
 
 /// How long to wait for `initialize` / `tools/list`.

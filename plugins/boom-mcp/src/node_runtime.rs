@@ -11,8 +11,8 @@
 
 use std::path::PathBuf;
 
-use super::{ToolError};
-use crate::server::state::boom_home_dir;
+use crate::McpError;
+use crate::home::boom_home_dir;
 
 /// Pinned Node.js LTS (checked 2026-10-19: latest LTS "Krypton").
 pub const NODE_VERSION: &str = "v24.22.0";
@@ -100,7 +100,7 @@ pub struct ResolvedNodeCommand {
 /// Bare `node` / `npx` / `npm` prefer the bundled runtime when installed,
 /// else fall back to PATH. Anything else (absolute/relative paths, other
 /// binaries like `uvx` or `python3`) passes through untouched.
-pub fn resolve_mcp_command(command: &str) -> Result<ResolvedNodeCommand, ToolError> {
+pub fn resolve_mcp_command(command: &str) -> Result<ResolvedNodeCommand, McpError> {
     let stem = command.trim();
     let is_bare = !stem.contains('/') && !stem.contains('\\');
     let lower = stem.to_ascii_lowercase();
@@ -141,7 +141,7 @@ pub fn resolve_mcp_command(command: &str) -> Result<ResolvedNodeCommand, ToolErr
                 bin_dir: None,
             });
         }
-        return Err(ToolError::Other(
+        return Err(McpError::Other(
             "MCP server needs Node.js, but no Node runtime is installed. \
              Open Settings → Tools → MCP and click \"Install Node.js\" (one-time download), \
              or install Node.js yourself."
@@ -187,9 +187,9 @@ pub struct NodeInstallState {
 /// Progress (0–100) is reported through `on_progress`.
 pub async fn install_node_runtime(
     on_progress: impl Fn(f32) + Send + Sync + 'static,
-) -> Result<PathBuf, ToolError> {
+) -> Result<PathBuf, McpError> {
     let asset = platform_asset().ok_or_else(|| {
-        ToolError::Other(format!(
+        McpError::Other(format!(
             "no portable Node.js {} build for this platform ({} {})",
             NODE_VERSION,
             std::env::consts::OS,
@@ -202,16 +202,16 @@ pub async fn install_node_runtime(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
         .build()
-        .map_err(|e| ToolError::Other(format!("failed to build http client: {e}")))?;
+        .map_err(|e| McpError::Other(format!("failed to build http client: {e}")))?;
 
     // 1. Download the archive (streaming, with progress).
     let resp = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| ToolError::Other(format!("failed to download Node.js: {e}")))?;
+        .map_err(|e| McpError::Other(format!("failed to download Node.js: {e}")))?;
     if !resp.status().is_success() {
-        return Err(ToolError::Other(format!(
+        return Err(McpError::Other(format!(
             "failed to download Node.js: http {}",
             resp.status()
         )));
@@ -219,11 +219,11 @@ pub async fn install_node_runtime(
     let total = resp.content_length().unwrap_or(0);
     let dir = node_install_dir();
     std::fs::create_dir_all(dir.join("tmp")).map_err(|e| {
-        ToolError::Other(format!("failed to create install dir: {e}"))
+        McpError::Other(format!("failed to create install dir: {e}"))
     })?;
     let archive_path = dir.join("tmp").join(asset);
     let mut file = std::fs::File::create(&archive_path)
-        .map_err(|e| ToolError::Other(format!("failed to create temp file: {e}")))?;
+        .map_err(|e| McpError::Other(format!("failed to create temp file: {e}")))?;
     let mut downloaded: u64 = 0;
     let mut hasher = sha2::Sha256::new();
     use sha2::Digest;
@@ -231,10 +231,10 @@ pub async fn install_node_runtime(
     let mut stream = resp.bytes_stream();
     use futures_util::StreamExt;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| ToolError::Other(format!("download failed: {e}")))?;
+        let chunk = chunk.map_err(|e| McpError::Other(format!("download failed: {e}")))?;
         hasher.update(&chunk);
         file.write_all(&chunk)
-            .map_err(|e| ToolError::Other(format!("failed to write temp file: {e}")))?;
+            .map_err(|e| McpError::Other(format!("failed to write temp file: {e}")))?;
         downloaded += chunk.len() as u64;
         if total > 0 {
             on_progress((downloaded as f32 / total as f32) * 70.0);
@@ -250,10 +250,10 @@ pub async fn install_node_runtime(
         .get(&shasums_url)
         .send()
         .await
-        .map_err(|e| ToolError::Other(format!("failed to fetch SHASUMS: {e}")))?
+        .map_err(|e| McpError::Other(format!("failed to fetch SHASUMS: {e}")))?
         .text()
         .await
-        .map_err(|e| ToolError::Other(format!("failed to read SHASUMS: {e}")))?;
+        .map_err(|e| McpError::Other(format!("failed to read SHASUMS: {e}")))?;
     let expected = shasums
         .lines()
         .find_map(|line| {
@@ -263,11 +263,11 @@ pub async fn install_node_runtime(
             (name == asset).then_some(hash)
         })
         .ok_or_else(|| {
-            ToolError::Other(format!("no checksum found for {asset} in SHASUMS256.txt"))
+            McpError::Other(format!("no checksum found for {asset} in SHASUMS256.txt"))
         })?;
     if digest != expected {
         let _ = std::fs::remove_file(&archive_path);
-        return Err(ToolError::Other(
+        return Err(McpError::Other(
             "downloaded Node.js failed SHA256 verification — deleted, please retry".to_string(),
         ));
     }
@@ -280,7 +280,7 @@ pub async fn install_node_runtime(
     let is_zip = asset.ends_with(".zip");
     tokio::task::spawn_blocking(move || extract_archive(&archive, &extract_dir, is_zip))
         .await
-        .map_err(|e| ToolError::Other(format!("extraction task failed: {e}")))??;
+        .map_err(|e| McpError::Other(format!("extraction task failed: {e}")))??;
     let _ = std::fs::remove_file(&archive_path);
     // Best-effort cleanup of the tmp dir.
     let _ = std::fs::remove_dir(dir.join("tmp"));
@@ -288,21 +288,21 @@ pub async fn install_node_runtime(
     on_progress(100.0);
     // Sanity: the node binary must exist now.
     node_exe_path().ok_or_else(|| {
-        ToolError::Other("extraction finished but node binary not found".to_string())
+        McpError::Other("extraction finished but node binary not found".to_string())
     })?;
     Ok(dir)
 }
 
-fn extract_archive(archive: &std::path::Path, dest: &std::path::Path, is_zip: bool) -> Result<(), ToolError> {
+fn extract_archive(archive: &std::path::Path, dest: &std::path::Path, is_zip: bool) -> Result<(), McpError> {
     if is_zip {
         let file = std::fs::File::open(archive)
-            .map_err(|e| ToolError::Other(format!("failed to open archive: {e}")))?;
+            .map_err(|e| McpError::Other(format!("failed to open archive: {e}")))?;
         let mut zip = zip::ZipArchive::new(file)
-            .map_err(|e| ToolError::Other(format!("failed to read zip: {e}")))?;
+            .map_err(|e| McpError::Other(format!("failed to read zip: {e}")))?;
         for i in 0..zip.len() {
             let mut entry = zip
                 .by_index(i)
-                .map_err(|e| ToolError::Other(format!("failed to read zip entry: {e}")))?;
+                .map_err(|e| McpError::Other(format!("failed to read zip entry: {e}")))?;
             let name = entry.name().to_string();
             // Strip the top-level `node-v.../` directory.
             let stripped = match name.split_once('/') {
@@ -315,16 +315,16 @@ fn extract_archive(archive: &std::path::Path, dest: &std::path::Path, is_zip: bo
             let out = dest.join(stripped);
             if entry.is_dir() {
                 std::fs::create_dir_all(&out)
-                    .map_err(|e| ToolError::Other(format!("failed to create dir: {e}")))?;
+                    .map_err(|e| McpError::Other(format!("failed to create dir: {e}")))?;
             } else {
                 if let Some(parent) = out.parent() {
                     std::fs::create_dir_all(parent)
-                        .map_err(|e| ToolError::Other(format!("failed to create dir: {e}")))?;
+                        .map_err(|e| McpError::Other(format!("failed to create dir: {e}")))?;
                 }
                 let mut out_file = std::fs::File::create(&out)
-                    .map_err(|e| ToolError::Other(format!("failed to create file: {e}")))?;
+                    .map_err(|e| McpError::Other(format!("failed to create file: {e}")))?;
                 std::io::copy(&mut entry, &mut out_file)
-                    .map_err(|e| ToolError::Other(format!("failed to extract file: {e}")))?;
+                    .map_err(|e| McpError::Other(format!("failed to extract file: {e}")))?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -341,18 +341,18 @@ fn extract_archive(archive: &std::path::Path, dest: &std::path::Path, is_zip: bo
     } else {
         // .tar.gz
         let file = std::fs::File::open(archive)
-            .map_err(|e| ToolError::Other(format!("failed to open archive: {e}")))?;
+            .map_err(|e| McpError::Other(format!("failed to open archive: {e}")))?;
         let gz = flate2::read::GzDecoder::new(file);
         let mut tar = tar::Archive::new(gz);
         let entries = tar
             .entries()
-            .map_err(|e| ToolError::Other(format!("failed to read tar: {e}")))?;
+            .map_err(|e| McpError::Other(format!("failed to read tar: {e}")))?;
         for entry in entries {
             let mut entry =
-                entry.map_err(|e| ToolError::Other(format!("failed to read tar entry: {e}")))?;
+                entry.map_err(|e| McpError::Other(format!("failed to read tar entry: {e}")))?;
             let path = entry
                 .path()
-                .map_err(|e| ToolError::Other(format!("bad tar path: {e}")))?
+                .map_err(|e| McpError::Other(format!("bad tar path: {e}")))?
                 .to_path_buf();
             // Strip the top-level `node-v.../` directory.
             let mut comps = path.components();
@@ -370,7 +370,7 @@ fn extract_archive(archive: &std::path::Path, dest: &std::path::Path, is_zip: bo
             }
             entry
                 .unpack(&out)
-                .map_err(|e| ToolError::Other(format!("failed to unpack: {e}")))?;
+                .map_err(|e| McpError::Other(format!("failed to unpack: {e}")))?;
         }
         Ok(())
     }
