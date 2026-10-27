@@ -9,7 +9,8 @@
  */
 import type {
   Bot, BotDraft, BotTemplate, ChannelState, ChannelStatus, ChatReply, ChatRequest, ChatStatus, Health,
-  McpServerConfig, McpServerStatus, Session,
+  McpApprovalDiff, McpApprovalInfo, McpCatalog, McpCatalogEntry, McpImportPreview, McpServerConfig,
+  McpServerStatus, McpServerTool, Session,
 } from './types';
 import { parseSessionPlanResponse } from './planState';
 
@@ -621,6 +622,10 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     stream_connected: v.stream_connected === true,
     tools_dirty: v.tools_dirty === true,
     recent_log: isStringArray(v.recent_log) ? v.recent_log : [],
+    // Phase 1: pre-Phase-1 backends omit the field — those servers were
+    // implicitly approved, so default to "approved", never to a state
+    // that would nag the user over nothing.
+    approval_state: typeof v.approval_state === 'string' ? v.approval_state : 'approved',
   };
 }
 
@@ -677,8 +682,85 @@ export async function getFacebookPersonalServer(): Promise<FacebookPersonalServe
   return (await res.json()) as FacebookPersonalServerInfo;
 }
 
+/** Validate a string→string record (env / headers). Throws on bad shapes. */
+function parseStringRecord(v: unknown, field: string): Record<string, string> {
+  if (!isRecord(v)) throw new Error(`malformed response: ${field} must be an object`);
+  const out: Record<string, string> = {};
+  for (const [k, e] of Object.entries(v)) {
+    if (typeof e !== 'string') throw new Error(`malformed response: ${field}["${k}"] must be a string`);
+    out[k] = e;
+  }
+  return out;
+}
+
+function optStringRecord(v: unknown, field: string): Record<string, string> | undefined {
+  return v === undefined || v === null ? undefined : parseStringRecord(v, field);
+}
+
+/**
+ * Parse a raw MCP server config object (catalog template, import-preview
+ * result, deeplink payload) into an McpServerConfig. Phase 1: `headers`
+ * and `disabled_tools` are carried EXPLICITLY — before this they survived
+ * a round-trip only because the backend kept stored headers when the
+ * field was empty. Unknown fields are dropped; missing core fields get
+ * their transport-appropriate defaults (an http template has no command).
+ */
+export function parseMcpServerConfig(v: unknown): McpServerConfig {
+  if (!isRecord(v)) throw new Error('malformed response: mcp server config');
+  const cfg: McpServerConfig = {
+    command: typeof v.command === 'string' ? v.command : '',
+    args: isStringArray(v.args) ? [...v.args] : [],
+    env: v.env === undefined || v.env === null ? {} : parseStringRecord(v.env, 'mcp.config.env'),
+    disabled: v.disabled === true,
+  };
+  if (typeof v.transport === 'string') cfg.transport = v.transport;
+  if (typeof v.url === 'string') cfg.url = v.url;
+  const headers = optStringRecord(v.headers, 'mcp.config.headers');
+  if (headers !== undefined) cfg.headers = headers;
+  if (v.disabled_tools !== undefined && v.disabled_tools !== null) {
+    if (!isStringArray(v.disabled_tools)) {
+      throw new Error('malformed response: mcp.config.disabled_tools must be a string array');
+    }
+    cfg.disabled_tools = [...v.disabled_tools];
+  }
+  return cfg;
+}
+
+/**
+ * Serialize an McpServerConfig for a PUT/install body. The exact inverse
+ * of parseMcpServerConfig: every field the config carries — including
+ * `headers` and `disabled_tools` — is emitted, so a fetch → edit → save
+ * round-trip is byte-for-value equal instead of silently dropping the
+ * Phase 1 fields. Absent optionals stay absent (an omitted `headers`
+ * means "keep the stored headers" to the backend, never "clear them").
+ */
+export function serializeMcpServerConfig(cfg: McpServerConfig): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    command: cfg.command,
+    args: [...cfg.args],
+    env: { ...cfg.env },
+    disabled: cfg.disabled,
+  };
+  if (cfg.transport !== undefined) out.transport = cfg.transport;
+  if (cfg.url !== undefined) out.url = cfg.url;
+  if (cfg.headers !== undefined) out.headers = { ...cfg.headers };
+  if (cfg.disabled_tools !== undefined) out.disabled_tools = [...cfg.disabled_tools];
+  return out;
+}
+
 export function listMcpServers(): Promise<McpServerStatus[]> {
   return getJson('/api/mcp/servers', parseMcpServers);
+}
+
+/**
+ * Per-server config save: PUT /api/mcp/servers/{name} with ONE config
+ * object (Phase 0 route). Carries `headers` + `disabled_tools` via the
+ * serializer — this is the save path for tool toggles and approval-era
+ * edits of EXISTING servers.
+ */
+export function saveMcpServer(name: string, config: McpServerConfig): Promise<void> {
+  return sendJson('PUT', `/api/mcp/servers/${encodeURIComponent(name)}`, () => undefined,
+    serializeMcpServerConfig(config));
 }
 
 export function saveMcpServers(servers: Record<string, McpServerConfig>): Promise<void> {
@@ -701,6 +783,150 @@ export function getMcpServerLog(name: string): Promise<string[]> {
   return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/log`, (v) => {
     if (!isRecord(v) || !isStringArray(v.log)) throw new Error('malformed response: mcp server log');
     return v.log;
+  });
+}
+
+/* ---------------- MCP Phase 1: catalog / import / approval -------------- */
+
+function parseMcpCatalogEntry(v: unknown): McpCatalogEntry {
+  if (!isRecord(v)) throw new Error('malformed response: mcp catalog entry');
+  const badge = typeof v.key_badge === 'string' ? v.key_badge : 'keyless';
+  return {
+    id: reqString(v.id, 'mcp.catalog.id'),
+    name: reqString(v.name, 'mcp.catalog.name'),
+    publisher: typeof v.publisher === 'string' ? v.publisher : '',
+    verified: v.verified === true,
+    featured: v.featured === true,
+    category: typeof v.category === 'string' ? v.category : '',
+    description: typeof v.description === 'string' ? v.description : '',
+    license: typeof v.license === 'string' ? v.license : '',
+    ...(typeof v.license_note === 'string' ? { license_note: v.license_note } : {}),
+    key_badge: (['keyless', 'free_key', 'freemium', 'paid'] as const).includes(badge as never)
+      ? (badge as McpCatalogEntry['key_badge'])
+      : 'keyless',
+    transport: v.transport === 'http' ? 'http' : 'stdio',
+    version: typeof v.version === 'string' ? v.version : '',
+    config_template: parseMcpServerConfig(v.config_template),
+    required_secrets: Array.isArray(v.required_secrets)
+      ? v.required_secrets.filter(isRecord).map((s) => ({
+          name: reqString(s.name, 'mcp.catalog.secret.name'),
+          description: typeof s.description === 'string' ? s.description : '',
+          in: (s.in === 'header' ? 'header' : 'env') as 'env' | 'header',
+        }))
+      : [],
+    risk_notes: isStringArray(v.risk_notes) ? v.risk_notes : [],
+    ...(typeof v.tool_count_estimate === 'number' ? { tool_count_estimate: v.tool_count_estimate } : {}),
+    ...(typeof v.source_url === 'string' ? { source_url: v.source_url } : {}),
+  };
+}
+
+function parseMcpCatalog(v: unknown): McpCatalog {
+  if (!isRecord(v) || !Array.isArray(v.entries)) throw new Error('malformed response: /api/mcp/catalog');
+  return {
+    version: typeof v.version === 'number' ? v.version : 0,
+    entries: v.entries.map(parseMcpCatalogEntry),
+  };
+}
+
+/** The curated MCP catalog: GET /api/mcp/catalog. */
+export function getMcpCatalog(): Promise<McpCatalog> {
+  return getJson('/api/mcp/catalog', parseMcpCatalog);
+}
+
+function parseMcpImportPreview(v: unknown): McpImportPreview {
+  if (!isRecord(v)) throw new Error('malformed response: /api/mcp/import/preview');
+  return {
+    dialect: typeof v.dialect === 'string' ? v.dialect : '',
+    servers: Array.isArray(v.servers)
+      ? v.servers.filter(isRecord).map((s) => ({
+          name: reqString(s.name, 'mcp.import.server.name'),
+          config: parseMcpServerConfig(s.config),
+        }))
+      : [],
+    warnings: Array.isArray(v.warnings)
+      ? v.warnings.filter(isRecord).map((w) => ({
+          ...(typeof w.server === 'string' ? { server: w.server } : {}),
+          message: typeof w.message === 'string' ? w.message : '',
+        }))
+      : [],
+    blocked: Array.isArray(v.blocked)
+      ? v.blocked.filter(isRecord).map((b) => ({
+          ...(typeof b.server === 'string' ? { server: b.server } : {}),
+          package: typeof b.package === 'string' ? b.package : '',
+          reason: typeof b.reason === 'string' ? b.reason : '',
+        }))
+      : [],
+  };
+}
+
+/**
+ * Preview a pasted MCP config (any supported dialect, or a
+ * boom://mcp/install deeplink — the backend accepts the deeplink text
+ * directly): POST /api/mcp/import/preview. Malformed input rejects with
+ * the backend's `{error}` message verbatim (via BackendUnreachableError),
+ * exactly like every other sendJson failure in this file.
+ */
+export function previewMcpImport(text: string): Promise<McpImportPreview> {
+  return sendJson('POST', '/api/mcp/import/preview', parseMcpImportPreview, { text });
+}
+
+/**
+ * Install one NEW MCP server: POST /api/mcp/install. This must only ever
+ * be called from the mandatory review modal (McpInstallReview) after the
+ * user has seen the full command/URL, secrets and risk notes.
+ */
+export function installMcpServer(name: string, config: McpServerConfig): Promise<string[]> {
+  return sendJson('POST', '/api/mcp/install', (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error('malformed response: /api/mcp/install');
+    return isStringArray(v.warnings) ? v.warnings : [];
+  }, { name, config: serializeMcpServerConfig(config) });
+}
+
+function parseMcpServerTools(v: unknown): McpServerTool[] {
+  if (!isRecord(v) || !Array.isArray(v.tools)) throw new Error('malformed response: mcp server tools');
+  return v.tools.filter(isRecord).map((t) => ({
+    name: reqString(t.name, 'mcp.tool.name'),
+    boom_name: typeof t.boom_name === 'string' ? t.boom_name : '',
+    description: typeof t.description === 'string' ? t.description : '',
+    disabled: t.disabled === true,
+  }));
+}
+
+/** Tools of one installed server, with per-tool disabled state. */
+export function getMcpServerTools(name: string): Promise<McpServerTool[]> {
+  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/tools`, parseMcpServerTools);
+}
+
+function parseMcpApproval(v: unknown): McpApprovalInfo {
+  if (!isRecord(v)) throw new Error('malformed response: mcp server approval');
+  let diff: McpApprovalDiff | undefined;
+  if (isRecord(v.diff)) {
+    const d = v.diff;
+    diff = {
+      config_changes: Array.isArray(d.config_changes)
+        ? d.config_changes.filter(isRecord).map((c) => ({
+            field: typeof c.field === 'string' ? c.field : '',
+            from: typeof c.from === 'string' ? c.from : '',
+            to: typeof c.to === 'string' ? c.to : '',
+          }))
+        : [],
+      tools_added: isStringArray(d.tools_added) ? d.tools_added : [],
+      tools_removed: isStringArray(d.tools_removed) ? d.tools_removed : [],
+      tools_changed: isStringArray(d.tools_changed) ? d.tools_changed : [],
+    };
+  }
+  return { state: typeof v.state === 'string' ? v.state : 'approved', ...(diff ? { diff } : {}) };
+}
+
+/** Approval state + pending diff for one installed server. */
+export function getMcpApproval(name: string): Promise<McpApprovalInfo> {
+  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/approval`, parseMcpApproval);
+}
+
+/** Approve the pending config/tool changes of one installed server. */
+export function approveMcpServer(name: string): Promise<void> {
+  return sendJson('POST', `/api/mcp/servers/${encodeURIComponent(name)}/approve`, (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error('malformed response: mcp approve');
   });
 }
 

@@ -97,6 +97,13 @@ export interface McpServerStatus {
   tools_dirty: boolean;
   /** Recent streamed log lines from the server (oldest first). */
   recent_log: string[];
+  /**
+   * Approval state of the server's current config + tool set:
+   * "approved" | "pending_changes" | "unapproved" (Phase 1). Servers
+   * whose config/tools changed since the last approval sit in
+   * "pending_changes" until the user reviews and approves the diff.
+   */
+  approval_state: string;
 }
 
 /** Writable MCP server config for `PUT /api/mcp/servers`. */
@@ -109,6 +116,106 @@ export interface McpServerConfig {
   transport?: string;
   /** Set only when round-tripping an existing http server entry. */
   url?: string;
+  /**
+   * HTTP headers for http-transport servers (Phase 1). Must survive a
+   * fetch → edit → save round-trip: the config parser/serializer in
+   * api.ts carry it explicitly instead of relying on the backend's
+   * keep-on-empty behaviour.
+   */
+  headers?: Record<string, string>;
+  /** Boom tool names (mcp_<server>_<tool>) the user has disabled (Phase 1). */
+  disabled_tools?: string[];
+}
+
+/* ---------------- MCP Phase 1: catalog / import / approval -------------- */
+
+/** A secret an MCP catalog entry needs the user to provide at install. */
+export interface McpRequiredSecret {
+  name: string;
+  description: string;
+  /** Where the value lands in the installed config: env var or HTTP header. */
+  in: 'env' | 'header';
+}
+
+/** One entry of `GET /api/mcp/catalog`. */
+export interface McpCatalogEntry {
+  id: string;
+  name: string;
+  publisher: string;
+  verified: boolean;
+  featured: boolean;
+  category: string;
+  description: string;
+  license: string;
+  license_note?: string;
+  key_badge: 'keyless' | 'free_key' | 'freemium' | 'paid';
+  transport: 'stdio' | 'http';
+  /** Pinned upstream version the template installs. */
+  version: string;
+  config_template: McpServerConfig;
+  required_secrets: McpRequiredSecret[];
+  risk_notes: string[];
+  tool_count_estimate?: number;
+  source_url?: string;
+}
+
+export interface McpCatalog {
+  version: number;
+  entries: McpCatalogEntry[];
+}
+
+/** One server parsed out of a pasted config by POST /api/mcp/import/preview. */
+export interface McpImportPreviewServer {
+  name: string;
+  config: McpServerConfig;
+}
+
+export interface McpImportWarning {
+  server?: string;
+  message: string;
+}
+
+/** A server the importer refused outright (never reaches the install path). */
+export interface McpImportBlocked {
+  server?: string;
+  package: string;
+  reason: string;
+}
+
+export interface McpImportPreview {
+  dialect: string;
+  servers: McpImportPreviewServer[];
+  warnings: McpImportWarning[];
+  blocked: McpImportBlocked[];
+}
+
+/** One tool of an installed server: GET /api/mcp/servers/{name}/tools. */
+export interface McpServerTool {
+  name: string;
+  /** Fully-qualified Boom tool name (mcp_<server>_<tool>). */
+  boom_name: string;
+  description: string;
+  disabled: boolean;
+}
+
+/** One field-level config change in an approval diff (values pre-redacted). */
+export interface McpConfigChange {
+  field: string;
+  from: string;
+  to: string;
+}
+
+export interface McpApprovalDiff {
+  config_changes: McpConfigChange[];
+  tools_added: string[];
+  tools_removed: string[];
+  tools_changed: string[];
+}
+
+/** GET /api/mcp/servers/{name}/approval. */
+export interface McpApprovalInfo {
+  state: string;
+  diff?: McpApprovalDiff;
 }
 
 export interface ChatReply {
