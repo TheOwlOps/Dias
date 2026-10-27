@@ -29,7 +29,9 @@ import CommandPalette, {
   type CommandAction,
 } from "./components/CommandPalette";
 import type { Bot } from "./lib/types";
-import { listBots, setActiveBot } from "./lib/api";
+import { listBots, previewMcpImport, setActiveBot } from "./lib/api";
+import { parseMcpInstallDeeplink } from "./lib/mcpDeeplink";
+import { queueMcpReview } from "./lib/mcpReviewBus";
 
 /**
  * Top-level app: Chat is the main view. All management views (Groups, Logs,
@@ -112,6 +114,50 @@ export default function App() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+
+  // boom://mcp/install deeplinks (Phase 1): a link never installs
+  // anything by itself — it is run through the backend import preview
+  // and queued for the Marketplace's mandatory review modal, exactly
+  // like a paste-import. Cold start: getCurrent() once on mount; warm
+  // start: onOpenUrl for links arriving while the app runs. Tauri-only
+  // (same __TAURI_INTERNALS__ guard as UpdateChecker).
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const handleUrls = async (urls: string[]) => {
+      for (const url of urls) {
+        if (!parseMcpInstallDeeplink(url)) continue;
+        try {
+          const preview = await previewMcpImport(url);
+          if (cancelled) return;
+          queueMcpReview(preview);
+          setMarketplaceOpen(true);
+        } catch {
+          /* a bad link must not break startup; the same text can be
+             pasted into the Marketplace import box for a visible error */
+        }
+      }
+    };
+    void (async () => {
+      try {
+        const deepLink = await import("@tauri-apps/plugin-deep-link");
+        const current = await deepLink.getCurrent();
+        if (!cancelled && current) await handleUrls(current);
+        const un = await deepLink.onOpenUrl((urls) => {
+          void handleUrls(urls);
+        });
+        if (cancelled) un();
+        else unlisten = un;
+      } catch {
+        /* plugin unavailable (web dev build) — deeplinks are desktop-only */
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("providers");
 
   const openSettingsSection = (section: SettingsSection) => {
