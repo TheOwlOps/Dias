@@ -75,6 +75,9 @@ fn make_state(
         storage,
         updater: Arc::new(GithubUpdater::new("test")),
         channels,
+        channel_adapters: Arc::new(
+            crate::server::channels::adapter::AdapterRegistry::default(),
+        ),
         version: "test".to_string(),
         start: Instant::now(),
         skills_dir: None,
@@ -480,11 +483,13 @@ async fn telegram_auto_reply_end_to_end_and_dedupes() {
         assert_eq!(prompts.len(), 1);
         assert!(prompts[0].contains("hello bot"), "prompt: {}", prompts[0]);
     }
-    // The conversation persisted under the channel session key.
+    // The conversation persisted under the channel session key:
+    // a FRESH conversation (no legacy history) uses the BBP routing
+    // string (see pick_session_id / the dual-read tests below).
     assert_eq!(
         state
             .storage
-            .list_session_messages("chan_telegram_4242")
+            .list_session_messages("chan:telegram:default:4242")
             .len(),
         2
     );
@@ -565,7 +570,7 @@ async fn channel_turn_reply_is_cleaned_before_persist_and_return() {
         .expect("turn runs");
     assert_cleaned(&reply);
     // And the persisted assistant message is the same cleaned text.
-    let history = state.storage.list_session_messages("chan_telegram_4242");
+    let history = state.storage.list_session_messages("chan:telegram:default:4242");
     let assistant = history
         .iter()
         .find(|m| m.role == "assistant")
@@ -593,7 +598,7 @@ async fn channel_turn_dump_only_reply_becomes_placeholder() {
         .await
         .expect("turn runs");
     assert_eq!(reply, "Đã xử lý xong phần việc này.");
-    let history = state.storage.list_session_messages("chan_telegram_4242");
+    let history = state.storage.list_session_messages("chan:telegram:default:4242");
     let assistant = history
         .iter()
         .find(|m| m.role == "assistant")
@@ -852,7 +857,7 @@ async fn discord_auto_reply_end_to_end_cursor_and_restart() {
     assert_eq!(
         state
             .storage
-            .list_session_messages("chan_discord_chan1")
+            .list_session_messages("chan:discord:default:chan1")
             .len(),
         2
     );
@@ -887,4 +892,196 @@ async fn discord_auto_reply_end_to_end_cursor_and_restart() {
     );
 
     mock.task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// BBP dual-read session keys (§10.4 / Amendment A) + dual-stack send
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pick_session_id_exact_strings_both_branches() {
+    // Legacy branch: the pre-BBP key, byte-for-byte.
+    assert_eq!(
+        pick_session_id(true, "telegram", "123"),
+        "chan_telegram_123"
+    );
+    // Fresh branch: the BBP routing string for account "default".
+    assert_eq!(
+        pick_session_id(false, "telegram", "123"),
+        "chan:telegram:default:123"
+    );
+}
+
+#[tokio::test]
+async fn legacy_session_history_keeps_resolving_to_legacy_key() {
+    // A conversation with history under the legacy key must keep
+    // resolving to it (dual-read): the new turn's messages land in
+    // the SAME session, so the stored history still loads whole.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    storage.append_session_message("chan_telegram_4242", "user", "earlier question");
+    storage.append_session_message("chan_telegram_4242", "assistant", "earlier answer");
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from bot".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let incoming = msg("21", "4242", Some("@an_dev"), "follow up");
+
+    let reply = dispatch_turn(&state, &bot, "telegram", &incoming)
+        .await
+        .expect("turn runs");
+    assert_eq!(reply, "pong from bot");
+    // History = the 2 seeded messages + this turn's user/assistant.
+    let history = state.storage.list_session_messages("chan_telegram_4242");
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[0].content, "earlier question");
+    assert_eq!(history[3].content, "pong from bot");
+    // Nothing leaked into the new-style key.
+    assert!(state
+        .storage
+        .list_session_messages("chan:telegram:default:4242")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn fresh_conversation_resolves_to_new_routing_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from bot".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let incoming = msg("21", "999", Some("@an_dev"), "first ever");
+
+    dispatch_turn(&state, &bot, "telegram", &incoming)
+        .await
+        .expect("turn runs");
+    assert_eq!(
+        state
+            .storage
+            .list_session_messages("chan:telegram:default:999")
+            .len(),
+        2
+    );
+    assert!(state
+        .storage
+        .list_session_messages("chan_telegram_999")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn send_reply_prefers_adapter_when_registered() {
+    use crate::server::channels::adapter::{AdapterRegistry, TelegramAdapter};
+    // Two independent mock Telegram APIs: the legacy registry points
+    // at A, the BBP adapter at B. Both answer sendMessage with id
+    // 555, so WHICH server recorded the send is the proof of path.
+    let legacy_mock = mock_telegram(r#"{"ok":true,"result":[]}"#).await;
+    let adapter_mock = mock_telegram(r#"{"ok":true,"result":[]}"#).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let channels_dir = dir.path().join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("telegram.json"),
+        serde_json::json!({
+            "token": "123456:TESTTOKEN",
+            "bot_username": "boomi_bot",
+            "connected_at": "2026-10-21T00:00:00",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = FileChannelRegistry::with_base_dir_and_apis(
+        dir.path().to_path_buf(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+    );
+    let storage = Arc::new(MemoryStorage::new());
+    let harness = Arc::new(FixedHarness {
+        reply: "unused".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let mut state = make_state(Arc::new(registry), storage, harness);
+    let adapters = AdapterRegistry::new();
+    adapters.register_adapter(
+        "telegram",
+        Arc::new(TelegramAdapter::new(
+            dir.path().to_path_buf(),
+            adapter_mock.url.clone(),
+        )),
+    );
+    state.channel_adapters = Arc::new(adapters);
+
+    let sent = send_reply(&state, "telegram", "4242", "hello adapter")
+        .await
+        .expect("send via adapter");
+    assert_eq!(sent.as_deref(), Some("555"));
+    // The adapter's API got the send; the legacy API got nothing.
+    {
+        let sends = adapter_mock.sends.lock().unwrap();
+        assert_eq!(sends.len(), 1, "adapter sends: {sends:?}");
+        assert!(sends[0].contains("hello adapter"), "send: {}", sends[0]);
+    }
+    assert_eq!(legacy_mock.sends.lock().unwrap().len(), 0);
+    legacy_mock.task.abort();
+    adapter_mock.task.abort();
+}
+
+#[tokio::test]
+async fn send_reply_legacy_path_still_sends_with_empty_adapter_registry() {
+    // Amendment A coexistence: with NO adapter registered, the
+    // legacy match sends exactly as before.
+    let legacy_mock = mock_telegram(r#"{"ok":true,"result":[]}"#).await;
+    let dir = tempfile::tempdir().unwrap();
+    let channels_dir = dir.path().join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("telegram.json"),
+        serde_json::json!({
+            "token": "123456:TESTTOKEN",
+            "bot_username": "boomi_bot",
+            "connected_at": "2026-10-21T00:00:00",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = FileChannelRegistry::with_base_dir_and_apis(
+        dir.path().to_path_buf(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+        legacy_mock.url.clone(),
+    );
+    let storage = Arc::new(MemoryStorage::new());
+    let harness = Arc::new(FixedHarness {
+        reply: "unused".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    // make_state wires an EMPTY AdapterRegistry by default.
+    let state = make_state(Arc::new(registry), storage, harness);
+    assert!(state.channel_adapters.adapter("telegram").is_none());
+
+    let sent = send_reply(&state, "telegram", "4242", "hello legacy")
+        .await
+        .expect("send via legacy");
+    assert_eq!(sent.as_deref(), Some("555"));
+    let sends = legacy_mock.sends.lock().unwrap();
+    assert_eq!(sends.len(), 1, "legacy sends: {sends:?}");
+    assert!(sends[0].contains("hello legacy"), "send: {}", sends[0]);
+    drop(sends);
+    legacy_mock.task.abort();
 }

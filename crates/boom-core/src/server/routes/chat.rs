@@ -237,7 +237,8 @@ pub(crate) fn resolve_bot_context(
 ///   (`botmsg_<group_id>_<bot_id>`) and global-DM sessions
 ///   (`botmsg_dm_<bot_id>`), none of which belong to `/api/chat`.
 /// - `cron_…` sessions are server-owned cron sessions, `chan_…`
-///   sessions belong to channel conversations (channel_runner), and
+///   and `chan:…` (BBP routing-string) sessions belong to channel
+///   conversations (channel_runner), and
 ///   `compact_…` / `memextract_…` are server-derived scratch sessions
 ///   (misc routes). None of them are ever addressable via `/api/chat`.
 /// - Anything else (plain client session ids such as `session_…` or
@@ -254,7 +255,7 @@ fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), A
                 "session_id must belong to this bot",
             ));
         }
-    } else if ["cron_", "chan_", "compact_", "memextract_"]
+    } else if ["cron_", "chan_", "chan:", "compact_", "memextract_"]
         .iter()
         .any(|prefix| session_id.starts_with(prefix))
     {
@@ -742,6 +743,7 @@ mod tests {
             storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
             updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
             channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+            channel_adapters: Arc::new(crate::server::channels::adapter::AdapterRegistry::default()),
             version: "test".to_string(),
             start: std::time::Instant::now(),
             skills_dir: None,

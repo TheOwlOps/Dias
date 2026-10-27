@@ -1591,6 +1591,25 @@ impl AppState {
             // to $BOOM_HOME/channels.json (0600). Other platforms report
             // `unsupported` honestly.
             channels: Arc::new(super::channels::FileChannelRegistry::new()),
+            // BBP registry v2 (§7.2), additive beside the legacy
+            // registry above: Telegram's adapter is registered from
+            // the SAME resolution FileChannelRegistry::new() uses —
+            // base dir `boom_home_dir()` (its `with_base_dir`
+            // argument) and the Telegram API base `telegram::API_BASE`
+            // (the base `with_base_dir` passes for Telegram) — so the
+            // adapter reads the same StoredChannel file and talks to
+            // the same API base as the legacy path.
+            channel_adapters: Arc::new({
+                let registry = super::channels::adapter::AdapterRegistry::new();
+                registry.register_adapter(
+                    "telegram",
+                    Arc::new(super::channels::adapter::TelegramAdapter::new(
+                        boom_home_dir(),
+                        super::channels::telegram::API_BASE.to_string(),
+                    )),
+                );
+                registry
+            }),
             version,
             start: Instant::now(),
             skills_dir,

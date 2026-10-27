@@ -21,9 +21,11 @@
 //! Tests never touch the real platform APIs: every API base is injectable
 //! and unit tests drive a local mock HTTP server.
 
+pub mod adapter;
 pub mod discord;
 pub mod line;
 pub mod messenger;
+pub mod model;
 pub mod slack;
 pub mod telegram;
 pub mod whatsapp;
@@ -68,9 +70,12 @@ const REAL_CHANNELS: &[&str] = &[
     "zalo",
 ];
 
-/// One channel's stored credential.
+/// One channel's stored credential. `pub(crate)` (widened from
+/// private with BBP v2) so the adapter layer can name the type the
+/// shared loader returns; it is still never exposed outside the
+/// crate or returned by any API.
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct StoredChannel {
+pub(crate) struct StoredChannel {
     #[serde(default)]
     token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,10 +101,43 @@ struct StoredChannel {
     /// `channels.runner_cursor.discord.<channel_id>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     poll_channel_ids: Vec<String>,
+    /// BBP v2 (design §10.4): which account of this channel the file
+    /// holds. `None` = the `"default"` account (every pre-BBP file).
+    /// Additive serde only: old files deserialize with `None`, and
+    /// the field is omitted on write while unset, so legacy files
+    /// round-trip byte-identically in shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    /// BBP v2 (design §10.3/§10.4): per-channel secret storage
+    /// (webhook app secrets and friends), keyed by secret name.
+    /// STORAGE ONLY in P0 (Amendment A §3): no webhook receiver
+    /// changes its enforcement because a secret exists here.
+    /// Never printed (see the `Debug` impl) and never returned by
+    /// any API.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    secrets: HashMap<String, String>,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+impl StoredChannel {
+    /// The effective account id: the stored one, or `"default"`
+    /// for legacy files that predate the field (§10.4).
+    pub(crate) fn account_id_or_default(&self) -> &str {
+        self.account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+    }
+
+    /// One stored secret by key (BBP v2 storage, §10.3). The value
+    /// is a credential: callers must never log or return it.
+    pub(crate) fn secret(&self, key: &str) -> Option<&str> {
+        self.secrets.get(key).map(String::as_str)
+    }
 }
 
 impl std::fmt::Debug for StoredChannel {
@@ -111,6 +149,10 @@ impl std::fmt::Debug for StoredChannel {
             .field("bot_id", &self.bot_id)
             .field("auto_reply", &self.auto_reply)
             .field("poll_channel_ids", &self.poll_channel_ids)
+            .field("account_id", &self.account_id)
+            // Redaction fix (BBP v2): secret VALUES must never
+            // print — the map prints as a placeholder, like `token`.
+            .field("secrets", &"<redacted>")
             .finish()
     }
 }
@@ -120,6 +162,39 @@ impl std::fmt::Debug for StoredChannel {
 struct LegacyChannelsFile {
     #[serde(default)]
     channels: HashMap<String, StoredChannel>,
+}
+
+/// Load one channel's stored credential from a Boom home directory:
+/// the per-channel file (`<base_dir>/channels/<id>.json`) first, then
+/// the legacy single-file layout (`<base_dir>/channels.json`). This
+/// is exactly [`FileChannelRegistry`]'s resolution (its `load_channel`
+/// delegates here) exposed `pub(crate)` so the BBP adapter layer
+/// (`adapter::TelegramAdapter`) reads the SAME `StoredChannel` file
+/// the legacy registry reads — at call time, never cached — without
+/// constructing a whole registry. Returns `None` when no file holds
+/// a non-empty token for `id`.
+pub(crate) fn load_stored_channel_from(base_dir: &std::path::Path, id: &str) -> Option<StoredChannel> {
+    if let Some(filename) = safe_filename(id) {
+        let path = base_dir.join("channels").join(filename);
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(stored) = serde_json::from_str::<StoredChannel>(&raw) {
+                if !stored.token.trim().is_empty() {
+                    return Some(stored);
+                }
+            }
+        }
+    }
+    // Legacy fallback.
+    if let Ok(raw) = fs::read_to_string(base_dir.join("channels.json")) {
+        if let Ok(doc) = serde_json::from_str::<LegacyChannelsFile>(&raw) {
+            if let Some(stored) = doc.channels.get(id) {
+                if !stored.token.trim().is_empty() {
+                    return Some(stored.clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Keep filenames safe: only alphanumerics, dash, underscore.
@@ -271,26 +346,9 @@ impl FileChannelRegistry {
     /// Load one channel's credential: per-channel file first, then the
     /// legacy single-file layout.
     fn load_channel(&self, id: &str) -> Option<StoredChannel> {
-        if let Some(path) = self.channel_path(id) {
-            if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(stored) = serde_json::from_str::<StoredChannel>(&raw) {
-                    if !stored.token.trim().is_empty() {
-                        return Some(stored);
-                    }
-                }
-            }
-        }
-        // Legacy fallback.
-        if let Ok(raw) = fs::read_to_string(&self.legacy_path) {
-            if let Ok(doc) = serde_json::from_str::<LegacyChannelsFile>(&raw) {
-                if let Some(stored) = doc.channels.get(id) {
-                    if !stored.token.trim().is_empty() {
-                        return Some(stored.clone());
-                    }
-                }
-            }
-        }
-        None
+        // Pure delegation to the free helper below (same paths, same
+        // semantics) so BBP adapters resolve credentials identically.
+        load_stored_channel_from(&self.base_dir, id)
     }
 
     /// Atomic 0600 write of one channel's file; also scrubs the id from
@@ -687,6 +745,14 @@ impl ChannelRegistry for FileChannelRegistry {
                     poll_channel_ids: existing
                         .as_ref()
                         .map(|s| s.poll_channel_ids.clone())
+                        .unwrap_or_default(),
+                    // BBP v2 fields (§10.4): a reconnect must not
+                    // silently drop the account id or stored secrets
+                    // either — same carry-over rule as the binding.
+                    account_id: existing.as_ref().and_then(|s| s.account_id.clone()),
+                    secrets: existing
+                        .as_ref()
+                        .map(|s| s.secrets.clone())
                         .unwrap_or_default(),
                 },
             )
@@ -1263,4 +1329,3 @@ impl ChannelRegistry for FileChannelRegistry {
 
 #[cfg(test)]
 mod tests;
-pub mod model;

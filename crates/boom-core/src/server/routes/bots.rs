@@ -750,6 +750,7 @@ mod tests {
             storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
             updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
             channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+            channel_adapters: Arc::new(crate::server::channels::adapter::AdapterRegistry::default()),
             version: "test".to_string(),
             start: std::time::Instant::now(),
             skills_dir: None,

@@ -377,6 +377,19 @@ fn bot_id_for_session(state: &AppState, session_id: &str) -> Option<String> {
                 .map(|b| b.bot_id);
         }
     }
+    // BBP routing-string form (§3.2): `chan:<channel>:<account>:<conversation>`
+    // — the channel is the first colon-delimited segment. Additive:
+    // new channel sessions attribute to the channel's bound bot just
+    // like the legacy `chan_` form above.
+    if let Some(rest) = session_id.strip_prefix("chan:") {
+        let channel = rest.split(':').next().unwrap_or("");
+        if !channel.is_empty() {
+            return state
+                .channels
+                .auto_reply_binding(channel)
+                .map(|b| b.bot_id);
+        }
+    }
     None
 }
 
@@ -1308,6 +1321,7 @@ mod tests {
             storage: Arc::new(MemoryStorage::new()),
             updater: Arc::new(GithubUpdater::new("test")),
             channels: Arc::new(FileChannelRegistry::new()),
+            channel_adapters: Arc::new(crate::server::channels::adapter::AdapterRegistry::default()),
             version: "test".to_string(),
             start: Instant::now(),
             skills_dir: None,

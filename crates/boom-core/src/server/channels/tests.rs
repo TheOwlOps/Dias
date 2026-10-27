@@ -10,11 +10,80 @@ fn stored_channel_debug_redacts_token() {
         bot_id: None,
         auto_reply: false,
         poll_channel_ids: Vec::new(),
+        account_id: None,
+        secrets: HashMap::new(),
     };
     let dbg = format!("{ch:?}");
     assert!(!dbg.contains("shh-bot-token"), "token leaked: {dbg}");
     assert!(dbg.contains("testbot"), "non-secret field should print: {dbg}");
     assert!(dbg.contains("<redacted>"));
+}
+
+// -- StoredChannel v2 (BBP §10.4: +account_id, +secrets, additive) ------
+
+#[test]
+fn stored_channel_legacy_json_round_trips_without_new_fields() {
+    // The exact legacy shape from this module's header doc.
+    let legacy = r#"{"token":"123456:TESTTOKEN","bot_username":"mybot","connected_at":"2026-10-17T10:00:00"}"#;
+    let ch: StoredChannel = serde_json::from_str(legacy).expect("legacy JSON parses");
+    assert_eq!(ch.account_id, None);
+    assert!(ch.secrets.is_empty());
+    assert_eq!(ch.account_id_or_default(), "default");
+    assert_eq!(ch.secret("webhook_secret"), None);
+    // Re-serializing must NOT grow the new fields (skip_serializing_if),
+    // so a legacy file rewritten by an unrelated path keeps its shape.
+    let out = serde_json::to_string(&ch).expect("serialize");
+    assert!(!out.contains("account_id"), "serialized: {out}");
+    assert!(!out.contains("secrets"), "serialized: {out}");
+    let value: serde_json::Value = serde_json::from_str(&out).expect("value");
+    assert_eq!(value["token"], "123456:TESTTOKEN");
+    assert_eq!(value["bot_username"], "mybot");
+    assert_eq!(value["connected_at"], "2026-10-17T10:00:00");
+}
+
+#[test]
+fn stored_channel_v2_fields_round_trip() {
+    let mut secrets = HashMap::new();
+    secrets.insert("webhook_secret".to_string(), "shh-webhook".to_string());
+    let ch = StoredChannel {
+        token: "123456:TESTTOKEN".to_string(),
+        bot_username: Some("mybot".to_string()),
+        connected_at: "2026-10-17T10:00:00".to_string(),
+        bot_id: None,
+        auto_reply: false,
+        poll_channel_ids: Vec::new(),
+        account_id: Some("work".to_string()),
+        secrets,
+    };
+    assert_eq!(ch.account_id_or_default(), "work");
+    assert_eq!(ch.secret("webhook_secret"), Some("shh-webhook"));
+    assert_eq!(ch.secret("missing"), None);
+    let out = serde_json::to_string(&ch).expect("serialize");
+    let back: StoredChannel = serde_json::from_str(&out).expect("round trip");
+    assert_eq!(back.account_id.as_deref(), Some("work"));
+    assert_eq!(back.secret("webhook_secret"), Some("shh-webhook"));
+    assert_eq!(back.token, ch.token);
+}
+
+#[test]
+fn stored_channel_debug_never_prints_secret_values() {
+    let mut secrets = HashMap::new();
+    secrets.insert("webhook_secret".to_string(), "shh-webhook-value".to_string());
+    let ch = StoredChannel {
+        token: "shh-bot-token".to_string(),
+        bot_username: Some("testbot".to_string()),
+        connected_at: "2026-10-18T00:00:00".to_string(),
+        bot_id: None,
+        auto_reply: false,
+        poll_channel_ids: Vec::new(),
+        account_id: Some("work".to_string()),
+        secrets,
+    };
+    let dbg = format!("{ch:?}");
+    assert!(!dbg.contains("shh-webhook-value"), "secret leaked: {dbg}");
+    assert!(!dbg.contains("shh-bot-token"), "token leaked: {dbg}");
+    assert!(dbg.contains("<redacted>"), "redaction marker: {dbg}");
+    assert!(dbg.contains("work"), "account id is not secret: {dbg}");
 }
 
 #[test]

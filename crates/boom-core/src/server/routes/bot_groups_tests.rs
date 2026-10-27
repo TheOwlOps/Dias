@@ -66,6 +66,7 @@ fn test_state(harness: Arc<dyn Harness>) -> AppState {
         storage: Arc::new(MemoryStorage::new()),
         updater: Arc::new(GithubUpdater::new("test")),
         channels: Arc::new(FileChannelRegistry::new()),
+        channel_adapters: Arc::new(crate::server::channels::adapter::AdapterRegistry::default()),
         version: "test".to_string(),
         start: Instant::now(),
         skills_dir: None,

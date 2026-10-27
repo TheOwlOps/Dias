@@ -1425,6 +1425,11 @@ pub struct AppState {
     /// Real channel connections (Telegram Bot API) + honest `unsupported`
     /// states for the platforms this build does not implement.
     pub channels: Arc<dyn ChannelRegistry>,
+    /// BBP registry v2 (design §7.2): channel id → adapter/bridge
+    /// handle. Additive alongside [`AppState::channels`] (Amendment
+    /// A): new paths prefer an adapter here and fall back to the
+    /// legacy registry when none is registered or it fails.
+    pub channel_adapters: Arc<super::channels::adapter::AdapterRegistry>,
     /// Reported by /api/health and /api/version.
     pub version: String,
     /// Server start time for `uptime_sec`.

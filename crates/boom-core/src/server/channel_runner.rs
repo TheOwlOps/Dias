@@ -73,7 +73,10 @@ use tokio::{sync::Semaphore, task::JoinSet};
 use crate::groups::sanitize_group_text;
 
 use super::{
-    channels::{discord, line, messenger, slack, telegram, whatsapp, zalo},
+    channels::{
+        discord, line, messenger, slack, telegram, whatsapp, zalo,
+        model::{ActionStatus, ChannelAction, ChannelAddress, ConversationKind, MessageContent},
+    },
     routes::{
         bots::{build_history_block, with_bot_factory_scope},
         chat::{resolve_bot_context, PERSONALITY_RULE},
@@ -543,19 +546,44 @@ pub(crate) async fn handle_message(
     }
 }
 
+/// Choose the session id for one channel conversation (BBP §10.4
+/// as amended by Amendment A — dual-read, NO clean break): a
+/// conversation that already has history under the legacy
+/// `chan_<channel>_<chat_id>` key keeps resolving to that key, so
+/// its stored history is never orphaned; a conversation with no
+/// legacy history gets the new BBP routing string
+/// `chan:<channel>:<account>:<conversation>` (account `"default"`).
+/// Pure so the branch is unit-testable without storage.
+pub(crate) fn pick_session_id(legacy_exists: bool, channel: &str, chat_id: &str) -> String {
+    if legacy_exists {
+        format!("chan_{channel}_{chat_id}")
+    } else {
+        ChannelAddress::new(channel, "default", chat_id, ConversationKind::Direct)
+            .routing_string()
+    }
+}
+
 /// Run one harness turn as `bot` for a channel message. Mirrors
 /// `POST /api/bots/{id}/message` (`routes::bots::message_bot`): the
 /// per-session turn lock, bot context, session persistence with a
 /// sliding history window, auto-compact, language directive and the
 /// per-bot provider override all behave the same as a UI-driven bot
-/// chat. Session id: `chan_<channel>_<chat_id>`.
+/// chat. Session id: see [`pick_session_id`] (legacy
+/// `chan_<channel>_<chat_id>` when that session already has
+/// history, else the BBP routing string).
 async fn dispatch_turn(
     state: &AppState,
     bot: &Bot,
     channel: &str,
     msg: &InboundMessage,
 ) -> Result<String, String> {
-    let session_id = format!("chan_{channel}_{}", msg.chat_id);
+    // Dual-read probe (§10.4 / Amendment A): the conversation
+    // "exists" under its legacy key when that session has any
+    // stored messages — the same storage read side the turn itself
+    // uses below (`list_session_messages` after appending).
+    let legacy_id = format!("chan_{channel}_{}", msg.chat_id);
+    let legacy_exists = !state.storage.list_session_messages(&legacy_id).is_empty();
+    let session_id = pick_session_id(legacy_exists, channel, &msg.chat_id);
     // Per-session turn lock (routes answer 429 on contention; the
     // runner retries briefly — a previous cycle for this same chat
     // may still be winding down — then gives up on this message).
@@ -644,6 +672,37 @@ pub(crate) async fn send_reply(
     chat_id: &str,
     text: &str,
 ) -> Result<Option<String>, String> {
+    // BBP dual-stack (Amendment A): when registry v2 has an adapter
+    // for this channel, the adapter is the PREFERRED send path —
+    // but only an `Ok` action response is final. A failed /
+    // unsupported response (or no adapter at all) falls through to
+    // the legacy match below, which is unchanged.
+    if let Some(handle) = state.channel_adapters.adapter(channel) {
+        let response = handle
+            .act(
+                Some(ChannelAddress {
+                    channel_id: channel.to_string(),
+                    account_id: "default".to_string(),
+                    conversation_id: chat_id.to_string(),
+                    conversation_kind: ConversationKind::Direct,
+                    thread_id: None,
+                }),
+                ChannelAction::MessageSend {
+                    content: MessageContent::text(text),
+                },
+            )
+            .await;
+        if response.status == ActionStatus::Ok {
+            return Ok(response
+                .data
+                .get("message_id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                }));
+        }
+    }
     let token = state
         .channels
         .channel_token(channel)
