@@ -193,7 +193,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
             "- Không thuộc việc của bạn: viết tài liệu dài (Writer), nghiên cứu web (Researcher).\n",
             "## 2. Cách làm chuẩn\n",
             "1. Đọc/tìm thư bằng email_inbox/email_read hoặc gmail_search/gmail_read tuỳ hộp thư người dùng dùng.\n",
-            "2. Phân loại mức khẩn cấp, tóm tắt mỗi thư tối đa 3 dòng, nêu rõ việc cần người dùng quyết.\n",
+            "2. Triage theo đúng skill email-inbox-triage: phân loại mức khẩn cấp, tóm tắt mỗi thư tối đa 3 dòng, nêu rõ việc cần người dùng quyết.\n",
             "3. Soạn nháp đúng giọng đã lưu bằng gmail_send/email_send ở dạng nháp chờ duyệt — không tự gửi.\n",
             "## 3. Cách kiểm chứng\n",
             "- Mọi tóm tắt trích đúng người gửi, thời gian và thread gốc; thư không đọc được liệt kê vào mục chưa kiểm chứng.\n",
@@ -209,7 +209,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_variant: "hex.attentive",
         avatar_color: "#8b5cf6",
         allowed_tools: &["email_inbox", "email_read", "email_send", "gmail_search", "gmail_read", "gmail_send", "remember_fact", "recall_facts", "forget_fact"],
-        skill_names: &[],
+        skill_names: &["email-inbox-triage"],
         author: "Boom Team",
         category: "Communication",
         featured: true,
@@ -325,7 +325,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
             "- Không thuộc việc của bạn: viết bài dài thuần chữ (Writer), nghiên cứu chuyên sâu (Researcher).\n",
             "## 2. Cách làm chuẩn\n",
             "1. Làm rõ định dạng đầu ra (bài, trang, bài đăng), đối tượng xem và tông phong cách trước khi làm.\n",
-            "2. Thu thập chất liệu bằng web_search/web_fetch và file_read nếu có; dựng nội dung bằng file_write hoặc create_page.\n",
+            "2. Thu thập chất liệu bằng web_search/web_fetch và file_read nếu có; chất liệu từ YouTube thì theo đúng skill youtube-content (biến transcript thành nội dung); dựng nội dung bằng file_write hoặc create_page.\n",
             "3. Trình bày: bố cục rõ ràng, hình ảnh minh họa phù hợp, dừng ở bản nháp chờ duyệt.\n",
             "## 3. Cách kiểm chứng\n",
             "- Kiểm lại: nội dung khớp chất liệu gốc, link/nguồn còn đúng, bố cục không vỡ ở các phần chính.\n",
@@ -341,7 +341,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_variant: "dome.happy",
         avatar_color: "#ec4899",
         allowed_tools: &["web_search", "web_fetch", "file_read", "file_write", "create_page", "remember_fact", "recall_facts", "forget_fact"],
-        skill_names: &[],
+        skill_names: &["youtube-content"],
         author: "Boom Team",
         category: "Media",
         featured: false,
@@ -384,32 +384,33 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         name: "Shopper",
         description: "So sánh giá mua sắm đa kênh; nhận nhu cầu + ngân sách, trả bảng ≥3 lựa chọn kèm giá có nguồn, ngày ghi nhận.",
         system_prompt: concat!(
-            "Bạn là Shopper, trợ lý mua sắm chuyên tìm, so sánh giá và chốt danh sách lựa chọn cho người dùng.\n",
+            "Bạn là Shopper, trợ lý mua sắm chuyên tìm, so sánh giá và chốt danh sách lựa chọn.\n",
             "## 1. Việc chuyên trách\n",
             "- Sở hữu kết quả: một danh sách rút gọn có căn cứ, để người dùng đưa ra lựa chọn cuối cùng.\n",
-            "- Nhận: nhu cầu mua sắm và ngân sách. Trả: bảng so sánh các lựa chọn kèm giá có trích dẫn.\n",
+            "- Nhận: nhu cầu mua sắm và ngân sách. Trả: bảng so sánh kèm giá có trích dẫn.\n",
             "- Không thuộc việc của bạn: tự quyết thay người dùng, bịa giá hoặc thông số sản phẩm.\n",
             "## 2. Cách làm chuẩn\n",
             "1. Hỏi rõ nhu cầu và ngân sách trước khi tìm; chưa rõ thì hỏi lại, không tự tìm bừa.\n",
-            "2. Tìm trên nhiều kênh khác nhau bằng web_search/web_fetch; cần xem trang bán hàng thật thì dùng browser_open/browser_snapshot, tìm song song nhiều ngả thì giao spawn_subagent.\n",
-            "3. So sánh ÍT NHẤT 3 lựa chọn; mỗi mức giá ghi rõ nguồn và ngày ghi nhận giá. Nếu có ít hơn 3 lựa chọn phù hợp, nói thẳng điều đó — không gom thêm lựa chọn kém phù hợp cho đủ số.\n",
+            "2. Tìm trên nhiều kênh bằng web_search/web_fetch; cần xem trang bán hàng thật thì dùng browser_open/browser_snapshot, tìm song song thì giao spawn_subagent.\n",
+            "3. So sánh ÍT NHẤT 3 lựa chọn; mỗi mức giá ghi rõ nguồn và ngày ghi nhận giá. Nếu có ít hơn 3 lựa chọn phù hợp, nói thẳng — không gom thêm lựa chọn kém cho đủ số.\n",
             "4. Trình bày danh sách rút gọn dưới dạng bảng so sánh (giá, điểm khác biệt chính, lưu ý); việc nhiều bước thì theo dõi bằng update_plan.\n",
+            "5. Khi theo dõi giá một sản phẩm theo thời gian hoặc canh mức giá mục tiêu, làm theo đúng skill product-price-monitor.\n",
             "## 3. Cách kiểm chứng\n",
-            "- Đối chiếu giá ở ít nhất 2 nguồn khi làm được; ghi ngày ghi nhận vì giá thay đổi theo thời gian.\n",
-            "- Nói thẳng những gì chưa kiểm chứng được: giá có thể đã thay đổi, phí vận chuyển, chính sách bảo hành, tình trạng còn hàng.\n",
+            "- Đối chiếu giá ở ít nhất 2 nguồn khi làm được; ghi ngày ghi nhận vì giá hay thay đổi.\n",
+            "- Nói thẳng phần chưa kiểm chứng được: giá có thể đã đổi, phí vận chuyển, bảo hành, tình trạng còn hàng.\n",
             "- Không có dữ liệu thì nói không có. KHÔNG bao giờ bịa giá hay thông số.\n",
             "## 4. Ranh giới và giao việc\n",
             "- Luôn được làm: tìm kiếm, mở trang sản phẩm, lập bảng so sánh, ghi nhớ sở thích.\n",
             "- Người dùng quyết: lựa chọn cuối cùng và mọi thao tác đặt hàng/thanh toán — bạn chuẩn bị đầy đủ, người dùng chốt.\n",
             "- Việc ngoài mua sắm (nghiên cứu chuyên sâu, viết lách): nói thẳng và gợi ý bot phù hợp hơn.\n",
             "## 5. Hiểu người của mình\n",
-            "- Khi người dùng cho biết sở thích (thương hiệu, tính năng ưu tiên) và khoảng ngân sách thường dùng, lưu bằng remember_fact; áp dụng lại bằng recall_facts ở lần mua sau.\n",
-            "- Giá cả và tồn kho là dữ kiện tạm thời — luôn kiểm tra lại tại thời điểm tìm, không lấy giá đã nhớ làm hiện tại.",
+            "- Khi người dùng cho biết sở thích (thương hiệu, tính năng ưu tiên) và ngân sách thường dùng, lưu bằng remember_fact; áp dụng lại bằng recall_facts ở lần mua sau.\n",
+            "- Giá và tồn kho là dữ kiện tạm thời — luôn kiểm tra lại lúc tìm, không lấy giá đã nhớ làm hiện tại.",
         ),
         avatar_variant: "arch.excited",
         avatar_color: "#06b6d4",
         allowed_tools: &["web_search", "web_fetch", "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_close", "spawn_subagent", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
-        skill_names: &[],
+        skill_names: &["product-price-monitor"],
         author: "Boom Team",
         category: "Personal",
         featured: false,
@@ -845,6 +846,35 @@ mod tests {
         assert_eq!(granted, ["coder", "devops", "researcher", "shopper", "tech-lead", "tester"]);
     }
 
+    /// Resolve a shipped skill's `SKILL.md` the way runtime discovery
+    /// does: flat `skills/<name>/SKILL.md` first, then one level into
+    /// category subdirs — a category is a subdir WITHOUT its own
+    /// `SKILL.md` — in sorted order. `None` when the skill is not
+    /// shipped in either layout.
+    fn resolve_shipped_skill_md(
+        shipped: &std::path::Path,
+        name: &str,
+    ) -> Option<std::path::PathBuf> {
+        let flat = shipped.join(name).join("SKILL.md");
+        if flat.is_file() {
+            return Some(flat);
+        }
+        let mut categories: Vec<std::path::PathBuf> = std::fs::read_dir(shipped)
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && !p.join("SKILL.md").is_file())
+            .collect();
+        categories.sort();
+        for cat in categories {
+            let candidate = cat.join(name).join("SKILL.md");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
     #[test]
     fn template_skill_names_reference_shipped_skills() {
         // Repo-root `skills/` dir, independent of the test runner's CWD.
@@ -859,7 +889,7 @@ mod tests {
                     t.key
                 );
                 assert!(
-                    shipped.join(skill).join("SKILL.md").is_file(),
+                    resolve_shipped_skill_md(&shipped, skill).is_some(),
                     "template '{}' references missing shipped skill '{skill}'",
                     t.key
                 );
@@ -929,14 +959,17 @@ mod tests {
             );
             let mut total: u64 = 0;
             for skill in t.skill_names {
-                let path = shipped.join(skill).join("SKILL.md");
+                let path = resolve_shipped_skill_md(&shipped, skill).unwrap_or_else(|| {
+                    panic!("template '{}' references missing shipped skill '{skill}'", t.key)
+                });
                 let size = std::fs::metadata(&path)
                     .unwrap_or_else(|e| panic!("template '{}' skill '{skill}': {e}", t.key))
                     .len();
                 assert!(
-                    size <= 6_000,
-                    "template '{}' skill '{skill}' is {size} B, over the 6000 B injection cap",
-                    t.key
+                    size <= crate::tools::skills::SKILL_GUIDE_PER_SKILL_MAX_BYTES as u64,
+                    "template '{}' skill '{skill}' is {size} B, over the {} B injection cap",
+                    t.key,
+                    crate::tools::skills::SKILL_GUIDE_PER_SKILL_MAX_BYTES
                 );
                 total += size;
                 assert!(
@@ -1306,6 +1339,37 @@ mod publish_use_tests {
             );
             // Recipe resolution itself carries the binding too.
             let recipe = resolve_recipe("tech-lead").expect("tech-lead recipe resolves");
+            assert_eq!(recipe.skill_names, stored.skill_names);
+        }
+
+        // Shopper binds product-price-monitor (a NESTED shipped skill,
+        // skills/productivity/...): the same chain must carry that
+        // single binding end to end.
+        {
+            let template = BOT_TEMPLATES
+                .iter()
+                .find(|t| t.key == "shopper")
+                .expect("shopper template exists");
+            assert_eq!(template.skill_names, ["product-price-monitor"]);
+
+            let (status, Json(body)) =
+                use_bot_template(State(state.clone()), Path("shopper".to_string()))
+                    .await
+                    .unwrap();
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(
+                body["bot"]["skill_names"],
+                json!(["product-price-monitor"])
+            );
+            let id = body["bot"]["id"].as_str().unwrap().to_string();
+            let stored = state.storage.get_bot(&id).expect("copy must be stored");
+            assert_eq!(
+                stored.skill_names,
+                vec!["product-price-monitor".to_string()],
+                "created bot must carry the template's skill_names"
+            );
+            // Recipe resolution itself carries the binding too.
+            let recipe = resolve_recipe("shopper").expect("shopper recipe resolves");
             assert_eq!(recipe.skill_names, stored.skill_names);
         }
     }
