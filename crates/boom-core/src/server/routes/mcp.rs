@@ -3,7 +3,8 @@
 //! `GET /api/mcp/servers` → `{servers, count}` (env values never leave
 //! the backend — only key names are reported).
 //! `PUT /api/mcp/servers` — body `{mcp_servers: {name: {command, args,
-//! env, disabled}}}` → `{ok: true}`. An empty env value keeps the stored
+//! env, disabled}}}` (the Claude-style `mcpServers` key is accepted as
+//! an alias) → `{ok: true}`. An empty env value keeps the stored
 //! secret, so the UI can round-trip configs without seeing secrets.
 //! HTTP-transport entries instead carry `{transport: "http", url,
 //! headers}`; an empty header value likewise keeps the stored secret.
@@ -107,15 +108,27 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
     })
 }
 
+/// Extract the servers map from a `PUT /api/mcp/servers` body.
+/// Accepts the canonical `mcp_servers` key and the Claude-style
+/// `mcpServers` alias (canonical wins when both are present); a body
+/// with neither key (or a non-object value) is a 400.
+fn mcp_servers_map(body: &Value) -> Result<&serde_json::Map<String, Value>, ApiError> {
+    body.get("mcp_servers")
+        .or_else(|| body.get("mcpServers"))
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "body must contain {mcp_servers: {...}} (or {mcpServers: {...}})",
+            )
+        })
+}
+
 /// `PUT /api/mcp/servers` — replace the whole MCP config.
 pub async fn put_mcp_servers(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
 ) -> Result<Json<Value>, ApiError> {
-    let servers = body
-        .get("mcp_servers")
-        .and_then(Value::as_object)
-        .ok_or_else(|| ApiError::bad_request("body must contain {mcp_servers: {...}}"))?;
+    let servers = mcp_servers_map(&body)?;
     let mut cfg = McpConfig::default();
     for (name, v) in servers {
         cfg.mcp_servers.insert(name.clone(), parse_server_config(v)?);
@@ -245,6 +258,24 @@ mod tests {
     #[test]
     fn parse_server_config_rejects_non_object() {
         assert!(parse_server_config(&json!("nope")).is_err());
+    }
+
+    #[test]
+    fn mcp_servers_map_accepts_alias_and_canonical() {
+        let canonical = json!({"mcp_servers": {"a": {"command": "npx"}}});
+        let map = mcp_servers_map(&canonical).unwrap();
+        assert!(map.contains_key("a"));
+
+        let aliased = json!({"mcpServers": {"b": {"command": "uvx"}}});
+        let map = mcp_servers_map(&aliased).unwrap();
+        assert!(map.contains_key("b"));
+    }
+
+    #[test]
+    fn mcp_servers_map_rejects_neither_key() {
+        assert!(mcp_servers_map(&json!({})).is_err());
+        assert!(mcp_servers_map(&json!({"servers": {}})).is_err());
+        assert!(mcp_servers_map(&json!({"mcpServers": "nope"})).is_err());
     }
 
     #[test]

@@ -2,8 +2,10 @@
 //!
 //! Spawns MCP servers as subprocesses over stdio (JSON-RPC 2.0) and exposes
 //! each server's tools as native Boom tools named `mcp_<server>_<tool>`.
-//! Servers are configured in `$BOOM_HOME/mcp.json` (Claude-Desktop-style
-//! `{"mcp_servers": {...}}`, file mode 0600):
+//! Servers are configured in `$BOOM_HOME/mcp.json`
+//! (`{"mcp_servers": {...}}` is the canonical spelling Boom writes,
+//! file mode 0600; the Claude-Desktop-style `{"mcpServers": {...}}`
+//! spelling is also accepted when reading):
 //!
 //! ```json
 //! {
@@ -111,7 +113,10 @@ impl McpServerConfig {
 /// Whole `$BOOM_HOME/mcp.json` file.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct McpConfig {
-    #[serde(default)]
+    /// Canonical spelling on disk is `mcp_servers`; the Claude-style
+    /// `mcpServers` spelling is accepted as a deserialization alias
+    /// (serialization always emits `mcp_servers`).
+    #[serde(default, alias = "mcpServers")]
     pub mcp_servers: HashMap<String, McpServerConfig>,
 }
 
@@ -1130,10 +1135,44 @@ impl McpManager {
     /// empty config). The embedder-facing constructor: boom-core's
     /// integration tests point it at a temp `mcp.json`.
     pub fn with_config_path(path: PathBuf) -> Arc<Self> {
-        let config = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<McpConfig>(&t).ok())
-            .unwrap_or_default();
+        let config = match std::fs::read_to_string(&path) {
+            // Missing / unreadable file → empty config, silently.
+            Err(_) => McpConfig::default(),
+            Ok(text) => match serde_json::from_str::<McpConfig>(&text) {
+                Ok(cfg) => {
+                    // A valid JSON object that names neither accepted
+                    // spelling but carries other keys almost certainly
+                    // means the user pasted a config shape we do not
+                    // understand — warn instead of silently loading an
+                    // empty config. `{}` stays silent.
+                    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
+                        if !map.is_empty()
+                            && !map.contains_key("mcp_servers")
+                            && !map.contains_key("mcpServers")
+                        {
+                            let keys: Vec<&str> =
+                                map.keys().map(String::as_str).collect();
+                            eprintln!(
+                                "mcp: warning: {}: unrecognized top-level key(s) [{}]; \
+                                 expected \"mcp_servers\" (or alias \"mcpServers\") \
+                                 — config loaded as empty",
+                                path.display(),
+                                keys.join(", ")
+                            );
+                        }
+                    }
+                    cfg
+                }
+                Err(e) => {
+                    eprintln!(
+                        "mcp: warning: failed to parse {} as MCP config: {e} \
+                         — starting with an empty config",
+                        path.display()
+                    );
+                    McpConfig::default()
+                }
+            },
+        };
         Arc::new(Self {
             config_path: path,
             config: RwLock::new(config),
@@ -1614,6 +1653,31 @@ mod tests {
         let back: McpConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(back.mcp_servers["demo"].command, "npx");
         assert_eq!(back.mcp_servers["demo"].env["K"], "V");
+    }
+
+    #[test]
+    fn config_accepts_mcp_servers_alias() {
+        let canonical = r#"{"mcp_servers":{"demo":{"command":"npx","args":["-y","srv"],"env":{"K":"V"}}}}"#;
+        let aliased = r#"{"mcpServers":{"demo":{"command":"npx","args":["-y","srv"],"env":{"K":"V"}}}}"#;
+        let a: McpConfig = serde_json::from_str(canonical).unwrap();
+        let b: McpConfig = serde_json::from_str(aliased).unwrap();
+        assert_eq!(b.mcp_servers.len(), 1);
+        assert_eq!(
+            b.mcp_servers.keys().collect::<Vec<_>>(),
+            a.mcp_servers.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(b.mcp_servers["demo"].command, a.mcp_servers["demo"].command);
+        assert_eq!(b.mcp_servers["demo"].args, a.mcp_servers["demo"].args);
+        assert_eq!(b.mcp_servers["demo"].env, a.mcp_servers["demo"].env);
+    }
+
+    #[test]
+    fn config_serializes_canonical_spelling_only() {
+        let cfg: McpConfig =
+            serde_json::from_str(r#"{"mcpServers":{"s":{"command":"npx"}}}"#).unwrap();
+        let out = serde_json::to_string(&cfg).unwrap();
+        assert!(out.contains("\"mcp_servers\""), "canonical spelling: {out}");
+        assert!(!out.contains("mcpServers"), "never the alias: {out}");
     }
 
     #[test]
