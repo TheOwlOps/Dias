@@ -13,8 +13,17 @@ import { describe, expect, it } from "vitest";
 import type { PlanStep } from "../lib/types";
 import { PlanCard } from "./PlanCard";
 
-function render(steps: PlanStep[]): string {
-  return renderToStaticMarkup(<PlanCard steps={steps} />);
+type PlanCardProps = {
+  compact?: boolean;
+  live?: boolean;
+  elapsedMs?: number;
+  stalled?: boolean;
+  turnMs?: number;
+  collapsibleSummary?: boolean;
+};
+
+function render(steps: PlanStep[], props: PlanCardProps = {}): string {
+  return renderToStaticMarkup(<PlanCard steps={steps} {...props} />);
 }
 
 describe("PlanCard", () => {
@@ -48,5 +57,129 @@ describe("PlanCard", () => {
 
   it("renders nothing for an empty plan", () => {
     expect(render([])).toBe("");
+  });
+
+  it("marks a blocked step with a text chip, not color alone", () => {
+    const html = render([
+      { text: "Research", status: "done" },
+      { text: "Needs an API key", status: "blocked" },
+    ]);
+    expect(html).toContain('class="plan-step-blocked-chip"');
+    expect(html).toContain("chat.planBlockedStep");
+  });
+
+  it("live header names the current step instead of the done counter", () => {
+    const html = render(
+      [
+        { text: "Research", status: "done" },
+        { text: "Draft", status: "in_progress" },
+        { text: "Ship", status: "pending" },
+      ],
+      { live: true },
+    );
+    // Under the default test translator the key stands in for
+    // "Step {n} of {m}"; the n/m derivation is pinned by the
+    // currentStepNumber tests in lib/planState.test.ts.
+    expect(html).toContain("chat.planCurrentStep");
+    expect(html).not.toContain("chat.planProgress");
+  });
+
+  it("live header appends the elapsed clock only once the turn passes 10s", () => {
+    const steps: PlanStep[] = [
+      { text: "Research", status: "done" },
+      { text: "Draft", status: "in_progress" },
+    ];
+    const long = render(steps, { live: true, elapsedMs: 42_000 });
+    expect(long).toContain("· 0:42");
+    const short = render(steps, { live: true, elapsedMs: 5_000 });
+    expect(short).not.toContain("0:05");
+    // Non-live cards never gain the current-step header or the clock.
+    const settled = render(steps, { elapsedMs: 42_000 });
+    expect(settled).toContain("chat.planProgress");
+    expect(settled).not.toContain("chat.planCurrentStep");
+  });
+
+  it("a settled (non-live) card never spins its in_progress step", () => {
+    const steps: PlanStep[] = [
+      { text: "Draft", status: "in_progress" },
+      { text: "Ship", status: "pending" },
+    ];
+    const settled = render(steps);
+    expect(settled).toContain('class="plan-step plan-step-in_progress"');
+    expect(settled).not.toContain("thoughts-spin");
+    // The same plan while live does spin.
+    expect(render(steps, { live: true })).toContain("thoughts-spin");
+  });
+
+  it("flags the in-progress step and renders a stall note when stalled", () => {
+    const steps: PlanStep[] = [
+      { text: "Research", status: "done" },
+      { text: "Draft", status: "in_progress" },
+    ];
+    const html = render(steps, {
+      live: true,
+      stalled: true,
+      elapsedMs: 75_000,
+    });
+    expect(html).toContain(
+      'class="plan-step plan-step-in_progress plan-step-stalled"',
+    );
+    expect(html).toContain('class="plan-step-stall-note"');
+    expect(html).toContain("chat.stallWaiting");
+    // Without the flag the same plan renders plainly.
+    const calm = render(steps, { live: true, elapsedMs: 75_000 });
+    expect(calm).not.toContain("plan-step-stalled");
+    expect(calm).not.toContain("chat.stallWaiting");
+  });
+
+  it("collapses a finished >10s plan to a one-line summary button", () => {
+    const html = render(
+      [
+        { text: "Research", status: "done" },
+        { text: "Ship", status: "done" },
+      ],
+      { collapsibleSummary: true, turnMs: 45_000 },
+    );
+    expect(html).toContain("<button");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("chat.planSummaryLine");
+    // The step list is gone while collapsed.
+    expect(html).not.toContain("plan-card-steps");
+    expect(html).not.toContain("Research");
+    expect(html).not.toContain("chat.planBlockedCount");
+  });
+
+  it("summary line names the blocked count when a resolved plan has blocked steps", () => {
+    const html = render(
+      [
+        { text: "Research", status: "done" },
+        { text: "Needs an API key", status: "blocked" },
+      ],
+      { collapsibleSummary: true, turnMs: 20_000 },
+    );
+    expect(html).toContain("chat.planSummaryLine");
+    expect(html).toContain("chat.planBlockedCount");
+    expect(html).not.toContain("plan-card-steps");
+  });
+
+  it("renders the full card when the summary conditions do not hold", () => {
+    const done: PlanStep[] = [{ text: "Research", status: "done" }];
+    // Turn too short (<=10s).
+    const short = render(done, { collapsibleSummary: true, turnMs: 5_000 });
+    expect(short).toContain("plan-card-steps");
+    expect(short).toContain("Research");
+    // Plan not resolved yet.
+    const open = render(
+      [
+        { text: "Research", status: "done" },
+        { text: "Ship", status: "pending" },
+      ],
+      { collapsibleSummary: true, turnMs: 20_000 },
+    );
+    expect(open).toContain("plan-card-steps");
+    expect(open).toContain("Ship");
+    // collapsibleSummary not requested.
+    const plain = render(done, { turnMs: 45_000 });
+    expect(plain).toContain("plan-card-steps");
   });
 });

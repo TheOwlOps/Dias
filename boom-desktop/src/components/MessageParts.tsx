@@ -9,7 +9,7 @@
 // Security: no dangerouslySetInnerHTML. react-markdown runs without rehype-raw,
 // so raw HTML in model output is escaped, never injected.
 
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, Download, RotateCcw, XCircle } from 'lucide-react';
@@ -27,33 +27,90 @@ const ghostBtn: React.CSSProperties = {
 };
 
 /**
+ * When true, code blocks rendered below this provider hide their
+ * copy/download actions. `mdComponents` is a static object, so it cannot
+ * receive MessageBubble's `streaming` prop directly — MessageBubble
+ * provides this context from `streaming` and CodeBlock consumes it, so a
+ * half-streamed block shows its header strip (language label only) and
+ * gains its actions once the message settles.
+ */
+export const CodeActionsHiddenContext = createContext(false);
+
+/** Code blocks longer than this many lines gain a line-number gutter. */
+const LINE_NUMBER_THRESHOLD = 20;
+
+/** Copied feedback ("Copied" text + check) stays visible this long. */
+const COPIED_REVERT_MS = 2000;
+
+/**
  * Code-block background resolves through --im-code-bg so older skins can
  * darken code inside bot messages; falls back to --surface-2 everywhere
  * else (callers that never set it).
  */
 export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const { t } = useLanguage();
+  const hideActions = useContext(CodeActionsHiddenContext);
   const [copied, setCopied] = useState(false);
+  const [selectHint, setSelectHint] = useState(false);
   const timer = useRef<number | null>(null);
+  const codeRef = useRef<HTMLElement | null>(null);
   useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
 
+  const lines = code.split('\n');
+  const showLineNumbers = lines.length > LINE_NUMBER_THRESHOLD;
+
   const copy = useCallback(async () => {
+    // Any new copy attempt is the "next interaction" that retires a
+    // stale select-to-copy hint from a previous failure.
+    setSelectHint(false);
+    let ok = false;
     try {
       await navigator.clipboard.writeText(code);
+      ok = true;
     } catch {
-      const ta = document.createElement('textarea'); // fallback for non-secure contexts
-      ta.value = code;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+      // Clipboard API unavailable/denied (e.g. non-secure context):
+      // fall through to the execCommand path below.
     }
-    setCopied(true);
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied(false), 1500);
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea'); // fallback for non-secure contexts
+        ta.value = code;
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopied(true);
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), COPIED_REVERT_MS);
+      return;
+    }
+    // Both programmatic paths failed: select the rendered code text so
+    // the user can copy it manually, and say so in the header + live
+    // region. The selection targets the <code> element only, so the
+    // line-number gutter (a sibling, aria-hidden) is never included.
+    try {
+      const el = codeRef.current;
+      const selection = typeof window !== 'undefined' ? window.getSelection() : null;
+      if (el && selection) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    } catch {
+      // Selection is best-effort; the hint below still explains the state.
+    }
+    setCopied(false);
+    setSelectHint(true);
   }, [code]);
 
   const download = useCallback(() => {
+    setSelectHint(false);
     const ext = (lang ?? 'txt').replace(/[^a-z0-9]/gi, '') || 'txt';
     const url = URL.createObjectURL(new Blob([code], { type: 'text/plain' }));
     const a = document.createElement('a');
@@ -65,33 +122,70 @@ export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 
   const iconBtn: React.CSSProperties = {
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-    width: 26, height: 26, background: 'transparent', border: 'none',
+    width: 30, height: 30, minWidth: 30, background: 'transparent', border: 'none',
     borderRadius: 7, color: 'var(--muted)', cursor: 'pointer',
   };
 
   // chat-grok pattern: an outer soft card holds the language label and
   // icon actions; the code itself sits on an inner white card.
   return (
-    <div style={{ background: 'var(--im-code-bg, var(--surface-2))', borderRadius: 14, padding: 10, margin: '10px 0' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px 8px' }}>
-        <span style={{ fontSize: 12, fontFamily: MONO, color: 'var(--muted)' }}>{lang ?? 'code'}</span>
-        <span style={{ display: 'inline-flex', gap: 2 }}>
-          <button type="button" onClick={download} aria-label={t('chat.downloadCode')} style={iconBtn}>
-            <Download size={15} />
-          </button>
-          <button
-            type="button" onClick={copy}
-            aria-label={copied ? t('chat.copiedCode') : t('chat.copyCode')}
-            style={{ ...iconBtn, color: copied ? 'var(--success)' : 'var(--muted)' }}
-          >
-            {copied ? <Check size={15} /> : <Copy size={15} />}
-          </button>
+    <div
+      className="cb-block"
+      // The select-to-copy hint lives "until the next interaction": any
+      // further click inside the block retires it. The copy handler sets
+      // the hint asynchronously (after its awaits), so this synchronous
+      // bubble-phase clear never eats a freshly-set hint.
+      onClick={() => { if (selectHint) setSelectHint(false); }}
+      style={{ background: 'var(--im-code-bg, var(--surface-2))', borderRadius: 14, padding: 10, margin: '10px 0' }}
+    >
+      <div
+        className="cb-header"
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 34, boxSizing: 'border-box', padding: '0 4px', gap: 8, position: 'relative' }}
+      >
+        <span style={{ fontSize: 11, fontFamily: MONO, color: 'var(--muted)', flexShrink: 0 }}>{lang ?? 'code'}</span>
+        {selectHint && !hideActions && (
+          <span style={{ fontSize: 11, fontFamily: BODY, color: 'var(--muted)', flex: 1, minWidth: 0 }}>
+            {t('chat.codeSelectToCopy')}
+          </span>
+        )}
+        {/* Screen-reader announcements for the copy outcome: the visible
+            "Copied" label / select hint are transient or easy to miss. */}
+        <span aria-live="polite" aria-atomic="true" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
+          {copied ? t('chat.copied') : selectHint ? t('chat.codeSelectToCopy') : ''}
         </span>
+        {!hideActions && (
+          <span className="cb-actions" style={{ display: 'inline-flex', gap: 2, alignItems: 'center', flexShrink: 0 }}>
+            <button type="button" onClick={download} aria-label={t('chat.downloadCode')} style={iconBtn}>
+              <Download size={15} />
+            </button>
+            <button
+              type="button" onClick={copy}
+              aria-label={copied ? t('chat.copiedCode') : t('chat.copyCode')}
+              style={{ ...iconBtn, width: copied ? 'auto' : 30, padding: copied ? '0 8px 0 6px' : 0, gap: 4, color: copied ? 'var(--success)' : 'var(--muted)' }}
+            >
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+              {copied && <span style={{ fontSize: 12, fontFamily: BODY }}>{t('chat.copied')}</span>}
+            </button>
+          </span>
+        )}
       </div>
       <div style={{ background: 'var(--surface)', borderRadius: 10, overflow: 'hidden' }}>
-        <pre style={{ margin: 0, padding: 14, overflowX: 'auto', fontFamily: MONO, fontSize: 13, lineHeight: 1.6, color: 'var(--text)' }}>
-          <code>{code}</code>
-        </pre>
+        <div style={{ display: 'flex', alignItems: 'stretch' }}>
+          {showLineNumbers && (
+            <div
+              className="cb-line-numbers"
+              aria-hidden="true"
+              style={{ fontFamily: MONO, fontSize: 13, lineHeight: 1.6, color: 'var(--muted)', textAlign: 'right', padding: '14px 0 14px 14px', userSelect: 'none', flexShrink: 0 }}
+            >
+              {lines.map((_, i) => (
+                <div key={i} className="cb-line-number">{i + 1}</div>
+              ))}
+            </div>
+          )}
+          <pre style={{ margin: 0, padding: 14, overflowX: 'auto', fontFamily: MONO, fontSize: 13, lineHeight: 1.6, color: 'var(--text)', flex: 1, minWidth: 0 }}>
+            <code ref={codeRef}>{code}</code>
+          </pre>
+        </div>
       </div>
     </div>
   );
@@ -146,9 +240,13 @@ export const MessageBubble = memo(function MessageBubble({
   ) : (
     <>
       <div className="tc-md gc-md">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-          {message.text}
-        </ReactMarkdown>
+        {/* mdComponents is static and cannot see `streaming`; CodeBlock
+            reads it from this context to hide copy/download mid-stream. */}
+        <CodeActionsHiddenContext.Provider value={!!streaming}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+            {message.text}
+          </ReactMarkdown>
+        </CodeActionsHiddenContext.Provider>
       </div>
       {!streaming && <PageLinkCards text={message.text} />}
     </>

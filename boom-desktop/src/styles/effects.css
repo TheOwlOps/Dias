@@ -589,3 +589,181 @@
     transition: none;
   }
 }
+
+/* ==========================================================================
+ * 10. CODE BLOCK ACTIONS (P2.9) — the copy/download cluster in a code
+ *     block's header strip rests dimmed, firms up while the block is
+ *     hovered or keyboard-focused, and stays fully visible on devices
+ *     that cannot hover. The buttons themselves are styled inline in
+ *     MessageParts.tsx; only the opacity behaviour lives here, since
+ *     inline styles cannot express :hover / :focus-within / media rules.
+ * ========================================================================== */
+
+.cb-actions {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+.cb-block:hover .cb-actions,
+.cb-block:focus-within .cb-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .cb-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb-actions {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 2 chat behavior (P2.1/P2.3/P2.8): jump-to-latest, unread      */
+/* divider, incomplete-reply stamp, burst-coalesced segment rise.      */
+/* Motion values come from the unified token table (report §4.1):      */
+/* --motion-reveal 200–250ms easeOutQuint; defined here as fallbacks   */
+/* until the Phase 1 token sheet lands the same names in theme.css.    */
+/* ------------------------------------------------------------------ */
+
+/* Positioning anchor for the jump button: wraps the scroll viewport,
+   so the button floats above the composer, over the messages. */
+.chat-scroll-anchor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-jump-btn {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 6;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-feedback, 100ms) cubic-bezier(0.23, 1, 0.32, 1),
+    opacity var(--motion-feedback, 100ms) cubic-bezier(0.23, 1, 0.32, 1);
+}
+.chat-jump-btn:hover {
+  background: var(--surface-3, #242424);
+}
+.chat-jump-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--text);
+  color: #000;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* "Unread" hairline at the first unseen message (group chat, P2.1). */
+.chat-unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.chat-unread-divider::before,
+.chat-unread-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* Stopped / interrupted reply stamp + actions (P2.3). */
+.gc-incomplete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.gc-incomplete-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+.gc-incomplete-actions button {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.gc-incomplete-actions button:hover {
+  background: var(--surface-2);
+}
+.gc-incomplete-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tc-incomplete {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Burst coalescing (P2.8): segments that landed in the same batch as
+   a newer one render statically — only the newest rises. */
+.gc-seg.gc-seg-still {
+  animation: none;
+}
+
+/* In-app reduced-motion setting (P2.8): the JS hook mirrors the
+   effective preference onto <html data-reduce-motion="true"> for the
+   motion CSS alone cannot gate (class-keyed rise). */
+[data-reduce-motion="true"] .gc-seg {
+  animation: none;
+}
+[data-reduce-motion="true"] .gc-scroll {
+  scroll-behavior: auto;
+}
+
+/* Group aggregation line (P2.4): shown only when ≥3 bots have been
+   working for >10s. */
+.group-working-line {
+  padding: 4px 16px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Version pager in the message meta row (P2.10). */
+.gc-version-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
