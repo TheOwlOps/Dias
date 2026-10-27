@@ -70,6 +70,8 @@ use std::{
 
 use tokio::{sync::Semaphore, task::JoinSet};
 
+use crate::groups::sanitize_group_text;
+
 use super::{
     channels::{discord, line, messenger, slack, telegram, whatsapp, zalo},
     routes::{
@@ -617,10 +619,17 @@ async fn dispatch_turn(
         TurnError::NotConfigured => "no LLM provider configured".to_string(),
         TurnError::Failed(msg) => msg,
     })?;
+    // Channel conversations get the same reply cleaning as UI DM
+    // and group replies: strip any tool/"research pack" JSON dump
+    // the turn pasted into its answer BEFORE the text is persisted
+    // and before it leaves this function — the caller sends the
+    // returned text back out over the channel — so the message the
+    // user receives and the stored history agree.
+    let reply = sanitize_group_text(&result.reply);
     state
         .storage
-        .append_session_message(&session_id, "assistant", &result.reply);
-    Ok(result.reply)
+        .append_session_message(&session_id, "assistant", &reply);
+    Ok(reply)
 }
 
 /// Send the reply through the channel adapter's own `send_text`

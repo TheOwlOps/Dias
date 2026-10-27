@@ -500,6 +500,108 @@ async fn telegram_auto_reply_end_to_end_and_dedupes() {
 }
 
 // ---------------------------------------------------------------------------
+// Reply cleaning (research-pack leak): channel replies pass through
+// the same sanitize step as UI DM/group replies before they are
+// persisted or sent back out over the channel.
+// ---------------------------------------------------------------------------
+
+/// A bot reply polluted with a fenced ```json dump AND a bare
+/// JSON dump (both must go), wrapped in normal prose, plus a
+/// short inline JSON snippet that must survive. (Same fixture as
+/// the DM cleaning tests in routes::chat.)
+fn dump_reply() -> String {
+    let bare = format!(
+        "{{\"query\": \"nghien cuu thi truong\", \"results\": [{}]}}",
+        (0..12)
+            .map(|i| format!(
+                "{{\"title\": \"Result {i}\", \"snippet\": \"{}\" }}",
+                "noi dung ".repeat(6)
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    assert!(bare.chars().count() >= 300);
+    format!(
+        "Mình tra được rồi.\n\n```json\n{{\"pack\": \"fenced-dump-marker\"}}\n```\n\n{bare}\n\nKết luận: chọn phương án A nhé. Cấu hình mẫu: {{\"port\": 8080}} là đủ."
+    )
+}
+
+fn assert_cleaned(text: &str) {
+    assert!(text.contains("Mình tra được rồi."), "prose kept: {text}");
+    assert!(
+        text.contains("Kết luận: chọn phương án A nhé."),
+        "conclusion kept: {text}"
+    );
+    assert!(
+        text.contains("{\"port\": 8080}"),
+        "short inline JSON kept: {text}"
+    );
+    assert!(
+        !text.contains("fenced-dump-marker"),
+        "fenced dump stripped: {text}"
+    );
+    assert!(!text.contains("\"results\""), "bare dump stripped: {text}");
+}
+
+#[tokio::test]
+async fn channel_turn_reply_is_cleaned_before_persist_and_return() {
+    // No channel network: dispatch_turn never touches the registry
+    // (sending is the caller's job), so an empty temp dir suffices.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let harness = Arc::new(FixedHarness {
+        reply: dump_reply(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let incoming = msg("11", "4242", Some("@an_dev"), "tra cứu giúp em");
+
+    // The returned text is exactly what `handle_message` sends back
+    // out over the channel — it must already be clean here.
+    let reply = dispatch_turn(&state, &bot, "telegram", &incoming)
+        .await
+        .expect("turn runs");
+    assert_cleaned(&reply);
+    // And the persisted assistant message is the same cleaned text.
+    let history = state.storage.list_session_messages("chan_telegram_4242");
+    let assistant = history
+        .iter()
+        .find(|m| m.role == "assistant")
+        .expect("assistant reply persisted");
+    assert_cleaned(&assistant.content);
+    assert_eq!(assistant.content, reply);
+}
+
+#[tokio::test]
+async fn channel_turn_dump_only_reply_becomes_placeholder() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let harness = Arc::new(FixedHarness {
+        reply: "```json\n{\"pack\": \"fenced-dump-marker\"}\n```".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let incoming = msg("11", "4242", Some("@an_dev"), "tra cứu giúp em");
+
+    // A reply that is nothing but a dump degrades to the same
+    // one-line placeholder the UI DM/group paths produce.
+    let reply = dispatch_turn(&state, &bot, "telegram", &incoming)
+        .await
+        .expect("turn runs");
+    assert_eq!(reply, "Đã xử lý xong phần việc này.");
+    let history = state.storage.list_session_messages("chan_telegram_4242");
+    let assistant = history
+        .iter()
+        .find(|m| m.role == "assistant")
+        .expect("assistant reply persisted");
+    assert_eq!(assistant.content, reply);
+}
+
+// ---------------------------------------------------------------------------
 // Integration: mock Discord API (REST polling)
 // ---------------------------------------------------------------------------
 
