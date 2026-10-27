@@ -39,8 +39,16 @@ if (!authDir) {
   process.exit(2);
 }
 const timeoutMs = Number(args.get("timeout-ms") ?? 35_000);
+const connectTimeoutMs = Number(args.get("connect-timeout-ms") ?? 20_000);
 const qrFile = args.get("qr-file");
 const summaryFile = args.get("summary-file");
+// Optional pinned WA version, e.g. --wa-version 2,3000,1043857760. When
+// given, the (on this VM very slow, ~78s) fetchLatestBaileysVersion call is
+// skipped entirely and the pinned version goes straight to makeWASocket.
+const pinnedVersion = args
+  .get("wa-version")
+  ?.split(",")
+  .map((n) => Number(n.trim())) as [number, number, number] | undefined;
 const proxyUrl = process.env.HTTPS_PROXY ?? process.env.https_proxy ?? process.env.HTTP_PROXY;
 const useProxy = proxyFlag ?? Boolean(proxyUrl);
 
@@ -95,17 +103,21 @@ log("auth_state_loaded", { credsInMemory: keyPresence(state.creds) });
 // honours the proxy env via NODE_USE_ENV_PROXY=1 (set in the environment).
 // The WebSocket path is the one that needs the explicit agent (below).
 const agent = useProxy && proxyUrl ? new HttpsProxyAgent(proxyUrl) : undefined;
-let waVersion: [number, number, number] | undefined;
-try {
-  const fetched = await fetchLatestBaileysVersion({});
-  waVersion = fetched.version as [number, number, number];
-  log("wa_version_fetch", { ok: true, version: waVersion, isLatest: fetched.isLatest });
-} catch (err) {
-  log("wa_version_fetch", {
-    ok: false,
-    error: err instanceof Error ? err.message : String(err),
-    note: "Baileys will fall back to its bundled default version",
-  });
+let waVersion: [number, number, number] | undefined = pinnedVersion;
+if (pinnedVersion) {
+  log("wa_version_pinned", { version: pinnedVersion, note: "fetchLatestBaileysVersion skipped" });
+} else {
+  try {
+    const fetched = await fetchLatestBaileysVersion({});
+    waVersion = fetched.version as [number, number, number];
+    log("wa_version_fetch", { ok: true, version: waVersion, isLatest: fetched.isLatest });
+  } catch (err) {
+    log("wa_version_fetch", {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      note: "Baileys will fall back to its bundled default version",
+    });
+  }
 }
 
 // ---------- socket ----------
@@ -126,6 +138,7 @@ let qrSeenAt = 0;
 const sock = makeWASocket({
   auth: state,
   version: waVersion,
+  connectTimeoutMs,
   agent,
   fetchAgent: agent,
   printQRInTerminal: false,
@@ -209,4 +222,4 @@ async function finish(reason: string): Promise<void> {
 }
 
 setTimeout(() => void finish("timeout"), timeoutMs).unref();
-log("socket_created", { timeoutMs });
+log("socket_created", { timeoutMs, connectTimeoutMs });

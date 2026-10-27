@@ -1,0 +1,25 @@
+{
+  "finishReason": "timeout",
+  "label": "run2-proxy",
+  "proxyMode": "https-proxy-agent",
+  "qrEmitted": false,
+  "qrLength": 0,
+  "sawConnecting": true,
+  "sawOpen": false,
+  "closeSequence": [],
+  "credsUpdates": 0,
+  "errors": [],
+  "credsJsonExistsAfter": true,
+  "credsSha256After": "94731f11a403ceeb83a35310d992878e42e14bcd3144042cd8e3cfd9facc57a7",
+  "credsSha256Before": "94731f11a403ceeb83a35310d992878e42e14bcd3144042cd8e3cfd9facc57a7",
+  "credsSemanticsAfter": {
+    "registered": false,
+    "meId": null,
+    "meName": null,
+    "noiseKey": true,
+    "identityKey": true,
+    "signedPreKey": true,
+    "registrationId": 165
+  },
+  "elapsedMs": 240486
+}
