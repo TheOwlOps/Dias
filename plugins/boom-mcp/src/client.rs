@@ -14,7 +14,8 @@
 //!       "command": "npx",
 //!       "args": ["-y", "@modelcontextprotocol/server-github"],
 //!       "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "…"},
-//!       "disabled": false
+//!       "disabled": false,
+//!       "disabled_tools": ["create_pull_request"]
 //!     }
 //!   }
 //! }
@@ -98,6 +99,12 @@ pub struct McpServerConfig {
     /// names are reported in statuses, values never leave the backend).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
+    /// Raw (server-side) tool names this server must NOT serve:
+    /// they are hidden from the tool cache, rejected at call time,
+    /// but still counted in the approval tools hash (the hash covers
+    /// everything the server offers — see the approval lifecycle).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
 }
 
 impl McpServerConfig {
@@ -161,13 +168,46 @@ pub struct McpServerStatus {
     pub recent_log: Vec<String>,
 }
 
+/// Maximum length of a Boom tool name (SEP-986: tool names are
+/// resolved through the routing table — the tool cache — never
+/// re-parsed, so a truncated name only needs to be stable and
+/// unique, not reversible).
+const MAX_BOOM_TOOL_NAME_LEN: usize = 64;
+
+/// SHA-256 of `data` as lowercase hex (same `sha2` setup the Node
+/// runtime verification uses).
+fn sha256_hex(data: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(data.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
 /// `mcp_<server>_<tool>`, lowercased, non-alphanumerics → `_`.
+/// Names up to 64 chars keep the historic sanitize behavior
+/// byte-identically. A longer sanitized name is truncated to
+/// 64 − 9 chars and suffixed with `~` + the first 8 lowercase hex
+/// chars of SHA-256 of the ORIGINAL unsanitized `"{server}/{tool}"`,
+/// so distinct long tools keep distinct, deterministic names.
 fn boom_tool_name(server: &str, tool: &str) -> String {
-    format!("mcp_{server}_{tool}")
+    let sanitized: String = format!("mcp_{server}_{tool}")
         .to_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
+        .collect();
+    if sanitized.len() <= MAX_BOOM_TOOL_NAME_LEN {
+        return sanitized;
+    }
+    let digest = sha256_hex(&format!("{server}/{tool}"));
+    let keep = MAX_BOOM_TOOL_NAME_LEN - 9;
+    // `sanitized` is pure ASCII (non-alphanumerics became `_`), so a
+    // byte cut at `keep` is always on a char boundary.
+    let truncated = format!("{}~{}", &sanitized[..keep], &digest[..8]);
+    eprintln!(
+        "mcp: warning: tool name '{sanitized}' exceeds {MAX_BOOM_TOOL_NAME_LEN} chars; \
+         truncated to '{truncated}'"
+    );
+    truncated
 }
 
 /// A live server subprocess with paired JSON-RPC request/response.
@@ -1626,21 +1666,59 @@ impl McpManager {
         }
     }
 
-    /// Cached tool definitions (no I/O).
+    /// Whether `def` may be served right now: its raw tool is not
+    /// in the server's `disabled_tools`, and the server is not
+    /// approval-paused. Sync/try-read based for the cache readers;
+    /// under lock contention the pause check is skipped (the cache
+    /// itself was already written served-only by refresh).
+    fn def_is_served_sync(&self, def: &McpToolDef, cfg: Option<&McpConfig>) -> bool {
+        if let Some(cfg) = cfg {
+            if let Some(srv) = cfg.mcp_servers.get(&def.server) {
+                if srv.disabled_tools.contains(&def.tool) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Cached tool definitions (no I/O) — SERVED tools only:
+    /// per-tool disabled tools and tools of approval-paused servers
+    /// are excluded. (Refresh already writes the cache served-only;
+    /// the filters here keep the guarantee even if the config was
+    /// swapped without a refresh.)
     pub fn cached_tools(&self) -> Vec<McpToolDef> {
         // Sync access: the cache is only written under refresh_lock.
         // Use try_read to stay sync-safe; fall back to empty on contention.
-        self.tools_cache.try_read().map(|g| g.clone()).unwrap_or_default()
+        let defs = self
+            .tools_cache
+            .try_read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let cfg = self.config.try_read().ok();
+        defs.into_iter()
+            .filter(|d| self.def_is_served_sync(d, cfg.as_deref()))
+            .collect()
     }
 
-    /// Look up one cached tool by its Boom name.
+    /// Look up one cached tool by its Boom name — the routing table
+    /// for `mcp_*` names (SEP-986: resolved here, never re-parsed).
+    /// `None` for unknown, per-tool disabled, or approval-paused
+    /// tools.
     pub fn get_tool_def(&self, boom_name: &str) -> Option<McpToolDef> {
-        self.tools_cache
+        let def = self
+            .tools_cache
             .try_read()
             .ok()?
             .iter()
             .find(|d| d.boom_name == boom_name)
-            .cloned()
+            .cloned()?;
+        let cfg = self.config.try_read().ok();
+        if self.def_is_served_sync(&def, cfg.as_deref()) {
+            Some(def)
+        } else {
+            None
+        }
     }
 
     /// Call an MCP tool, spawning its server on demand.
@@ -1657,6 +1735,11 @@ impl McpManager {
         if srv_cfg.disabled {
             return Err(McpError::Blocked(format!(
                 "mcp: server '{server}' is disabled"
+            )));
+        }
+        if srv_cfg.disabled_tools.iter().any(|t| t == tool) {
+            return Err(McpError::Blocked(format!(
+                "mcp: tool '{tool}' is disabled for server '{server}'"
             )));
         }
         let running = self.ensure_running(server, srv_cfg).await?;
@@ -1688,7 +1771,13 @@ impl McpManager {
                 }
                 None => (false, None),
             };
-            let tool_count = cache.iter().filter(|d| &d.server == name).count();
+            // Served tools only: the cache already excludes paused
+            // servers' defs; per-tool disabled defs never enter it —
+            // count what the cache actually serves for this server.
+            let tool_count = cache
+                .iter()
+                .filter(|d| &d.server == name && !srv_cfg.disabled_tools.contains(&d.tool))
+                .count();
             let mut env_keys: Vec<String> = srv_cfg.env.keys().cloned().collect();
             env_keys.sort();
             let (stream_connected, tools_dirty, recent_log) = match &shared {
@@ -3119,5 +3208,161 @@ for line in sys.stdin:
         assert!(st[0].running);
         assert!(!st[0].stream_connected);
         assert!(!st[0].tools_dirty);
+    }
+
+    // -- Phase 1: per-tool toggles, name budget, approval, stderr -----
+
+    /// A fake stdio MCP server serving `tools` as (raw name,
+    /// description) pairs; `tools/call` answers `"<name>:called"`
+    /// for the requested tool. `prelude` is python code run once at
+    /// process start (used to emit stderr lines).
+    fn fake_tools_cfg(tools: &[(&str, &str)], prelude: &str) -> McpServerConfig {
+        let tools_py = tools
+            .iter()
+            .map(|(n, d)| {
+                format!(
+                    "{{'name': '{n}', 'description': '{d}', 'inputSchema': {{'type': 'object', 'properties': {{}}}}}}"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let script = r#"python3 -c "
+import sys, json
+PRELUDE
+TOOLS = [TOOLSLIST]
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    rid = req.get('id')
+    method = req.get('method')
+    if method == 'initialize':
+        res = {'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'fake'}}}
+    elif method == 'tools/list':
+        res = {'result': {'tools': TOOLS}}
+    elif method == 'tools/call':
+        res = {'result': {'content': [{'type': 'text', 'text': req['params']['name'] + ':called'}]}}
+    else:
+        res = {'result': {}}
+    if rid is not None: res['id'] = rid
+    res['jsonrpc'] = '2.0'
+    sys.stdout.write(json.dumps(res) + '\n'); sys.stdout.flush()
+""#
+        .replace("TOOLSLIST", &tools_py)
+        .replace("PRELUDE", prelude);
+        McpServerConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn boom_tool_name_long_names_truncated_with_hash_suffix() {
+        // Exactly 64 chars: historic behavior, untouched, no suffix.
+        let s30 = "s".repeat(30);
+        let t29 = "t".repeat(29);
+        let n = boom_tool_name(&s30, &t29);
+        assert_eq!(n.len(), 64);
+        assert_eq!(n, format!("mcp_{s30}_{t29}"));
+        assert!(!n.contains('~'));
+
+        // Over budget: 55 chars + "~" + 8 lowercase hex of
+        // SHA-256("{server}/{tool}") over the ORIGINAL strings.
+        let server = "s".repeat(40);
+        let tool = "t".repeat(40);
+        let n1 = boom_tool_name(&server, &tool);
+        assert_eq!(n1.len(), 64, "exactly at budget: {n1}");
+        assert!(n1.starts_with("mcp_ssss"), "sanitized prefix kept: {n1}");
+        let suffix = &n1[55..];
+        assert!(suffix.starts_with('~'), "hash suffix marker: {n1}");
+        let hex = &suffix[1..];
+        assert_eq!(hex.len(), 8);
+        assert!(
+            hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "lowercase hex: {hex}"
+        );
+        let expected = sha256_hex(&format!("{server}/{tool}"));
+        assert_eq!(hex, &expected[..8]);
+        // Deterministic across calls; distinct tools stay distinct.
+        assert_eq!(n1, boom_tool_name(&server, &tool));
+        assert_ne!(n1, boom_tool_name(&server, &"u".repeat(40)));
+        assert_ne!(n1, boom_tool_name(&"r".repeat(40), &tool));
+    }
+
+    #[test]
+    fn disabled_tools_serde_roundtrip_and_omitted_when_empty() {
+        let cfg: McpConfig = serde_json::from_str(
+            r#"{"mcp_servers":{"s":{"command":"npx","disabled_tools":["beta","alpha"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.mcp_servers["s"].disabled_tools,
+            vec!["beta".to_string(), "alpha".to_string()]
+        );
+        let plain: McpConfig =
+            serde_json::from_str(r#"{"mcp_servers":{"s":{"command":"npx"}}}"#).unwrap();
+        assert!(plain.mcp_servers["s"].disabled_tools.is_empty());
+        let out = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !out.contains("disabled_tools"),
+            "empty disabled_tools omitted: {out}"
+        );
+    }
+
+    /// A very long raw tool name is served under its truncated Boom
+    /// name and stays callable through the routing table
+    /// (get_tool_def → def.server/def.tool → call_tool).
+    #[tokio::test]
+    async fn long_tool_name_served_and_callable_via_routing_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let long_tool = "x".repeat(80);
+        let expected = boom_tool_name("s", &long_tool);
+        assert!(expected.len() <= 64, "budget respected: {expected}");
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers
+            .insert("s".to_string(), fake_single_tool_cfg(&long_tool));
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| {
+            defs.iter().any(|d| d.boom_name == expected)
+        })
+        .await;
+        let def = mgr
+            .get_tool_def(&expected)
+            .expect("routing table resolves the truncated name");
+        assert_eq!(def.tool, long_tool);
+        assert_eq!(def.server, "s");
+        let v = mgr
+            .call_tool(&def.server, &def.tool, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(v, json!(format!("{long_tool}:called")));
+    }
+
+    /// Per-tool toggles: the disabled tool is hidden from the cache
+    /// and the routing table, rejected at call time with Blocked,
+    /// and excluded from the status tool count; its sibling serves.
+    #[tokio::test]
+    async fn disabled_tools_hidden_blocked_and_uncounted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let mut srv = fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], "");
+        srv.disabled_tools = vec!["beta".to_string()];
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert("s".to_string(), srv);
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 1, "only served tools count");
+        assert_eq!(def_names(&mgr, "s"), vec!["mcp_s_alpha"]);
+        assert!(mgr.get_tool_def("mcp_s_alpha").is_some());
+        assert!(mgr.get_tool_def("mcp_s_beta").is_none());
+        let err = mgr.call_tool("s", "beta", json!({})).await.unwrap_err();
+        assert!(matches!(err, McpError::Blocked(_)), "got {err:?}");
+        let v = mgr.call_tool("s", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+        let st = mgr.statuses().await;
+        assert_eq!(st.len(), 1);
+        assert_eq!(st[0].tool_count, 1);
     }
 }
