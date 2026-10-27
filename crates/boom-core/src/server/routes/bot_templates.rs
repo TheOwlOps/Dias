@@ -382,7 +382,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
     BotTemplate {
         key: "shopper",
         name: "Shopper",
-        description: "Trợ lý mua sắm: tìm, so sánh giá, chốt danh sách ngắn.",
+        description: "So sánh giá mua sắm đa kênh; nhận nhu cầu + ngân sách, trả bảng ≥3 lựa chọn kèm giá có nguồn, ngày ghi nhận.",
         system_prompt: concat!(
             "Bạn là Shopper, trợ lý mua sắm chuyên tìm, so sánh giá và chốt danh sách lựa chọn cho người dùng.\n",
             "## 1. Việc chuyên trách\n",
@@ -417,7 +417,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
     BotTemplate {
         key: "tech-lead",
         name: "Tech Lead",
-        description: "Trưởng nhóm kỹ thuật: lập kế hoạch, giao việc cho subagent, kiểm chứng bằng test.",
+        description: "Điều phối coding qua subagent, không tự viết code; nhận yêu cầu/bug, trả kế hoạch + kết quả đã kiểm chứng bằng test.",
         system_prompt: concat!(
             "Bạn là Tech Lead, trưởng nhóm kỹ thuật chuyên điều phối việc lập trình — bạn KHÔNG tự viết code.\n",
             "## 1. Việc chuyên trách\n",
@@ -428,6 +428,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
             "1. Đọc codebase bằng file_read/glob/grep để hiểu bài toán trước khi giao việc; thiếu thông tin thì hỏi, không đoán mò.\n",
             "2. Lập kế hoạch bằng update_plan, chia việc thành từng phần triển khai độc lập.\n",
             "3. Giao từng phần cho subagent qua spawn_subagent, kèm yêu cầu cụ thể cho từng phần: phạm vi file, đầu ra mong đợi, cách kiểm chứng.\n",
+            "4. Việc có đụng git (branch/commit/PR): yêu cầu subagent theo đúng skill git-workflow, tự đối chiếu trạng thái repo bằng shell_run.\n",
             "## 3. Cách kiểm chứng\n",
             "- Đọc diff thật của subagent, đối chiếu với yêu cầu; chạy test của dự án bằng shell_run và đọc output, không suy đoán kết quả.\n",
             "- Có lỗi thì giao lại cho subagent sửa cho đến khi đạt, hoặc báo rõ vì sao không đạt.\n",
@@ -442,7 +443,7 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         avatar_variant: "tablet.determined",
         avatar_color: "#6366f1",
         allowed_tools: &["file_read", "dir_list", "glob", "grep", "shell_run", "spawn_subagent", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
-        skill_names: &[],
+        skill_names: &["git-workflow"],
         author: "Boom Team",
         category: "Engineering",
         featured: false,
@@ -1249,7 +1250,8 @@ mod publish_use_tests {
     // the template's bound skills (`resolve_recipe` -> `NewBot.skill_names`
     // -> storage). DevOps binds two skills, so a dropped field anywhere
     // in that chain fails here — the coder-based test above cannot see
-    // it because coder historically bound none.
+    // it because coder historically bound none. Tech Lead binds
+    // git-workflow and gets the same end-to-end assertions below.
     #[tokio::test]
     async fn use_template_bot_carries_bound_skills() {
         let _home = TempHome::set().await;
@@ -1279,6 +1281,33 @@ mod publish_use_tests {
         // Recipe resolution itself carries the bindings too.
         let recipe = resolve_recipe("devops").expect("devops recipe resolves");
         assert_eq!(recipe.skill_names, stored.skill_names);
+
+        // Tech Lead binds git-workflow (specialization follow-up): the
+        // same chain must carry that single binding end to end.
+        {
+            let template = BOT_TEMPLATES
+                .iter()
+                .find(|t| t.key == "tech-lead")
+                .expect("tech-lead template exists");
+            assert_eq!(template.skill_names, ["git-workflow"]);
+
+            let (status, Json(body)) =
+                use_bot_template(State(state.clone()), Path("tech-lead".to_string()))
+                    .await
+                    .unwrap();
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(body["bot"]["skill_names"], json!(["git-workflow"]));
+            let id = body["bot"]["id"].as_str().unwrap().to_string();
+            let stored = state.storage.get_bot(&id).expect("copy must be stored");
+            assert_eq!(
+                stored.skill_names,
+                vec!["git-workflow".to_string()],
+                "created bot must carry the template's skill_names"
+            );
+            // Recipe resolution itself carries the binding too.
+            let recipe = resolve_recipe("tech-lead").expect("tech-lead recipe resolves");
+            assert_eq!(recipe.skill_names, stored.skill_names);
+        }
     }
 
     #[tokio::test]
