@@ -23,7 +23,7 @@
 }
 
 .gc-column {
-  max-width: 896px;
+  max-width: 720px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -36,26 +36,31 @@
 .gc-row {
   display: flex;
   width: 100%;
-  animation: gc-rise 0.3s cubic-bezier(0.21, 1.02, 0.73, 1);
+  animation: gc-rise var(--motion-reveal);
   margin-bottom: 4px;
+  /* Long-history discipline (P1.10): off-screen rows skip rendering
+     work; the intrinsic size keeps the scrollbar honest. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 @keyframes gc-rise {
-  from { opacity: 0; transform: translateY(10px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 /* Block-reveal segment: each safely-completed block lands once with
    the same rise as a whole message row (segments are append-only and
    index-keyed, so the animation runs exactly once on mount). */
 .gc-seg {
-  animation: gc-rise 0.3s cubic-bezier(0.21, 1.02, 0.73, 1);
+  animation: gc-rise var(--motion-reveal);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .gc-row { animation: none; }
   .gc-seg { animation: none; }
   .gc-scroll { scroll-behavior: auto; }
+  .gc-avatar, .gc-send, .gc-time, .gc-actions, .gc-bubble { transition: none; }
 }
 
 .gc-row-bot { justify-content: flex-start; }
@@ -67,12 +72,7 @@
   margin-right: 10px;
   margin-top: 2px;
   align-self: flex-start;
-  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.25));
-  transition: transform 0.2s ease;
-}
-
-.gc-row:hover .gc-avatar {
-  transform: scale(1.05);
+  contain: content;
 }
 
 .gc-main {
@@ -93,21 +93,21 @@
 .gc-bubble {
   padding: 14px 20px;
   border-radius: var(--radius-bubble);
-  font-size: 15px;
-  line-height: 1.65;
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-lh);
   overflow-wrap: break-word;
   word-break: break-word;
   min-width: 0;
   max-width: 100%;
   font-family: var(--font-body);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  contain: content;
 }
 
 /* Bot: NO bubble (Grok clone) — the reply is a document on the canvas;
    cards inside it (Thoughts, plans) carry their own surfaces. */
 .gc-bubble-bot {
   background: transparent;
-  color: var(--text);
+  color: var(--text-longform);
   border: none;
   box-shadow: none;
   padding: 2px 0;
@@ -143,22 +143,54 @@
 .gc-md ul, .gc-md ol { margin: 0 0 10px; padding-left: 22px; }
 .gc-md li { margin: 3px 0; }
 .gc-md li > ul, .gc-md li > ol { margin: 4px 0; }
-.gc-md h1, .gc-md h2, .gc-md h3, .gc-md h4 { margin: 16px 0 8px; line-height: 1.3; font-weight: 700; letter-spacing: -0.01em; }
-.gc-md h1 { font-size: 1.45em; }
-.gc-md h2 { font-size: 1.3em; }
-.gc-md h3 { font-size: 1.15em; }
-.gc-md h4 { font-size: 1.02em; }
+.gc-md h1, .gc-md h2, .gc-md h3, .gc-md h4 { margin: 16px 0 8px; font-weight: 600; }
+.gc-md h1 { font-size: var(--text-title-size); line-height: var(--text-title-lh); letter-spacing: var(--text-title-ls); }
+.gc-md h2 { font-size: var(--text-subhead-size); line-height: var(--text-subhead-lh); letter-spacing: var(--text-subhead-ls); }
+/* H3/H4 get no new size — body size at weight 600 (P1.8). */
+.gc-md h3, .gc-md h4 { font-size: var(--text-body-size); line-height: var(--text-body-lh); }
 .gc-md blockquote {
   margin: 0 0 10px;
   padding: 6px 14px;
-  border-left: 3px solid var(--muted);
-  color: var(--muted);
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-2);
 }
-.gc-md table { border-collapse: collapse; margin: 10px 0; font-size: 14px; }
-.gc-md th, .gc-md td { border: 1px solid var(--border); padding: 7px 12px; text-align: left; }
-.gc-md th { background: color-mix(in srgb, var(--text) 6%, transparent); font-weight: 600; }
+/* Tables (P1.11): header on --surface, row rules only — no vertical
+   dividers — zebra wash, tabular numbers. */
+.gc-md table { border-collapse: collapse; margin: 10px 0; font-size: var(--text-body-compact-size); font-variant-numeric: tabular-nums; }
+.gc-md th, .gc-md td { border: 0; border-bottom: 1px solid var(--border-soft); padding: 7px 12px; text-align: left; }
+.gc-md th { background: var(--surface); border-bottom: 1px solid var(--border-strong); font-weight: 600; }
+.gc-md tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.025); }
 .gc-md hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
-.gc-md a { color: var(--link); }
+/* Links in messages (P1.11): body-colored text, quiet underline. */
+.gc-md a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.45);
+  text-underline-offset: 3px;
+}
+[data-theme="light"] .gc-md a { text-decoration-color: rgba(0, 0, 0, 0.45); }
+/* Code surface (P1.11): the renderer's CodeBlock paints through
+   --im-code-bg, so the container value is set here; the header strip
+   itself is inline-styled in MessageParts.tsx (Phase 1 is CSS-only —
+   the 32–36px strip reservation is a deferred TSX spot). Syntax
+   palette below targets the hljs classes for when a highlighter is
+   wired; plain code already renders in the palette's plain color. */
+.gc-md { --im-code-bg: #0e0e0e; }
+.gc-md pre {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: #e6edf3;
+  font-size: var(--text-code-size);
+  line-height: var(--text-code-lh);
+}
+.gc-md code { font-size: var(--text-code-size); line-height: var(--text-code-lh); }
+.gc-md .hljs-comment, .gc-md .hljs-quote { color: #9aa4b2; }
+.gc-md .hljs-keyword, .gc-md .hljs-selector-tag, .gc-md .hljs-doctag { color: #ff7b72; }
+.gc-md .hljs-string, .gc-md .hljs-regexp, .gc-md .hljs-meta .hljs-string { color: #a5d6ff; }
+.gc-md .hljs-title, .gc-md .hljs-title.function_, .gc-md .hljs-section { color: #d2a8ff; }
+.gc-md .hljs-number, .gc-md .hljs-literal { color: #79c0ff; }
+.gc-md .hljs-type, .gc-md .hljs-title.class_, .gc-md .hljs-built_in, .gc-md .hljs-attr, .gc-md .hljs-attribute { color: #ffa657; }
 
 /* -- Timestamp + hover actions -------------------------------------- */
 
@@ -172,12 +204,13 @@
 }
 
 .gc-time {
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--muted);
+  font-size: var(--text-micro-size);
+  font-weight: var(--text-micro-weight);
+  letter-spacing: var(--text-micro-ls);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
   opacity: 0;
-  transition: opacity 0.2s ease;
+  transition: opacity var(--motion-feedback);
   white-space: nowrap;
 }
 
@@ -190,7 +223,7 @@
   gap: 2px;
   opacity: 0;
   transform: translateY(2px);
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  transition: opacity var(--motion-feedback), transform var(--motion-feedback);
 }
 
 .gc-row:hover .gc-actions,
@@ -204,14 +237,14 @@
   border: 0;
   border-radius: 8px;
   padding: 4px 8px;
-  font-size: 12px;
-  color: var(--muted);
-  cursor: pointer;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
   font-family: var(--font-body);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .gc-action-btn:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
 }
 
@@ -226,8 +259,8 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--muted);
-  animation: gc-dot-dance 1.2s ease-in-out infinite;
+  background: var(--icon-inactive);
+  animation: gc-dot-dance 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 .gc-dots span:nth-child(2) { animation-delay: 0.15s; }
@@ -248,8 +281,8 @@
   justify-content: center;
   gap: 10px;
   padding: 8px 16px 2px;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
 }
 
 /* -- Composer --------------------------------------------------------- */
@@ -257,7 +290,7 @@
 .gc-composer-wrap { padding: 8px 20px 16px; }
 
 .gc-composer-inner {
-  max-width: 896px;
+  max-width: 720px;
   margin: 0 auto;
 }
 
@@ -271,21 +304,21 @@
   align-items: flex-end;
   gap: 6px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 999px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   padding: 4px;
-  transition: border-color 0.2s ease, border-radius 0.15s ease;
+  transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-radius var(--motion-enter-sm);
 }
 
 .gc-composer.is-multi {
   border-radius: 20px;
 }
 
-.gc-composer .gc-input { padding: 5px 2px 5px 4px; font-size: 15px; line-height: 22px; }
+.gc-composer .gc-input { padding: 5px 2px 5px 4px; font-size: var(--text-body-size); line-height: 22px; }
 
 .gc-composer:focus-within {
-  border-color: color-mix(in srgb, var(--text) 18%, transparent);
+  border-color: var(--border-input);
 }
 
 /* Input wrapper: plain CSS (not Tailwind) so the composer layout never
@@ -311,7 +344,7 @@
   box-shadow: none !important;
   resize: none;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--text-body-size);
   line-height: 1.55;
   font-family: var(--font-body);
   padding: 6px 0;
@@ -323,7 +356,7 @@
 .gc-input { scrollbar-width: none; }
 .gc-input::-webkit-scrollbar { display: none; }
 
-.gc-input::placeholder { color: var(--muted); opacity: 0.75; }
+.gc-input::placeholder { color: var(--text-3); }
 .gc-input:disabled { opacity: 0.6; }
 
 .gc-send {
@@ -339,30 +372,27 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  transition: transform 0.15s ease, opacity 0.15s ease, background 0.2s ease;
+  transition: transform var(--motion-press), opacity var(--motion-feedback), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.gc-send:hover:not(:disabled) { transform: scale(1.07); }
-
-.gc-send:active:not(:disabled) { transform: scale(0.96); }
+.gc-send:active:not(:disabled) { transform: scale(0.97); }
 .gc-send:disabled { cursor: default; }
 .gc-send:disabled svg { opacity: 0.35; }
 
 /* -- Status cards (error / provider prompt) ---------------------------- */
 
 .gc-card {
-  max-width: 800px;
+  max-width: 720px;
   margin: 0 auto;
   width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 16px;
   padding: 13px 18px;
-  font-size: 14px;
+  font-size: var(--text-body-compact-size);
 }
 
 .gc-card-error {
@@ -376,30 +406,30 @@
   align-items: center;
   gap: 7px;
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
   padding: 7px 14px;
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   color: var(--text);
-  cursor: pointer;
   font-family: var(--font-body);
   white-space: nowrap;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.gc-card-btn:hover { border-color: var(--muted); }
+.gc-card-btn:hover { background: var(--fill-hover); border-color: var(--border-input); }
 .gc-card-btn:disabled { opacity: 0.5; cursor: default; }
 
 .gc-card-dismiss {
   background: transparent;
   border: 0;
-  color: var(--muted);
-  cursor: pointer;
+  color: var(--icon-inactive);
   padding: 6px;
   border-radius: 8px;
   display: flex;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.gc-card-dismiss:hover { color: var(--text); background: var(--surface-2); }
+.gc-card-dismiss:hover { color: var(--text); background: var(--fill-hover); }
 
 /* -- History skeletons (bubble-shaped) --------------------------------- */
 
@@ -426,7 +456,7 @@
   border-radius: 2px;
   background: currentColor;
   opacity: 0.75;
-  animation: gc-caret-pulse 1.15s ease-in-out infinite;
+  animation: gc-caret-pulse 1.15s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 @keyframes gc-caret-pulse {
@@ -457,7 +487,7 @@
      canvas ("Thought for N seconds"), not a boxed card. */
   margin-bottom: 10px;
   max-width: 100%;
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   background: transparent;
   border: none;
   padding: 0 2px;
@@ -472,15 +502,14 @@
   border-radius: 10px;
   padding: 5px 10px;
   margin-left: -10px;
-  color: var(--muted);
-  font-size: 13px;
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
   font-family: var(--font-body);
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .thoughts-toggle:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
   border-color: var(--border);
 }
@@ -509,7 +538,7 @@
   to { background-position: -80% 0; }
 }
 
-.thoughts-chevron { transition: transform 0.2s ease; }
+.thoughts-chevron { transition: transform var(--motion-enter-sm); }
 .thoughts-chevron.is-open { transform: rotate(180deg); }
 
 /* Kept for PlanCard's spinner. */
@@ -527,18 +556,17 @@
    rendered (Son's call, 2026-10-23). */
 .thoughts-body {
   margin: 2px 0 4px 2px;
-  animation: gc-thoughts-in 0.3s ease;
+  animation: gc-thoughts-in var(--motion-reveal);
 }
 
 .thoughts-prose {
   margin: 4px 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text);
-  opacity: 0.78;
-  animation: gc-thoughts-in 0.3s ease;
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-lh);
+  color: var(--text-2);
+  animation: gc-thoughts-in var(--motion-reveal);
 }
 
 /* Grok Bot's signature: the bot's account of its work reads as
@@ -562,8 +590,8 @@
   margin-top: 1px;
   border-radius: 50%;
   border: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 10px;
+  color: var(--text-3);
+  font-size: var(--text-micro-size);
   line-height: 1;
   display: flex;
   align-items: center;
@@ -573,7 +601,7 @@
 .thoughts-step-num.is-live {
   border-color: var(--status-working);
   color: var(--status-working);
-  animation: thoughts-num-pulse 1.6s ease-in-out infinite;
+  animation: thoughts-num-pulse 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 @keyframes thoughts-num-pulse {
   0%, 100% { opacity: 0.5; }
@@ -585,8 +613,8 @@
 
 .thoughts-error-line {
   margin: 4px 0;
-  font-size: 12px;
-  color: var(--status-recording, #f87171);
+  font-size: var(--text-caption-size);
+  color: var(--danger);
 }
 
 /* The model's reasoning, streaming live inside the Thoughts panel:
@@ -596,8 +624,8 @@
   margin: 6px 0 2px;
   padding: 8px 10px;
   border-left: 2px solid var(--border);
-  color: var(--muted);
-  font-size: 12.5px;
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
   font-style: italic;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -641,7 +669,7 @@
 @media (max-width: 640px) {
   .gc-scroll { padding: 18px 12px 8px; }
   .gc-main { max-width: 88%; }
-  .gc-bubble { font-size: 14.5px; padding: 10px 15px; }
+  .gc-bubble { font-size: var(--text-body-compact-size); padding: 10px 15px; }
   .gc-composer-wrap { padding: 8px 12px 14px; }
 }
 
@@ -661,13 +689,12 @@
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease;
+  color: var(--icon-inactive);
+  transition: color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
   flex: none;
 }
 
-.gc-voice-btn:hover { color: var(--text); background: var(--surface-2); }
+.gc-voice-btn:hover { color: var(--text); background: var(--fill-hover); }
 
 /* No speech-capable provider: dimmed, explains itself on click. */
 .gc-voice-btn.gc-voice-off { opacity: 0.45; }
@@ -676,7 +703,7 @@
 .gc-voice-btn.gc-voice-rec {
   color: var(--status-recording);
   background: var(--surface);
-  animation: gc-voice-pulse 1.2s ease-in-out infinite;
+  animation: gc-voice-pulse 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 @keyframes gc-voice-pulse {
@@ -689,10 +716,10 @@
   bottom: calc(100% + 8px);
   right: 0;
   white-space: nowrap;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   padding: 6px 10px;
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -708,7 +735,7 @@
   font-size: 1em;
   line-height: 1.5;
   margin-bottom: 4px;
-  animation: gc-thoughts-in 0.3s ease;
+  animation: gc-thoughts-in var(--motion-reveal);
 }
 
 /* One-line "what the bot is doing right now" whisper that replaces the
@@ -740,7 +767,7 @@
   text-overflow: ellipsis;
 }
 .gc-stream-doing-count {
-  color: var(--muted);
+  color: var(--text-3);
   font-variant-numeric: tabular-nums;
   opacity: 0.75;
   flex: none;
@@ -757,7 +784,7 @@
   border-radius: 2px;
   background: currentColor;
   opacity: 0.75;
-  animation: gc-caret-pulse 1.15s ease-in-out infinite;
+  animation: gc-caret-pulse 1.15s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 /* A group bot's thinking, tailed inside its streaming bubble.
@@ -771,7 +798,7 @@
 .gc-stream-thought {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--muted);
+  color: var(--text-2);
   font-style: italic;
   font-size: 0.92em;
   line-height: 1.5;
@@ -940,7 +967,7 @@
   white-space: nowrap;
 }
 .gc-attachment-remove {
-  color: var(--muted);
+  color: var(--text-2);
   font-size: 14px;
   line-height: 1;
   padding: 0 2px;
@@ -960,12 +987,13 @@
   border-radius: 12px;
   border: 1px solid var(--border);
   object-fit: cover;
+  background: var(--surface);
 }
 
 /* In-chat approval card (gate decisions live in the chat, not Settings) */
 .approval-prompt { padding: 8px 16px 0; display: flex; flex-direction: column; gap: 8px; }
-.approval-prompt-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08); border-radius: 12px; padding: 10px 12px; }
-.approval-prompt-icon { color: #f59e0b; flex: none; margin-top: 2px; }
+.approval-prompt-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent); background: color-mix(in srgb, var(--warning) 8%, transparent); border-radius: 12px; padding: 10px 12px; }
+.approval-prompt-icon { color: var(--warning); flex: none; margin-top: 2px; }
 .approval-prompt-body { flex: 1; min-width: 0; }
 .approval-prompt-title { font-size: 13px; font-weight: 600; }
 .approval-prompt-tool { font-family: ui-monospace, monospace; }
@@ -973,17 +1001,17 @@
 .approval-prompt-args { font-family: ui-monospace, monospace; font-size: 11px; opacity: 0.6; margin-top: 4px; overflow-wrap: anywhere; }
 .approval-prompt-exp { font-size: 11px; opacity: 0.6; margin-top: 2px; }
 .approval-prompt-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
-.approval-prompt-allow { background: #f59e0b; color: #111; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
-.approval-prompt-deny { background: transparent; color: inherit; border: 1px solid rgba(127, 127, 127, 0.4); border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
-.approval-prompt-granted { font-size: 12px; color: #34d399; padding: 2px 4px; }
+.approval-prompt-allow { background: var(--warning); color: #111; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; }
+.approval-prompt-deny { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 6px 12px; font-size: 12px; }
+.approval-prompt-granted { font-size: 12px; color: var(--success); padding: 2px 4px; }
 
 /* Stop button in the 1:1 composer while a turn runs. */
 .gc-send.gc-stop {
-  background: color-mix(in srgb, #ef4444 18%, transparent);
-  color: #f87171;
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 .gc-send.gc-stop:hover {
-  background: color-mix(in srgb, #ef4444 30%, transparent);
+  background: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
 /* -- System lines + relay rows (Grok clone) --------------------------- */
@@ -995,9 +1023,9 @@
   align-items: center;
   gap: 12px;
   margin: 10px auto;
-  max-width: 780px;
-  color: var(--muted);
-  font-size: 12px;
+  max-width: 720px;
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
   text-align: center;
 }
 .sys-line::before,
@@ -1005,7 +1033,7 @@
   content: "";
   flex: 1;
   height: 1px;
-  background: var(--border);
+  background: var(--border-soft);
 }
 
 /* "Message from <Bot>" cross-chat relay row: avatar + label + time,
@@ -1016,14 +1044,13 @@
   gap: 9px;
   width: 100%;
   padding: 7px 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  font-size: var(--text-caption-size);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.relay-row:hover { background: var(--surface-2); }
+.relay-row:hover { background: var(--fill-hover); }
 .relay-row .relay-from { font-weight: 600; }
-.relay-row .relay-time { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+.relay-row .relay-time { margin-left: auto; color: var(--text-3); font-size: var(--text-micro-size); font-variant-numeric: tabular-nums; }

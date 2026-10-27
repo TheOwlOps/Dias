@@ -11,7 +11,7 @@
 @keyframes anim-msg-appear {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -85,57 +85,51 @@
 
 /* ---------- message appear ---------- */
 
-/* fade + rise 8px, 250ms cubic-bezier(0.33,1,0.68,1) */
+/* fade + rise 4px on the reveal token (P1.1/P1.2) */
 .msg-appear {
-  animation: anim-msg-appear 250ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  animation: anim-msg-appear var(--motion-reveal) both;
 }
 
 /* ---------- staggered list items ---------- */
 
 /* pair with style={{ animationDelay: `${i * 30}ms` }} */
 .stagger-item {
-  animation: anim-msg-appear 300ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  animation: anim-msg-appear var(--motion-enter) both;
 }
 
 /* ---------- panels ---------- */
 
-/* slide + fade, 200ms ease-out (right panel opens from right) */
+/* slide + fade on the enter-sm token (right panel opens from right) */
 .panel-slide-in {
-  animation: anim-panel-slide-in 200ms ease-out both;
+  animation: anim-panel-slide-in var(--motion-enter-sm) both;
 }
 
 .panel-slide-in-left {
-  animation: anim-panel-slide-in-left 200ms ease-out both;
+  animation: anim-panel-slide-in-left var(--motion-enter-sm) both;
 }
 
-/* slide + fade, 220ms ease-out (top banner drops from the top edge) */
+/* slide + fade on the enter token (top banner drops from the top edge) */
 .slide-down {
-  animation: anim-slide-down 220ms ease-out both;
+  animation: anim-slide-down var(--motion-enter) both;
 }
 
 /* ---------- generic fade ---------- */
 
-/* view/page switch, 180ms */
+/* view/page switch, enter-sm token */
 .fade-in {
-  animation: anim-fade-in 180ms ease-out both;
+  animation: anim-fade-in var(--motion-enter-sm) both;
 }
 
-/* ---------- button hover lift ---------- */
+/* ---------- button press feedback ---------- */
 
+/* No hover lift and no animated filter (DO-NOT): the utility now only
+   carries the press-scale on the press token. */
 .btn-hover {
-  transition:
-    transform 150ms ease-out,
-    filter 150ms ease-out;
-  will-change: transform;
-}
-
-.btn-hover:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.1);
+  transition: transform var(--motion-press);
 }
 
 .btn-hover:active {
-  transform: translateY(0);
+  transform: scale(0.97);
 }
 
 /* ---------- skeleton shimmer ---------- */
@@ -174,7 +168,7 @@
 }
 
 .toolcall-pulse {
-  animation: toolcall-pulse 1.5s ease-in-out infinite;
+  animation: toolcall-pulse 1.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 /* ---------- spinner ---------- */
@@ -199,7 +193,7 @@
   height: 7px;
   border-radius: 999px;
   background: var(--accent);
-  animation: anim-dot-bounce 1.2s ease-in-out infinite;
+  animation: anim-dot-bounce 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 .dot-bounce:nth-child(2) {
@@ -218,51 +212,50 @@
 
 /* ---------- menus & dialogs (Grok-smooth, Son 2026-10-26) ----------
  * Small surfaces appear fast and quiet: fade + a few px of rise,
- * never a bounce, all inside 200ms, on the app's standard easing
- * cubic-bezier(0.33, 1, 0.68, 1) (same as .msg-appear). */
+ * never a bounce, on the Phase-1 motion tokens (theme.css). */
 
 @keyframes anim-menu-in {
   from {
     opacity: 0;
-    transform: translateY(-3px) scale(0.98);
+    transform: translateY(-3px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
-/* "+" create menu: fade + slight rise, 160ms. */
+/* "+" create menu: fade + slight rise on the enter-sm token. */
 .menu-pop-in {
-  animation: anim-menu-in 160ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  animation: anim-menu-in var(--motion-enter-sm) both;
   transform-origin: top left;
 }
 
 @keyframes anim-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
-/* modal card entrance: fade + rise, 180ms. Pair with .fade-in on
- * the overlay. */
+/* modal card entrance: fade + rise on the modal token. Pair with
+ * .fade-in on the overlay. */
 .dialog-pop-in {
-  animation: anim-dialog-in 180ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  animation: anim-dialog-in var(--motion-modal) both;
 }
 
 @keyframes anim-dialog-out {
   from {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
   to {
     opacity: 0;
-    transform: translateY(4px) scale(0.99);
+    transform: translateY(4px);
   }
 }
 
@@ -275,14 +268,14 @@
   }
 }
 
-/* modal exit pair (140ms): the dialog delays its unmount by the
- * same amount so the fade can play. */
+/* modal exit pair: the dialog delays its unmount by the exit-token
+ * duration so the fade can play. */
 .dialog-pop-out {
-  animation: anim-dialog-out 140ms ease-in both;
+  animation: anim-dialog-out var(--motion-modal-exit) both;
 }
 
 .fade-out {
-  animation: anim-fade-out 140ms ease-in both;
+  animation: anim-fade-out var(--motion-exit-sm) both;
 }
 
 /* ---------- reduced motion ---------- */

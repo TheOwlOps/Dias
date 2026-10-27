@@ -17,8 +17,32 @@
   --bg: #000000;
   --surface: #0e0e0e;
   --surface-2: #1a1a1a;
+  /* Surface steps (UI/UX Phase 1, P1.3): popover/menu/tooltip sit one
+     step above bubbles; modal/dialog is the top step. No step beyond 4. */
+  --surface-3: #242424;
+  --surface-4: #2e2e2e;
   --border: rgba(255, 255, 255, 0.09);
+  /* Border scale (P1.4): soft = in-list dividers, strong = borders that
+     carry meaning (composer, floating cards, modal, secondary buttons),
+     input = idle form inputs. --border stays the decorative hairline. */
+  --border-soft: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-input: rgba(255, 255, 255, 0.2);
+  /* Fill states (P1.5): full-row hover / selected washes — never a
+     left-edge marker. */
+  --fill-hover: rgba(255, 255, 255, 0.04);
+  --fill-active: rgba(255, 255, 255, 0.08);
   --text: #f5f5f5;
+  /* Long-form reading color (P1.6): message body copy uses #ededed to
+     cut halation on black; short UI text keeps --text #f5f5f5. This is
+     the one deliberate value change of the phase. */
+  --text-longform: #ededed;
+  /* Text/icon opacity tiers (P1.6): ONE secondary tier (--text-2) for
+     all secondary text; --text-3 only for timestamps/hints/placeholders. */
+  --text-2: rgba(255, 255, 255, 0.64);
+  --text-3: rgba(255, 255, 255, 0.46);
+  --text-disabled: rgba(255, 255, 255, 0.38);
+  --icon-inactive: rgba(255, 255, 255, 0.56);
   --muted: #9a9a97;
   --accent: #ffffff;
   --accent-fg: #0f0f0f;
@@ -26,9 +50,11 @@
   --mention-bg: rgba(47, 124, 246, 0.32);
   --mention-text: #8ec2ff;
   --accent-hover: #e4e4e7;
-  --success: #d4d4d8;
-  --warning: #71717a;
-  --danger: #ffffff;
+  /* Semantic status hues (P1.7): Apple dark variants. Status tags use
+     the tint formula — text X on background X at alpha 0.15. */
+  --success: #30d158;
+  --warning: #ff9f0a;
+  --danger: #ff453a;
 
   /* Strong muted: small labels that sit on --surface-2, where plain
      --muted does not reach readable contrast (wave-2 light design §4). */
@@ -56,13 +82,15 @@
   --bg-rgb: 0 0 0;
   --surface-rgb: 14 14 14;
   --surface-2-rgb: 26 26 26;
+  --surface-3-rgb: 36 36 36;
+  --surface-4-rgb: 46 46 46;
   --text-rgb: 245 245 245;
   --muted-rgb: 154 154 151;
   --accent-rgb: 255 255 255;
   --accent-hover-rgb: 228 228 231;
-  --success-rgb: 212 212 216;
-  --warning-rgb: 113 113 122;
-  --danger-rgb: 255 255 255;
+  --success-rgb: 48 209 88;
+  --warning-rgb: 255 159 10;
+  --danger-rgb: 255 69 58;
 
   /* Typography — Inter first (Grok's UI face); Work Sans stays as the
      offline fallback ahead of the system stack. */
@@ -76,6 +104,79 @@
   --radius-bubble: 18px;
   --radius-control: 10px;
   --radius-pill: 999px;
+
+  /* Motion scale (P1.1): ONE scale for the whole app — combined
+     `<duration> <easing>` shorthands for transition/animation. No
+     ad-hoc durations or easings anywhere else. Default entrance curve
+     is easeOutQuint; exits use the emphasized-accelerate curve; no
+     interactive duration exceeds 300ms; animate transform/opacity
+     only. */
+  --motion-none: 0ms;
+  --motion-feedback: 100ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-press: 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-enter-sm: 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-exit-sm: 150ms cubic-bezier(0.3, 0, 0.8, 0.15);
+  --motion-reveal: 250ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-enter: 250ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-panel: 300ms cubic-bezier(0.2, 0, 0, 1);
+  /* Modal enter and exit differ (300ms in / 200ms out), and one var
+     cannot hold both directions — use --motion-modal on the way in
+     and --motion-modal-exit on the way out. */
+  --motion-modal: 300ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-modal-exit: 200ms cubic-bezier(0.3, 0, 0.8, 0.15);
+  --motion-move: 250ms cubic-bezier(0.77, 0, 0.175, 1);
+  /* JS spring: visualDuration 0.35s, bounce 0. This CSS value is only
+     the no-JS fallback for the same panel motion. */
+  --motion-spring-panel: 350ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* JS spring: response 0.30, dampingFraction 0.80 — ONLY after a real
+     flick/drag with velocity. This CSS value is the no-JS fallback. */
+  --motion-spring-momentum: 300ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* 1ms, not 0ms: code that awaits animationend/transitionend must
+     still fire under reduced motion. */
+  --motion-reduced: 1ms linear;
+
+  /* Typography scale (P1.8): Inter, weights 400/500/600 only.
+     Each step ships size + line-height + tracking + weight tokens. */
+  --text-display-size: 31px;
+  --text-display-lh: 36px;
+  --text-display-ls: -0.02em;
+  --text-display-weight: 600;
+  --text-heading-size: 26px;
+  --text-heading-lh: 32px;
+  --text-heading-ls: -0.02em;
+  --text-heading-weight: 600;
+  --text-title-size: 22px;
+  --text-title-lh: 28px;
+  --text-title-ls: -0.015em;
+  --text-title-weight: 600;
+  --text-subhead-size: 18px;
+  --text-subhead-lh: 24px;
+  --text-subhead-ls: -0.01em;
+  --text-subhead-weight: 600;
+  --text-body-size: 15px;
+  --text-body-lh: 24px;
+  --text-body-ls: 0em;
+  --text-body-weight: 400;
+  --text-body-compact-size: 14px;
+  --text-body-compact-lh: 20px;
+  --text-body-compact-ls: 0em;
+  --text-body-compact-weight: 400;
+  --text-caption-size: 13px;
+  --text-caption-lh: 18px;
+  --text-caption-ls: 0.005em;
+  --text-caption-weight: 400;
+  --text-micro-size: 11px;
+  --text-micro-lh: 16px;
+  --text-micro-ls: 0.01em;
+  --text-micro-weight: 500;
+  --text-eyebrow-size: 11px;
+  --text-eyebrow-lh: 16px;
+  --text-eyebrow-ls: 0.08em;
+  --text-eyebrow-weight: 600;
+  --text-code-size: 13px;
+  --text-code-lh: 20px;
+  --text-code-ls: 0em;
+  --text-code-weight: 400;
 }
 
 /* Light theme: monochrome inverted. Toggle via
@@ -88,8 +189,23 @@
   --bg: #f7f7f5;
   --surface: #ffffff;
   --surface-2: #f0f0ef;
+  /* Light mirrors of the Phase-1 steps (same roles, dark-on-light
+     alphas): popovers/modals are solid white, depth comes from the
+     border scale + shadows. */
+  --surface-3: #ffffff;
+  --surface-4: #ffffff;
   --border: rgba(0, 0, 0, 0.08);
+  --border-soft: rgba(0, 0, 0, 0.05);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --border-input: rgba(0, 0, 0, 0.2);
+  --fill-hover: rgba(0, 0, 0, 0.04);
+  --fill-active: rgba(0, 0, 0, 0.08);
   --text: #0f0f0f;
+  --text-longform: #262626;
+  --text-2: rgba(0, 0, 0, 0.64);
+  --text-3: rgba(0, 0, 0, 0.46);
+  --text-disabled: rgba(0, 0, 0, 0.38);
+  --icon-inactive: rgba(0, 0, 0, 0.56);
   --muted: #6f6f6c;
   --accent: #0f0f0f;
   --accent-fg: #ffffff;
@@ -123,6 +239,8 @@
   --bg-rgb: 247 247 245;
   --surface-rgb: 255 255 255;
   --surface-2-rgb: 240 240 239;
+  --surface-3-rgb: 255 255 255;
+  --surface-4-rgb: 255 255 255;
   --text-rgb: 15 15 15;
   --muted-rgb: 111 111 108;
   --accent-rgb: 15 15 15;
@@ -158,10 +276,49 @@ body {
   background-color: var(--bg);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 15px;
-  line-height: 1.65;
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-lh);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/* The ONE focus ring for the whole app (P1.4): components must not
+   invent their own rings (box-shadow halos, accent outlines). The
+   composer textarea is the single deliberate exception — its focus is
+   carried by the composer container's border via :focus-within. */
+:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 2px;
+}
+
+/* Light mirror of the same ring (white 85% is invisible on the light
+   canvas, so the light theme rings in black 85%). */
+[data-theme="light"] :focus-visible {
+  outline: 2px solid rgba(0, 0, 0, 0.85);
+  outline-offset: 2px;
+}
+
+/* Reduced motion, token layer (P1.9): every motion token collapses to
+   --motion-reduced (1ms — never 0ms, so animationend still fires),
+   except the reveal, which degrades to a short opacity cross-fade.
+   Component-level freezes (avatars, smooth scroll) live in the
+   component sheets; accessibility.css adds the universal guard. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-none: var(--motion-reduced);
+    --motion-feedback: var(--motion-reduced);
+    --motion-press: var(--motion-reduced);
+    --motion-enter-sm: var(--motion-reduced);
+    --motion-exit-sm: var(--motion-reduced);
+    --motion-reveal: 180ms linear;
+    --motion-enter: var(--motion-reduced);
+    --motion-panel: var(--motion-reduced);
+    --motion-modal: var(--motion-reduced);
+    --motion-modal-exit: var(--motion-reduced);
+    --motion-move: var(--motion-reduced);
+    --motion-spring-panel: var(--motion-reduced);
+    --motion-spring-momentum: var(--motion-reduced);
+  }
 }
 
 h1,
@@ -182,9 +339,11 @@ pre {
   font-family: var(--font-mono);
 }
 
+/* Selection (P1.11): inverted — white 85% wash, black text. polish.css
+   re-declares the same values (plus the Firefox twin + light mirror). */
 ::selection {
-  background-color: var(--accent);
-  color: var(--bg);
+  background-color: rgba(255, 255, 255, 0.85);
+  color: #000;
 }
 
 /* Slim, theme-aware scrollbars for panels/chat */

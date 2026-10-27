@@ -53,8 +53,7 @@
   border-radius: 50%;
   filter: blur(72px);
   opacity: 0.34;
-  will-change: transform, opacity;
-  animation: mesh-drift 20s ease-in-out infinite alternate;
+  animation: mesh-drift 20s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
 
 /* Tint variants tuned for a dark theme */
@@ -110,34 +109,24 @@
 
 .msg-enter {
   opacity: 0;
-  animation: msg-enter-in 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
+  animation: msg-enter-in var(--motion-reveal) forwards;
 }
 
 @keyframes msg-enter-in {
   from {
     opacity: 0;
-    transform: translateY(14px) scale(0.985);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
-/* User messages come from the right, assistant messages from the left. */
-.msg-enter--user   { animation-name: msg-enter-in-right; }
-.msg-enter--ai     { animation-name: msg-enter-in-left; }
-
-@keyframes msg-enter-in-right {
-  from { opacity: 0; transform: translateX(18px) translateY(10px); }
-  to   { opacity: 1; transform: translateX(0)    translateY(0); }
-}
-
-@keyframes msg-enter-in-left {
-  from { opacity: 0; transform: translateX(-18px) translateY(10px); }
-  to   { opacity: 1; transform: translateX(0)     translateY(0); }
-}
+/* Directional entrances unified onto the standard rise (P1.2): one
+   entrance vocabulary for every message, no sideways travel. */
+.msg-enter--user   { animation-name: msg-enter-in; }
+.msg-enter--ai     { animation-name: msg-enter-in; }
 
 /* ==========================================================================
  * 4. THINKING INDICATOR — three staggered pulsing dots.
@@ -165,8 +154,7 @@
   background: currentColor;
   opacity: 0.25;
   transform: translateY(0) scale(0.9);
-  animation: thinking-pulse 1.2s ease-in-out infinite;
-  will-change: transform, opacity;
+  animation: thinking-pulse 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 .thinking-dots > i:nth-child(2) { animation-delay: 0.14s; }
@@ -197,50 +185,18 @@
  *    properties. Glow color follows a CSS variable so themes can override.
  * ========================================================================== */
 
+/* No hover lift, no glow shadow (DO-NOT): the utility is now a plain
+   fill-hover wash on the standard button transition. The variant
+   class names are legacy and kept so callers do not break; they no
+   longer change anything visually. */
 .glow-hover {
-  --glow-color: color-mix(in srgb, var(--accent) 45%, transparent);
   transition:
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 220ms ease;
-  will-change: transform;
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .glow-hover:hover {
-  transform: translateY(-2px);
-  box-shadow:
-    0 6px 20px -6px rgba(0, 0, 0, 0.55),
-    0 0 18px -2px var(--glow-color);
-}
-
-.glow-hover:active {
-  transform: translateY(0) scale(0.985);
-  box-shadow:
-    0 2px 10px -4px rgba(0, 0, 0, 0.5),
-    0 0 8px -2px var(--glow-color);
-}
-
-/* Accent variants — names are legacy (see REPORT-light-effects.md):
- * all variants currently resolve to the monochrome accent at different
- * intensities; selectors are kept so existing callers do not break. */
-.glow-hover--green  { --glow-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-.glow-hover--pink   { --glow-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-.glow-hover--amber  { --glow-color: color-mix(in srgb, var(--accent) 30%, transparent); }
-
-/* Light theme: black drop shadows from the dark defaults
- * (hover rgba(0,0,0,0.55) / active rgba(0,0,0,0.5)) read far too heavy
- * on a light surface, so only the shadow alpha is reduced here;
- * geometry, glow term and transforms stay identical to the base rules. */
-[data-theme="light"] .glow-hover:hover {
-  box-shadow:
-    0 6px 20px -6px rgba(0, 0, 0, 0.18),
-    0 0 18px -2px var(--glow-color);
-}
-
-[data-theme="light"] .glow-hover:active {
-  box-shadow:
-    0 2px 10px -4px rgba(0, 0, 0, 0.12),
-    0 0 8px -2px var(--glow-color);
+  background: var(--fill-hover);
 }
 
 /* ==========================================================================
@@ -254,9 +210,8 @@
   opacity: 0;
   transform: translateY(8px);
   transition:
-    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
+    opacity var(--motion-enter),
+    transform var(--motion-enter);
 }
 
 .tab-fade--active {
@@ -267,7 +222,7 @@
 /* One-shot variant: plays once when the class is added, then holds. */
 .tab-fade--once {
   opacity: 0;
-  animation: tab-fade-in 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: tab-fade-in var(--motion-enter) forwards;
 }
 
 @keyframes tab-fade-in {
@@ -306,8 +261,7 @@
     transparent 80%
   );
   transform: translateX(-60%) skewX(-8deg);
-  animation: skeleton-sweep 1.6s ease-in-out infinite;
-  will-change: transform;
+  animation: skeleton-sweep 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 @keyframes skeleton-sweep {
@@ -343,7 +297,7 @@
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: padding-box;
-  transition: background 200ms ease;
+  transition: background-color var(--motion-feedback);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -390,14 +344,7 @@
   }
 
   .glow-hover,
-  .glow-hover:hover,
-  .glow-hover:active,
-  /* Light-theme glow overrides (§5) out-specify the plain selectors
-   * above, so they are repeated here to keep reduced-motion shadow-free. */
-  [data-theme="light"] .glow-hover:hover,
-  [data-theme="light"] .glow-hover:active {
-    transform: none;
-    box-shadow: none;
+  .glow-hover:hover {
     transition: none;
   }
 }
@@ -430,8 +377,8 @@
   opacity: 0;
   transform: translateY(-4px);
   transition:
-    opacity 0.15s ease,
-    transform 0.15s ease;
+    opacity var(--motion-feedback),
+    transform var(--motion-feedback);
   pointer-events: none;
   z-index: 2;
 }
@@ -458,15 +405,15 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 5px 9px;
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   font-family: inherit;
-  color: var(--muted);
-  cursor: pointer;
+  color: var(--text-2);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .msg-action-btn:hover {
   color: var(--text);
-  border-color: var(--accent);
+  border-color: var(--border-input);
 }
 
 .msg-action-btn:disabled {
@@ -485,49 +432,56 @@
 /*    blocks, style tables/blockquote/lists and tint links accent.     */
 /* ------------------------------------------------------------------ */
 
+/* Tables mirror the chat markdown spec (P1.11): header on --surface,
+   row rules only, zebra wash, tabular numbers. */
 .msg-markdown table {
   border-collapse: collapse;
   width: 100%;
   margin: 10px 0;
-  font-size: 14px;
+  font-size: var(--text-body-compact-size);
+  font-variant-numeric: tabular-nums;
   display: block;
   overflow-x: auto;
 }
 
 .msg-markdown th,
 .msg-markdown td {
-  border: 1px solid var(--border);
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
   padding: 7px 12px;
   text-align: left;
 }
 
 .msg-markdown thead th {
-  background: var(--surface-2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-strong);
   font-weight: 600;
   color: var(--text);
 }
 
 .msg-markdown tbody tr:nth-child(even) td {
-  background: color-mix(in srgb, var(--text) 2%, transparent);
+  background: rgba(255, 255, 255, 0.025);
 }
 
+/* Links in messages (P1.11): body-colored, quiet underline. */
 .msg-markdown a {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.45);
+  text-underline-offset: 3px;
 }
 
 .msg-markdown a:hover {
-  color: var(--accent-hover);
-  text-decoration: underline;
+  text-decoration-color: var(--text);
 }
 
 .msg-markdown blockquote {
   margin: 8px 0;
   padding: 6px 12px;
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--border-strong);
   border-radius: 0 8px 8px 0;
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-  color: var(--muted);
+  background: var(--fill-hover);
+  color: var(--text-2);
 }
 
 .msg-markdown ul,
@@ -560,27 +514,28 @@
 
 /* Darker code blocks with mono font (CodeBlock renders its own <pre>). */
 .msg-markdown pre {
-  background: var(--surface-2);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: var(--text-code-size);
+  line-height: var(--text-code-lh);
+  color: #e6edf3;
 }
 
 .msg-markdown :not(pre) > code,
 .tc-md :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 0.85em;
-  /* Grok Bot tints inline code warm red-orange so terms and variables
-     read as chips inside the prose. */
-  background: color-mix(in srgb, #f97316 13%, transparent);
-  border: 1px solid color-mix(in srgb, #f97316 22%, transparent);
-  color: color-mix(in srgb, #ea580c 72%, var(--text));
+  /* Inline code is a monochrome chip on the token palette (P1.11);
+     the old warm orange tint is retired with the token sweep. */
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 6px;
 }
 
 /* Reduced motion: no hover transitions on message actions. */

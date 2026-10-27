@@ -42,7 +42,7 @@
   /* Smooth width animation for the JS collapse toggle AND for the
    * narrow-breakpoint rail switch below. The column div carries no
    * other transition, so this cannot fight an existing one. */
-  transition: width 200ms ease;
+  transition: width var(--motion-panel);
 }
 
 /* ------------------------------------------------------------------
@@ -340,7 +340,7 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
    * 40px on coarse pointers, below) is the floor for a send target. */
 
   .tc-msg-time {
-    font-size: 10px;
+    font-size: var(--text-micro-size);
   }
 
   .tc-sending {

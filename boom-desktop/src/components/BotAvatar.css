@@ -14,7 +14,7 @@
  *             canvas wrapper (.gw-fx-body)
  * Resting avatars get nothing, except a slow breath on heroes.
  * ------------------------------------------------------------------ */
-.gw-fx-body { display: block; width: 100%; height: 100%; position: relative; z-index: 1; will-change: transform; }
+.gw-fx-body { display: block; width: 100%; height: 100%; position: relative; z-index: 1; }
 .gw-avatar::before,
 .gw-avatar::after {
   content: ""; position: absolute; pointer-events: none; opacity: 0; z-index: 0;
@@ -317,7 +317,7 @@
 .gw-fx-sleep .gw-fx-body { transform-origin: 50% 90%; animation: gw-sleep-tilt 4.4s ease-in-out infinite; }
 .gw-fx-sleep::before,
 .gw-fx-sleep::after {
-  font-family: var(--font-body); font-weight: 700; line-height: 1; z-index: 2;
+  font-family: var(--font-body); font-weight: 600; line-height: 1; z-index: 2;
   color: color-mix(in srgb, var(--gw-ink) 88%, #ffffff);
 }
 .gw-fx-sleep::before {

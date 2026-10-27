@@ -51,19 +51,18 @@
   align-items: center;
   gap: 8px;
   padding: 6px 12px 6px 8px;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .bot-picker-button:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--surface-hover);
+  border-color: var(--border-input);
+  background: var(--fill-hover);
 }
 
 .bot-picker-button:disabled {
@@ -100,8 +99,8 @@
   padding: 6px;
   list-style: none;
   border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--surface-elevated, var(--surface));
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
@@ -115,28 +114,28 @@
   border-radius: 8px;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
+  font-size: var(--text-caption-size);
   text-align: left;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .bot-menu-item:hover {
-  background: var(--surface-hover);
+  background: var(--fill-hover);
 }
 
 .bot-menu-item.is-active {
-  background: var(--accent-soft, rgba(59, 130, 246, 0.12));
+  background: var(--fill-active);
 }
 
 .bot-check {
   margin-left: auto;
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .bot-error {
-  font-size: 11px;
-  color: var(--warning, #f59e0b);
+  font-size: var(--text-micro-size);
+  color: var(--warning);
   white-space: nowrap;
 }
 
@@ -163,13 +162,12 @@
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+  color: var(--icon-inactive);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .icon-button:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
 }
 
@@ -180,9 +178,10 @@
   padding: 16px 20px;
 }
 
-/* Chat column max-width 768px, centered (DESIGN_CONTRACT). */
+/* Chat column max-width 720px, centered (P1.8 — matches the grokchat
+   reading column and composer). */
 .chat-messages > * {
-  max-width: 768px;
+  max-width: 720px;
   margin-inline: auto;
 }
 
@@ -194,8 +193,8 @@
   gap: 8px;
   padding: 40px 16px;
   text-align: center;
-  color: var(--muted);
-  font-size: 14px;
+  color: var(--text-2);
+  font-size: var(--text-body-compact-size);
 }
 
 .empty-state p {
@@ -203,7 +202,7 @@
 }
 
 .empty-icon {
-  color: var(--muted);
+  color: var(--icon-inactive);
   opacity: 0.7;
 }
 
@@ -215,8 +214,8 @@
 }
 
 .thinking-label {
-  font-size: 13px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
 }
 
 .error-card {
@@ -254,9 +253,8 @@
   background: transparent;
   color: var(--danger);
   font-size: 13px;
-  cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .retry-button:hover:not(:disabled) {
@@ -304,11 +302,10 @@
   border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
-  cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .provider-prompt-button:hover {
@@ -323,8 +320,7 @@
   border-radius: var(--radius-control);
   border: none;
   background: transparent;
-  color: var(--muted);
-  cursor: pointer;
+  color: var(--icon-inactive);
   flex-shrink: 0;
 }
 
@@ -337,7 +333,7 @@
   gap: 10px;
   align-items: flex-end;
   width: 100%;
-  max-width: 800px;
+  max-width: 720px;
   margin-inline: auto;
   padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
@@ -351,18 +347,18 @@
   max-height: 160px;
   padding: 10px 14px;
   border-radius: var(--radius-control);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 15px;
+  font-size: var(--text-body-size);
   line-height: 1.5;
 }
 
+/* Focus is carried by the border tier (the global :focus-visible ring
+   still applies for keyboard users) — no per-component ring (P1.4). */
 .composer-input:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  outline-offset: -1px;
-  border-color: var(--accent);
+  border-color: var(--border-strong);
 }
 
 .composer-input:disabled {
@@ -370,7 +366,7 @@
 }
 
 .composer-input::placeholder {
-  color: var(--muted);
+  color: var(--text-3);
 }
 
 .send-button {
@@ -384,13 +380,15 @@
   border-radius: var(--radius-control);
   background: var(--accent);
   color: var(--bg);
-  cursor: pointer;
-  transition: background-color 150ms ease, transform 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), transform var(--motion-press);
 }
 
 .send-button:hover:not(:disabled) {
   background: var(--accent-hover);
-  transform: translateY(-1px);
+}
+
+.send-button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .send-button:disabled {
@@ -436,8 +434,8 @@
 }
 
 .logo-word {
-  font-size: 17px;
-  font-weight: 700;
+  font-size: var(--text-subhead-size);
+  font-weight: 600;
 }
 
 .sidebar-header {
@@ -466,13 +464,12 @@
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+  color: var(--icon-inactive);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .icon-btn:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
 }
 
@@ -496,7 +493,7 @@
 .sidebar-search-icon {
   position: absolute;
   left: 10px;
-  color: var(--muted);
+  color: var(--icon-inactive);
   pointer-events: none;
 }
 
@@ -504,21 +501,19 @@
   width: 100%;
   padding: 8px 10px 8px 34px;
   border-radius: var(--radius-control);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   background: var(--surface-2);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 13px;
+  font-size: var(--text-caption-size);
 }
 
 .sidebar-search input::placeholder {
-  color: var(--muted);
+  color: var(--text-3);
 }
 
 .sidebar-search input:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  outline-offset: -1px;
-  border-color: var(--accent);
+  border-color: var(--border-strong);
 }
 
 .session-list {
@@ -542,18 +537,17 @@
   background: transparent;
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: var(--text-body-compact-size);
   text-align: left;
-  cursor: pointer;
-  transition: background-color 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .session-item:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
 }
 
 .session-item.active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: var(--fill-active);
 }
 
 .session-title {
@@ -565,8 +559,9 @@
 }
 
 .session-time {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--text-micro-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
   flex-shrink: 0;
 }
 
@@ -601,13 +596,12 @@
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background-color 150ms ease;
+  font-size: var(--text-caption-size);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .btn-ghost:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
 }
 
 .sidebar-footer {
@@ -628,15 +622,14 @@
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
   font-family: var(--font-body);
-  font-size: 14px;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+  font-size: var(--text-body-compact-size);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .settings-btn:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
 }
 
@@ -649,7 +642,7 @@
   background: rgba(0, 0, 0, 0.6);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 200ms ease-out;
+  transition: opacity var(--motion-enter-sm);
 }
 
 .settings-overlay.is-open {
@@ -666,10 +659,10 @@
   max-width: 90vw;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--border);
+  background: var(--surface-4);
+  border-left: 1px solid var(--border-strong);
   transform: translateX(24px);
-  transition: transform 200ms ease-out;
+  transition: transform var(--motion-panel);
 }
 
 .settings-overlay.is-open .settings-drawer {
@@ -687,7 +680,7 @@
 
 .settings-header h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--text-body-size);
   font-weight: 600;
 }
 
@@ -700,12 +693,11 @@
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted);
-  cursor: pointer;
+  color: var(--icon-inactive);
 }
 
 .settings-close:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
 }
 
@@ -734,7 +726,7 @@
   flex-shrink: 0;
   border-radius: var(--radius-control);
   background: var(--surface-2);
-  color: var(--muted);
+  color: var(--icon-inactive);
 }
 
 .settings-text {
@@ -742,14 +734,14 @@
 }
 
 .settings-label {
-  font-size: 14px;
+  font-size: var(--text-body-compact-size);
   font-weight: 500;
   color: var(--text);
 }
 
 .settings-desc {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
   line-height: 1.5;
 }
 
@@ -770,8 +762,9 @@
 }
 
 .settings-version {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--text-micro-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
   padding: 2px 8px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
@@ -802,12 +795,11 @@
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
   font-family: var(--font-body);
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 500;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .settings-option:hover {
@@ -817,14 +809,13 @@
 .settings-option.is-active {
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2);
 }
 
 .settings-base-url {
   display: inline-block;
   font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
   padding: 6px 10px;
   border-radius: var(--radius-control);
   background: var(--surface-2);
@@ -845,15 +836,13 @@
   background: var(--surface-2);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 500;
-  cursor: pointer;
-  transition: background-color 150ms ease, transform 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .settings-test-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.1);
+  background: var(--fill-hover);
 }
 
 .settings-test-btn:disabled {
@@ -878,13 +867,13 @@
 .settings-conn.ok {
   color: var(--success);
   border-color: color-mix(in srgb, var(--success) 35%, transparent);
-  background: color-mix(in srgb, var(--success) 8%, transparent);
+  background: color-mix(in srgb, var(--success) 15%, transparent);
 }
 
 .settings-conn.fail {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
-  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
 }
 
 /* ---------------- reduced motion ---------------- */

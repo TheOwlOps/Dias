@@ -14,43 +14,15 @@
  */
 
 /* ------------------------------------------------------------------ */
-/* Strong :focus-visible ring (keyboard users). Never remove outlines; */
-/* replace them with a 2px high-contrast monochrome ring instead.      */
-/*                                                                     */
-/* Dual ring: the outline sits on a 4px halo of --bg                   */
-/* (box-shadow: 0 0 0 4px var(--bg)) so the ring stays visible even   */
-/* when the focused control itself is filled with --accent (e.g. a     */
-/* primary button), where a lone --accent outline would disappear     */
-/* into the fill. No border-radius here on purpose: forcing one would  */
-/* square off pill/round controls (radius lives on the element).      */
-/*                                                                     */
-/* Declaration order matters in this file: box-shadow is declared     */
-/* only in this base rule. The .focus\:outline-none and input rules    */
-/* below override outline/offset only, so this halo still applies to   */
-/* them through the cascade instead of being reset.                    */
+/* Focus ring: the ONE global :focus-visible rule lives in            */
+/* tokens/theme.css (P1.4 — 2px, white 85% on dark / black 85% on      */
+/* light, offset 2px). It is intentionally NOT re-declared here: this  */
+/* file used to carry a competing ring plus a box-shadow halo, which   */
+/* made the ring depend on import order. Per-component ring hacks in   */
+/* component sheets were removed in the same pass. The forced-colors   */
+/* override at the bottom of this file still re-points the ring at    */
+/* the system ButtonText color, as that mode requires.                */
 /* ------------------------------------------------------------------ */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 4px var(--bg);
-}
-
-/* Some buttons reset outline via `focus:outline-none` in Tailwind classes;
-   re-assert the ring there too (specificity: class + pseudo beats the
-   utility). */
-.focus\:outline-none:focus-visible,
-[class*="focus:outline-none"]:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* Inputs keep the accent border AND get the ring for keyboard parity. */
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
 
 /* ------------------------------------------------------------------ */
 /* Skip-to-content link: visually hidden until it receives focus, then  */
@@ -69,14 +41,12 @@ select:focus-visible {
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
-  transition: transform 150ms ease-out;
+  transition: transform var(--motion-enter-sm);
 }
 
 .skip-link:focus,
 .skip-link:focus-visible {
   transform: translateY(0);
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* ------------------------------------------------------------------ */

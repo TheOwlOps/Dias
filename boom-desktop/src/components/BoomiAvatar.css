@@ -24,9 +24,8 @@
   user-select: none;
   -webkit-user-drag: none;
   transition:
-    transform 200ms ease,
-    filter 200ms ease,
-    box-shadow 200ms ease;
+    transform var(--motion-enter-sm),
+    opacity var(--motion-enter-sm);
 }
 
 /* "idle": plain render, no extra styling. */
@@ -36,7 +35,7 @@
 
 /* "thinking": gentle breathing pulse while the assistant works. */
 .boomi-status-thinking {
-  animation: boomi-pulse 1.6s ease-in-out infinite;
+  animation: boomi-pulse 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
   box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.25);
 }
 
@@ -55,7 +54,8 @@
 /* Greeting line under the mascot illustration (chat empty state). */
 .boomi-greeting {
   font-family: var(--font-display, inherit);
-  font-size: 17px;
+  font-size: var(--text-subhead-size);
+  line-height: var(--text-subhead-lh);
   font-weight: 600;
   color: var(--text, inherit);
   margin: 10px 0 0;
@@ -64,7 +64,14 @@
 /* Respect users who prefer reduced motion (matches the ChatView
  * typewriter-reveal handling). */
 @media (prefers-reduced-motion: reduce) {
+  /* Frozen to a static frame (P1.9): no pulse, no status scale. */
   .boomi-status-thinking {
     animation: none;
+  }
+  .boomi-avatar {
+    transition: none;
+  }
+  .boomi-status-success {
+    transform: none;
   }
 }

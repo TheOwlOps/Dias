@@ -25,7 +25,7 @@
 
 /* Generic pressable utility: 120ms ease-out, scale(0.97) on :active. */
 .mi-press {
-  transition: transform 120ms ease-out;
+  transition: transform var(--motion-press);
 }
 
 .mi-press:active {
@@ -38,10 +38,10 @@
    layered `transition-colors` utility without removing it. */
 .mi-press-btn {
   transition:
-    transform 120ms ease-out,
-    color 150ms ease,
-    background-color 150ms ease,
-    border-color 150ms ease;
+    transform var(--motion-press),
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .mi-press-btn:active {
@@ -52,9 +52,9 @@
 
 .icon-btn {
   transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    transform 120ms ease-out;
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform var(--motion-press);
 }
 
 .icon-btn:active {
@@ -67,15 +67,15 @@
    fill-forwards entrance animation pins `transform`, so a hover
    translate here would be dead code — background fade only. */
 button.teammate-item {
-  transition: background-color 160ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* Collapsed rail items have no entrance animation; press scale
    is safe here. */
 button.teammate-rail-item {
   transition:
-    background-color 150ms ease,
-    transform 120ms ease-out;
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform var(--motion-press);
 }
 
 button.teammate-rail-item:active {
@@ -86,9 +86,9 @@ button.teammate-rail-item:active {
 
 .msg-action-btn {
   transition:
-    color 150ms ease,
-    border-color 150ms ease,
-    transform 120ms ease-out;
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform var(--motion-press);
 }
 
 .msg-action-btn:active {
@@ -102,8 +102,8 @@ button.teammate-rail-item:active {
    of stylesheet order. */
 .tc-composer .tc-send {
   transition:
-    opacity 150ms ease,
-    transform 120ms ease-out;
+    opacity var(--motion-feedback),
+    transform var(--motion-press);
 }
 
 .tc-composer .tc-send:active:not(:disabled) {
@@ -114,14 +114,14 @@ button.teammate-rail-item:active {
 
 .mi-market-card {
   transition:
-    transform 180ms ease-out,
-    border-color 180ms ease,
-    box-shadow 180ms ease-out;
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+/* No hover lift / decorative shadow (DO-NOT): border + fill only. */
 .mi-market-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  border-color: var(--border-strong);
+  background: var(--fill-hover);
 }
 
 /* ---------- 8. Smooth scrolling: chat message list ---------- */
@@ -172,65 +172,43 @@ button.teammate-rail-item:active {
 
 /* 8a. Composer entrance: gentle rise on mount. */
 @keyframes gc-composer-in {
-  from { opacity: 0; transform: translateY(12px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .gc-composer-wrap,
 .tc-composer-wrap {
-  animation: gc-composer-in 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: gc-composer-in var(--motion-enter);
 }
 
-/* 8b. Focus glow: soft breathing halo while the user types. */
-@keyframes gc-focus-breathe {
-  0%, 100% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--muted) 12%, transparent);
-  }
-  50% {
-    box-shadow:
-      0 0 0 5px color-mix(in srgb, var(--muted) 7%, transparent),
-      0 4px 24px color-mix(in srgb, var(--muted) 10%, transparent);
-  }
-}
-.gc-composer:focus-within {
-  animation: gc-focus-breathe 2.6s ease-in-out infinite;
-}
+/* 8b. Focus state: carried by the composer border tier (grokchat.css
+   :focus-within -> --border-input). The old breathing box-shadow halo
+   is removed — box-shadow is never animated (P1.2 / DO-NOT). */
 
-/* 8c. Textarea auto-resize: buttery spring glide instead of jumping.
-   Spring-like cubic-bezier with a hint of overshoot for a lively feel. */
-.gc-input,
-.tc-input {
-  transition: height 0.32s cubic-bezier(0.34, 1.3, 0.64, 1);
-  will-change: height;
-}
-/* Composer frame also breathes smoothly with the textarea. */
-.gc-input-wrap,
-.tc-input-wrap {
-  transition: padding 0.28s cubic-bezier(0.34, 1.2, 0.64, 1);
-}
-@media (prefers-reduced-motion: reduce) {
-  .gc-input, .tc-input, .gc-input-wrap, .tc-input-wrap { transition: none; }
-}
+/* 8c. Textarea auto-resize: no height/padding transition — animating
+   layout properties on every keystroke is exactly what P1.2 bans, and
+   the overshoot easings are out of the motion scale. The resize is
+   instant; the composer frame follows in the same frame. */
 
-/* 8d. Send button: springy pop when it becomes enabled, squash on press. */
+/* 8d. Send button: quiet fade-in when it becomes enabled (no spring
+   pop, no animating from a small scale), press on the press token. */
 @keyframes gc-send-pop {
-  0% { transform: scale(0.55); }
-  60% { transform: scale(1.12); }
-  100% { transform: scale(1); }
+  0% { opacity: 0; }
+  100% { opacity: 1; }
 }
 .gc-send:not(:disabled),
 .tc-send:not(:disabled) {
-  animation: gc-send-pop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: gc-send-pop var(--motion-enter-sm);
 }
 .gc-send:active:not(:disabled),
 .tc-send:active:not(:disabled) {
-  transform: scale(0.86);
-  transition: transform 0.1s ease-out;
+  transform: scale(0.97);
+  transition: transform var(--motion-press);
 }
 
 /* 8e. "+" button morphs into "x" while the menu is open
    (ComposerMenu toggles .gc-plus-open on the button). */
 .gc-plus-btn {
-  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.15s ease;
+  transition: transform var(--motion-enter-sm), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .gc-plus-btn.gc-plus-open {
   transform: rotate(45deg);
@@ -239,19 +217,18 @@ button.teammate-rail-item:active {
 /* 8f. Satisfying bounce on the composer right after sending
    (ChatView toggles .gc-sent briefly on submit). */
 @keyframes gc-sent-bounce {
-  0% { transform: scale(1); }
-  35% { transform: scale(0.982); }
-  100% { transform: scale(1); }
+  0% { opacity: 1; }
+  35% { opacity: 0.86; }
+  100% { opacity: 1; }
 }
 .gc-composer.gc-sent,
 .tc-composer.gc-sent {
-  animation: gc-sent-bounce 0.28s ease-out;
+  animation: gc-sent-bounce var(--motion-reveal);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .gc-composer-wrap,
   .tc-composer-wrap,
-  .gc-composer:focus-within,
   .gc-send:not(:disabled),
   .tc-send:not(:disabled),
   .gc-composer.gc-sent,
@@ -268,7 +245,7 @@ button.teammate-rail-item:active {
    composer cycles suggestion texts; the swap cross-fades via ::placeholder. */
 .gc-input::placeholder,
 .tc-input::placeholder {
-  transition: opacity 0.22s ease;
+  transition: opacity var(--motion-enter-sm);
 }
 .gc-input.ph-fade::placeholder,
 .tc-input.ph-fade::placeholder {

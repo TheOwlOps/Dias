@@ -68,16 +68,17 @@
  * 2. TEXT SELECTION — monochrome, uses the accent var.
  * ------------------------------------------------------------------ */
 
+/* Selection (P1.11): inverted — white 85% wash, black text. */
 ::selection {
-  background: var(--accent);
-  color: var(--bg);
+  background: rgba(255, 255, 255, 0.85);
+  color: #000;
 }
 
 /* Firefox twin: without this, Firefox falls back to its default
    (non-monochrome) selection highlight. */
 ::-moz-selection {
-  background: var(--accent);
-  color: var(--bg);
+  background: rgba(255, 255, 255, 0.85);
+  color: #000;
 }
 
 /* ------------------------------------------------------------------
@@ -106,16 +107,17 @@
   font-size: 12px;
   line-height: 1.4;
   font-weight: 500;
-  background: var(--accent);
-  color: var(--bg);
+  /* Tooltip surface is the popover step (P1.3). */
+  background: var(--surface-3);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
   /* Tokenized shadow (was a hard-coded 25% black): --bg is the near-black
      canvas in the dark default, so this renders as the same 25% dark
      shadow. §5 re-derives it from --text under the light theme, where
      --bg itself is near-white and could not cast a visible shadow. */
   box-shadow: 0 4px 12px color-mix(in srgb, var(--bg) 25%, transparent);
   opacity: 0;
-  transform: scale(0.95);
-  transition: opacity 120ms ease-out, transform 120ms ease-out;
+  transition: opacity var(--motion-enter-sm), transform var(--motion-enter-sm);
 }
 
 /* Position variants (anchored to .tip-wrap) */
@@ -126,9 +128,9 @@
 
 /* Horizontal centering for top/bottom; vertical for left/right. */
 .tip-top .tip-bubble,
-.tip-bottom .tip-bubble { transform: translateX(-50%) scale(0.95); }
+.tip-bottom .tip-bubble { transform: translateX(-50%); }
 .tip-left .tip-bubble,
-.tip-right .tip-bubble  { transform: translateY(-50%) scale(0.95); }
+.tip-right .tip-bubble  { transform: translateY(-50%); }
 
 /* Show on hover or keyboard focus (accessible). */
 .tip-wrap:hover .tip-bubble,
@@ -143,14 +145,14 @@
 .tip-top:focus-within .tip-bubble,
 .tip-bottom:hover .tip-bubble,
 .tip-bottom:focus-visible .tip-bubble,
-.tip-bottom:focus-within .tip-bubble { transform: translateX(-50%) scale(1); }
+.tip-bottom:focus-within .tip-bubble { transform: translateX(-50%); }
 
 .tip-left:hover .tip-bubble,
 .tip-left:focus-visible .tip-bubble,
 .tip-left:focus-within .tip-bubble,
 .tip-right:hover .tip-bubble,
 .tip-right:focus-visible .tip-bubble,
-.tip-right:focus-within .tip-bubble { transform: translateY(-50%) scale(1); }
+.tip-right:focus-within .tip-bubble { transform: translateY(-50%); }
 
 /* ------------------------------------------------------------------
  * 4. AVATAR FALLBACK — BoomiAvatar error state (monogram disc).
@@ -164,7 +166,7 @@
   background: var(--surface-2);
   color: var(--text);
   font-family: var(--font-display, system-ui, sans-serif);
-  font-weight: 700;
+  font-weight: 600;
   user-select: none;
 }
 
@@ -229,17 +231,17 @@
 }
 
 [data-theme="light"] ::selection {
-  background: var(--accent);
-  color: var(--surface);
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
 }
 
 [data-theme="light"] ::-moz-selection {
-  background: var(--accent);
-  color: var(--surface);
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
 }
 
 [data-theme="light"] .tip-bubble {
-  color: var(--surface);
+  color: var(--text);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--text) 25%, transparent);
 }
 

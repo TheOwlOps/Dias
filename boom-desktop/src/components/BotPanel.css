@@ -10,7 +10,7 @@
   border-left: 1px solid var(--border);
   background: var(--bg);
   overflow-y: auto;
-  animation: botpanel-slide-in 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: botpanel-slide-in var(--motion-panel);
 }
 
 @keyframes botpanel-slide-in {
@@ -29,13 +29,13 @@
 .botpanel-tabs,
 .botpanel-tabbody,
 .botpanel-footer {
-  animation: botpanel-fade-up 400ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: botpanel-fade-up var(--motion-enter) backwards;
 }
 
-.botpanel-hero { animation-delay: 60ms; }
-.botpanel-tabs { animation-delay: 120ms; }
-.botpanel-tabbody { animation-delay: 180ms; }
-.botpanel-footer { animation-delay: 300ms; }
+.botpanel-hero { animation-delay: 40ms; }
+.botpanel-tabs { animation-delay: 80ms; }
+.botpanel-tabbody { animation-delay: 120ms; }
+.botpanel-footer { animation-delay: 160ms; }
 
 @keyframes botpanel-fade-up {
   from {
@@ -48,24 +48,16 @@
   }
 }
 
-/* Chips hover — soft lift. */
+/* Chips: background-only hover (no lift — DO-NOT). */
 .botpanel-chip {
-  transition: transform 150ms ease, background-color 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.botpanel-chip:hover {
-  transform: translateY(-1px);
-}
-
-/* Edit mode inputs — smooth focus ring. */
+/* Edit mode inputs — border carries focus (the global :focus-visible
+   ring also applies); no per-component shadow rings (P1.4). */
 .botpanel-input,
 .botpanel-textarea {
-  transition: border-color 150ms ease, box-shadow 150ms ease;
-}
-
-.botpanel-input:focus,
-.botpanel-textarea:focus {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 12%, transparent);
+  transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* Grok-style top bar: just the share + close icons, top-right. */
@@ -85,13 +77,12 @@
   border: none;
   border-radius: var(--radius-control, 10px);
   background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  color: var(--icon-inactive);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-close:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
   color: var(--text);
 }
 
@@ -108,8 +99,10 @@
 
 .botpanel-name {
   margin: 4px 0 0;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: var(--text-heading-size);
+  line-height: var(--text-heading-lh);
+  letter-spacing: var(--text-heading-ls);
+  font-weight: 600;
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -118,8 +111,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
 }
 
 .botpanel-status-dot {
@@ -135,16 +128,15 @@
 
 .botpanel-status.online .botpanel-status-dot {
   background: var(--accent);
-  box-shadow: 0 0 6px var(--accent);
 }
 
 /* The label line under the name — small and muted; in the Grok
    sample an unlabelled bot shows a faint "Add a label" there. */
 .botpanel-label {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-2);
   overflow-wrap: anywhere;
 }
 
@@ -161,14 +153,13 @@
 
 .botpanel-tab {
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-2);
   background: transparent;
   border: none;
   border-radius: var(--radius-pill);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-tab:hover {
@@ -176,7 +167,7 @@
 }
 
 .botpanel-tab.is-active {
-  background: var(--surface-2);
+  background: var(--fill-active);
   color: var(--text);
 }
 
@@ -195,9 +186,9 @@
   align-items: center;
   gap: 7px;
   margin: 0 0 10px;
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .botpanel-chips {
@@ -209,7 +200,7 @@
 .botpanel-chip {
   display: inline-block;
   padding: 4px 11px;
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text);
   background: var(--surface-2);
@@ -223,16 +214,16 @@
 
 .botpanel-note {
   margin: 0;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
   font-style: italic;
 }
 
 .botpanel-prompt {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
   line-height: 1.65;
-  color: var(--muted);
+  color: var(--text-2);
   max-height: 200px;
   overflow-y: auto;
   white-space: pre-wrap;
@@ -251,18 +242,17 @@
   gap: 8px;
   width: 100%;
   padding: 9px 12px;
-  font-size: 13.5px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-control, 10px);
-  cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-edit-btn:hover {
-  background: var(--surface-3, var(--surface-2));
+  background: var(--surface-3);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -272,9 +262,6 @@
   .botpanel-tabbody,
   .botpanel-footer {
     animation: none;
-  }
-  .botpanel-chip:hover {
-    transform: none;
   }
 }
 
@@ -289,7 +276,7 @@
 .botpanel-input,
 .botpanel-textarea {
   width: 100%;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-control, 10px);
   background: var(--surface-2);
   color: var(--text);
@@ -312,12 +299,11 @@
 
 .botpanel-input:focus,
 .botpanel-textarea:focus {
-  outline: none;
   border-color: var(--text);
 }
 
 .botpanel-error {
-  color: #e5484d;
+  color: var(--danger);
   font-size: 12px;
   padding: 0 2px;
 }
@@ -363,12 +349,11 @@
   border: 1px solid var(--border, #333);
   background: transparent;
   color: inherit;
-  cursor: pointer;
   white-space: nowrap;
 }
 .botpanel-grant-revoke:hover {
-  border-color: #dc2626;
-  color: #f87171;
+  border-color: var(--danger);
+  color: var(--danger);
 }
 /* Grok clone fix: the panel is narrow — stack the grant form so the
    button never clips past the card's right edge. */
@@ -401,7 +386,7 @@
   aspect-ratio: 16 / 10;
   padding: 12px;
   text-align: center;
-  color: var(--muted);
+  color: var(--text-2);
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -457,8 +442,7 @@
   background: var(--accent, #0f0f0f);
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
-  cursor: pointer;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity var(--motion-feedback), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-pill-btn:hover {
@@ -479,14 +463,13 @@
   font-weight: 600;
   color: var(--text);
   background: transparent;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill);
-  cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-ghost-btn:hover {
-  background: var(--surface-2);
+  background: var(--fill-hover);
 }
 
 .botpanel-ghost-btn:disabled {
@@ -514,11 +497,11 @@
   height: 8px;
   margin-top: 5px;
   border-radius: 50%;
-  background: #b5b5b0;
+  background: var(--text-3);
 }
 
 .botpanel-routine-dot.is-on {
-  background: #22c55e;
+  background: var(--success);
 }
 
 .botpanel-routine-main {
@@ -528,7 +511,7 @@
 
 .botpanel-routine-name {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--text);
   display: -webkit-box;
@@ -539,8 +522,8 @@
 
 .botpanel-routine-prompt {
   margin: 2px 0 0;
-  font-size: 12.5px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -549,8 +532,8 @@
 
 .botpanel-routine-meta {
   margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
 }
 
 .botpanel-run-chip {
@@ -558,7 +541,7 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--link, #2f7cf6);
-  background: color-mix(in srgb, #2f7cf6 16%, transparent);
+  background: color-mix(in srgb, var(--link, #2f7cf6) 16%, transparent);
   border-radius: 999px;
   padding: 2px 8px;
   white-space: nowrap;
@@ -571,7 +554,7 @@
   gap: 10px;
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-soft);
 }
 
 .botpanel-field {
@@ -581,25 +564,25 @@
 }
 
 .botpanel-field-label {
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .botpanel-field-hint {
-  font-size: 11.5px;
-  color: var(--muted);
+  font-size: var(--text-micro-size);
+  color: var(--text-3);
 }
 
 .botpanel-routine-input,
 .botpanel-routine-textarea {
   width: 100%;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-control, 10px);
   background: var(--surface-2);
   color: var(--text);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--text-caption-size);
   padding: 8px 10px;
 }
 
@@ -610,9 +593,7 @@
 
 .botpanel-routine-input:focus,
 .botpanel-routine-textarea:focus {
-  outline: none;
   border-color: var(--text);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 .botpanel-routine-time {
@@ -634,12 +615,11 @@
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-preset-chip:hover {
-  background: var(--surface-3, var(--surface-2));
+  background: var(--surface-3);
 }
 
 .botpanel-preset-chip.is-active {
@@ -655,7 +635,7 @@
 
 .botpanel-form-error {
   margin: 0;
-  color: #e5484d;
+  color: var(--danger);
   font-size: 12.5px;
 }
 
@@ -675,10 +655,10 @@
   justify-content: center;
   gap: 6px;
   margin: 10px 0 0;
-  font-size: 12px;
-  color: var(--muted);
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
 }
 
 .botpanel-routine-created svg {
-  color: #22c55e;
+  color: var(--success);
 }
