@@ -571,6 +571,12 @@ pub enum ChannelAction {
     AccountLogout,
     #[serde(rename = "account.status")]
     AccountStatus,
+    /// P2 risk gate (whatsapp-personal): the core conveys the
+    /// owner's stored risk acknowledgement to the bridge. Sent ONCE
+    /// per bridge instance after hello succeeds, and only when the
+    /// stored channel carries `risk_acknowledged: true`.
+    #[serde(rename = "account.ack_risk")]
+    AccountAckRisk { acknowledged: bool },
 }
 
 impl ChannelAction {
@@ -590,6 +596,7 @@ impl ChannelAction {
             ChannelAction::HistoryList { .. } => "history.list",
             ChannelAction::AccountLogout => "account.logout",
             ChannelAction::AccountStatus => "account.status",
+            ChannelAction::AccountAckRisk { .. } => "account.ack_risk",
         }
     }
 }
@@ -1431,6 +1438,97 @@ impl ChannelManifest {
             .map(|s| s.to_string())
             .collect(),
             pacing: None,
+        }
+    }
+
+    /// The builtin manifest for the WhatsApp Personal bridge (P2) —
+    /// mirrors [`ChannelManifest::builtin_zalo_personal`], built
+    /// from [`whatsapp_personal_capabilities`]; the bridge ships the
+    /// same declaration as `channels/whatsapp-node/bridge.json` and
+    /// the two are pinned equal on capabilities by a drift-guard
+    /// test in `server::bridges`. BBP protocol 1, loopback HTTP on
+    /// port 17891, per-boot token secret, QR + pairing-code login,
+    /// pacing from the §5.2 personal row (ban-risk constraint).
+    pub fn builtin_whatsapp_personal() -> Self {
+        let pacing = PacingPolicy {
+            min_interval_ms: 1200,
+            jitter_ms: 800,
+            daily_soft_cap: Some(250),
+        };
+        Self {
+            manifest_version: 1,
+            id: "whatsapp-personal".to_string(),
+            display_name: "WhatsApp Personal".to_string(),
+            kind: ManifestKind::Bridge,
+            version: "0.1.0".to_string(),
+            protocol_versions: vec![1],
+            world: ChannelWorld::Personal,
+            unofficial: true,
+            runtime: ManifestRuntime {
+                kind: "sea-binary".to_string(),
+                asset: Some("whatsapp-node-bridge".to_string()),
+                entry: None,
+            },
+            transport: ManifestTransport {
+                transport_type: "http".to_string(),
+                bind: Some("127.0.0.1".to_string()),
+                default_port: Some(17891),
+            },
+            state_dir: "whatsapp_personal".to_string(),
+            config_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            secrets: vec![ManifestSecret {
+                key: "bridge_token".to_string(),
+                storage: "per-boot".to_string(),
+                required: true,
+            }],
+            capabilities: whatsapp_personal_capabilities(),
+            login_flows: vec![
+                LoginFlow {
+                    id: "qr".to_string(),
+                    label_i18n: "loginFlow.qrTitle".to_string(),
+                    steps: vec!["display_and_wait:qr_png".to_string()],
+                },
+                LoginFlow {
+                    id: "pairing".to_string(),
+                    label_i18n: "loginFlow.pairingTitle".to_string(),
+                    steps: vec![
+                        "user_input:phone".to_string(),
+                        "display_and_wait:code".to_string(),
+                    ],
+                },
+            ],
+            actions: [
+                "message.send",
+                "message.edit",
+                "message.react",
+                "message.delete",
+                "typing.start",
+                "conversation.get",
+                "conversation.members",
+                "user.get",
+                "account.status",
+                "account.logout",
+                "account.login.start",
+                "account.ack_risk",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            events: [
+                "message.created",
+                "message.deleted",
+                "reaction.added",
+                "typing",
+                "receipt.delivered",
+                "receipt.read",
+                "login.state_changed",
+                "meta.heartbeat",
+                "meta.error",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            pacing: Some(pacing),
         }
     }
 }
