@@ -1699,7 +1699,8 @@ fn w2_01_parallel_gate_same_id_exactly_one_proceed() {
         }
         let proceeds = handles
             .into_iter()
-            .filter(|h| h.join().expect("gate thread"))
+            .map(|h| h.join().expect("gate thread"))
+            .filter(|proceeded| *proceeded)
             .count();
         assert_eq!(proceeds, 1, "iteration {iter}: exactly one gate may proceed");
         assert_eq!(

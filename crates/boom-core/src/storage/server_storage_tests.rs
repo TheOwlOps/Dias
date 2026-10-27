@@ -934,7 +934,7 @@ fn w2_format_compat_literal_prefix_blobs_load_unchanged() {
         .expect("create fixture row");
     kv.set(
         &format!("bots.meta.{bot_id}"),
-        r#"{"description":"fixture desc","avatar_emoji":"🦉","avatar_variant":"oval","avatar_color":"#22c55e","allowed_tools":["shell_run"],"denied_tools":["danger"],"channel_bindings":["telegram"],"skill_names":["research"],"provider_id":"prov-1","model":"model-1","created_at":"2026-01-01T00:00:00","updated_at":"2026-01-02T00:00:00"}"#,
+        r##"{"description":"fixture desc","avatar_emoji":"🦉","avatar_variant":"oval","avatar_color":"#22c55e","allowed_tools":["shell_run"],"denied_tools":["danger"],"channel_bindings":["telegram"],"skill_names":["research"],"provider_id":"prov-1","model":"model-1","created_at":"2026-01-01T00:00:00","updated_at":"2026-01-02T00:00:00"}"##,
     )
     .expect("write fixture meta");
     let bot = s.get_bot(bot_id).expect("fixture bot loads");
