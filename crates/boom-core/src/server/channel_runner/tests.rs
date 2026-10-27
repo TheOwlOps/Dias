@@ -1354,3 +1354,282 @@ async fn zalo_personal_self_event_is_never_answered() {
         "self events must not run a turn"
     );
 }
+
+// ---------------------------------------------------------------------------
+// BBP bridge ingestion (P2): whatsapp-personal end-to-end through
+// the runner — same channel-agnostic Bridge path as Zalo, plus the
+// risk-ack gate's runner-visible consequence: with no handle
+// registered (the supervisor withholds it until the stored channel
+// carries binding + risk acknowledgement), nothing is ingested.
+// ---------------------------------------------------------------------------
+
+/// A fake BBP bridge for whatsapp-personal: hello, a cursor-aware
+/// drain yielding ONE `message.created` envelope, and an actions
+/// endpoint recording every raw request.
+fn fake_whatsapp_bridge(self_event: bool) -> FakeBridge {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake bridge");
+    let addr = listener.local_addr().expect("fake bridge addr");
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = actions.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut sock) = stream else { continue };
+            let recorded = recorded.clone();
+            std::thread::spawn(move || {
+                let mut req: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&req[..header_end]).into_owned();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req.len() < header_end + content_len {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let request_line = text.lines().next().unwrap_or("").to_string();
+                let body = if request_line.starts_with("GET /bbp/v1/hello") {
+                    serde_json::json!({
+                        "bridge_id": "whatsapp-personal",
+                        "bridge_version": "0.1.0",
+                        "protocol_versions": [1],
+                        "instance_id": "inst-fake-wa",
+                        "manifest_version": 1,
+                        "login_state": "connected",
+                        "capabilities_hash": "abc123",
+                    })
+                    .to_string()
+                } else if request_line.starts_with("GET /bbp/v1/events/drain") {
+                    if request_line.contains("after=ev-1") {
+                        "[]".to_string()
+                    } else {
+                        let address = serde_json::json!({
+                            "channel_id": "whatsapp-personal",
+                            "account_id": "default",
+                            "conversation_id": "peer-1",
+                            "conversation_kind": "direct",
+                        });
+                        let author = serde_json::json!({
+                            "platform_user_id": "peer-1",
+                            "display_name": "Peer One",
+                        });
+                        serde_json::json!([{
+                            "protocol": "bbp",
+                            "version": 1,
+                            "type": "event",
+                            "event_id": "ev-1",
+                            "ts": "2026-10-28T00:00:00Z",
+                            "channel_id": "whatsapp-personal",
+                            "account_id": "default",
+                            "kind": "message.created",
+                            "address": address,
+                            "actor": author,
+                            "message": {
+                                "message_id": "wm-1",
+                                "address": address,
+                                "author": author,
+                                "content": [{ "type": "text", "text": "hello whatsapp bot" }],
+                                "ts": "2026-10-28T00:00:00Z",
+                            },
+                            "data": { "self": self_event },
+                        }])
+                        .to_string()
+                    }
+                } else if request_line.starts_with("POST /bbp/v1/actions") {
+                    recorded.lock().unwrap().push(text.clone());
+                    let payload = text.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(payload).unwrap_or(serde_json::json!({}));
+                    let action_id = parsed["action_id"].as_str().unwrap_or("").to_string();
+                    serde_json::json!({
+                        "status": "ok",
+                        "retcode": 0,
+                        "data": { "message_id": "wm-out" },
+                        "echo": action_id,
+                    })
+                    .to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            });
+        }
+    });
+    FakeBridge {
+        url: format!("http://{addr}"),
+        actions,
+    }
+}
+
+/// WhatsApp counterpart of `zalo_bridge_state`: the stored channel
+/// carries the bot binding AND the risk acknowledgement (the gate
+/// inputs), and — when `register_handle` — the bridge handle the
+/// supervisor would have registered after hello + ack conveyance.
+fn whatsapp_bridge_state(
+    dir: &std::path::Path,
+    bridge_url: &str,
+    prompts: Arc<Mutex<Vec<String>>>,
+    register_handle: bool,
+) -> AppState {
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let channels_dir = dir.join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("whatsapp-personal.json"),
+        serde_json::json!({
+            "token": "whatsapp-personal-configured",
+            "connected_at": "2026-10-28T00:00:00",
+            "bot_id": bot.id,
+            "auto_reply": true,
+            "risk_acknowledged": true,
+            "risk_acknowledged_at": "2026-10-28T00:00:00",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.to_path_buf());
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from bot".to_string(),
+        prompts,
+    });
+    let mut state = make_state(Arc::new(registry), storage, harness);
+    if register_handle {
+        let adapters = AdapterRegistry::new();
+        adapters.register_bridge(
+            "whatsapp-personal",
+            Arc::new(BridgeClient::new(
+                "whatsapp-personal",
+                bridge_url,
+                Some("fake-token".to_string()),
+                ChannelManifest::builtin_whatsapp_personal(),
+            )),
+        );
+        state.channel_adapters = Arc::new(adapters);
+    }
+    state
+}
+
+#[tokio::test]
+async fn whatsapp_personal_auto_reply_end_to_end_via_run_cycle() {
+    let bridge = fake_whatsapp_bridge(false);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = whatsapp_bridge_state(dir.path(), &bridge.url, prompts.clone(), true);
+
+    let binding = state
+        .channels
+        .auto_reply_binding("whatsapp-personal")
+        .expect("whatsapp-personal binding present");
+    let _ = binding;
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..50 {
+        run_cycle(&state, &book, &sem).await;
+        if !bridge.actions.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let actions = bridge.actions.lock().unwrap();
+    assert_eq!(actions.len(), 1, "recorded actions: {actions:?}");
+    let body = actions[0].split("\r\n\r\n").nth(1).expect("action body");
+    let sent: serde_json::Value = serde_json::from_str(body).expect("action body is json");
+    assert_eq!(sent["action"], "message.send");
+    assert_eq!(sent["address"]["conversation_id"], "peer-1");
+    assert_eq!(sent["address"]["channel_id"], "whatsapp-personal");
+    assert_eq!(
+        sent["params"]["content"][0],
+        serde_json::json!({ "type": "text", "text": "pong from bot" })
+    );
+    drop(actions);
+
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("hello whatsapp bot"),
+        "prompt: {}",
+        prompts[0]
+    );
+}
+
+#[tokio::test]
+async fn whatsapp_personal_self_event_is_never_answered() {
+    // data.self == true (the account owner's own send, echoed by
+    // the bridge, e.g. a fromMe message): never answered.
+    let bridge = fake_whatsapp_bridge(true);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = whatsapp_bridge_state(dir.path(), &bridge.url, prompts.clone(), true);
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..12 {
+        run_cycle(&state, &book, &sem).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    assert!(
+        bridge.actions.lock().unwrap().is_empty(),
+        "self events must produce no action call: {:?}",
+        bridge.actions.lock().unwrap()
+    );
+    assert!(
+        prompts.lock().unwrap().is_empty(),
+        "self events must not run a turn"
+    );
+}
+
+#[tokio::test]
+async fn whatsapp_personal_without_handle_ingests_nothing() {
+    // The risk-ack gate's runner-visible consequence: the
+    // supervisor registers NO handle while the ack is missing, so
+    // the runner has no bridge to drain — the channel is inert even
+    // though a bridge process answers and a binding exists.
+    let bridge = fake_whatsapp_bridge(false);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = whatsapp_bridge_state(dir.path(), &bridge.url, prompts.clone(), false);
+    assert!(
+        state.channel_adapters.adapter("whatsapp-personal").is_none(),
+        "precondition: no handle registered"
+    );
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..6 {
+        run_cycle(&state, &book, &sem).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    assert!(bridge.actions.lock().unwrap().is_empty());
+    assert!(prompts.lock().unwrap().is_empty());
+}

@@ -1105,3 +1105,90 @@ async fn oauth_callback_full_flow_connects_page() {
     assert!(reqs[0].contains("GET /oauth/access_token"), "req: {}", reqs[0]);
     assert!(reqs[1].contains("GET /me/accounts"), "req: {}", reqs[1]);
 }
+// -- StoredChannel risk-ack fields (BBP P2, additive) -------------------
+
+#[test]
+fn stored_channel_risk_fields_legacy_round_trip_byte_stable() {
+    // A legacy file without the risk fields parses with the ack
+    // unset, and re-serializing must NOT grow the new keys — the
+    // same byte-stability rule as account_id/secrets.
+    let legacy = r#"{"token":"123456:TESTTOKEN","bot_username":"mybot","connected_at":"2026-10-17T10:00:00"}"#;
+    let ch: StoredChannel = serde_json::from_str(legacy).expect("legacy JSON parses");
+    assert!(!ch.risk_acknowledged);
+    assert_eq!(ch.risk_acknowledged_at, None);
+    let out = serde_json::to_string(&ch).expect("serialize");
+    assert!(!out.contains("risk_acknowledged"), "serialized: {out}");
+}
+
+#[test]
+fn stored_channel_risk_fields_round_trip_when_set() {
+    let text = r#"{"token":"t","connected_at":"2026-10-28T00:00:00","risk_acknowledged":true,"risk_acknowledged_at":"2026-10-28T01:02:03"}"#;
+    let ch: StoredChannel = serde_json::from_str(text).expect("parses");
+    assert!(ch.risk_acknowledged);
+    assert_eq!(ch.risk_acknowledged_at.as_deref(), Some("2026-10-28T01:02:03"));
+    let out = serde_json::to_string(&ch).expect("serialize");
+    let back: StoredChannel = serde_json::from_str(&out).expect("round trip");
+    assert!(back.risk_acknowledged);
+    assert_eq!(back.risk_acknowledged_at.as_deref(), Some("2026-10-28T01:02:03"));
+}
+
+#[test]
+fn registry_risk_ack_whatsapp_creates_persists_and_revokes() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    // Nothing stored yet.
+    assert!(!reg.risk_ack("whatsapp-personal").acknowledged);
+    // The ack is step 1 of the whatsapp connect flow: it creates
+    // the config file before any credential exists.
+    let ack = reg
+        .set_risk_ack("whatsapp-personal", true)
+        .expect("ack whatsapp-personal");
+    assert!(ack.acknowledged);
+    assert!(ack.acknowledged_at.is_some());
+    assert!(reg.risk_ack("whatsapp-personal").acknowledged);
+    let value = read_channel_json(&dir, "whatsapp-personal");
+    assert_eq!(value["risk_acknowledged"], true);
+    assert!(value["risk_acknowledged_at"].is_string());
+    // The created file resolves through the token-gated loaders
+    // (placeholder token), so binding + supervisor gates can see it.
+    assert!(reg.binding("whatsapp-personal").bot_id.is_none());
+    // Revoking removes the keys entirely (legacy shape restored).
+    let ack = reg
+        .set_risk_ack("whatsapp-personal", false)
+        .expect("revoke");
+    assert!(!ack.acknowledged);
+    assert_eq!(ack.acknowledged_at, None);
+    assert!(!reg.risk_ack("whatsapp-personal").acknowledged);
+    let value = read_channel_json(&dir, "whatsapp-personal");
+    assert!(value.get("risk_acknowledged").is_none(), "file: {value}");
+    assert!(value.get("risk_acknowledged_at").is_none(), "file: {value}");
+}
+
+#[test]
+fn registry_risk_ack_unknown_channel_is_404_and_unconnected_is_400() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    // Same convention as set_binding: unknown id → 404.
+    let err = reg.set_risk_ack("no-such-channel", true).unwrap_err();
+    assert_eq!(err.status, 404);
+    // A known legacy channel with no connection: connect first.
+    let err = reg.set_risk_ack("telegram", true).unwrap_err();
+    assert_eq!(err.status, 400);
+}
+
+#[test]
+fn registry_risk_ack_preserves_existing_config_fields() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    write_channel_file(
+        &dir,
+        "telegram",
+        r#"{"token":"123456:TESTTOKEN","bot_username":"mybot","connected_at":"2026-10-17T10:00:00","bot_id":"bot-1","auto_reply":true}"#,
+    );
+    reg.set_risk_ack("telegram", true).expect("ack telegram");
+    // Raw-JSON merge: only the risk keys were touched.
+    let value = read_channel_json(&dir, "telegram");
+    assert_eq!(value["token"], "123456:TESTTOKEN");
+    assert_eq!(value["bot_username"], "mybot");
+    assert_eq!(value["bot_id"], "bot-1");
+    assert_eq!(value["auto_reply"], true);
+    assert_eq!(value["risk_acknowledged"], true);
+    assert!(reg.risk_ack("telegram").acknowledged);
+}

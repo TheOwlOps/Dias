@@ -673,7 +673,7 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // the supervisor adopts the bridge the launcher (or anyone)
     // spawned via its endpoint file, and only spawns one itself when
     // nothing external provides it.
-    let _bridge_supervisor = crate::server::bridges::ZaloSupervisor::spawn(state.clone());
+    let _bridge_supervisors = crate::server::bridges::spawn_supervisors(state.clone());
     let app = router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -782,7 +782,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     let _runner = crate::server::channel_runner::spawn(state.clone());
     // BBP bridge supervisor (§9) — same gating and Amendment A note
     // as in `serve_on_port`: additive beside the Tauri launcher.
-    let _bridge_supervisor = crate::server::bridges::ZaloSupervisor::spawn(state.clone());
+    let _bridge_supervisors = crate::server::bridges::spawn_supervisors(state.clone());
     let app = router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)

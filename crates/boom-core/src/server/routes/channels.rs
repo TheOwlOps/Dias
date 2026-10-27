@@ -1415,3 +1415,122 @@ mod tests {
         assert!(dbg.contains("<redacted>"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Risk-ack route tests (BBP P2)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod risk_ack_route_tests {
+    use super::*;
+    use crate::server::{
+        channels::{adapter::AdapterRegistry, FileChannelRegistry},
+        defaults::{
+            EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, StaticProviderRegistry,
+        },
+        state::TurnLocks,
+    };
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+        time::Instant,
+    };
+
+    fn make_state(boom_home: &std::path::Path) -> AppState {
+        AppState {
+            harness: Arc::new(NoHarness),
+            tools: Arc::new(EmptyToolRegistry),
+            providers: Arc::new(StaticProviderRegistry::default()),
+            storage: Arc::new(MemoryStorage::new()),
+            updater: Arc::new(GithubUpdater::new("test")),
+            channels: Arc::new(FileChannelRegistry::with_base_dir(boom_home.to_path_buf())),
+            channel_adapters: Arc::new(AdapterRegistry::new()),
+            version: "test".to_string(),
+            start: Instant::now(),
+            skills_dir: None,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            turn: Arc::new(TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance".to_string(),
+            mcp: boom_mcp::McpManager::new(),
+        }
+    }
+
+    fn body(value: Value) -> JsonBody {
+        match value {
+            Value::Object(map) => JsonBody(map),
+            _ => panic!("body must be an object"),
+        }
+    }
+
+    #[tokio::test]
+    async fn risk_ack_route_persists_and_row_reflects_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+
+        let resp = set_channel_risk_ack(
+            State(state.clone()),
+            Path("whatsapp-personal".to_string()),
+            body(json!({ "acknowledged": true })),
+        )
+        .await
+        .expect("risk-ack succeeds for whatsapp-personal");
+        let row = resp.0;
+        assert_eq!(row["ok"], true);
+        assert_eq!(row["id"], "whatsapp-personal");
+        assert_eq!(row["name"], "WhatsApp Personal");
+        assert_eq!(row["risk_acknowledged"], true);
+        assert!(row["risk_acknowledged_at"].is_string());
+        assert_eq!(row["supported"], true);
+        // The registry (and its on-disk file) reflect the ack.
+        assert!(state.channels.risk_ack("whatsapp-personal").acknowledged);
+        assert!(
+            dir.path()
+                .join("channels")
+                .join("whatsapp-personal.json")
+                .is_file(),
+            "ack created the channel config file"
+        );
+
+        // Revoking flips the row back.
+        let resp = set_channel_risk_ack(
+            State(state.clone()),
+            Path("whatsapp-personal".to_string()),
+            body(json!({ "acknowledged": false })),
+        )
+        .await
+        .expect("revoke succeeds");
+        assert_eq!(resp.0["risk_acknowledged"], false);
+        assert!(!state.channels.risk_ack("whatsapp-personal").acknowledged);
+    }
+
+    #[tokio::test]
+    async fn risk_ack_route_unknown_channel_is_404() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+        let err = set_channel_risk_ack(
+            State(state),
+            Path("no-such-channel".to_string()),
+            body(json!({ "acknowledged": true })),
+        )
+        .await
+        .expect_err("unknown channel must fail");
+        // The same 404 the binding route gives for an unknown id.
+        assert_eq!(err.status.as_u16(), 404);
+    }
+
+    #[tokio::test]
+    async fn risk_ack_route_rejects_non_boolean_acknowledged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+        let err = set_channel_risk_ack(
+            State(state),
+            Path("whatsapp-personal".to_string()),
+            body(json!({ "acknowledged": "yes" })),
+        )
+        .await
+        .expect_err("non-boolean must fail");
+        assert_eq!(err.status.as_u16(), 400);
+    }
+}
