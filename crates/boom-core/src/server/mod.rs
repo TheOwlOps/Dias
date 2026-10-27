@@ -468,6 +468,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/mcp/servers/{name}/refresh",
             post(mcp::refresh_mcp_server),
         )
+        .route(
+            "/api/mcp/servers/{name}/log",
+            get(mcp::get_mcp_server_log),
+        )
         .route("/api/mcp/boom-server", get(mcp::boom_server))
         .route(
             "/api/mcp/facebook-personal-server",

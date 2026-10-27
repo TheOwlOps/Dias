@@ -14,6 +14,9 @@
 //! `DELETE /api/mcp/servers/{name}` → `{ok: true}`.
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
+//! `GET /api/mcp/servers/{name}/log` → `{name, log}` — the server's
+//! streamed `notifications/message` lines (HTTP transport only; 404
+//! when the server has no live stream log).
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -194,6 +197,25 @@ pub async fn refresh_mcp_server(
         }
     };
     Ok(Json(json!({ "ok": true, "tool_count": tool_count })))
+}
+
+/// `GET /api/mcp/servers/{name}/log` — the server's streamed
+/// `notifications/message` log lines (oldest first). Only HTTP
+/// servers with a live server-initiated stream have a log; anything
+/// else is a 404.
+pub async fn get_mcp_server_log(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let log = state
+        .mcp
+        .server_log(&name)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("mcp server log not available: '{name}'")))?;
+    Ok(Json(json!({ "name": name, "log": log })))
 }
 
 

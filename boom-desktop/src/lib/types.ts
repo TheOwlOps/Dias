@@ -91,6 +91,12 @@ export interface McpServerStatus {
   running: boolean;
   tool_count: number;
   error: string | null;
+  /** Whether the server-initiated SSE stream is connected (http only). */
+  stream_connected: boolean;
+  /** A tools/list_changed notification arrived since the last refresh. */
+  tools_dirty: boolean;
+  /** Recent streamed log lines from the server (oldest first). */
+  recent_log: string[];
 }
 
 /** Writable MCP server config for `PUT /api/mcp/servers`. */

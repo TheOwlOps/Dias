@@ -578,6 +578,9 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     running: v.running === true,
     tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,
     error: typeof v.error === 'string' ? v.error : null,
+    stream_connected: v.stream_connected === true,
+    tools_dirty: v.tools_dirty === true,
+    recent_log: isStringArray(v.recent_log) ? v.recent_log : [],
   };
 }
 
@@ -650,6 +653,14 @@ export function refreshMcpServer(name: string): Promise<number> {
   return sendJson('POST', `/api/mcp/servers/${encodeURIComponent(name)}/refresh`, (v) => {
     if (!isRecord(v) || typeof v.tool_count !== 'number') throw new Error('malformed response: mcp refresh');
     return v.tool_count;
+  });
+}
+
+/** Streamed log lines for one MCP server (http transport; rejects on 404). */
+export function getMcpServerLog(name: string): Promise<string[]> {
+  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/log`, (v) => {
+    if (!isRecord(v) || !isStringArray(v.log)) throw new Error('malformed response: mcp server log');
+    return v.log;
   });
 }
 
