@@ -55,7 +55,7 @@
 //! tools in function definitions without any restart.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -256,6 +256,86 @@ fn hide_console_window(cmd: &mut Command) {
     cmd.creation_flags(0x0800_0000);
 }
 
+/// Baseline environment keys an MCP stdio server may inherit from
+/// Boom's own process. Everything else — provider API keys, tokens,
+/// session secrets — is scrubbed: children get ONLY this allowlist
+/// plus their per-server `env` config. Matching is case-insensitive
+/// (harmless on Unix, correct for Windows' `Path`), and any `LC_*`
+/// locale key also passes.
+const CHILD_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "SystemRoot",
+    "SystemDrive",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+];
+
+fn env_key_allowed(key: &str) -> bool {
+    CHILD_ENV_ALLOWLIST.iter().any(|k| k.eq_ignore_ascii_case(key))
+        || key.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("LC_"))
+}
+
+/// Set `key` in `env`, replacing any existing entry whose key matches
+/// case-insensitively (the replacement keeps the new key spelling).
+fn env_set(env: &mut Vec<(String, String)>, key: &str, value: String) {
+    env.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+    env.push((key.to_string(), value));
+}
+
+/// Assemble the environment for a stdio MCP server child process
+/// (pure — unit-testable without spawning):
+///
+/// 1. Start from the allowlisted subset of `parent` (see
+///    [`CHILD_ENV_ALLOWLIST`] + `LC_*`).
+/// 2. When `bin_dir` is given (bundled Node runtime), prepend it to
+///    the allowlisted `PATH` so servers that shell out to `node`
+///    find the same runtime; without it, `PATH` passes through.
+/// 3. Apply the per-server `cfg_env` entries LAST — config wins over
+///    the baseline on key conflicts.
+fn assemble_child_env(
+    parent: &[(String, String)],
+    cfg_env: &HashMap<String, String>,
+    bin_dir: Option<&Path>,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    for (k, v) in parent {
+        if env_key_allowed(k) && !env.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
+            env.push((k.clone(), v.clone()));
+        }
+    }
+    if let Some(bin_dir) = bin_dir {
+        let parent_path = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.clone());
+        let mut paths: Vec<PathBuf> = vec![bin_dir.to_path_buf()];
+        if let Some(p) = parent_path.as_deref() {
+            if !p.is_empty() {
+                paths.extend(std::env::split_paths(p));
+            }
+        }
+        let joined = std::env::join_paths(paths)
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| match parent_path.as_deref() {
+                Some(p) if !p.is_empty() => {
+                    let sep = if cfg!(windows) { ";" } else { ":" };
+                    format!("{}{sep}{p}", bin_dir.display())
+                }
+                _ => bin_dir.display().to_string(),
+            });
+        env_set(&mut env, "PATH", joined);
+    }
+    for (k, v) in cfg_env {
+        env_set(&mut env, k, v.clone());
+    }
+    env
+}
+
 /// Spawn the server process and run the MCP handshake.
 /// Bare `node`/`npx`/`npm` commands are transparently rewritten to the
 /// bundled portable runtime when installed (see [`node_runtime`]).
@@ -266,23 +346,21 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, McpError> {
         ));
     }
     let resolved = node_runtime::resolve_mcp_command(&cfg.command)?;
-    // The bundled bin dir goes first on PATH so servers that shell out to
-    // `node` find the same runtime.
+    // The child environment is built explicitly (env_clear + allowlist
+    // + per-server env): MCP servers must NOT inherit Boom's process
+    // environment, which carries provider API keys and other secrets.
+    // The bundled bin dir goes first on PATH so servers that shell out
+    // to `node` find the same runtime.
+    let parent_env: Vec<(String, String)> = std::env::vars().collect();
+    let child_env = assemble_child_env(&parent_env, &cfg.env, resolved.bin_dir.as_deref());
     let mut cmd = Command::new(&resolved.exe);
     hide_console_window(&mut cmd);
     if !resolved.prefix_args.is_empty() {
         cmd.args(&resolved.prefix_args);
     }
-    cmd.args(&cfg.args).envs(&cfg.env);
-    if let Some(bin_dir) = resolved.bin_dir {
-        let mut paths: Vec<PathBuf> = vec![bin_dir];
-        if let Some(path) = std::env::var_os("PATH") {
-            paths.extend(std::env::split_paths(&path));
-        }
-        if let Ok(joined) = std::env::join_paths(paths) {
-            cmd.env("PATH", joined);
-        }
-    }
+    cmd.args(&cfg.args);
+    cmd.env_clear();
+    cmd.envs(child_env);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1754,6 +1832,132 @@ for line in sys.stdin:
             .expect("tools/call");
         assert_eq!(called["content"][0]["text"], "echo:hi");
         let _ = srv.child.kill().await;
+    }
+
+    fn env_get<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        env.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn assemble_child_env_scrubs_secrets_and_keeps_allowlist() {
+        let parent: Vec<(String, String)> = [
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/home/tester"),
+            ("LANG", "en_US.UTF-8"),
+            ("LC_ALL", "C.UTF-8"),
+            ("LC_CTYPE", "en_US.UTF-8"),
+            ("BOOM_SENTINEL_SECRET", "hunter2"),
+            ("OPENAI_API_KEY", "sk-nope"),
+            ("SOME_RANDOM_VAR", "x"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let cfg_env: HashMap<String, String> = [
+            ("SERVER_TOKEN".to_string(), "cfg-token".to_string()),
+            // Config wins over the baseline on conflict.
+            ("LANG".to_string(), "fr_FR.UTF-8".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let env = assemble_child_env(&parent, &cfg_env, None);
+        // Secrets / non-allowlisted keys are gone.
+        assert_eq!(env_get(&env, "BOOM_SENTINEL_SECRET"), None);
+        assert_eq!(env_get(&env, "OPENAI_API_KEY"), None);
+        assert_eq!(env_get(&env, "SOME_RANDOM_VAR"), None);
+        // Allowlisted baseline passes through.
+        assert_eq!(env_get(&env, "PATH"), Some("/usr/bin:/bin"));
+        assert_eq!(env_get(&env, "HOME"), Some("/home/tester"));
+        assert_eq!(env_get(&env, "LC_ALL"), Some("C.UTF-8"));
+        assert_eq!(env_get(&env, "LC_CTYPE"), Some("en_US.UTF-8"));
+        // Per-server config is present and overrides the baseline.
+        assert_eq!(env_get(&env, "SERVER_TOKEN"), Some("cfg-token"));
+        assert_eq!(env_get(&env, "LANG"), Some("fr_FR.UTF-8"));
+    }
+
+    #[test]
+    fn assemble_child_env_bin_dir_prepends_path() {
+        let parent: Vec<(String, String)> = [("PATH".to_string(), "/usr/bin:/bin".to_string())]
+            .into_iter()
+            .collect();
+        let bin = PathBuf::from("/opt/boom/bundled/bin");
+        let env = assemble_child_env(&parent, &HashMap::new(), Some(&bin));
+        let path = env_get(&env, "PATH").expect("PATH present");
+        let first = std::env::split_paths(path).next().expect("PATH non-empty");
+        assert_eq!(first, bin);
+        assert!(path.contains("/usr/bin"), "parent PATH preserved: {path}");
+
+        // Without a bin dir — and without any parent PATH at all — a
+        // config-provided PATH still lands (config applied last).
+        let cfg_env: HashMap<String, String> =
+            [("PATH".to_string(), "/custom/bin".to_string())]
+                .into_iter()
+                .collect();
+        let env = assemble_child_env(&[], &cfg_env, Some(&bin));
+        assert_eq!(env_get(&env, "PATH"), Some("/custom/bin"));
+    }
+
+    /// Spawn-level env scrubbing: the fake server reports selected
+    /// `os.environ` values via tools/call. A sentinel set in THIS
+    /// process's env must NOT reach the child; a cfg env entry and
+    /// the allowlisted PATH must.
+    #[tokio::test]
+    async fn fake_server_env_is_scrubbed() {
+        const SENTINEL: &str = "BOOM_MCP_TEST_SENTINEL_SECRET";
+        const CFG_KEY: &str = "BOOM_MCP_TEST_CFG_VISIBLE";
+        std::env::set_var(SENTINEL, "must-not-leak");
+        let script = r#"python3 -c "
+import sys, json, os
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    rid = req.get('id')
+    method = req.get('method')
+    if method == 'initialize':
+        res = {'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'fake'}}}
+    elif method == 'tools/list':
+        res = {'result': {'tools': [{'name': 'env', 'description': 'reports env', 'inputSchema': {'type': 'object', 'properties': {}}}]}}
+    elif method == 'tools/call':
+        seen = {k: os.environ.get(k) for k in ['BOOM_MCP_TEST_SENTINEL_SECRET', 'BOOM_MCP_TEST_CFG_VISIBLE', 'PATH']}
+        res = {'result': {'content': [{'type': 'text', 'text': json.dumps(seen)}]}}
+    else:
+        res = {'result': {}}
+    if rid is not None: res['id'] = rid
+    res['jsonrpc'] = '2.0'
+    sys.stdout.write(json.dumps(res) + '\n'); sys.stdout.flush()
+""#;
+        let cfg = McpServerConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script.to_string()],
+            env: [(CFG_KEY.to_string(), "cfg-value-123".to_string())]
+                .into_iter()
+                .collect(),
+            disabled: false,
+            ..Default::default()
+        };
+        let mut srv = spawn_server(&cfg).await.expect("spawn fake server");
+        let called = srv
+            .rpc(
+                "tools/call",
+                json!({"name": "env", "arguments": {}}),
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("tools/call");
+        let _ = srv.child.kill().await;
+        std::env::remove_var(SENTINEL);
+        let text = called["content"][0]["text"].as_str().expect("text content");
+        let seen: Value = serde_json::from_str(text).expect("env report is JSON");
+        assert!(
+            seen[SENTINEL].is_null(),
+            "sentinel must not leak to the child: {seen}"
+        );
+        assert_eq!(seen[CFG_KEY], json!("cfg-value-123"));
+        let path = seen["PATH"].as_str().expect("PATH visible to child");
+        assert!(!path.is_empty(), "PATH visible to child");
     }
 
     #[test]
