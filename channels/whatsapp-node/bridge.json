@@ -1,1 +1,119 @@
-{"actions":["message.send","message.edit","message.react","message.delete","typing.start","conversation.get","conversation.members","user.get","account.status","account.logout","account.login.start","account.ack_risk"],"capabilities":{"delete_for_everyone":"native","direct_messages":true,"edit":"native","groups":true,"history_backfill":"degraded","max_text_len":null,"media_max_bytes":null,"multi_account":false,"pacing":{"daily_soft_cap":250,"jitter_ms":800,"min_interval_ms":1200},"presence":true,"reactions":"any","receipt_delivered":true,"receipt_read":true,"reply_window":null,"segments":{"contact":"native","face":"unsupported","file":"native","forward":"degraded","image":"native","link":"native","location":"native","mention":"native","poke":"unsupported","reply":"native","sticker":"native","text":"native","video":"native","voice":"native"},"threads":false,"typing":true},"config_schema":{"properties":{},"type":"object"},"display_name":"WhatsApp Personal","events":["message.created","message.deleted","reaction.added","typing","receipt.delivered","receipt.read","login.state_changed","meta.heartbeat","meta.error"],"id":"whatsapp-personal","kind":"bridge","login_flows":[{"id":"qr","label_i18n":"loginFlow.qrTitle","steps":["display_and_wait:qr_png"]},{"id":"pairing","label_i18n":"loginFlow.pairingTitle","steps":["user_input:phone","display_and_wait:code"]}],"manifest_version":1,"pacing":{"daily_soft_cap":250,"jitter_ms":800,"min_interval_ms":1200},"protocol_versions":[1],"runtime":{"asset":"whatsapp-node-bridge","entry":null,"kind":"sea-binary"},"secrets":[{"key":"bridge_token","required":true,"storage":"per-boot"}],"state_dir":"whatsapp_personal","transport":{"bind":"127.0.0.1","default_port":17891,"type":"http"},"unofficial":true,"version":"0.1.0","world":"personal"}
+{
+  "actions": [
+    "message.send",
+    "message.edit",
+    "message.react",
+    "message.delete",
+    "typing.start",
+    "conversation.get",
+    "conversation.members",
+    "user.get",
+    "account.status",
+    "account.logout",
+    "account.login.start",
+    "account.ack_risk"
+  ],
+  "capabilities": {
+    "delete_for_everyone": "native",
+    "direct_messages": true,
+    "edit": "native",
+    "groups": true,
+    "history_backfill": "degraded",
+    "max_text_len": null,
+    "media_max_bytes": null,
+    "multi_account": false,
+    "pacing": {
+      "daily_soft_cap": 250,
+      "jitter_ms": 800,
+      "min_interval_ms": 1200
+    },
+    "presence": true,
+    "reactions": "any",
+    "receipt_delivered": true,
+    "receipt_read": true,
+    "reply_window": null,
+    "segments": {
+      "contact": "native",
+      "face": "unsupported",
+      "file": "native",
+      "forward": "degraded",
+      "image": "native",
+      "link": "native",
+      "location": "native",
+      "mention": "native",
+      "poke": "unsupported",
+      "reply": "native",
+      "sticker": "native",
+      "text": "native",
+      "video": "native",
+      "voice": "native"
+    },
+    "threads": false,
+    "typing": true
+  },
+  "config_schema": {
+    "properties": {},
+    "type": "object"
+  },
+  "display_name": "WhatsApp Personal",
+  "events": [
+    "message.created",
+    "message.deleted",
+    "reaction.added",
+    "typing",
+    "receipt.delivered",
+    "receipt.read",
+    "login.state_changed",
+    "meta.heartbeat",
+    "meta.error"
+  ],
+  "id": "whatsapp-personal",
+  "kind": "bridge",
+  "login_flows": [
+    {
+      "id": "qr",
+      "label_i18n": "loginFlow.qrTitle",
+      "steps": [
+        "display_and_wait:qr_png"
+      ]
+    },
+    {
+      "id": "pairing",
+      "label_i18n": "loginFlow.pairingTitle",
+      "steps": [
+        "user_input:phone",
+        "display_and_wait:code"
+      ]
+    }
+  ],
+  "manifest_version": 1,
+  "pacing": {
+    "daily_soft_cap": 250,
+    "jitter_ms": 800,
+    "min_interval_ms": 1200
+  },
+  "protocol_versions": [
+    1
+  ],
+  "runtime": {
+    "asset": "whatsapp-node-bridge",
+    "entry": null,
+    "kind": "sea-binary"
+  },
+  "secrets": [
+    {
+      "key": "bridge_token",
+      "required": true,
+      "storage": "per-boot"
+    }
+  ],
+  "state_dir": "whatsapp_personal",
+  "transport": {
+    "bind": "127.0.0.1",
+    "default_port": 17891,
+    "type": "http"
+  },
+  "unofficial": true,
+  "version": "0.1.0",
+  "world": "personal"
+}
