@@ -984,6 +984,33 @@ impl Storage for MemoryStorage {
         Ok(())
     }
 
+    fn claim_channel_seen_id(&self, channel: &str, id: &str) -> bool {
+        // A2-W2-01 follow-up: the trait default is check-then-insert
+        // across `channel_seen_ids` / `set_channel_seen_ids`, which lock
+        // `inner` separately — two parallel chats could both observe the
+        // id as unclaimed. MemoryStorage is the production fallback when
+        // SQLite cannot be opened, so it takes the same single-lock
+        // claim as SqliteStorage: check + append + cap under ONE lock.
+        // Same stored shape and 5000 cap (newest kept) as the default.
+        const MAX_SEEN_IDS: usize = 5000;
+        let mut inner = match self.inner.lock() {
+            Ok(g) => g,
+            // Degrade like SqliteStorage's claim: proceed as if claimed
+            // rather than dropping the message.
+            Err(_) => return true,
+        };
+        let ids = inner.channel_seen.entry(channel.to_string()).or_default();
+        if ids.iter().any(|x| x == id) {
+            return false;
+        }
+        ids.push(id.to_string());
+        if ids.len() > MAX_SEEN_IDS {
+            let excess = ids.len() - MAX_SEEN_IDS;
+            ids.drain(..excess);
+        }
+        true
+    }
+
     fn channel_pause_until(&self, channel: &str, chat_id: &str) -> Option<i64> {
         self.inner
             .lock()

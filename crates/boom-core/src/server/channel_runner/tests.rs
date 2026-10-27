@@ -1710,3 +1710,40 @@ fn w2_01_parallel_gate_same_id_exactly_one_proceed() {
         );
     }
 }
+
+#[test]
+fn w2_01_memory_storage_parallel_claim_same_id_exactly_one_true() {
+    // A2-W2-01 follow-up: MemoryStorage (the production fallback when
+    // SQLite cannot be opened) must claim atomically too — its trait
+    // default was check-then-insert across two separate lock
+    // acquisitions. 10 fresh-state iterations: 16 threads claim the
+    // SAME id at the same moment — exactly one may win — and every
+    // distinct id claimed in parallel must survive.
+    for iter in 0..10 {
+        let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let mut handles = Vec::new();
+        for t in 0..16 {
+            let s = Arc::clone(&storage);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let won = s.claim_channel_seen_id("telegram", "same-id");
+                s.claim_channel_seen_id("telegram", &format!("own-{t}"));
+                won
+            }));
+        }
+        let wins = handles
+            .into_iter()
+            .map(|h| h.join().expect("claim thread"))
+            .filter(|won| *won)
+            .count();
+        assert_eq!(wins, 1, "iteration {iter}: exactly one claim may win");
+        let ids = storage.channel_seen_ids("telegram");
+        assert_eq!(
+            ids.len(),
+            17,
+            "iteration {iter}: claimed ids were lost: {ids:?}"
+        );
+    }
+}
