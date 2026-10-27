@@ -152,12 +152,43 @@ pub async fn get_plan(Path(session_id): Path<String>) -> Json<Value> {
     }))
 }
 
+#[derive(Deserialize, Default)]
+pub struct SessionMessagesQuery {
+    limit: Option<String>,
+    offset: Option<String>,
+    before: Option<String>,
+}
+
 pub async fn session_messages(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    Query(q): Query<SessionMessagesQuery>,
 ) -> Json<Value> {
     let messages = state.storage.list_session_messages(&session_id);
-    Json(json!({ "messages": messages, "count": messages.len() }))
+    // No pagination params at all → exactly the historical response:
+    // the full list, oldest first, with `count` = the full length.
+    if q.limit.is_none() && q.offset.is_none() && q.before.is_none() {
+        return Json(json!({ "messages": messages, "count": messages.len() }));
+    }
+    // Parameterized: keep only messages strictly older than the
+    // `before` cursor (a message id; ids are monotonic insertion
+    // order), then skip `offset`, then cap at `limit`. Invalid
+    // values fall back the way the logs handler's `as_int` does —
+    // unparseable `before`/`limit` mean "no bound", unparseable
+    // `offset` means 0 — and negatives clamp to 0. `count` here is
+    // the number of messages returned in THIS response.
+    let before = as_int(q.before.as_ref(), i64::MAX);
+    let offset = as_int(q.offset.as_ref(), 0).max(0) as usize;
+    let limit = as_int(q.limit.as_ref(), i64::MAX).max(0) as usize;
+    let page: Vec<Value> = messages
+        .iter()
+        .filter(|m| m.id < before)
+        .skip(offset)
+        .take(limit)
+        .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
+        .collect();
+    let count = page.len();
+    Json(json!({ "messages": page, "count": count }))
 }
 
 /// `GET /api/sessions/{id}/last-turn` → `{ok, session_id, digest}`.
@@ -1631,5 +1662,143 @@ mod tests {
         let (status, v) = call("/api/sessions/never-seen/last-turn").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(v["digest"], Value::Null);
+    }
+
+    // -- session messages pagination ----------------------------------
+
+    fn seed_messages(state: &AppState, session_id: &str, n: usize) -> Vec<i64> {
+        for i in 0..n {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            state
+                .storage
+                .append_session_message(session_id, role, &format!("message {i}"));
+        }
+        state
+            .storage
+            .list_session_messages(session_id)
+            .iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    fn page_query(
+        limit: Option<&str>,
+        offset: Option<&str>,
+        before: Option<&str>,
+    ) -> SessionMessagesQuery {
+        SessionMessagesQuery {
+            limit: limit.map(str::to_string),
+            offset: offset.map(str::to_string),
+            before: before.map(str::to_string),
+        }
+    }
+
+    async fn fetch_messages(state: &AppState, session_id: &str, q: SessionMessagesQuery) -> Value {
+        let Json(body) = session_messages(
+            State(state.clone()),
+            Path(session_id.to_string()),
+            Query(q),
+        )
+        .await;
+        body
+    }
+
+    fn ids_of(body: &Value) -> Vec<i64> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn session_messages_default_response_is_unchanged() {
+        let state = test_state(Arc::new(NoHarness));
+        let ids = seed_messages(&state, "sess-page-default", 5);
+        let body = fetch_messages(&state, "sess-page-default", SessionMessagesQuery::default())
+            .await;
+        // Parity with the pre-pagination envelope, value for value:
+        // the full list, oldest first, count = full length.
+        let stored = state.storage.list_session_messages("sess-page-default");
+        assert_eq!(body, json!({ "messages": stored, "count": stored.len() }));
+        assert_eq!(ids_of(&body), ids);
+        assert_eq!(body["count"], json!(5));
+    }
+
+    #[tokio::test]
+    async fn session_messages_limit_caps_the_page() {
+        let state = test_state(Arc::new(NoHarness));
+        let ids = seed_messages(&state, "sess-page-limit", 5);
+        let body = fetch_messages(
+            &state,
+            "sess-page-limit",
+            page_query(Some("2"), None, None),
+        )
+        .await;
+        assert_eq!(ids_of(&body), ids[..2].to_vec());
+        // In a parameterized response, count = messages returned.
+        assert_eq!(body["count"], json!(2));
+    }
+
+    #[tokio::test]
+    async fn session_messages_offset_and_limit_window() {
+        let state = test_state(Arc::new(NoHarness));
+        let ids = seed_messages(&state, "sess-page-window", 5);
+        let body = fetch_messages(
+            &state,
+            "sess-page-window",
+            page_query(Some("2"), Some("1"), None),
+        )
+        .await;
+        assert_eq!(ids_of(&body), ids[1..3].to_vec());
+        assert_eq!(body["count"], json!(2));
+    }
+
+    #[tokio::test]
+    async fn session_messages_before_excludes_newer_and_equal() {
+        let state = test_state(Arc::new(NoHarness));
+        let ids = seed_messages(&state, "sess-page-before", 5);
+        let cursor = ids[3].to_string();
+        let body = fetch_messages(
+            &state,
+            "sess-page-before",
+            page_query(None, None, Some(&cursor)),
+        )
+        .await;
+        // Strictly older than the cursor: the cursor message itself
+        // and everything newer are excluded.
+        assert_eq!(ids_of(&body), ids[..3].to_vec());
+        assert_eq!(body["count"], json!(3));
+    }
+
+    #[tokio::test]
+    async fn session_messages_combined_before_offset_limit() {
+        let state = test_state(Arc::new(NoHarness));
+        let ids = seed_messages(&state, "sess-page-combo", 6);
+        let cursor = ids[4].to_string();
+        let body = fetch_messages(
+            &state,
+            "sess-page-combo",
+            page_query(Some("1"), Some("1"), Some(&cursor)),
+        )
+        .await;
+        // before → ids[0..4], offset skips ids[0], limit keeps one.
+        assert_eq!(ids_of(&body), vec![ids[1]]);
+        assert_eq!(body["count"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn session_messages_invalid_params_fall_back_to_unbounded() {
+        let state = test_state(Arc::new(NoHarness));
+        let ids = seed_messages(&state, "sess-page-invalid", 4);
+        let body = fetch_messages(
+            &state,
+            "sess-page-invalid",
+            page_query(Some("abc"), Some("xyz"), Some("nope")),
+        )
+        .await;
+        assert_eq!(ids_of(&body), ids);
+        assert_eq!(body["count"], json!(4));
     }
 }
