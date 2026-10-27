@@ -127,14 +127,167 @@
 // stays valid until the next snapshot or navigation — per bot, since
 // each bot has its own page.
 //
+// SSRF guard (A3-N28): boom-core validates the URL handed to
+// `open` (and the final URL the sidecar reports) with
+// ssrf_check_url, but Chromium follows redirects internally, so a
+// chain that hops through a private address and exits back to a
+// public final URL was invisible to that layer. Every page of
+// every context therefore carries a TWO-LAYER navigation guard:
+//
+// Layer 1 — the first-request gate (popups included). A
+// Playwright context.route("**/*") handler is registered on every
+// bot context BEFORE any page is created in it. Playwright enables
+// Fetch interception on a page's own session during that page's
+// internal initialization, BEFORE it resumes the new target
+// (Playwright attaches every target with Target.setAutoAttach +
+// waitForDebuggerOnStart and sends Runtime.runIfWaitingForDebugger
+// only as part of that init), so the FIRST navigation request of
+// EVERY page — the tracked page, a window.open popup, a
+// target=_blank page — is paused by Playwright's session and
+// decided by the route handler BEFORE Chromium connects to its
+// target. This layer exists because a popup's first navigation
+// otherwise races any per-page install: an independent CDP client
+// CANNOT gate it — measured live, a second CDP connection's own
+// Target.setAutoAttach(waitForDebuggerOnStart) hold on a popup
+// target is released by Playwright's runIfWaitingForDebugger
+// (the target resumes on the first release, ~450ms in, long
+// before the second client can enable Fetch), so pause-on-start
+// from outside Playwright does not work in this architecture.
+// The route handler applies the SAME guard decision as layer 2
+// (below) to navigation requests and continues everything else
+// unchecked. For navigations of an existing frame it also awaits
+// that page's layer-2 install before continuing, so the hops
+// that follow are covered too. A popup's initial navigation is
+// the special case: its Page object only surfaces in Playwright
+// after that navigation commits and request.frame() throws for
+// it (measured live), so no layer-2 session can exist for its
+// first chain — the handler therefore walks that chain itself
+// with a route.fetch probe (GET/HEAD only), deciding every hop
+// URL before the hop is fetched; the popup's later navigations
+// are layer-2 guarded once the page has surfaced. Routes alone would NOT be enough:
+// Playwright's own docs note a route handler "will only be called
+// for the first url if the response is a redirect", so routing
+// can never see the redirect hops this guard exists to check.
+//
+// Layer 2 — the per-page CDP Fetch guard. A dedicated CDP session
+// per page with the Fetch domain enabled (Fetch.requestPaused,
+// requestStage "Request") pauses every navigation request the
+// route layer did not decide — in practice every redirect hop
+// after the first, and any navigation on a page whose guard was
+// installed before the request was issued — BEFORE Chromium
+// connects to its target. The two layers share ONE decision per
+// first request through a per-(entry, URL) decision registry: the
+// first decider to start (route handler or Fetch handler) becomes
+// primary, runs the full decision, and publishes the verdict; the
+// other mirrors it (bounded wait, then it decides for itself if
+// the primary never publishes — the layers can never disagree
+// silently, and a request is never released by both sides on
+// divergent verdicts in the normal path). What is checked and
+// when: only document navigations (route isNavigationRequest /
+// Fetch resourceType "Document": main frame + iframes) receive
+// the guard decision; every other resource type is continued
+// unchecked. SCOPE DECISION: subresource loads are NOT checked —
+// that remains a documented lesser residual, because the N28
+// residual is about navigation redirect chains. For a guarded
+// navigation, the reference origin
+// is the redirect chain's root origin (all hops of one navigation
+// share its CDP networkId and each hop names its predecessor via
+// redirectedRequestId, so the first paused request registers the
+// chain root and hops are correlated by either key — the
+// Fetch-domain equivalent of walking redirectedFrom() to its
+// root) or, for a chain's first request,
+// the origin of the frame's current committed URL (a fresh
+// subframe uses its parent frame's committed origin; a fresh
+// popup uses its opener's committed origin); about:blank
+// passes, a destination on the reference origin passes, and a
+// non-http(s) scheme is aborted.
+// Any other cross-origin destination mirrors core's blocked_nets()
+// exactly (see SSRF_BLOCK_LIST below): a literal IP is checked
+// directly against the BlockList; a hostname is resolved with
+// dns.promises.lookup and blocked if ANY resolved address is
+// blocked, and a lookup error or an empty result also blocks
+// (fail closed, mirroring core). Proxy behaviour: when the context
+// was created WITH a proxy, the hostname DNS check is skipped (the
+// proxy resolves names — a Node-side lookup would measure the wrong
+// resolver), but the literal-IP check still applies. Entry-URL
+// exemption (one-shot): boom-core has ALREADY vetted the exact URL
+// passed to an RPC `open` (and the rehydration URL in
+// botPageForRead) with the full policy including DNS, so those two
+// goto sites record that exact URL as a one-shot exemption on the
+// bot entry immediately before their own goto — the first
+// navigation request whose URL exactly equals it consumes the
+// exemption and passes unchecked; it is exact-match, single-use,
+// only ever set by those RPC handlers, and cleared when the goto
+// settles if unconsumed. The exemption is scoped to the bot
+// ENTRY, not to the tracked page: a page-initiated navigation to
+// the exact vetted URL racing the same set→goto window could in
+// principle consume it — the impact is negligible (the URL is the
+// core-vetted entry URL itself, and only its first hop passes;
+// every hop after it is guarded normally), but the scoping is
+// stated plainly rather than claiming a page can never consume
+// it. All
+// hops of that navigation after the first, and every later
+// navigation, are guarded normally (with the exempted URL's origin
+// as their chain's reference origin). Without the exemption, the
+// sidecar's own loopback test fixtures — which RPC-open 127.0.0.1
+// pages directly, bypassing core by design — would be unusable. A
+// blocked navigation is recorded on the bot entry and failed at
+// the pause (Fetch.failRequest / route abort, BlockedByClient —
+// Chromium
+// never connects to the blocked target); the guarded-goto helper
+// surfaces a MAIN-FRAME
+// block recorded during its attempt as SSRF_BLOCKED, checked
+// BEFORE open's usable-DOM fallback (a blocked hop can leave the
+// previous page's DOM in place, which must never be returned as if
+// the navigation succeeded). The surfacing decision reads a
+// dedicated per-attempt main-frame block slot in addition to the
+// capped block list, so a hostile page spamming blocked iframe
+// navigations during the attempt cannot evict the main-frame
+// record the decision depends on. Subframe (iframe) blocks are aborted
+// and recorded but do not fail the enclosing navigation.
+// Guard-session sends (Fetch.continueRequest / failRequest) run
+// under a short deadline; a send that times out or fails leaves
+// the request unanswered by this layer — the route layer's pause
+// on the same first request, or Chromium's own error surface for
+// hops, keeps the outcome fail-closed, never a silent pass.
+// Installing a page's guard FAILS CLOSED when Page.enable fails:
+// frame attribution (main vs subframe, reference origins, the
+// error-commit settle tracker) is fed exclusively by
+// Page.frameNavigated, so a guard without it would misclassify
+// main-frame blocks as subframe ones — the install rejects, and
+// the page is closed / the navigation aborted instead of being
+// used silently half-guarded. KNOWN TIMING RESIDUALS (fail-closed
+// only): (a) a blocked open's worst case — the 60s navigation
+// timeout plus the ~10.1s error-commit settle tail in the guarded
+// goto, plus the caller's own settle + snapshot — can cross the
+// 75s CALL_TIMEOUT; the call then fails as CALL_TIMEOUT and the
+// bot is recycled, never a false success. (b) The settle wait's
+// quiescence exit (a main-frame commit newer than the attempt's
+// start, then 500ms quiet) can in principle be satisfied by a
+// PRIOR block's late error commit when this attempt's own error
+// commit lags more than 500ms behind it; the next open may then
+// collide with the still-in-flight error navigation and fail
+// NAV_FAILED. That is a spurious failure, never a false success,
+// and it self-clears on the following call.
+// REMAINING RESIDUAL: Node resolves a hostname separately from
+// Chromium (different cache, possibly different resolver/DoH), so
+// a name that resolves public for Node's check but private for
+// Chromium's actual connect (DNS rebinding TOCTOU) is NOT fully
+// excluded; what IS guaranteed is that every literal-IP navigation
+// target is checked exactly, hop by hop, and names are checked
+// against the same system-resolver answers Node receives.
+//
 // Errors are JSON-RPC error objects: {code, message, data:{code}}
 // where data.code is a stable machine string the Rust side maps to
 // honest tool errors: CHROMIUM_NOT_FOUND, NO_PAGE, BAD_REF,
 // BAD_TARGET, NAV_FAILED, INVALID_PARAMS, INTERNAL, CONTROL_HELD
 // (rpc code -32001, while a human holds the bot's wheel),
 // NO_SUCH_OPTION (type on a <select> matched no option; the message
-// lists the real options), and NO_LOGIN_FORM (fill_login found no
-// login form on the page).
+// lists the real options), NO_LOGIN_FORM (fill_login found no
+// login form on the page), and SSRF_BLOCKED (rpc code -32005 —
+// that rpc code is already used for BAD_TARGET in fillFieldValue;
+// the two are distinguished by data.code, the same way rpc -32001
+// is shared by CHROMIUM_NOT_FOUND and CONTROL_HELD).
 
 import fs from "node:fs";
 import os from "node:os";
@@ -1285,6 +1438,995 @@ function findLoginFieldsInPage() {
 }
 
 // ---------------------------------------------------------------------------
+// SSRF navigation guard (A3-N28) — the header comment above carries
+// the full policy, scope decision, exemption rationale and the
+// remaining-residual wording. The BlockList below mirrors boom-core's
+// blocked_nets() / ip_is_blocked() (crates/boom-core/src/tools/mod.rs)
+// range for range; keep the two in sync.
+// ---------------------------------------------------------------------------
+const SSRF_BLOCK_LIST = (() => {
+  const bl = new net.BlockList();
+  // IPv4.
+  bl.addSubnet("127.0.0.0", 8, "ipv4"); // loopback
+  bl.addSubnet("10.0.0.0", 8, "ipv4"); // private
+  bl.addSubnet("172.16.0.0", 12, "ipv4"); // private
+  bl.addSubnet("192.168.0.0", 16, "ipv4"); // private
+  bl.addSubnet("100.64.0.0", 10, "ipv4"); // CGNAT (RFC 6598)
+  bl.addSubnet("169.254.0.0", 16, "ipv4"); // link-local
+  bl.addSubnet("0.0.0.0", 8, "ipv4"); // "this network"
+  bl.addSubnet("224.0.0.0", 4, "ipv4"); // multicast
+  // IPv6.
+  bl.addSubnet("::1", 128, "ipv6"); // loopback
+  bl.addSubnet("fc00::", 7, "ipv6"); // unique local
+  bl.addSubnet("fe80::", 10, "ipv6"); // link-local
+  bl.addSubnet("ff00::", 8, "ipv6"); // multicast
+  bl.addSubnet("::", 128, "ipv6"); // unspecified
+  return bl;
+})();
+
+function ssrfIpIsBlocked(ip) {
+  const version = net.isIP(ip);
+  if (!version) return false;
+  return SSRF_BLOCK_LIST.check(ip, version === 6 ? "ipv6" : "ipv4");
+}
+
+// URL.origin for http(s) URLs; null for anything else / unparsable.
+function ssrfOriginOf(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function recordSsrfBlock(entry, url, reason, isMainFrame, page = null) {
+  const rec = { url, reason, isMainFrame: Boolean(isMainFrame), at_ms: Date.now(), page };
+  entry.ssrfBlock = rec;
+  // Dedicated main-frame slot (F2): the guarded goto's SSRF_BLOCKED
+  // decision consults this slot for its own page, and the slot is
+  // never evicted by the FIFO below — a hostile page spamming
+  // blocked iframe navigations during an in-flight open cannot
+  // evict the main-frame record the surfacing decision needs.
+  // Cleared at the start of every guarded goto (see there), so a
+  // stale popup block can never surface as a later open's failure.
+  if (rec.isMainFrame) {
+    // Prefer page-tagged records in the slot: a popup block
+    // recorded without a page handle (route layer, before the
+    // popup page surfaces) must not clobber the tracked page's
+    // main-frame record for the in-flight attempt.
+    const cur = entry.ssrfMainBlock;
+    if (!cur || cur.page === rec.page || (rec.page && !cur.page)) {
+      entry.ssrfMainBlock = rec;
+    }
+  }
+  if (!Array.isArray(entry.ssrfBlocks)) entry.ssrfBlocks = [];
+  entry.ssrfBlocks.push(rec);
+  // Navigations outside a guarded goto (link clicks, self-loading
+  // iframes) can record blocks with no consumer; cap the backlog so
+  // a page that keeps trying cannot grow it without bound. The next
+  // guarded goto clears the list at its start regardless. Eviction
+  // prefers non-main-frame records for the same reason as the slot.
+  while (entry.ssrfBlocks.length > 20) {
+    const idx = entry.ssrfBlocks.findIndex((b) => !b.isMainFrame);
+    if (idx === -1) entry.ssrfBlocks.shift();
+    else entry.ssrfBlocks.splice(idx, 1);
+  }
+  return rec;
+}
+
+// Bounded CDP send for the guard's decision path (F3): a
+// continue/fail send that Chromium never answers must not stall
+// the handler past a few seconds. Returns true when the send
+// completed, false on error or deadline — the caller treats both
+// the same (the pause is simply not answered by this layer; see
+// the header for why that stays fail-closed).
+const SSRF_SEND_DEADLINE_MS = 3_000;
+async function ssrfSendBounded(session, method, params) {
+  let timer = null;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), SSRF_SEND_DEADLINE_MS);
+    if (timer.unref) timer.unref();
+  });
+  try {
+    const sent = Promise.resolve(session.send(method, params)).then(
+      () => true,
+      () => false
+    );
+    const result = await Promise.race([sent, deadline]);
+    return result === true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// First-request decision registry (F1): the route gatekeeper and
+// the CDP Fetch handler can BOTH be delivered the same first
+// navigation request of a page (the route layer pauses it in
+// Playwright's session, the Fetch layer in the guard session).
+// Exactly one of them may run the exemption/reference/DNS decision
+// — the other must mirror the verdict, or the two could race the
+// one-shot exemption and diverge (e.g. the route handler judging
+// an exempted loopback entry URL against the previous page's
+// origin after the Fetch handler already consumed the exemption).
+// The first decider to synchronously BEGIN an (entry, URL)
+// decision is primary; it publishes the verdict with
+// ssrfDecisionFinish BEFORE acting on it. The other waits
+// (bounded) for the verdict and mirrors it. Keying is per bot
+// ENTRY (not per page) because the route handler cannot obtain
+// the page object for a popup's first request at all (the frame
+// does not exist yet — see handleSsrfRoute); the widening is
+// benign because a verdict is a function of the URL, the entry's
+// exemption state and the committing page's origin, and pages of
+// one bot entry that navigate concurrently to the identical URL
+// are judged against materially the same reference. A finished
+// verdict is retained ~1.5s so a decider delivered the same
+// request slightly late still mirrors instead of re-deciding; a
+// genuinely new navigation to the same URL re-decides (document
+// navigations on one frame serialize — a new one cannot be in
+// flight while the previous request still has an unanswered
+// pause in either layer, and after 1.5s the entry is gone
+// regardless).
+// ---------------------------------------------------------------------------
+const ssrfFirstDecisions = new WeakMap(); // entry -> Map<url, decision>
+function ssrfDecisionBegin(entry, url) {
+  if (!entry) return null;
+  let byUrl = ssrfFirstDecisions.get(entry);
+  if (!byUrl) {
+    byUrl = new Map();
+    ssrfFirstDecisions.set(entry, byUrl);
+  }
+  const existing = byUrl.get(url);
+  if (existing) {
+    if (!existing.done) return { decision: existing, primary: false };
+    if (Date.now() - existing.finished_at_ms < 1_500) {
+      return { decision: existing, primary: false };
+    }
+    byUrl.delete(url);
+  }
+  let resolveFn = null;
+  const promise = new Promise((r) => {
+    resolveFn = r;
+  });
+  const decision = {
+    done: false,
+    blocked: false,
+    reason: null,
+    finished_at_ms: 0,
+    promise,
+    resolve: resolveFn,
+  };
+  byUrl.set(url, decision);
+  while (byUrl.size > 32) byUrl.delete(byUrl.keys().next().value);
+  return { decision, primary: true };
+}
+function ssrfDecisionFinish(entry, url, decision, blocked, reason) {
+  if (!decision || decision.done) return;
+  decision.done = true;
+  decision.blocked = Boolean(blocked);
+  decision.reason = reason || null;
+  decision.finished_at_ms = Date.now();
+  decision.resolve(decision);
+  const timer = setTimeout(() => {
+    const byUrl = ssrfFirstDecisions.get(entry);
+    if (byUrl && byUrl.get(url) === decision) byUrl.delete(url);
+  }, 15_000);
+  if (timer.unref) timer.unref();
+}
+async function ssrfDecisionWait(decision, ms) {
+  if (!decision) return null;
+  if (decision.done) return decision;
+  const result = await Promise.race([
+    decision.promise,
+    sleepMs(ms).then(() => null),
+  ]);
+  return result && result.done ? result : null;
+}
+
+// The guard decision for ONE cross-origin navigation destination,
+// shared by every hop: returns a human-readable block reason, or
+// null when the destination may proceed. Mirrors core's
+// ssrf_check_url: about:blank and same-reference-origin destinations
+// pass, non-http(s) schemes are refused, a literal IP is checked
+// against the BlockList directly, and a hostname is resolved and
+// refused if ANY address is blocked (lookup failure / no addresses
+// also refuses — fail closed). With a proxy the hostname check is
+// skipped (the proxy resolves names; a Node-side lookup would
+// measure the wrong resolver) but the literal check still applies.
+async function ssrfNavigationBlockReason(entry, urlStr, referenceOrigin) {
+  if (urlStr === "about:blank") return null;
+  let parsed = null;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return `unparsable navigation URL ${JSON.stringify(urlStr)}`;
+  }
+  if (referenceOrigin && ssrfOriginOf(urlStr) === referenceOrigin) return null;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return `scheme ${JSON.stringify(parsed.protocol.replace(/:$/, ""))} is not allowed (only http/https)`;
+  }
+  // WHATWG URL keeps the brackets on an IPv6 hostname.
+  const host = (parsed.hostname || "").replace(/^\[(.*)\]$/, "$1");
+  if (!host) return "URL has no host";
+  if (net.isIP(host)) {
+    return ssrfIpIsBlocked(host) ? `destination is blocked IP address ${host}` : null;
+  }
+  if (entry.hasProxy) return null;
+  let addresses = null;
+  try {
+    addresses = await dns.promises.lookup(host, { all: true, verbatim: true });
+  } catch (e) {
+    return `DNS resolution failed for '${host}': ${String((e && e.message) || e).slice(0, 200)}`;
+  }
+  if (!addresses || addresses.length === 0) {
+    return `host '${host}' resolved to no addresses`;
+  }
+  for (const addr of addresses) {
+    if (addr && addr.address && ssrfIpIsBlocked(addr.address)) {
+      return `host '${host}' resolves to blocked address ${addr.address}`;
+    }
+  }
+  return null;
+}
+
+// Frame state for reference-origin + main-frame decisions, kept
+// WITHOUT any CDP round-trip at pause time: a session.send() issued
+// while one of its Fetch requests is paused is never answered by
+// this Chromium build (measured: Page.getFrameTree hung past a 30s
+// goto timeout), so the guard session enables the Page domain at
+// install time and mirrors every Page.frameNavigated commit into a
+// per-page map (frameId -> {url, parentId}). At pause time the map
+// still holds each frame's PREVIOUS committed URL — exactly the
+// reference a new navigation must be judged against.
+const ssrfPageFrames = new WeakMap(); // page -> Map<frameId, {url, parentId}>
+// Main-frame commit counter per page ({seq, url, at_ms}), fed by
+// the same Page.frameNavigated mirror. gotoWithSsrfGuard uses it to
+// wait out a blocked navigation's error-page commit (see there):
+// that commit is asynchronous and can lag hundreds of ms behind the
+// Fetch failRequest that caused it under load.
+const ssrfPageMainCommits = new WeakMap(); // page -> {seq, url, at_ms}
+
+function ssrfFrameInfoSync(page, frameId) {
+  const frames = ssrfPageFrames.get(page);
+  if (!frames || !frameId) return null;
+  const self = frames.get(frameId);
+  if (!self) return null;
+  const parent = self.parentId ? frames.get(self.parentId) : null;
+  return {
+    isMainFrame: ssrfPageMainFrameIds.get(page) === frameId,
+    committedUrl: self.url || "",
+    parentUrl: parent ? parent.url || "" : "",
+  };
+}
+
+// The interception handler: one CDP Fetch.requestPaused event. It
+// must never throw and must answer every paused request exactly
+// once (continueRequest / failRequest), or the page hangs.
+// Only Document requests are navigations (main frame + iframes) and
+// get the guard decision; every other resource type is a
+// subresource and continues unchecked (the scope decision).
+async function handleSsrfFetchPaused(entry, page, session, ev) {
+  const requestId = ev && ev.requestId;
+  if (!requestId) return;
+  const continueRequest = async () => {
+    await ssrfSendBounded(session, "Fetch.continueRequest", { requestId });
+  };
+  const urlStr = (ev.request && ev.request.url) || "";
+  if (ev.resourceType !== "Document") {
+    await continueRequest();
+    return;
+  }
+  const failRequest = async (reason, frameInfo) => {
+    let isMainFrame = false;
+    if (frameInfo) {
+      isMainFrame = frameInfo.isMainFrame;
+    } else {
+      try {
+        isMainFrame = ssrfPageMainFrameIds.get(page) === ev.frameId;
+      } catch {}
+    }
+    recordSsrfBlock(entry, urlStr, reason, isMainFrame, page);
+    await ssrfSendBounded(session, "Fetch.failRequest", {
+      requestId,
+      errorReason: "BlockedByClient",
+    });
+  };
+  try {
+    // Redirect hops of one navigation share its networkId, and
+    // each hop also names its predecessor via redirectedRequestId:
+    // the first paused request of a chain registers the chain's
+    // root (URL + origin), and every later hop is judged against
+    // the root's origin — the Fetch-domain equivalent of walking
+    // request.redirectedFrom() to its root. Correlation accepts
+    // EITHER key (a hop is re-registered under its own requestId
+    // and networkId), so the chain survives a Chromium build that
+    // changes one of the two mid-chain.
+    const networkId = ev.networkId || null;
+    let chain = networkId ? entry.ssrfChains.get(networkId) : null;
+    if (!chain && ev.redirectedRequestId) {
+      chain = entry.ssrfChainByRequest.get(ev.redirectedRequestId) || null;
+      if (chain && networkId) entry.ssrfChains.set(networkId, chain);
+    }
+    if (!chain) {
+      // Chain start. First-request decisions are shared with the
+      // route gatekeeper through the decision registry: if the
+      // route handler is already deciding (or just decided) this
+      // exact request, mirror its verdict instead of deciding
+      // again (see ssrfDecisionBegin).
+      const begun = ssrfDecisionBegin(entry, urlStr);
+      if (begun && !begun.primary) {
+        const verdict = await ssrfDecisionWait(begun.decision, 8_000);
+        if (verdict) {
+          if (verdict.blocked) {
+            await failRequest(verdict.reason || "blocked by SSRF guard", null);
+            return;
+          }
+          const mirroredChain = {
+            rootUrl: urlStr,
+            rootOrigin: ssrfOriginOf(urlStr),
+          };
+          if (networkId) entry.ssrfChains.set(networkId, mirroredChain);
+          if (requestId) entry.ssrfChainByRequest.set(requestId, mirroredChain);
+          await continueRequest();
+          return;
+        }
+        // The primary never published: fall through and decide
+        // below; ssrfDecisionFinish is first-writer-wins, so the
+        // late primary cannot overwrite this handler's verdict.
+      }
+      const finishDecision = (blocked, reason) => {
+        if (begun) {
+          ssrfDecisionFinish(entry, urlStr, begun.decision, blocked, reason);
+        }
+      };
+      // Chain start. The entry-URL exemption is exact-match and
+      // single-use, and only ever set by the two RPC goto sites
+      // immediately before their own goto.
+      const exempted = Boolean(entry.ssrfExemption) && urlStr === entry.ssrfExemption;
+      if (exempted) entry.ssrfExemption = null;
+      if (!exempted && urlStr !== "about:blank") {
+        // Reference origin: the frame's own committed origin; a
+        // fresh subframe (about:blank / empty) falls back to its
+        // parent frame's committed origin, then to the page's
+        // current URL (the main frame's committed URL).
+        const frameInfo = ssrfFrameInfoSync(page, ev.frameId);
+        let referenceOrigin = null;
+        if (frameInfo) {
+          if (frameInfo.committedUrl && frameInfo.committedUrl !== "about:blank") {
+            referenceOrigin = ssrfOriginOf(frameInfo.committedUrl);
+          }
+          if (!referenceOrigin && frameInfo.parentUrl && frameInfo.parentUrl !== "about:blank") {
+            referenceOrigin = ssrfOriginOf(frameInfo.parentUrl);
+          }
+        }
+        if (!referenceOrigin) {
+          try {
+            referenceOrigin = ssrfOriginOf(page.url());
+          } catch {}
+        }
+        const reason = await ssrfNavigationBlockReason(entry, urlStr, referenceOrigin);
+        if (reason) {
+          finishDecision(true, reason);
+          await failRequest(reason, frameInfo);
+          return;
+        }
+      }
+      finishDecision(false, null);
+      const newChain = {
+        rootUrl: urlStr,
+        rootOrigin: ssrfOriginOf(urlStr),
+      };
+      if (networkId) entry.ssrfChains.set(networkId, newChain);
+      if (requestId) entry.ssrfChainByRequest.set(requestId, newChain);
+      // Chains are only consulted while their navigation is in
+      // flight; cap the maps so finished chains cannot grow them.
+      while (entry.ssrfChains.size > 128) {
+        entry.ssrfChains.delete(entry.ssrfChains.keys().next().value);
+      }
+      while (entry.ssrfChainByRequest.size > 128) {
+        entry.ssrfChainByRequest.delete(entry.ssrfChainByRequest.keys().next().value);
+      }
+      await continueRequest();
+      return;
+    }
+    // Redirect hop of a known chain: judged against the root origin.
+    // Re-register the chain under THIS hop's ids first, so the next
+    // hop can correlate by redirectedRequestId even if the
+    // networkId changes mid-chain.
+    if (networkId && !entry.ssrfChains.has(networkId)) {
+      entry.ssrfChains.set(networkId, chain);
+    }
+    if (requestId) entry.ssrfChainByRequest.set(requestId, chain);
+    const reason = await ssrfNavigationBlockReason(entry, urlStr, chain.rootOrigin);
+    if (reason) {
+      await failRequest(reason, null);
+      return;
+    }
+    await continueRequest();
+  } catch {
+    // The guard itself failed unexpectedly: fail closed for
+    // navigations rather than letting an unexamined one through.
+    await ssrfSendBounded(session, "Fetch.failRequest", {
+      requestId,
+      errorReason: "BlockedByClient",
+    });
+  }
+}
+
+// Per-page guard installation state: page -> in-flight/done install
+// promise (popup pages and the tracked page share one install), and
+// page -> the CDP id of its main frame (a fallback for telling
+// main-frame blocks from subframe blocks when the frame tree cannot
+// be read at pause time).
+const ssrfInstalls = new WeakMap();
+const ssrfPageMainFrameIds = new WeakMap();
+
+// Install the guard on ONE page: a dedicated CDP session with the
+// Fetch domain enabled for every request. Called for the context's
+// pages as they appear (context "page" event, registered in
+// ensureBot, so popup pages are covered too), awaited by
+// ensureBotPage for the tracked page before any navigation is
+// issued on it, and awaited by the route gatekeeper before a
+// popup's first navigation is continued (the route layer decides
+// that first request itself; this install is what covers every
+// hop and navigation after it). Installs are idempotent per page
+// (the ssrfInstalls WeakMap hands every caller the same promise).
+// Fails closed: if the session, Page.enable or Fetch.enable
+// fails, the install promise rejects and the caller refuses to
+// use the page.
+function installSsrfGuard(entry, page) {
+  const existing = ssrfInstalls.get(page);
+  if (existing) return existing;
+  const install = (async () => {
+    const session = await withDeadline(
+      entry.context.newCDPSession(page),
+      OP_TIMEOUT_MS,
+      "ssrf newCDPSession()",
+      "OP_TIMEOUT"
+    );
+    session.on("Fetch.requestPaused", (ev) => {
+      void handleSsrfFetchPaused(entry, page, session, ev);
+    });
+    // Mirror frame commits into the per-page map the pause handler
+    // reads (see ssrfFrameInfoSync for why this must be event-fed,
+    // never queried at pause time).
+    const frames = new Map();
+    ssrfPageFrames.set(page, frames);
+    session.on("Page.frameNavigated", (ev) => {
+      const f = ev && ev.frame;
+      if (!f || !f.id) return;
+      if (!f.parentId) {
+        // A main-frame commit under a NEW frame id (cross-process
+        // navigation) invalidates every subframe entry.
+        if (ssrfPageMainFrameIds.get(page) !== f.id) frames.clear();
+        ssrfPageMainFrameIds.set(page, f.id);
+        // The entry's most recent main-frame commit, on any of its
+        // pages: the route gatekeeper uses it as the reference
+        // origin for a popup's first request, whose opener is the
+        // page that committed most recently in this entry in the
+        // overwhelmingly common single-active-page case (the
+        // popup's own frame does not exist yet at decision time).
+        if (f.url) entry.ssrfLastMainUrl = f.url;
+        const prevCommit = ssrfPageMainCommits.get(page);
+        ssrfPageMainCommits.set(page, {
+          seq: (prevCommit ? prevCommit.seq : 0) + 1,
+          url: f.url || "",
+          at_ms: Date.now(),
+        });
+      }
+      frames.set(f.id, { url: f.url || "", parentId: f.parentId || null });
+      while (frames.size > 128) {
+        const oldest = frames.keys().next().value;
+        if (oldest === ssrfPageMainFrameIds.get(page)) break;
+        frames.delete(oldest);
+      }
+    });
+    session.on("Page.frameDetached", (ev) => {
+      if (ev && ev.frameId) frames.delete(ev.frameId);
+    });
+    page.once("close", () => {
+      entry.ssrfChains.clear();
+      entry.ssrfChainByRequest.clear();
+      // detach() rejects when the target is already gone (teardown
+      // races); that rejection must be handled, never unhandled.
+      try {
+        const p = session.detach();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {}
+    });
+    // Page.enable feeds the frame events above, and the pause
+    // handler's attribution depends on them EXCLUSIVELY: main vs
+    // subframe classification, the per-frame reference origins and
+    // the error-commit settle tracker all come from the
+    // Page.frameNavigated mirror. Page.enable is therefore NOT
+    // best-effort (F4): if it fails, the install fails closed —
+    // the promise rejects, the session is detached, and callers
+    // close the page / abort the navigation rather than run with
+    // a guard that would misclassify main-frame blocks as
+    // subframe ones. The one-off getFrameTree below stays
+    // best-effort: it only seeds the main-frame id for a page that
+    // already committed a document before this session attached;
+    // with Page.enable live, any later commit corrects the seed
+    // (neither call happens at pause time).
+    try {
+      await withDeadline(
+        session.send("Page.enable"),
+        3_000,
+        "ssrf Page.enable",
+        "OP_TIMEOUT"
+      );
+    } catch (e) {
+      try {
+        const detached = session.detach();
+        if (detached && typeof detached.catch === "function") {
+          detached.catch(() => {});
+        }
+      } catch {}
+      throw e;
+    }
+    try {
+      const { frameTree } = await withDeadline(
+        session.send("Page.getFrameTree"),
+        3_000,
+        "ssrf Page.getFrameTree",
+        "OP_TIMEOUT"
+      );
+      if (frameTree && frameTree.frame && frameTree.frame.id) {
+        ssrfPageMainFrameIds.set(page, frameTree.frame.id);
+        frames.set(frameTree.frame.id, {
+          url: frameTree.frame.url || "",
+          parentId: null,
+        });
+      }
+    } catch {}
+    // Fetch.enable is the guard's interception switch: like
+    // Page.enable above it is NOT best-effort, and its send goes
+    // through the same bounded mechanism as every other guard
+    // send (F3) — a send Chromium never answers must not hang
+    // the install, and a failed or timed-out enable fails the
+    // install closed (detach + reject) rather than returning a
+    // session that pauses nothing.
+    const fetchEnabled = await ssrfSendBounded(session, "Fetch.enable", {
+      patterns: [{ urlPattern: "*", requestStage: "Request" }],
+    });
+    if (!fetchEnabled) {
+      try {
+        const detached = session.detach();
+        if (detached && typeof detached.catch === "function") {
+          detached.catch(() => {});
+        }
+      } catch {}
+      throw new Error("ssrf Fetch.enable failed or timed out");
+    }
+    return session;
+  })();
+  ssrfInstalls.set(page, install);
+  return install;
+}
+
+
+// The route gatekeeper (guard layer 1, F1): one handler per bot
+// context, registered in ensureBot before any page exists there.
+// Playwright pauses every request of every page in the context in
+// its own Fetch session, enabled during the page's initialization
+// BEFORE the new target is resumed — so this handler is the only
+// mechanism that can decide a popup's FIRST navigation before
+// Chromium connects (see the header for the measured failure of
+// external pause-on-start). Non-navigation requests continue
+// unchecked (the scope decision). Navigation requests share the
+// full guard decision with the CDP Fetch layer through the
+// decision registry. Two shapes of navigation request arrive:
+//
+//   * Existing-frame navigations (tracked page, iframes, and any
+//     later navigation of an already-surfaced popup): the frame
+//     and page are available, the page's CDP guard is installed,
+//     and layer 2 covers every redirect hop — this handler decides
+//     (or mirrors) only the first request and releases it.
+//
+//   * New-page initial navigations (window.open / target=_blank
+//     popups): request.frame() THROWS ("the request was issued
+//     before the frame is created") and the popup's Page object
+//     only surfaces in Playwright after its first navigation
+//     commits, so neither the page nor a CDP session for it can
+//     exist yet — measured live. This handler is therefore the
+//     ONLY guard that can act on the popup's first chain at all:
+//     it decides the first URL (reference origin = the entry's
+//     last committed main-frame URL, i.e. the opener's), and for
+//     GET/HEAD it then walks the redirect chain with route.fetch
+//     (maxRedirects 0), deciding every hop URL BEFORE that hop is
+//     fetched, so a cross-origin hop to a blocked address aborts
+//     the navigation without the hop target ever being contacted
+//     by Chromium or by the probe. Non-GET/HEAD popup chains are
+//     decided on their first hop only — a documented residual
+//     (their hops cannot be probed without re-issuing a body, and
+//     the popup's later navigations are fully CDP-guarded once
+//     the page surfaces and its install lands). A probe failure
+//     aborts the navigation (fail closed): the chain could not be
+//     verified, so it is not released. The same applies when the
+//     walk's 10-hop budget runs out while the chain is still
+//     redirecting: Chromium's own redirect limit is higher and no
+//     other layer can see a popup's first chain, so the hops past
+//     the budget are unverifiable and exhaustion aborts rather
+//     than releasing a partially-decided chain. The walk's other
+//     exits — a non-redirect response, a missing Location, a loop
+//     back through already-decided URLs — release only chains
+//     whose every reachable URL was decided.
+//
+// This handler must never throw and must answer every route
+// exactly once.
+async function handleSsrfRoute(entry, route, request) {
+  const safeFallback = async () => {
+    try {
+      await route.fallback();
+    } catch {}
+  };
+  const safeAbort = async () => {
+    try {
+      await route.abort("blockedbyclient");
+    } catch {}
+  };
+  let isNavigation = false;
+  try {
+    isNavigation = request.isNavigationRequest();
+  } catch {
+    isNavigation = false;
+  }
+  if (!isNavigation) {
+    await safeFallback();
+    return;
+  }
+  let urlStr = "";
+  try {
+    urlStr = request.url() || "";
+  } catch {}
+  if (!urlStr || urlStr === "about:blank") {
+    await safeFallback();
+    return;
+  }
+  let page = null;
+  let frame = null;
+  let frameUnavailable = false;
+  try {
+    frame = request.frame();
+    page = frame ? frame.page() : null;
+  } catch {
+    // The popup shape: the request was issued before its frame
+    // was created. page stays null; the navigation is the new
+    // page's main-frame navigation by construction.
+    frameUnavailable = true;
+  }
+  if (!frameUnavailable && (!page || !frame)) {
+    // A navigation that cannot be attributed to a frame cannot be
+    // judged — fail closed rather than releasing it unexamined.
+    await safeAbort();
+    return;
+  }
+  const isMainFrame = frameUnavailable
+    ? true
+    : (() => {
+        try {
+          return frame.parentFrame() == null;
+        } catch {
+          return false;
+        }
+      })();
+  // Arbitrate with the CDP layer FIRST (synchronously, before any
+  // await that could let it start deciding in parallel): if it is
+  // already deciding this exact request, mirror its verdict. (For
+  // the popup shape the CDP layer cannot be deciding — the page
+  // has not surfaced — so this handler is primary there.)
+  const begun = ssrfDecisionBegin(entry, urlStr);
+  if (begun && !begun.primary) {
+    const verdict = await ssrfDecisionWait(begun.decision, 8_000);
+    if (verdict) {
+      if (verdict.blocked) await safeAbort();
+      else await safeFallback();
+      return;
+    }
+    // No verdict within the bound: decide below (first finish
+    // wins, so a late verdict from the CDP layer cannot override
+    // this handler's own decision after the fact).
+  }
+  const finishDecision = (blocked, reason) => {
+    if (begun) ssrfDecisionFinish(entry, urlStr, begun.decision, blocked, reason);
+  };
+  try {
+    if (!frameUnavailable) {
+      // Layer 2 must be live on this page before its navigation
+      // proceeds, or the hops would escape. The install is
+      // idempotent per page; for the tracked page it has already
+      // completed (ensureBotPage awaited it before any goto).
+      const installOk = await Promise.race([
+        installSsrfGuard(entry, page).then(
+          () => true,
+          () => false
+        ),
+        sleepMs(8_000).then(() => false),
+      ]);
+      if (!installOk) {
+        const reason = "SSRF navigation guard could not be installed on this page";
+        finishDecision(true, reason);
+        recordSsrfBlock(entry, urlStr, reason, isMainFrame, page);
+        await safeAbort();
+        return;
+      }
+    }
+    // Entry-URL exemption: exact-match, single-use, consumed
+    // synchronously exactly like the CDP layer does.
+    const exempted = Boolean(entry.ssrfExemption) && urlStr === entry.ssrfExemption;
+    if (exempted) entry.ssrfExemption = null;
+    let reason = null;
+    let blockedUrl = urlStr;
+    if (!exempted && urlStr !== "about:blank") {
+      // Reference origin: the frame's own committed origin; a
+      // fresh subframe falls back to its parent frame's; a popup
+      // (no frame yet) falls back to the entry's last committed
+      // main-frame URL (its opener's); last resort the page's URL.
+      let referenceOrigin = null;
+      if (frameUnavailable) {
+        if (entry.ssrfLastMainUrl && entry.ssrfLastMainUrl !== "about:blank") {
+          referenceOrigin = ssrfOriginOf(entry.ssrfLastMainUrl);
+        }
+      } else {
+        try {
+          const frameUrl = frame.url();
+          if (frameUrl && frameUrl !== "about:blank") {
+            referenceOrigin = ssrfOriginOf(frameUrl);
+          }
+        } catch {}
+        if (!referenceOrigin) {
+          try {
+            const parent = frame.parentFrame();
+            const parentUrl = parent ? parent.url() : "";
+            if (parentUrl && parentUrl !== "about:blank") {
+              referenceOrigin = ssrfOriginOf(parentUrl);
+            }
+          } catch {}
+        }
+        if (!referenceOrigin) {
+          try {
+            const opener = await Promise.race([
+              page.opener(),
+              sleepMs(2_000).then(() => null),
+            ]);
+            if (opener) referenceOrigin = ssrfOriginOf(opener.url());
+          } catch {}
+        }
+        if (!referenceOrigin) {
+          try {
+            referenceOrigin = ssrfOriginOf(page.url());
+          } catch {}
+        }
+      }
+      reason = await ssrfNavigationBlockReason(entry, urlStr, referenceOrigin);
+      if (!reason && frameUnavailable) {
+        // The popup's first chain: no CDP layer can see its hops
+        // (the page has not surfaced), so walk the chain here for
+        // GET/HEAD, deciding each hop before fetching it.
+        let method = "GET";
+        try {
+          method = String(request.method() || "GET").toUpperCase();
+        } catch {}
+        if (method === "GET" || method === "HEAD") {
+          const chainOrigin = ssrfOriginOf(urlStr);
+          const visited = new Set([urlStr]);
+          let currentUrl = urlStr;
+          // True while the last probed response still redirects
+          // onward to a decided URL whose own response has NOT
+          // been probed yet: the chain continues past everything
+          // this walk has seen. Reset at the top of every hop, so
+          // the safe exits below (a non-3xx response, a missing
+          // Location, a loop through already-decided URLs) clear
+          // it — every URL reachable through those exits was
+          // already decided. It stays set only when the loop ends
+          // by exhausting the hop budget with a redirect pending.
+          let chainContinues = false;
+          for (let hop = 0; hop < 10 && !reason; hop++) {
+            chainContinues = false;
+            let resp = null;
+            try {
+              resp = await route.fetch({
+                url: currentUrl,
+                maxRedirects: 0,
+                timeout: 15_000,
+              });
+            } catch (e) {
+              reason = `popup redirect chain could not be verified at ${currentUrl}: ${String(
+                (e && e.message) || e
+              ).slice(0, 200)}`;
+              blockedUrl = currentUrl;
+              break;
+            }
+            let status = 0;
+            try {
+              status = resp.status();
+            } catch {}
+            if (status < 300 || status >= 400) break;
+            let location = null;
+            try {
+              location = resp.headers()["location"] || null;
+            } catch {}
+            if (!location) break;
+            let nextUrl = null;
+            try {
+              nextUrl = new URL(location, currentUrl).toString();
+            } catch {
+              reason = `popup redirect chain has an unparsable redirect target ${JSON.stringify(location)}`;
+              blockedUrl = currentUrl;
+              break;
+            }
+            if (visited.has(nextUrl)) break; // a loop through already-decided URLs
+            visited.add(nextUrl);
+            const hopReason = await ssrfNavigationBlockReason(
+              entry,
+              nextUrl,
+              chainOrigin
+            );
+            if (hopReason) {
+              reason = hopReason;
+              blockedUrl = nextUrl;
+              break;
+            }
+            currentUrl = nextUrl;
+            chainContinues = true;
+          }
+          if (!reason && chainContinues) {
+            // The hop budget ran out while the chain was still
+            // redirecting: the remaining hops are unverifiable —
+            // releasing here would let Chromium follow them with
+            // no guard at all (its own redirect limit is 20, and
+            // no other layer can exist for a popup's first chain).
+            // Fail closed exactly like a probe failure above: set
+            // the reason and let the shared block path below
+            // publish the decision, record the block and abort.
+            reason = `popup redirect chain could not be verified within the 10-hop walk budget: still redirecting at ${currentUrl}`;
+            blockedUrl = currentUrl;
+          }
+        }
+      }
+    }
+    finishDecision(Boolean(reason), reason);
+    if (reason) {
+      recordSsrfBlock(entry, blockedUrl, reason, isMainFrame, page);
+      await safeAbort();
+      return;
+    }
+    await safeFallback();
+  } catch {
+    // The gatekeeper itself failed: fail closed for navigations.
+    finishDecision(true, "SSRF route gatekeeper failed");
+    await safeAbort();
+  }
+}
+
+// Guarded goto, used by BOTH navigation call sites (`open` and the
+// botPageForRead rehydration). Records the exact target URL as the
+// one-shot entry exemption, clears any stale block records, runs the
+// goto, and — when the goto throws OR settles — surfaces a
+// main-frame block recorded during the attempt as SSRF_BLOCKED.
+// Subframe blocks recorded during the attempt are consumed silently
+// (they aborted only their own frame). The exemption is always
+// cleared when the goto settles, consumed or not.
+async function gotoWithSsrfGuard(entry, url, gotoOptions) {
+  entry.ssrfExemption = url;
+  entry.ssrfBlock = null;
+  entry.ssrfBlocks = [];
+  entry.ssrfMainBlock = null;
+  // F6(b) tightening: a PREVIOUS attempt's blocked navigation can
+  // still have its error-page commit in flight when the next goto
+  // is issued; starting this goto on top of it can kill it with
+  // an "interrupted by another navigation" NAV_FAILED. If the
+  // page's latest main-frame commit is a very recent error-page
+  // commit, wait briefly for the commit stream to go quiet before
+  // issuing the goto (bounded — a commit that never settles must
+  // not hang the call; the residual beyond this window is the one
+  // documented in the header).
+  if (entry.page) {
+    const drainDeadline = Date.now() + 2_000;
+    for (;;) {
+      const commit = ssrfPageMainCommits.get(entry.page);
+      if (
+        !commit ||
+        !String(commit.url || "").startsWith("chrome-error://") ||
+        Date.now() - commit.at_ms >= 250 ||
+        Date.now() >= drainDeadline
+      ) {
+        break;
+      }
+      await sleepMs(50);
+    }
+  }
+  // Main-frame commit sequence at attempt start: a block below must
+  // wait for a NEWER main-frame commit (the error page) to land and
+  // go quiet before this helper returns — see the block branch.
+  const commitAtStart = entry.page
+    ? (ssrfPageMainCommits.get(entry.page) || {}).seq || 0
+    : 0;
+  let result = null;
+  let gotoError = null;
+  try {
+    result = await entry.page.goto(url, gotoOptions);
+  } catch (e) {
+    gotoError = e;
+  }
+  if (entry.ssrfExemption === url) entry.ssrfExemption = null;
+  const blocks = Array.isArray(entry.ssrfBlocks) ? entry.ssrfBlocks : [];
+  // The dedicated main-frame slot is consulted alongside the list
+  // (F2): a main-frame block for THIS page recorded during the
+  // attempt surfaces even if the capped list has since evicted it
+  // under iframe-block spam. Blocks are page-tagged; a popup's
+  // main-frame block (a different page of the same bot entry)
+  // never fails this goto — it was aborted on its own page.
+  const slotBlock =
+    entry.ssrfMainBlock &&
+    entry.ssrfMainBlock.isMainFrame &&
+    (!entry.page || entry.ssrfMainBlock.page === entry.page)
+      ? entry.ssrfMainBlock
+      : null;
+  const mainBlock =
+    slotBlock ||
+    blocks.find(
+      (b) =>
+        b.isMainFrame && (!entry.page || (b.page && b.page === entry.page))
+    );
+  entry.ssrfBlocks = [];
+  entry.ssrfBlock = null;
+  entry.ssrfMainBlock = null;
+  if (mainBlock) {
+    // A blocked main-frame navigation commits an error page, but
+    // that commit is ASYNCHRONOUS: measured on this Chromium, the
+    // chrome-error://chromewebdata/ frame commit can land ~400ms
+    // AFTER the Fetch failRequest that caused it (longer under
+    // load), and a plain waitForLoadState does NOT cover the gap —
+    // it resolves against the PREVIOUS document, which is already
+    // past domcontentloaded, while the error navigation has not
+    // committed yet. Returning then lets the caller's NEXT goto
+    // race the still-in-flight error navigation and die with
+    // `Navigation to "..." is interrupted by another navigation to
+    // "chrome-error://chromewebdata/"` (the A3-N28 case-3 failure:
+    // a same-origin chain whose LANDING HOP WAS NEVER BLOCKED was
+    // killed by the PREVIOUS test case's late error commit — CDP
+    // traces show the hop paused with the chain's networkId /
+    // redirectedRequestId intact and was continued; the reference
+    // -origin logic was not the fault). So wait until a main-frame
+    // commit NEWER than this attempt's start has landed AND no
+    // further main commit has arrived for a quiet window (a prior
+    // block's delayed commit can land inside this attempt, with
+    // this attempt's own error commit following it), bounded so a
+    // commit that never comes cannot hang the call.
+    const settleDeadline = Date.now() + 8_000;
+    while (Date.now() < settleDeadline) {
+      const commit = entry.page ? ssrfPageMainCommits.get(entry.page) : null;
+      if (
+        commit &&
+        commit.seq > commitAtStart &&
+        Date.now() - commit.at_ms >= 500
+      ) {
+        break;
+      }
+      await sleepMs(50);
+    }
+    try {
+      await entry.page.waitForLoadState("domcontentloaded", { timeout: 2000 });
+    } catch {}
+    try {
+      await entry.page.waitForTimeout(100);
+    } catch {}
+    throw new RpcError(
+      -32005,
+      "SSRF_BLOCKED",
+      `navigation blocked by SSRF guard: ${mainBlock.url} (${mainBlock.reason})`
+    );
+  }
+  if (gotoError) throw gotoError;
+  return result;
+}
+
+// ---------------------------------------------------------------------------
 // Tier transitions
 // ---------------------------------------------------------------------------
 async function coolToWarm(botId) {
@@ -1374,8 +2516,65 @@ async function ensureBot(botId) {
     return raced;
   }
   shard.botIds.add(botId);
-  const entry = { shard, context, page: null, usedAt: Date.now() };
+  const entry = {
+    shard,
+    context,
+    page: null,
+    usedAt: Date.now(),
+    // SSRF guard state (A3-N28): whether this context was created
+    // with a proxy (its Fetch handler skips the hostname DNS check),
+    // the one-shot entry-URL exemption, the block record(s) from the
+    // Fetch handler, and the in-flight redirect chains, keyed by
+    // networkId and by Fetch requestId (for redirectedRequestId
+    // correlation) -> {rootUrl, rootOrigin}.
+    hasProxy: Boolean(proxyOpt && proxyOpt.server),
+    ssrfExemption: null,
+    ssrfBlock: null,
+    ssrfBlocks: [],
+    ssrfMainBlock: null,
+    ssrfLastMainUrl: null,
+    ssrfChains: new Map(),
+    ssrfChainByRequest: new Map(),
+  };
   bots.set(botId, entry);
+  // The SSRF route gatekeeper (guard layer 1) must be registered
+  // before ANY page is created in this context — Playwright only
+  // enables its Fetch interception during a page's initialization
+  // for contexts that already have a route, and that interception
+  // is what decides a popup's first navigation before Chromium
+  // connects. Fail closed: a context the gatekeeper cannot be
+  // registered on is closed and the bot is not served from it.
+  try {
+    await context.route("**/*", (route, request) =>
+      handleSsrfRoute(entry, route, request)
+    );
+  } catch (e) {
+    bots.delete(botId);
+    shard.botIds.delete(botId);
+    try {
+      await context.close();
+    } catch {}
+    throw internal(
+      `could not register SSRF route gatekeeper: ${String(e).slice(0, 300)}`
+    );
+  }
+  // The SSRF guard installs per page (a CDP Fetch session — see
+  // installSsrfGuard). Register for every page this context ever
+  // creates, popups included; ensureBotPage additionally AWAITS the
+  // install for the tracked page before any navigation is issued
+  // on it, and the route gatekeeper awaits it before continuing a
+  // popup's first navigation. A page whose guard cannot be
+  // installed is closed rather than used unguarded (fail closed).
+  context.on("page", (newPage) => {
+    void installSsrfGuard(entry, newPage).catch((e) => {
+      console.error(
+        `browser: could not install SSRF navigation guard on a page of bot "${botId}": ${String(e).slice(0, 200)}; closing it`
+      );
+      try {
+        void newPage.close();
+      } catch {}
+    });
+  });
   return entry;
 }
 
@@ -1401,6 +2600,23 @@ async function ensureBotPage(botId) {
   b.page.on("download", (dl) => {
     void handleDownload(pageBotId, dl);
   });
+  // The SSRF navigation guard must be live on this page before any
+  // navigation is issued on it (the context "page" listener in
+  // ensureBot started the same install for popup coverage; this
+  // await is what orders it ahead of the first goto). Fail closed:
+  // a page the guard cannot be installed on is dropped, not used.
+  try {
+    await installSsrfGuard(b, b.page);
+  } catch (e) {
+    const dead = b.page;
+    b.page = null;
+    try {
+      await dead.close();
+    } catch {}
+    throw internal(
+      `could not install SSRF navigation guard: ${String(e).slice(0, 300)}`
+    );
+  }
   b.cdp = null;
   b.cdpPage = null;
   b.viewing = false;
@@ -1430,7 +2646,12 @@ async function botPageForRead(botId) {
   const url = lastUrls.get(botId);
   if (url) {
     try {
-      await b.page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+      // Through the SSRF-guarded goto like `open` (the rehydration
+      // URL gets the same one-shot entry exemption); a block raised
+      // here lands in the same catch-all as any other rehydration
+      // failure and is swallowed by design — the snapshot will
+      // honestly show wherever the fresh page actually is.
+      await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
     } catch {
       // The last page may be gone; the snapshot will honestly show
       // wherever the fresh page actually is.
@@ -1868,8 +3089,13 @@ const handlers = {
     const b = await ensureBotPage(botId);
     let navNote = null;
     try {
-      await b.page.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+      await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
     } catch (e) {
+      // SSRF_BLOCKED is checked BEFORE the usable-DOM fallback
+      // below (A3-N28): after a blocked hop the page may still show
+      // the previous page's DOM, which must never be returned as if
+      // this navigation succeeded.
+      if (e instanceof RpcError && e.dataCode === "SSRF_BLOCKED") throw e;
       // Heavy pages (news sites with endless trackers and ads) often
       // never reach domcontentloaded inside the timeout even though
       // the article itself has rendered — measured live: vnexpress,
