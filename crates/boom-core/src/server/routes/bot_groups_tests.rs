@@ -1861,3 +1861,430 @@ async fn list_and_detail_empty_group_last_message_is_null() {
         .contains_key("last_message"));
     assert_eq!(detail["group"]["last_message"], Value::Null);
 }
+
+// ---------------------------------------------------------------------------
+// A2-S2 fixes: DM factory scope (A2-W3-01), handoff dedupe/cap
+// (A2-W3-05), per-bot failure isolation (A2-W3-06)
+// ---------------------------------------------------------------------------
+
+fn named_group_state(
+    harness: Arc<dyn Harness>,
+    names: &[&str],
+) -> (AppState, Vec<String>, String) {
+    let state = test_state(harness);
+    let mut ids = Vec::new();
+    for n in names {
+        let b = state.storage.create_bot(new_bot(n)).unwrap();
+        ids.push(b.id);
+    }
+    let g = state
+        .storage
+        .create_bot_group("Team", ids.clone())
+        .unwrap();
+    (state, ids, g.id)
+}
+
+fn count_turn(counts: &Arc<Mutex<std::collections::HashMap<String, usize>>>, req: &TurnRequest) {
+    let id = req.bot_id.clone().unwrap_or_default();
+    *counts.lock().unwrap().entry(id).or_insert(0) += 1;
+}
+
+fn turn_count(
+    counts: &Arc<Mutex<std::collections::HashMap<String, usize>>>,
+    bot_id: &str,
+) -> usize {
+    counts.lock().unwrap().get(bot_id).copied().unwrap_or(0)
+}
+
+// --- FIX 1: sync DM recipient runs under the recipient's factory scope ---
+
+struct IdentityProbeHarness {
+    observed: Arc<Mutex<Vec<String>>>,
+    fact_path: Arc<std::path::PathBuf>,
+}
+
+impl Harness for IdentityProbeHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        // Same expression tools/memory.rs::current_bot_id uses.
+        let observed_id = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+            .try_with(|ctx| ctx.requester_bot_id.clone())
+            .unwrap_or_else(|_| "<none>".to_string());
+        self.observed.lock().unwrap().push(observed_id.clone());
+        // Simulate a remember_fact write keyed by the observed identity.
+        let _ = crate::tools::memory::add_fact_at(
+            self.fact_path.as_path(),
+            &observed_id,
+            "recipient remembers this fact",
+        );
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply: "recipient reply".to_string(),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn dm_sync_recipient_turn_runs_under_recipient_factory_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let fact_path = Arc::new(dir.path().join("facts.json"));
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(IdentityProbeHarness {
+            observed: observed.clone(),
+            fact_path: fact_path.clone(),
+        }),
+        &["Sender", "Recipient"],
+    );
+    let sender_id = ids[0].clone();
+    let recipient_id = ids[1].clone();
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let result = with_dm_scope(&state, &group, &sender_id, "Sender", None, async {
+        let ctx = crate::groups::dm::DM_CONTEXT
+            .try_with(|c| c.clone())
+            .expect("DM_CONTEXT must be set inside with_dm_scope");
+        ctx.executor
+            .send_dm(
+                &ctx,
+                "Recipient",
+                "Summarize the launch notes into three bullets",
+                "",
+            )
+            .await
+    })
+    .await;
+    // (1) send_dm returns Ok.
+    assert!(result.is_ok(), "send_dm must succeed: {result:?}");
+    // (2) The identity recorded during the recipient's turn is the
+    // RECIPIENT's id, not the sender's.
+    {
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.len(), 1, "observed: {observed:?}");
+        assert_eq!(observed[0], recipient_id, "observed: {observed:?}");
+        assert_ne!(observed[0], sender_id);
+    }
+    // (3) The fact landed under the recipient, none under the sender.
+    let recip_facts = crate::tools::memory::facts_at(fact_path.as_path(), &recipient_id);
+    assert_eq!(recip_facts.len(), 1, "recipient facts: {recip_facts:?}");
+    assert_eq!(recip_facts[0].text, "recipient remembers this fact");
+    assert!(
+        crate::tools::memory::facts_at(fact_path.as_path(), &sender_id).is_empty(),
+        "no fact may be written under the sender's id"
+    );
+}
+
+// --- FIX 2a: fan-out handoff dedupe ---
+
+struct FanoutDedupeHarness {
+    counts: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+}
+
+impl Harness for FanoutDedupeHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        count_turn(&self.counts, &req);
+        let sys = req.system_prompt.clone().unwrap_or_default();
+        let reply = if sys.contains("You are Alpha.") {
+            "alpha done\n[HANDOFF:@Beta] handle the beta subtask please".to_string()
+        } else if sys.contains("You are Beta.") {
+            "beta done".to_string()
+        } else {
+            "other done".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn fanout_handoff_dedupes_later_main_loop_member() {
+    let counts = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(FanoutDedupeHarness {
+            counts: counts.clone(),
+        }),
+        &["Sender", "Alpha", "Beta"],
+    );
+    let (sender_id, beta_id) = (ids[0].clone(), ids[2].clone());
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[
+            ("text", json!("hello team")),
+            ("from_bot_id", json!(sender_id)),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    // Beta ran exactly once (as Alpha's handoff), not again in the main loop.
+    assert_eq!(turn_count(&counts, &beta_id), 1, "counts: {:?}", counts.lock().unwrap());
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(
+        replies.iter().filter(|r| r["bot_id"] == json!(beta_id)).count(),
+        1,
+        "exactly one reply entry for Beta: {replies:?}"
+    );
+    let persisted_beta = state
+        .storage
+        .list_bot_group_messages(&gid)
+        .into_iter()
+        .filter(|m| m.bot_id == beta_id)
+        .count();
+    assert_eq!(persisted_beta, 1, "exactly one persisted message from Beta");
+}
+
+// --- FIX 2b: mention handoff dedupe ---
+
+struct MentionDedupeHarness {
+    counts: Arc<Mutex<std::collections::HashMap<String, usize>>>,
+}
+
+impl Harness for MentionDedupeHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        count_turn(&self.counts, &req);
+        let sys = req.system_prompt.clone().unwrap_or_default();
+        let reply = if sys.contains("You are Alpha.") {
+            "alpha done\n[HANDOFF:@Gamma] handle the gamma subtask please".to_string()
+        } else if sys.contains("You are Beta.") {
+            "beta done\n[HANDOFF:@Gamma] handle the gamma subtask please".to_string()
+        } else if sys.contains("You are Gamma.") {
+            "gamma done".to_string()
+        } else {
+            "other done".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn mention_handoff_dedupes_shared_target() {
+    let counts = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(MentionDedupeHarness {
+            counts: counts.clone(),
+        }),
+        &["Alpha", "Beta", "Gamma"],
+    );
+    let gamma_id = ids[2].clone();
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@Alpha @Beta please look at this"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(
+        turn_count(&counts, &gamma_id),
+        1,
+        "Gamma must be invoked once despite two handoffs: {:?}",
+        counts.lock().unwrap()
+    );
+}
+
+// --- FIX 3a: fan-out failure isolation ---
+
+struct FanoutFailHarness;
+
+impl Harness for FanoutFailHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let sys = req.system_prompt.clone().unwrap_or_default();
+        Box::pin(async move {
+            if sys.contains("You are Two.") {
+                Err(TurnError::Failed("provider exploded for Two".to_string()))
+            } else if sys.contains("You are Three.") {
+                Ok(TurnResult {
+                    reply: "three reply ok".to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            } else {
+                Ok(TurnResult {
+                    reply: "reply ok".to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn fanout_failure_isolates_failed_bot() {
+    let (state, ids, gid) = named_group_state(Arc::new(FanoutFailHarness), &["One", "Two", "Three"]);
+    let (one_id, two_id, three_id) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[
+            ("text", json!("hello team")),
+            ("from_bot_id", json!(one_id)),
+        ]),
+    )
+    .await
+    .expect("dispatch must succeed despite Two failing");
+    assert_eq!(resp["ok"], json!(true));
+    let replies = resp["replies"].as_array().unwrap();
+    let three_entry = replies
+        .iter()
+        .find(|r| r["bot_id"] == json!(three_id))
+        .expect("Three's reply entry");
+    assert_eq!(three_entry["reply"], json!("three reply ok"));
+    let two_entry = replies
+        .iter()
+        .find(|r| r["bot_id"] == json!(two_id))
+        .expect("Two's failed entry");
+    assert_eq!(two_entry["failed"], json!(true));
+    assert!(
+        !two_entry["error"].as_str().unwrap_or("").is_empty(),
+        "failed entry must carry a non-empty error: {two_entry}"
+    );
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert!(
+        messages.iter().any(|m| m.bot_id == three_id && m.text.contains("three reply ok")),
+        "Three's reply must be persisted: {messages:?}"
+    );
+    assert!(
+        !messages.iter().any(|m| m.bot_id == two_id),
+        "no reply from Two may be persisted: {messages:?}"
+    );
+}
+
+// --- FIX 3b: chief specialist failure isolation + synthesis honesty ---
+
+struct ChiefFailHarness {
+    synth_prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl Harness for ChiefFailHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        let sys = req.system_prompt.clone().unwrap_or_default();
+        if req.prompt.contains("consolidated final answer") {
+            self.synth_prompts.lock().unwrap().push(req.prompt.clone());
+        }
+        Box::pin(async move {
+            if req.prompt.contains("Triage this now") {
+                Ok(TurnResult {
+                    reply: "Delegating now.\n[HANDOFF:@Two] do the two part\n[HANDOFF:@Three] do the three part"
+                        .to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            } else if req.prompt.contains("consolidated final answer") {
+                Ok(TurnResult {
+                    reply: "Final synthesis answer.".to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            } else if sys.contains("You are Two.") {
+                Err(TurnError::Failed("provider exploded for Two".to_string()))
+            } else {
+                Ok(TurnResult {
+                    reply: "three result ok".to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn chief_specialist_failure_isolated_and_synthesis_notes_it() {
+    let synth_prompts = Arc::new(Mutex::new(Vec::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(ChiefFailHarness {
+            synth_prompts: synth_prompts.clone(),
+        }),
+        &["One", "Two", "Three"],
+    );
+    let two_id = ids[1].clone();
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("please do both parts"))]),
+    )
+    .await
+    .expect("chief dispatch must succeed despite Two failing");
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["chief_reply"], json!("Final synthesis answer."));
+    let replies = resp["replies"].as_array().unwrap();
+    let two_entry = replies
+        .iter()
+        .find(|r| r["bot_id"] == json!(two_id))
+        .expect("failed entry for Two");
+    assert_eq!(two_entry["failed"], json!(true));
+    let prompts = synth_prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1, "synthesis prompts: {prompts:?}");
+    assert!(
+        prompts[0].contains("failed to reply"),
+        "synthesis prompt must contain the failure note for Two: {}",
+        prompts[0]
+    );
+}
+
+// --- A4-H3: persist_reply returns the persisted row's identity ---------
+
+#[test]
+fn persist_reply_json_carries_persisted_id_reply_to_and_created_at() {
+    let (state, ids, gid) =
+        named_group_state(Arc::new(EchoHarness), &["Alpha", "Beta"]);
+    let bot = state.storage.get_bot(&ids[0]).unwrap();
+    let mut meta = GroupMessageMeta::default();
+    meta.reply_to_id = Some("msg-parent".to_string());
+    let out = persist_reply(&state, &gid, &bot, "hello team", meta).unwrap();
+
+    // The reply JSON must identify the persisted row (A4-H3): clients
+    // address this message for reactions/threading without refetching.
+    let id = out
+        .get("id")
+        .and_then(|v| v.as_str())
+        .expect("reply JSON must carry the persisted message id");
+    assert!(!id.is_empty(), "persisted id must not be empty");
+    assert_eq!(
+        out.get("reply_to_id").and_then(|v| v.as_str()),
+        Some("msg-parent"),
+        "reply JSON must carry the stamped reply_to_id"
+    );
+    let created_at = out
+        .get("created_at")
+        .and_then(|v| v.as_i64())
+        .expect("reply JSON must carry created_at");
+    assert!(created_at > 0, "created_at must be epoch seconds");
+
+    // …and the identity must match the row actually persisted.
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, id);
+    assert_eq!(messages[0].created_at, created_at);
+    assert_eq!(messages[0].reply_to_id.as_deref(), Some("msg-parent"));
+    assert_eq!(messages[0].text, "hello team");
+}

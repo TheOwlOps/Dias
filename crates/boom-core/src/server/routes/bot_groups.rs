@@ -81,6 +81,23 @@ fn turn_error(e: TurnError) -> ApiError {
 pub const GROUP_MIN_BOTS: usize = 2;
 pub const GROUP_MAX_BOTS: usize = 6;
 
+/// Cap on specialist/handoff turns in a single group dispatch
+/// (chief flow waves and the fan-out / mention handoff loops).
+const MAX_SPECIALIST_TURNS: usize = 8;
+
+/// Per-bot failure entry for group dispatch replies: a single bot's
+/// failed turn is reported in place instead of aborting the whole
+/// dispatch (no reply is faked or persisted for the failed bot).
+fn failed_reply(bot_id: &str, bot_name: &str, err: &ApiError) -> Value {
+    json!({
+        "bot_id": bot_id,
+        "bot_name": bot_name,
+        "reply": "",
+        "error": err.message(),
+        "failed": true,
+    })
+}
+
 /// `POST /api/bot-groups` — body `{name, bot_ids?}` → 201 `{ok: true, group}`.
 /// Blank name → 400 `"name is required"`; unknown bot id → 404
 /// `"unknown bot_id: '...'"`.
@@ -524,7 +541,11 @@ fn persist_reply(
     // chief's synthesis input, which reads this same reply).
     let cleaned = sanitize_group_text(text);
     let text = cleaned.as_str();
-    state
+    // Keep the persisted row: its id / reply_to_id / created_at ride
+    // the reply JSON so clients can address the message (reactions,
+    // threading) without refetching the group log (A4-H3 root cause —
+    // this used to discard the row and return id-less replies).
+    let msg = state
         .storage
         .add_bot_group_message(group_id, &bot.id, &bot.name, text, &meta)
         .map_err(storage_error)?;
@@ -532,6 +553,9 @@ fn persist_reply(
         "bot_id": bot.id,
         "bot_name": bot.name,
         "reply": text,
+        "id": msg.id,
+        "reply_to_id": msg.reply_to_id,
+        "created_at": msg.created_at,
     }))
 }
 
@@ -843,7 +867,16 @@ impl DmExecutor for GroupDmExecutor {
         context: &str,
     ) -> Result<String, String> {
         let prepared = self.prepare_dm(ctx, to_bot_name, task, context).await?;
-        self.run_prepared_dm(prepared).await
+        // Mirror send_dm_async: the recipient's turn must run under
+        // the RECIPIENT's bot-factory scope, not the sender's scope
+        // inherited from with_dm_scope — otherwise identity-sensitive
+        // tools (memory, goals, browser, per-bot fs) resolve to the
+        // sender during the recipient's turn (A2-W3-01).
+        let group_id = prepared.dm_group_id.clone();
+        let bot_id = prepared.to_bot.id.clone();
+        let bot_name = prepared.to_bot_name.clone();
+        let run = self.run_prepared_dm(prepared);
+        super::bots::with_bot_factory_scope(&self.state, group_id, &bot_id, &bot_name, run).await
     }
 
     async fn send_dm_async(
@@ -1305,15 +1338,34 @@ async fn dispatch_group_message_inner(
     let chief_id = crate::storage::BotGroupStore::effective_chief(&group).unwrap_or_default();
     let roster = build_roster(&state, &group, &chief_id);
     let mut replies = Vec::new();
+    // Dedupe + cap for this dispatch (A2-W3-05): a bot that already
+    // took a turn (main loop or handoff) is not run again, and the
+    // number of handoff turns is capped.
+    let mut ran: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut handoff_count: usize = 0;
     for bot_id in group.bot_ids.iter().filter(|id| Some(id.as_str()) != from_bot_id) {
         if crate::harness::cancel::is_cancelled() {
             break;
         }
-        let bot = state
-            .storage
-            .get_bot(bot_id)
-            .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{bot_id}'")))?;
-        let (base_prompt, _) = resolve_bot_context(&state, Some(bot_id), None)?;
+        if ran.contains(bot_id) {
+            continue; // already answered this message via a handoff turn
+        }
+        let bot = match state.storage.get_bot(bot_id) {
+            Some(b) => b,
+            None => {
+                let err =
+                    ApiError::not_found(format!("unknown bot_id: '{bot_id}'"));
+                replies.push(failed_reply(bot_id, bot_id, &err));
+                continue;
+            }
+        };
+        let (base_prompt, _) = match resolve_bot_context(&state, Some(bot_id), None) {
+            Ok(v) => v,
+            Err(e) => {
+                replies.push(failed_reply(&bot.id, &bot.name, &e));
+                continue;
+            }
+        };
         let system_prompt = Some(specialist_group_prompt(
             &bot.name,
             &group.name,
@@ -1327,10 +1379,18 @@ async fn dispatch_group_message_inner(
             "You are chatting in the group \"{}\". {} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{}\n\n{}",
             group.name, sender_name, text, PERSONALITY_RULE, lang_rule
         );
-        let (raw, trace) = with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
+        ran.insert(bot.id.clone());
+        let (raw, trace) = match with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
             run_group_bot_turn(&state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
-        .await?;
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                replies.push(failed_reply(&bot.id, &bot.name, &e));
+                continue;
+            }
+        };
         // One level of handoff: a replier may delegate to a teammate.
         let handoffs = parse_handoffs(&raw);
         let visible = strip_handoff_lines(&raw);
@@ -1348,16 +1408,31 @@ async fn dispatch_group_message_inner(
                 if target_id == bot.id {
                     continue; // never hand off to yourself
                 }
+                if ran.contains(&target_id) || handoff_count >= MAX_SPECIALIST_TURNS {
+                    continue;
+                }
                 emit_group_event(
                     &progress,
                     json!({ "phase": "handoff", "bot_id": bot.id, "bot_name": bot.name,
                             "detail": format!("{} -> {}", bot.name, h.target_name) }),
                 );
-                let (rj, _) = invoke_handoff(
+                ran.insert(target_id.clone());
+                handoff_count += 1;
+                match invoke_handoff(
                     &state, &group, &chief_id, &target_id, &h.task, &bot.name, progress.clone(), images, mode,
                 )
-                .await?;
-                replies.push(rj);
+                .await
+                {
+                    Ok((rj, _)) => replies.push(rj),
+                    Err(e) => {
+                        let name = state
+                            .storage
+                            .get_bot(&target_id)
+                            .map(|b| b.name.clone())
+                            .unwrap_or_else(|| target_id.clone());
+                        replies.push(failed_reply(&target_id, &name, &e));
+                    }
+                }
             }
         }
     }
@@ -1382,15 +1457,29 @@ async fn mentioned_flow(
     let chief_id = BotGroupStore::effective_chief(group).unwrap_or_default();
     let roster = build_roster(state, group, &chief_id);
     let mut replies = Vec::new();
+    // Dedupe + cap for handoff targets in this dispatch (A2-W3-05).
+    let mut invoked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut handoff_count: usize = 0;
     for target_id in mentioned_ids {
         if crate::harness::cancel::is_cancelled() {
             break;
         }
-        let bot = state
-            .storage
-            .get_bot(target_id)
-            .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_id}'")))?;
-        let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), None)?;
+        let bot = match state.storage.get_bot(target_id) {
+            Some(b) => b,
+            None => {
+                let err =
+                    ApiError::not_found(format!("unknown bot_id: '{target_id}'"));
+                replies.push(failed_reply(target_id, target_id, &err));
+                continue;
+            }
+        };
+        let (base_prompt, _) = match resolve_bot_context(state, Some(&bot.id), None) {
+            Ok(v) => v,
+            Err(e) => {
+                replies.push(failed_reply(&bot.id, &bot.name, &e));
+                continue;
+            }
+        };
         let system_prompt = Some(crate::groups::specialist_group_prompt(
             &bot.name,
             &group.name,
@@ -1404,10 +1493,17 @@ async fn mentioned_flow(
             "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
             group.name, bot.name, text, PERSONALITY_RULE, lang_rule
         );
-        let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
+        let (raw, trace) = match with_dm_scope(state, group, &bot.id, &bot.name, None, async {
             run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
-        .await?;
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                replies.push(failed_reply(&bot.id, &bot.name, &e));
+                continue;
+            }
+        };
         // A mentioned bot may still hand off to a teammate (one level).
         let handoffs = crate::groups::parse_handoffs(&raw);
         let visible = crate::groups::strip_handoff_lines(&raw);
@@ -1425,16 +1521,31 @@ async fn mentioned_flow(
                 if handoff_id == bot.id || mentioned_ids.contains(&handoff_id) {
                     continue; // never hand off to yourself or an already-replying bot
                 }
+                if invoked.contains(&handoff_id) || handoff_count >= MAX_SPECIALIST_TURNS {
+                    continue;
+                }
                 emit_group_event(
                     &progress,
                     json!({ "phase": "handoff", "bot_id": bot.id, "bot_name": bot.name,
                             "detail": format!("{} -> {}", bot.name, h.target_name) }),
                 );
-                let (rj, _) = invoke_handoff(
+                invoked.insert(handoff_id.clone());
+                handoff_count += 1;
+                match invoke_handoff(
                     state, group, &chief_id, &handoff_id, &h.task, &bot.name, progress.clone(), images, mode,
                 )
-                .await?;
-                replies.push(rj);
+                .await
+                {
+                    Ok((rj, _)) => replies.push(rj),
+                    Err(e) => {
+                        let name = state
+                            .storage
+                            .get_bot(&handoff_id)
+                            .map(|b| b.name.clone())
+                            .unwrap_or_else(|| handoff_id.clone());
+                        replies.push(failed_reply(&handoff_id, &name, &e));
+                    }
+                }
             }
         }
     }
@@ -1500,7 +1611,6 @@ async fn chief_triage_flow(
     //    chain stops at two waves, so delegation cannot loop. (Live
     //    failure 2026-10-27: nested handoffs were parsed then dropped, so
     //    a specialist's onward delegation silently never ran.)
-    const MAX_SPECIALIST_TURNS: usize = 8;
     let mut seen_targets = std::collections::HashSet::new();
     let mut replies = Vec::new();
     let mut specialist_results: Vec<(String, String)> = Vec::new();
@@ -1517,10 +1627,30 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": chief.id, "bot_name": chief.name,
                     "detail": format!("{} -> {}", chief.name, h.target_name) }),
         );
-        let (rj, nested) = invoke_handoff(
+        let (rj, nested) = match invoke_handoff(
             state, group, &chief_id, &target_id, &h.task, "user", progress.clone(), images, mode,
         )
-        .await?;
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                // Per-bot failure isolation (A2-W3-06): record the
+                // failure in replies and in specialist_results so
+                // the synthesis prompt honestly shows it, then
+                // continue with the remaining specialists.
+                let target_name = state
+                    .storage
+                    .get_bot(&target_id)
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| h.target_name.clone());
+                specialist_results.push((
+                    target_name.clone(),
+                    format!("(failed to reply: {})", e.message()),
+                ));
+                replies.push(failed_reply(&target_id, &target_name, &e));
+                continue;
+            }
+        };
         if let (Some(name), Some(reply)) = (
             rj.get("bot_name").and_then(|v| v.as_str()),
             rj.get("reply").and_then(|v| v.as_str()),
@@ -1554,10 +1684,26 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": from_id, "bot_name": from_name,
                     "detail": format!("{} -> {}", from_name, h.target_name) }),
         );
-        let (rj, _deeper) = invoke_handoff(
+        let (rj, _deeper) = match invoke_handoff(
             state, group, &chief_id, &target_id, &h.task, from_name, progress.clone(), images, mode,
         )
-        .await?;
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                let target_name = state
+                    .storage
+                    .get_bot(&target_id)
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| h.target_name.clone());
+                specialist_results.push((
+                    target_name.clone(),
+                    format!("(failed to reply: {})", e.message()),
+                ));
+                replies.push(failed_reply(&target_id, &target_name, &e));
+                continue;
+            }
+        };
         if let (Some(name), Some(reply)) = (
             rj.get("bot_name").and_then(|v| v.as_str()),
             rj.get("reply").and_then(|v| v.as_str()),
@@ -1581,30 +1727,41 @@ async fn chief_triage_flow(
             .map(|(name, reply)| format!("--- {name} ---\n{reply}"))
             .collect::<Vec<_>>()
             .join("\n\n");
-        let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
-        let synth_prompt = format!(
-            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing. COVERAGE CHECK: before writing, go through the USER REQUEST part by part and confirm each part is covered by a specialist result above. If a part is missing, research and answer it YOURSELF with your tools during this turn and include it — never write that a part is still pending, being collected, or will be updated later: this synthesis is the final answer, there is no later turn.",
-            group.name, text, results_text
-        );
-        let (synth_reply, synth_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
-            run_group_bot_turn(
-                state,
-                &group.id,
-                &chief,
-                synth_prompt,
-                base_prompt,
-                progress.clone(),
-                images,
-                mode,
-            )
-            .await
-        })
-        .await?;
-        let mut merged = triage_trace;
-        merged.merge(synth_trace);
-        let mut meta = merged.finish();
-        meta.synthesis = true;
-        (synth_reply, meta)
+        // Synthesis failure falls back to the chief's triage visible
+        // text (A2-W3-06) instead of aborting the whole dispatch.
+        match resolve_bot_context(state, Some(&chief.id), None) {
+            Err(_) => (chief_visible.clone(), triage_trace.finish()),
+            Ok((base_prompt, _)) => {
+                let synth_prompt = format!(
+                    "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing. COVERAGE CHECK: before writing, go through the USER REQUEST part by part and confirm each part is covered by a specialist result above. If a part is missing, research and answer it YOURSELF with your tools during this turn and include it — never write that a part is still pending, being collected, or will be updated later: this synthesis is the final answer, there is no later turn.",
+                    group.name, text, results_text
+                );
+                match with_dm_scope(state, group, &chief.id, &chief.name, None, async {
+                    run_group_bot_turn(
+                        state,
+                        &group.id,
+                        &chief,
+                        synth_prompt,
+                        base_prompt,
+                        progress.clone(),
+                        images,
+                        mode,
+                    )
+                    .await
+                })
+                .await
+                {
+                    Ok((synth_reply, synth_trace)) => {
+                        let mut merged = triage_trace;
+                        merged.merge(synth_trace);
+                        let mut meta = merged.finish();
+                        meta.synthesis = true;
+                        (synth_reply, meta)
+                    }
+                    Err(_) => (chief_visible.clone(), triage_trace.finish()),
+                }
+            }
+        }
     };
     let _chief_json = persist_reply(state, &group.id, &chief, &final_answer, chief_meta)?;
 
