@@ -556,18 +556,19 @@ fn gate(
     msg: &InboundMessage,
     now: i64,
 ) -> Gate {
-    // Seen first: ids the runner claimed itself — including replies
-    // it sent, claimed at send time — are dropped silently and must
-    // NOT trip the handoff pause below.
-    if storage
-        .channel_seen_ids(channel)
-        .iter()
-        .any(|id| id == &msg.id)
-    {
+    // Claim first, atomically (A2-W2-01): the storage layer's
+    // check-and-record is a single locked operation, so the
+    // seen-check, the self-echo claim and the claim-before-paused
+    // check below are one indivisible step — two chats on this
+    // channel claiming at the same moment can no longer erase each
+    // other's claim. Seen first also matters semantically: ids the
+    // runner claimed itself — including replies it sent, claimed at
+    // send time — are dropped silently and must NOT trip the handoff
+    // pause below.
+    if !storage.claim_channel_seen_id(channel, &msg.id) {
         return Gate::Seen;
     }
     if is_self_echo(msg, binding.own_sender.as_deref()) {
-        mark_seen(storage, channel, &msg.id);
         let _ = storage.set_channel_pause_until(
             channel,
             &msg.chat_id,
@@ -575,8 +576,9 @@ fn gate(
         );
         return Gate::SelfEcho;
     }
-    // Claim BEFORE dispatch: a crash mid-turn cannot double-reply.
-    mark_seen(storage, channel, &msg.id);
+    // The claim above already happened BEFORE dispatch (and before
+    // the pause check): a crash mid-turn cannot double-reply, and a
+    // message gated as Paused stays claimed.
     if is_paused(storage, channel, &msg.chat_id, now) {
         return Gate::Paused;
     }
@@ -584,18 +586,11 @@ fn gate(
 }
 
 /// Claim one message id for a channel (idempotent), keeping only the
-/// newest [`MAX_SEEN_IDS`] ids.
+/// newest [`MAX_SEEN_IDS`] ids (the cap is enforced inside the
+/// storage layer's claim, which mirrors that constant).
 fn mark_seen(storage: &dyn Storage, channel: &str, id: &str) {
-    let mut ids = storage.channel_seen_ids(channel);
-    if ids.iter().any(|x| x == id) {
-        return;
-    }
-    ids.push(id.to_string());
-    if ids.len() > MAX_SEEN_IDS {
-        let excess = ids.len() - MAX_SEEN_IDS;
-        ids.drain(..excess);
-    }
-    let _ = storage.set_channel_seen_ids(channel, ids);
+    let _ = MAX_SEEN_IDS;
+    storage.claim_channel_seen_id(channel, id);
 }
 
 fn is_paused(storage: &dyn Storage, channel: &str, chat_id: &str, now: i64) -> bool {

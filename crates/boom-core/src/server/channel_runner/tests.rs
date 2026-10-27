@@ -1632,4 +1632,80 @@ async fn whatsapp_personal_without_handle_ingests_nothing() {
 
     assert!(bridge.actions.lock().unwrap().is_empty());
     assert!(prompts.lock().unwrap().is_empty());
+// A2-W2-01: seen-id claiming must be atomic. These tests bind ONLY to
+// the pre-fix surface (`gate` / `mark_seen` / `channel_seen_ids`)
+// against the real SQLite backend, so they compile — and fail — on
+// the base code, where gate/mark_seen did a non-atomic
+// get→check→push→set across separate lock acquisitions.
+// ---------------------------------------------------------------------------
+
+fn sqlite_storage() -> Arc<crate::storage::SqliteStorage> {
+    Arc::new(crate::storage::SqliteStorage::new(
+        crate::storage::open_test_db(),
+    ))
+}
+
+#[test]
+fn w2_01_parallel_mark_seen_keeps_every_id() {
+    // 10 fresh-state iterations: in each, 16 threads released by one
+    // barrier each claim 5 distinct ids on the SAME channel. Every
+    // single id must survive — a lost update erases a whole batch.
+    for iter in 0..10 {
+        let storage = sqlite_storage();
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let mut handles = Vec::new();
+        for t in 0..16 {
+            let s = Arc::clone(&storage);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for j in 0..5 {
+                    mark_seen(&*s, "telegram", &format!("m{t}-{j}"));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("marker thread");
+        }
+        let ids = storage.channel_seen_ids("telegram");
+        assert_eq!(ids.len(), 80, "iteration {iter}: claimed ids were lost: {ids:?}");
+        for t in 0..16 {
+            for j in 0..5 {
+                let want = format!("m{t}-{j}");
+                assert!(ids.iter().any(|x| x == &want), "iteration {iter}: {want} missing");
+            }
+        }
+    }
+}
+
+#[test]
+fn w2_01_parallel_gate_same_id_exactly_one_proceed() {
+    // 10 fresh-state iterations: 16 threads gate the SAME message id
+    // at the same moment — exactly one may Proceed, the rest are Seen.
+    for iter in 0..10 {
+        let storage = sqlite_storage();
+        let b = binding(None);
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let s = Arc::clone(&storage);
+            let bar = Arc::clone(&barrier);
+            let b = b.clone();
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                let m = msg("same-id", "chat", Some("@an_dev"), "hi");
+                matches!(gate(&*s, "telegram", &b, &m, 1_000), Gate::Proceed)
+            }));
+        }
+        let proceeds = handles
+            .into_iter()
+            .filter(|h| h.join().expect("gate thread"))
+            .count();
+        assert_eq!(proceeds, 1, "iteration {iter}: exactly one gate may proceed");
+        assert_eq!(
+            storage.channel_seen_ids("telegram"),
+            vec!["same-id".to_string()],
+            "iteration {iter}: the id is claimed exactly once"
+        );
+    }
 }

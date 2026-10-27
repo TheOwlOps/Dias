@@ -893,6 +893,35 @@ pub trait Storage: Send + Sync {
     ) -> Result<(), StorageError> {
         Ok(())
     }
+    /// Atomically claim one inbound message id for a channel
+    /// (A2-W2-01): returns `true` when the id is NEWLY claimed by this
+    /// call, `false` when it was already claimed. This replaces the
+    /// runner's old get→check→push→set sequence, whose separate lock
+    /// acquisitions let two parallel chats on the same channel erase
+    /// each other's claim.
+    ///
+    /// The default body is the naive get/push/set (fine for stub
+    /// backends, whose seen/set pair is only raced in the same way the
+    /// old runner code was); persistent backends override it with a
+    /// single-lock read-modify-write. The stored shape is unchanged:
+    /// the same JSON array, oldest first, capped at the newest 5000
+    /// ids (the channel runner's `MAX_SEEN_IDS`).
+    fn claim_channel_seen_id(&self, channel: &str, id: &str) -> bool {
+        /// Mirror of `channel_runner::MAX_SEEN_IDS` (the runner owns
+        /// the constant; this layer must not depend on it).
+        const MAX_SEEN_IDS: usize = 5000;
+        let mut ids = self.channel_seen_ids(channel);
+        if ids.iter().any(|x| x == id) {
+            return false;
+        }
+        ids.push(id.to_string());
+        if ids.len() > MAX_SEEN_IDS {
+            let excess = ids.len() - MAX_SEEN_IDS;
+            ids.drain(..excess);
+        }
+        let _ = self.set_channel_seen_ids(channel, ids);
+        true
+    }
     /// Auto-reply pause deadline (epoch seconds) for one channel chat,
     /// set when the account owner takes over the conversation (human
     /// handoff). Backed by the `channels.runner_pause.<channel>.<chat>`
