@@ -2,6 +2,7 @@
 members = [
     "crates/core",
     "crates/boom-core",
+    "plugins/boom-mcp",
     "crates/gateway",
     "crates/cli",
     "crates/perf/search",

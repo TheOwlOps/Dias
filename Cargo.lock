@@ -669,6 +669,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "boom-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "dirs 5.0.1",
+ "flate2",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zip",
+]
+
+[[package]]
 name = "boom-search"
 version = "0.1.0"
 dependencies = [
