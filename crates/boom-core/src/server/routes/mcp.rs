@@ -108,11 +108,14 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
     })
 }
 
-/// Extract the servers map from a `PUT /api/mcp/servers` body.
+/// Extract the servers map from a `PUT /api/mcp/servers` body (the
+/// request object, already unwrapped from [`super::super::JsonBody`]).
 /// Accepts the canonical `mcp_servers` key and the Claude-style
 /// `mcpServers` alias (canonical wins when both are present); a body
 /// with neither key (or a non-object value) is a 400.
-fn mcp_servers_map(body: &Value) -> Result<&serde_json::Map<String, Value>, ApiError> {
+fn mcp_servers_map(
+    body: &serde_json::Map<String, Value>,
+) -> Result<&serde_json::Map<String, Value>, ApiError> {
     body.get("mcp_servers")
         .or_else(|| body.get("mcpServers"))
         .and_then(Value::as_object)
@@ -263,19 +266,22 @@ mod tests {
     #[test]
     fn mcp_servers_map_accepts_alias_and_canonical() {
         let canonical = json!({"mcp_servers": {"a": {"command": "npx"}}});
-        let map = mcp_servers_map(&canonical).unwrap();
+        let map = mcp_servers_map(canonical.as_object().unwrap()).unwrap();
         assert!(map.contains_key("a"));
 
         let aliased = json!({"mcpServers": {"b": {"command": "uvx"}}});
-        let map = mcp_servers_map(&aliased).unwrap();
+        let map = mcp_servers_map(aliased.as_object().unwrap()).unwrap();
         assert!(map.contains_key("b"));
     }
 
     #[test]
     fn mcp_servers_map_rejects_neither_key() {
-        assert!(mcp_servers_map(&json!({})).is_err());
-        assert!(mcp_servers_map(&json!({"servers": {}})).is_err());
-        assert!(mcp_servers_map(&json!({"mcpServers": "nope"})).is_err());
+        let empty = json!({});
+        assert!(mcp_servers_map(empty.as_object().unwrap()).is_err());
+        let wrong_key = json!({"servers": {}});
+        assert!(mcp_servers_map(wrong_key.as_object().unwrap()).is_err());
+        let non_object = json!({"mcpServers": "nope"});
+        assert!(mcp_servers_map(non_object.as_object().unwrap()).is_err());
     }
 
     #[test]
