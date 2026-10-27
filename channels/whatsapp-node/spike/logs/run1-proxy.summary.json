@@ -1,0 +1,17 @@
+{
+  "finishReason": "timeout",
+  "label": "run1-proxy",
+  "proxyMode": "https-proxy-agent",
+  "qrEmitted": false,
+  "qrLength": 0,
+  "sawConnecting": true,
+  "sawOpen": false,
+  "closeSequence": [],
+  "credsUpdates": 0,
+  "errors": [],
+  "credsJsonExistsAfter": false,
+  "credsSha256After": null,
+  "credsSha256Before": null,
+  "credsSemanticsAfter": null,
+  "elapsedMs": 118171
+}

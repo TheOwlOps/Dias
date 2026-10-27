@@ -1,0 +1,6 @@
+node_modules/
+dist/
+state/
+# Spike logs are evidence and must be committed despite the repo-root logs/ rule.
+!logs/
+!logs/**
