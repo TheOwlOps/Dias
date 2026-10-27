@@ -159,7 +159,15 @@ impl SqliteStorage {
     /// API-facing [`ApiBot`].
     fn to_api_bot(&self, row: super::Bot) -> StoreResult<ApiBot> {
         let meta = self.bot_meta(&row.id)?;
-        Ok(ApiBot {
+        Ok(Self::api_bot_from(row, meta))
+    }
+
+    /// [`SqliteStorage::to_api_bot`] for a caller that already holds
+    /// the meta (e.g. inside the create/update transaction, where
+    /// re-reading it through the kv wrapper would deadlock on the
+    /// connection mutex the caller already holds).
+    fn api_bot_from(row: super::Bot, meta: BotMeta) -> ApiBot {
+        ApiBot {
             id: row.id,
             name: row.name,
             description: meta.description,
@@ -176,7 +184,18 @@ impl SqliteStorage {
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             is_active: row.active,
-        })
+        }
+    }
+
+    /// Reads the meta blob for `id` from an already-locked (transacting)
+    /// connection, with the same default-on-missing semantics as
+    /// [`SqliteStorage::bot_meta`].
+    fn bot_meta_on(conn: &rusqlite::Connection, id: &str) -> StoreResult<BotMeta> {
+        let raw = super::KvStore::get_on(conn, &bot_meta_key(id))?;
+        match raw {
+            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            None => Ok(BotMeta::default()),
+        }
     }
 
     fn get_group_row(&self, channel: &str, group_id: &str) -> StoreResult<Option<ApiGroup>> {
@@ -188,6 +207,114 @@ impl SqliteStorage {
         let n = self.next_bot.fetch_add(1, Ordering::Relaxed);
         format!("bot_{}_{}_{}", now_epoch(), std::process::id(), n)
     }
+
+    /// Session ids derived from one bot (A2-W2-06): exactly
+    /// `botmsg_<bot>`, `botmsg_dm_<bot>`, and the group-context
+    /// sessions `botmsg_<group>_<bot>`.
+    ///
+    /// Scoping is provable, not prefix-guessed:
+    /// - the two private/DM ids are constructed exactly;
+    /// - group sessions are constructed exactly for every KNOWN
+    ///   group, and a structural scan additionally accepts a stored
+    ///   session only when stripping the `botmsg_` prefix and the
+    ///   `_<bot>` suffix leaves a known group id or a generated-format
+    ///   group id (`bgroup_<digits>_<digits>_<digits>`). A bot id can
+    ///   never appear as a `_<bot>` tail of another bot's session:
+    ///   generated bot ids contain `bot_` only at position 0 (the rest
+    ///   is digits/underscores), so `_<bot_id>` can only match where
+    ///   this bot's id was written as the final component.
+    fn derived_bot_session_ids(&self, bot_id: &str) -> Vec<String> {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        out.insert(format!("botmsg_{bot_id}"));
+        out.insert(format!("botmsg_dm_{bot_id}"));
+        let groups = self.db.bot_groups().list().unwrap_or_default();
+        for group in &groups {
+            out.insert(format!("botmsg_{}_{bot_id}", group.id));
+        }
+        let known: std::collections::HashSet<&str> =
+            groups.iter().map(|g| g.id.as_str()).collect();
+        if let Ok(sessions) = self.db.sessions().list_sessions() {
+            for session in sessions {
+                let Some(rest) = session.id.strip_prefix("botmsg_") else {
+                    continue;
+                };
+                let Some(group_id) = rest.strip_suffix(&format!("_{bot_id}")) else {
+                    continue;
+                };
+                if known.contains(group_id) || is_generated_group_id(group_id) {
+                    out.insert(session.id);
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Session ids derived from one bot GROUP (A2-W2-06): exactly its
+    /// `botmsg_<group>_<bot>` member sessions, constructed for the
+    /// group's known members plus a structural scan.
+    ///
+    /// The scan's prefix carries the trailing `_` separator
+    /// (`botmsg_<group>_`), so a DIFFERENT group whose id merely
+    /// shares a character prefix (e.g. `…_3` vs `…_39`) cannot match —
+    /// its next character after the shared part is a digit, not `_`.
+    /// The remaining suffix is accepted only when it is a known
+    /// member, a known bot id, or a generated-format bot id
+    /// (`bot_<digits>_<digits>_<digits>` — `bot_` occurs only at its
+    /// position 0), i.e. only when the session really is a
+    /// group-member session of this group.
+    fn derived_group_session_ids(&self, group_id: &str, members: &[String]) -> Vec<String> {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        for member in members {
+            out.insert(format!("botmsg_{group_id}_{member}"));
+        }
+        let known_bots: BTreeSet<String> = self
+            .db
+            .bots()
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        let prefix = format!("botmsg_{group_id}_");
+        if let Ok(sessions) = self.db.sessions().list_sessions() {
+            for session in sessions {
+                let Some(bot_id) = session.id.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if members.iter().any(|m| m == bot_id)
+                    || known_bots.contains(bot_id)
+                    || is_generated_bot_id(bot_id)
+                {
+                    out.insert(session.id);
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+/// True for a generated bot id: `bot_<digits>_<digits>_<digits>`
+/// (epoch, pid, counter — see [`SqliteStorage::next_bot_id`]).
+fn is_generated_bot_id(id: &str) -> bool {
+    is_generated_id(id, "bot_")
+}
+
+/// True for a generated bot-group id:
+/// `bgroup_<digits>_<digits>_<digits>` (epoch, pid, counter — see
+/// `BotGroupStore::create`'s `group_id()`).
+fn is_generated_group_id(id: &str) -> bool {
+    is_generated_id(id, "bgroup_")
+}
+
+fn is_generated_id(id: &str, prefix: &str) -> bool {
+    let Some(rest) = id.strip_prefix(prefix) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('_').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
 // ---------------------------------------------------------------------------
@@ -290,17 +417,13 @@ impl ApiStorage for SqliteStorage {
         let id = self.next_bot_id();
         let now = now_iso();
         let name = input.name.trim().to_string();
-        let row = self
-            .db
-            .bots()
-            .create(&super::NewBot {
-                id: id.clone(),
-                name: name.clone(),
-                system_prompt: input.system_prompt.clone(),
-                model: String::new(),
-                provider: String::new(),
-            })
-            .map_err(api_error)?;
+        let new_row = super::NewBot {
+            id: id.clone(),
+            name: name.clone(),
+            system_prompt: input.system_prompt.clone(),
+            model: String::new(),
+            provider: String::new(),
+        };
         let meta = BotMeta {
             description: input.description,
             avatar_emoji: if input.avatar_emoji.is_empty() {
@@ -319,8 +442,20 @@ impl ApiStorage for SqliteStorage {
             created_at: now.clone(),
             updated_at: now,
         };
-        self.save_bot_meta(&id, &meta).map_err(api_error)?;
-        self.to_api_bot(row).map_err(api_error)
+        // A2-W2-04: the bots row and the kv meta blob are written in
+        // ONE transaction over the shared connection — if the meta
+        // write fails, the row rolls back with it, so a failed create
+        // can never leave a listed bot with silently-defaulted meta
+        // (and a user retry can never duplicate it).
+        self.db.with_locked_connection(|conn| {
+            let tx = conn.transaction().map_err(|e| api_error(e.into()))?;
+            let row = super::BotStore::create_on(&tx, &new_row).map_err(api_error)?;
+            let raw = serde_json::to_string(&meta).map_err(|e| api_error(e.into()))?;
+            super::KvStore::set_on(&tx, &bot_meta_key(&id), &raw).map_err(api_error)?;
+            let bot = Self::api_bot_from(row, meta);
+            tx.commit().map_err(|e| api_error(e.into()))?;
+            Ok(bot)
+        })
     }
 
     fn get_bot(&self, id: &str) -> Option<ApiBot> {
@@ -334,135 +469,176 @@ impl ApiStorage for SqliteStorage {
                 "bot_id must be a non-empty string".to_string(),
             ));
         }
-        let row = self
-            .db
-            .bots()
-            .get(id)
-            .map_err(api_error)?
-            .ok_or_else(|| ApiError::NotFound(format!("bot not found: '{id}'")))?;
+        // A2-W2-03 + W2-04: the whole read→validate→mutate→write runs
+        // inside ONE transaction on the shared connection. The meta
+        // blob can therefore never be overwritten from a stale read
+        // (concurrent disjoint patches both survive), and the bots-row
+        // write and the meta write commit — or roll back — together,
+        // so a patch is never half-applied yet reported as failed.
+        // Validation rules and error strings are unchanged; a
+        // validation error aborts before any write, as before.
+        self.db.with_locked_connection(|conn| {
+            let tx = conn.transaction().map_err(|e| api_error(e.into()))?;
+            let row = super::BotStore::get_on(&tx, id)
+                .map_err(api_error)?
+                .ok_or_else(|| ApiError::NotFound(format!("bot not found: '{id}'")))?;
 
-        // Split the patch into table fields (name/system_prompt) and kv
-        // meta fields, with the exact validation rules MemoryStorage uses.
-        let mut table_patch = super::BotPatch::default();
-        let mut meta = self.bot_meta(id).map_err(api_error)?;
-        let mut touched = false;
+            // Split the patch into table fields (name/system_prompt) and kv
+            // meta fields, with the exact validation rules MemoryStorage uses.
+            let mut table_patch = super::BotPatch::default();
+            let mut meta = Self::bot_meta_on(&tx, id).map_err(api_error)?;
+            let mut touched = false;
 
-        for (key, value) in patch {
-            match key.as_str() {
-                "name" => {
-                    let name = value.as_str().ok_or_else(|| {
-                        ApiError::Invalid("name must be a non-empty string".to_string())
-                    })?;
-                    if name.trim().is_empty() {
-                        return Err(ApiError::Invalid(
-                            "name must be a non-empty string".to_string(),
-                        ));
-                    }
-                    table_patch.name = Some(name.trim().to_string());
-                    touched = true;
-                }
-                "provider_id" | "model" => {
-                    let s = value.as_str().ok_or_else(|| {
-                        ApiError::Invalid(format!("{key} must be a string"))
-                    })?;
-                    // Empty string clears back to "use global default".
-                    let v = if s.trim().is_empty() { None } else { Some(s.to_string()) };
-                    if key == "provider_id" {
-                        meta.provider_id = v;
-                    } else {
-                        meta.model = v;
-                    }
-                    touched = true;
-                }
-                "description" | "system_prompt" => {
-                    let s = value.as_str().ok_or_else(|| {
-                        ApiError::Invalid(format!("{key} must be a string"))
-                    })?;
-                    if key == "description" {
-                        meta.description = s.to_string();
-                    } else {
-                        table_patch.system_prompt = Some(s.to_string());
-                    }
-                    touched = true;
-                }
-                "avatar_emoji" => {
-                    let s = value.as_str().ok_or_else(|| {
-                        ApiError::Invalid("avatar_emoji must be a string".to_string())
-                    })?;
-                    meta.avatar_emoji = if s.is_empty() {
-                        default_avatar()
-                    } else {
-                        s.to_string()
-                    };
-                    touched = true;
-                }
-                "avatar_variant" => {
-                    // JSON null clears the choice (back to hash-derived).
-                    if value.is_null() {
-                        meta.avatar_variant = None;
-                    } else {
-                        let s = value.as_str().ok_or_else(|| {
-                            ApiError::Invalid("avatar_variant must be a string".to_string())
+            for (key, value) in patch {
+                match key.as_str() {
+                    "name" => {
+                        let name = value.as_str().ok_or_else(|| {
+                            ApiError::Invalid("name must be a non-empty string".to_string())
                         })?;
-                        meta.avatar_variant =
-                            normalize_avatar_variant(Some(s)).map_err(ApiError::Invalid)?;
+                        if name.trim().is_empty() {
+                            return Err(ApiError::Invalid(
+                                "name must be a non-empty string".to_string(),
+                            ));
+                        }
+                        table_patch.name = Some(name.trim().to_string());
+                        touched = true;
                     }
-                    touched = true;
-                }
-                "avatar_color" => {
-                    if value.is_null() {
-                        meta.avatar_color = None;
-                    } else {
+                    "provider_id" | "model" => {
                         let s = value.as_str().ok_or_else(|| {
-                            ApiError::Invalid("avatar_color must be a string".to_string())
+                            ApiError::Invalid(format!("{key} must be a string"))
                         })?;
-                        meta.avatar_color =
-                            normalize_avatar_color(Some(s)).map_err(ApiError::Invalid)?;
+                        // Empty string clears back to "use global default".
+                        let v = if s.trim().is_empty() { None } else { Some(s.to_string()) };
+                        if key == "provider_id" {
+                            meta.provider_id = v;
+                        } else {
+                            meta.model = v;
+                        }
+                        touched = true;
                     }
-                    touched = true;
-                }
-                "allowed_tools" | "denied_tools" | "channel_bindings" | "skill_names" => {
-                    let list = normalize_str_list(value, key).map_err(ApiError::Invalid)?;
-                    match key.as_str() {
-                        "allowed_tools" => meta.allowed_tools = list,
-                        "denied_tools" => meta.denied_tools = list,
-                        "skill_names" => meta.skill_names = list,
-                        _ => meta.channel_bindings = list,
+                    "description" | "system_prompt" => {
+                        let s = value.as_str().ok_or_else(|| {
+                            ApiError::Invalid(format!("{key} must be a string"))
+                        })?;
+                        if key == "description" {
+                            meta.description = s.to_string();
+                        } else {
+                            table_patch.system_prompt = Some(s.to_string());
+                        }
+                        touched = true;
                     }
-                    touched = true;
+                    "avatar_emoji" => {
+                        let s = value.as_str().ok_or_else(|| {
+                            ApiError::Invalid("avatar_emoji must be a string".to_string())
+                        })?;
+                        meta.avatar_emoji = if s.is_empty() {
+                            default_avatar()
+                        } else {
+                            s.to_string()
+                        };
+                        touched = true;
+                    }
+                    "avatar_variant" => {
+                        // JSON null clears the choice (back to hash-derived).
+                        if value.is_null() {
+                            meta.avatar_variant = None;
+                        } else {
+                            let s = value.as_str().ok_or_else(|| {
+                                ApiError::Invalid("avatar_variant must be a string".to_string())
+                            })?;
+                            meta.avatar_variant =
+                                normalize_avatar_variant(Some(s)).map_err(ApiError::Invalid)?;
+                        }
+                        touched = true;
+                    }
+                    "avatar_color" => {
+                        if value.is_null() {
+                            meta.avatar_color = None;
+                        } else {
+                            let s = value.as_str().ok_or_else(|| {
+                                ApiError::Invalid("avatar_color must be a string".to_string())
+                            })?;
+                            meta.avatar_color =
+                                normalize_avatar_color(Some(s)).map_err(ApiError::Invalid)?;
+                        }
+                        touched = true;
+                    }
+                    "allowed_tools" | "denied_tools" | "channel_bindings" | "skill_names" => {
+                        let list = normalize_str_list(value, key).map_err(ApiError::Invalid)?;
+                        match key.as_str() {
+                            "allowed_tools" => meta.allowed_tools = list,
+                            "denied_tools" => meta.denied_tools = list,
+                            "skill_names" => meta.skill_names = list,
+                            _ => meta.channel_bindings = list,
+                        }
+                        touched = true;
+                    }
+                    // Unknown fields are silently ignored, like Python/MemoryStorage.
+                    _ => {}
                 }
-                // Unknown fields are silently ignored, like Python/MemoryStorage.
-                _ => {}
             }
-        }
-        if !touched {
-            return Err(ApiError::Invalid("no updatable fields given".to_string()));
-        }
+            if !touched {
+                return Err(ApiError::Invalid("no updatable fields given".to_string()));
+            }
 
-        self.db.bots().update(id, &table_patch).map_err(api_error)?;
-        meta.updated_at = now_iso();
-        self.save_bot_meta(id, &meta).map_err(api_error)?;
+            super::BotStore::update_on(&tx, id, &table_patch).map_err(api_error)?;
+            meta.updated_at = now_iso();
+            let raw = serde_json::to_string(&meta).map_err(|e| api_error(e.into()))?;
+            super::KvStore::set_on(&tx, &bot_meta_key(id), &raw).map_err(api_error)?;
 
-        let row = self
-            .db
-            .bots()
-            .get(id)
-            .map_err(api_error)?
-            .unwrap_or(row);
-        self.to_api_bot(row).map_err(api_error)
+            let row = super::BotStore::get_on(&tx, id)
+                .map_err(api_error)?
+                .unwrap_or(row);
+            let bot = Self::api_bot_from(row, meta);
+            tx.commit().map_err(|e| api_error(e.into()))?;
+            Ok(bot)
+        })
     }
 
     fn delete_bot(&self, id: &str) -> bool {
         if id.trim().is_empty() {
             return false;
         }
-        let deleted = self.db.bots().delete(id).unwrap_or(false);
+        // A2-W2-04: the bots-row delete and the kv meta delete commit
+        // in ONE transaction — a failure can no longer strand one
+        // half of the bot. The referencing-data cleanup below stays
+        // best-effort outside the transaction: it spans other stores
+        // (bot groups, memories, sessions) whose own multi-statement
+        // operations would each need the same lock, and today any of
+        // them failing must not resurrect the bot or fail the delete.
+        let deleted = self.db.with_locked_connection(|conn| {
+            let tx = match conn.transaction() {
+                Ok(tx) => tx,
+                Err(_) => return false,
+            };
+            let deleted = match super::BotStore::delete_on(&tx, id) {
+                Ok(d) => d,
+                Err(_) => return false,
+            };
+            if deleted && super::KvStore::delete_on(&tx, &bot_meta_key(id)).is_err() {
+                // Roll back by dropping the transaction: row and meta
+                // must go together or not at all.
+                return false;
+            }
+            match tx.commit() {
+                Ok(()) => deleted,
+                Err(_) => false,
+            }
+        });
         if deleted {
             // Best-effort cleanup of everything that references the bot,
             // otherwise groups keep ghost member IDs (later 404s) and
             // memories accumulate as dead rows.
-            let _ = self.db.kv().delete(&bot_meta_key(id));
             let _ = self.db.bot_memories().clear(id);
+            // A2-W2-06: delete the bot's derived sessions (private,
+            // DM and group-context) with their messages — without
+            // this they stayed listed, readable and FTS-searchable
+            // forever. Scoped strictly to this bot's own derived ids
+            // (see `derived_bot_session_ids`); `delete_session` is
+            // transactional and drops the messages (+FTS via triggers).
+            for session_id in self.derived_bot_session_ids(id) {
+                let _ = self.db.sessions().delete_session(&session_id);
+            }
             for group in self.db.bot_groups().list().unwrap_or_default() {
                 if group.bot_ids.iter().any(|b| b == id) {
                     let _ = self.db.bot_groups().remove_bot(&group.id, id);
@@ -521,19 +697,32 @@ impl ApiStorage for SqliteStorage {
         group_id: &str,
         muted: bool,
     ) -> Result<(), ApiError> {
-        let mut group = self
-            .get_group_row(channel, group_id)
-            .map_err(api_error)?
-            .ok_or_else(|| {
-                ApiError::NotFound(format!("group not registered: {channel}/{group_id}"))
-            })?;
-        let mut settings = group.settings.as_object().cloned().unwrap_or_default();
-        settings.insert("muted".to_string(), Value::Bool(muted));
-        group.settings = Value::Object(settings);
-        self.db
+        // A2-W2-03: mutate the registered-group blob under ONE kv
+        // lock, so a concurrent policy write (a disjoint field of the
+        // same blob) can no longer be erased by a stale whole-blob
+        // rewrite — and vice versa.
+        let found = self
+            .db
             .kv()
-            .set_json(&group_key(channel, group_id), &group)
+            .update_json::<ApiGroup, bool, _>(
+                &group_key(channel, group_id),
+                |group| match group {
+                    None => Ok((None, false)),
+                    Some(mut group) => {
+                        let mut settings =
+                            group.settings.as_object().cloned().unwrap_or_default();
+                        settings.insert("muted".to_string(), Value::Bool(muted));
+                        group.settings = Value::Object(settings);
+                        Ok((Some(group), true))
+                    }
+                },
+            )
             .map_err(api_error)?;
+        if !found {
+            return Err(ApiError::NotFound(format!(
+                "group not registered: {channel}/{group_id}"
+            )));
+        }
         Ok(())
     }
 
@@ -546,19 +735,27 @@ impl ApiStorage for SqliteStorage {
         // Must be JSON-serializable (it always is as serde_json::Value).
         serde_json::to_string(policy)
             .map_err(|e| ApiError::Invalid(format!("policy is not JSON-serializable: {e}")))?;
-        let mut group = self
-            .get_group_row(channel, group_id)
-            .map_err(api_error)?
-            .ok_or_else(|| {
-                ApiError::NotFound(format!(
-                    "group not registered: channel='{channel}' group_id='{group_id}'"
-                ))
-            })?;
-        group.policy = policy.clone();
-        self.db
+        // A2-W2-03: one-lock RMW of the group blob, as in
+        // `set_group_muted` — a racing mute must survive this write.
+        let found = self
+            .db
             .kv()
-            .set_json(&group_key(channel, group_id), &group)
+            .update_json::<ApiGroup, bool, _>(
+                &group_key(channel, group_id),
+                |group| match group {
+                    None => Ok((None, false)),
+                    Some(mut group) => {
+                        group.policy = policy.clone();
+                        Ok((Some(group), true))
+                    }
+                },
+            )
             .map_err(api_error)?;
+        if !found {
+            return Err(ApiError::NotFound(format!(
+                "group not registered: channel='{channel}' group_id='{group_id}'"
+            )));
+        }
         Ok(policy.clone())
     }
 
@@ -590,7 +787,23 @@ impl ApiStorage for SqliteStorage {
         if id.trim().is_empty() {
             return false;
         }
-        self.db.bot_groups().delete(id).unwrap_or(false)
+        // A2-W2-06: capture the members and the group's derived
+        // session ids BEFORE the group row goes; after a successful
+        // delete, remove exactly those `botmsg_<group>_<bot>` sessions
+        // (with messages) — other groups' sessions, the bots' private
+        // and DM sessions, and every non-`botmsg_` session survive.
+        let members = self
+            .get_bot_group(id)
+            .map(|g| g.bot_ids)
+            .unwrap_or_default();
+        let session_ids = self.derived_group_session_ids(id, &members);
+        let deleted = self.db.bot_groups().delete(id).unwrap_or(false);
+        if deleted {
+            for session_id in &session_ids {
+                let _ = self.db.sessions().delete_session(session_id);
+            }
+        }
+        deleted
     }
 
     fn clear_bot_group_messages(&self, id: &str) -> bool {
@@ -939,6 +1152,35 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn claim_channel_seen_id(&self, channel: &str, id: &str) -> bool {
+        // A2-W2-01: read→check→append→truncate→write under ONE KvStore
+        // lock acquisition (see `KvStore::update_raw`), so two parallel
+        // chats on this channel can no longer erase each other's claim.
+        // Same kv key and JSON array shape as `channel_seen_ids`; the
+        // cap mirrors `channel_runner::MAX_SEEN_IDS` (5000, newest
+        // kept). A storage error degrades exactly like the old
+        // mark_seen path (whose `set` error was ignored): the caller
+        // proceeds as if it claimed the id.
+        const MAX_SEEN_IDS: usize = 5000;
+        let key = format!("channels.runner_seen.{channel}");
+        let claimed = self.db.kv().update_raw(&key, |old| {
+            let mut ids: Vec<String> = old
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                .unwrap_or_default();
+            if ids.iter().any(|x| x == id) {
+                return Ok((None, false));
+            }
+            ids.push(id.to_string());
+            if ids.len() > MAX_SEEN_IDS {
+                let excess = ids.len() - MAX_SEEN_IDS;
+                ids.drain(..excess);
+            }
+            let raw = serde_json::to_string(&ids)?;
+            Ok((Some(raw), true))
+        });
+        claimed.unwrap_or(true)
+    }
+
     fn channel_pause_until(&self, channel: &str, chat_id: &str) -> Option<i64> {
         // kv key `channels.runner_pause.<channel>.<chat_id>`: decimal
         // epoch seconds. Missing or corrupt = not paused.
@@ -1009,15 +1251,23 @@ impl ApiStorage for SqliteStorage {
     }
 
     fn enable_plugin(&self, name: &str) -> Result<(), ApiError> {
+        // A2-W2-03: flip `enabled` inside the blob under ONE kv lock
+        // instead of a get→mutate→set across separate acquisitions.
         let key = plugin_key(name);
-        let mut plugin: ApiPluginMeta = self
+        let found = self
             .db
             .kv()
-            .get_json(&key)
-            .map_err(api_error)?
-            .ok_or_else(|| ApiError::NotFound(format!("plugin '{name}' not found")))?;
-        plugin.enabled = true;
-        self.db.kv().set_json(&key, &plugin).map_err(api_error)?;
+            .update_json::<ApiPluginMeta, bool, _>(&key, |plugin| match plugin {
+                None => Ok((None, false)),
+                Some(mut plugin) => {
+                    plugin.enabled = true;
+                    Ok((Some(plugin), true))
+                }
+            })
+            .map_err(api_error)?;
+        if !found {
+            return Err(ApiError::NotFound(format!("plugin '{name}' not found")));
+        }
         Ok(())
     }
 
@@ -1038,14 +1288,26 @@ impl ApiStorage for SqliteStorage {
     }
 
     fn set_tool_disabled(&self, name: &str, disabled: bool) {
-        let mut set = self.disabled_tools();
-        if disabled {
-            set.insert(name.to_string());
-        } else {
-            set.remove(name);
-        }
-        let names: Vec<String> = set.into_iter().collect();
-        let _ = self.db.kv().set_json(DISABLED_TOOLS_KEY, &names);
+        // A2-W2-03: read→mutate→write of the disabled-tools set under
+        // ONE kv lock (raw primitive: like the old code, a missing or
+        // corrupt blob reads as the empty set). Two concurrent
+        // disable calls for distinct tools both survive now.
+        let name = name.to_string();
+        let _ = self.db.kv().update_raw(DISABLED_TOOLS_KEY, |old| {
+            let mut set: BTreeSet<String> = old
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            if disabled {
+                set.insert(name);
+            } else {
+                set.remove(&name);
+            }
+            let names: Vec<String> = set.into_iter().collect();
+            let raw = serde_json::to_string(&names)?;
+            Ok((Some(raw), ()))
+        });
     }
 }
 

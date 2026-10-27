@@ -623,3 +623,528 @@ fn compact_watermark_roundtrip() {
     assert_eq!(s.compact_watermark("sess1"), Some(200));
     assert_eq!(s.compact_watermark("sess2"), None);
 }
+
+// ---------------------------------------------------------------------------
+// A2-W2-03 / W2-04 race + format tests. Every race test binds ONLY to
+// the pre-fix trait surface, so they compile — and fail — on base.
+// ---------------------------------------------------------------------------
+
+fn distinct_bot_input(tag: &str) -> ApiNewBot {
+    ApiNewBot {
+        name: format!("Bot-{tag}"),
+        description: format!("desc-{tag}"),
+        system_prompt: format!("prompt-{tag}"),
+        avatar_emoji: "🧪".to_string(),
+        avatar_variant: Some("oval".to_string()),
+        avatar_color: Some("#22c55e".to_string()),
+        allowed_tools: Some(vec![format!("tool-{tag}")]),
+        denied_tools: None,
+        channel_bindings: Some(vec!["telegram".to_string()]),
+        skill_names: vec![format!("skill-{tag}")],
+        provider_id: Some(format!("prov-{tag}")),
+        model: Some(format!("model-{tag}")),
+    }
+}
+
+/// One fresh-state iteration of the disjoint-field update race:
+/// 10 barrier-released threads each patch a DIFFERENT field of the
+/// same bot; afterwards every field must carry its raced value.
+fn assert_disjoint_update_bot_race(iter: usize) {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    let s = Arc::new(test_storage());
+    let bot = s.create_bot(new_bot_input("Race")).expect("create");
+    let cases: Vec<(&str, Value)> = vec![
+        ("description", Value::String("desc-raced".to_string())),
+        ("avatar_emoji", Value::String("🚀".to_string())),
+        ("avatar_variant", Value::String("nova".to_string())),
+        ("avatar_color", Value::String("#112233".to_string())),
+        (
+            "allowed_tools",
+            serde_json::json!(["tool-a"]),
+        ),
+        (
+            "denied_tools",
+            serde_json::json!(["tool-b"]),
+        ),
+        (
+            "channel_bindings",
+            serde_json::json!(["discord"]),
+        ),
+        (
+            "skill_names",
+            serde_json::json!(["skill-x"]),
+        ),
+        ("provider_id", Value::String("prov-race".to_string())),
+        ("model", Value::String("model-race".to_string())),
+    ];
+    let barrier = Arc::new(Barrier::new(cases.len()));
+    let mut handles = Vec::new();
+    for (key, value) in cases {
+        let s = Arc::clone(&s);
+        let b = Arc::clone(&barrier);
+        let id = bot.id.clone();
+        handles.push(thread::spawn(move || {
+            let mut patch = Map::new();
+            patch.insert(key.to_string(), value);
+            b.wait();
+            s.update_bot(&id, &patch).expect("disjoint update");
+        }));
+    }
+    for h in handles {
+        h.join().expect("updater thread");
+    }
+    let got = s.get_bot(&bot.id).expect("bot still exists");
+    assert_eq!(got.description, "desc-raced", "iteration {iter}");
+    assert_eq!(got.avatar_emoji, "🚀", "iteration {iter}");
+    assert_eq!(got.avatar_variant.as_deref(), Some("nova"), "iteration {iter}");
+    assert_eq!(got.avatar_color.as_deref(), Some("#112233"), "iteration {iter}");
+    assert_eq!(got.allowed_tools, vec!["tool-a".to_string()], "iteration {iter}");
+    assert_eq!(got.denied_tools, vec!["tool-b".to_string()], "iteration {iter}");
+    assert_eq!(
+        got.channel_bindings,
+        vec!["discord".to_string()],
+        "iteration {iter}"
+    );
+    assert_eq!(got.skill_names, vec!["skill-x".to_string()], "iteration {iter}");
+    assert_eq!(got.provider_id.as_deref(), Some("prov-race"), "iteration {iter}");
+    assert_eq!(got.model.as_deref(), Some("model-race"), "iteration {iter}");
+}
+
+#[test]
+fn w2_03_parallel_disjoint_update_bot_all_fields_survive() {
+    for iter in 0..10 {
+        assert_disjoint_update_bot_race(iter);
+    }
+}
+
+#[test]
+fn w2_03_parallel_group_muted_vs_policy_both_survive() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    // 10 fresh-state iterations: muting a registered group races
+    // setting its policy — disjoint fields of the SAME kv blob.
+    for iter in 0..10 {
+        let s = Arc::new(test_storage());
+        s.register_group(&test_group("telegram", "g1")).expect("register");
+        let policy = serde_json::json!({"allow": ["chat"], "max_messages": 42});
+        let barrier = Arc::new(Barrier::new(2));
+        let s1 = Arc::clone(&s);
+        let b1 = Arc::clone(&barrier);
+        let muter = thread::spawn(move || {
+            b1.wait();
+            s1.set_group_muted("telegram", "g1", true).expect("mute");
+        });
+        let s2 = Arc::clone(&s);
+        let p = policy.clone();
+        let policier = thread::spawn(move || {
+            barrier.wait();
+            s2.set_group_policy("telegram", "g1", &p).expect("policy");
+        });
+        muter.join().expect("muter thread");
+        policier.join().expect("policier thread");
+        let g = s.get_group("telegram", "g1").expect("group exists");
+        assert_eq!(
+            g.settings.get("muted"),
+            Some(&Value::Bool(true)),
+            "iteration {iter}: mute was lost"
+        );
+        assert_eq!(g.policy, policy, "iteration {iter}: policy was lost");
+    }
+}
+
+#[test]
+fn w2_03_parallel_set_tool_disabled_distinct_tools_all_survive() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    // 10 fresh-state iterations: 12 threads each disable a distinct
+    // tool; the persisted disabled set must contain all 12.
+    for iter in 0..10 {
+        let s = Arc::new(test_storage());
+        let barrier = Arc::new(Barrier::new(12));
+        let mut handles = Vec::new();
+        for t in 0..12 {
+            let s = Arc::clone(&s);
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                s.set_tool_disabled(&format!("tool-{t}"), true);
+            }));
+        }
+        for h in handles {
+            h.join().expect("disabler thread");
+        }
+        let disabled = s.disabled_tools();
+        assert_eq!(disabled.len(), 12, "iteration {iter}: disables were lost: {disabled:?}");
+        for t in 0..12 {
+            assert!(
+                disabled.contains(&format!("tool-{t}")),
+                "iteration {iter}: tool-{t} missing"
+            );
+        }
+    }
+}
+
+#[test]
+fn w2_04_parallel_create_bot_storm_each_bot_has_own_meta() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    // 10 fresh-state iterations: 8 threads × 5 creates; every bot
+    // must list with its OWN exact meta, never a neighbour's or a
+    // defaulted one.
+    for iter in 0..10 {
+        let s = Arc::new(test_storage());
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let s = Arc::clone(&s);
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                let mut made = Vec::new();
+                for j in 0..5 {
+                    let tag = format!("{t}-{j}");
+                    let bot = s
+                        .create_bot(distinct_bot_input(&tag))
+                        .expect("create in storm");
+                    made.push((bot.id, tag));
+                }
+                made
+            }));
+        }
+        let mut all: Vec<(String, String)> = Vec::new();
+        for h in handles {
+            all.extend(h.join().expect("creator thread"));
+        }
+        assert_eq!(all.len(), 40, "iteration {iter}");
+        assert_eq!(s.list_bots().len(), 40, "iteration {iter}");
+        for (id, tag) in &all {
+            let got = s.get_bot(id).expect("created bot lists");
+            assert_eq!(got.name, format!("Bot-{tag}"), "iteration {iter}");
+            assert_eq!(got.description, format!("desc-{tag}"), "iteration {iter}");
+            assert_eq!(got.system_prompt, format!("prompt-{tag}"), "iteration {iter}");
+            assert_eq!(
+                got.allowed_tools,
+                vec![format!("tool-{tag}")],
+                "iteration {iter}"
+            );
+            assert_eq!(
+                got.skill_names,
+                vec![format!("skill-{tag}")],
+                "iteration {iter}"
+            );
+            assert_eq!(
+                got.provider_id.as_deref(),
+                Some(format!("prov-{tag}").as_str()),
+                "iteration {iter}"
+            );
+            assert_eq!(
+                got.model.as_deref(),
+                Some(format!("model-{tag}").as_str()),
+                "iteration {iter}"
+            );
+        }
+    }
+}
+
+#[test]
+fn w2_04_parallel_disjoint_update_bot_storm_all_patches_present() {
+    // Same race as W2-03 by design (the findings overlap in
+    // update_bot): a storm of disjoint patches must apply atomically
+    // — all of them, never a subset presented as success.
+    for iter in 0..10 {
+        assert_disjoint_update_bot_race(iter);
+    }
+}
+
+#[test]
+fn w2_04_update_vs_delete_race_leaves_no_orphan_meta() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    // 10 fresh-state iterations: a wide update (a 20k-entry tool list
+    // keeps the patch loop busy, widening the pre-fix window between
+    // the meta read and the meta write) races a delete. Afterwards
+    // the bot must be gone AND its meta blob must be gone — a
+    // surviving blob means the update wrote meta for a deleted bot
+    // (torn state) instead of failing with NotFound.
+    for iter in 0..10 {
+        let s = Arc::new(test_storage());
+        let bot = s.create_bot(new_bot_input("Doomed")).expect("create");
+        let tools: Vec<Value> = (0..20_000)
+            .map(|i| Value::String(format!("tool-{i}")))
+            .collect();
+        let mut patch = Map::new();
+        patch.insert("allowed_tools".to_string(), Value::Array(tools));
+        patch.insert(
+            "description".to_string(),
+            Value::String("raced-desc".to_string()),
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let s1 = Arc::clone(&s);
+        let b1 = Arc::clone(&barrier);
+        let id1 = bot.id.clone();
+        let updater = thread::spawn(move || {
+            b1.wait();
+            match s1.update_bot(&id1, &patch) {
+                Ok(_) => {}
+                Err(ApiError::NotFound(_)) => {}
+                Err(e) => panic!("unexpected update error: {e:?}"),
+            }
+        });
+        let s2 = Arc::clone(&s);
+        let id2 = bot.id.clone();
+        let deleter = thread::spawn(move || {
+            barrier.wait();
+            s2.delete_bot(&id2)
+        });
+        updater.join().expect("updater thread");
+        assert!(deleter.join().expect("deleter thread"), "iteration {iter}: delete must win the bot");
+        assert!(s.get_bot(&bot.id).is_none(), "iteration {iter}: bot resurrected");
+        let meta = s
+            .inner()
+            .kv()
+            .get(&format!("bots.meta.{}", bot.id))
+            .expect("kv get");
+        assert!(
+            meta.is_none(),
+            "iteration {iter}: orphan meta blob survived the update/delete race"
+        );
+    }
+}
+
+#[test]
+fn w2_format_compat_literal_prefix_blobs_load_unchanged() {
+    // Literal fixtures in the exact shapes the pre-fix code wrote:
+    // a BotMeta blob, a seen-ids array and a registered-group blob
+    // must load through the new code paths with every field intact.
+    let s = test_storage();
+    let kv = s.inner().kv();
+
+    // -- BotMeta blob (bots row + literal meta JSON) --
+    let bot_id = "bot_1700000000_4242_7";
+    s.inner()
+        .bots()
+        .create(&super::super::NewBot {
+            id: bot_id.to_string(),
+            name: "Fixture".to_string(),
+            system_prompt: "fixture prompt".to_string(),
+            model: String::new(),
+            provider: String::new(),
+        })
+        .expect("create fixture row");
+    kv.set(
+        &format!("bots.meta.{bot_id}"),
+        r#"{"description":"fixture desc","avatar_emoji":"🦉","avatar_variant":"oval","avatar_color":"#22c55e","allowed_tools":["shell_run"],"denied_tools":["danger"],"channel_bindings":["telegram"],"skill_names":["research"],"provider_id":"prov-1","model":"model-1","created_at":"2026-01-01T00:00:00","updated_at":"2026-01-02T00:00:00"}"#,
+    )
+    .expect("write fixture meta");
+    let bot = s.get_bot(bot_id).expect("fixture bot loads");
+    assert_eq!(bot.name, "Fixture");
+    assert_eq!(bot.description, "fixture desc");
+    assert_eq!(bot.avatar_emoji, "🦉");
+    assert_eq!(bot.avatar_variant.as_deref(), Some("oval"));
+    assert_eq!(bot.avatar_color.as_deref(), Some("#22c55e"));
+    assert_eq!(bot.allowed_tools, vec!["shell_run".to_string()]);
+    assert_eq!(bot.denied_tools, vec!["danger".to_string()]);
+    assert_eq!(bot.channel_bindings, vec!["telegram".to_string()]);
+    assert_eq!(bot.skill_names, vec!["research".to_string()]);
+    assert_eq!(bot.provider_id.as_deref(), Some("prov-1"));
+    assert_eq!(bot.model.as_deref(), Some("model-1"));
+    assert_eq!(bot.created_at, "2026-01-01T00:00:00");
+    assert_eq!(bot.updated_at, "2026-01-02T00:00:00");
+
+    // -- seen-ids array --
+    kv.set("channels.runner_seen.telegram", r#"["m-1","m-2","m-3"]"#)
+        .expect("write fixture seen ids");
+    assert_eq!(
+        s.channel_seen_ids("telegram"),
+        vec!["m-1".to_string(), "m-2".to_string(), "m-3".to_string()]
+    );
+    s.set_channel_seen_ids(
+        "telegram",
+        vec![
+            "m-1".to_string(),
+            "m-2".to_string(),
+            "m-3".to_string(),
+            "m-4".to_string(),
+        ],
+    )
+    .expect("rewrite seen ids");
+    assert_eq!(
+        kv.get("channels.runner_seen.telegram").expect("read back").as_deref(),
+        Some(r#"["m-1","m-2","m-3","m-4"]"#),
+        "seen-ids array format must stay a plain JSON array"
+    );
+
+    // -- registered-group blob --
+    kv.set(
+        "groups.registered.telegram/g-fixture",
+        r#"{"channel":"telegram","group_id":"g-fixture","name":"Fixture Group","settings":{"muted":false},"message_count":7,"member_count":3,"policy":{"allow":["chat"]},"created_at":"2026-01-01T00:00:00","last_active":"2026-01-01T01:00:00"}"#,
+    )
+    .expect("write fixture group");
+    let g = s.get_group("telegram", "g-fixture").expect("fixture group loads");
+    assert_eq!(g.name, "Fixture Group");
+    assert_eq!(g.message_count, 7);
+    assert_eq!(g.member_count, 3);
+    assert_eq!(g.policy, serde_json::json!({"allow": ["chat"]}));
+    // The new one-lock mute path must preserve every other field.
+    s.set_group_muted("telegram", "g-fixture", true).expect("mute fixture");
+    let g = s.get_group("telegram", "g-fixture").expect("group after mute");
+    assert_eq!(g.settings.get("muted"), Some(&Value::Bool(true)));
+    assert_eq!(g.name, "Fixture Group");
+    assert_eq!(g.message_count, 7);
+    assert_eq!(g.policy, serde_json::json!({"allow": ["chat"]}));
+}
+
+// ---------------------------------------------------------------------------
+// A2-W2-06: deleting a bot / bot group must cascade to its derived
+// sessions (and their messages) — and to NOTHING else. Correctness
+// tests on pre-existing surface only: they fail on base, where the
+// sessions were orphaned.
+// ---------------------------------------------------------------------------
+
+fn seed_session(s: &SqliteStorage, session_id: &str, text: &str) {
+    s.append_session_message(session_id, "user", text);
+}
+
+fn live_session_ids(s: &SqliteStorage) -> Vec<String> {
+    s.list_sessions().into_iter().map(|x| x.id).collect()
+}
+
+#[test]
+fn w2_06_delete_bot_removes_only_own_derived_sessions() {
+    let s = test_storage();
+    let owner = s.create_bot(new_bot_input("Owner")).expect("create owner");
+    let other = s.create_bot(new_bot_input("Other")).expect("create other");
+    let g = s
+        .create_bot_group("Team", vec![owner.id.clone(), other.id.clone()])
+        .expect("create group");
+    let g2 = s
+        .create_bot_group("Second", vec![owner.id.clone()])
+        .expect("create group 2");
+    // A different bot id that shares a string prefix with the owner's
+    // (the owner's counter component plus one extra digit).
+    let lookalike = format!("{}9", owner.id);
+
+    let owner_sessions = vec![
+        format!("botmsg_{}", owner.id),
+        format!("botmsg_dm_{}", owner.id),
+        format!("botmsg_{}_{}", g.id, owner.id),
+        format!("botmsg_{}_{}", g2.id, owner.id),
+    ];
+    let survivor_sessions = vec![
+        format!("botmsg_{}", other.id),
+        format!("botmsg_dm_{}", other.id),
+        format!("botmsg_{}_{}", g.id, other.id),
+        format!("botmsg_{lookalike}"),
+        format!("botmsg_dm_{lookalike}"),
+        format!("botmsg_{}_{lookalike}", g.id),
+        "chan_telegram_123".to_string(),
+        "cron_job_weekly".to_string(),
+        "plain-session".to_string(),
+    ];
+    for (i, sid) in owner_sessions.iter().enumerate() {
+        seed_session(&s, sid, &format!("ownersecret-{i}"));
+    }
+    for sid in &survivor_sessions {
+        seed_session(&s, sid, &format!("keep-{sid}"));
+    }
+    let before = live_session_ids(&s);
+    for sid in owner_sessions.iter().chain(survivor_sessions.iter()) {
+        assert!(before.contains(sid), "seeded session {sid} must exist");
+    }
+    assert_eq!(
+        s.inner()
+            .sessions()
+            .search_messages("ownersecret", 50)
+            .expect("search before")
+            .len(),
+        4,
+        "owner sessions are FTS-searchable before deletion"
+    );
+
+    assert!(s.delete_bot(&owner.id));
+
+    let after = live_session_ids(&s);
+    for sid in &owner_sessions {
+        assert!(!after.contains(sid), "owner session {sid} survived delete_bot");
+        assert!(
+            s.list_session_messages(sid).is_empty(),
+            "owner session {sid} messages survived delete_bot"
+        );
+    }
+    assert!(
+        s.inner()
+            .sessions()
+            .search_messages("ownersecret", 50)
+            .expect("search after")
+            .is_empty(),
+        "owner messages must leave the FTS index with their sessions"
+    );
+    for sid in &survivor_sessions {
+        assert!(after.contains(sid), "survivor session {sid} was deleted");
+        let msgs = s.list_session_messages(sid);
+        assert_eq!(msgs.len(), 1, "survivor session {sid} lost its message");
+        assert_eq!(msgs[0].content, format!("keep-{sid}"));
+    }
+    // The other bot and both groups still exist.
+    assert!(s.get_bot(&other.id).is_some());
+    assert!(s.get_bot_group(&g.id).is_some());
+    assert!(s.get_bot_group(&g2.id).is_some());
+}
+
+#[test]
+fn w2_06_delete_bot_group_removes_only_its_member_sessions() {
+    let s = test_storage();
+    let a = s.create_bot(new_bot_input("Aaa")).expect("create a");
+    let b = s.create_bot(new_bot_input("Bbb")).expect("create b");
+    // A real bot that is not a member of the doomed group but HAS a
+    // group-context session in it (a former member's leftover).
+    let c = s.create_bot(new_bot_input("Ccc")).expect("create c");
+    let g = s
+        .create_bot_group("Doomed", vec![a.id.clone(), b.id.clone()])
+        .expect("create group");
+    let h = s
+        .create_bot_group("Surviving", vec![a.id.clone(), b.id.clone()])
+        .expect("create group 2");
+    // A different group id sharing a string prefix with the doomed
+    // group's (counter component plus one extra digit).
+    let lookalike_group = format!("{}9", g.id);
+
+    let doomed_sessions = vec![
+        format!("botmsg_{}_{}", g.id, a.id),
+        format!("botmsg_{}_{}", g.id, b.id),
+        format!("botmsg_{}_{}", g.id, c.id),
+    ];
+    let survivor_sessions = vec![
+        format!("botmsg_{}_{}", h.id, a.id),
+        format!("botmsg_{}_{}", h.id, b.id),
+        format!("botmsg_{}", a.id),
+        format!("botmsg_dm_{}", a.id),
+        format!("botmsg_{}_{}", lookalike_group, a.id),
+        "chan_discord_9".to_string(),
+    ];
+    for sid in &doomed_sessions {
+        seed_session(&s, sid, "groupsecret");
+    }
+    for sid in &survivor_sessions {
+        seed_session(&s, sid, &format!("keep-{sid}"));
+    }
+
+    assert!(s.delete_bot_group(&g.id));
+
+    let after = live_session_ids(&s);
+    for sid in &doomed_sessions {
+        assert!(!after.contains(sid), "group session {sid} survived delete_bot_group");
+        assert!(s.list_session_messages(sid).is_empty());
+    }
+    for sid in &survivor_sessions {
+        assert!(after.contains(sid), "survivor session {sid} was deleted");
+        let msgs = s.list_session_messages(sid);
+        assert_eq!(msgs.len(), 1, "survivor session {sid} lost its message");
+        assert_eq!(msgs[0].content, format!("keep-{sid}"));
+    }
+    // Bots and the surviving group are untouched.
+    assert!(s.get_bot(&a.id).is_some());
+    assert!(s.get_bot(&b.id).is_some());
+    assert!(s.get_bot_group(&h.id).is_some());
+}
