@@ -23,17 +23,26 @@ import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
 import "../styles/grokchat.css";
-import { uid, splitWords, partialMarkdown, closePartialMarkdown } from "./chatHelpers";
+import { uid, closePartialMarkdown, splitRevealedSegments } from "./chatHelpers";
 
-// TEXT REVEAL: chitchat turns stream real tokens (buffered into one
-// state write per animation frame — see the token branch in `send`);
-// agent (ReAct) replies arrive whole and are revealed word-by-word
-// at an adaptive pace driven by requestAnimationFrame. BOTH paths
-// render through the markdown MessageBubble with the partial text
-// auto-closed (chatHelpers.closePartialMarkdown), so the reply is
-// formatted while it grows and the settled render is identical —
-// no plain-text phase, no end-of-stream reflow. A slim caret rides
-// the last block (grokchat.css .gc-streaming).
+// TEXT REVEAL (Grok-style block reveal): the client does NOT render
+// text character-by-character. Both paths buffer the reply and reveal
+// it as COMPLETE segments (chatHelpers.splitRevealedSegments): a
+// block lands only when safely complete — terminated by a blank line
+// outside any fenced code block, or a completed ATX heading line —
+// and each landed segment animates in once with .gc-seg / gc-rise.
+//  - Live (token) path: tokens are buffered into one state write per
+//    animation frame (see the token branch in `send`), but the live
+//    bubble renders ONLY the revealed segments; the unrevealed rest
+//    stays hidden while the phase/Thoughts whisper communicates
+//    progress (it is suppressed once a segment has landed).
+//  - Whole-reply path: agent (ReAct) replies arrive whole and are
+//    revealed one additional segment per tick until every segment
+//    (including the final, unterminated rest) has landed, then the
+//    settled MessageBubble renders the full text.
+// At settle the streaming message is replaced with the full reply,
+// so no text is ever lost to the reveal. A slim caret rides the last
+// revealed segment (grokchat.css .gc-streaming).
 const NEAR_BOTTOM_PX = 80;
 const MAX_INPUT_PX = 200; // composer auto-resize cap
 const COPY_FEEDBACK_MS = 1500;
@@ -44,6 +53,16 @@ const COPY_FEEDBACK_MS = 1500;
  * real conversation.
  */
 const HISTORY_SKELETON_WIDTHS = ["52%", "34%", "61%", "28%", "47%"];
+
+/**
+ * Every segment of a COMPLETE reply: the safely-completed blocks plus
+ * the final rest (a whole reply is finished, so its unterminated tail
+ * is a segment too — unlike the live path, which hides the rest).
+ */
+function allSegments(text: string): string[] {
+  const { revealed, rest } = splitRevealedSegments(text);
+  return rest.trim() ? [...revealed, rest] : revealed;
+}
 
 /** Bot-switching surface exposed to parents (e.g. the sidebar) via onBotApi. */
 export interface BotApi {
@@ -139,10 +158,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // sending — the message still goes through once a key is added in Settings.
   const [noProvider, setNoProvider] = useState(false);
 
-  // Typewriter reveal state: id of the assistant message being revealed and
-  // how many word chunks are currently visible.
+  // Block-reveal state for whole replies: id of the assistant message
+  // being revealed and how many segments are currently visible.
   const [typingId, setTypingId] = useState<string | null>(null);
-  const [revealedWords, setRevealedWords] = useState(0);
+  const [revealedSegCount, setRevealedSegCount] = useState(0);
 
   // Copy-to-clipboard feedback: id of the message showing "Copied".
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -463,22 +482,28 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     if (nearBottomRef.current) scrollToBottomSmooth();
   }, [messages.length, phase, scrollToBottomSmooth]);
 
-  // While the typewriter reveals words, follow instantly instead of smooth:
-  // a smooth animation per word would queue up and lag behind the reveal.
+  // While block reveal reveals segments, follow instantly instead of
+  // smooth: a smooth animation per segment would queue up and lag.
   useEffect(() => {
     if (typingId && nearBottomRef.current) followInstant();
-  }, [revealedWords, typingId, followInstant]);
+  }, [revealedSegCount, typingId, followInstant]);
 
   // While a reply streams live, the bubble grows IN PLACE (same message,
   // new text) so the messages.length effect above never fires — pin to
-  // the bottom instantly on each flush instead, or the text grows below
-  // the fold and the view jumps at the end of the turn.
+  // the bottom instantly on each flush / segment landing instead, or
+  // the text grows below the fold and the view jumps at the end.
+  const liveSegCount = useMemo(() => {
+    if (!liveStreamId) return 0;
+    const liveMsg = messages.find((m) => m.id === liveStreamId);
+    return liveMsg ? splitRevealedSegments(liveMsg.text).revealed.length : 0;
+  }, [messages, liveStreamId]);
   useEffect(() => {
     if (liveStreamId && nearBottomRef.current) followInstant();
-  }, [messages, liveStreamId, followInstant]);
+  }, [messages, liveStreamId, liveSegCount, followInstant]);
 
-  // CLIENT-SIDE word-by-word reveal: see the comment block at the top of file.
-  // This is NOT live token streaming — the full reply already arrived.
+  // CLIENT-SIDE block reveal for whole replies: see the comment block
+  // at the top of file. This is NOT live token streaming — the full
+  // reply already arrived; reveal one additional segment per tick.
   useEffect(() => {
     if (!typingId) return;
     const typingMsg = messages.find((m) => m.id === typingId);
@@ -486,44 +511,40 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       setTypingId(null);
       return;
     }
-    const totalWords = splitWords(typingMsg.text).length;
+    const totalSegs = allSegments(typingMsg.text).length;
+    if (totalSegs === 0) {
+      setTypingId(null);
+      return;
+    }
     if (
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
-      setRevealedWords(totalWords); // motion off → show instantly
+      setRevealedSegCount(totalSegs); // motion off → show instantly
       setTypingId(null);
       return;
     }
-    setRevealedWords(0);
-    // rAF reveal with a fractional position: the pace is gentle at the
-    // tail but accelerates with the backlog, so words land at natural,
-    // uneven intervals (like real streaming) instead of a fixed
-    // one-word-per-60ms metronome, and long replies catch up quickly.
-    let raf = 0;
-    let pos = 0;
-    let last = performance.now();
-    const step = (now: number) => {
-      const dt = Math.min(0.1, (now - last) / 1000);
-      last = now;
-      const remaining = totalWords - pos;
-      const speed = Math.min(140, 20 + remaining * 1.15); // words/sec
-      pos = Math.min(totalWords, pos + speed * dt);
-      const n = Math.floor(pos);
-      setRevealedWords((prev) => (n === prev ? prev : n));
-      if (pos < totalWords) raf = window.requestAnimationFrame(step);
-    };
-    raf = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(raf);
-  }, [typingId, messages]);
+    setRevealedSegCount(0);
+    let count = 0;
+    const timer = window.setInterval(() => {
+      count += 1;
+      setRevealedSegCount(count);
+      if (count >= totalSegs) window.clearInterval(timer);
+    }, 150);
+    return () => window.clearInterval(timer);
+    // Only (re)start when the typing target changes; `messages` is read
+    // for the target's text but a new array identity must not restart
+    // the reveal mid-flight.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typingId]);
 
   useEffect(() => {
     if (!typingId) return;
     const typingMsg = messages.find((m) => m.id === typingId);
-    if (typingMsg && revealedWords >= splitWords(typingMsg.text).length) {
+    if (typingMsg && revealedSegCount >= allSegments(typingMsg.text).length) {
       setTypingId(null);
     }
-  }, [typingId, messages, revealedWords]);
+  }, [typingId, messages, revealedSegCount]);
 
   const send = useCallback(
     async (promptText?: string) => {
@@ -828,7 +849,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             );
           }
           setLiveStreamId(null);
-          // No typewriter replay: the reply already streamed in live.
+          // No block-reveal replay: the reply already streamed in live.
         } else {
           if (!stoppedEmpty) {
             const reply: ChatMessage = {
@@ -841,7 +862,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               plan: planRef.current ?? undefined,
             };
             setMessages((prev) => [...prev, reply]);
-            setTypingId(reply.id); // start the typewriter reveal animation
+            setTypingId(reply.id); // start the block-reveal animation
           }
         }
         setLastStrategy(
@@ -855,16 +876,26 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           notifyTaskComplete(activeBot ? activeBot.name : "Boom", t("chat.replyDoneNotify"));
         }
       } catch (err) {
-        // Remove the pre-created empty streaming message on failure.
+        // Failure mid-stream: if tokens already arrived, settle the
+        // streaming bubble with the FULL buffered text (revealed +
+        // unrevealed — no lost text) instead of deleting it; only an
+        // empty buffer deletes the pre-created bubble, as before.
         const sid = streamingId.current;
         if (sid) {
-          setMessages((prev) => prev.filter((m) => m.id !== sid));
-          streamingId.current = null;
-          setLiveStreamId(null);
           if (tokenRaf.current !== null) {
             window.cancelAnimationFrame(tokenRaf.current);
             tokenRaf.current = null;
           }
+          const buffered = tokenBuf.current;
+          if (buffered.trim()) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === sid ? { ...m, text: buffered } : m)),
+            );
+          } else {
+            setMessages((prev) => prev.filter((m) => m.id !== sid));
+          }
+          streamingId.current = null;
+          setLiveStreamId(null);
         }
         if (isProviderNotConfiguredError(err)) {
           // The backend is up but no AI provider key is configured (HTTP 503
@@ -1118,11 +1149,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
                   {isTyping ? (
                     <div className="gc-streaming">
-                      <MessageBubble message={{ ...msg, text: partialMarkdown(msg.text, revealedWords) }} streaming />
+                      {allSegments(msg.text)
+                        .slice(0, revealedSegCount)
+                        .map((seg, i) => (
+                          <div key={i} className="gc-seg">
+                            <MessageBubble message={{ ...msg, text: closePartialMarkdown(seg) }} streaming />
+                          </div>
+                        ))}
                     </div>
                   ) : isLive ? (
                     <div className="gc-streaming">
-                      <MessageBubble message={{ ...msg, text: closePartialMarkdown(msg.text) }} streaming />
+                      {splitRevealedSegments(msg.text).revealed.map((seg, i) => (
+                        <div key={i} className="gc-seg">
+                          <MessageBubble message={{ ...msg, text: closePartialMarkdown(seg) }} streaming />
+                        </div>
+                      ))}
                     </div>
                   ) : (
                     <MessageBubble message={msg} />
@@ -1210,9 +1251,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       </div>
 
       {/* Slim "replying…" strip above the composer while waiting. Hidden once
-          the live phase indicator (Thoughts timeline) is showing,
+          the live phase indicator (Thoughts timeline) is showing, and
+          once a block-reveal segment has landed (the answer itself is
+          now the progress signal — the whisper must not overlap it),
           otherwise the same "reasoning…" status appears three times at once. */}
-      {sending && !phase && (
+      {sending && !phase && liveSegCount === 0 && (
         <div className="gc-sending" role="status" aria-live="polite">
           <span className="gc-dots" aria-hidden="true">
             <span />

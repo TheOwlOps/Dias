@@ -47,3 +47,86 @@ export function partialMarkdown(text: string, wordsShown: number): string {
   if (wordsShown >= chunks.length) return closePartialMarkdown(text);
   return closePartialMarkdown(chunks.slice(0, wordsShown).join(""));
 }
+
+/**
+ * Split `text` into safely-completed blocks for Grok-style block
+ * reveal (see ChatView's TEXT REVEAL note).
+ *
+ * A block is REVEALED only when safely complete:
+ *  - terminated by a blank line outside any fenced code block, or
+ *  - it is a completed ATX heading line (`#{1,6} ` at line start,
+ *    line terminated) outside a fence — the heading is its own block.
+ *
+ * A blank line INSIDE a fenced code block (``` toggles) is not a
+ * boundary; a fenced block becomes one segment only after its closing
+ * fence, at the next safe boundary. An unterminated fence reveals
+ * nothing after the fence start.
+ *
+ * `revealed` is the complete blocks in order (each without the
+ * trailing blank separator); `rest` is everything after the last
+ * safe boundary (raw), or the whole text when there is no boundary.
+ *
+ * Invariants:
+ *  - Prefix stability: for any `T` and extension `E`,
+ *    splitRevealedSegments(T).revealed is an element-wise prefix of
+ *    splitRevealedSegments(T + E).revealed.
+ *  - No text loss: every non-empty line of the input appears in
+ *    exactly one revealed segment or in `rest`, in order.
+ */
+export function splitRevealedSegments(text: string): {
+  revealed: string[];
+  rest: string;
+} {
+  if (!text) return { revealed: [], rest: "" };
+  const hasTrailingNewline = text.endsWith("\n");
+  const lines = text.split("\n");
+  if (hasTrailingNewline) lines.pop();
+  const revealed: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+  let hasBoundary = false;
+  let boundaryEnd = 0;
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const isTerminated = i < lines.length - 1 || hasTrailingNewline;
+    const lineEnd = offset + line.length + (isTerminated ? 1 : 0);
+    const isFence = line.trimStart().startsWith("```");
+    if (inFence) {
+      current.push(line);
+      if (isFence) inFence = false;
+      offset = lineEnd;
+      continue;
+    }
+    if (isFence) {
+      inFence = true;
+      current.push(line);
+      offset = lineEnd;
+      continue;
+    }
+    if (line.trim() === "") {
+      if (current.length > 0) {
+        revealed.push(current.join("\n"));
+        current = [];
+      }
+      hasBoundary = true;
+      boundaryEnd = lineEnd;
+      offset = lineEnd;
+      continue;
+    }
+    if (/^#{1,6} /.test(line) && isTerminated) {
+      if (current.length > 0) {
+        revealed.push(current.join("\n"));
+        current = [];
+      }
+      revealed.push(line);
+      hasBoundary = true;
+      boundaryEnd = lineEnd;
+      offset = lineEnd;
+      continue;
+    }
+    current.push(line);
+    offset = lineEnd;
+  }
+  return { revealed, rest: hasBoundary ? text.slice(boundaryEnd) : text };
+}
