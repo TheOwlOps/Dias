@@ -462,6 +462,7 @@ pub fn builtin_view(t: &BotTemplate, install_count: u64) -> Value {
         "avatar_variant": t.avatar_variant,
         "avatar_color": t.avatar_color,
         "allowed_tools": t.allowed_tools,
+        "denied_tools": [],
         "skill_names": t.skill_names,
         "author": t.author,
         "category": t.category,
@@ -482,6 +483,7 @@ pub fn user_view(t: &UserBotTemplate, install_count: u64) -> Value {
         "avatar_variant": t.avatar_variant,
         "avatar_color": t.avatar_color,
         "allowed_tools": t.allowed_tools,
+        "denied_tools": t.denied_tools,
         "skill_names": t.skill_names,
         "author": t.author,
         "category": t.category,
@@ -584,10 +586,11 @@ fn opt_trimmed(
 /// Pure snapshot of a bot into a user template. Whitelist ONLY:
 /// `name` (passed in, already resolved), `description` (= bot.description),
 /// `instructions` (= bot.system_prompt), `avatar_variant`,
-/// `avatar_color`, `allowed_tools`, `skill_names`, plus the
+/// `avatar_color`, `allowed_tools`, `denied_tools` (A2-W1-10: a copy
+/// of a restricted bot must stay restricted), `skill_names`, plus the
 /// caller-supplied `author` / `category` / `key` / `created_at`.
 /// Stripped by construction (never copied): `channel_bindings`,
-/// `provider_id`, `model`, `denied_tools`, `avatar_emoji` — and this
+/// `provider_id`, `model`, `avatar_emoji` — and this
 /// function never reads memory facts, chat history or token files.
 pub fn snapshot_template(
     bot: &Bot,
@@ -611,6 +614,7 @@ pub fn snapshot_template(
             .clone()
             .unwrap_or_else(|| "#6b7280".to_string()),
         allowed_tools: bot.allowed_tools.clone(),
+        denied_tools: bot.denied_tools.clone(),
         skill_names: bot.skill_names.clone(),
         author,
         category,
@@ -633,6 +637,7 @@ pub struct TemplateRecipe {
     pub avatar_variant: String,
     pub avatar_color: String,
     pub allowed_tools: Vec<String>,
+    pub denied_tools: Vec<String>,
     pub skill_names: Vec<String>,
 }
 
@@ -647,6 +652,9 @@ pub fn resolve_recipe(key: &str) -> Option<TemplateRecipe> {
             avatar_variant: t.avatar_variant.to_string(),
             avatar_color: t.avatar_color.to_string(),
             allowed_tools: t.allowed_tools.iter().map(|s| s.to_string()).collect(),
+            // Builtins define no denied tools (their allowlists are
+            // the restriction); only user-published templates carry any.
+            denied_tools: Vec::new(),
             skill_names: t.skill_names.iter().map(|s| s.to_string()).collect(),
         });
     }
@@ -658,6 +666,7 @@ pub fn resolve_recipe(key: &str) -> Option<TemplateRecipe> {
         avatar_variant: t.avatar_variant,
         avatar_color: t.avatar_color,
         allowed_tools: t.allowed_tools,
+        denied_tools: t.denied_tools,
         skill_names: t.skill_names,
     })
 }
@@ -730,7 +739,7 @@ pub async fn use_bot_template(
             avatar_variant: Some(recipe.avatar_variant),
             avatar_color: Some(recipe.avatar_color),
             allowed_tools: Some(recipe.allowed_tools),
-            denied_tools: Some(vec![]),
+            denied_tools: Some(recipe.denied_tools),
             channel_bindings: Some(vec![]),
             skill_names: recipe.skill_names,
             provider_id: None,
@@ -996,6 +1005,7 @@ mod tests {
             avatar_variant: "blob".to_string(),
             avatar_color: "#6b7280".to_string(),
             allowed_tools: vec!["file_read".to_string()],
+            denied_tools: vec!["shell_run".to_string()],
             skill_names: vec![],
             author: "Son".to_string(),
             category: "Personal".to_string(),
@@ -1027,6 +1037,7 @@ mod tests {
         assert_eq!(last["featured"], false);
         assert_eq!(last["system_prompt"], "Custom instructions.");
         assert_eq!(last["instructions"], "Custom instructions.");
+        assert_eq!(last["denied_tools"], json!(["shell_run"]));
     }
 }
 
@@ -1118,11 +1129,14 @@ mod publish_use_tests {
             .unwrap()
     }
 
-    const FORBIDDEN_KEYS: [&str; 8] = [
+    // `denied_tools` is NOT forbidden since A2-W1-10: it is a
+    // restriction, not a secret, and publish must carry it so a copy
+    // of a restricted bot stays restricted. Everything else that
+    // could leak (bindings, provider/model, memory, history) stays out.
+    const FORBIDDEN_KEYS: [&str; 7] = [
         "channel_bindings",
         "provider_id",
         "model",
-        "denied_tools",
         "avatar_emoji",
         "memory",
         "facts",
@@ -1170,6 +1184,8 @@ mod publish_use_tests {
         assert_eq!(template.avatar_variant, "star");
         assert_eq!(template.avatar_color, "#123456");
         assert_eq!(template.allowed_tools, vec!["web_search".to_string()]);
+        // A2-W1-10: denied_tools IS part of the whitelist now.
+        assert_eq!(template.denied_tools, vec!["shell_run".to_string()]);
         assert_eq!(template.skill_names, vec!["git-workflow".to_string()]);
         let template_json = serde_json::to_value(&template).unwrap();
         assert_no_forbidden_keys(&template_json);
@@ -1184,6 +1200,7 @@ mod publish_use_tests {
             assert!(!blob.contains("model-secret"), "model leaked: {blob}");
             assert!(blob.contains("You are SecretBot"), "instructions missing: {blob}");
         }
+        assert_eq!(view["denied_tools"], json!(["shell_run"]));
         assert_eq!(view["system_prompt"], json!("You are SecretBot. Do helpful things."));
         assert_eq!(view["instructions"], view["system_prompt"]);
         assert_eq!(view["source"], json!("user"));
@@ -1214,6 +1231,67 @@ mod publish_use_tests {
             .expect("published template must be stored");
         assert_eq!(stored.instructions, bot.system_prompt);
         assert!(resolve_recipe(&key).is_some());
+    }
+
+    // A2-W1-10 regression (fails pre-fix): a restricted bot published
+    // as a template must produce copies that are still restricted —
+    // denied_tools flows publish snapshot → persisted template →
+    // bot created from the template, exactly.
+    #[tokio::test]
+    async fn publish_then_use_preserves_denied_tools() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        let source = state
+            .storage
+            .create_bot(NewBot {
+                name: "Restricted".to_string(),
+                description: "Restricted bot".to_string(),
+                system_prompt: "You are Restricted.".to_string(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: Some(vec!["web_search".to_string()]),
+                denied_tools: Some(vec!["some_tool".to_string()]),
+                channel_bindings: Some(vec![]),
+                skill_names: vec![],
+                provider_id: None,
+                model: None,
+            })
+            .unwrap();
+        assert_eq!(source.denied_tools, vec!["some_tool".to_string()]);
+
+        let (status, Json(body)) = publish_bot_template(
+            State(state.clone()),
+            body_map(&[("bot_id", json!(source.id))]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["template"]["denied_tools"], json!(["some_tool"]));
+        let key = body["template"]["key"].as_str().unwrap().to_string();
+
+        // The persisted template JSON contains the denied list.
+        let stored = super::super::bot_template_store::find_user_template(&key)
+            .expect("published template must be stored");
+        assert_eq!(stored.denied_tools, vec!["some_tool".to_string()]);
+        let stored_json = serde_json::to_string(&stored).unwrap();
+        assert!(
+            stored_json.contains("\"denied_tools\":[\"some_tool\"]"),
+            "persisted template JSON must contain the denied list: {stored_json}"
+        );
+        let recipe = resolve_recipe(&key).expect("recipe resolves");
+        assert_eq!(recipe.denied_tools, vec!["some_tool".to_string()]);
+
+        // Creating a bot from the published template applies it exactly.
+        let (status, Json(body)) =
+            use_bot_template(State(state.clone()), Path(key.clone()))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["bot"]["denied_tools"], json!(["some_tool"]));
+        let new_id = body["bot"]["id"].as_str().unwrap().to_string();
+        let new_bot = state.storage.get_bot(&new_id).expect("copy must be stored");
+        assert_eq!(new_bot.denied_tools, vec!["some_tool".to_string()]);
     }
 
     #[tokio::test]
@@ -1387,6 +1465,7 @@ mod publish_use_tests {
             avatar_variant: "gem".to_string(),
             avatar_color: "#a855f7".to_string(),
             allowed_tools: vec!["web_search".to_string()],
+            denied_tools: vec!["shell_run".to_string()],
             skill_names: vec![],
             author: "You".to_string(),
             category: "Personal".to_string(),
@@ -1404,6 +1483,7 @@ mod publish_use_tests {
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(body["bot"]["name"], json!("Custom"));
         assert_eq!(body["bot"]["system_prompt"], json!("You are Custom."));
+        assert_eq!(body["bot"]["denied_tools"], json!(["shell_run"]));
         assert_eq!(body["bot"]["channel_bindings"], json!([]));
         assert_eq!(body["install_count"], json!(1));
     }
@@ -1484,5 +1564,7 @@ mod publish_use_tests {
         );
         assert_eq!(t.avatar_variant, "blob");
         assert_eq!(t.avatar_color, "#6b7280");
+        // A2-W1-10: the snapshot carries the source bot's denied list.
+        assert_eq!(t.denied_tools, vec!["shell_run".to_string()]);
     }
 }

@@ -42,6 +42,12 @@ pub struct UserBotTemplate {
     pub avatar_color: String,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    /// Tools the source bot was explicitly denied. Carried through
+    /// publish → use (A2-W1-10) so a copy of a restricted bot stays
+    /// restricted. `#[serde(default)]`: templates published before
+    /// this field existed load with an empty list.
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
     #[serde(default)]
     pub skill_names: Vec<String>,
     #[serde(default)]
@@ -179,6 +185,7 @@ mod tests {
             avatar_variant: "blob".to_string(),
             avatar_color: "#6b7280".to_string(),
             allowed_tools: vec!["file_read".to_string()],
+            denied_tools: vec!["shell_run".to_string()],
             skill_names: vec![],
             author: "Tester".to_string(),
             category: "Engineering".to_string(),
@@ -203,6 +210,10 @@ mod tests {
         assert_eq!(
             loaded.templates[0].allowed_tools,
             vec!["file_read".to_string()]
+        );
+        assert_eq!(
+            loaded.templates[0].denied_tools,
+            vec!["shell_run".to_string()]
         );
         assert_eq!(loaded.install_counts.get("alpha"), Some(&3));
         assert_eq!(loaded.install_counts.get("coder"), Some(&7));
