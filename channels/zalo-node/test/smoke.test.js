@@ -85,9 +85,60 @@ test("GET /qr is 404 before login", async () => {
 });
 
 test("GET /messages drains an empty queue", async () => {
-  const r = await request("GET", "/messages");
+  const r = await request("GET", "/messages", {
+    headers: { "X-Bridge-Token": bridge.bridgeToken },
+  });
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, []);
+});
+
+test("GET /messages without token is 401 and does NOT drain the queue", async () => {
+  bridge.state.pushMessage({
+    id: "1",
+    cli_msg_id: "1",
+    thread_id: "123",
+    thread_type: "user",
+    author_id: "456",
+    author_name: "Tester",
+    text: "queued",
+    ts: 1,
+  });
+  assert.equal(bridge.state.messages.size, 1);
+  const r = await request("GET", "/messages");
+  assert.equal(r.status, 401);
+  assert.match(r.body.error, /unauthorized/i);
+  // The 401 must happen before any drain: the message is still queued.
+  assert.equal(bridge.state.messages.size, 1);
+  // With the token the same route works and drains it.
+  const ok = await request("GET", "/messages", {
+    headers: { "X-Bridge-Token": bridge.bridgeToken },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.length, 1);
+  assert.equal(ok.body[0].text, "queued");
+  assert.equal(bridge.state.messages.size, 0);
+});
+
+test("GET data routes without token are 401 (auth precedes routing and connection checks)", async () => {
+  for (const pathname of [
+    "/events",
+    "/actions",
+    "/group/members?group_id=123",
+    "/user-info?uid=123",
+    "/definitely-not-a-route",
+  ]) {
+    const r = await request("GET", pathname);
+    assert.equal(r.status, 401, pathname);
+    assert.match(r.body.error, /unauthorized/i, pathname);
+  }
+});
+
+test("GET /status and /qr stay unauthenticated (pre-auth bootstrap exemption)", async () => {
+  const s = await request("GET", "/status");
+  assert.equal(s.status, 200);
+  const q = await request("GET", "/qr");
+  assert.notEqual(q.status, 401);
+  assert.equal(q.status, 404); // no QR pending in this harness
 });
 
 test("hostile Host header is rejected", async () => {
@@ -128,7 +179,9 @@ test("POST /send validates fields before the connection check", async () => {
 });
 
 test("GET /actions lists the zaloclaw-style catalogue", async () => {
-  const r = await request("GET", "/actions");
+  const r = await request("GET", "/actions", {
+    headers: { "X-Bridge-Token": bridge.bridgeToken },
+  });
   assert.equal(r.status, 200);
   const names = r.body.map((a) => a.name);
   for (const expected of ["send", "add-reaction", "friends", "groups", "create-poll", "recall-group-history", "raw"]) {

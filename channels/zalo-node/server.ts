@@ -8,6 +8,8 @@
 //                              instance_id, bridge, account}
 //   GET  /qr                -> PNG QR code (404 when unavailable/expired)
 //   GET  /messages          -> drain inbound message queue
+//                              (authenticated; draining by design —
+//                              it mirrors the poll pattern)
 //   GET  /events            -> SSE stream (messages + group events)
 //   POST /send /react /recall /send-image /send-file /send-voice
 //        /send-sticker /group/* /find-user /lookup-phone /lookup-qr
@@ -27,7 +29,8 @@
 //     address (anti DNS-rebinding);
 //   * every POST needs the per-boot X-Bridge-Token (printed to stdout
 //     as BOOM_ZALO_BRIDGE_TOKEN=<hex> for the launcher to capture)
-//     and Content-Type: application/json;
+//     and Content-Type: application/json; every GET except the
+//     pre-auth bootstrap routes /status and /qr needs it too;
 //   * per-boot instance_id written (0600) to $BOOM_HOME/.zalo_bridge_id
 //     — the desktop only adopts a listener whose id matches;
 //   * request bodies capped; message content never logged.
@@ -351,6 +354,14 @@ export async function startBridge(
   };
   compatPost["/qr-lookup"] = compatPost["/lookup-qr"];
 
+  /** Constant-time check of the per-boot X-Bridge-Token header. */
+  const tokenOk = (req: http.IncomingMessage): boolean => {
+    const token = req.headers["x-bridge-token"] || "";
+    const expected = Buffer.from(bridgeToken);
+    const got = Buffer.from(String(token));
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  };
+
   const server = http.createServer(async (req, res) => {
     try {
       // CORS first: reflected for allowlisted origins on EVERY response
@@ -392,6 +403,21 @@ export async function startBridge(
       }
 
       if (req.method === "GET") {
+        // Auth before routing/state access — except /status and /qr,
+        // which stay unauthenticated ON PURPOSE: they are the pre-auth
+        // bootstrap surface. The Tauri launcher's bridge-adoption probe
+        // (boom-desktop/src-tauri/src/lib.rs `fetch_loopback_json(port,
+        // "/status")`) and the desktop client's status/QR helpers
+        // (boom-desktop/src/lib/zaloPersonal.ts `fetchJson`/
+        // `getZaloPersonalQR`) send no token, and an adopted bridge's
+        // per-boot token is unknowable to the launcher. Every
+        // data-bearing/side-effecting GET (/messages, /events,
+        // /actions, /group/members, /user-info) requires the token;
+        // unknown paths get 401 too, so route existence is not leaked.
+        if (pathname !== "/status" && pathname !== "/qr" && !tokenOk(req)) {
+          errJson(res, "unauthorized: missing or invalid X-Bridge-Token", 401);
+          return;
+        }
         if (pathname === "/status") {
           json(res, state.statusPayload(instanceId));
           return;
@@ -489,10 +515,7 @@ export async function startBridge(
 
       if (req.method === "POST") {
         // Layered ingress auth: token -> content-type (Host already done).
-        const token = req.headers["x-bridge-token"] || "";
-        const expected = Buffer.from(bridgeToken);
-        const got = Buffer.from(String(token));
-        if (got.length !== expected.length || !timingSafeEqual(got, expected)) {
+        if (!tokenOk(req)) {
           errJson(res, "unauthorized: missing or invalid X-Bridge-Token", 401);
           return;
         }

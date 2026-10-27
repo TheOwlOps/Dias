@@ -372,9 +372,9 @@ export function createActions(ctx) {
         const a = api();
         const tt = ttOf(p);
         return call(a, ["sendBankCard"], {
-            number: String(p.numAccBank ?? p.number ?? ""),
-            code: String(p.binBank ?? p.code ?? ""),
-            name: String(p.nameAccBank ?? p.name ?? ""),
+            binBank: String(p.binBank ?? p.code ?? ""),
+            numAccBank: String(p.numAccBank ?? p.number ?? ""),
+            nameAccBank: String(p.nameAccBank ?? p.name ?? ""),
         }, threadIdOf(p), tt.type);
     });
     defSend("send-typing", "Show typing indicator", async (p) => {
@@ -588,7 +588,8 @@ export function createActions(ctx) {
         return call(api(), ["removeGroupDeputy"], String(p.userId ?? ""), String(p.groupId ?? ""));
     });
     def("change-group-owner", "Transfer group ownership", async (p) => {
-        return call(api(), ["changeGroupOwner"], String(p.groupId ?? ""), String(p.userId ?? ""));
+        // zca-js signature: changeGroupOwner(memberId, groupId).
+        return call(api(), ["changeGroupOwner"], String(p.userId ?? ""), String(p.groupId ?? ""));
     });
     def("disperse-group", "Disband a group", async (p) => {
         return call(api(), ["disperseGroup"], String(p.groupId ?? ""));
@@ -824,40 +825,43 @@ export function createActions(ctx) {
         return call(api(), ["getQuickMessageList"]);
     });
     def("add-quick-message", "Add a quick message (may be account-tier limited)", async (p) => {
-        return call(api(), ["addQuickMessage"], { keyword: String(p.keyword ?? ""), message: String(p.message ?? "") });
+        return call(api(), ["addQuickMessage"], { keyword: String(p.keyword ?? ""), title: String(p.title ?? p.message ?? "") });
     });
     def("remove-quick-message", "Remove a quick message", async (p) => {
         return call(api(), ["removeQuickMessage"], String(p.itemId ?? ""));
     });
     def("update-quick-message", "Update a quick message", async (p) => {
-        return call(api(), ["updateQuickMessage"], {
-            itemId: String(p.itemId ?? ""),
-            keyword: String(p.keyword ?? ""),
-            message: String(p.message ?? ""),
-        });
+        // zca-js signature: updateQuickMessage({ keyword, title }, itemId).
+        return call(api(), ["updateQuickMessage"], { keyword: String(p.keyword ?? ""), title: String(p.title ?? p.message ?? "") }, Number(p.itemId ?? 0));
     });
     def("list-auto-replies", "List auto-reply rules", async () => {
         return call(api(), ["getAutoReplyList", "getListAutoReply"]);
     });
     def("create-auto-reply", "Create an auto-reply rule (max 1 active/account)", async (p) => {
+        // zca-js permits uids as a single string or an array — normalise
+        // before mapping so a scalar never throws a bare TypeError.
+        const uidIn = p.uids ?? p.memberIds ?? [];
+        const uids = (Array.isArray(uidIn) ? uidIn : [uidIn]).map(String);
         return call(api(), ["createAutoReply"], {
-            message: String(p.message ?? ""),
+            content: String(p.content ?? p.message ?? ""),
             startTime: Number(p.startTime ?? 0),
             endTime: Number(p.endTime ?? 0),
             scope: p.scope ?? 0,
             isEnable: p.isEnable !== false,
-            memberIds: (p.memberIds ?? []).map(String),
+            uids,
         });
     });
     def("update-auto-reply", "Update an auto-reply rule", async (p) => {
+        const uidIn = p.uids ?? p.memberIds ?? [];
+        const uids = (Array.isArray(uidIn) ? uidIn : [uidIn]).map(String);
         return call(api(), ["updateAutoReply"], {
-            id: String(p.replyId ?? p.id ?? ""),
-            message: String(p.message ?? ""),
+            id: Number(p.replyId ?? p.id ?? 0),
+            content: String(p.content ?? p.message ?? ""),
             startTime: Number(p.startTime ?? 0),
             endTime: Number(p.endTime ?? 0),
             scope: p.scope ?? 0,
             isEnable: p.isEnable !== false,
-            memberIds: (p.memberIds ?? []).map(String),
+            uids,
         });
     });
     def("delete-auto-reply", "Delete an auto-reply rule", async (p) => {
@@ -892,10 +896,14 @@ export function createActions(ctx) {
         return call(api(), ["getQR", "getQRCode"], uid);
     });
     def("update-profile", "Update profile (name, dob, gender)", async (p) => {
+        // zca-js wants the fields nested: { profile: { name, dob, gender } }
+        // with dob as a YYYY-MM-DD string.
         return call(api(), ["updateProfile"], {
-            name: p.name,
-            dateOfBirth: p.dob ?? p.dateOfBirth,
-            gender: p.gender,
+            profile: {
+                name: String(p.name ?? ""),
+                dob: String(p.dob ?? p.dateOfBirth ?? ""),
+                gender: p.gender,
+            },
         });
     });
     def("update-profile-bio", "Update the profile bio/status line", async (p) => {
@@ -1033,7 +1041,11 @@ export function createActions(ctx) {
     // Catalog & products (8, Zalo Business)
     // ---------------------------------------------------------------
     def("create-catalog", "Create a product catalog (Business)", async (p) => {
-        return call(api(), ["createCatalog"], { ...p });
+        // zca-js signature: createCatalog(catalogName: string).
+        const name = String(p.name ?? p.catalogName ?? "");
+        if (!name)
+            throw new HttpError(400, "catalog name is required");
+        return call(api(), ["createCatalog"], name);
     });
     def("update-catalog", "Update a catalog (Business)", async (p) => {
         return call(api(), ["updateCatalog"], { ...p });
@@ -1085,7 +1097,8 @@ export function createActions(ctx) {
         return call(api(), ["getSettings", "getAccountSettings"]);
     });
     def("update-setting", "Update one account setting", async (p) => {
-        return call(api(), ["updateSettings", "updateSetting", "updateAccountSetting"], { [String(p.settingKey ?? "")]: p.settingValue });
+        // zca-js signature: updateSettings(type, value) — two scalars.
+        return call(api(), ["updateSettings", "updateSetting", "updateAccountSetting"], String(p.settingKey ?? p.type ?? ""), Number(p.settingValue ?? p.value ?? 0));
     });
     def("update-active-status", "Toggle the online/active status", async (p) => {
         return call(api(), ["updateActiveStatus", "setOnlineStatus"], Boolean(p.active));
@@ -1206,6 +1219,91 @@ export function createActions(ctx) {
         const info = await call(api(), ["getUserInfo"], uid);
         return { uid, profile: info };
     });
+    /**
+     * Confine the file arguments of the file-taking `raw` methods to
+     * $BOOM_HOME (via safePath, the same guard every named file action
+     * uses), substituting the resolved absolute paths back into the
+     * args. Matched case-insensitively on the method name. Any path
+     * safePath rejects aborts the call with a 400 BEFORE dispatch.
+     *
+     * zca-js file parameters are `AttachmentSource` (= string | object)
+     * or arrays of it, and the library wraps scalars into arrays before
+     * reading files — so BOTH the scalar and the array form must be
+     * confined. A string value is a local path; a non-string (object
+     * form) is caller-supplied bytes/metadata, not a local path, and
+     * passes through unchanged.
+     */
+    const confineRawFileArgs = (method, args) => {
+        const confineValue = (v) => {
+            if (typeof v !== "string")
+                return v;
+            const resolved = safePath(ctx.config, v);
+            if (!resolved) {
+                throw new HttpError(400, "raw: file path invalid or outside $BOOM_HOME");
+            }
+            return resolved;
+        };
+        /** AttachmentSource | AttachmentSource[] — confine either form. */
+        const confineSource = (v) => Array.isArray(v) ? v.map(confineValue) : confineValue(v);
+        const objArg = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : null;
+        const out = [...args];
+        switch (method.toLowerCase()) {
+            case "uploadattachment":
+                // args[0]: AttachmentSource | AttachmentSource[]
+                if (out.length)
+                    out[0] = confineSource(out[0]);
+                break;
+            case "sendmessage": {
+                // args[0].attachments: AttachmentSource | AttachmentSource[]
+                const first = objArg(out[0]);
+                if (first && "attachments" in first) {
+                    first.attachments = confineSource(first.attachments);
+                }
+                break;
+            }
+            case "changeaccountavatar":
+            case "changegroupavatar":
+                // args[0]: AttachmentSource
+                if (out.length)
+                    out[0] = confineValue(out[0]);
+                break;
+            case "uploadproductphoto": {
+                // args[0].file: AttachmentSource
+                const first = objArg(out[0]);
+                if (first && "file" in first)
+                    first.file = confineValue(first.file);
+                break;
+            }
+            case "creategroup": {
+                // args[0].avatarSource: AttachmentSource; args[0].avatarPath: string
+                const first = objArg(out[0]);
+                if (first) {
+                    if ("avatarSource" in first)
+                        first.avatarSource = confineValue(first.avatarSource);
+                    if ("avatarPath" in first)
+                        first.avatarPath = confineValue(first.avatarPath);
+                }
+                break;
+            }
+            case "addquickmessage":
+            case "updatequickmessage": {
+                // args[0].media: AttachmentSource
+                const first = objArg(out[0]);
+                if (first && "media" in first)
+                    first.media = confineValue(first.media);
+                break;
+            }
+            case "createproductcatalog":
+            case "updateproductcatalog": {
+                // args[0].files: AttachmentSource[]
+                const first = objArg(out[0]);
+                if (first && "files" in first)
+                    first.files = confineSource(first.files);
+                break;
+            }
+        }
+        return out;
+    };
     // Generic escape hatch: call any zca-js api method by name —
     // EXCEPT anything that can touch the session. The denylist runs
     // BEFORE the connection check on purpose: a blocked method is 403
@@ -1220,7 +1318,7 @@ export function createActions(ctx) {
             throw new HttpError(501, `zca-js api has no method '${method}'`);
         }
         const args = Array.isArray(p.args) ? p.args : [];
-        return a[method](...args);
+        return a[method](...confineRawFileArgs(method, args));
     });
     return actions;
 }
