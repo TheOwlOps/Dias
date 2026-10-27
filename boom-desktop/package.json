@@ -1,6 +1,6 @@
 {
   "name": "@theowlops/boom-desktop",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Boom desktop app — Tauri + React",
   "type": "module",
   "license": "MIT",
