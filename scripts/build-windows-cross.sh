@@ -81,6 +81,11 @@ build_bridge_sea() {
     echo "       (The Facebook bridge SEA script lands with the facebook-personal channel work; re-run once it exists.)" >&2
     exit 1
   fi
+  local out="$REPO_DIR/$channel_dir/dist/$asset"
+  # Remove any previous run's asset so the existence check below can
+  # only pass for an artifact THIS run produced (same stale-output
+  # class as the installer check in [4/4]).
+  rm -f "$out"
   (
     cd "$REPO_DIR/$channel_dir"
     if [ ! -d node_modules ]; then
@@ -93,7 +98,6 @@ build_bridge_sea() {
     fi
     ASSET_NAME="$asset" node scripts/build-sea.mjs
   )
-  local out="$REPO_DIR/$channel_dir/dist/$asset"
   if [ ! -f "$out" ]; then
     echo "ERROR: SEA build did not produce $out" >&2
     exit 1
@@ -159,21 +163,56 @@ source "$HOME/.cargo/env"
 cd "$REPO_DIR/boom-desktop"
 export PATH="$WRAP_DIR:$LLVM_BIN:/opt/hatch/bin:/opt/hatch-image/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-# The updater signing key is intentionally absent: skip the signing step's
-# hard error by telling tauri there is no updater artifact to sign is not
-# possible via CLI, so we let the build finish the NSIS bundle and tolerate
-# the trailing signing error (exit code ignored, bundle is complete).
+OUT="$REPO_DIR/target/x86_64-pc-windows-msvc/release/bundle/nsis"
+
+# The installer this run must produce: exact name derived from the
+# project's version source (tauri.conf.json) — never a glob and never
+# "newest file wins", since an unchanged version makes a stale
+# installer indistinguishable by name from a fresh one.
+VERSION="$(node -e "const fs=require('fs');const cfg=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));if(!cfg.version){console.error('ERROR: no version field in tauri.conf.json');process.exit(1)}console.log(cfg.version)" "$REPO_DIR/boom-desktop/src-tauri/tauri.conf.json")"
+EXPECTED_EXE="$OUT/Boom_${VERSION}_x64-setup.exe"
+
+# Clean the bundle output dir so nothing from a previous run can be
+# mistaken for this run's product (a stale installer sitting here is
+# exactly how a failed build could previously be certified as DONE).
+rm -rf "$OUT"
+RUN_START_EPOCH="$(date +%s)"
+
+# The updater signing key is intentionally absent, so tauri exits
+# non-zero at the trailing signing step AFTER the NSIS bundle is
+# complete. That is the ONLY tolerated failure, and it is tolerated
+# only when this run demonstrably produced the expected installer
+# (pre-cleaned dir + fresh mtime) AND the build log shows the
+# signing-key error. Every other non-zero exit aborts the script:
+# no DONE line, no SHA256SUMS regeneration.
+BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/tauri-build.XXXXXX")"
 set +e
-npx tauri build --target x86_64-pc-windows-msvc --bundles nsis 2>&1 | tail -15
+npx tauri build --target x86_64-pc-windows-msvc --bundles nsis 2>&1 | tee "$BUILD_LOG" | tail -15
+BUILD_RC=${PIPESTATUS[0]}
 set -e
 
-OUT="$REPO_DIR/target/x86_64-pc-windows-msvc/release/bundle/nsis"
-EXE="$(ls -t "$OUT"/Boom_*_x64-setup.exe 2>/dev/null | head -1 || true)"
-if [ -z "$EXE" ]; then
-  echo "ERROR: no installer produced in $OUT"
+installer_fresh() {
+  [ -f "$EXPECTED_EXE" ] || return 1
+  [ "$(stat -c %Y "$EXPECTED_EXE")" -ge "$RUN_START_EPOCH" ]
+}
+
+if [ "$BUILD_RC" -ne 0 ]; then
+  if installer_fresh && grep -q "TAURI_SIGNING_PRIVATE_KEY" "$BUILD_LOG"; then
+    echo "    NOTE: tauri exited $BUILD_RC at the updater-signing step only (no private key set); the bundle is complete. Full log: $BUILD_LOG"
+  else
+    echo "ERROR: tauri build failed (exit $BUILD_RC); refusing to certify any installer. Full log: $BUILD_LOG" >&2
+    exit 1
+  fi
+fi
+if ! installer_fresh; then
+  echo "ERROR: expected installer $EXPECTED_EXE was not produced by this run. Full log: $BUILD_LOG" >&2
   exit 1
 fi
+EXE="$EXPECTED_EXE"
 (cd "$OUT" && sha256sum "$(basename "$EXE")" > SHA256SUMS.txt)
+if [ "$BUILD_RC" -eq 0 ]; then
+  rm -f "$BUILD_LOG"
+fi
 echo ""
 echo "DONE: $EXE ($(du -h "$EXE" | cut -f1))"
 echo "SHA256: $(cut -d' ' -f1 "$OUT/SHA256SUMS.txt")"
