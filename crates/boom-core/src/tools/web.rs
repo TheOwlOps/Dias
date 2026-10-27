@@ -1283,6 +1283,77 @@ async fn browser_fallback(url: &str, max_chars: usize) -> Result<(Value, bool), 
     ))
 }
 
+/// What `WebFetch::execute` should do with a walled plain fetch,
+/// decided purely from the browser fallback's outcome (the same
+/// `(result, cacheable)` shape `browser_fallback` already returns).
+/// Keeping this decision pure makes the cache rule unit-testable
+/// without a browser or network: a failed fallback NEVER leads to
+/// caching, and its error is carried through instead of dropped.
+#[derive(Debug, PartialEq)]
+enum WalledPlan {
+    /// Use the browser-rendered result; cache it only if `bool`.
+    UseBrowser(Value, bool),
+    /// Fall back to the plain outcome, carrying the fallback error
+    /// so it can be surfaced to the caller (and block caching).
+    PlainFallbackFailed(String),
+}
+
+fn walled_plan(fallback: Result<(Value, bool), ToolError>) -> WalledPlan {
+    match fallback {
+        Ok((out, cacheable)) => WalledPlan::UseBrowser(out, cacheable),
+        Err(e) => WalledPlan::PlainFallbackFailed(e.to_string()),
+    }
+}
+
+/// Build the plain-fetch result JSON together with whether it may
+/// be cached. A walled 2xx whose browser fallback failed
+/// (`fallback_error` is `Some`) gains a `note` surfacing that error
+/// and is NOT cacheable — caching the wall would serve it for the
+/// cache's whole TTL and never retry the browser. A non-walled
+/// result (`None`) has no `note` and is cacheable, as before.
+fn build_plain_fetch_result(
+    url: &str,
+    final_url: &str,
+    status: u16,
+    title: &str,
+    text: String,
+    truncated: bool,
+    fallback_error: Option<&str>,
+) -> (Value, bool) {
+    let mut out = serde_json::json!({
+        "url": url,
+        "final_url": final_url,
+        "status": status,
+        "title": title,
+        "text": text,
+        "truncated": truncated,
+    });
+    let cacheable = fallback_error.is_none();
+    if let Some(err) = fallback_error {
+        out["note"] = serde_json::json!(format!(
+            "This page looks like a bot-wall / JavaScript shell, not the page's real \
+             content, and the browser fallback failed: {err}. The text below may be \
+             wall or shell text rather than the page's content — do not present it \
+             as the page's real content, and a later retry may succeed once the \
+             browser fallback is available."
+        ));
+    }
+    (out, cacheable)
+}
+
+/// Status-error message for a failed plain fetch. When a browser
+/// fallback was attempted (walled 401/403) and also failed, its
+/// error is included instead of being silently dropped; with no
+/// fallback error the message is exactly as before.
+fn fetch_status_error_message(status: u16, fallback_error: Option<&str>) -> String {
+    match fallback_error {
+        Some(err) => format!(
+            "fetch returned status {status} (browser fallback also failed: {err})"
+        ),
+        None => format!("fetch returned status {status}"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // web_fetch — download a page and extract readable text
 // ---------------------------------------------------------------------------
@@ -1349,39 +1420,53 @@ impl Tool for WebFetch {
         // bot's real browser. If the browser path is unavailable or
         // refused (sidecar missing, "visit" permission denied), fall
         // through to the plain outcome — the status error or thin
-        // text — instead of masking it behind a browser error.
+        // text — but surface the fallback error in that outcome
+        // (in the status error for 401/403, in a `note` field for a
+        // walled 2xx) and never cache a walled plain result whose
+        // fallback failed: caching the wall would serve it for the
+        // cache's whole TTL and never retry the browser.
+        let mut fallback_error: Option<String> = None;
         if fetch_looks_walled(fetched.status, &fetched.body, text.len()) {
-            if let Ok((out, cacheable)) = browser_fallback(&url, max_chars).await {
-                if cacheable {
-                    if let Ok(mut cache) = FETCH_CACHE.lock() {
-                        cache.put(cache_key, out.to_string());
+            match walled_plan(browser_fallback(&url, max_chars).await) {
+                WalledPlan::UseBrowser(out, cacheable) => {
+                    if cacheable {
+                        if let Ok(mut cache) = FETCH_CACHE.lock() {
+                            cache.put(cache_key, out.to_string());
+                        }
                     }
+                    return Ok(out);
                 }
-                return Ok(out);
+                WalledPlan::PlainFallbackFailed(err) => {
+                    fallback_error = Some(err);
+                }
             }
         }
 
         if !(200..300).contains(&fetched.status) {
-            return Err(ToolError::Http(format!(
-                "fetch returned status {}",
-                fetched.status
+            return Err(ToolError::Http(fetch_status_error_message(
+                fetched.status,
+                fallback_error.as_deref(),
             )));
         }
 
         let truncated = text.len() > max_chars;
         let text: String = text.chars().take(max_chars).collect();
 
-        let out = serde_json::json!({
-            "url": url,
-            "final_url": fetched.final_url,
-            "status": fetched.status,
-            "title": title,
-            "text": text,
-            "truncated": truncated || fetched.truncated,
-        });
-        // Cache for 30 minutes.
-        if let Ok(mut cache) = FETCH_CACHE.lock() {
-            cache.put(cache_key, out.to_string());
+        let (out, cacheable) = build_plain_fetch_result(
+            &url,
+            &fetched.final_url,
+            fetched.status,
+            &title,
+            text,
+            truncated || fetched.truncated,
+            fallback_error.as_deref(),
+        );
+        // Cache for 30 minutes — unless this is a walled plain
+        // result whose browser fallback failed (never cacheable).
+        if cacheable {
+            if let Ok(mut cache) = FETCH_CACHE.lock() {
+                cache.put(cache_key, out.to_string());
+            }
         }
         Ok(out)
     }
@@ -1592,6 +1677,106 @@ mod tests {
             "Sensex today",
             "The market rose 483 points in Mumbai trading."
         ));
+    }
+
+    #[test]
+    fn walled_plan_fallback_err_falls_through_with_error_and_not_cacheable() {
+        let plan = walled_plan(Err(ToolError::Other(
+            "browser sidecar unavailable".to_string(),
+        )));
+        let WalledPlan::PlainFallbackFailed(err) = plan else {
+            panic!("expected PlainFallbackFailed, got {plan:?}");
+        };
+        assert!(err.contains("browser sidecar unavailable"));
+        // The carried error is what execute feeds the plain-result
+        // builder, and that path must never be cacheable.
+        let (_, cacheable) = build_plain_fetch_result(
+            "https://example.com/walled",
+            "https://example.com/walled",
+            200,
+            "Just a moment...",
+            "wall text".to_string(),
+            false,
+            Some(&err),
+        );
+        assert!(!cacheable);
+    }
+
+    #[test]
+    fn walled_plain_result_after_failed_fallback_has_note_and_is_not_cacheable() {
+        let (out, cacheable) = build_plain_fetch_result(
+            "https://example.com/walled",
+            "https://example.com/walled",
+            200,
+            "Just a moment...",
+            "wall text".to_string(),
+            false,
+            Some("permission denied: visit"),
+        );
+        assert!(!cacheable);
+        let note = out["note"].as_str().expect("walled result must carry a note");
+        assert!(note.contains("permission denied: visit"), "note: {note}");
+        assert!(note.contains("bot-wall"), "note: {note}");
+        assert!(note.contains("not the page's real"), "note: {note}");
+        assert_eq!(out["text"], "wall text");
+    }
+
+    #[test]
+    fn walled_plan_fallback_ok_passes_through_cacheable_flag() {
+        let value = serde_json::json!({"url": "https://example.com", "via": "browser"});
+        assert_eq!(
+            walled_plan(Ok((value.clone(), true))),
+            WalledPlan::UseBrowser(value.clone(), true)
+        );
+        // Challenge outcome from the browser: passes through with
+        // cacheable=false, so execute will not cache it.
+        assert_eq!(
+            walled_plan(Ok((value, false))),
+            WalledPlan::UseBrowser(
+                serde_json::json!({"url": "https://example.com", "via": "browser"}),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn non_walled_plain_result_is_cacheable_without_note() {
+        let (out, cacheable) = build_plain_fetch_result(
+            "https://example.com/article",
+            "https://example.com/article",
+            200,
+            "An article",
+            "real content".to_string(),
+            false,
+            None,
+        );
+        assert!(cacheable);
+        assert!(out.get("note").is_none(), "out: {out}");
+        assert_eq!(out["status"], 200);
+        assert_eq!(out["title"], "An article");
+        assert_eq!(out["text"], "real content");
+    }
+
+    #[test]
+    fn fetch_status_error_includes_fallback_error() {
+        let with = fetch_status_error_message(403, Some("permission denied: visit"));
+        assert!(with.contains("403"), "msg: {with}");
+        assert!(with.contains("permission denied: visit"), "msg: {with}");
+        let with401 = fetch_status_error_message(401, Some("browser sidecar unavailable"));
+        assert!(with401.contains("401"), "msg: {with401}");
+        assert!(
+            with401.contains("browser sidecar unavailable"),
+            "msg: {with401}"
+        );
+        // No fallback error: the message is unchanged from before.
+        assert_eq!(
+            fetch_status_error_message(403, None),
+            "fetch returned status 403"
+        );
+        assert_eq!(
+            fetch_status_error_message(404, None),
+            "fetch returned status 404"
+        );
     }
 
     #[test]
