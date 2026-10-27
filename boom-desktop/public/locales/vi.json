@@ -689,6 +689,7 @@
       "connected": "Đã kết nối",
       "disconnected": "Chưa kết nối",
       "unsupported": "Không hỗ trợ",
+      "riskAckRequired": "Cần xác nhận rủi ro",
       "unknown": "Không rõ"
     },
     "rowSettingsLabel": "cài đặt kênh",
@@ -700,6 +701,7 @@
     "testFailed": "Kiểm tra thất bại",
     "testPassed": "Kiểm tra thành công",
     "zaloPersonalDetail": "Tài khoản Zalo cá nhân — đăng nhập bằng QR qua bridge tích hợp sẵn trong Boom.",
+    "whatsappPersonalDetail": "Tài khoản WhatsApp cá nhân — đăng nhập bằng QR qua bridge tích hợp sẵn trong Boom; cần xác nhận rủi ro trước.",
     "facebookPersonalDetail": "Tài khoản Facebook cá nhân — phiên cookie qua MCP bridge tích hợp; đăng nhập thực hiện ngoài app.",
     "binding": {
       "label": "Bot trả lời tự động",
@@ -750,6 +752,20 @@
     "qrLoadFailed": "Không tải được mã QR",
     "startTimeout": "Bridge không khởi động kịp. Thử lại, hoặc chạy thủ công theo lệnh bên dưới.",
     "startUnavailableInBrowser": "Chỉ khởi động được bridge trong app desktop. Hãy mở Boom trên desktop để khởi động tự động, hoặc chạy thủ công bằng lệnh bên dưới."
+  },
+  "whatsappPersonal": {
+    "riskTitle": "Kênh không chính thức — đọc trước khi kết nối",
+    "riskWarning": "WhatsApp Personal kết nối qua bridge không chính thức mô phỏng WhatsApp Web. WhatsApp có thể cấm số điện thoại bạn kết nối, và lệnh cấm có thể là vĩnh viễn.",
+    "riskSecondary": "Hãy dùng một số phụ mà bạn chấp nhận mất được — đừng dùng số chính.",
+    "riskCheckbox": "Tôi hiểu rủi ro bị cấm và muốn tiếp tục",
+    "confirmAck": "Xác nhận & tiếp tục",
+    "ackFailed": "Không ghi được xác nhận",
+    "ackRecorded": "Đã xác nhận rủi ro",
+    "connected": "WhatsApp Personal đã kết nối",
+    "statusWaiting": "Bridge chưa kết nối",
+    "statusNote": "Supervisor của Boom sẽ khởi động bridge WhatsApp khi đã gắn một bot ở phần dưới với tự động trả lời bật và rủi ro đã được xác nhận. Sau đó đăng nhập hoàn tất bằng cách quét mã QR từ phiên đăng nhập của chính bridge (trong WhatsApp: Cài đặt → Thiết bị đã liên kết → Liên kết thiết bị) ngay khi bridge báo đang chờ — Boom chưa hiển thị mã QR cho bridge này.",
+    "startLogin": "Bắt đầu đăng nhập",
+    "loginRequested": "Đã yêu cầu đăng nhập — phiên bridge sẽ yêu cầu quét QR khi sẵn sàng; panel này cập nhật theo trạng thái bridge."
   },
   "facebookPersonal": {
     "checking": "Đang kiểm tra bridge Facebook Personal…",

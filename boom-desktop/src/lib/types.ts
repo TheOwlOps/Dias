@@ -138,6 +138,7 @@ export type ChannelState =
   | 'disconnected'
   | 'not-configured'
   | 'unsupported'
+  | 'risk-ack-required'
   | 'unknown';
 
 export interface ChannelStatus {
@@ -153,6 +154,10 @@ export interface ChannelStatus {
   bot_id: string | null;
   /** Auto-reply runner opt-in as stored on the channel. */
   auto_reply: boolean;
+  /** Risk acknowledgement for unofficial channels (BBP P2; false when absent). */
+  risk_acknowledged: boolean;
+  /** When the risk acknowledgement was recorded (ISO), when in effect. */
+  risk_acknowledged_at: string | null;
 }
 
 export interface ChatMessage {

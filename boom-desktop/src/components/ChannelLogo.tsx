@@ -59,6 +59,7 @@ const BRAND: Record<string, string> = {
   telegram: "#229ED9",
   discord: "#5865F2",
   whatsapp: "#25D366",
+  "whatsapp-personal": "#25D366",
   line: "#06C755",
   zalo: "#0068FF",
   "zalo-personal": "#0068FF",
@@ -231,6 +232,9 @@ export default function ChannelLogo({
     case "whatsapp":
       body = <path d={WHATSAPP_PATH} fill={mono ? "currentColor" : BRAND.whatsapp} />;
       break;
+    case "whatsapp-personal":
+      body = <path d={WHATSAPP_PATH} fill={mono ? "currentColor" : BRAND["whatsapp-personal"]} />;
+      break;
     case "line":
       body = <path d={LINE_PATH} fill={mono ? "currentColor" : BRAND.line} />;
       break;
@@ -269,6 +273,7 @@ export const CHANNEL_LABELS: Record<string, string> = {
   messenger: "Messenger",
   slack: "Slack",
   whatsapp: "WhatsApp",
+  "whatsapp-personal": "WhatsApp Personal",
   line: "LINE",
   zalo: "Zalo",
   "zalo-personal": "Zalo Personal",

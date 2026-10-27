@@ -155,6 +155,7 @@ function parseChannelState(v: unknown): ChannelState {
       case 'disconnected': return 'disconnected';
       case 'not-configured': case 'notconfigured': case 'unconfigured': return 'not-configured';
       case 'unsupported': return 'unsupported';
+      case 'risk-ack-required': return 'risk-ack-required';
     }
   }
   if (typeof v === 'boolean') return v ? 'connected' : 'disconnected';
@@ -189,6 +190,9 @@ function parseChannelEntry(c: unknown): ChannelStatus {
     // Auto-reply binding (absent on the legacy contract → unbound/off).
     bot_id: typeof c.bot_id === 'string' && c.bot_id.trim() !== '' ? c.bot_id : null,
     auto_reply: c.auto_reply === true,
+    // Risk acknowledgement (BBP P2; absent on older backends → not acked).
+    risk_acknowledged: c.risk_acknowledged === true,
+    risk_acknowledged_at: typeof c.risk_acknowledged_at === 'string' ? c.risk_acknowledged_at : null,
   };
 }
 
@@ -295,6 +299,42 @@ export function setChannelBinding(
     `/api/channels/${encodeURIComponent(id)}/binding`,
     parseChannelBinding,
     { bot_id: botId, auto_reply: autoReply },
+  );
+}
+
+/** Result of POST /api/channels/:id/risk-ack — the updated channel row. */
+export interface ChannelRiskAckResult {
+  risk_acknowledged: boolean;
+  risk_acknowledged_at: string | null;
+  status: string | null;
+}
+
+function parseChannelRiskAck(v: unknown): ChannelRiskAckResult {
+  if (!isRecord(v)) throw new Error('malformed response: /api/channels/:id/risk-ack');
+  return {
+    risk_acknowledged: v.risk_acknowledged === true,
+    risk_acknowledged_at: typeof v.risk_acknowledged_at === 'string' ? v.risk_acknowledged_at : null,
+    status: typeof v.status === 'string' ? v.status : null,
+  };
+}
+
+/**
+ * Record (or revoke) the owner's risk acknowledgement for an
+ * unofficial channel: POST /api/channels/:id/risk-ack, body
+ * { acknowledged }. The backend stores it on the channel config;
+ * for whatsapp-personal the supervisor registers the bridge only
+ * while this is acknowledged (and conveys it to the bridge).
+ * Non-2xx throws with the server's real message.
+ */
+export function setChannelRiskAck(
+  id: string,
+  acknowledged: boolean,
+): Promise<ChannelRiskAckResult> {
+  return sendJson(
+    'POST',
+    `/api/channels/${encodeURIComponent(id)}/risk-ack`,
+    parseChannelRiskAck,
+    { acknowledged },
   );
 }
 

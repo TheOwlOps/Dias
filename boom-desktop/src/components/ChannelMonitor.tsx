@@ -113,6 +113,7 @@ function stateLabel(state: ChannelState, t: (key: string) => string): string {
     case "disconnected": return t("channels.status.disconnected");
     case "not-configured": return t("channels.status.disconnected");
     case "unsupported": return t("channels.status.unsupported");
+    case "risk-ack-required": return t("channels.status.riskAckRequired");
     case "unknown": return t("channels.status.unknown");
   }
 }

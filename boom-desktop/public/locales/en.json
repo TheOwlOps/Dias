@@ -689,6 +689,7 @@
       "connected": "Connected",
       "disconnected": "Not connected",
       "unsupported": "Not supported",
+      "riskAckRequired": "Risk acknowledgement required",
       "unknown": "Unknown"
     },
     "rowSettingsLabel": "channel settings",
@@ -700,6 +701,7 @@
     "testFailed": "Test failed",
     "testPassed": "Test passed",
     "zaloPersonalDetail": "Personal Zalo account — QR login via the bridge built into Boom.",
+    "whatsappPersonalDetail": "Personal WhatsApp account — QR login via the bridge built into Boom; risk acknowledgement required.",
     "facebookPersonalDetail": "Personal Facebook account — cookie session via the bundled MCP bridge; sign-in happens outside the app.",
     "binding": {
       "label": "Auto-reply bot",
@@ -750,6 +752,20 @@
     "qrLoadFailed": "Could not load QR code",
     "startTimeout": "The bridge did not start in time. Try again, or run it manually below.",
     "startUnavailableInBrowser": "Starting the bridge is only available in the desktop app. Open Boom on desktop to start it automatically, or run it manually with the command below."
+  },
+  "whatsappPersonal": {
+    "riskTitle": "Unofficial channel — read before connecting",
+    "riskWarning": "WhatsApp Personal connects through an unofficial bridge that imitates WhatsApp Web. WhatsApp may ban the number you connect, and a ban can be permanent.",
+    "riskSecondary": "Use a secondary number you can afford to lose — not your main number.",
+    "riskCheckbox": "I understand the ban risk and want to continue",
+    "confirmAck": "Acknowledge & continue",
+    "ackFailed": "Could not record the acknowledgement",
+    "ackRecorded": "Risk acknowledged",
+    "connected": "WhatsApp Personal connected",
+    "statusWaiting": "Bridge not connected yet",
+    "statusNote": "Boom's supervisor starts the WhatsApp bridge once a bot is bound below with auto-reply on and the risk is acknowledged. Login then completes by scanning the QR code from the bridge's own login session (in WhatsApp: Settings → Linked devices → Link a device) as soon as the bridge reports it is waiting — Boom does not display a QR for this bridge yet.",
+    "startLogin": "Start login",
+    "loginRequested": "Login requested — the bridge session will ask for a QR scan when it is ready; this panel updates from the bridge status."
   },
   "facebookPersonal": {
     "checking": "Checking the Facebook Personal bridge…",

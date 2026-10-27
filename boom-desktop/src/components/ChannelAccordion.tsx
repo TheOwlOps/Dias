@@ -10,6 +10,7 @@ import ChannelLogo from "./ChannelLogo";
 import ChannelConnectDialog from "./ChannelConnectDialog";
 import MessengerOAuthConnect from "./MessengerOAuthConnect";
 import ZaloPersonalConnect from "./ZaloPersonalConnect";
+import WhatsAppPersonalConnect from "./WhatsAppPersonalConnect";
 import FacebookPersonalConnect from "./FacebookPersonalConnect";
 import {
   disconnectChannel,
@@ -34,6 +35,7 @@ function capitalize(s: string): string {
 /** Pretty display names for channels whose id isn't a clean single word. */
 const CHANNEL_DISPLAY_NAMES: Record<string, string> = {
   "zalo-personal": "Zalo Personal",
+  "whatsapp-personal": "WhatsApp Personal",
   "facebook-personal": "Facebook Personal",
 };
 
@@ -53,6 +55,7 @@ function ChannelIcon({ name }: { name: string }) {
     "line",
     "zalo",
     "zalo-personal",
+    "whatsapp-personal",
     "facebook-personal",
     "feishu",
   ].includes(id);
@@ -73,6 +76,7 @@ function stateLabel(state: ChannelState, t: (key: string) => string): string {
     case "disconnected":
     case "not-configured": return t("channels.status.disconnected");
     case "unsupported": return t("channels.status.unsupported");
+    case "risk-ack-required": return t("channels.status.riskAckRequired");
     case "unknown": return t("channels.status.unknown");
   }
 }
@@ -162,6 +166,7 @@ function ChannelRow({
   onBindingChange,
   onMessengerConnected,
   onZaloPersonalConnected,
+  onWhatsAppPersonalChanged,
   onFacebookPersonalChanged,
 }: {
   channel: ChannelStatus;
@@ -177,6 +182,7 @@ function ChannelRow({
   onBindingChange(botId: string | null, autoReply: boolean): void;
   onMessengerConnected(): void;
   onZaloPersonalConnected(): void;
+  onWhatsAppPersonalChanged(): void;
   onFacebookPersonalChanged(): void;
 }) {
   const { t } = useLanguage();
@@ -185,6 +191,7 @@ function ChannelRow({
   const name = displayName(channel);
   const isMessenger = channel.id === "messenger";
   const isZaloPersonal = channel.id === "zalo-personal";
+  const isWhatsAppPersonal = channel.id === "whatsapp-personal";
   const isFacebookPersonal = channel.id === "facebook-personal";
 
   return (
@@ -237,6 +244,13 @@ function ChannelRow({
           ) : isZaloPersonal ? (
             /* Zalo Personal: QR login via the bridge bundled with the app. */
             <ZaloPersonalConnect onConnected={onZaloPersonalConnected} />
+          ) : isWhatsAppPersonal ? (
+            /* WhatsApp Personal: risk acknowledgement gate, then the
+               bridge status from the backend channel row. */
+            <WhatsAppPersonalConnect
+              channel={channel}
+              onChanged={onWhatsAppPersonalChanged}
+            />
           ) : isFacebookPersonal ? (
             /* Facebook Personal: MCP bridge registration + session state. */
             <FacebookPersonalConnect onChanged={onFacebookPersonalChanged} />
@@ -447,6 +461,8 @@ export default function ChannelAccordion({ query }: { query: string }) {
       // The bridge has no backend channel config — no runner binding.
       bot_id: null,
       auto_reply: false,
+      risk_acknowledged: false,
+      risk_acknowledged_at: null,
     };
     const facebookPersonal: ChannelStatus = {
       id: "facebook-personal",
@@ -457,6 +473,8 @@ export default function ChannelAccordion({ query }: { query: string }) {
       // An MCP server entry, not a backend channel — no runner binding.
       bot_id: null,
       auto_reply: false,
+      risk_acknowledged: false,
+      risk_acknowledged_at: null,
     };
     const all = [...(channels ?? []), zaloPersonal, facebookPersonal];
     if (!q) return all;
@@ -499,6 +517,7 @@ export default function ChannelAccordion({ query }: { query: string }) {
             }
             onMessengerConnected={() => void load()}
             onZaloPersonalConnected={() => setZaloPersonalConnected(true)}
+            onWhatsAppPersonalChanged={() => void load()}
             onFacebookPersonalChanged={() => void probeFacebookPersonal()}
           />
         ))}
