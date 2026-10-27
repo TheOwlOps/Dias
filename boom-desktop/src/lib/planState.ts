@@ -93,6 +93,46 @@ export function planProgress(steps: readonly PlanStep[]): PlanProgress {
   return { done, blocked, total: steps.length };
 }
 
+/**
+ * Format a millisecond duration as a clock string "m:ss": seconds are
+ * zero-padded, minutes are not, and minutes simply overflow past 59
+ * (there is no hours form — 72 minutes renders "72:03"). Negative
+ * input clamps to "0:00"; sub-second remainders floor away.
+ */
+export function formatElapsedClock(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+/**
+ * The 1-based position of the step the plan is currently on: the
+ * in-progress step when there is one (preferred even if an earlier
+ * step is still pending/blocked), else the first step that is not
+ * done (pending or blocked). When every step is done this is the
+ * total step count; an empty plan yields 0.
+ */
+export function currentStepNumber(steps: readonly PlanStep[]): number {
+  const inProgress = steps.findIndex((s) => s.status === "in_progress");
+  if (inProgress >= 0) return inProgress + 1;
+  const firstOpen = steps.findIndex((s) => s.status !== "done");
+  if (firstOpen >= 0) return firstOpen + 1;
+  return steps.length;
+}
+
+/**
+ * Whether the plan has settled: no step is still pending or
+ * in_progress. Blocked counts as resolved here (it is a terminal
+ * state for the plan) — callers that summarize a resolved plan name
+ * the blocked count separately (see `planProgress`).
+ */
+export function planAllResolved(steps: readonly PlanStep[]): boolean {
+  return steps.every(
+    (s) => s.status !== "pending" && s.status !== "in_progress",
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Session plan lifecycle                                              */
 /* ------------------------------------------------------------------ */

@@ -14,10 +14,13 @@ import {
   applyLoadedPlan,
   applyPublishedPlan,
   beginPlanTurn,
+  currentStepNumber,
+  formatElapsedClock,
   initialPlanSessionState,
   normalizePlanStatus,
   parsePlanSteps,
   parseSessionPlanResponse,
+  planAllResolved,
   planProgress,
   planToAttach,
   switchPlanSession,
@@ -125,6 +128,89 @@ describe("planProgress", () => {
 
   it("is 0/0 for an empty plan", () => {
     expect(planProgress([])).toEqual({ done: 0, blocked: 0, total: 0 });
+  });
+});
+
+describe("formatElapsedClock", () => {
+  it("formats sub-minute durations as 0:ss with zero-padded seconds", () => {
+    expect(formatElapsedClock(0)).toBe("0:00");
+    expect(formatElapsedClock(7_000)).toBe("0:07");
+    expect(formatElapsedClock(59_000)).toBe("0:59");
+  });
+
+  it("formats minutes and seconds as m:ss", () => {
+    expect(formatElapsedClock(72_000)).toBe("1:12");
+    expect(formatElapsedClock(723_000)).toBe("12:03");
+  });
+
+  it("overflows minutes past 59 instead of switching to an hours form", () => {
+    expect(formatElapsedClock(3_723_000)).toBe("62:03");
+    expect(formatElapsedClock(4_323_000)).toBe("72:03");
+  });
+
+  it("floors sub-second remainders and clamps negatives to 0:00", () => {
+    expect(formatElapsedClock(7_999)).toBe("0:07");
+    expect(formatElapsedClock(-5_000)).toBe("0:00");
+  });
+});
+
+describe("currentStepNumber", () => {
+  it("points at the in-progress step", () => {
+    const steps = [
+      step("a", "done"),
+      step("b", "in_progress"),
+      step("c", "pending"),
+    ];
+    expect(currentStepNumber(steps)).toBe(2);
+  });
+
+  it("prefers in_progress over an earlier pending step", () => {
+    const steps = [
+      step("a", "pending"),
+      step("b", "done"),
+      step("c", "in_progress"),
+    ];
+    expect(currentStepNumber(steps)).toBe(3);
+  });
+
+  it("falls back to the first pending or blocked step when none is in progress", () => {
+    expect(
+      currentStepNumber([step("a", "done"), step("b", "pending")]),
+    ).toBe(2);
+    expect(
+      currentStepNumber([step("a", "done"), step("b", "blocked")]),
+    ).toBe(2);
+    expect(currentStepNumber([step("a", "blocked")])).toBe(1);
+  });
+
+  it("returns the total when every step is done, and 0 for an empty plan", () => {
+    expect(currentStepNumber([step("a", "done"), step("b", "done")])).toBe(2);
+    expect(currentStepNumber([])).toBe(0);
+  });
+});
+
+describe("planAllResolved", () => {
+  it("is true when every step is done", () => {
+    expect(planAllResolved([step("a", "done"), step("b", "done")])).toBe(true);
+  });
+
+  it("treats blocked as resolved (terminal) — the summary names it separately", () => {
+    expect(planAllResolved([step("a", "done"), step("b", "blocked")])).toBe(
+      true,
+    );
+  });
+
+  it("is false while any step is pending or in_progress", () => {
+    expect(planAllResolved([step("a", "done"), step("b", "pending")])).toBe(
+      false,
+    );
+    expect(
+      planAllResolved([step("a", "done"), step("b", "in_progress")]),
+    ).toBe(false);
+  });
+
+  it("is true for an empty plan", () => {
+    expect(planAllResolved([])).toBe(true);
   });
 });
 

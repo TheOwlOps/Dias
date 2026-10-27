@@ -6,7 +6,7 @@
  * plain node environment (same style as GroupMessageParts.test.ts).
  */
 import { describe, expect, it } from "vitest";
-import { splitRevealedSegments } from "./chatHelpers";
+import { animatedSegmentIndex, guardedSegments, splitCompleteSentences, splitRevealedSegments } from "./chatHelpers";
 
 describe("splitRevealedSegments — paragraphs", () => {
   it("reveals blocks terminated by a blank line and keeps the tail in rest", () => {
@@ -165,5 +165,82 @@ describe("splitRevealedSegments — invariants on a composite sample", () => {
     const mid = splitRevealedSegments(sample.slice(0, 30)).revealed;
     const full = splitRevealedSegments(sample).revealed;
     expect(full.slice(0, mid.length)).toEqual(mid);
+  });
+});
+
+describe("splitCompleteSentences (P2.2 first-paint guard)", () => {
+  it("reveals only sentences closed by punctuation + whitespace", () => {
+    expect(splitCompleteSentences("One. Two. Three")).toEqual({
+      sentences: ["One.", "Two."],
+      rest: "Three",
+    });
+  });
+
+  it("a trailing number fragment is never cut early", () => {
+    // "141." looks like a sentence end until "5" proves it is a decimal.
+    expect(splitCompleteSentences("Giá là 141.")).toEqual({
+      sentences: [],
+      rest: "Giá là 141.",
+    });
+    expect(splitCompleteSentences("Giá là 141.5 triệu đồng. Rẻ")).toEqual({
+      sentences: ["Giá là 141.5 triệu đồng."],
+      rest: "Rẻ",
+    });
+  });
+
+  it("keeps closing quotes with their sentence", () => {
+    expect(splitCompleteSentences('Anh nói "xong rồi." Rồi đi.')).toEqual({
+      sentences: ['Anh nói "xong rồi."'],
+      rest: "Rồi đi.",
+    });
+  });
+
+  it("is prefix-stable as text grows", () => {
+    let prev: string[] = [];
+    const sample = "First one. Second one! Is it three? Yes… maybe";
+    for (let i = 0; i <= sample.length; i++) {
+      const { sentences } = splitCompleteSentences(sample.slice(0, i));
+      expect(sentences.slice(0, prev.length)).toEqual(prev);
+      prev = sentences;
+    }
+  });
+});
+
+describe("guardedSegments (P2.2)", () => {
+  it("falls back to sentences while no block has completed", () => {
+    expect(guardedSegments("One. Two. Three")).toEqual({
+      revealed: ["One.", "Two."],
+      rest: "Three",
+    });
+  });
+
+  it("prefers real blocks the moment a boundary lands", () => {
+    expect(guardedSegments("One. Two.\n\nThree")).toEqual({
+      revealed: ["One. Two."],
+      rest: "Three",
+    });
+  });
+
+  it("reveals nothing for a lone unterminated fragment", () => {
+    expect(guardedSegments("Đang viết dở")).toEqual({
+      revealed: [],
+      rest: "Đang viết dở",
+    });
+  });
+});
+
+describe("animatedSegmentIndex (P2.8 burst coalescing)", () => {
+  it("animates only the newest segment of a batch", () => {
+    expect(animatedSegmentIndex(0, 3)).toBe(2);
+    expect(animatedSegmentIndex(2, 3)).toBe(2);
+  });
+
+  it("animates a single normal landing", () => {
+    expect(animatedSegmentIndex(0, 1)).toBe(0);
+  });
+
+  it("animates nothing when the count did not grow", () => {
+    expect(animatedSegmentIndex(3, 3)).toBe(-1);
+    expect(animatedSegmentIndex(3, 2)).toBe(-1);
   });
 });

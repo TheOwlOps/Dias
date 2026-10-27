@@ -130,3 +130,64 @@ export function splitRevealedSegments(text: string): {
   }
   return { revealed, rest: hasBoundary ? text.slice(boundaryEnd) : text };
 }
+
+/**
+ * Split `text` at SENTENCE boundaries (Phase 2 — P2.2 first-paint
+ * guard). A sentence counts as complete only when its terminating
+ * punctuation is followed by whitespace — mid-stream, a trailing
+ * "…giá 141." must not be revealed before the continuation ("5
+ * triệu") proves the sentence really ended. Closing quotes/brackets
+ * after the punctuation belong to the sentence.
+ *
+ * Prefix-stable: once a sentence is complete it stays complete under
+ * any extension of the text.
+ */
+export function splitCompleteSentences(text: string): {
+  sentences: string[];
+  rest: string;
+} {
+  const sentences: string[] = [];
+  let start = 0;
+  const re = /[.!?…]+["'”’)\]]*\s+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const end = m.index + m[0].length;
+    const s = text.slice(start, end).trim();
+    if (s) sentences.push(s);
+    start = end;
+  }
+  return { sentences, rest: text.slice(start) };
+}
+
+/**
+ * The guarded split used by the live path once the first-paint guard
+ * trips (~2s into a turn with no completed block): reveal at sentence
+ * boundaries inside the pending block instead of leaving the user
+ * staring at a status line. As soon as a real block boundary lands,
+ * the base splitter takes over — its blocks contain the sentences, so
+ * nothing already shown is ever taken back.
+ */
+export function guardedSegments(text: string): {
+  revealed: string[];
+  rest: string;
+} {
+  const base = splitRevealedSegments(text);
+  if (base.revealed.length > 0) return base;
+  const { sentences, rest } = splitCompleteSentences(base.rest);
+  return { revealed: sentences, rest };
+}
+
+/**
+ * Burst coalescing for segment landings (Phase 2 — P2.8): within one
+ * render batch only the NEWEST newly-landed segment animates; the
+ * rest appear statically. Returns the index to animate, or -1 when
+ * nothing new landed (or nothing should animate). A segment that
+ * landed statically can never become the animated one later: the
+ * animated index is always the last one of a strictly growing count.
+ */
+export function animatedSegmentIndex(
+  prevCount: number,
+  nextCount: number,
+): number {
+  return nextCount > prevCount ? nextCount - 1 : -1;
+}
