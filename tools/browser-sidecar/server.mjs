@@ -78,10 +78,26 @@
 //                                         password-field values entirely).
 //
 // Downloads are intercepted per context: each event re-reads
-// $BOOM_HOME/browser-permissions.json; "download":"deny" cancels the
-// download, anything else saves it into
-// $BOOM_HOME/bots/<bot_id>/downloads/. Outcomes are recorded and
-// surfaced as `downloads` in `status`.
+// $BOOM_HOME/browser-permissions.json. Policy mirrors boom-core's
+// contract in tools/browser.rs: a missing file or missing "download"
+// key allows the download, "download":"deny" cancels it, and a file
+// that exists but is not valid JSON denies gated actions rather
+// than silently allowing. Allowed downloads save into
+// $BOOM_HOME/bots/<bot_id>/downloads/ subject to quotas
+// (BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB / _MAX_TOTAL_MB / _MAX_FILES).
+// Outcomes — saved, denied, failed, quota_exceeded — are recorded
+// and surfaced as `downloads` in `status`.
+//
+// Requests still serialize on one queue, but every call has a
+// deadline (BOOM_BROWSER_CALL_TIMEOUT_MS): a wedged call fails with
+// CALL_TIMEOUT, its bot is recycled, and the queue moves on.
+// Shutdown is deadline-bounded (BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS)
+// and force-kills shard roots, so a wedged call cannot hang exit.
+//
+// Shard launch note: Chromium sandbox flags (--no-sandbox /
+// --disable-setuid-sandbox) are only added when running as root or
+// when BOOM_BROWSER_NO_SANDBOX=1 — on a normal desktop account the
+// Chromium sandbox stays ON.
 //
 // v3 (memory hardening): shard processes are spawned DIRECTLY (exact
 // root PID known) and attached with chromium.connectOverCDP —
@@ -138,6 +154,20 @@ const MAX_SNAPSHOT_OPTIONS = 20;
 const NAV_TIMEOUT_MS = envInt("BOOM_BROWSER_NAV_TIMEOUT_MS", 60_000);
 const MAX_CONTEXTS_PER_SHARD = 6;
 const SAVE_DEBOUNCE_MS = 2_000;
+const MAX_BOT_ID_CHARS = 128;
+const MAX_TRACKED_URLS = 512;
+// Per-call deadline: boom-core's RPC timeout is 90s; the longest
+// legitimate call is open() (NAV_TIMEOUT_MS 60s + settle + snapshot);
+// 75s clears that with headroom and fails a wedged call before core
+// gives up.
+const CALL_TIMEOUT_MS = envInt("BOOM_BROWSER_CALL_TIMEOUT_MS", 75_000);
+const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
+const SHUTDOWN_TIMEOUT_MS = envInt("BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS", 5_000);
+// Download quotas: 25MB aligns with the project's other attachment caps.
+const DOWNLOAD_MAX_FILE_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB", 25) * 2 ** 20;
+const DOWNLOAD_MAX_TOTAL_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_TOTAL_MB", 250) * 2 ** 20;
+const DOWNLOAD_MAX_FILES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILES", 50);
+const DOWNLOAD_SAVE_TIMEOUT_MS = envInt("BOOM_BROWSER_DOWNLOAD_SAVE_TIMEOUT_MS", 120_000);
 
 function envInt(name, fallback) {
   const n = Number.parseInt(process.env[name] ?? "", 10);
@@ -178,6 +208,19 @@ const POOL_RSS_BUDGET_MB = envInt(
 const SHARD_MAX_AGE_MS = envInt("BOOM_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000);
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function withDeadline(promise, ms, label, dataCode) {
+  // Ensure the losing promise's later rejection can't crash the process.
+  Promise.resolve(promise).catch(() => {});
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new RpcError(-32000, dataCode, `${label} did not complete within ${ms}ms`));
+    }, ms);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 class RpcError extends Error {
   constructor(rpcCode, dataCode, message) {
@@ -442,15 +485,30 @@ function boomHome() {
 // traversal. Ids that are already filename-safe keep their name (so a
 // human can find a bot's profile); anything else is sanitized and
 // suffixed with a short hash so two different ids never share a dir.
-function sanitizeBotId(botId) {
+function sanitizeBotIdParts(botId) {
   const cleaned = botId.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
-  if (cleaned && cleaned === botId) return cleaned;
+  if (cleaned && cleaned === botId) return { name: cleaned, verbatim: true };
   const hash = createHash("sha1").update(botId).digest("hex").slice(0, 8);
-  return cleaned ? `${cleaned}-${hash}` : `bot-${hash}`;
+  return { name: cleaned ? `${cleaned}-${hash}` : `bot-${hash}`, verbatim: false };
+}
+
+function botDir(botId) {
+  const { name, verbatim } = sanitizeBotIdParts(botId);
+  // Verbatim ids keep bots/<id>/. Sanitised ids live under .sanitized/ —
+  // a leading-dot directory a verbatim id can never produce (leading
+  // dots are stripped during sanitisation, and a verbatim id must equal
+  // its cleaned form) — so a crafted id like "a/b" can never collide
+  // with the literal safe id "a_b-<hash of a/b>" and inherit its profile.
+  // Pre-fix sanitised profiles under bots/<cleaned>-<hash>/ are orphaned
+  // by this move (affected bots log in once more); real Boom bot ids are
+  // filename-safe and unaffected.
+  return verbatim
+    ? path.join(boomHome(), "bots", name)
+    : path.join(boomHome(), "bots", ".sanitized", name);
 }
 
 function profileDir(botId) {
-  return path.join(boomHome(), "bots", sanitizeBotId(botId), "browser");
+  return path.join(botDir(botId), "browser");
 }
 function stateFile(botId) {
   return path.join(profileDir(botId), "storage-state.json");
@@ -462,12 +520,28 @@ function stateFile(botId) {
 // for the life of the process so a rehydrated bot reopens where it was.
 // ---------------------------------------------------------------------------
 const shards = []; // { browser, botIds: Set<botId>, pid, proc, userDataDir, startedAt, rssMb }
+// Every spawned Chromium root process, from spawn until exit —
+// including shards still launching and shards whose destroyShard is
+// in flight. The hard-kill sweeps (shutdown, the process "exit"
+// hook) consult THIS set, not `shards`: a shard leaves `shards` the
+// moment its teardown starts, which is exactly when it most needs
+// killing, and a still-launching shard is not in `shards` at all.
+const shardRootProcs = new Set();
 let shardSeq = 0;
 const recycleStats = { total: 0, last_at_ms: null, last_reason: null };
 let lastPoolRssMb = null; // pool tree RSS at the last measured sweep
 const bots = new Map(); // botId -> { shard, context, page|null, usedAt, cdp, cdpPage, viewing }
 const lastUrls = new Map(); // botId -> last known http(s) URL
 const saveTimers = new Map(); // botId -> debounce Timeout
+
+function noteLastUrl(botId, url) {
+  lastUrls.set(botId, url);
+  if (lastUrls.size <= MAX_TRACKED_URLS) return;
+  for (const id of lastUrls.keys()) {
+    if (lastUrls.size <= MAX_TRACKED_URLS) break;
+    if (!bots.has(id)) lastUrls.delete(id);
+  }
+}
 
 // v2 state that must survive a bot cooling (its live entry is deleted
 // on cold), so it lives in its own maps, keyed by bot id:
@@ -537,7 +611,7 @@ async function readProcessTable() {
     }
     if (process.platform === "darwin") {
       const out = await new Promise((resolve, reject) => {
-        execFile("ps", ["-axo", "pid=,ppid=,rss="], { maxBuffer: 16 * 2 ** 20 }, (e, stdout) =>
+        execFile("ps", ["-axo", "pid=,ppid=,rss="], { maxBuffer: 16 * 2 ** 20, timeout: 10_000 }, (e, stdout) =>
           e ? reject(e) : resolve(stdout)
         );
       });
@@ -560,7 +634,7 @@ async function readProcessTable() {
             "-Command",
             "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize | ConvertTo-Json -Compress",
           ],
-          { maxBuffer: 32 * 2 ** 20 },
+          { maxBuffer: 32 * 2 ** 20, timeout: 10_000 },
           (e, stdout) => (e ? reject(e) : resolve(stdout))
         );
       });
@@ -696,12 +770,13 @@ async function killProcessTree(rootPid) {
 // debugging port to <user-data-dir>/DevToolsActivePort (spawned with
 // --remote-debugging-port=0), which is what connectOverCDP dials.
 // The user-data-dir is pool scratch under $BOOM_HOME/browser-pool/
-// (wiped at startup below) — bot identity lives in the per-bot
-// storageState profiles; bots always get fresh isolated contexts,
-// never the browser's default context.
+// (claimed at startup below via claimPoolScratchDir — a live owner
+// keeps its dir, a second instance uses a per-instance dir) — bot
+// identity lives in the per-bot storageState profiles; bots always
+// get fresh isolated contexts, never the browser's default context.
 // ---------------------------------------------------------------------------
 function poolScratchDir() {
-  return path.join(boomHome(), "browser-pool");
+  return POOL_SCRATCH_DIR;
 }
 
 async function launchShard() {
@@ -718,9 +793,12 @@ async function launchShard() {
   const isShell = /headless/i.test(executablePath);
   const userDataDir = path.join(poolScratchDir(), `shard-${++shardSeq}`);
   fs.mkdirSync(userDataDir, { recursive: true });
+  // On a normal desktop account the Chromium sandbox stays ON; it is
+  // dropped only where Chromium cannot run with it (root) or the
+  // operator explicitly opted in.
+  const runningAsRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  const sandboxDisabled = process.env.BOOM_BROWSER_NO_SANDBOX === "1" || runningAsRoot;
   const args = [
-    "--no-sandbox",
-    "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
     "--no-first-run",
     "--mute-audio",
@@ -728,6 +806,12 @@ async function launchShard() {
     `--user-data-dir=${userDataDir}`,
     "--remote-debugging-port=0",
   ];
+  if (sandboxDisabled) {
+    args.push("--no-sandbox", "--disable-setuid-sandbox");
+    console.error(
+      `browser: Chromium sandbox disabled (${runningAsRoot ? "running as root — root cannot run Chromium's sandbox" : "BOOM_BROWSER_NO_SANDBOX=1 explicit opt-in"})`
+    );
+  }
   // The headless-shell binary is headless-only; a full Chromium
   // needs the flag.
   if (!isShell) args.push("--headless=new");
@@ -760,6 +844,10 @@ async function launchShard() {
       `could not launch a Chromium/Chrome executable (${executablePath}): ${detail}`
     );
   };
+  shardRootProcs.add(proc);
+  proc.once("exit", () => {
+    shardRootProcs.delete(proc);
+  });
   let exited = false;
   proc.once("exit", () => {
     exited = true;
@@ -817,7 +905,7 @@ async function destroyShard(shard) {
   const i = shards.indexOf(shard);
   if (i !== -1) shards.splice(i, 1);
   try {
-    await shard.browser.close();
+    await withDeadline(shard.browser.close(), OP_TIMEOUT_MS, "browser.close()", "OP_TIMEOUT");
   } catch {}
   if (shard.pid && processAlive(shard.pid)) {
     await killProcessTree(shard.pid);
@@ -877,15 +965,27 @@ async function saveBotState(botId) {
   if (!b || !b.context) return;
   try {
     const dir = profileDir(botId);
-    fs.mkdirSync(dir, { recursive: true });
-    await b.context.storageState({ path: stateFile(botId) });
+    // storage-state.json is login state (cookies + localStorage) —
+    // same 0600 treatment as the rest of Boom's secrets-bearing
+    // state; chmod is best-effort (no-op-ish on Windows).
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(dir, 0o700); } catch {}
+    await withDeadline(
+      b.context.storageState({ path: stateFile(botId) }),
+      OP_TIMEOUT_MS,
+      "storageState()",
+      "OP_TIMEOUT"
+    );
+    try { fs.chmodSync(stateFile(botId), 0o600); } catch {}
     // Identity note so `status` can map a profile dir back to its bot
     // id even when the id had to be sanitized for the filesystem.
     try {
       fs.writeFileSync(
         path.join(dir, "profile.json"),
-        JSON.stringify({ bot_id: botId })
+        JSON.stringify({ bot_id: botId }),
+        { mode: 0o600 }
       );
+      try { fs.chmodSync(path.join(dir, "profile.json"), 0o600); } catch {}
     } catch {}
   } catch {}
 }
@@ -940,7 +1040,7 @@ async function cdpSessionFor(botId, b) {
     b.cdpPage = null;
   }
   const page = b.page;
-  const session = await b.context.newCDPSession(page);
+  const session = await withDeadline(b.context.newCDPSession(page), OP_TIMEOUT_MS, "newCDPSession()", "OP_TIMEOUT");
   session.on("Page.screencastFrame", (ev) => {
     if (!b.viewing || b.cdp !== session) return;
     const meta = ev.metadata || {};
@@ -991,23 +1091,52 @@ function assertNotHeld(botId) {
 //   $BOOM_HOME/browser-permissions.json
 //   {"visit": "allow|ask|deny", "submit": ..., "download": ...,
 //    "fill_login": ...}
-// Only "download" is consulted here; a missing file/key or an
-// unparsable file means allow (fill_login is the exception, and it is
-// gated on the Rust side, not here).
+// Only "download" is consulted here. This mirrors boom-core's
+// contract in tools/browser.rs (a missing file or key allows the
+// action; a file that is not valid JSON denies gated actions rather
+// than silently allowing). One deliberate divergence: a file that
+// exists but cannot be READ (permissions, transient I/O) denies
+// here, where core allows — fail closed. fill_login is gated on the
+// Rust side, not here.
 // ---------------------------------------------------------------------------
 function downloadPolicy() {
+  let raw;
   try {
-    const raw = fs.readFileSync(
+    raw = fs.readFileSync(
       path.join(boomHome(), "browser-permissions.json"),
       "utf8"
     );
-    const parsed = JSON.parse(raw);
-    const v = parsed && parsed.download;
-    return typeof v === "string" ? v.toLowerCase() : "allow";
-  } catch {
-    return "allow";
+  } catch (e) {
+    return e && e.code === "ENOENT" ? "allow" : "deny";
   }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return "deny";
+  }
+  const v = parsed && parsed.download;
+  return typeof v === "string" ? v.trim().toLowerCase() : "allow";
 }
+
+function downloadDirStats(dir) {
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      try {
+        const st = fs.statSync(path.join(dir, name));
+        if (st.isFile()) {
+          files += 1;
+          bytes += st.size;
+        }
+      } catch {}
+    }
+  } catch {}
+  return { files, bytes };
+}
+
+const reservedDownloadPaths = new Set();
 
 function sanitizeDownloadName(name) {
   const base = String(name || "download")
@@ -1021,14 +1150,22 @@ function sanitizeDownloadName(name) {
 
 function dedupePath(dir, name) {
   let dest = path.join(dir, name);
-  if (!fs.existsSync(dest)) return dest;
+  if (!fs.existsSync(dest) && !reservedDownloadPaths.has(dest)) {
+    reservedDownloadPaths.add(dest);
+    return dest;
+  }
   const ext = path.extname(name);
   const stem = name.slice(0, name.length - ext.length) || "download";
   for (let i = 1; i < 1000; i++) {
     dest = path.join(dir, `${stem}-${i}${ext}`);
-    if (!fs.existsSync(dest)) return dest;
+    if (!fs.existsSync(dest) && !reservedDownloadPaths.has(dest)) {
+      reservedDownloadPaths.add(dest);
+      return dest;
+    }
   }
-  return path.join(dir, `${stem}-${Date.now()}${ext}`);
+  dest = path.join(dir, `${stem}-${Date.now()}${ext}`);
+  reservedDownloadPaths.add(dest);
+  return dest;
 }
 
 function pushDownloadRecord(rec) {
@@ -1049,21 +1186,48 @@ async function handleDownload(botId, download) {
   } catch {}
   try {
     if (downloadPolicy() === "deny") {
-      await download.cancel();
+      try { await download.cancel(); } catch {}
       pushDownloadRecord({ bot_id: botId, filename, url, state: "denied" });
       return;
     }
-    const dir = path.join(boomHome(), "bots", sanitizeBotId(botId), "downloads");
+    const dir = path.join(botDir(botId), "downloads");
     fs.mkdirSync(dir, { recursive: true });
+    if (downloadDirStats(dir).files >= DOWNLOAD_MAX_FILES) {
+      try { await download.cancel(); } catch {}
+      pushDownloadRecord({ bot_id: botId, filename, url, state: "quota_exceeded", reason: "file_count" });
+      return;
+    }
     const dest = dedupePath(dir, filename);
-    await download.saveAs(dest);
-    pushDownloadRecord({
-      bot_id: botId,
-      filename: path.basename(dest),
-      url,
-      state: "saved",
-      path: dest,
-    });
+    try {
+      // Bounded: a wedged saveAs must not pin the reserved name (or
+      // the handler) forever. On timeout the record lands as
+      // "failed" via the outer catch; the file itself may still
+      // arrive later and is then counted by the next event's stats.
+      await withDeadline(download.saveAs(dest), DOWNLOAD_SAVE_TIMEOUT_MS, "download saveAs()", "OP_TIMEOUT");
+      const st = fs.statSync(dest);
+      const stats = downloadDirStats(dir);
+      if (st.size > DOWNLOAD_MAX_FILE_BYTES || stats.bytes > DOWNLOAD_MAX_TOTAL_BYTES) {
+        try { fs.rmSync(dest, { force: true }); } catch {}
+        pushDownloadRecord({
+          bot_id: botId,
+          filename: path.basename(dest),
+          url,
+          state: "quota_exceeded",
+          reason: st.size > DOWNLOAD_MAX_FILE_BYTES ? "file_size" : "total_size",
+        });
+      } else {
+        pushDownloadRecord({
+          bot_id: botId,
+          filename: path.basename(dest),
+          url,
+          state: "saved",
+          path: dest,
+          size_bytes: st.size,
+        });
+      }
+    } finally {
+      reservedDownloadPaths.delete(dest);
+    }
   } catch (e) {
     // A failed/cancelled download is recorded, never thrown: the
     // pool and the request that triggered it carry on.
@@ -1129,11 +1293,16 @@ async function coolToWarm(botId) {
   await stopViewQuiet(b);
   if (pageOpen(b)) {
     const url = safeUrl(b.page);
-    if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
+    if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
     try {
-      await b.page.close();
-    } catch {}
-    b.page = null;
+      await withDeadline(b.page.close(), OP_TIMEOUT_MS, "page.close()", "OP_TIMEOUT");
+      b.page = null;
+    } catch {
+      // The page did not close within the deadline: keep the entry
+      // honestly hot (the page may still be alive) instead of
+      // reporting warm while a zombie page lingers in the context;
+      // the next sweep retries the cool.
+    }
   }
   await saveBotState(botId);
 }
@@ -1144,14 +1313,14 @@ async function coolToCold(botId) {
   await stopViewQuiet(b);
   if (pageOpen(b)) {
     const url = safeUrl(b.page);
-    if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
+    if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
   }
   await saveBotState(botId);
   const shard = b.shard;
   bots.delete(botId);
   shard.botIds.delete(botId);
   try {
-    await b.context.close();
+    await withDeadline(b.context.close(), OP_TIMEOUT_MS, "context.close()", "OP_TIMEOUT");
   } catch {}
   await maybeCloseShard(shard);
 }
@@ -1167,11 +1336,15 @@ async function ensureBot(botId) {
     await coolToCold(victim);
   }
   const shard = await pickShard();
+  const proxyOpt = await getProxyOption();
+  // Cert validation stays ON by default; it is relaxed only when a
+  // proxy is in play (the sandbox egress proxy TLS-intercepts with a
+  // private CA — the documented environment pattern) or the operator
+  // explicitly opted in via BOOM_BROWSER_IGNORE_HTTPS_ERRORS=1.
+  const ignoreHTTPSErrors =
+    process.env.BOOM_BROWSER_IGNORE_HTTPS_ERRORS === "1" || Boolean(proxyOpt && proxyOpt.server);
   const opts = {
-    // The sandbox egress proxy TLS-intercepts with a private CA that
-    // Chromium's bundled root store rejects; accepting certs is the
-    // documented pattern for this environment (login-browser.js).
-    ignoreHTTPSErrors: true,
+    ignoreHTTPSErrors,
     viewport: { width: 1280, height: 900 },
     locale: "en-US",
   };
@@ -1188,6 +1361,17 @@ async function ensureBot(botId) {
     console.error(`browser: saved state for bot "${botId}" failed to load (${String(e).slice(0, 200)}); starting clean`);
     delete opts.storageState;
     context = await shard.browser.newContext(opts);
+  }
+  // A concurrent ensure for the same bot (e.g. an abandoned call
+  // whose handler resumed after its CALL_TIMEOUT) may have registered
+  // an entry while this context was being created: never overwrite
+  // it — close the duplicate context and defer to that entry.
+  const raced = liveBot(botId);
+  if (raced) {
+    try {
+      await context.close();
+    } catch {}
+    return raced;
   }
   shard.botIds.add(botId);
   const entry = { shard, context, page: null, usedAt: Date.now() };
@@ -1259,6 +1443,22 @@ async function botPageForRead(botId) {
 
 function coldBotIds() {
   const out = [];
+  const seen = new Set();
+  const checkDir = (baseDir, d) => {
+    const dir = path.join(baseDir, d, "browser");
+    if (!fs.existsSync(path.join(dir, "storage-state.json"))) return;
+    let id = d;
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+      if (meta && typeof meta.bot_id === "string") id = meta.bot_id;
+    } catch {}
+    if (!bots.has(id) && !seen.has(id)) {
+      // Dedupe by real bot id: a pre-namespace-migration orphan dir
+      // and its .sanitized successor describe the same bot.
+      seen.add(id);
+      out.push(id);
+    }
+  };
   let dirs = [];
   try {
     dirs = fs.readdirSync(path.join(boomHome(), "bots"));
@@ -1266,15 +1466,14 @@ function coldBotIds() {
     return out;
   }
   for (const d of dirs) {
-    const dir = path.join(boomHome(), "bots", d, "browser");
-    if (!fs.existsSync(path.join(dir, "storage-state.json"))) continue;
-    let id = d;
-    try {
-      const meta = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
-      if (meta && typeof meta.bot_id === "string") id = meta.bot_id;
-    } catch {}
-    if (!bots.has(id)) out.push(id);
+    if (d === ".sanitized") continue;
+    checkDir(path.join(boomHome(), "bots"), d);
   }
+  // Sanitised ids live under bots/.sanitized/ (see botDir).
+  try {
+    const sub = fs.readdirSync(path.join(boomHome(), "bots", ".sanitized"));
+    for (const d of sub) checkDir(path.join(boomHome(), "bots", ".sanitized"), d);
+  } catch {}
   return out;
 }
 
@@ -1307,11 +1506,11 @@ async function recycleShard(shard, reason) {
       await stopViewQuiet(b);
       if (pageOpen(b)) {
         const url = safeUrl(b.page);
-        if (url && /^https?:\/\//i.test(url)) lastUrls.set(botId, url);
+        if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
       }
       await saveBotState(botId);
       try {
-        await b.context.close();
+        await withDeadline(b.context.close(), OP_TIMEOUT_MS, "context.close()", "OP_TIMEOUT");
       } catch {}
     } catch {}
     const timer = saveTimers.get(botId);
@@ -1369,6 +1568,42 @@ async function runWatchdog() {
     maxAgeMs: SHARD_MAX_AGE_MS,
   });
   if (plan) await recycleShard(plan.info.shard, plan.reason);
+}
+
+async function teardownWedgedBot(botId) {
+  const b = bots.get(botId);
+  if (!b) return;
+  const shard = b.shard;
+  // Synchronously (before any await) detach the bot from live state.
+  bots.delete(botId);
+  if (shard) shard.botIds.delete(botId);
+  const timer = saveTimers.get(botId);
+  if (timer) {
+    clearTimeout(timer);
+    saveTimers.delete(botId);
+  }
+  // The abandoned handler may still settle later; its result is
+  // dropped by the answered flag in handleLine. Once this teardown
+  // has closed the context, the handler's page handles are dead. An
+  // operation that outlives even these deadlines can still land —
+  // that residual is inherent to uncancellable promises and is
+  // bounded by Playwright's own per-action timeouts.
+  try {
+    try {
+      await withDeadline(b.context.close(), 3_000, "wedged context.close()", "OP_TIMEOUT");
+    } catch {
+      try {
+        await withDeadline(destroyShard(shard), 3_000, "destroyShard()", "OP_TIMEOUT");
+      } catch {}
+      if (shard && shard.pid && processAlive(shard.pid)) {
+        await killProcessTree(shard.pid);
+      }
+      return;
+    }
+    try {
+      await maybeCloseShard(shard);
+    } catch {}
+  } catch {}
 }
 
 async function closeAll() {
@@ -1495,14 +1730,19 @@ function snapshotInPage({ maxText, maxElements, maxOptions }) {
 }
 
 async function takeSnapshot(botId, page) {
-  const snap = await page.evaluate(snapshotInPage, {
-    maxText: MAX_TEXT_CHARS,
-    maxElements: MAX_ELEMENTS,
-    maxOptions: MAX_SNAPSHOT_OPTIONS,
-  });
+  const snap = await withDeadline(
+    page.evaluate(snapshotInPage, {
+      maxText: MAX_TEXT_CHARS,
+      maxElements: MAX_ELEMENTS,
+      maxOptions: MAX_SNAPSHOT_OPTIONS,
+    }),
+    OP_TIMEOUT_MS,
+    "snapshot evaluate()",
+    "OP_TIMEOUT"
+  );
   snap.element_count = snap.elements.length;
   snap.bot_id = botId;
-  if (snap.url && /^https?:\/\//i.test(snap.url)) lastUrls.set(botId, snap.url);
+  if (snap.url && /^https?:\/\//i.test(snap.url)) noteLastUrl(botId, snap.url);
   return snap;
 }
 
@@ -1609,6 +1849,9 @@ async function fillFieldValue(el, ref, text) {
 // ---------------------------------------------------------------------------
 function botIdOf(params) {
   const id = params && params.bot_id;
+  if (typeof id === "string" && id.trim() && id.length > MAX_BOT_ID_CHARS) {
+    throw invalidParams(`bot_id is too long (${id.length} chars, max ${MAX_BOT_ID_CHARS})`);
+  }
   return typeof id === "string" && id.trim() ? id : "default";
 }
 
@@ -1667,6 +1910,8 @@ const handlers = {
 
   async snapshot(params) {
     const botId = botIdOf(params);
+    // snapshot can navigate (rehydration), so it is a state-changing read and obeys the same one-driver barrier as open/click/type.
+    assertNotHeld(botId);
     const b = await botPageForRead(botId);
     const snap = await takeSnapshot(botId, b.page);
     b.usedAt = Date.now();
@@ -1915,6 +2160,7 @@ const handlers = {
 
   async fill_login(params) {
     const botId = botIdOf(params);
+    assertNotHeld(botId);
     const username = params && params.username;
     const password = params && params.password;
     if (typeof username !== "string" || typeof password !== "string") {
@@ -2048,48 +2294,137 @@ function handleLine(line) {
   const id = req.id;
   const method = req.method;
   enqueue(async () => {
+    let answered = false;
+    const sendOnce = (obj) => {
+      if (answered) return;
+      answered = true;
+      if (id !== undefined) send(obj);
+    };
     const handler = handlers[method];
     if (!handler) {
-      if (id !== undefined) {
-        send({
-          jsonrpc: "2.0",
-          id,
-          error: { code: -32601, message: `unknown method "${method}"`, data: { code: "METHOD_NOT_FOUND" } },
-        });
-      }
+      sendOnce({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `unknown method "${method}"`, data: { code: "METHOD_NOT_FOUND" } },
+      });
       return;
     }
     try {
-      const result = await handler(req.params || {});
-      if (id !== undefined) send({ jsonrpc: "2.0", id, result });
+      const result = await withDeadline(
+        handler(req.params || {}),
+        CALL_TIMEOUT_MS,
+        `method "${method}"`,
+        "CALL_TIMEOUT"
+      );
+      sendOnce({ jsonrpc: "2.0", id, result });
     } catch (e) {
+      const isCallTimeout = e instanceof RpcError && e.dataCode === "CALL_TIMEOUT";
       if (id !== undefined) {
         const err =
           e instanceof RpcError
             ? { code: e.rpcCode, message: e.message, data: { code: e.dataCode } }
             : { code: -32000, message: String(e).slice(0, 400), data: { code: "INTERNAL" } };
-        send({ jsonrpc: "2.0", id, error: err });
+        sendOnce({ jsonrpc: "2.0", id, error: err });
+      } else {
+        // No id to answer, but still mark answered semantics consistent.
+        answered = true;
+      }
+      if (isCallTimeout) {
+        // Recycle the wedged bot as the NEXT queue step, not
+        // off-queue: teardown then cannot race the next call (pool
+        // state is only ever mutated from inside the queue), and it
+        // is keyed on the RESOLVED id, so a wedged "default" bot —
+        // any call that carried no bot_id — is recycled too. A call
+        // that wedged before its bot had a live entry has nothing to
+        // recycle; if its handler later completes, it registers a
+        // normal healthy entry.
+        let resolved = null;
+        try {
+          resolved = botIdOf(req.params || {});
+        } catch {}
+        if (resolved && bots.has(resolved)) {
+          enqueue(() => teardownWedgedBot(resolved));
+        }
       }
     }
   });
 }
 
-// Pool scratch from a previous incarnation is stale by definition:
-// one sidecar owns the pool at a time, and bot profiles (the durable
-// state) live under bots/<id>/, not in browser-pool/.
-try {
-  fs.rmSync(poolScratchDir(), { recursive: true, force: true });
-} catch {}
+function claimPoolScratchDir() {
+  const base = path.join(boomHome(), "browser-pool");
+  fs.mkdirSync(base, { recursive: true });
+  const lockPath = path.join(base, ".owner.json");
+  const readOwner = () => {
+    try {
+      return JSON.parse(fs.readFileSync(lockPath, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  // Claim the owner lock atomically ('wx' = create-or-fail): two
+  // sidecars starting in the same instant cannot both believe they
+  // own the pool scratch, and the previous incarnation's contents
+  // are only wiped AFTER the claim is won (audit A3-N51).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let claimed = false;
+    try {
+      fs.writeFileSync(
+        lockPath,
+        JSON.stringify({ pid: process.pid, started_ms: Date.now() }),
+        { flag: "wx" }
+      );
+      claimed = true;
+    } catch {}
+    if (claimed) {
+      // We own the base dir: clear the previous (dead) incarnation's
+      // shard dirs, keeping the lock itself.
+      let names = [];
+      try {
+        names = fs.readdirSync(base);
+      } catch {}
+      for (const name of names) {
+        if (name === ".owner.json") continue;
+        try {
+          fs.rmSync(path.join(base, name), { recursive: true, force: true });
+        } catch {}
+      }
+      return base;
+    }
+    const owner = readOwner();
+    if (owner && owner.pid && owner.pid !== process.pid && processAlive(owner.pid)) {
+      // Another LIVE sidecar owns the pool scratch — a second
+      // instance must not delete its shards' user-data dirs from
+      // under it. Use a per-instance dir instead.
+      const mine = `${base}-${process.pid}`;
+      try { fs.rmSync(mine, { recursive: true, force: true }); } catch {}
+      fs.mkdirSync(mine, { recursive: true });
+      console.error(`browser: pool scratch ${base} is owned by live sidecar pid ${owner.pid}; using ${mine}`);
+      return mine;
+    }
+    // Stale or unreadable lock from a dead incarnation: remove it
+    // and retry the claim once.
+    try { fs.rmSync(lockPath, { force: true }); } catch {}
+  }
+  // Ownership could not be established either way: fall back to a
+  // per-instance dir rather than wiping a possibly-live pool.
+  const mine = `${base}-${process.pid}`;
+  fs.mkdirSync(mine, { recursive: true });
+  return mine;
+}
+const POOL_SCRATCH_DIR = claimPoolScratchDir();
 
 // Abrupt-exit insurance: the graceful paths (stdin close, SIGTERM)
 // cool every bot and destroy every shard properly. On a hard exit,
 // at least SIGKILL the shard roots — a dying browser takes its
 // process tree down with it — rather than orphaning Chromium.
 process.on("exit", () => {
-  for (const s of shards) {
-    if (s.pid) {
+  // The root registry, not `shards`: shards still launching or with
+  // a teardown in flight are not (or no longer) in `shards`, but
+  // their Chromium roots must never be orphaned.
+  for (const proc of shardRootProcs) {
+    if (proc.pid) {
       try {
-        process.kill(s.pid, "SIGKILL");
+        process.kill(proc.pid, "SIGKILL");
       } catch {}
     }
   }
@@ -2100,13 +2435,24 @@ if (sweepTimer.unref) sweepTimer.unref();
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", handleLine);
-rl.on("close", async () => {
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   clearInterval(sweepTimer);
-  await enqueue(closeAll);
+  // NOT via enqueue: a wedged queued call must not be able to block
+  // exit. closeAll is best-effort inside a hard deadline…
+  await Promise.race([(async () => { try { await closeAll(); } catch {} })(), sleepMs(SHUTDOWN_TIMEOUT_MS)]);
+  // …then no Chromium root survives, wedged or not. The root
+  // registry is authoritative here: a shard whose destroyShard is
+  // still in flight has already left `shards`, and a still-
+  // launching shard was never in it.
+  for (const proc of shardRootProcs) {
+    if (proc.pid) { try { process.kill(proc.pid, "SIGKILL"); } catch {} }
+  }
+  // Our scratch claim ends with us (the next owner wipes anyway).
+  try { fs.rmSync(POOL_SCRATCH_DIR, { recursive: true, force: true }); } catch {}
   process.exit(0);
-});
-process.on("SIGTERM", async () => {
-  clearInterval(sweepTimer);
-  await enqueue(closeAll);
-  process.exit(0);
-});
+}
+rl.on("close", () => { void shutdown(); });
+process.on("SIGTERM", () => { void shutdown(); });

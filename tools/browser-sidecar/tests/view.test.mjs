@@ -4,9 +4,9 @@
 // Proves, end to end:
 //   a. view_start streams screencast frame notifications (non-empty
 //      JPEG), view_stop ends them;
-//   b. the action barrier: while control is held, bot open/click are
-//      REFUSED with CONTROL_HELD, while human `input` still drives
-//      the page (mouse click + key typing land);
+//   b. the action barrier: while control is held, bot open/snapshot/
+//      click are REFUSED with CONTROL_HELD, while human `input` still
+//      drives the page (mouse click + key typing land);
 //   c. help requests surface in status and clear when control is
 //      released;
 //   d. fill_login fills a login form from (fake) vault values; the
@@ -278,40 +278,38 @@ try {
   ok("view_stop ended the frame stream");
 
   // (b) Barrier: bot actions refused while held; human input still lands.
+  // The PRESS ME ref is captured BEFORE holding control: since the
+  // A3-N48 fix, snapshot is itself behind the barrier (it can navigate
+  // on rehydration), so no bot-side snapshot is possible while held.
+  // Human-input landings made while held are therefore verified by a
+  // snapshot taken after control is released (below, in (c)).
+  snap = await rpc("snapshot", { bot_id: BOT });
+  const btn = snap.elements.find((el) => el.label === "PRESS ME");
+  if (!btn) fail("snapshot lost the PRESS ME button");
   await rpc("control_set", { bot_id: BOT, held: true });
   let err = await rpcErr("open", { bot_id: BOT, url: `${base}/login` });
   if (!err || err.code !== -32001 || !err.data || err.data.code !== "CONTROL_HELD") {
     fail(`open while held should be CONTROL_HELD (-32001), got ${JSON.stringify(err)}`);
   }
-  snap = await rpc("snapshot", { bot_id: BOT }); // reads stay allowed
-  const btn = snap.elements.find((el) => el.label === "PRESS ME");
-  if (!btn) fail("snapshot lost the PRESS ME button");
+  err = await rpcErr("snapshot", { bot_id: BOT });
+  if (!err || !err.data || err.data.code !== "CONTROL_HELD") {
+    fail(`snapshot while held should be CONTROL_HELD, got ${JSON.stringify(err)}`);
+  }
   err = await rpcErr("click", { bot_id: BOT, ref: btn.ref });
   if (!err || !err.data || err.data.code !== "CONTROL_HELD") {
     fail(`click while held should be CONTROL_HELD, got ${JSON.stringify(err)}`);
   }
-  ok("while control is held, bot open/click are refused with CONTROL_HELD");
+  ok("while control is held, bot open/snapshot/click are refused with CONTROL_HELD");
 
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "move", x: 100, y: 32 });
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "down", x: 100, y: 32 });
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "up", x: 100, y: 32 });
-  snap = await rpc("snapshot", { bot_id: BOT });
-  if (!snap.text.includes("PRESSED")) {
-    fail(`human input click should have pressed the button, page says: ${snap.text.slice(0, 200)}`);
-  }
-  ok("human input click landed on the page while the bot was locked out");
 
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "down", x: 100, y: 135 });
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "up", x: 100, y: 135 });
   for (const ch of ["h", "i"]) {
     await rpc("input", { bot_id: BOT, kind: "key", key: ch, text: ch });
   }
-  snap = await rpc("snapshot", { bot_id: BOT });
-  const txt = snap.elements.find((el) => el.tag === "input");
-  if (!txt || txt.value !== "hi") {
-    fail(`key input should have typed "hi" into the field, got ${JSON.stringify(txt)}`);
-  }
-  ok("human key input typed into the focused field");
 
   // (c) Help requests: set -> visible in status -> released with control.
   await rpc("help_set", { bot_id: BOT, reason: "2fa wall" });
@@ -332,6 +330,17 @@ try {
   if (!me || me.help !== null || me.control_held) {
     fail(`releasing control should clear help + held, got ${JSON.stringify(me)}`);
   }
+  // Deferred verification of the human input made while held (see (b)).
+  snap = await rpc("snapshot", { bot_id: BOT });
+  if (!snap.text.includes("PRESSED")) {
+    fail(`human input click should have pressed the button, page says: ${snap.text.slice(0, 200)}`);
+  }
+  ok("human input click landed on the page while the bot was locked out");
+  const txt = snap.elements.find((el) => el.tag === "input");
+  if (!txt || txt.value !== "hi") {
+    fail(`key input should have typed "hi" into the field, got ${JSON.stringify(txt)}`);
+  }
+  ok("human key input typed into the focused field");
   snap = await rpc("open", { bot_id: BOT, url: `${base}/login` });
   ok("releasing control cleared the help request and bot actions work again");
 
