@@ -1085,7 +1085,7 @@ mod publish_use_tests {
             daemon_wired: false,
             api_port: 18081,
             instance_id: "test-instance".to_string(),
-            mcp: crate::tools::mcp::McpManager::new(),
+            mcp: boom_mcp::McpManager::new(),
         }
     }
 

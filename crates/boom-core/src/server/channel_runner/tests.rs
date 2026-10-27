@@ -83,7 +83,7 @@ fn make_state(
         daemon_wired: false,
         api_port: 18080,
         instance_id: "test-instance".to_string(),
-        mcp: crate::tools::mcp::McpManager::new(),
+        mcp: boom_mcp::McpManager::new(),
     }
 }
 

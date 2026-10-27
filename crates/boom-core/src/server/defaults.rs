@@ -1525,7 +1525,7 @@ impl AppState {
         // `mcp_<server>_<tool>` once the background refresh lists them.
         // No subprocess is spawned here — refresh() runs in the background
         // and each server starts lazily, so startup never blocks on npx.
-        let mcp = crate::tools::mcp::McpManager::new();
+        let mcp = boom_mcp::McpManager::new();
         tool_reg.set_mcp_manager(mcp.clone());
         if tokio::runtime::Handle::try_current().is_ok() {
             let mcp_bg = mcp.clone();

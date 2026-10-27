@@ -13,10 +13,12 @@
 //! `impl ToolCatalog for ToolRegistry`, and
 //! `impl From<McpError> for ToolError`.
 
+pub mod client;
 pub mod node_runtime;
 pub mod plugin_registry;
 
 mod error;
 mod home;
 
+pub use client::{McpConfig, McpManager, McpServerConfig, McpServerStatus, McpToolDef};
 pub use error::McpError;

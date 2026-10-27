@@ -48,9 +48,9 @@
 //!
 //! Lifecycle: servers spawn lazily (first tool list/call) and stay alive;
 //! a dead server is respawned on next use. [`McpManager::refresh`] (re)lists
-//! every enabled server's tools into an in-memory cache that
-//! [`ToolRegistry`](super::ToolRegistry) consults for `mcp_*` names, so the
-//! model sees MCP tools in function definitions without any restart.
+//! every enabled server's tools into an in-memory cache that boom-core's
+//! `ToolRegistry` consults for `mcp_*` names, so the model sees MCP
+//! tools in function definitions without any restart.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -64,10 +64,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock};
 
-use boom_mcp::node_runtime;
-
-use super::{Tool, ToolError};
-use crate::server::state::boom_home_dir;
+use crate::home::boom_home_dir;
+use crate::node_runtime;
+use crate::McpError;
 
 /// How long to wait for `initialize` / `tools/list`.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -182,7 +181,7 @@ impl StdioServer {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Value, McpError> {
         self.next_id += 1;
         let id = self.next_id;
         let mut line = serde_json::to_string(&json!({
@@ -191,21 +190,21 @@ impl StdioServer {
             "method": method,
             "params": params,
         }))
-        .map_err(|e| ToolError::Other(format!("mcp: failed to encode request: {e}")))?;
+        .map_err(|e| McpError::Other(format!("mcp: failed to encode request: {e}")))?;
         line.push('\n');
         self.stdin
             .write_all(line.as_bytes())
             .await
-            .map_err(|e| ToolError::Other(format!("mcp: failed to write to server: {e}")))?;
+            .map_err(|e| McpError::Other(format!("mcp: failed to write to server: {e}")))?;
 
         loop {
             let mut buf = String::new();
             let n = tokio::time::timeout(timeout, self.stdout.read_line(&mut buf))
                 .await
-                .map_err(|_| ToolError::Timeout(timeout.as_secs()))?
-                .map_err(|e| ToolError::Other(format!("mcp: failed to read server: {e}")))?;
+                .map_err(|_| McpError::Timeout(timeout.as_secs()))?
+                .map_err(|e| McpError::Other(format!("mcp: failed to read server: {e}")))?;
             if n == 0 {
-                return Err(ToolError::Other(
+                return Err(McpError::Other(
                     "mcp: server closed stdout unexpectedly".to_string(),
                 ));
             }
@@ -217,7 +216,7 @@ impl StdioServer {
                 continue; // notification or stale response
             }
             if let Some(err) = msg.get("error") {
-                return Err(ToolError::Other(format!(
+                return Err(McpError::Other(format!(
                     "mcp: server error: {}",
                     err.get("message").and_then(Value::as_str).unwrap_or("unknown")
                 )));
@@ -227,14 +226,14 @@ impl StdioServer {
     }
 
     /// Fire-and-forget JSON-RPC notification (no `id`, no response).
-    async fn notify(&mut self, method: &str) -> Result<(), ToolError> {
+    async fn notify(&mut self, method: &str) -> Result<(), McpError> {
         let mut line = serde_json::to_string(&json!({"jsonrpc": "2.0", "method": method}))
-            .map_err(|e| ToolError::Other(format!("mcp: failed to encode notification: {e}")))?;
+            .map_err(|e| McpError::Other(format!("mcp: failed to encode notification: {e}")))?;
         line.push('\n');
         self.stdin
             .write_all(line.as_bytes())
             .await
-            .map_err(|e| ToolError::Other(format!("mcp: failed to notify server: {e}")))?;
+            .map_err(|e| McpError::Other(format!("mcp: failed to notify server: {e}")))?;
         Ok(())
     }
 
@@ -243,12 +242,21 @@ impl StdioServer {
     }
 }
 
+/// On Windows, a console process spawned from the GUI app gets its
+/// own black console window; CREATE_NO_WINDOW keeps helper processes
+/// headless. Private copy of boom-core's `tools::hide_console_window`
+/// — this crate must not depend on boom-core. No-op elsewhere.
+fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+}
+
 /// Spawn the server process and run the MCP handshake.
 /// Bare `node`/`npx`/`npm` commands are transparently rewritten to the
 /// bundled portable runtime when installed (see [`node_runtime`]).
-async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, ToolError> {
+async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, McpError> {
     if cfg.command.trim().is_empty() {
-        return Err(ToolError::InvalidArgs(
+        return Err(McpError::InvalidArgs(
             "mcp: server command is empty".to_string(),
         ));
     }
@@ -256,7 +264,7 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, ToolError> {
     // The bundled bin dir goes first on PATH so servers that shell out to
     // `node` find the same runtime.
     let mut cmd = Command::new(&resolved.exe);
-    super::hide_console_window(&mut cmd);
+    hide_console_window(&mut cmd);
     if !resolved.prefix_args.is_empty() {
         cmd.args(&resolved.prefix_args);
     }
@@ -277,14 +285,14 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, ToolError> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| {
-            ToolError::Other(format!("mcp: failed to spawn '{}': {e}", cfg.command))
+            McpError::Other(format!("mcp: failed to spawn '{}': {e}", cfg.command))
         })?;
 
     let stdin = child.stdin.take().ok_or_else(|| {
-        ToolError::Other("mcp: failed to open server stdin".to_string())
+        McpError::Other("mcp: failed to open server stdin".to_string())
     })?;
     let stdout = child.stdout.take().ok_or_else(|| {
-        ToolError::Other("mcp: failed to open server stdout".to_string())
+        McpError::Other("mcp: failed to open server stdout".to_string())
     })?;
     // Drain stderr in the background so a chatty server can never block
     // on a full pipe.
@@ -318,7 +326,7 @@ async fn spawn_server(cfg: &McpServerConfig) -> Result<StdioServer, ToolError> {
         HANDSHAKE_TIMEOUT,
     )
     .await
-    .map_err(|e| ToolError::Other(format!("mcp: initialize failed: {e}")))?;
+    .map_err(|e| McpError::Other(format!("mcp: initialize failed: {e}")))?;
     srv.notify("notifications/initialized").await?;
     Ok(srv)
 }
@@ -329,11 +337,11 @@ enum RpcFailure {
     /// HTTP 404 on a request that carried an `Mcp-Session-Id`: the
     /// server has forgotten the session (restart, expiry, …).
     StaleSession,
-    Tool(ToolError),
+    Tool(McpError),
 }
 
-impl From<ToolError> for RpcFailure {
-    fn from(e: ToolError) -> Self {
+impl From<McpError> for RpcFailure {
+    fn from(e: McpError) -> Self {
         RpcFailure::Tool(e)
     }
 }
@@ -381,7 +389,7 @@ impl HttpServer {
         &mut self,
         payload: &Value,
         timeout: Duration,
-    ) -> Result<(reqwest::StatusCode, String, String), ToolError> {
+    ) -> Result<(reqwest::StatusCode, String, String), McpError> {
         let mut req = self
             .client
             .post(&self.url)
@@ -438,26 +446,26 @@ impl HttpServer {
         }
         if !status.is_success() {
             let excerpt: String = text.chars().take(200).collect();
-            return Err(ToolError::Other(format!(
+            return Err(McpError::Other(format!(
                 "mcp: server returned HTTP {status}: {excerpt}"
             ))
             .into());
         }
         let msg = if content_type.contains("text/event-stream") {
             sse_message_for_id(&text, id).ok_or_else(|| {
-                RpcFailure::Tool(ToolError::Other(
+                RpcFailure::Tool(McpError::Other(
                     "mcp: no response with a matching id in the event stream".to_string(),
                 ))
             })?
         } else {
             serde_json::from_str::<Value>(&text).map_err(|e| {
-                RpcFailure::Tool(ToolError::Other(format!(
+                RpcFailure::Tool(McpError::Other(format!(
                     "mcp: invalid JSON response from server: {e}"
                 )))
             })?
         };
         if let Some(err) = msg.get("error") {
-            return Err(ToolError::Other(format!(
+            return Err(McpError::Other(format!(
                 "mcp: server error: {}",
                 err.get("message").and_then(Value::as_str).unwrap_or("unknown")
             ))
@@ -475,14 +483,14 @@ impl HttpServer {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Value, McpError> {
         match self.rpc_attempt(method, &params, timeout).await {
             Ok(v) => Ok(v),
             Err(RpcFailure::StaleSession) => {
                 self.initialize().await?;
                 match self.rpc_attempt(method, &params, timeout).await {
                     Ok(v) => Ok(v),
-                    Err(RpcFailure::StaleSession) => Err(ToolError::Other(
+                    Err(RpcFailure::StaleSession) => Err(McpError::Other(
                         "mcp: server dropped the session again right after \
                          re-initialize (HTTP 404)"
                             .to_string(),
@@ -496,13 +504,13 @@ impl HttpServer {
 
     /// Fire-and-forget JSON-RPC notification (no `id`; the spec answer
     /// is 202 Accepted with no body — any 2xx is fine).
-    async fn notify(&mut self, method: &str) -> Result<(), ToolError> {
+    async fn notify(&mut self, method: &str) -> Result<(), McpError> {
         let body = json!({"jsonrpc": "2.0", "method": method});
         let (status, _, _) = self.post(&body, HANDSHAKE_TIMEOUT).await?;
         if status.is_success() {
             Ok(())
         } else {
-            Err(ToolError::Other(format!(
+            Err(McpError::Other(format!(
                 "mcp: notification '{method}' rejected: HTTP {status}"
             )))
         }
@@ -510,7 +518,7 @@ impl HttpServer {
 
     /// The `initialize` + `notifications/initialized` handshake, with
     /// the same parameters and error shape as the stdio path.
-    async fn initialize(&mut self) -> Result<(), ToolError> {
+    async fn initialize(&mut self) -> Result<(), McpError> {
         self.shared.set_session_id(None);
         self.initialized = false;
         let params = json!({
@@ -521,10 +529,10 @@ impl HttpServer {
         match self.rpc_attempt("initialize", &params, HANDSHAKE_TIMEOUT).await {
             Ok(_) => {}
             Err(RpcFailure::Tool(e)) => {
-                return Err(ToolError::Other(format!("mcp: initialize failed: {e}")));
+                return Err(McpError::Other(format!("mcp: initialize failed: {e}")));
             }
             Err(RpcFailure::StaleSession) => {
-                return Err(ToolError::Other(
+                return Err(McpError::Other(
                     "mcp: initialize failed: server returned HTTP 404".to_string(),
                 ));
             }
@@ -536,14 +544,14 @@ impl HttpServer {
 }
 
 /// Map a reqwest failure onto the stdio path's error shapes: a
-/// deadline is [`ToolError::Timeout`], anything else is `Other`.
+/// deadline is [`McpError::Timeout`], anything else is `Other`.
 /// reqwest error text never contains request headers, so configured
 /// secrets cannot leak through it.
-fn http_send_error(e: reqwest::Error, timeout: Duration) -> ToolError {
+fn http_send_error(e: reqwest::Error, timeout: Duration) -> McpError {
     if e.is_timeout() {
-        ToolError::Timeout(timeout.as_secs())
+        McpError::Timeout(timeout.as_secs())
     } else {
-        ToolError::Other(format!("mcp: HTTP request failed: {e}"))
+        McpError::Other(format!("mcp: HTTP request failed: {e}"))
     }
 }
 
@@ -1002,9 +1010,9 @@ async fn post_stream_reply(
 }
 
 /// Connect to an HTTP MCP server and run the handshake.
-async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, ToolError> {
+async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, McpError> {
     if cfg.url.trim().is_empty() {
-        return Err(ToolError::InvalidArgs(
+        return Err(McpError::InvalidArgs(
             "mcp: server url is empty".to_string(),
         ));
     }
@@ -1015,7 +1023,7 @@ async fn connect_http(cfg: &McpServerConfig) -> Result<HttpServer, ToolError> {
         // reachable in proxied environments.
         .no_proxy()
         .build()
-        .map_err(|e| ToolError::Other(format!("mcp: failed to build HTTP client: {e}")))?;
+        .map_err(|e| McpError::Other(format!("mcp: failed to build HTTP client: {e}")))?;
     let mut headers: Vec<(String, String)> = cfg
         .headers
         .iter()
@@ -1056,7 +1064,7 @@ impl ServerConnection {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Value, McpError> {
         match self {
             ServerConnection::Stdio(s) => s.rpc(method, params, timeout).await,
             ServerConnection::Http(s) => s.rpc(method, params, timeout).await,
@@ -1115,7 +1123,13 @@ pub struct McpManager {
 impl McpManager {
     /// Load `$BOOM_HOME/mcp.json` (missing/unreadable → empty config).
     pub fn new() -> Arc<Self> {
-        let path = boom_home_dir().join("mcp.json");
+        Self::with_config_path(boom_home_dir().join("mcp.json"))
+    }
+
+    /// Load the config from an explicit path (missing/unreadable →
+    /// empty config). The embedder-facing constructor: boom-core's
+    /// integration tests point it at a temp `mcp.json`.
+    pub fn with_config_path(path: PathBuf) -> Arc<Self> {
         let config = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str::<McpConfig>(&t).ok())
@@ -1144,23 +1158,23 @@ impl McpManager {
 
     /// Replace the whole config, persist it (0600), stop every server, and
     /// refresh tool definitions in the background.
-    pub async fn save_config(self: &Arc<Self>, mut cfg: McpConfig) -> Result<(), ToolError> {
+    pub async fn save_config(self: &Arc<Self>, mut cfg: McpConfig) -> Result<(), McpError> {
         // Validate: names and commands must be non-blank.
         for (name, srv) in &cfg.mcp_servers {
             if name.trim().is_empty() {
-                return Err(ToolError::InvalidArgs(
+                return Err(McpError::InvalidArgs(
                     "mcp: server name must not be blank".to_string(),
                 ));
             }
             if !srv.disabled {
                 if srv.is_http() {
                     if srv.url.trim().is_empty() {
-                        return Err(ToolError::InvalidArgs(format!(
+                        return Err(McpError::InvalidArgs(format!(
                             "mcp: server '{name}' needs a url"
                         )));
                     }
                 } else if srv.command.trim().is_empty() {
-                    return Err(ToolError::InvalidArgs(format!(
+                    return Err(McpError::InvalidArgs(format!(
                         "mcp: server '{name}' needs a command"
                     )));
                 }
@@ -1195,13 +1209,13 @@ impl McpManager {
             }
         }
         let text = serde_json::to_string_pretty(&cfg)
-            .map_err(|e| ToolError::Other(format!("mcp: failed to encode config: {e}")))?;
+            .map_err(|e| McpError::Other(format!("mcp: failed to encode config: {e}")))?;
         if let Some(parent) = self.config_path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| ToolError::Other(format!("mcp: failed to create config dir: {e}")))?;
+                .map_err(|e| McpError::Other(format!("mcp: failed to create config dir: {e}")))?;
         }
         std::fs::write(&self.config_path, text)
-            .map_err(|e| ToolError::Other(format!("mcp: failed to write config: {e}")))?;
+            .map_err(|e| McpError::Other(format!("mcp: failed to write config: {e}")))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1222,7 +1236,7 @@ impl McpManager {
     }
 
     /// Remove one server from the config.
-    pub async fn remove_server(self: &Arc<Self>, name: &str) -> Result<bool, ToolError> {
+    pub async fn remove_server(self: &Arc<Self>, name: &str) -> Result<bool, McpError> {
         let mut cfg = self.config.read().await.clone();
         if cfg.mcp_servers.remove(name).is_none() {
             return Ok(false);
@@ -1246,7 +1260,7 @@ impl McpManager {
         &self,
         name: &str,
         cfg: &McpServerConfig,
-    ) -> Result<Arc<Mutex<ServerConnection>>, ToolError> {
+    ) -> Result<Arc<Mutex<ServerConnection>>, McpError> {
         // Fast path: already running.
         if let Some(srv) = self.servers.read().await.get(name) {
             if srv.lock().await.is_alive() {
@@ -1261,7 +1275,7 @@ impl McpManager {
             spawn_server(cfg).await.map(ServerConnection::Stdio)
         };
         let running = started.map_err(|e| {
-            ToolError::Other(format!("mcp: server '{name}' failed to start: {e}"))
+            McpError::Other(format!("mcp: server '{name}' failed to start: {e}"))
         })?;
         let arc = Arc::new(Mutex::new(running));
         // A replaced entry was by definition not alive (the fast
@@ -1282,7 +1296,7 @@ impl McpManager {
 
     /// (Re)list every enabled server's tools into the cache. Failures are
     /// recorded per server; one bad server never blocks the others.
-    pub async fn refresh(&self) -> Result<usize, ToolError> {
+    pub async fn refresh(&self) -> Result<usize, McpError> {
         let _guard = self.refresh_lock.lock().await;
         let cfg = self.config.read().await.clone();
         let mut defs: Vec<McpToolDef> = Vec::new();
@@ -1389,13 +1403,13 @@ impl McpManager {
         server: &str,
         tool: &str,
         args: Value,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Value, McpError> {
         let cfg = self.config.read().await.clone();
         let srv_cfg = cfg.mcp_servers.get(server).ok_or_else(|| {
-            ToolError::NotFound(format!("mcp: unknown server '{server}'"))
+            McpError::NotFound(format!("mcp: unknown server '{server}'"))
         })?;
         if srv_cfg.disabled {
-            return Err(ToolError::Blocked(format!(
+            return Err(McpError::Blocked(format!(
                 "mcp: server '{server}' is disabled"
             )));
         }
@@ -1517,7 +1531,7 @@ impl McpManager {
 }
 
 /// Convert an MCP `tools/call` result into plain JSON for the model.
-fn mcp_result_to_json(result: &Value) -> Result<Value, ToolError> {
+fn mcp_result_to_json(result: &Value) -> Result<Value, McpError> {
     if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
         let msg = result
             .get("content")
@@ -1531,7 +1545,7 @@ fn mcp_result_to_json(result: &Value) -> Result<Value, ToolError> {
             })
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "mcp tool reported an error".to_string());
-        return Err(ToolError::Other(format!("mcp: {msg}")));
+        return Err(McpError::Other(format!("mcp: {msg}")));
     }
     let items = result
         .get("content")
@@ -1568,39 +1582,6 @@ fn mcp_result_to_json(result: &Value) -> Result<Value, ToolError> {
         return Ok(Value::String(t));
     }
     Ok(Value::String(texts.join("\n\n")))
-}
-
-/// A single MCP tool as a native [`Tool`].
-pub struct McpTool {
-    manager: Arc<McpManager>,
-    def: McpToolDef,
-}
-
-impl McpTool {
-    pub fn new(manager: Arc<McpManager>, def: McpToolDef) -> Self {
-        Self { manager, def }
-    }
-}
-
-#[async_trait::async_trait]
-impl Tool for McpTool {
-    fn name(&self) -> &str {
-        &self.def.boom_name
-    }
-
-    fn description(&self) -> &str {
-        &self.def.description
-    }
-
-    fn schema(&self) -> Value {
-        self.def.input_schema.clone()
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
-        self.manager
-            .call_tool(&self.def.server, &self.def.tool, args)
-            .await
-    }
 }
 
 #[cfg(test)]
@@ -1658,70 +1639,6 @@ mod tests {
         // Single JSON text is returned parsed.
         assert_eq!(v["note"], "binary content omitted");
         assert_eq!(v["type"], "image");
-    }
-
-    /// Full stack: manager → refresh → ToolRegistry → dispatch.
-    #[tokio::test]
-    async fn registry_serves_mcp_tools_after_refresh() {
-        let mgr = McpManager::new();
-        let script = r#"python3 -c "
-import sys, json
-for line in sys.stdin:
-    line = line.strip()
-    if not line: continue
-    req = json.loads(line)
-    rid = req.get('id')
-    method = req.get('method')
-    if method == 'initialize':
-        res = {'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'fake'}}}
-    elif method == 'tools/list':
-        res = {'result': {'tools': [{'name': 'echo', 'description': 'echoes', 'inputSchema': {'type': 'object', 'properties': {'text': {'type': 'string'}}}}]}}
-    elif method == 'tools/call':
-        txt = req['params']['arguments'].get('text', '')
-        res = {'result': {'content': [{'type': 'text', 'text': 'echo:' + str(txt)}]}}
-    else:
-        res = {'result': {}}
-    if rid is not None: res['id'] = rid
-    res['jsonrpc'] = '2.0'
-    sys.stdout.write(json.dumps(res) + '\n'); sys.stdout.flush()
-""#;
-        mgr.set_config_for_test(McpConfig {
-            mcp_servers: [(
-                "fake".to_string(),
-                McpServerConfig {
-                    command: "sh".to_string(),
-                    args: vec!["-c".to_string(), script.to_string()],
-                    env: HashMap::new(),
-                    disabled: false,
-                    ..Default::default()
-                },
-            )]
-            .into_iter()
-            .collect(),
-        })
-        .await;
-        let n = mgr.refresh().await.expect("refresh");
-        assert_eq!(n, 1);
-
-        // Registry integration.
-        let mut reg = super::super::ToolRegistry::with_builtins();
-        assert!(!reg.tool_names().contains(&"mcp_fake_echo".to_string()));
-        reg.set_mcp_manager(mgr.clone());
-        assert!(reg.tool_names().contains(&"mcp_fake_echo".to_string()));
-        let defs = reg.function_definitions();
-        assert!(defs.iter().any(|d| d["name"] == "mcp_fake_echo"));
-
-        // Dispatch through the registry hits the live subprocess.
-        let out = reg
-            .dispatch("mcp_fake_echo", json!({"text": "hello"}))
-            .await;
-        assert_eq!(out, json!("echo:hello"), "unexpected dispatch output: {out}");
-
-        // Statuses report the running server.
-        let statuses = mgr.statuses().await;
-        assert_eq!(statuses.len(), 1);
-        assert!(statuses[0].running);
-        assert_eq!(statuses[0].tool_count, 1);
     }
 
     /// Spawn a fake MCP server (a tiny shell loop) and run initialize +

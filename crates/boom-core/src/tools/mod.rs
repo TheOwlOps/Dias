@@ -21,7 +21,7 @@ pub mod brief;
 pub mod dm;
 pub mod fs;
 pub mod http;
-pub mod mcp;
+mod mcp_adapter;
 pub mod mcp_server;
 #[cfg(test)]
 mod mcp_server_tests;
@@ -117,8 +117,8 @@ pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     toolsets: HashMap<String, Vec<String>>,
     /// MCP servers (optional). `mcp_*` tools are served dynamically from
-    /// the manager's cache — see [`mcp::McpManager`].
-    mcp: Option<Arc<mcp::McpManager>>,
+    /// the manager's cache — see [`boom_mcp::McpManager`].
+    mcp: Option<Arc<boom_mcp::McpManager>>,
 }
 
 impl ToolRegistry {
@@ -306,12 +306,12 @@ impl ToolRegistry {
     /// Attach an MCP manager. Its cached `mcp_*` tools become visible to
     /// [`get`](Self::get), [`tool_names`](Self::tool_names) and
     /// [`dispatch`](Self::dispatch) without a restart.
-    pub fn set_mcp_manager(&mut self, manager: Arc<mcp::McpManager>) {
+    pub fn set_mcp_manager(&mut self, manager: Arc<boom_mcp::McpManager>) {
         self.mcp = Some(manager);
     }
 
     /// The attached MCP manager, if any.
-    pub fn mcp_manager(&self) -> Option<Arc<mcp::McpManager>> {
+    pub fn mcp_manager(&self) -> Option<Arc<boom_mcp::McpManager>> {
         self.mcp.clone()
     }
 
@@ -323,7 +323,7 @@ impl ToolRegistry {
         if name.starts_with("mcp_") {
             if let Some(mgr) = &self.mcp {
                 if let Some(def) = mgr.get_tool_def(name) {
-                    return Some(Arc::new(mcp::McpTool::new(mgr.clone(), def)));
+                    return Some(Arc::new(mcp_adapter::McpTool::new(mgr.clone(), def)));
                 }
             }
         }

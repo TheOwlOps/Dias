@@ -1316,7 +1316,7 @@ mod tests {
             daemon_wired: false,
             api_port: 18080,
             instance_id: "test-instance-id".to_string(),
-            mcp: crate::tools::mcp::McpManager::new(),
+            mcp: boom_mcp::McpManager::new(),
         }
     }
 

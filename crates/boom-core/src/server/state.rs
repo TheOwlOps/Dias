@@ -1456,7 +1456,7 @@ pub struct AppState {
     pub instance_id: String,
     /// MCP server manager (`$BOOM_HOME/mcp.json`). Also reachable via the
     /// tool registry; stored here for the `/api/mcp/*` management routes.
-    pub mcp: Arc<crate::tools::mcp::McpManager>,
+    pub mcp: Arc<boom_mcp::McpManager>,
 }
 
 impl AppState {

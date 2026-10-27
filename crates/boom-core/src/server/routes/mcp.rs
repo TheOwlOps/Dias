@@ -19,11 +19,12 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-use super::super::{state::AppState, ApiError, JsonBody};
-use crate::tools::mcp::{McpConfig, McpServerConfig};
+use boom_mcp::{McpConfig, McpServerConfig};
 
-fn tool_error(e: crate::tools::ToolError) -> ApiError {
-    use crate::tools::ToolError as TE;
+use super::super::{state::AppState, ApiError, JsonBody};
+
+fn tool_error(e: boom_mcp::McpError) -> ApiError {
+    use boom_mcp::McpError as TE;
     match e {
         TE::InvalidArgs(m) => ApiError::bad_request(m),
         TE::NotFound(m) => ApiError::not_found(m),
