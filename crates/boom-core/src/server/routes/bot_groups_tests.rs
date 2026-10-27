@@ -1201,6 +1201,154 @@ async fn group_dm_recipient_turn_honors_recipient_override() {
     assert!(turns[0].mode.is_none(), "turns: {turns:?}");
 }
 
+// ---------------------------------------------------------------------------
+// DM reply cleaning (research-pack leak): bot-to-bot DM replies and
+// 1:1 bot-message replies must be sanitized before persist/return,
+// exactly like group replies are at `persist_reply`.
+// ---------------------------------------------------------------------------
+
+/// A bot reply polluted with a fenced ```json dump AND a bare JSON
+/// dump (both must go), wrapped in normal prose, plus a short inline
+/// JSON snippet that must survive.
+fn dump_reply() -> String {
+    let bare = format!(
+        "{{\"query\": \"nghien cuu thi truong\", \"results\": [{}]}}",
+        (0..12)
+            .map(|i| format!(
+                "{{\"title\": \"Result {i}\", \"snippet\": \"{}\" }}",
+                "noi dung ".repeat(6)
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    assert!(bare.chars().count() >= 300);
+    format!(
+        "Mình tra được rồi.\n\n```json\n{{\"pack\": \"fenced-dump-marker\"}}\n```\n\n{bare}\n\nKết luận: chọn phương án A nhé. Cấu hình mẫu: {{\"port\": 8080}} là đủ."
+    )
+}
+
+fn assert_cleaned(text: &str) {
+    assert!(text.contains("Mình tra được rồi."), "prose kept: {text}");
+    assert!(text.contains("Kết luận: chọn phương án A nhé."), "conclusion kept: {text}");
+    assert!(text.contains("{\"port\": 8080}"), "short inline JSON kept: {text}");
+    assert!(!text.contains("fenced-dump-marker"), "fenced dump stripped: {text}");
+    assert!(!text.contains("\"results\""), "bare dump stripped: {text}");
+}
+
+/// Harness double whose every reply is the polluted dump reply.
+struct DumpHarness;
+
+impl Harness for DumpHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply: dump_reply(),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn dm_sync_reply_is_sanitized_before_persist_and_return() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(DumpHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    // The reply handed back to the sender bot is cleaned...
+    let returned = out["reply"].as_str().unwrap();
+    assert_cleaned(returned);
+    // ...and the DM row persisted via resolve_bot_dm carries the
+    // exact same cleaned text.
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].status.as_str(), "replied");
+    assert_eq!(dms[0].reply.as_deref(), Some(returned));
+}
+
+#[tokio::test]
+async fn dm_async_reply_is_sanitized_before_persist() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(DumpHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+                "async": true,
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    let dm_id = out["dm_id"].as_str().unwrap().to_string();
+
+    // The background reply lands in the DM thread already cleaned
+    // (async shares the `run_prepared_dm` chokepoint with sync).
+    let mut persisted: Option<String> = None;
+    for _ in 0..50 {
+        let dms = state.storage.list_bot_dms(&gid);
+        if let Some(dm) = dms.iter().find(|d| d.id == dm_id) {
+            if dm.status.as_str() == "replied" {
+                persisted = dm.reply.clone();
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let persisted = persisted.expect("async DM must land as replied");
+    assert_cleaned(&persisted);
+}
+
+#[tokio::test]
+async fn message_bot_reply_is_sanitized_before_persist_and_return() {
+    let state = test_state(Arc::new(DumpHarness));
+    let bot = state.storage.create_bot(new_bot("Solo")).unwrap();
+    let Json(resp) = message_bot(
+        State(state.clone()),
+        Path(bot.id.clone()),
+        body(&[("text", json!("tra cứu giúp em"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    // The reply returned to the client is cleaned...
+    let returned = resp["reply"].as_str().unwrap();
+    assert_cleaned(returned);
+    // ...and the persisted session history carries the same text.
+    let history = state
+        .storage
+        .list_session_messages(&format!("botmsg_{}", bot.id));
+    let assistant = history
+        .iter()
+        .find(|m| m.role == "assistant")
+        .expect("assistant reply persisted");
+    assert_eq!(assistant.content, returned);
+}
+
 /// Test double for auto-compact: the compaction turn (its session id
 /// is `compact_<session>`) answers with a fixed summary; every other
 /// turn answers with a fixed reply. Records every prompt received.

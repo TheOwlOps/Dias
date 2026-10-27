@@ -802,7 +802,14 @@ impl GroupDmExecutor {
             .await;
         match turn_result {
             Ok(reply) => {
-                let visible = strip_handoff_lines(&reply);
+                // This is the single chokepoint for bot-to-bot DM
+                // replies: both `send_dm` (sync — the reply is also
+                // returned to the sender bot, which may quote it into
+                // the group) and `send_dm_async` (the reply lands in
+                // the DM thread) run through here. Strip handoff
+                // directives AND raw tool/JSON dumps before the reply
+                // is persisted via `resolve_bot_dm` or handed back.
+                let visible = sanitize_group_text(&strip_handoff_lines(&reply));
                 let _ = self.state.storage.resolve_bot_dm(
                     &prepared.dm_id,
                     Some(&visible),

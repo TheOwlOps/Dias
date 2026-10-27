@@ -18,6 +18,7 @@ use super::super::{
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
+use crate::groups::sanitize_group_text;
 use crate::harness::types::MessageImage;
 use crate::server::TurnError;
 
@@ -410,6 +411,12 @@ pub(crate) async fn run_bot_message_turn(
         TurnError::Failed(msg) => BotTurnError::Failed(msg),
     })?;
     drop(_guard);
+    // Clean the reply (strip raw tool/JSON "research pack" dumps)
+    // BEFORE it is persisted or returned: this shared dispatch is the
+    // single chokepoint for 1:1 bot DMs on this route (and for cron
+    // turns, which reuse it), so the stored history and the reply the
+    // caller delivers always agree.
+    let reply = sanitize_group_text(&result.reply);
     // Persist the assistant reply (P1: chat history). Best-effort. A
     // turn the user stopped before it produced anything leaves no
     // phantom empty reply in the history.
@@ -417,9 +424,9 @@ pub(crate) async fn run_bot_message_turn(
     if !stopped_empty {
         state
             .storage
-            .append_session_message(session_id, "assistant", &result.reply);
+            .append_session_message(session_id, "assistant", &reply);
     }
-    Ok(result.reply)
+    Ok(reply)
 }
 
 /// Build the conversation-history block for prompt injection (sliding

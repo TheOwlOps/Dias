@@ -32,6 +32,7 @@ use super::super::{
     ApiError, JsonBody,
 };
 use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
+use crate::groups::sanitize_group_text;
 use crate::server::{TurnError, CHAT_STRATEGIES};
 
 /// The single 503 message used both by the pre-turn `is_configured()`
@@ -39,6 +40,20 @@ use crate::server::{TurnError, CHAT_STRATEGIES};
 /// brain has no LLM provider to call. Save one via
 /// `POST /api/providers/config` first.
 pub(crate) const NOT_CONFIGURED_MESSAGE: &str = "no LLM provider configured";
+
+/// Clean a 1:1 (DM) bot reply before it is persisted or shown.
+///
+/// Group replies already pass through [`sanitize_group_text`] at
+/// `persist_reply` (bot_groups.rs), but DM replies historically did
+/// not — a bot that pasted a raw tool/"research pack" JSON dump into
+/// its answer leaked the whole dump into the user's 1:1 thread. This
+/// is the single cleaning step for this route: both response paths
+/// below (plain JSON and SSE) run the reply through it BEFORE the
+/// text is persisted via `append_session_message` and before it is
+/// emitted to the client, so live view and history agree.
+pub(crate) fn clean_dm_reply(reply: &str) -> String {
+    sanitize_group_text(reply)
+}
 
 /// Personality rule appended to every bot turn (1:1 and groups).
 ///
@@ -397,18 +412,21 @@ pub async fn chat(
             }
         })?;
         drop(guard);
+        // Clean the reply (strip raw tool/JSON dumps) BEFORE it is
+        // persisted or returned, so history and the client agree.
+        let reply = clean_dm_reply(&result.reply);
         // Persist the assistant reply so the next turn (and the session
         // history endpoints) can see it. Best-effort.
         state
             .storage
-            .append_session_message(&session_id, "assistant", &result.reply);
+            .append_session_message(&session_id, "assistant", &reply);
         let used_strategy = if result.strategy.is_empty() {
             strategy
         } else {
             result.strategy
         };
         Ok(Json(json!({
-            "reply": result.reply,
+            "reply": reply,
             "session_id": session_id,
             "strategy": used_strategy,
             "errors": result.errors,
@@ -570,11 +588,15 @@ impl Stream for ChatSseStream {
                                 // anything leaves no phantom empty reply.
                                 let stopped_empty = r.errors.contains_key("cancelled")
                                     && r.reply.trim().is_empty();
+                                // Clean the reply (strip raw tool/JSON
+                                // dumps) BEFORE persisting or emitting
+                                // it, so history and live view agree.
+                                let reply = clean_dm_reply(&r.reply);
                                 if !stopped_empty {
                                     this.storage.append_session_message(
                                         &this.session_id,
                                         "assistant",
-                                        &r.reply,
+                                        &reply,
                                     );
                                 }
                                 let used = if r.strategy.is_empty() {
@@ -584,7 +606,7 @@ impl Stream for ChatSseStream {
                                 };
                                 this.events.push_back(Ok(sse_event(
                                     "message",
-                                    &json!({ "text": r.reply }),
+                                    &json!({ "text": reply }),
                                 )));
                                 this.events.push_back(Ok(sse_event(
                                     "done",
@@ -748,6 +770,123 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         // No plan, no history: the prompt reaches the harness verbatim.
         assert_eq!(prompts[0], "chào em");
+    }
+
+    // -- DM reply cleaning (research-pack leak) ------------------------
+
+    /// A bot reply polluted with a fenced ```json dump AND a bare
+    /// JSON dump (both must go), wrapped in normal prose, plus a
+    /// short inline JSON snippet that must survive.
+    fn dump_reply() -> String {
+        let bare = format!(
+            "{{\"query\": \"nghien cuu thi truong\", \"results\": [{}]}}",
+            (0..12)
+                .map(|i| format!(
+                    "{{\"title\": \"Result {i}\", \"snippet\": \"{}\" }}",
+                    "noi dung ".repeat(6)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(bare.chars().count() >= 300);
+        format!(
+            "Mình tra được rồi.\n\n```json\n{{\"pack\": \"fenced-dump-marker\"}}\n```\n\n{bare}\n\nKết luận: chọn phương án A nhé. Cấu hình mẫu: {{\"port\": 8080}} là đủ."
+        )
+    }
+
+    fn assert_cleaned(text: &str) {
+        assert!(text.contains("Mình tra được rồi."), "prose kept: {text}");
+        assert!(text.contains("Kết luận: chọn phương án A nhé."), "conclusion kept: {text}");
+        assert!(text.contains("{\"port\": 8080}"), "short inline JSON kept: {text}");
+        assert!(!text.contains("fenced-dump-marker"), "fenced dump stripped: {text}");
+        assert!(!text.contains("\"results\""), "bare dump stripped: {text}");
+    }
+
+    /// Harness double whose every reply is the polluted dump reply.
+    struct DumpHarness;
+
+    impl crate::server::Harness for DumpHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply: dump_reply(),
+                    strategy: "react".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn clean_dm_reply_strips_dumps_but_keeps_prose_and_short_json() {
+        assert_cleaned(&clean_dm_reply(&dump_reply()));
+        // Plain conversational text passes through untouched.
+        let plain = "Chào anh! Hôm nay anh thế nào rồi?";
+        assert_eq!(clean_dm_reply(plain), plain);
+    }
+
+    #[tokio::test]
+    async fn chat_json_reply_is_cleaned_before_persist_and_return() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(DumpHarness));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("tra cứu giúp em"));
+        map.insert("session_id".to_string(), json!("dm-dump-json"));
+        let resp = chat(State(state.clone()), HeaderMap::new(), JsonBody(map))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_cleaned(body["reply"].as_str().unwrap());
+        // The persisted assistant message is the same cleaned text.
+        let history = state.storage.list_session_messages("dm-dump-json");
+        let assistant = history
+            .iter()
+            .find(|m| m.role == "assistant")
+            .expect("assistant reply persisted");
+        assert_cleaned(&assistant.content);
+        assert_eq!(assistant.content, body["reply"].as_str().unwrap());
+    }
+
+    #[tokio::test]
+    async fn chat_sse_reply_is_cleaned_before_persist_and_emit() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(DumpHarness));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("tra cứu giúp em"));
+        map.insert("session_id".to_string(), json!("dm-dump-sse"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        );
+        let resp = chat(State(state.clone()), headers, JsonBody(map))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let raw = String::from_utf8(bytes.to_vec()).unwrap();
+        // The emitted `message` event carries the cleaned text.
+        assert!(raw.contains("event: message"), "stream: {raw}");
+        assert!(raw.contains("Kết luận: chọn phương án A nhé."), "stream: {raw}");
+        assert!(!raw.contains("fenced-dump-marker"), "stream: {raw}");
+        assert!(!raw.contains("Result 0"), "stream: {raw}");
+        // And the persisted assistant message matches it.
+        let history = state.storage.list_session_messages("dm-dump-sse");
+        let assistant = history
+            .iter()
+            .find(|m| m.role == "assistant")
+            .expect("assistant reply persisted");
+        assert_cleaned(&assistant.content);
     }
 
     #[test]
