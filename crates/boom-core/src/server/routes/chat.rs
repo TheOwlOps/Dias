@@ -234,6 +234,47 @@ pub(crate) fn resolve_bot_context(
     Ok((system_prompt, tools))
 }
 
+/// Validate a client-supplied `session_id` for `/api/chat` (A2-W3-02).
+///
+/// Server-owned session namespaces must not be addressable through this
+/// route with a mismatched (or missing) bot:
+///
+/// - `botmsg_…` sessions belong to the bot-message route. They are only
+///   accepted here when `bot_id` names the exact owning bot — i.e. the
+///   session is `botmsg_<bot_id>` or a variant `botmsg_<bot_id>_…` of it
+///   (mirrors the guard in `bots.rs`). This rejects other bots' 1:1
+///   sessions (`botmsg_<other>`), group-DM sessions
+///   (`botmsg_<group_id>_<bot_id>`) and global-DM sessions
+///   (`botmsg_dm_<bot_id>`), none of which belong to `/api/chat`.
+/// - `cron_…` sessions are server-owned cron sessions, `chan_…`
+///   sessions belong to channel conversations (channel_runner), and
+///   `compact_…` / `memextract_…` are server-derived scratch sessions
+///   (misc routes). None of them are ever addressable via `/api/chat`.
+/// - Anything else (plain client session ids such as `session_…` or
+///   client-generated ids) is allowed unchanged — the desktop client
+///   uses its own ids.
+fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), ApiError> {
+    if session_id.starts_with("botmsg_") {
+        let own = bot_id.filter(|b| !b.is_empty()).is_some_and(|b| {
+            session_id == format!("botmsg_{b}")
+                || session_id.starts_with(&format!("botmsg_{b}_"))
+        });
+        if !own {
+            return Err(ApiError::bad_request(
+                "session_id must belong to this bot",
+            ));
+        }
+    } else if ["cron_", "chan_", "compact_", "memextract_"]
+        .iter()
+        .any(|prefix| session_id.starts_with(prefix))
+    {
+        return Err(ApiError::bad_request(
+            "session_id must belong to this bot",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn chat(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -271,6 +312,11 @@ pub async fn chat(
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(ApiError::bad_request("bot_id must be a string")),
     };
+    // Session isolation (A2-W3-02): reject server-owned session ids
+    // that do not belong to this bot BEFORE the session is used for
+    // anything (image save/load, history/plan injection, persistence)
+    // and before the provider-configured 503 check.
+    validate_chat_session(&session_id, bot_id.as_deref())?;
     // Vision input: images attached to this turn. New images are
     // persisted for the session; a turn without images re-attaches
     // the session's latest batch so follow-ups still see the picture.
@@ -887,6 +933,113 @@ mod tests {
             .find(|m| m.role == "assistant")
             .expect("assistant reply persisted");
         assert_cleaned(&assistant.content);
+    }
+
+    // -- session isolation (A2-W3-02) --------------------------------
+
+    fn assert_session_rejected(session_id: &str, bot_id: Option<&str>) {
+        let err = validate_chat_session(session_id, bot_id)
+            .expect_err(&format!("session {session_id:?} must be rejected"));
+        assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.message(), "session_id must belong to this bot");
+    }
+
+    #[test]
+    fn validate_chat_session_accepts_own_botmsg_session() {
+        assert!(validate_chat_session("botmsg_bot-a", Some("bot-a")).is_ok());
+    }
+
+    #[test]
+    fn validate_chat_session_accepts_own_botmsg_variant() {
+        assert!(validate_chat_session("botmsg_bot-a_x", Some("bot-a")).is_ok());
+        assert!(
+            validate_chat_session("botmsg_bot-a_resumed-2", Some("bot-a")).is_ok()
+        );
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_other_bots_session() {
+        assert_session_rejected("botmsg_bot-b", Some("bot-a"));
+        assert_session_rejected("botmsg_bot-b_x", Some("bot-a"));
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_group_dm_session() {
+        // Group-DM sessions are `botmsg_<group_id>_<bot_id>` — even when
+        // the trailing bot is the requesting bot, they are not this
+        // bot's 1:1 session and do not belong to /api/chat.
+        assert_session_rejected("botmsg_group-1_bot-a", Some("bot-a"));
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_global_dm_session() {
+        assert_session_rejected("botmsg_dm_bot-a", Some("bot-a"));
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_cron_session() {
+        assert_session_rejected("cron_job-1", Some("bot-a"));
+        assert_session_rejected("cron_job-1", None);
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_channel_session() {
+        // Channel conversations (`chan_<channel>_<chat_id>`) are driven
+        // by channel_runner, never by /api/chat.
+        assert_session_rejected("chan_zalo_12345", Some("bot-a"));
+        assert_session_rejected("chan_zalo_12345", None);
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_derived_scratch_sessions() {
+        // Server-derived scratch sessions (compaction / memory
+        // extraction sub-turns) are not client-addressable.
+        assert_session_rejected("compact_session_123", Some("bot-a"));
+        assert_session_rejected("memextract_botmsg_bot-a", Some("bot-a"));
+    }
+
+    #[test]
+    fn validate_chat_session_rejects_botmsg_without_bot_id() {
+        assert_session_rejected("botmsg_bot-a", None);
+        assert_session_rejected("botmsg_bot-a", Some(""));
+    }
+
+    #[test]
+    fn validate_chat_session_accepts_plain_session_ids() {
+        assert!(validate_chat_session("session_123", Some("bot-a")).is_ok());
+        assert!(validate_chat_session("session_123", None).is_ok());
+        assert!(validate_chat_session("client-generated-id", None).is_ok());
+    }
+
+    /// Harness double with NO provider configured: if the session
+    /// guard did not fire first, `chat()` would answer 503 instead
+    /// of the expected 400.
+    struct UnconfiguredHarness;
+
+    impl crate::server::Harness for UnconfiguredHarness {
+        fn is_configured(&self) -> bool {
+            false
+        }
+        fn run_turn(
+            &self,
+            _req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            Box::pin(async move { Err(TurnError::NotConfigured) })
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_rejects_foreign_botmsg_session_with_400_before_503() {
+        let state = test_state(Arc::new(UnconfiguredHarness));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("hi"));
+        map.insert("bot_id".to_string(), json!("bot-a"));
+        map.insert("session_id".to_string(), json!("botmsg_bot-b"));
+        let err = chat(State(state), HeaderMap::new(), JsonBody(map))
+            .await
+            .expect_err("foreign botmsg session must be rejected");
+        assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.message(), "session_id must belong to this bot");
     }
 
     #[test]
