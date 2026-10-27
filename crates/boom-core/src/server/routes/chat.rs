@@ -33,6 +33,7 @@ use super::super::{
 };
 use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
 use crate::groups::sanitize_group_text;
+use crate::tools::retrieval::{RetrievalCollector, RETRIEVAL_CONTEXT};
 use crate::server::{TurnError, CHAT_STRATEGIES};
 
 /// The single 503 message used both by the pre-turn `is_configured()`
@@ -424,14 +425,24 @@ pub async fn chat(
         let stream = ChatSseStream::new(state, guard, req, session_id, strategy, factory_ctx);
         Ok(Sse::new(stream).into_response())
     } else {
+        // Per-turn retrieval collector: installed ONLY by this route
+        // (group/channel turns never set one, so their tools record
+        // nothing and their responses stay unchanged). The web tools
+        // record into it as they execute; the snapshot becomes the
+        // response's `sources` / `retrieval` fields below.
+        let retrieval = RetrievalCollector::new();
         let run = state.harness.run_turn(req);
         let result = crate::harness::cancel::scope_turn(
             &format!("chat:{session_id}"),
             async {
-                match &factory_ctx {
-                    Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx.clone(), run).await,
-                    None => run.await,
-                }
+                RETRIEVAL_CONTEXT
+                    .scope(retrieval.clone(), async {
+                        match &factory_ctx {
+                            Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx.clone(), run).await,
+                            None => run.await,
+                        }
+                    })
+                    .await
             },
         )
         .await;
@@ -462,11 +473,14 @@ pub async fn chat(
         } else {
             result.strategy
         };
+        let retrieval = retrieval.snapshot();
         Ok(Json(json!({
             "reply": reply,
             "session_id": session_id,
             "strategy": used_strategy,
             "errors": result.errors,
+            "sources": retrieval.sources_json(),
+            "retrieval": retrieval.retrieval_json(),
         }))
         .into_response())
     }
@@ -497,6 +511,9 @@ struct ChatSseStream {
     /// Session store for persisting the assistant reply once the turn
     /// completes (the JSON path appends it in the handler instead).
     storage: std::sync::Arc<dyn crate::server::state::Storage>,
+    /// This turn's retrieval collector (scoped around the turn future
+    /// in `new`); snapshotted into the terminal `done` event.
+    retrieval: std::sync::Arc<RetrievalCollector>,
 }
 
 /// Serialize one turn phase as an SSE `status` event payload.
@@ -544,6 +561,12 @@ impl ChatSseStream {
         let (cancel_signal, cancel_created) = crate::harness::cancel::register(&cancel_key);
         let turn = Box::pin(crate::harness::cancel::TURN_CANCEL.scope(cancel_signal.clone(), turn))
             as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
+        // Retrieval collector, scoped the same way: the web tools
+        // record into it while the turn runs, and the terminal `done`
+        // event carries its snapshot.
+        let retrieval = RetrievalCollector::new();
+        let turn = Box::pin(RETRIEVAL_CONTEXT.scope(retrieval.clone(), turn))
+            as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
         Self {
             cancel_key,
             cancel_signal,
@@ -557,6 +580,7 @@ impl ChatSseStream {
             session_id,
             strategy,
             storage,
+            retrieval,
         }
     }
 
@@ -645,9 +669,10 @@ impl Stream for ChatSseStream {
                                     "message",
                                     &json!({ "text": reply }),
                                 )));
+                                let retrieval = this.retrieval.snapshot();
                                 this.events.push_back(Ok(sse_event(
                                     "done",
-                                    &json!({ "session_id": this.session_id, "strategy": used, "errors": r.errors }),
+                                    &json!({ "session_id": this.session_id, "strategy": used, "errors": r.errors, "sources": retrieval.sources_json(), "retrieval": retrieval.retrieval_json() }),
                                 )));
                             }
                             Err(e) => {
@@ -808,6 +833,137 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         // No plan, no history: the prompt reaches the harness verbatim.
         assert_eq!(prompts[0], "chào em");
+    }
+
+    // -- retrieval sources / counts on turn responses ----------------
+
+    /// Harness double that performs a STUB `web_search` execution
+    /// inside the turn: it feeds a canned search-result value through
+    /// the exact recording helper `WebSearch::execute` calls on every
+    /// Ok return, so the route's retrieval plumbing (collector scope,
+    /// dedupe, response fields) is exercised end to end without the
+    /// network. The canned result repeats one URL on purpose — the
+    /// response must dedupe it, first title wins.
+    struct StubSearchHarness;
+
+    impl crate::server::Harness for StubSearchHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            Box::pin(async move {
+                crate::tools::retrieval::record_search_result(&json!({
+                    "query": "stub query",
+                    "results": [
+                        { "title": "Hit A", "url": "https://a.example/" },
+                        { "title": "Hit A duplicate", "url": "https://a.example/" },
+                        { "title": "Hit B", "url": "https://b.example/2" },
+                    ],
+                    "count": 3,
+                }));
+                Ok(TurnResult {
+                    reply: "đã tra cứu".to_string(),
+                    strategy: "react".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    fn expected_stub_sources() -> Value {
+        json!([
+            { "title": "Hit A", "url": "https://a.example/" },
+            { "title": "Hit B", "url": "https://b.example/2" },
+        ])
+    }
+
+    #[tokio::test]
+    async fn chat_json_response_carries_sources_and_retrieval_counts() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(StubSearchHarness));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("tra cứu giúp em"));
+        map.insert("session_id".to_string(), json!("chat-sources-json"));
+        let resp = chat(State(state), HeaderMap::new(), JsonBody(map))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        // One stub search execution: searched=1, no fetches; the
+        // duplicate URL is deduped (first-seen title/order kept).
+        assert_eq!(body["sources"], expected_stub_sources(), "body: {body}");
+        assert_eq!(
+            body["retrieval"],
+            json!({ "searched": 1, "fetched": 0 }),
+            "body: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_json_response_without_tools_has_empty_sources_and_zero_counts() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("chào em"));
+        map.insert("session_id".to_string(), json!("chat-sources-none"));
+        let resp = chat(State(state), HeaderMap::new(), JsonBody(map))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        // A no-retrieval turn still carries both fields, empty/zero —
+        // never absent, never parsed out of the reply text.
+        assert_eq!(body["sources"], json!([]), "body: {body}");
+        assert_eq!(
+            body["retrieval"],
+            json!({ "searched": 0, "fetched": 0 }),
+            "body: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_sse_done_event_carries_sources_and_retrieval_counts() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(StubSearchHarness));
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!("tra cứu giúp em"));
+        map.insert("session_id".to_string(), json!("chat-sources-sse"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        );
+        let resp = chat(State(state), headers, JsonBody(map)).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let raw = String::from_utf8(bytes.to_vec()).unwrap();
+        // The terminal `done` event carries both fields, same values
+        // as the JSON path.
+        let done_tail = raw
+            .split("event: done")
+            .nth(1)
+            .unwrap_or_else(|| panic!("stream has no done event: {raw}"));
+        let data_line = done_tail
+            .lines()
+            .find(|l| l.starts_with("data: "))
+            .expect("done event has a data line");
+        let payload: Value =
+            serde_json::from_str(data_line.strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(payload["sources"], expected_stub_sources(), "done: {payload}");
+        assert_eq!(
+            payload["retrieval"],
+            json!({ "searched": 1, "fetched": 0 }),
+            "done: {payload}"
+        );
     }
 
     // -- DM reply cleaning (research-pack leak) ------------------------

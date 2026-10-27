@@ -36,6 +36,7 @@ pub mod knowledge;
 pub mod memory;
 pub mod plan;
 pub mod research;
+pub mod retrieval;
 pub mod scrape;
 pub mod session_search;
 pub mod speech;

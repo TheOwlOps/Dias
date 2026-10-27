@@ -487,6 +487,19 @@ impl Tool for DeepResearch {
 
         // 6. Pack.
         let report = render_pack(&question, &sub_queries, &sources, &notes);
+        // Record what this execution actually did into the turn's
+        // retrieval collector (no-op outside a chat turn): the
+        // sub-queries searched (gap round included — `sub_queries`
+        // was extended above) and the sources read/digested. This
+        // tool calls `search_all`/`fetch_page_text` directly, never
+        // `WebSearch`/`WebFetch::execute`, so nothing double-counts.
+        super::retrieval::record_research(
+            sub_queries.len(),
+            &sources
+                .iter()
+                .map(|s| (s.title.clone(), s.url.clone()))
+                .collect::<Vec<_>>(),
+        );
         Ok(json!({
             "question": question,
             "depth": if deep { "deep" } else { "standard" },

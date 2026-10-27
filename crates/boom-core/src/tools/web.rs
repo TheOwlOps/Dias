@@ -1118,6 +1118,7 @@ impl Tool for WebSearch {
         if let Ok(mut cache) = SEARCH_CACHE.lock() {
             if let Some(cached) = cache.get(&cache_key) {
                 if let Ok(v) = serde_json::from_str::<Value>(&cached) {
+                    super::retrieval::record_search_result(&v);
                     return Ok(v);
                 }
             }
@@ -1175,6 +1176,7 @@ impl Tool for WebSearch {
                 out["failures"] = serde_json::json!(failures);
                 out["degraded"] = serde_json::json!(true);
             }
+            super::retrieval::record_search_result(&out);
             return Ok(out);
         }
 
@@ -1263,6 +1265,7 @@ impl Tool for WebSearch {
                 cache.put(cache_key, out.to_string());
             }
         }
+        super::retrieval::record_search_result(&out);
         Ok(out)
     }
 }
@@ -1597,6 +1600,7 @@ impl Tool for WebFetch {
             for key in [&browser_key, &cache_key] {
                 if let Some(cached) = cache.get(key) {
                     if let Ok(v) = serde_json::from_str::<Value>(&cached) {
+                        super::retrieval::record_fetch_result(&v);
                         return Ok(v);
                     }
                 }
@@ -1640,6 +1644,7 @@ impl Tool for WebFetch {
                             cache.put(browser_key, out.to_string());
                         }
                     }
+                    super::retrieval::record_fetch_result(&out);
                     return Ok(out);
                 }
                 WalledPlan::PlainFallbackFailed(err) => {
@@ -1674,6 +1679,7 @@ impl Tool for WebFetch {
                 cache.put(cache_key, out.to_string());
             }
         }
+        super::retrieval::record_fetch_result(&out);
         Ok(out)
     }
 }

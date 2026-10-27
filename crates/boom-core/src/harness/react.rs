@@ -1598,6 +1598,7 @@ struct CapturedContexts {
     research: Option<Arc<crate::tools::research::ResearchLlmFactory>>,
     bot_factory: Option<crate::groups::bot_factory::BotFactoryContext>,
     dm: Option<crate::groups::dm::DmContext>,
+    retrieval: Option<Arc<crate::tools::retrieval::RetrievalCollector>>,
 }
 
 impl CapturedContexts {
@@ -1617,6 +1618,9 @@ impl CapturedContexts {
                 .try_with(|c| c.clone())
                 .ok(),
             dm: crate::groups::dm::DM_CONTEXT.try_with(|c| c.clone()).ok(),
+            retrieval: crate::tools::retrieval::RETRIEVAL_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
         }
     }
 
@@ -1643,6 +1647,11 @@ impl CapturedContexts {
         }
         if let Some(ctx) = self.dm {
             boxed = Box::pin(crate::groups::dm::DM_CONTEXT.scope(ctx, boxed));
+        }
+        if let Some(collector) = self.retrieval {
+            boxed = Box::pin(
+                crate::tools::retrieval::RETRIEVAL_CONTEXT.scope(collector, boxed),
+            );
         }
         boxed.await
     }
