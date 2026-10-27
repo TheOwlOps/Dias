@@ -6,6 +6,7 @@
  */
 import { Ban, CheckCircle2, Circle, ListChecks, Loader2 } from "lucide-react";
 import type { PlanStep } from "../lib/types";
+import { planProgress } from "../lib/planState";
 import { useLanguage } from "../lib/language";
 
 /**
@@ -14,10 +15,11 @@ import { useLanguage } from "../lib/language";
  * `blocked` comes from the backend plan tool — see
  * crates/boom-core/src/tools/plan.rs, where the step status enum is
  * `pending | in_progress | blocked | done`. The frontend `PlanStep`
- * union in lib/types.ts has not been widened to include "blocked" yet,
- * so it is recognised here by string comparison: this compiles against
- * the current union and already renders correctly for runtime data
- * (and once the union is widened).
+ * union in lib/types.ts includes "blocked", and every plan payload is
+ * normalized against that full union by `parsePlanSteps` in
+ * lib/planState.ts, so a blocked step renders here with its Ban icon
+ * and counts toward the header's blocked label — the raw status
+ * string itself is never shown to the user.
  */
 function stepIcon(status: PlanStep["status"]) {
   if (status === "done") return <CheckCircle2 size={13} />;
@@ -41,9 +43,10 @@ export function PlanCard({
 }) {
   const { t } = useLanguage();
   if (steps.length === 0) return null;
-  const done = steps.filter((s) => s.status === "done").length;
-  const blocked = steps.filter((s) => s.status === "blocked").length;
-  const baseProgress = t("chat.planProgress", { done, total: steps.length });
+  // The counter is derived from the step statuses themselves (never a
+  // stored counter), so it always matches the checklist being shown.
+  const { done, blocked, total } = planProgress(steps);
+  const baseProgress = t("chat.planProgress", { done, total });
   const progress =
     blocked > 0
       ? `${baseProgress} · ${t("chat.planBlockedCount", { count: blocked })}`

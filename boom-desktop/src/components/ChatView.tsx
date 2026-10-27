@@ -2,7 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, KeyRound, Monitor, X, Square } from "lucide-react";
 import { listBots, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn } from "../lib/api";
 import { PlanCard } from "./PlanCard";
-import type { PlanStep } from "../lib/types";
+import {
+  applyLoadedPlan,
+  applyPublishedPlan,
+  beginPlanTurn,
+  initialPlanSessionState,
+  parsePlanSteps,
+  planToAttach,
+  switchPlanSession,
+  type PlanSessionState,
+} from "../lib/planState";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
 import type { Bot as BotInfo, ChatMessage, ChatRequest, Strategy, ThoughtStep } from "../lib/types";
@@ -205,8 +214,27 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const [liveThought, setLiveThought] = useState("");
   // The session's current agent plan (update_plan): shown pinned
   // above the composer and attached to the reply that produced it.
-  const [sessionPlan, setSessionPlan] = useState<PlanStep[] | null>(null);
-  const planRef = useRef<PlanStep[] | null>(null);
+  // All transitions go through the pure state machine in
+  // lib/planState.ts: a new plan replaces the old one, a session
+  // switch clears the old session's plan synchronously, and only a
+  // plan published during the current turn is attached to its reply
+  // (the previous ad-hoc ref was never reset, so stale plans — blocked
+  // steps included — stacked onto every later reply and session).
+  const [planState, setPlanState] = useState<PlanSessionState>(
+    initialPlanSessionState,
+  );
+  const planStateRef = useRef(planState);
+  // Synchronous dispatch: the ref is updated immediately (the SSE
+  // handler and the turn-end attachment read it within the same turn),
+  // the state twin drives the pinned card's render.
+  const dispatchPlan = useCallback(
+    (fn: (s: PlanSessionState) => PlanSessionState) => {
+      planStateRef.current = fn(planStateRef.current);
+      setPlanState(planStateRef.current);
+    },
+    [],
+  );
+  const sessionPlan = planState.steps;
   // Images staged in the composer (vision input), as data URLs.
   const [attachments, setAttachments] = useState<
     { id: string; name: string; mime: string; dataUrl: string }[]
@@ -258,13 +286,17 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // namespaced per bot (`botmsg_<bot_id>`), so this only ever loads the
   // current bot's own history.
   useEffect(() => {
+    // Session switch: drop the previous session's plan synchronously
+    // (before any fetch resolves), so its card — blocked steps
+    // included — never renders in the new session. A failed plan
+    // fetch afterwards simply leaves the bar hidden.
+    dispatchPlan((s) => switchPlanSession(s, sessionIdForBot || null));
     if (!sessionIdForBot) return;
     let cancelled = false;
     getSessionPlan(sessionIdForBot)
       .then((plan) => {
         if (cancelled) return;
-        planRef.current = plan;
-        setSessionPlan(plan);
+        dispatchPlan((s) => applyLoadedPlan(s, sessionIdForBot, plan));
       })
       .catch(() => {
         // No plan endpoint / no plan: the bar simply stays hidden.
@@ -287,7 +319,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     return () => {
       cancelled = true;
     };
-  }, [sessionIdForBot]);
+  }, [sessionIdForBot, dispatchPlan]);
 
   // Reset to the default session when switching bots.
   useEffect(() => {
@@ -574,7 +606,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           );
           pushSys(`${t("slash.helpTitle")}\n${lines.join("\n")}`);
         } else if (cmd.name === "new") {
-          // Fresh session variant for this bot.
+          // Fresh session variant for this bot: its plan card starts
+          // empty too (the sessionIdForBot effect also clears on the
+          // suffix change, this covers the render in between).
+          dispatchPlan((s) => switchPlanSession(s, null));
           setSessionSuffix(String(Date.now()));
           setMessages([sysMsg(t("slash.newDone"))]);
         } else if (cmd.name === "clear") {
@@ -678,6 +713,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         }
       } catch { /* fall through — backend will report the real error */ }
       setSending(true);
+      // New turn: only a plan published during THIS turn may be
+      // attached to its reply (see planToAttach at turn end).
+      dispatchPlan(beginPlanTurn);
       streamingId.current = null;
       // Create the empty assistant message immediately so its avatar is
       // visible — spinning gently with eyes on the (soon to stream) text.
@@ -722,12 +760,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         }
         if (st.phase === "plan" && st.detail) {
           // The bot published/updated its step plan (update_plan).
+          // The shared parser normalizes statuses against the full
+          // PlanStep union ("blocked" included); the new plan REPLACES
+          // the previous one wholesale — no stacking, no merging.
           try {
-            const parsed = JSON.parse(st.detail) as PlanStep[];
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              planRef.current = parsed;
-              setSessionPlan(parsed);
-            }
+            const parsed = parsePlanSteps(JSON.parse(st.detail));
+            if (parsed) dispatchPlan((s) => applyPublishedPlan(s, parsed));
           } catch {
             // Malformed plan payload: ignore, the card stays as-is.
           }
@@ -843,7 +881,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === sid
-                  ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart, plan: planRef.current ?? undefined }
+                  ? { ...m, text: res.reply, thoughts: steps, turnMs: Date.now() - turnStart, plan: planToAttach(planStateRef.current) }
                   : m,
               ),
             );
@@ -859,7 +897,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               ts: Date.now(),
               thoughts: steps,
               turnMs: Date.now() - turnStart,
-              plan: planRef.current ?? undefined,
+              plan: planToAttach(planStateRef.current),
             };
             setMessages((prev) => [...prev, reply]);
             setTypingId(reply.id); // start the block-reveal animation
@@ -911,7 +949,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         setLiveSteps([]);
       }
     },
-    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t]
+    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan]
   );
 
   const retryLast = useCallback(() => {

@@ -11,6 +11,7 @@ import type {
   Bot, BotDraft, BotTemplate, ChannelState, ChannelStatus, ChatReply, ChatRequest, ChatStatus, Health,
   McpServerConfig, McpServerStatus, Session,
 } from './types';
+import { parseSessionPlanResponse } from './planState';
 
 export const API_BASE: string = import.meta.env.VITE_API_BASE ?? 'http://localhost:18080';
 /** Default per-request timeout: fail fast when the backend is not reachable. */
@@ -495,20 +496,10 @@ export function saveCombos(combos: import("./types").ComboDef[]): Promise<void> 
 }
 
 export function getSessionPlan(sessionId: string): Promise<import("./types").PlanStep[] | null> {
-  return getJson(`/api/plans/${encodeURIComponent(sessionId)}`, (v) => {
-    if (!isRecord(v) || !isRecord(v.plan) || !Array.isArray(v.plan.steps)) return null;
-    const steps = v.plan.steps
-      .filter(isRecord)
-      .map((s) => ({
-        text: typeof s.text === "string" ? s.text : "",
-        status: (s.status === "in_progress" || s.status === "done" ? s.status : "pending") as
-          | "pending"
-          | "in_progress"
-          | "done",
-      }))
-      .filter((s) => s.text.length > 0);
-    return steps.length > 0 ? steps : null;
-  });
+  // The shared parser keeps every status in the PlanStep union —
+  // the previous inline mapper whitelisted only in_progress/done and
+  // silently rewrote "blocked" steps to "pending" on restore.
+  return getJson(`/api/plans/${encodeURIComponent(sessionId)}`, parseSessionPlanResponse);
 }
 
 /** Load persisted history for a session (e.g. `botmsg_<bot_id>`). */
