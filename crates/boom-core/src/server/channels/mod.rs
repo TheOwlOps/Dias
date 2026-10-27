@@ -1263,3 +1263,4 @@ impl ChannelRegistry for FileChannelRegistry {
 
 #[cfg(test)]
 mod tests;
+pub mod model;
