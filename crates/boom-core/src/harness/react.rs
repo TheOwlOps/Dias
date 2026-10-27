@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use serde_json::Value;
 use tokio::task::JoinSet;
 
@@ -605,7 +606,13 @@ impl ReActLoop {
             // gathered. Only when that fails do we fall back to the
             // old dump-and-flag-error behaviour.
             let mut synthesized = false;
-            if !trace.is_empty() {
+            let mut synthesis_cancelled = false;
+            // Stop pressed before synthesis (e.g. during the final
+            // tool batch): do not start a brand-new provider call —
+            // return the cancelled outcome like a main-loop stop.
+            if crate::harness::cancel::is_cancelled() {
+                synthesis_cancelled = true;
+            } else if !trace.is_empty() {
                 // Plan gate, synthesis edition: the model is out of
                 // tool turns, so "keep working" is off the table —
                 // surface the open steps BEFORE the synthesis
@@ -619,24 +626,43 @@ impl ReActLoop {
                     }
                 }
                 self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
-                if let Ok(resp) = self
-                    .shared
-                    .llm
-                    .stream_with_tools(
+                // Race the synthesis call against Stop exactly like
+                // the main-loop call, and record its usage in the
+                // ledger exactly like the main loop does — synthesis
+                // spend must not be invisible to cost recording.
+                match crate::harness::cancel::await_cancellable(
+                    self.shared.llm.stream_with_tools(
                         &self.messages,
                         &[],
                         self.shared.config.progress.as_ref(),
-                    )
-                    .await
+                    ),
+                )
+                .await
                 {
-                    let text = resp.content.trim().to_string();
-                    if !text.is_empty() {
-                        final_text = text;
-                        synthesized = true;
+                    Some(Ok(resp)) => {
+                        if let Some(usage) = &resp.usage {
+                            self.ledger.record(usage.input_tokens, usage.output_tokens);
+                        }
+                        let text = resp.content.trim().to_string();
+                        if !text.is_empty() {
+                            final_text = text;
+                            synthesized = true;
+                        }
+                    }
+                    Some(Err(_)) => {}
+                    None => {
+                        synthesis_cancelled = true;
                     }
                 }
             }
-            if !synthesized {
+            if synthesis_cancelled {
+                // Cancelled outcome, mirroring a main-loop stop:
+                // no error, no synthesized answer — the trace's
+                // last observation stands as the answer.
+                stop_reason = "cancelled".to_string();
+                final_text =
+                    trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+            } else if !synthesized {
                 error = Some(format!("Reached max_turns={max_turns} without a final answer."));
                 final_text =
                     trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
@@ -688,9 +714,52 @@ impl ReActLoop {
     }
 }
 
+/// Render a caught panic payload as readable text: `&str` / `String`
+/// payloads keep their message, anything else gets a generic note.
+fn panic_payload_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// Execute one parsed call with panic isolation: a panicking tool —
+/// or a panic inside the intercepted `spawn_subagent` / `run_council`
+/// paths, which flow through here — becomes an error observation for
+/// THAT call, honouring the contract in `harness/types.rs` ("No
+/// panics cross a harness boundary"). This is the single choke point
+/// for the sequential path, the parallel path (each spawned task),
+/// and `run_single_tool`, so wrapping here covers all of them.
+async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
+    let call = ToolCall {
+        id: parsed.id.clone(),
+        name: parsed.name.clone(),
+        arguments: parsed.arguments.clone(),
+        thought_signature: parsed.thought_signature.clone(),
+    };
+    let name = parsed.name.clone();
+    match std::panic::AssertUnwindSafe(execute_one_inner(shared, parsed))
+        .catch_unwind()
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(payload) => (
+            call,
+            format!(
+                "Error: tool '{name}' panicked: {}",
+                panic_payload_text(payload)
+            ),
+            true,
+        ),
+    }
+}
+
 /// Execute one parsed call: malformed-args and unknown-tool cases never reach
 /// a tool; the policy verdict maps to the Python `_refusal` error strings.
-async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
+async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
     let call = ToolCall {
         id: parsed.id.clone(),
         name: parsed.name.clone(),
@@ -1704,6 +1773,27 @@ async fn execute_calls(
     if !shared.config.parallel_tools || parsed_calls.len() < 2 {
         let mut out = Vec::with_capacity(parsed_calls.len());
         for pc in parsed_calls {
+            // Stop pressed mid-batch: do not START any further
+            // (side-effecting) calls. The remaining calls still get
+            // a cancelled error observation each, in original order,
+            // so transcript pairing (a tool message for every call)
+            // holds.
+            if crate::harness::cancel::is_cancelled() {
+                out.push((
+                    ToolCall {
+                        id: pc.id.clone(),
+                        name: pc.name.clone(),
+                        arguments: pc.arguments.clone(),
+                        thought_signature: pc.thought_signature.clone(),
+                    },
+                    format!(
+                        "Error: tool '{}' was not executed because the turn was cancelled",
+                        pc.name
+                    ),
+                    true,
+                ));
+                continue;
+            }
             out.push(execute_one(shared, pc).await);
         }
         return out;
@@ -1719,38 +1809,77 @@ async fn execute_calls(
     // background subagents already get.
     let caps = CapturedContexts::capture();
     let mut set: JoinSet<(usize, (ToolCall, String, bool))> = JoinSet::new();
+    // Map each spawned task's tokio Id back to its call index, so a
+    // task that fails to join (panic outside `execute_one`'s own
+    // catch, abort) still lands in ITS OWN slot — a bare `JoinError`
+    // carries no index, and guessing the first empty slot writes the
+    // error under the wrong call and leaves the real slot empty.
+    let mut task_index: std::collections::HashMap<tokio::task::Id, usize> =
+        std::collections::HashMap::new();
     for (i, pc) in parsed_calls.iter().enumerate() {
         let shared = shared.clone();
         let pc = pc.clone();
         let caps = caps.clone();
-        set.spawn(async move {
+        let handle = set.spawn(async move {
             let outcome = caps
                 .scope_around(async move { execute_one(&shared, &pc).await })
                 .await;
             (i, outcome)
         });
+        task_index.insert(handle.id(), i);
     }
     let mut ordered: Vec<Option<(ToolCall, String, bool)>> =
         (0..parsed_calls.len()).map(|_| None).collect();
-    while let Some(joined) = set.join_next().await {
+    while let Some(joined) = set.join_next_with_id().await {
         match joined {
-            Ok((i, outcome)) => ordered[i] = Some(outcome),
+            Ok((_id, (i, outcome))) => {
+                if i < ordered.len() {
+                    ordered[i] = Some(outcome);
+                }
+            }
             Err(e) => {
-                // A task that failed to join at all (panic/cancel) still
-                // yields an error observation in its original slot.
-                let idx = ordered.iter().position(|o| o.is_none()).unwrap_or(0);
-                let pc = &parsed_calls[idx.min(parsed_calls.len().saturating_sub(1))];
-                ordered[idx] = Some((
-                    ToolCall { id: pc.id.clone(), name: pc.name.clone(), arguments: pc.arguments.clone(), thought_signature: pc.thought_signature.clone() },
-                    format!("Error: tool task failed to complete: {e}"),
-                    true,
-                ));
+                // A JoinError becomes that call's error observation,
+                // in that call's own slot (resolved via the task Id).
+                if let Some(idx) = task_index.remove(&e.id()) {
+                    if idx < ordered.len() && ordered[idx].is_none() {
+                        let pc = &parsed_calls[idx];
+                        ordered[idx] = Some((
+                            ToolCall {
+                                id: pc.id.clone(),
+                                name: pc.name.clone(),
+                                arguments: pc.arguments.clone(),
+                                thought_signature: pc.thought_signature.clone(),
+                            },
+                            format!("Error: tool task failed to complete: {e}"),
+                            true,
+                        ));
+                    }
+                }
             }
         }
     }
+    // Every slot is filled by construction (success outcomes carry
+    // their index, `execute_one` converts panics to observations,
+    // and JoinErrors are mapped back via the task Id). The fallback
+    // is belt-and-braces only: an error observation, never a panic.
     ordered
         .into_iter()
-        .map(|o| o.expect("every spawned tool call fills its slot"))
+        .enumerate()
+        .map(|(i, o)| {
+            o.unwrap_or_else(|| {
+                let pc = &parsed_calls[i];
+                (
+                    ToolCall {
+                        id: pc.id.clone(),
+                        name: pc.name.clone(),
+                        arguments: pc.arguments.clone(),
+                        thought_signature: pc.thought_signature.clone(),
+                    },
+                    "Error: tool task failed to complete".to_string(),
+                    true,
+                )
+            })
+        })
         .collect()
 }
 

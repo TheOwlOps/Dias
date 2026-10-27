@@ -147,6 +147,33 @@ pub fn request_cancel(key: &str) -> bool {
     }
 }
 
+/// RAII cleanup for a [`scope_turn`] registration: calls [`finish`]
+/// on drop, so the registry entry is removed on EVERY exit path —
+/// normal completion, a panic unwinding through the turn, and the
+/// turn future being dropped mid-await (client disconnect). Without
+/// this, a leaked entry (possibly already cancelled by Stop) would
+/// be handed to every later turn for the key with `created=false`
+/// and never cleaned up, making those turns self-cancel instantly
+/// until restart. Mirrors the hand-rolled `Drop for ChatSseStream`
+/// in `server/routes/chat.rs`.
+///
+/// The `created=false` borrowing case must NOT delete anything on
+/// drop: that registration belongs to another (still running) turn,
+/// and `finish`'s `Arc::ptr_eq` check is a second line of defence.
+struct FinishOnDrop {
+    key: String,
+    signal: Arc<CancelSignal>,
+    created: bool,
+}
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        if self.created {
+            finish(&self.key, &self.signal);
+        }
+    }
+}
+
 /// Run `fut` as the cancellable turn for `key`: installs the turn's
 /// signal in the task-local and registers it for
 /// `POST /api/turns/cancel`. When an outer turn scope is already
@@ -160,11 +187,15 @@ where
         return fut.await;
     }
     let (signal, created) = register(key);
-    let out = TURN_CANCEL.scope(signal.clone(), fut).await;
-    if created {
-        finish(key, &signal);
-    }
-    out
+    // Held across the await: dropping `scope_turn`'s future (or a
+    // panic unwinding through it) drops the guard, which removes
+    // the registration exactly like the normal path does.
+    let _guard = FinishOnDrop {
+        key: key.to_string(),
+        signal: signal.clone(),
+        created,
+    };
+    TURN_CANCEL.scope(signal, fut).await
 }
 
 #[cfg(test)]
@@ -210,6 +241,59 @@ mod tests {
         })
         .await;
         assert!(seen, "signal fired inside the scope must be visible");
+        assert!(!request_cancel(key), "registration removed after the turn");
+    }
+
+    #[tokio::test]
+    async fn scope_turn_panic_does_not_poison_registry() {
+        let key = "bot:cancel-panic-test";
+        // Stop is pressed while the turn runs, then the turn panics:
+        // the registration (with its fired signal) must still be
+        // removed during unwind.
+        let handle = tokio::spawn(scope_turn(key, async {
+            assert!(request_cancel(key), "live turn must be registered");
+            panic!("turn blew up");
+        }));
+        let joined = handle.await;
+        assert!(joined.is_err(), "the panic must surface as a join error");
+        assert!(
+            !request_cancel(key),
+            "registration must be removed on panic unwind"
+        );
+        // A fresh turn on the SAME key runs normally to completion —
+        // the leaked, already-cancelled signal must not poison it.
+        let seen_cancelled = scope_turn(key, async { is_cancelled() }).await;
+        assert!(!seen_cancelled, "fresh turn must not inherit a fired signal");
+        assert!(!request_cancel(key), "registration removed after the turn");
+    }
+
+    #[tokio::test]
+    async fn scope_turn_drop_does_not_poison_registry() {
+        let key = "bot:cancel-drop-test";
+        let handle = tokio::spawn(scope_turn(key, async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            true
+        }));
+        // Wait until the turn has registered, then press Stop on it.
+        let mut pressed = false;
+        for _ in 0..100 {
+            if request_cancel(key) {
+                pressed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(pressed, "spawned turn must register under its key");
+        // Dropping the turn future mid-await (client disconnect)
+        // must remove the registration just like completion does.
+        handle.abort();
+        let _ = handle.await;
+        assert!(
+            !request_cancel(key),
+            "registration must be removed when the turn future is dropped"
+        );
+        let seen_cancelled = scope_turn(key, async { is_cancelled() }).await;
+        assert!(!seen_cancelled, "fresh turn must not inherit a fired signal");
         assert!(!request_cancel(key), "registration removed after the turn");
     }
 

@@ -3,6 +3,7 @@ use super::policy::normalize;
 use crate::harness::types::ToolResult;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -1945,4 +1946,324 @@ async fn group_council_runs_real_bots_with_circle_review() {
             .any(|n| n.as_str().unwrap_or("").contains("Group council")),
         "report must disclose group mode, report: {obs}"
     );
+}
+
+// -- panic isolation / cancellation regressions (audit A1 H1-H3, M1-M2) --
+
+/// Tool executor that panics for `panic_tool` and answers everything
+/// else after a short delay — so in a parallel batch the panic lands
+/// while the other calls are still running (the H2 wrong-slot setup).
+struct PanicTools;
+
+#[async_trait]
+impl ToolExecutor for PanicTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        if call.name == "panic_tool" {
+            panic!("kaboom-{}", call.id);
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output: format!("ran {}", call.id),
+            is_error: false,
+        })
+    }
+}
+
+fn panic_harness(parallel: bool) -> ReActLoop {
+    let config = HarnessConfig { parallel_tools: parallel, ..HarnessConfig::default() };
+    ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp(
+                "",
+                vec![
+                    tc("c1", "read_file", json!({})),
+                    tc("c2", "panic_tool", json!({})),
+                    tc("c3", "shell_run", json!({})),
+                ],
+            ),
+            resp("recovered and done", vec![]),
+        ]),
+        Arc::new(PanicTools),
+        config,
+        vec![schema("read_file"), schema("panic_tool"), schema("shell_run")],
+    )
+}
+
+#[tokio::test]
+async fn parallel_panicking_tool_lands_in_its_own_slot() {
+    let mut h = panic_harness(true);
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success, "turn must complete despite the panic: {:?}", r.error);
+    assert_eq!(r.final_answer, "recovered and done");
+    assert_eq!(r.steps.len(), 3);
+    // Original order preserved, other calls' results intact.
+    assert_eq!(r.steps[0].action.as_ref().unwrap().id, "c1");
+    assert_eq!(r.steps[0].observation.as_deref(), Some("ran c1"));
+    assert_eq!(r.steps[2].action.as_ref().unwrap().id, "c3");
+    assert_eq!(r.steps[2].observation.as_deref(), Some("ran c3"));
+    // The panic became an error observation in the PANICKING call's
+    // own slot (c2), carrying the panic message.
+    assert_eq!(r.steps[1].action.as_ref().unwrap().id, "c2");
+    let obs = r.steps[1].observation.as_deref().unwrap();
+    assert!(obs.contains("panicked"), "obs: {obs}");
+    assert!(obs.contains("kaboom-c2"), "obs: {obs}");
+    // Transcript pairing: a tool message for every call, in order.
+    let tool_msgs: Vec<&str> = h
+        .messages()
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.tool_call_id.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(tool_msgs, vec!["c1", "c2", "c3"]);
+}
+
+#[tokio::test]
+async fn sequential_panicking_tool_becomes_error_observation() {
+    // parallel_tools=false → the sequential branch (single-call
+    // batches take the same branch regardless of the flag).
+    let mut h = panic_harness(false);
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success, "turn must complete despite the panic: {:?}", r.error);
+    assert_eq!(r.final_answer, "recovered and done");
+    assert_eq!(r.steps.len(), 3);
+    assert_eq!(r.steps[0].observation.as_deref(), Some("ran c1"));
+    let obs = r.steps[1].observation.as_deref().unwrap();
+    assert!(obs.contains("panicked"), "obs: {obs}");
+    assert!(obs.contains("kaboom-c2"), "obs: {obs}");
+    // Calls after the panicking one still ran.
+    assert_eq!(r.steps[2].observation.as_deref(), Some("ran c3"));
+}
+
+#[tokio::test]
+async fn run_single_tool_panic_becomes_error_observation() {
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![]),
+        Arc::new(PanicTools),
+        HarnessConfig::default(),
+        vec![schema("panic_tool")],
+    );
+    let step = h
+        .run_single_tool(
+            "manual",
+            ToolCall { id: "m1".into(), name: "panic_tool".into(), arguments: json!({}), thought_signature: None },
+        )
+        .await;
+    let obs = step.observation.as_deref().unwrap();
+    assert!(obs.contains("panicked"), "obs: {obs}");
+    assert!(obs.contains("kaboom-m1"), "obs: {obs}");
+}
+
+/// Tool executor that counts executions and presses Stop (cancels
+/// the current turn's signal) on its first call.
+struct CancelAfterFirstTools {
+    executed: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolExecutor for CancelAfterFirstTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        let n = self.executed.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
+            if let Some(sig) = crate::harness::cancel::current() {
+                sig.cancel();
+            }
+        }
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output: format!("ran {}", call.id),
+            is_error: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn sequential_batch_stops_starting_tools_after_cancel() {
+    let executed = Arc::new(AtomicUsize::new(0));
+    let config = HarnessConfig { parallel_tools: false, ..HarnessConfig::default() };
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![resp(
+            "",
+            vec![
+                tc("c1", "read_file", json!({})),
+                tc("c2", "shell_run", json!({})),
+                tc("c3", "read_file", json!({"path": "b.txt"})),
+            ],
+        )]),
+        Arc::new(CancelAfterFirstTools { executed: executed.clone() }),
+        config,
+        vec![schema("read_file"), schema("shell_run")],
+    );
+    let r = crate::harness::cancel::scope_turn("bot:seq-cancel-test", h.run_turn("x"))
+        .await
+        .unwrap();
+    assert_eq!(r.stop_reason, "cancelled");
+    // Only the first call actually executed…
+    assert_eq!(executed.load(Ordering::SeqCst), 1);
+    // …but every call still got an observation, in original order.
+    assert_eq!(r.steps.len(), 3);
+    assert_eq!(r.steps[0].observation.as_deref(), Some("ran c1"));
+    for step in &r.steps[1..] {
+        let obs = step.observation.as_deref().unwrap();
+        assert!(obs.contains("cancelled"), "obs: {obs}");
+    }
+    let tool_msgs: Vec<&str> = h
+        .messages()
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.tool_call_id.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(tool_msgs, vec!["c1", "c2", "c3"]);
+}
+
+// -- forced synthesis: cancellation + usage (M1) ----------------------
+
+/// Synthesis LLM that counts its no-tools (synthesis) calls.
+struct CountingSynthesisLlm {
+    script: Mutex<VecDeque<LlmResponse>>,
+    synthesis_calls: Arc<AtomicUsize>,
+    synthesis: String,
+    cancel_during_synthesis: bool,
+}
+
+#[async_trait]
+impl LlmClient for CountingSynthesisLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AgentError::Llm("script exhausted".into()))
+    }
+    async fn stream_with_tools(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        _token_tx: Option<&tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    ) -> Result<LlmResponse, AgentError> {
+        if tools.is_empty() {
+            self.synthesis_calls.fetch_add(1, Ordering::SeqCst);
+            if self.cancel_during_synthesis {
+                if let Some(sig) = crate::harness::cancel::current() {
+                    sig.cancel();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            return Ok(resp(&self.synthesis, vec![]));
+        }
+        self.complete_with_tools(messages, tools).await
+    }
+}
+
+/// Tool executor that presses Stop on every call.
+struct CancelOnExecuteTools {
+    output: String,
+}
+
+#[async_trait]
+impl ToolExecutor for CancelOnExecuteTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        if let Some(sig) = crate::harness::cancel::current() {
+            sig.cancel();
+        }
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output: self.output.clone(),
+            is_error: false,
+        })
+    }
+}
+
+fn counting_synthesis_harness(
+    cancel_during_synthesis: bool,
+    tools: Arc<dyn ToolExecutor>,
+) -> (ReActLoop, Arc<AtomicUsize>) {
+    let synthesis_calls = Arc::new(AtomicUsize::new(0));
+    let llm = Arc::new(CountingSynthesisLlm {
+        script: Mutex::new(
+            vec![resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))])].into(),
+        ),
+        synthesis_calls: synthesis_calls.clone(),
+        synthesis: "SYNTHESIZED ANSWER".to_string(),
+        cancel_during_synthesis,
+    });
+    let config = HarnessConfig { max_turns: 1, ..HarnessConfig::default() };
+    let h = ReActLoop::new(llm, tools, config, vec![schema("read_file")]);
+    (h, synthesis_calls)
+}
+
+#[tokio::test]
+async fn synthesis_not_started_when_cancelled_before_synthesis() {
+    // The (only) tool call presses Stop; max_turns=1 then exhausts,
+    // so synthesis would be next — it must never start.
+    let (mut h, synthesis_calls) = counting_synthesis_harness(
+        false,
+        Arc::new(CancelOnExecuteTools { output: "tool observation xyz".to_string() }),
+    );
+    let r = crate::harness::cancel::scope_turn("bot:synth-cancel-before", h.run_turn("x"))
+        .await
+        .unwrap();
+    assert_eq!(synthesis_calls.load(Ordering::SeqCst), 0, "synthesis must not start");
+    assert_eq!(r.stop_reason, "cancelled");
+    assert_eq!(r.final_answer, "tool observation xyz");
+    assert_ne!(r.final_answer, "SYNTHESIZED ANSWER");
+}
+
+#[tokio::test]
+async fn synthesis_cancelled_during_call_returns_cancelled_outcome() {
+    let (mut h, synthesis_calls) = counting_synthesis_harness(
+        true,
+        Arc::new(MapTools {
+            outputs: tools_map(&[("read_file", "tool observation xyz")]),
+            delay_ms: 0,
+        }),
+    );
+    let r = crate::harness::cancel::scope_turn("bot:synth-cancel-during", h.run_turn("x"))
+        .await
+        .unwrap();
+    assert_eq!(synthesis_calls.load(Ordering::SeqCst), 1, "synthesis started");
+    assert_eq!(r.stop_reason, "cancelled");
+    // The in-flight synthesis answer was dropped, not delivered.
+    assert_eq!(r.final_answer, "tool observation xyz");
+    assert_ne!(r.final_answer, "SYNTHESIZED ANSWER");
+}
+
+#[tokio::test]
+async fn synthesis_usage_is_recorded_in_ledger() {
+    let llm = Arc::new(SynthesisLlm {
+        script: Mutex::new(
+            vec![resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))])].into(),
+        ),
+        synthesis: "synthesized final answer".to_string(),
+    });
+    let config = HarnessConfig { max_turns: 1, ..HarnessConfig::default() };
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools {
+            outputs: tools_map(&[("read_file", "raw tool output")]),
+            delay_ms: 0,
+        }),
+        config,
+        vec![schema("read_file")],
+    );
+    let r = h.run_turn("x").await.unwrap();
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "max_turns");
+    assert_eq!(r.final_answer, "synthesized final answer");
+    // Each resp() carries usage 10 in / 5 out: the main-loop call AND
+    // the synthesis call must both be ledgered (10+10 / 5+5).
+    assert_eq!(r.input_tokens, 20, "synthesis usage must be recorded");
+    assert_eq!(r.output_tokens, 10, "synthesis usage must be recorded");
+    assert_eq!(h.token_ledger().input_tokens, 20);
+    assert_eq!(h.token_ledger().output_tokens, 10);
 }
