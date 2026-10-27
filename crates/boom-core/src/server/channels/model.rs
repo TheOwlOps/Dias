@@ -1355,6 +1355,86 @@ pub struct ChannelManifest {
     pub pacing: Option<PacingPolicy>,
 }
 
+impl ChannelManifest {
+    /// The builtin manifest for the Zalo Personal bridge (§8, §10.2
+    /// step 2) — the same declaration the bridge ships as
+    /// `channels/zalo-node/bridge.json`; the two are pinned equal on
+    /// capabilities by a test in `server::bridges`. Field values per
+    /// the P1 spec: BBP protocol 1, loopback HTTP on the bridge's
+    /// long-standing port 17890, per-boot token secret, QR login.
+    pub fn builtin_zalo_personal() -> Self {
+        Self {
+            manifest_version: 1,
+            id: "zalo-personal".to_string(),
+            display_name: "Zalo Personal".to_string(),
+            kind: ManifestKind::Bridge,
+            version: "0.1.0".to_string(),
+            protocol_versions: vec![1],
+            world: ChannelWorld::Personal,
+            unofficial: true,
+            runtime: ManifestRuntime {
+                kind: "sea-binary".to_string(),
+                asset: Some("zalo-node-bridge".to_string()),
+                entry: None,
+            },
+            transport: ManifestTransport {
+                transport_type: "http".to_string(),
+                bind: Some("127.0.0.1".to_string()),
+                default_port: Some(17890),
+            },
+            state_dir: "zalo_personal".to_string(),
+            config_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            secrets: vec![ManifestSecret {
+                key: "bridge_token".to_string(),
+                storage: "per-boot".to_string(),
+                required: true,
+            }],
+            capabilities: builtin_capabilities("zalo-personal")
+                .expect("zalo-personal has a builtin capability table"),
+            login_flows: vec![LoginFlow {
+                id: "qr".to_string(),
+                label_i18n: "loginFlow.qrTitle".to_string(),
+                steps: vec!["display_and_wait:qr_png".to_string()],
+            }],
+            actions: [
+                "message.send",
+                "message.delete",
+                "message.react",
+                "message.unreact",
+                "typing.start",
+                "typing.stop",
+                "conversation.get",
+                "conversation.members",
+                "user.get",
+                "history.list",
+                "account.logout",
+                "account.status",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            events: [
+                "message.created",
+                "message.deleted",
+                "reaction.added",
+                "reaction.removed",
+                "typing",
+                "receipt.delivered",
+                "receipt.read",
+                "friend.request",
+                "friend.accepted",
+                "login.state_changed",
+                "meta.heartbeat",
+                "meta.error",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            pacing: None,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // §4.3 Conversions to/from today's InboundMessage
 // ---------------------------------------------------------------------------

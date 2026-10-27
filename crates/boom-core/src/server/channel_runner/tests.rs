@@ -13,7 +13,11 @@ use serde_json::Map;
 
 use super::*;
 use crate::server::{
-    channels::FileChannelRegistry,
+    channels::{
+        adapter::{AdapterRegistry, BridgeClient},
+        model::ChannelManifest,
+        FileChannelRegistry,
+    },
     defaults::{
         EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness,
         StaticProviderRegistry,
@@ -1084,4 +1088,269 @@ async fn send_reply_legacy_path_still_sends_with_empty_adapter_registry() {
     assert!(sends[0].contains("hello legacy"), "send: {}", sends[0]);
     drop(sends);
     legacy_mock.task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// BBP bridge ingestion (P1): zalo-personal end-to-end through the
+// runner — fake BBP bridge → subscription drain → runner turn →
+// reply lands back as a `message.send` action on the bridge.
+// ---------------------------------------------------------------------------
+
+/// A fake BBP bridge (std-thread server, the adapter.rs pattern):
+/// hello, a cursor-aware drain that yields ONE `message.created`
+/// envelope (then nothing), and an actions endpoint that records
+/// every raw request and answers `ok` echoing the `action_id`.
+struct FakeBridge {
+    url: String,
+    actions: Arc<Mutex<Vec<String>>>,
+}
+
+fn fake_bridge(self_event: bool) -> FakeBridge {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake bridge");
+    let addr = listener.local_addr().expect("fake bridge addr");
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = actions.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut sock) = stream else { continue };
+            let recorded = recorded.clone();
+            std::thread::spawn(move || {
+                let mut req: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&req[..header_end]).into_owned();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req.len() < header_end + content_len {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let request_line = text.lines().next().unwrap_or("").to_string();
+                let body = if request_line.starts_with("GET /bbp/v1/hello") {
+                    serde_json::json!({
+                        "bridge_id": "zalo-personal",
+                        "bridge_version": "0.1.0",
+                        "protocol_versions": [1],
+                        "instance_id": "inst-fake",
+                        "manifest_version": 1,
+                        "login_state": "connected",
+                        "capabilities_hash": "abc123",
+                    })
+                    .to_string()
+                } else if request_line.starts_with("GET /bbp/v1/events/drain") {
+                    // Cursor-aware: the envelope is delivered once;
+                    // a drain after its event_id returns nothing.
+                    if request_line.contains("after=ev-1") {
+                        "[]".to_string()
+                    } else {
+                        let address = serde_json::json!({
+                            "channel_id": "zalo-personal",
+                            "account_id": "default",
+                            "conversation_id": "peer-1",
+                            "conversation_kind": "direct",
+                        });
+                        let author = serde_json::json!({
+                            "platform_user_id": "peer-1",
+                            "display_name": "Peer One",
+                        });
+                        serde_json::json!([{
+                            "protocol": "bbp",
+                            "version": 1,
+                            "type": "event",
+                            "event_id": "ev-1",
+                            "ts": "2026-10-28T00:00:00Z",
+                            "channel_id": "zalo-personal",
+                            "account_id": "default",
+                            "kind": "message.created",
+                            "address": address,
+                            "actor": author,
+                            "message": {
+                                "message_id": "zm-1",
+                                "address": address,
+                                "author": author,
+                                "content": [{ "type": "text", "text": "hello zalo bot" }],
+                                "ts": "2026-10-28T00:00:00Z",
+                            },
+                            "data": { "self": self_event },
+                        }])
+                        .to_string()
+                    }
+                } else if request_line.starts_with("POST /bbp/v1/actions") {
+                    recorded.lock().unwrap().push(text.clone());
+                    let payload = text.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(payload).unwrap_or(serde_json::json!({}));
+                    let action_id = parsed["action_id"].as_str().unwrap_or("").to_string();
+                    serde_json::json!({
+                        "status": "ok",
+                        "retcode": 0,
+                        "data": { "message_id": "zm-out" },
+                        "echo": action_id,
+                    })
+                    .to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            });
+        }
+    });
+    FakeBridge {
+        url: format!("http://{addr}"),
+        actions,
+    }
+}
+
+/// Build the P1 end-to-end state: a temp Boom home with a stored
+/// `zalo-personal` binding (token placeholder + auto-reply opt-in,
+/// the shape `load_channel` resolves), the fake bridge registered
+/// in registry v2, and a fixed-reply harness.
+fn zalo_bridge_state(
+    dir: &std::path::Path,
+    bridge_url: &str,
+    prompts: Arc<Mutex<Vec<String>>>,
+) -> AppState {
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let channels_dir = dir.join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("zalo-personal.json"),
+        serde_json::json!({
+            "token": "zalo-personal-configured",
+            "connected_at": "2026-10-28T00:00:00",
+            "bot_id": bot.id,
+            "auto_reply": true,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.to_path_buf());
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from bot".to_string(),
+        prompts,
+    });
+    let mut state = make_state(Arc::new(registry), storage, harness);
+    let adapters = AdapterRegistry::new();
+    adapters.register_bridge(
+        "zalo-personal",
+        Arc::new(BridgeClient::new(
+            "zalo-personal",
+            bridge_url,
+            Some("fake-token".to_string()),
+            ChannelManifest::builtin_zalo_personal(),
+        )),
+    );
+    state.channel_adapters = Arc::new(adapters);
+    state
+}
+
+#[tokio::test]
+async fn zalo_personal_auto_reply_end_to_end_via_run_cycle() {
+    let bridge = fake_bridge(false);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = zalo_bridge_state(dir.path(), &bridge.url, prompts.clone());
+
+    // The binding resolves for the arbitrary id `zalo-personal`
+    // even though it is not in the legacy KNOWN_CHANNELS list.
+    let binding = state
+        .channels
+        .auto_reply_binding("zalo-personal")
+        .expect("zalo-personal binding present");
+
+    // Drive full cycles (the path the production loop takes):
+    // cycle 1 starts the subscription, a later cycle drains the
+    // delivered envelope, dispatches the turn and sends the reply.
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..50 {
+        run_cycle(&state, &book, &sem).await;
+        if !bridge.actions.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // Exactly one action call: message.send back to the envelope's
+    // conversation, carrying the harness reply as one text segment.
+    let actions = bridge.actions.lock().unwrap();
+    assert_eq!(actions.len(), 1, "recorded actions: {actions:?}");
+    assert!(
+        actions[0].starts_with("POST /bbp/v1/actions "),
+        "action request: {}",
+        actions[0]
+    );
+    let body = actions[0].split("\r\n\r\n").nth(1).expect("action body");
+    let sent: serde_json::Value = serde_json::from_str(body).expect("action body is json");
+    assert_eq!(sent["action"], "message.send");
+    assert_eq!(sent["address"]["conversation_id"], "peer-1");
+    assert_eq!(sent["address"]["channel_id"], "zalo-personal");
+    assert_eq!(
+        sent["params"]["content"][0],
+        serde_json::json!({ "type": "text", "text": "pong from bot" })
+    );
+    drop(actions);
+
+    // The turn saw the inbound text (via the binding's bot).
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("hello zalo bot"), "prompt: {}", prompts[0]);
+    let _ = binding;
+}
+
+#[tokio::test]
+async fn zalo_personal_self_event_is_never_answered() {
+    // data.self == true: the account owner's own send echoed by the
+    // bridge — the runner must not turn it into a reply.
+    let bridge = fake_bridge(true);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = zalo_bridge_state(dir.path(), &bridge.url, prompts.clone());
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    // Enough cycles + time for the subscription to deliver the
+    // envelope and for it to be drained and (not) dispatched.
+    for _ in 0..12 {
+        run_cycle(&state, &book, &sem).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    assert!(
+        bridge.actions.lock().unwrap().is_empty(),
+        "self events must produce no action call: {:?}",
+        bridge.actions.lock().unwrap()
+    );
+    assert!(
+        prompts.lock().unwrap().is_empty(),
+        "self events must not run a turn"
+    );
 }

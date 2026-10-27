@@ -74,8 +74,12 @@ use crate::groups::sanitize_group_text;
 
 use super::{
     channels::{
+        adapter::{ChannelHandle, EventSink},
         discord, line, messenger, slack, telegram, whatsapp, zalo,
-        model::{ActionStatus, ChannelAction, ChannelAddress, ConversationKind, MessageContent},
+        model::{
+            ActionStatus, ChannelAction, ChannelAddress, ConversationKind, EventEnvelope,
+            EventKind, MessageContent,
+        },
     },
     routes::{
         bots::{build_history_block, with_bot_factory_scope},
@@ -109,11 +113,62 @@ const MAX_CONCURRENT_TURNS: usize = 4;
 /// every cycle), and the Discord bot's own user id (fetched once
 /// from `/users/@me`, so the runner can drop the bot's own posts
 /// by author id instead of by display name).
+/// Per-bridge-channel subscription state (BBP P1): a shared inbox
+/// per channel that the bridge subscription task fills and
+/// `process_channel` drains, plus the set of channels whose
+/// subscription task is currently running. `Arc`-wrapped inside
+/// [`RunnerBook`] so the spawned subscription/forwarder tasks can
+/// hold it without holding the book itself.
+#[derive(Default)]
+pub(crate) struct BridgeBook {
+    inboxes: Mutex<HashMap<String, Arc<Mutex<Vec<EventEnvelope>>>>>,
+    started: Mutex<HashSet<String>>,
+}
+
+impl BridgeBook {
+    fn inbox(&self, channel: &str) -> Arc<Mutex<Vec<EventEnvelope>>> {
+        let mut map = self
+            .inboxes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.entry(channel.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(Vec::new())))
+            .clone()
+    }
+
+    /// Mark a channel's subscription as started. Returns true only
+    /// for the caller that won the mark (it must spawn the task).
+    fn mark_started(&self, channel: &str) -> bool {
+        self.started
+            .lock()
+            .map(|mut s| s.insert(channel.to_string()))
+            .unwrap_or(false)
+    }
+
+    /// Clear the started mark (the subscription task ended), so the
+    /// next cycle resubscribes.
+    fn clear_started(&self, channel: &str) {
+        if let Ok(mut s) = self.started.lock() {
+            s.remove(channel);
+        }
+    }
+
+    /// Take every queued envelope for a channel.
+    fn drain(&self, channel: &str) -> Vec<EventEnvelope> {
+        let inbox = self.inbox(channel);
+        let mut guard = inbox
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RunnerBook {
     cursors: Mutex<HashMap<String, String>>,
     disabled: Mutex<HashSet<String>>,
     discord_self_id: Mutex<Option<String>>,
+    bridge: Arc<BridgeBook>,
 }
 
 impl RunnerBook {
@@ -141,6 +196,10 @@ impl RunnerBook {
         if let Ok(mut m) = self.discord_self_id.lock() {
             *m = Some(id);
         }
+    }
+
+    fn bridge_book(&self) -> Arc<BridgeBook> {
+        self.bridge.clone()
     }
 
     fn is_disabled(&self, channel: &str) -> bool {
@@ -178,7 +237,34 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
 /// One pass over every channel: poll + process the ones with an
 /// auto-reply binding, skip everything else silently.
 async fn run_cycle(state: &AppState, book: &RunnerBook, sem: &Arc<Semaphore>) {
-    for channel in state.channels.channel_ids() {
+    let legacy_order = state.channels.channel_ids();
+    let legacy_ids: HashSet<String> = legacy_order.iter().cloned().collect();
+    for channel in &legacy_order {
+        let Some(binding) = state.channels.auto_reply_binding(channel) else {
+            continue;
+        };
+        if book.is_disabled(channel) {
+            continue;
+        }
+        if let Err(e) = process_channel(state, book, sem, channel, &binding).await {
+            state.api_log(format!("channel runner: {e}"));
+        }
+    }
+    // BBP bridge channels (additive, P1): ids registered in registry
+    // v2 as `Bridge` handles that are NOT legacy channels — today
+    // that is exactly `zalo-personal`. Same gates as the legacy loop
+    // (an auto-reply binding must exist; a disabled channel is
+    // skipped); ingestion itself branches inside `process_channel`.
+    for channel in state.channel_adapters.ids() {
+        if legacy_ids.contains(&channel) {
+            continue;
+        }
+        let Some(handle) = state.channel_adapters.adapter(&channel) else {
+            continue;
+        };
+        if !matches!(handle, ChannelHandle::Bridge(_)) {
+            continue;
+        }
         let Some(binding) = state.channels.auto_reply_binding(&channel) else {
             continue;
         };
@@ -189,6 +275,68 @@ async fn run_cycle(state: &AppState, book: &RunnerBook, sem: &Arc<Semaphore>) {
             state.api_log(format!("channel runner: {e}"));
         }
     }
+}
+
+/// Bridge ingestion for one cycle (BBP P1): make sure a
+/// subscription task is running for this bridge, then drain its
+/// inbox into inbound messages for the shared grouping/dispatch
+/// tail of [`process_channel`].
+///
+/// Subscription mechanics: the first cycle to see the channel marks
+/// it started and spawns two tasks — the adapter's `subscribe`
+/// (for `BridgeClient`, the §3.6 drain-poll loop; its in-memory
+/// cursor lives inside the client) pushing envelopes into an mpsc
+/// channel, and a forwarder moving them into the per-channel inbox.
+/// When `subscribe` returns, the started mark is cleared so the
+/// next cycle resubscribes. Cross-restart dedupe stays the storage
+/// seen-set in the shared gate — no second dedupe lives here.
+///
+/// Filtering, per the P1 spec: only `message.created` envelopes
+/// with a message payload are ingested, and envelopes flagged
+/// `data.self == true` (the account owner's own sends, echoed by
+/// the bridge) are skipped — the runner never auto-replies to the
+/// owner. An empty drain is a quiet no-op.
+fn drain_bridge_events(
+    book: &RunnerBook,
+    channel: &str,
+    handle: &ChannelHandle,
+) -> Vec<InboundMessage> {
+    let bridge = book.bridge_book();
+    if bridge.mark_started(channel) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<EventEnvelope>(256);
+        let inbox = bridge.inbox(channel);
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if let Ok(mut queued) = inbox.lock() {
+                    queued.push(event);
+                }
+            }
+        });
+        let handle = handle.clone();
+        let bridge_task = bridge.clone();
+        let channel_task = channel.to_string();
+        tokio::spawn(async move {
+            let _ = handle
+                .as_adapter()
+                .subscribe("default", EventSink::new(tx))
+                .await;
+            bridge_task.clear_started(&channel_task);
+        });
+    }
+    let mut msgs = Vec::new();
+    for event in bridge.drain(channel) {
+        if event.kind != EventKind::MessageCreated {
+            continue;
+        }
+        if event.data.get("self").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        let Some(message) = event.message else {
+            continue;
+        };
+        msgs.push(message.to_inbound());
+    }
+    msgs
 }
 
 /// Poll one bound channel once and process the whole batch. Messages
@@ -205,7 +353,18 @@ pub(crate) async fn process_channel(
     // Discord cursors to persist once the batch below is fully
     // dispatched: (discord channel id, newest message id seen).
     let mut discord_cursors: Vec<(String, String)> = Vec::new();
-    let msgs = if channel == "discord" {
+    // BBP bridge channels first (additive, P1): when registry v2
+    // holds a `Bridge` handle for this id, ingestion is the bridge
+    // subscription inbox — the legacy poll below (whose registry
+    // does not even know ids like `zalo-personal`) is never reached
+    // for them. In-core handles (Telegram) keep the legacy path.
+    let bridge_handle = state
+        .channel_adapters
+        .adapter(channel)
+        .filter(|h| matches!(h, ChannelHandle::Bridge(_)));
+    let msgs = if let Some(handle) = &bridge_handle {
+        drain_bridge_events(book, channel, handle)
+    } else if channel == "discord" {
         // Discord polls per configured channel id (it has no "all
         // channels" ingress); without ids there is nothing to poll —
         // skip quietly instead of erroring every cycle.

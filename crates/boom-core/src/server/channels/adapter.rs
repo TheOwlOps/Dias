@@ -210,6 +210,19 @@ impl AdapterRegistry {
         }
     }
 
+    /// Remove the handle for a channel id (additive, P1: the bridge
+    /// supervisor drops a bridge that fails its health checks so the
+    /// runner stops ingesting from it and a later tick can re-adopt
+    /// or respawn it). Returns true when a handle was present.
+    /// Callers fall back to the legacy path for unregistered ids, so
+    /// unregistering never breaks the dual-stack send.
+    pub fn unregister(&self, id: &str) -> bool {
+        self.handles
+            .write()
+            .map(|mut map| map.remove(id).is_some())
+            .unwrap_or(false)
+    }
+
     /// The handle for a channel id, or `None` when this registry
     /// has no adapter for it (callers then use the legacy path).
     pub fn adapter(&self, id: &str) -> Option<ChannelHandle> {
@@ -821,6 +834,21 @@ mod tests {
         assert!(registry.adapter("no-such-channel").is_none());
         assert!(registry.capabilities("no-such-channel").is_none());
         assert!(registry.manifest("no-such-channel").is_none());
+    }
+
+    #[test]
+    fn registry_unregister_removes_handle() {
+        let registry = AdapterRegistry::new();
+        registry.register_bridge(
+            "zalo-personal",
+            Arc::new(bridge_client("http://127.0.0.1:1")),
+        );
+        assert!(registry.adapter("zalo-personal").is_some());
+        assert!(registry.unregister("zalo-personal"));
+        assert!(registry.adapter("zalo-personal").is_none());
+        // Second removal and unknown ids are honest no-ops.
+        assert!(!registry.unregister("zalo-personal"));
+        assert!(!registry.unregister("no-such-channel"));
     }
 
     // -- TelegramAdapter against the channels mock server ----------------

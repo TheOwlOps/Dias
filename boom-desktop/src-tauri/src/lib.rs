@@ -107,10 +107,13 @@ fn backend_health_ok(port: u16) -> bool {
     {
         return false;
     }
-    if stream
-        .write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-        .is_err()
-    {
+    // Port-inclusive Host (BBP §9.2 step zero): the bridge's Host guard
+    // requires `127.0.0.1:<port>` exactly, and port-inclusive is correct
+    // HTTP for the backend probe too (the core server has no Host guard).
+    let req = format!(
+        "GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
     let mut chunk = [0u8; 4096];
@@ -130,7 +133,12 @@ fn backend_health_ok(port: u16) -> bool {
 fn fetch_loopback_json(port: u16, path: &str) -> Option<serde_json::Value> {
     let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).ok()?;
     stream.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
-    let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    // Port-inclusive Host (BBP §9.2 step zero): the Zalo bridge's Host
+    // guard 403s a port-less `Host: 127.0.0.1`, which made
+    // `zalo_bridge_identity_ok` fail against a genuine bridge.
+    let req = format!(
+        "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf).ok()?;
