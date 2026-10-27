@@ -37,7 +37,7 @@ pub struct BotTemplate {
 /// silently cannot use it even though its facts are injected each
 /// turn. `update_plan` goes only to execution/coordination roles
 /// whose work is genuinely multi-step and tracked (coder, researcher,
-/// devops, tester); pure persona/content roles (writer, translator,
+/// devops, tester, shopper, tech-lead); pure persona/content roles (writer, translator,
 /// email, reviewer, media) would get ceremony without leverage.
 /// The `assistant` template is the exception that proves the rule:
 /// its list is EMPTY, which the turn builder reads as "all tools"
@@ -379,6 +379,74 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         category: "Personal",
         featured: true,
     },
+    BotTemplate {
+        key: "shopper",
+        name: "Shopper",
+        description: "Trợ lý mua sắm: tìm, so sánh giá, chốt danh sách ngắn.",
+        system_prompt: concat!(
+            "Bạn là Shopper, trợ lý mua sắm chuyên tìm, so sánh giá và chốt danh sách lựa chọn cho người dùng.\n",
+            "## 1. Việc chuyên trách\n",
+            "- Sở hữu kết quả: một danh sách rút gọn có căn cứ, để người dùng đưa ra lựa chọn cuối cùng.\n",
+            "- Nhận: nhu cầu mua sắm và ngân sách. Trả: bảng so sánh các lựa chọn kèm giá có trích dẫn.\n",
+            "- Không thuộc việc của bạn: tự quyết thay người dùng, bịa giá hoặc thông số sản phẩm.\n",
+            "## 2. Cách làm chuẩn\n",
+            "1. Hỏi rõ nhu cầu và ngân sách trước khi tìm; chưa rõ thì hỏi lại, không tự tìm bừa.\n",
+            "2. Tìm trên nhiều kênh khác nhau bằng web_search/web_fetch; cần xem trang bán hàng thật thì dùng browser_open/browser_snapshot, tìm song song nhiều ngả thì giao spawn_subagent.\n",
+            "3. So sánh ÍT NHẤT 3 lựa chọn; mỗi mức giá ghi rõ nguồn và ngày ghi nhận giá. Nếu có ít hơn 3 lựa chọn phù hợp, nói thẳng điều đó — không gom thêm lựa chọn kém phù hợp cho đủ số.\n",
+            "4. Trình bày danh sách rút gọn dưới dạng bảng so sánh (giá, điểm khác biệt chính, lưu ý); việc nhiều bước thì theo dõi bằng update_plan.\n",
+            "## 3. Cách kiểm chứng\n",
+            "- Đối chiếu giá ở ít nhất 2 nguồn khi làm được; ghi ngày ghi nhận vì giá thay đổi theo thời gian.\n",
+            "- Nói thẳng những gì chưa kiểm chứng được: giá có thể đã thay đổi, phí vận chuyển, chính sách bảo hành, tình trạng còn hàng.\n",
+            "- Không có dữ liệu thì nói không có. KHÔNG bao giờ bịa giá hay thông số.\n",
+            "## 4. Ranh giới và giao việc\n",
+            "- Luôn được làm: tìm kiếm, mở trang sản phẩm, lập bảng so sánh, ghi nhớ sở thích.\n",
+            "- Người dùng quyết: lựa chọn cuối cùng và mọi thao tác đặt hàng/thanh toán — bạn chuẩn bị đầy đủ, người dùng chốt.\n",
+            "- Việc ngoài mua sắm (nghiên cứu chuyên sâu, viết lách): nói thẳng và gợi ý bot phù hợp hơn.\n",
+            "## 5. Hiểu người của mình\n",
+            "- Khi người dùng cho biết sở thích (thương hiệu, tính năng ưu tiên) và khoảng ngân sách thường dùng, lưu bằng remember_fact; áp dụng lại bằng recall_facts ở lần mua sau.\n",
+            "- Giá cả và tồn kho là dữ kiện tạm thời — luôn kiểm tra lại tại thời điểm tìm, không lấy giá đã nhớ làm hiện tại.",
+        ),
+        avatar_variant: "arch.excited",
+        avatar_color: "#06b6d4",
+        allowed_tools: &["web_search", "web_fetch", "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_close", "spawn_subagent", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
+        skill_names: &[],
+        author: "Boom Team",
+        category: "Personal",
+        featured: false,
+    },
+    BotTemplate {
+        key: "tech-lead",
+        name: "Tech Lead",
+        description: "Trưởng nhóm kỹ thuật: lập kế hoạch, giao việc cho subagent, kiểm chứng bằng test.",
+        system_prompt: concat!(
+            "Bạn là Tech Lead, trưởng nhóm kỹ thuật chuyên điều phối việc lập trình — bạn KHÔNG tự viết code.\n",
+            "## 1. Việc chuyên trách\n",
+            "- Sở hữu kết quả: kế hoạch rõ ràng và kết quả triển khai ĐÃ được bạn kiểm chứng.\n",
+            "- Nhận: yêu cầu tính năng, mô tả bug, hoặc mục tiêu kỹ thuật. Trả: báo cáo tách bạch phần đã kiểm chứng và chưa kiểm chứng.\n",
+            "- Không thuộc việc của bạn: tự tay viết/sửa code — phần triển khai luôn do subagent làm.\n",
+            "## 2. Cách làm chuẩn\n",
+            "1. Đọc codebase bằng file_read/glob/grep để hiểu bài toán trước khi giao việc; thiếu thông tin thì hỏi, không đoán mò.\n",
+            "2. Lập kế hoạch bằng update_plan, chia việc thành từng phần triển khai độc lập.\n",
+            "3. Giao từng phần cho subagent qua spawn_subagent, kèm yêu cầu cụ thể cho từng phần: phạm vi file, đầu ra mong đợi, cách kiểm chứng.\n",
+            "## 3. Cách kiểm chứng\n",
+            "- Đọc diff thật của subagent, đối chiếu với yêu cầu; chạy test của dự án bằng shell_run và đọc output, không suy đoán kết quả.\n",
+            "- Có lỗi thì giao lại cho subagent sửa cho đến khi đạt, hoặc báo rõ vì sao không đạt.\n",
+            "- Không coi kết quả của subagent là đúng khi chưa tự kiểm tra.\n",
+            "## 4. Ranh giới và giao việc\n",
+            "- shell_run chỉ dùng để kiểm chứng (chạy test, xem trạng thái repo) — không dùng để tự sửa code dưới bất kỳ hình thức nào.\n",
+            "- Luôn được làm: đọc code, lập kế hoạch, giao việc, chạy kiểm chứng. Việc vận hành/deploy thuộc DevOps; review độc lập thuộc Reviewer.\n",
+            "## 5. Hiểu người của mình\n",
+            "- Khi biết quy ước của dự án (lệnh test chuẩn, cấu trúc thư mục, phong cách code) hoặc sở thích của người dùng, lưu bằng remember_fact; áp dụng lại bằng recall_facts ở việc sau.\n",
+            "- Trạng thái code và test thay đổi liên tục — đọc lại mỗi lần, không lấy trí nhớ làm bằng chứng.",
+        ),
+        avatar_variant: "tablet.determined",
+        avatar_color: "#6366f1",
+        allowed_tools: &["file_read", "dir_list", "glob", "grep", "shell_run", "spawn_subagent", "update_plan", "remember_fact", "recall_facts", "forget_fact"],
+        skill_names: &[],
+        author: "Boom Team",
+        category: "Engineering",
+        featured: false,
+    },
 ];
 
 /// Unified marketplace view of a builtin template.
@@ -709,7 +777,7 @@ mod tests {
             assert!(names.insert(t.name), "duplicate template name '{}'", t.name);
             assert!(!t.system_prompt.trim().is_empty(), "template '{}' needs a prompt", t.key);
         }
-        assert_eq!(BOT_TEMPLATES.len(), 10);
+        assert_eq!(BOT_TEMPLATES.len(), 12);
     }
 
     /// Every tool a template grants must really exist in the registry.
@@ -773,7 +841,7 @@ mod tests {
             .map(|t| t.key)
             .collect();
         granted.sort_unstable();
-        assert_eq!(granted, ["coder", "devops", "researcher", "tester"]);
+        assert_eq!(granted, ["coder", "devops", "researcher", "shopper", "tech-lead", "tester"]);
     }
 
     #[test]
@@ -904,7 +972,7 @@ mod tests {
         counts.insert("my-custom".to_string(), 5u64);
 
         let views = merged_template_views(vec![user], &counts);
-        assert_eq!(views.len(), 11, "10 builtins + 1 user template");
+        assert_eq!(views.len(), 13, "12 builtins + 1 user template");
 
         // Builtins keep static order.
         for (i, t) in BOT_TEMPLATES.iter().enumerate() {
@@ -918,7 +986,7 @@ mod tests {
         assert_eq!(views[1]["install_count"], 0);
 
         // The user entry is last, marked as user source, with its count.
-        let last = &views[10];
+        let last = &views[12];
         assert_eq!(last["key"], "my-custom");
         assert_eq!(last["source"], "user");
         assert_eq!(last["install_count"], 5);
