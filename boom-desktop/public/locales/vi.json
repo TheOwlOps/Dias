@@ -109,7 +109,38 @@
     "ph4": "Thử tạo bot mẫu từ sidebar…",
     "noProvider": "Chưa cấu hình provider — mở Settings → Providers để kết nối",
     "planBlockedCount": "{count} bị chặn",
-    "stop": "Dừng"
+    "stop": "Dừng",
+    "jumpToLatest": "Về tin mới nhất",
+    "newMessagesAria": "{count} tin nhắn mới",
+    "unreadDivider": "Chưa đọc",
+    "stoppedIncomplete": "Đã dừng — câu trả lời chưa hoàn chỉnh",
+    "errorIncomplete": "Bị gián đoạn — câu trả lời chưa hoàn chỉnh",
+    "continueReply": "Tiếp tục",
+    "editPromptAction": "Sửa prompt",
+    "editMessage": "Sửa & gửi lại",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "Bước {n} / {m}",
+    "planSummaryLine": "✓ {done} bước · {elapsed}",
+    "planBlockedStep": "Bị chặn",
+    "stallWaiting": "Vẫn đang chờ · {elapsed}",
+    "codeSelectToCopy": "Không tự sao chép được — code đã được chọn sẵn, hãy nhấn Ctrl+C / ⌘C",
+    "continuePrompt": "Tiếp tục từ chỗ bạn vừa dừng.",
+    "prevVersion": "Bản trước",
+    "nextVersion": "Bản tiếp"
+  },
+  "tplph": {
+    "coder": "Sửa test đang fail trong src/… và giải thích nguyên nhân giúp mình…",
+    "researcher": "So sánh 3 lựa chọn tốt nhất cho … kèm nguồn và giá…",
+    "writer": "Soạn một thông báo ngắn về … với giọng thân thiện…",
+    "translator": "Dịch đoạn này sang tiếng Anh, giữ giọng trang trọng…",
+    "email": "Tóm tắt email chưa đọc và soạn nháp trả lời những cái gấp…",
+    "devops": "Kiểm tra vì sao deploy fail và hướng dẫn mình cách sửa…",
+    "reviewer": "Review thay đổi này, chỉ ra bug và chỗ rủi ro trước khi merge…",
+    "tester": "Viết test bao phủ các trường hợp biên của …",
+    "media": "Tìm một video hoặc hình ảnh ngắn về … cho bài đăng của mình…",
+    "assistant": "Giúp mình lên kế hoạch cho … từng bước một…",
+    "shopper": "Tìm một chiếc … dưới 5 triệu — so sánh ít nhất 3 lựa chọn kèm giá…",
+    "tech-lead": "Lên kế hoạch thêm tính năng … — chia nhỏ việc và giao cho các bot…"
   },
   "common": {
     "cancel": "Hủy",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "{count} gợi ý",
     "mentionNoResults": "Không có bot nào khớp.",
     "thread": "Luồng",
-    "backToGroup": "Quay lại nhóm"
+    "backToGroup": "Quay lại nhóm",
+    "botsWorkingLine": "{working} bot đang làm · {done} xong"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",
@@ -968,7 +1000,12 @@
     "light": "Sáng",
     "small": "Nhỏ",
     "medium": "Vừa",
-    "large": "Lớn"
+    "large": "Lớn",
+    "reduceMotion": "Giảm chuyển động",
+    "reduceMotionDesc": "Ít hiệu ứng hơn trong chat: không hiệu ứng nổi đoạn, cuộn tức thì. Tự động = theo cài đặt hệ thống.",
+    "auto": "Tự động",
+    "on": "Bật",
+    "off": "Tắt"
   },
   "approvals": {
     "title": "Duyệt tool",

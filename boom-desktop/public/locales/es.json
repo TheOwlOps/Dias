@@ -109,7 +109,38 @@
     "ph4": "Prueba un bot inicial de la barra lateral…",
     "noProvider": "Ningún proveedor configurado: abre Ajustes → Proveedores para conectar",
     "planBlockedCount": "{count} bloqueados",
-    "stop": "Detener"
+    "stop": "Detener",
+    "jumpToLatest": "Ir al final",
+    "newMessagesAria": "{count} mensajes nuevos",
+    "unreadDivider": "Sin leer",
+    "stoppedIncomplete": "Detenido — esta respuesta está incompleta",
+    "errorIncomplete": "Interrumpido — esta respuesta está incompleta",
+    "continueReply": "Continuar",
+    "editPromptAction": "Editar el mensaje",
+    "editMessage": "Editar y reenviar",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "Paso {n} de {m}",
+    "planSummaryLine": "✓ {done} pasos · {elapsed}",
+    "planBlockedStep": "Bloqueado",
+    "stallWaiting": "Aún esperando · {elapsed}",
+    "codeSelectToCopy": "No se pudo copiar automáticamente — el código está seleccionado; pulsa Ctrl+C / ⌘C",
+    "continuePrompt": "Continúa desde donde lo dejaste.",
+    "prevVersion": "Versión anterior",
+    "nextVersion": "Versión siguiente"
+  },
+  "tplph": {
+    "coder": "Corrige el test que falla en src/… y explica la causa…",
+    "researcher": "Compara las 3 mejores opciones para … con fuentes y precios…",
+    "writer": "Redacta un anuncio breve sobre … en tono amable…",
+    "translator": "Traduce este texto al inglés manteniendo un tono formal…",
+    "email": "Resume mis correos sin leer y redacta respuestas para los urgentes…",
+    "devops": "Revisa por qué falló el despliegue y guíame en la solución…",
+    "reviewer": "Revisa este cambio en busca de errores y riesgos antes de fusionar…",
+    "tester": "Escribe tests que cubran los casos límite de …",
+    "media": "Busca un video o imagen corta sobre … para mi publicación…",
+    "assistant": "Ayúdame a planificar … paso a paso…",
+    "shopper": "Busca un … por menos de 200 € — compara al menos 3 opciones con precios…",
+    "tech-lead": "Planifica el trabajo para añadir … — divídelo en pasos y delega…"
   },
   "common": {
     "cancel": "Cancelar",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "{count} sugerencias",
     "mentionNoResults": "Ningún bot coincide.",
     "thread": "Hilo",
-    "backToGroup": "Volver al grupo"
+    "backToGroup": "Volver al grupo",
+    "botsWorkingLine": "{working} bots trabajando · {done} listos"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Añadir un adjunto o cambiar de modelo",
@@ -968,7 +1000,12 @@
     "light": "Claro",
     "small": "Pequeño",
     "medium": "Mediano",
-    "large": "Grande"
+    "large": "Grande",
+    "reduceMotion": "Reducir movimiento",
+    "reduceMotionDesc": "Menos animación en el chat: sin elevación de segmentos, desplazamiento instantáneo. Automático sigue el sistema.",
+    "auto": "Automático",
+    "on": "Activado",
+    "off": "Desactivado"
   },
   "approvals": {
     "title": "Aprobación de herramientas",

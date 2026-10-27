@@ -109,7 +109,38 @@
     "ph4": "サイドバーのスターターボットを試してみましょう…",
     "noProvider": "プロバイダーが設定されていません — 設定 → プロバイダーから接続してください",
     "planBlockedCount": "{count} 件ブロック中",
-    "stop": "停止"
+    "stop": "停止",
+    "jumpToLatest": "最新へ移動",
+    "newMessagesAria": "新着 {count} 件",
+    "unreadDivider": "未読",
+    "stoppedIncomplete": "停止しました — この返信は未完成です",
+    "errorIncomplete": "中断されました — この返信は未完成です",
+    "continueReply": "続ける",
+    "editPromptAction": "プロンプトを編集",
+    "editMessage": "編集して再送信",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "ステップ {n} / {m}",
+    "planSummaryLine": "✓ {done} ステップ · {elapsed}",
+    "planBlockedStep": "ブロック中",
+    "stallWaiting": "待機中 · {elapsed}",
+    "codeSelectToCopy": "自動コピーできませんでした — コードが選択されています。Ctrl+C / ⌘C を押してください",
+    "continuePrompt": "さっきの続きから続けて。",
+    "prevVersion": "前のバージョン",
+    "nextVersion": "次のバージョン"
+  },
+  "tplph": {
+    "coder": "src/… で失敗しているテストを直して原因を説明して…",
+    "researcher": "… の上位3つの選択肢を出典と価格つきで比較して…",
+    "writer": "… について親しみやすいトーンで短いお知らせを書いて…",
+    "translator": "この文章をフォーマルなトーンで英語に翻訳して…",
+    "email": "未読メールを要約して、急ぎのものへの返信の下書きを作って…",
+    "devops": "デプロイが失敗した理由を確認して、修正手順を案内して…",
+    "reviewer": "マージ前にこの変更のバグとリスクをレビューして…",
+    "tester": "… の境界ケースをカバーするテストを書いて…",
+    "media": "投稿用に … についての短い動画や画像を探して…",
+    "assistant": "… の計画をステップごとに手伝って…",
+    "shopper": "200ドル以下の … を探して — 価格つきで3つ以上比較して…",
+    "tech-lead": "… を追加する作業を計画して — ステップに分けて委任して…"
   },
   "common": {
     "cancel": "キャンセル",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "{count} 件の候補",
     "mentionNoResults": "一致するボットがありません。",
     "thread": "スレッド",
-    "backToGroup": "グループに戻る"
+    "backToGroup": "グループに戻る",
+    "botsWorkingLine": "{working} 件のボットが作業中 · {done} 件完了"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添付ファイルを追加、またはモデルを変更",
@@ -968,7 +1000,12 @@
     "light": "ライト",
     "small": "小",
     "medium": "中",
-    "large": "大"
+    "large": "大",
+    "reduceMotion": "モーションを減らす",
+    "reduceMotionDesc": "チャットのアニメーションを減らします：セグメントの浮き上がりなし、即時スクロール。自動はシステム設定に従います。",
+    "auto": "自動",
+    "on": "オン",
+    "off": "オフ"
   },
   "approvals": {
     "title": "ツールの承認",

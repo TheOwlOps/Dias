@@ -109,7 +109,38 @@
     "ph4": "사이드바에서 스타터 봇을 사용해 보세요…",
     "noProvider": "구성된 제공업체가 없습니다 — 설정 → 제공업체를 열어 연결하세요",
     "planBlockedCount": "{count}개 차단됨",
-    "stop": "중지"
+    "stop": "중지",
+    "jumpToLatest": "최신으로 이동",
+    "newMessagesAria": "새 메시지 {count}개",
+    "unreadDivider": "읽지 않음",
+    "stoppedIncomplete": "중지됨 — 이 답변이 완성되지 않았습니다",
+    "errorIncomplete": "중단됨 — 이 답변이 완성되지 않았습니다",
+    "continueReply": "계속",
+    "editPromptAction": "프롬프트 편집",
+    "editMessage": "편집 후 다시 보내기",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "{m}단계 중 {n}단계",
+    "planSummaryLine": "✓ {done}단계 · {elapsed}",
+    "planBlockedStep": "차단됨",
+    "stallWaiting": "아직 대기 중 · {elapsed}",
+    "codeSelectToCopy": "자동 복사 실패 — 코드가 선택되었습니다. Ctrl+C / ⌘C를 누르세요",
+    "continuePrompt": "아까 멈춘 부분부터 계속해 줘.",
+    "prevVersion": "이전 버전",
+    "nextVersion": "다음 버전"
+  },
+  "tplph": {
+    "coder": "src/…에서 실패하는 테스트를 고치고 원인을 설명해 줘…",
+    "researcher": "…에 대한 상위 3가지 선택지를 출처와 가격과 함께 비교해 줘…",
+    "writer": "…에 대한 짧은 공지를 친근한 어조로 작성해 줘…",
+    "translator": "이 글을 격식 있는 어조로 영어로 번역해 줘…",
+    "email": "읽지 않은 메일을 요약하고 급한 메일의 답장 초안을 작성해 줘…",
+    "devops": "배포가 실패한 이유를 확인하고 수정 방법을 안내해 줘…",
+    "reviewer": "병합 전에 이 변경 사항의 버그와 위험 요소를 검토해 줘…",
+    "tester": "…의 경계 케이스를 다루는 테스트를 작성해 줘…",
+    "media": "내 게시물에 쓸 …에 대한 짧은 영상이나 이미지를 찾아 줘…",
+    "assistant": "… 계획을 단계별로 세우는 걸 도와줘…",
+    "shopper": "200달러 이하의 …를 찾아 줘 — 가격과 함께 최소 3가지 비교해 줘…",
+    "tech-lead": "… 추가 작업을 계획해 줘 — 단계로 나누고 위임해 줘…"
   },
   "common": {
     "cancel": "취소",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "제안 {count}개",
     "mentionNoResults": "일치하는 봇이 없습니다.",
     "thread": "스레드",
-    "backToGroup": "그룹으로 돌아가기"
+    "backToGroup": "그룹으로 돌아가기",
+    "botsWorkingLine": "봇 {working}개 작업 중 · {done}개 완료"
   },
   "composer": {
     "addAttachmentOrChangeModel": "첨부 파일 추가 또는 모델 변경",
@@ -968,7 +1000,12 @@
     "light": "라이트",
     "small": "작게",
     "medium": "보통",
-    "large": "크게"
+    "large": "크게",
+    "reduceMotion": "모션 줄이기",
+    "reduceMotionDesc": "채팅 애니메이션을 줄입니다: 세그먼트 상승 없음, 즉시 스크롤. 자동은 시스템 설정을 따릅니다.",
+    "auto": "자동",
+    "on": "켬",
+    "off": "끔"
   },
   "approvals": {
     "title": "도구 승인",

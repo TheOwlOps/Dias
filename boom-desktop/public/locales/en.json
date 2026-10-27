@@ -109,7 +109,38 @@
     "ph4": "Try a starter bot from the sidebar…",
     "noProvider": "No provider configured — open Settings → Providers to connect",
     "planBlockedCount": "{count} blocked",
-    "stop": "Stop"
+    "stop": "Stop",
+    "jumpToLatest": "Jump to latest",
+    "newMessagesAria": "{count} new messages",
+    "unreadDivider": "Unread",
+    "stoppedIncomplete": "Stopped — this reply is incomplete",
+    "errorIncomplete": "Interrupted — this reply is incomplete",
+    "continueReply": "Continue",
+    "editPromptAction": "Edit prompt",
+    "editMessage": "Edit & resubmit",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "Step {n} of {m}",
+    "planSummaryLine": "✓ {done} steps · {elapsed}",
+    "planBlockedStep": "Blocked",
+    "stallWaiting": "Still waiting · {elapsed}",
+    "codeSelectToCopy": "Couldn't copy automatically — the code is selected; press Ctrl+C / ⌘C",
+    "continuePrompt": "Continue from where you left off.",
+    "prevVersion": "Previous version",
+    "nextVersion": "Next version"
+  },
+  "tplph": {
+    "coder": "Fix the failing test in src/… and explain what caused it…",
+    "researcher": "Compare the top 3 options for … with sources and prices…",
+    "writer": "Draft a short announcement about … in a friendly tone…",
+    "translator": "Translate this text to English, keeping the tone formal…",
+    "email": "Summarize my unread emails and draft replies to the urgent ones…",
+    "devops": "Check why the deploy failed and walk me through the fix…",
+    "reviewer": "Review this change for bugs and risky spots before I merge…",
+    "tester": "Write tests covering the edge cases of …",
+    "media": "Find a short video or image about … for my post…",
+    "assistant": "Help me plan … step by step…",
+    "shopper": "Find a … under $200 — compare at least 3 options with prices…",
+    "tech-lead": "Plan the work to add … — break it into steps and delegate…"
   },
   "common": {
     "cancel": "Cancel",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "{count} suggestions",
     "mentionNoResults": "No bots match.",
     "thread": "Thread",
-    "backToGroup": "Back to group"
+    "backToGroup": "Back to group",
+    "botsWorkingLine": "{working} bots working · {done} done"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Add attachment or change model",
@@ -968,7 +1000,12 @@
     "light": "Light",
     "small": "Small",
     "medium": "Medium",
-    "large": "Large"
+    "large": "Large",
+    "reduceMotion": "Reduce motion",
+    "reduceMotionDesc": "Less animation in chat: no segment rise, instant scrolling. Auto follows your system setting.",
+    "auto": "Auto",
+    "on": "On",
+    "off": "Off"
   },
   "approvals": {
     "title": "Tool approvals",

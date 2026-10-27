@@ -109,7 +109,38 @@
     "ph4": "Starter-Bot aus der Seitenleiste testen …",
     "noProvider": "Kein Anbieter konfiguriert — öffnen Sie Einstellungen → Providers, um eine Verbindung herzustellen",
     "planBlockedCount": "{count} blockiert",
-    "stop": "Stopp"
+    "stop": "Stopp",
+    "jumpToLatest": "Zum neuesten",
+    "newMessagesAria": "{count} neue Nachrichten",
+    "unreadDivider": "Ungelesen",
+    "stoppedIncomplete": "Gestoppt — diese Antwort ist unvollständig",
+    "errorIncomplete": "Unterbrochen — diese Antwort ist unvollständig",
+    "continueReply": "Weiter",
+    "editPromptAction": "Prompt bearbeiten",
+    "editMessage": "Bearbeiten & erneut senden",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "Schritt {n} von {m}",
+    "planSummaryLine": "✓ {done} Schritte · {elapsed}",
+    "planBlockedStep": "Blockiert",
+    "stallWaiting": "Warten läuft · {elapsed}",
+    "codeSelectToCopy": "Automatisches Kopieren nicht möglich — der Code ist markiert; drücken Sie Strg+C / ⌘C",
+    "continuePrompt": "Mach weiter, wo du aufgehört hast.",
+    "prevVersion": "Vorherige Version",
+    "nextVersion": "Nächste Version"
+  },
+  "tplph": {
+    "coder": "Behebe den fehlschlagenden Test in src/… und erkläre die Ursache…",
+    "researcher": "Vergleiche die 3 besten Optionen für … mit Quellen und Preisen…",
+    "writer": "Formuliere eine kurze Ankündigung über … in freundlichem Ton…",
+    "translator": "Übersetze diesen Text ins Englische, Ton formell…",
+    "email": "Fasse meine ungelesenen E-Mails zusammen und entwirf Antworten auf die dringenden…",
+    "devops": "Prüfe, warum das Deployment fehlschlug, und führe mich durch den Fix…",
+    "reviewer": "Prüfe diese Änderung vor dem Merge auf Bugs und Risiken…",
+    "tester": "Schreibe Tests für die Grenzfälle von …",
+    "media": "Finde ein kurzes Video oder Bild über … für meinen Post…",
+    "assistant": "Hilf mir, … Schritt für Schritt zu planen…",
+    "shopper": "Finde ein … unter 200 € — vergleiche mindestens 3 Optionen mit Preisen…",
+    "tech-lead": "Plane die Arbeit für … — in Schritte teilen und delegieren…"
   },
   "common": {
     "cancel": "Abbrechen",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "{count} Vorschläge",
     "mentionNoResults": "Keine übereinstimmenden Bots.",
     "thread": "Thread",
-    "backToGroup": "Zurück zur Gruppe"
+    "backToGroup": "Zurück zur Gruppe",
+    "botsWorkingLine": "{working} Bots arbeiten · {done} fertig"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",
@@ -968,7 +1000,12 @@
     "light": "Hell",
     "small": "Klein",
     "medium": "Mittel",
-    "large": "Groß"
+    "large": "Groß",
+    "reduceMotion": "Bewegung reduzieren",
+    "reduceMotionDesc": "Weniger Animation im Chat: kein Einblenden, sofortiges Scrollen. Auto folgt der Systemeinstellung.",
+    "auto": "Auto",
+    "on": "An",
+    "off": "Aus"
   },
   "approvals": {
     "title": "Tool-Freigaben",

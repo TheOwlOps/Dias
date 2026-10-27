@@ -109,7 +109,38 @@
     "ph4": "Essayez un bot de démarrage dans la barre latérale…",
     "noProvider": "Aucun fournisseur configuré — ouvrez les Paramètres → Fournisseurs pour vous connecter",
     "planBlockedCount": "{count} bloqués",
-    "stop": "Arrêter"
+    "stop": "Arrêter",
+    "jumpToLatest": "Aller au plus récent",
+    "newMessagesAria": "{count} nouveaux messages",
+    "unreadDivider": "Non lu",
+    "stoppedIncomplete": "Arrêté — cette réponse est incomplète",
+    "errorIncomplete": "Interrompu — cette réponse est incomplète",
+    "continueReply": "Continuer",
+    "editPromptAction": "Modifier le message",
+    "editMessage": "Modifier et renvoyer",
+    "versionOf": "{n} / {m}",
+    "planCurrentStep": "Étape {n} sur {m}",
+    "planSummaryLine": "✓ {done} étapes · {elapsed}",
+    "planBlockedStep": "Bloqué",
+    "stallWaiting": "Toujours en attente · {elapsed}",
+    "codeSelectToCopy": "Copie automatique impossible — le code est sélectionné ; appuyez sur Ctrl+C / ⌘C",
+    "continuePrompt": "Continue là où tu t'étais arrêté.",
+    "prevVersion": "Version précédente",
+    "nextVersion": "Version suivante"
+  },
+  "tplph": {
+    "coder": "Corrige le test en échec dans src/… et explique la cause…",
+    "researcher": "Compare les 3 meilleures options pour … avec sources et prix…",
+    "writer": "Rédige une courte annonce sur … sur un ton amical…",
+    "translator": "Traduis ce texte en anglais en gardant un ton formel…",
+    "email": "Résume mes e-mails non lus et prépare des réponses pour les urgents…",
+    "devops": "Vérifie pourquoi le déploiement a échoué et guide-moi vers le correctif…",
+    "reviewer": "Relis ce changement pour les bugs et les risques avant la fusion…",
+    "tester": "Écris des tests couvrant les cas limites de …",
+    "media": "Trouve une courte vidéo ou image sur … pour mon post…",
+    "assistant": "Aide-moi à planifier … étape par étape…",
+    "shopper": "Trouve un … à moins de 200 € — compare au moins 3 options avec les prix…",
+    "tech-lead": "Planifie le travail pour ajouter … — découpe en étapes et délègue…"
   },
   "common": {
     "cancel": "Annuler",
@@ -460,7 +491,8 @@
     "mentionResultsCount": "{count} suggestions",
     "mentionNoResults": "Aucun bot correspondant.",
     "thread": "Fil",
-    "backToGroup": "Retour au groupe"
+    "backToGroup": "Retour au groupe",
+    "botsWorkingLine": "{working} bots au travail · {done} terminés"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Ajouter une pièce jointe ou changer de modèle",
@@ -968,7 +1000,12 @@
     "light": "Clair",
     "small": "Petit",
     "medium": "Moyen",
-    "large": "Grand"
+    "large": "Grand",
+    "reduceMotion": "Réduire les animations",
+    "reduceMotionDesc": "Moins d'animations dans le chat : pas d'effet d'apparition, défilement instantané. Auto suit le système.",
+    "auto": "Auto",
+    "on": "Activé",
+    "off": "Désactivé"
   },
   "approvals": {
     "title": "Approbation des outils",
