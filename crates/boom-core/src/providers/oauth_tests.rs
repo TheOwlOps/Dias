@@ -8,8 +8,8 @@
 //! claude-oauth, codex-oauth) could never chat after the first hour.
 
 use super::oauth::{
-    apply_refresh_response, decode_jwt_payload, identity_from_token_response, tokens_from_json,
-    OAuthTokens,
+    access_token, apply_refresh_response, decode_jwt_payload, identity_from_token_response,
+    refresh_token, should_clear_on_refresh_failure, tokens_from_json, OAuthConfig, OAuthTokens,
 };
 use serde_json::{json, Value};
 
@@ -245,4 +245,264 @@ fn refresh_without_identity_preserves_the_stored_email() {
     let v = json!({ "access_token": "new-access", "expires_in": 3599 });
     apply_refresh_response(&mut tokens, &v).expect("refresh must succeed");
     assert_eq!(tokens.email, "keep@example.com");
+}
+
+// ---------------------------------------------------------------------------
+// H5: refresh race — single-flight + conservative clear.
+//
+// The mock token endpoint ROTATES the refresh token on every
+// successful refresh and 400s a stale one, like the real providers.
+// Against the old code (no lock, unconditional clear on 400) two
+// concurrent `access_token()` calls double-refresh, the loser 400s
+// and deletes the winner's record: these tests fail on request count
+// and on the missing token file.
+// ---------------------------------------------------------------------------
+
+/// RAII temp `$BOOM_HOME` + the crate-wide env lock, mirroring the
+/// connectors'/wiring tests' idiom.
+struct OAuthTestHome {
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+    _dir: tempfile::TempDir,
+    old: Option<String>,
+}
+
+impl OAuthTestHome {
+    async fn new() -> Self {
+        let lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        Self {
+            _lock: lock,
+            _dir: dir,
+            old,
+        }
+    }
+}
+
+impl Drop for OAuthTestHome {
+    fn drop(&mut self) {
+        match self.old.take() {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+}
+
+/// A `&'static str` token URL for a test listener (config URLs are
+/// `&'static str`; leaking one short string per test is acceptable).
+fn leaked_url(url: String) -> &'static str {
+    Box::leak(url.into_boxed_str())
+}
+
+fn test_cfg(provider_id: &'static str, token_url: &'static str) -> OAuthConfig {
+    OAuthConfig {
+        provider_id,
+        client_id: "test-client",
+        client_secret: None,
+        authorize_url: "http://unused.invalid/authorize",
+        token_url,
+        scopes: &[],
+        pkce: false,
+        extra_params: &[],
+        fixed_redirect_uri: None,
+    }
+}
+
+fn form_field(body: &str, name: &str) -> Option<String> {
+    body.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+/// Spawn a one-shot-per-connection HTTP token endpoint. The handler
+/// receives the request body and returns (status, JSON). Responses
+/// are delayed ~75 ms so racing callers genuinely overlap. Returns
+/// (url, request count, server task).
+async fn spawn_token_server(
+    handler: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static,
+) -> (String, std::sync::Arc<std::sync::Mutex<usize>>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let handler = std::sync::Arc::new(handler);
+    let count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count_task = count.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let handler = handler.clone();
+            let count = count_task.clone();
+            tokio::spawn(async move {
+                // Read headers, then exactly Content-Length body bytes.
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let (header_end, content_length) = loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim().eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        break (pos + 4, len);
+                    }
+                };
+                while buf.len() < header_end + content_length {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body = String::from_utf8_lossy(
+                    &buf[header_end..(header_end + content_length).min(buf.len())],
+                )
+                .to_string();
+                *count.lock().unwrap() += 1;
+                // Widen the race window: racing callers overlap here.
+                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                let (status, json) = handler(&body);
+                let body_str = json.to_string();
+                let reason = if status == 200 { "OK" } else { "Bad Request" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                    body_str.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/token"), count, task)
+}
+
+/// Rotating handler: only the CURRENT refresh token succeeds, and a
+/// success rotates it — a second use of the old token 400s.
+fn rotating_handler(
+    current: std::sync::Arc<std::sync::Mutex<String>>,
+) -> impl Fn(&str) -> (u16, Value) + Send + Sync + 'static {
+    move |body: &str| {
+        let presented = form_field(body, "refresh_token").unwrap_or_default();
+        let mut cur = current.lock().unwrap();
+        if presented == *cur {
+            *cur = "rotated-refresh".to_string();
+            (
+                200,
+                json!({
+                    "access_token": "new-access",
+                    "expires_in": 3600,
+                    "refresh_token": "rotated-refresh"
+                }),
+            )
+        } else {
+            (400, json!({ "error": "invalid_grant" }))
+        }
+    }
+}
+
+#[tokio::test]
+async fn concurrent_access_token_refreshes_exactly_once_and_keeps_credentials() {
+    let _home = OAuthTestHome::new().await;
+    const PID: &str = "test-oauth-race";
+    OAuthTokens {
+        refresh_token: "old-refresh".to_string(),
+        access_token: "old-access".to_string(),
+        expires_at: 0, // expired → both callers want a refresh
+        email: String::new(),
+        account_id: String::new(),
+    }
+    .save(PID)
+    .unwrap();
+
+    let current = std::sync::Arc::new(std::sync::Mutex::new("old-refresh".to_string()));
+    let (url, count, server) = spawn_token_server(rotating_handler(current)).await;
+    let cfg = test_cfg(PID, leaked_url(url));
+
+    let (r1, r2) = tokio::join!(access_token(&cfg), access_token(&cfg));
+    assert_eq!(r1.unwrap(), "new-access");
+    assert_eq!(r2.unwrap(), "new-access");
+    assert_eq!(
+        *count.lock().unwrap(),
+        1,
+        "single-flight: exactly one refresh request for two concurrent callers"
+    );
+    let saved = OAuthTokens::load(PID).expect("credentials must survive the race");
+    assert_eq!(saved.refresh_token, "rotated-refresh");
+    assert_eq!(saved.access_token, "new-access");
+    server.abort();
+}
+
+#[tokio::test]
+async fn failed_refresh_does_not_clear_credentials_rotated_by_someone_else() {
+    let _home = OAuthTestHome::new().await;
+    const PID: &str = "test-oauth-stale-clear";
+    OAuthTokens {
+        refresh_token: "old-refresh".to_string(),
+        access_token: "old-access".to_string(),
+        expires_at: 0,
+        email: String::new(),
+        account_id: String::new(),
+    }
+    .save(PID)
+    .unwrap();
+
+    // The endpoint simulates the race's loser view: by the time it
+    // answers (400, stale token), a winner has already saved rotated
+    // credentials to disk. It performs that save itself, then 400s.
+    let (url, _count, server) = spawn_token_server(move |_body: &str| {
+        let winner = OAuthTokens {
+            refresh_token: "rotated-refresh".to_string(),
+            access_token: "winner-access".to_string(),
+            expires_at: super::oauth::now_secs() + 3600,
+            email: String::new(),
+            account_id: String::new(),
+        };
+        let _ = winner.save(PID);
+        (400, json!({ "error": "invalid_grant" }))
+    })
+    .await;
+    let cfg = test_cfg(PID, leaked_url(url));
+
+    // The loser still holds the pre-rotation record it loaded earlier.
+    let mut loser = OAuthTokens {
+        refresh_token: "old-refresh".to_string(),
+        access_token: "old-access".to_string(),
+        expires_at: 0,
+        email: String::new(),
+        account_id: String::new(),
+    };
+    let err = refresh_token(&cfg, &mut loser).await.unwrap_err();
+    assert!(err.to_string().contains("400"), "refresh must fail: {err}");
+    let saved = OAuthTokens::load(PID)
+        .expect("winner's credentials must NOT be cleared by the loser's 400");
+    assert_eq!(saved.refresh_token, "rotated-refresh");
+    assert_eq!(saved.access_token, "winner-access");
+    server.abort();
+}
+
+#[test]
+fn clear_guard_only_clears_when_disk_still_matches_presented_token() {
+    let mut disk = stored(); // refresh_token = "old-refresh"
+    assert!(should_clear_on_refresh_failure("old-refresh", Some(&disk)));
+    // Disk moved on (rotated by a concurrent winner) → never clear.
+    disk.refresh_token = "rotated-refresh".to_string();
+    assert!(!should_clear_on_refresh_failure("old-refresh", Some(&disk)));
+    // Nothing on disk → nothing to clear.
+    assert!(!should_clear_on_refresh_failure("old-refresh", None));
 }

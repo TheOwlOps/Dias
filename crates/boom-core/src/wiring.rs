@@ -336,7 +336,24 @@ impl htypes::LlmClient for ProviderLlmAdapter {
         let mut thought = None;
         let mut saw_event = false;
         while let Some(item) = stream.next().await {
-            let Ok(payload) = item else { continue };
+            let payload = match item {
+                Ok(payload) => payload,
+                Err(e) => {
+                    // H4: a mid-stream error after real content was
+                    // emitted must NOT be swallowed — returning the
+                    // truncated content as Ok would present a cut-off
+                    // answer as a completed turn. Propagate it so the
+                    // harness reacts honestly. An error arriving
+                    // BEFORE any token/tool-call event keeps the old
+                    // behaviour: stop consuming and let the no-event
+                    // fallback below (`complete_with_tools`) engage,
+                    // exactly as an empty stream does.
+                    if saw_event {
+                        return Err(htypes::AgentError::Llm(e.to_string()));
+                    }
+                    break;
+                }
+            };
             match parse_stream_event(&payload) {
                 ParsedStreamEvent::Token(t) => {
                     saw_event = true;

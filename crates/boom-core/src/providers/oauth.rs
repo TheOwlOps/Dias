@@ -432,11 +432,65 @@ pub async fn exchange_code(
     tokens_from_json(&v)
 }
 
+/// Per-provider single-flight lock for token refresh (H5).
+///
+/// `access_token()` is a load→refresh→save sequence; without a lock,
+/// two concurrent callers at expiry both present the same refresh
+/// token, the provider rotates it on the winner's request, and the
+/// loser's 400 then used to DELETE the winner's freshly saved
+/// credentials. The lock is keyed by provider id (following the
+/// per-key `Arc<tokio::sync::Mutex>` pattern of `server::state`'s
+/// TurnLocks) and held across the whole sequence; callers re-read
+/// the tokens from disk after acquiring it.
+fn refresh_lock(provider_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(provider_id.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+/// Whether a failed refresh may delete the stored credentials.
+///
+/// Conservative (H5): only when the on-disk record still holds the
+/// exact refresh token this attempt presented — i.e. nobody else has
+/// rotated/saved credentials in the meantime. If disk state has moved
+/// on, the failure is almost certainly the stale-token loser of a
+/// refresh race and the winner's record must be left untouched.
+pub(crate) fn should_clear_on_refresh_failure(
+    presented_refresh_token: &str,
+    on_disk: Option<&OAuthTokens>,
+) -> bool {
+    match on_disk {
+        Some(disk) => disk.refresh_token == presented_refresh_token,
+        None => false,
+    }
+}
+
 /// Refresh the access token in place.
 pub async fn refresh_token(
     cfg: &OAuthConfig,
     tokens: &mut OAuthTokens,
 ) -> Result<(), ProviderError> {
+    // Single-flight even for direct callers (access_token uses the
+    // inner fn directly because it already holds the lock).
+    let lock = refresh_lock(cfg.provider_id);
+    let _guard = lock.lock().await;
+    refresh_token_inner(cfg, tokens).await
+}
+
+async fn refresh_token_inner(
+    cfg: &OAuthConfig,
+    tokens: &mut OAuthTokens,
+) -> Result<(), ProviderError> {
+    // The refresh token this attempt presents, captured up front: the
+    // clear-on-failure guard compares the on-disk state against it.
+    let presented_refresh_token = tokens.refresh_token.clone();
     let client = reqwest::Client::new();
     let mut form: Vec<(&str, String)> = vec![
         ("grant_type", "refresh_token".to_string()),
@@ -464,7 +518,14 @@ pub async fn refresh_token(
         let status = res.status().as_u16();
         let body = res.text().await.unwrap_or_default();
         if status == 400 || status == 401 {
-            OAuthTokens::clear(cfg.provider_id);
+            // Only clear when disk still holds the token WE presented
+            // (H5): a concurrent winner may have just saved rotated
+            // credentials — deleting those silently disconnects the
+            // provider and forces the user to re-authenticate.
+            let on_disk = OAuthTokens::load(cfg.provider_id);
+            if should_clear_on_refresh_failure(&presented_refresh_token, on_disk.as_ref()) {
+                OAuthTokens::clear(cfg.provider_id);
+            }
         }
         return Err(ProviderError::Api {
             status,
@@ -480,7 +541,13 @@ pub async fn refresh_token(
     // the refresh response directly — requiring a refresh_token here
     // made EVERY refresh fail with "no refresh token returned".
     apply_refresh_response(tokens, &v)?;
-    let _ = tokens.save(cfg.provider_id);
+    // A failed save must not be silent (H5): the in-memory tokens hold
+    // a possibly-rotated refresh token, so swallowing the error makes
+    // the next call re-present a stale token and land in the
+    // 400→clear path. Propagate instead.
+    tokens.save(cfg.provider_id).map_err(|e| {
+        ProviderError::Parse(format!("cannot save refreshed tokens: {e}"))
+    })?;
     Ok(())
 }
 
@@ -561,6 +628,13 @@ fn truncate(s: &str, n: usize) -> String {
 
 /// Get a valid access token for the provider, refreshing if needed.
 pub async fn access_token(cfg: &OAuthConfig) -> Result<String, ProviderError> {
+    // Single-flight (H5): hold the per-provider lock across the whole
+    // load→refresh→save sequence, and load (re-read) the tokens only
+    // AFTER acquiring it — a caller that waited on the lock then sees
+    // the winner's freshly refreshed tokens and does not refresh
+    // again with the rotated-away token.
+    let lock = refresh_lock(cfg.provider_id);
+    let _guard = lock.lock().await;
     let mut tokens = OAuthTokens::load(cfg.provider_id).ok_or_else(|| {
         ProviderError::MissingKey(format!(
             "{} not connected — authenticate in Settings → Providers",
@@ -568,7 +642,7 @@ pub async fn access_token(cfg: &OAuthConfig) -> Result<String, ProviderError> {
         ))
     })?;
     if tokens.is_expired() {
-        refresh_token(cfg, &mut tokens).await?;
+        refresh_token_inner(cfg, &mut tokens).await?;
     }
     Ok(tokens.access_token.clone())
 }

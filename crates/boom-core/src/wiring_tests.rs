@@ -973,6 +973,109 @@ async fn adapter_stream_with_tools_forwards_tokens_and_collects_calls() {
     assert_eq!(forwarded, "De em tra cuu.");
 }
 
+/// Stub provider whose stream replays `Result` items verbatim
+/// (including `Err`s), and whose plain completion returns a distinct
+/// fallback string so tests can tell which path produced the answer.
+struct ErrStreamClient {
+    items: Vec<Result<String, crate::providers::ProviderError>>,
+}
+
+#[async_trait::async_trait]
+impl crate::providers::LlmClient for ErrStreamClient {
+    async fn complete(
+        &self,
+        _req: &crate::providers::ChatRequest,
+    ) -> Result<crate::providers::ChatResponse, crate::providers::ProviderError> {
+        Ok(crate::providers::ChatResponse {
+            content: "fallback-complete".into(),
+            thought: None,
+            tool_calls: vec![],
+            usage: None,
+            finish_reason: Some("stop".into()),
+        })
+    }
+
+    async fn stream(
+        &self,
+        _req: &crate::providers::ChatRequest,
+    ) -> Result<crate::providers::EventStream, crate::providers::ProviderError> {
+        // `ProviderError` is not Clone; rebuild fresh items from a
+        // spec is overkill — the test constructs the client per call
+        // and the stream is consumed exactly once, so move them out
+        // via a cloned description: store is drained by value here
+        // because `stream` takes &self... use interior replay instead.
+        let items: Vec<Result<String, crate::providers::ProviderError>> = self
+            .items
+            .iter()
+            .map(|it| match it {
+                Ok(s) => Ok(s.clone()),
+                Err(crate::providers::ProviderError::Api { status, message }) => {
+                    Err(crate::providers::ProviderError::Api {
+                        status: *status,
+                        message: message.clone(),
+                    })
+                }
+                Err(e) => Err(crate::providers::ProviderError::Parse(e.to_string())),
+            })
+            .collect();
+        Ok(Box::pin(futures_util::stream::iter(items)))
+    }
+
+    fn provider_id(&self) -> &'static str {
+        "openai"
+    }
+
+    fn default_model(&self) -> &str {
+        "stub-model"
+    }
+}
+
+#[tokio::test]
+async fn adapter_stream_error_after_tokens_propagates_instead_of_truncating() {
+    // H4 regression: tokens followed by a mid-stream Err used to be
+    // swallowed (`let Ok(..) else continue`), returning the truncated
+    // text as a successful turn.
+    use crate::harness::types::LlmClient as _;
+    let stub = ErrStreamClient {
+        items: vec![
+            Ok(r#"{"type":"token","text":"partial "}"#.to_string()),
+            Ok(r#"{"type":"token","text":"answer"}"#.to_string()),
+            Err(crate::providers::ProviderError::Api {
+                status: 500,
+                message: "stream broke".into(),
+            }),
+        ],
+    };
+    let adapter = super::ProviderLlmAdapter::new(Box::new(stub), "stub-model");
+    let err = adapter
+        .stream_with_tools(&[crate::harness::types::Message::user("hi")], &[], None)
+        .await
+        .expect_err("mid-stream error after tokens must propagate, not truncate");
+    assert!(
+        err.to_string().contains("stream broke"),
+        "error should carry the provider failure: {err}"
+    );
+}
+
+#[tokio::test]
+async fn adapter_stream_error_before_any_event_uses_plain_fallback() {
+    // H4 companion: an Err before ANY token/tool-call event keeps the
+    // pre-existing no-event fallback (plain complete_with_tools).
+    use crate::harness::types::LlmClient as _;
+    let stub = ErrStreamClient {
+        items: vec![Err(crate::providers::ProviderError::Api {
+            status: 502,
+            message: "stream never started".into(),
+        })],
+    };
+    let adapter = super::ProviderLlmAdapter::new(Box::new(stub), "stub-model");
+    let resp = adapter
+        .stream_with_tools(&[crate::harness::types::Message::user("hi")], &[], None)
+        .await
+        .unwrap();
+    assert_eq!(resp.content, "fallback-complete");
+}
+
 #[test]
 fn stream_parser_maps_reasoning_events() {
     use super::{parse_stream_event, ParsedStreamEvent};

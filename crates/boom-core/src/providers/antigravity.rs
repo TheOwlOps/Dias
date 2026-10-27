@@ -211,11 +211,37 @@ pub async fn exchange_code(
     Ok(tokens)
 }
 
+/// Single-flight lock for the Antigravity refresh sequence (H5 twin
+/// of the generic OAuth fix in `oauth.rs`): there is exactly one
+/// Antigravity token record, so one process-wide lock suffices. Held
+/// across the whole load→refresh→save sequence in `valid_access`.
+static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether a failed refresh may delete the stored credentials:
+/// only when disk still holds the exact refresh token this attempt
+/// presented (see `oauth::should_clear_on_refresh_failure`).
+fn should_clear_on_refresh_failure(presented: &str, on_disk: Option<&AntigravityTokens>) -> bool {
+    match on_disk {
+        Some(disk) => disk.refresh_token == presented,
+        None => false,
+    }
+}
+
 /// Refresh the access token in place (also persists).
 pub async fn refresh_access_token(tokens: &mut AntigravityTokens) -> Result<(), ProviderError> {
+    let _guard = REFRESH_LOCK.lock().await;
+    refresh_access_token_at(tokens, TOKEN_URL).await
+}
+
+async fn refresh_access_token_at(
+    tokens: &mut AntigravityTokens,
+    token_url: &str,
+) -> Result<(), ProviderError> {
+    // Captured up front for the clear-on-failure guard.
+    let presented_refresh_token = tokens.refresh_token.clone();
     let client = reqwest::Client::new();
     let res = client
-        .post(TOKEN_URL)
+        .post(token_url)
         .form(&[
             ("grant_type", "refresh_token"),
             ("client_id", CLIENT_ID),
@@ -229,8 +255,13 @@ pub async fn refresh_access_token(tokens: &mut AntigravityTokens) -> Result<(), 
         let status = res.status().as_u16();
         let body = res.text().await.unwrap_or_default();
         // Refresh token revoked/expired → user must re-authenticate.
+        // H5 guard: only clear when disk still holds the token WE
+        // presented — a concurrent winner's rotated record survives.
         if status == 400 || status == 401 {
-            AntigravityTokens::clear();
+            let on_disk = AntigravityTokens::load();
+            if should_clear_on_refresh_failure(&presented_refresh_token, on_disk.as_ref()) {
+                AntigravityTokens::clear();
+            }
         }
         return Err(ProviderError::Api {
             status,
@@ -252,7 +283,11 @@ pub async fn refresh_access_token(tokens: &mut AntigravityTokens) -> Result<(), 
             tokens.refresh_token = rt.to_string();
         }
     }
-    let _ = tokens.save();
+    // Save failures propagate (H5): a swallowed failure makes the
+    // next call re-present a possibly-rotated-away refresh token.
+    tokens
+        .save()
+        .map_err(|e| ProviderError::Parse(format!("cannot save tokens: {e}")))?;
     Ok(())
 }
 
@@ -267,6 +302,14 @@ fn truncate(s: &str, n: usize) -> String {
 /// A valid (access_token, project_id) pair for Antigravity, refreshing
 /// when expired. Shared by the LLM client and model discovery.
 pub async fn valid_access() -> Result<(String, String), ProviderError> {
+    valid_access_at(TOKEN_URL).await
+}
+
+async fn valid_access_at(token_url: &str) -> Result<(String, String), ProviderError> {
+    // Single-flight (H5): lock across load→refresh→save, and load
+    // only AFTER acquiring — a waiter re-reads the winner's fresh
+    // tokens and skips its own refresh entirely.
+    let _guard = REFRESH_LOCK.lock().await;
     let mut tokens = AntigravityTokens::load().ok_or_else(|| {
         ProviderError::MissingKey(
             "Antigravity not connected — authenticate in Settings → Providers → Antigravity"
@@ -274,7 +317,7 @@ pub async fn valid_access() -> Result<(String, String), ProviderError> {
         )
     })?;
     if tokens.is_expired() {
-        refresh_access_token(&mut tokens).await?;
+        refresh_access_token_at(&mut tokens, token_url).await?;
     }
     Ok((tokens.access_token.clone(), tokens.project_id.clone()))
 }
@@ -721,5 +764,168 @@ mod tests {
             }
             other => panic!("expected done, got {other:?}"),
         }
+    }
+
+    // -- H5 twin: refresh single-flight + conservative clear --------
+
+    struct AgTestHome {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        old: Option<String>,
+    }
+
+    impl AgTestHome {
+        async fn new() -> Self {
+            let lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let old = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self {
+                _lock: lock,
+                _dir: dir,
+                old,
+            }
+        }
+    }
+
+    impl Drop for AgTestHome {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    /// Rotating token endpoint (same contract as the oauth_tests
+    /// mock): only the current refresh token succeeds, success
+    /// rotates it, stale presentations 400. Responses delayed ~75 ms
+    /// so racing callers overlap.
+    async fn spawn_rotating_token_server(
+        current: std::sync::Arc<std::sync::Mutex<String>>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<usize>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let count = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count_task = count.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let current = current.clone();
+                let count = count_task.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let (header_end, content_length) = loop {
+                        let Ok(n) = socket.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            break (pos + 4, len);
+                        }
+                    };
+                    while buf.len() < header_end + content_length {
+                        let Ok(n) = socket.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(
+                        &buf[header_end..(header_end + content_length).min(buf.len())],
+                    )
+                    .to_string();
+                    *count.lock().unwrap() += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                    let presented = body
+                        .split('&')
+                        .find_map(|pair| {
+                            let (k, v) = pair.split_once('=')?;
+                            (k == "refresh_token").then(|| v.to_string())
+                        })
+                        .unwrap_or_default();
+                    let (status, payload) = {
+                        let mut cur = current.lock().unwrap();
+                        if presented == *cur {
+                            *cur = "rotated-refresh".to_string();
+                            (
+                                200,
+                                json!({
+                                    "access_token": "new-access",
+                                    "expires_in": 3600,
+                                    "refresh_token": "rotated-refresh"
+                                }),
+                            )
+                        } else {
+                            (400, json!({ "error": "invalid_grant" }))
+                        }
+                    };
+                    let body_str = payload.to_string();
+                    let reason = if status == 200 { "OK" } else { "Bad Request" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                        body_str.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}/token"), count, task)
+    }
+
+    #[tokio::test]
+    async fn concurrent_valid_access_refreshes_exactly_once_and_keeps_credentials() {
+        let _home = AgTestHome::new().await;
+        AntigravityTokens {
+            refresh_token: "old-refresh".to_string(),
+            access_token: "old-access".to_string(),
+            expires_at: 0,
+            email: String::new(),
+            project_id: "proj-1".to_string(),
+        }
+        .save()
+        .unwrap();
+        let current = std::sync::Arc::new(std::sync::Mutex::new("old-refresh".to_string()));
+        let (url, count, server) = spawn_rotating_token_server(current).await;
+        let (r1, r2) = tokio::join!(valid_access_at(&url), valid_access_at(&url));
+        assert_eq!(r1.unwrap(), ("new-access".to_string(), "proj-1".to_string()));
+        assert_eq!(r2.unwrap(), ("new-access".to_string(), "proj-1".to_string()));
+        assert_eq!(
+            *count.lock().unwrap(),
+            1,
+            "single-flight: exactly one refresh for two concurrent callers"
+        );
+        let saved = AntigravityTokens::load().expect("credentials must survive the race");
+        assert_eq!(saved.refresh_token, "rotated-refresh");
+        assert_eq!(saved.access_token, "new-access");
+        server.abort();
+    }
+
+    #[test]
+    fn ag_clear_guard_only_clears_when_disk_still_matches_presented_token() {
+        let mut disk = AntigravityTokens {
+            refresh_token: "old-refresh".to_string(),
+            ..Default::default()
+        };
+        assert!(should_clear_on_refresh_failure("old-refresh", Some(&disk)));
+        disk.refresh_token = "rotated-refresh".to_string();
+        assert!(!should_clear_on_refresh_failure("old-refresh", Some(&disk)));
+        assert!(!should_clear_on_refresh_failure("old-refresh", None));
     }
 }
