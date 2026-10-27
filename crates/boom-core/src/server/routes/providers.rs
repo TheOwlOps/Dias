@@ -7,6 +7,7 @@ use axum::{extract::State, Json};
 use serde_json::{json, Value};
 
 use super::super::{
+    oauth_state,
     state::{AppState, ProviderConfig},
     ApiError, JsonBody, ProviderConfigError,
 };
@@ -176,6 +177,21 @@ pub async fn ollama_status(State(state): State<AppState>) -> Json<Value> {
 
 use axum::extract::Query;
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+/// In-memory PKCE store for the Antigravity flow: state → verifier.
+fn antigravity_pkce_store() -> &'static Mutex<HashMap<String, String>> {
+    static STORE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Consume an Antigravity OAuth `state` and check it was minted by
+/// `antigravity_auth_url` (bound to the literal `"antigravity"`).
+/// Single-use, 600s TTL (see `server::oauth_state`): unknown, expired,
+/// replayed, or foreign states all return `false`.
+fn consume_valid_antigravity_state(state: &str) -> bool {
+    oauth_state::take(state).as_deref() == Some("antigravity")
+}
 
 /// `GET /api/providers/antigravity/auth-url` → `{url}`.
 ///
@@ -183,30 +199,22 @@ use std::collections::HashMap;
 /// to `http://localhost:18081/api/providers/antigravity/callback`.
 pub async fn antigravity_auth_url(
     State(app_state): State<crate::server::state::AppState>,
-) -> Json<Value> {
-    // Random state to mitigate CSRF; the callback does not strictly verify
-    // it (single-user desktop app), but we pass one anyway.
-    let state: String = (0..16)
-        .map(|_| {
-            const C: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-            C[fastrand_usize(C.len())] as char
-        })
-        .collect();
-    let url = crate::providers::antigravity::auth_url(&state, app_state.api_port);
-    Json(json!({ "url": url, "state": state }))
-}
-
-fn fastrand_usize(n: usize) -> usize {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let mut h = DefaultHasher::new();
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-        .hash(&mut h);
-    (h.finish() as usize) % n
+) -> Result<Json<Value>, ApiError> {
+    // The state is minted via `oauth_state` (128-bit CSPRNG, single-use,
+    // 600s TTL, bound to "antigravity") and the callback strictly
+    // verifies it before exchanging the code (login-CSRF protection).
+    let state = oauth_state::mint("antigravity").map_err(|e| {
+        ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e)
+    })?;
+    // PKCE (S256): the verifier stays server-side, keyed by state, and
+    // is consumed by the callback.
+    let pkce = crate::providers::oauth::Pkce::generate();
+    antigravity_pkce_store()
+        .lock()
+        .unwrap()
+        .insert(state.clone(), pkce.verifier.clone());
+    let url = crate::providers::antigravity::auth_url(&state, app_state.api_port, Some(&pkce));
+    Ok(Json(json!({ "url": url, "state": state })))
 }
 
 /// `GET /api/providers/antigravity/callback?code=...` — Google redirects here.
@@ -228,7 +236,44 @@ pub async fn antigravity_callback(
             html_escape(&err)
         )));
     }
-    match crate::providers::antigravity::exchange_code(&code, app_state.api_port).await {
+    // Login-CSRF check BEFORE any code exchange: the state must be one
+    // this server minted for Antigravity, unexpired and unused.
+    let state = params.get("state").cloned().unwrap_or_default();
+    if !consume_valid_antigravity_state(&state) {
+        app_state.api_log(
+            "antigravity callback rejected: unknown or expired state".to_string(),
+        );
+        return Ok(axum::response::Html(
+            "<html><body style='font-family:sans-serif'><h2>Antigravity auth failed</h2>\
+             <p>Unknown or expired sign-in state — start the connection again from Boom.</p></body></html>"
+                .to_string(),
+        ));
+    }
+    // Consume the PKCE verifier stored for this state at auth-url time.
+    // This flow always runs with PKCE, so a missing verifier means the
+    // callback did not start through `antigravity_auth_url` — reject
+    // locally instead of attempting a verifier-less exchange.
+    let pkce = antigravity_pkce_store()
+        .lock()
+        .unwrap()
+        .remove(&state)
+        .map(|verifier| crate::providers::oauth::Pkce {
+            verifier,
+            challenge: String::new(), // not needed for exchange
+        });
+    let Some(pkce) = pkce else {
+        app_state.api_log(
+            "antigravity callback rejected: missing PKCE verifier".to_string(),
+        );
+        return Ok(axum::response::Html(
+            "<html><body style='font-family:sans-serif'><h2>Antigravity auth failed</h2>\
+             <p>Unknown or expired sign-in state — start the connection again from Boom.</p></body></html>"
+                .to_string(),
+        ));
+    };
+    match crate::providers::antigravity::exchange_code(&code, app_state.api_port, Some(&pkce))
+        .await
+    {
         Ok(_) => Ok(axum::response::Html(
             "<html><body style='font-family:sans-serif'><h2>Antigravity connected</h2>\
              <p>You can close this tab and return to Boom.</p></body></html>"
@@ -294,5 +339,39 @@ pub async fn discover_provider_models(
             "source": "static",
             "error": e.to_string(),
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_state_accepts_state_minted_for_antigravity() {
+        let state = oauth_state::mint("antigravity").expect("mint");
+        assert!(consume_valid_antigravity_state(&state));
+    }
+
+    #[test]
+    fn antigravity_state_rejects_unknown_state() {
+        assert!(!consume_valid_antigravity_state(
+            "deadbeefdeadbeefdeadbeefdeadbeef"
+        ));
+    }
+
+    #[test]
+    fn antigravity_state_rejects_state_minted_for_other_binding() {
+        let state = oauth_state::mint("claude-oauth").expect("mint");
+        assert!(!consume_valid_antigravity_state(&state));
+    }
+
+    #[test]
+    fn antigravity_state_is_single_use() {
+        let state = oauth_state::mint("antigravity").expect("mint");
+        assert!(consume_valid_antigravity_state(&state));
+        assert!(
+            !consume_valid_antigravity_state(&state),
+            "replayed state must be rejected"
+        );
     }
 }

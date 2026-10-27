@@ -120,20 +120,16 @@ pub struct Pkce {
 
 impl Pkce {
     pub fn generate() -> Self {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        // 64 random bytes → 86-char verifier (within 43-128).
+        // 64 CSPRNG bytes → 86-char verifier (within 43-128). The
+        // verifier is a bearer secret for the token exchange, so it
+        // must not be derivable from wall-clock time: the previous
+        // implementation expanded a single time-hashed u64 seed, and an
+        // attacker who sees the `code_challenge` (auth URLs leak via
+        // browser history/logs) could brute-force the verifier offline
+        // over a narrow time window.
         let mut bytes = [0u8; 64];
-        let mut h = DefaultHasher::new();
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-            .hash(&mut h);
-        let seed = h.finish();
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = ((seed >> (i % 8)) ^ (i as u64 * 2654435761)) as u8;
-        }
+        getrandom::getrandom(&mut bytes)
+            .expect("CSPRNG failure while generating PKCE verifier");
         let verifier = base64_url_encode(&bytes);
         let challenge = pkce_challenge(&verifier);
         Self {
@@ -575,4 +571,27 @@ pub async fn access_token(cfg: &OAuthConfig) -> Result<String, ProviderError> {
         refresh_token(cfg, &mut tokens).await?;
     }
     Ok(tokens.access_token.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_verifiers_are_unique_and_well_formed() {
+        // The verifier is a bearer secret: consecutive generations
+        // must differ (CSPRNG, not a time-derived seed) and the
+        // verifier must stay within the RFC 7636 length bounds with
+        // its challenge matching BASE64URL(SHA256(verifier)).
+        let a = Pkce::generate();
+        let b = Pkce::generate();
+        assert_ne!(a.verifier, b.verifier, "verifiers must not repeat");
+        assert_ne!(a.challenge, b.challenge);
+        assert!(
+            (43..=128).contains(&a.verifier.len()),
+            "verifier length {} out of RFC 7636 bounds",
+            a.verifier.len()
+        );
+        assert_eq!(a.challenge, pkce_challenge(&a.verifier));
+    }
 }

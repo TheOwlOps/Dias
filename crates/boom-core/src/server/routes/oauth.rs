@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use crate::providers::oauth::{self, OAuthConfig, Pkce};
+use super::super::oauth_state;
 use super::super::ApiError;
 
 /// All OAuth-capable providers.
@@ -50,16 +51,11 @@ fn pkce_store() -> &'static Mutex<HashMap<String, String>> {
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn new_state() -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
-        .hash(&mut h);
-    format!("{:x}", h.finish())
+/// Consume an OAuth `state` and check it was minted for `provider_id`.
+/// Single-use, 600s TTL (see `server::oauth_state`): unknown, expired,
+/// replayed, or wrong-provider states all return `false`.
+fn consume_valid_state(state: &str, provider_id: &str) -> bool {
+    oauth_state::take(state).as_deref() == Some(provider_id)
 }
 
 /// `GET /api/oauth/{provider}/auth-url` → `{url}`.
@@ -69,7 +65,12 @@ pub async fn auth_url(
 ) -> Result<Json<Value>, ApiError> {
     let cfg = oauth_config(&provider_id)
         .ok_or_else(|| ApiError::bad_request(format!("unknown OAuth provider: {provider_id}")))?;
-    let oauth_state = new_state();
+    // Mint a single-use CSPRNG state bound to this provider; the
+    // callback consumes and strictly verifies it before exchanging the
+    // code (login-CSRF protection).
+    let oauth_state = oauth_state::mint(&provider_id).map_err(|e| {
+        ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e)
+    })?;
     let pkce = if cfg.pkce {
         let p = Pkce::generate();
         pkce_store()
@@ -110,6 +111,19 @@ pub async fn callback(
             .unwrap_or_else(|| "missing code".to_string());
         return Ok(html_page("OAuth failed", &err));
     }
+    // Login-CSRF check BEFORE any code exchange: the state must be one
+    // this server minted for this provider, unexpired and unused.
+    // Unknown/forged/expired/replayed/mismatched states never reach the
+    // token exchange (mirrors the fixed-port listener below).
+    if !consume_valid_state(&state, &provider_id) {
+        app_state.api_log(format!(
+            "oauth callback rejected for {provider_id}: unknown or expired state"
+        ));
+        return Ok(html_page(
+            "OAuth failed",
+            "Unknown or expired sign-in state — start the connection again from Boom.",
+        ));
+    }
     // Retrieve and discard the PKCE verifier.
     let pkce = pkce_store()
         .lock()
@@ -119,6 +133,18 @@ pub async fn callback(
             verifier: verifier.clone(),
             challenge: String::new(), // not needed for exchange
         });
+    // A PKCE flow whose verifier is missing must not degrade to a
+    // verifier-less exchange — reject locally instead of relying on
+    // the provider to refuse it.
+    if cfg.pkce && pkce.is_none() {
+        app_state.api_log(format!(
+            "oauth callback rejected for {provider_id}: missing PKCE verifier"
+        ));
+        return Ok(html_page(
+            "OAuth failed",
+            "Unknown or expired sign-in state — start the connection again from Boom.",
+        ));
+    }
     match oauth::exchange_code(
         cfg,
         &code,
@@ -223,8 +249,10 @@ fn ensure_fixed_callback_listener(cfg: &'static OAuthConfig) -> Result<(), ApiEr
 
 /// Accept connections on the fixed callback address until one complete
 /// OAuth flow lands (or 15 minutes pass). A request is only acted on
-/// when its `state` matches a pending PKCE entry — the same trust
-/// model as the main server's (auth-exempt) callback route.
+/// when its `state` matches a pending PKCE entry AND the single-use
+/// `oauth_state` entry minted for this provider — consuming both here
+/// keeps a state single-use across this listener and the main server's
+/// (auth-exempt) callback route.
 async fn run_fixed_callback_listener(cfg: &'static OAuthConfig, std_listener: std::net::TcpListener) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = match tokio::net::TcpListener::from_std(std_listener) {
@@ -271,8 +299,12 @@ async fn run_fixed_callback_listener(cfg: &'static OAuthConfig, std_listener: st
         }
         let params = parse_query(parts.next().unwrap_or(""));
         let state = params.get("state").cloned().unwrap_or_default();
+        // Consume the oauth_state entry as well as the PKCE verifier:
+        // completing the flow on this surface must not leave the state
+        // valid for a replay on the main callback route.
+        let state_ok = oauth_state::take(&state).as_deref() == Some(cfg.provider_id);
         let verifier = pkce_store().lock().unwrap().remove(&state);
-        let Some(verifier) = verifier else {
+        let Some(verifier) = verifier.filter(|_| state_ok) else {
             let _ = stream
                 .write_all(&http_response(&html_page(
                     "OAuth failed",
@@ -408,6 +440,36 @@ mod tests {
         let url = oauth::auth_url(cfg, &redirect_uri_for("codex-oauth", cfg, 1), "st", None);
         assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"));
         assert!(url.contains("originator=codex_cli_rs"));
+    }
+
+    #[test]
+    fn consume_valid_state_accepts_state_minted_for_provider() {
+        let state = oauth_state::mint("claude-oauth").expect("mint");
+        assert!(consume_valid_state(&state, "claude-oauth"));
+    }
+
+    #[test]
+    fn consume_valid_state_rejects_unknown_state() {
+        assert!(!consume_valid_state(
+            "deadbeefdeadbeefdeadbeefdeadbeef",
+            "claude-oauth"
+        ));
+    }
+
+    #[test]
+    fn consume_valid_state_rejects_state_minted_for_other_provider() {
+        let state = oauth_state::mint("gemini-oauth").expect("mint");
+        assert!(!consume_valid_state(&state, "claude-oauth"));
+    }
+
+    #[test]
+    fn consume_valid_state_is_single_use() {
+        let state = oauth_state::mint("claude-oauth").expect("mint");
+        assert!(consume_valid_state(&state, "claude-oauth"));
+        assert!(
+            !consume_valid_state(&state, "claude-oauth"),
+            "replayed state must be rejected"
+        );
     }
 
     #[test]

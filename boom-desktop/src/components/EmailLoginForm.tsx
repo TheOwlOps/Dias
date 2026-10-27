@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
 interface EmailLoginFormProps {
@@ -22,7 +23,7 @@ export default function EmailLoginForm({ onConnected }: EmailLoginFormProps) {
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch("/api/connectors/email/connect", {
+      const res = await fetch(`${API_BASE}/api/connectors/email/connect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim(), password }),

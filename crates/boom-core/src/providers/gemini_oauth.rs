@@ -39,7 +39,7 @@ pub static GEMINI_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
         "https://www.googleapis.com/auth/userinfo.email",
         "https://www.googleapis.com/auth/userinfo.profile",
     ],
-    pkce: false,
+    pkce: true,
     extra_params: &[],
     fixed_redirect_uri: None,
 };
@@ -271,5 +271,26 @@ impl LlmClient for GeminiOAuthClient {
         } else {
             &self.model
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_oauth_config_enables_pkce() {
+        // Google supports S256 PKCE; the generic OAuth route generates
+        // and stores the verifier whenever cfg.pkce is set, and the
+        // shared framework adds the challenge/verifier to the flow.
+        assert!(GEMINI_OAUTH_CONFIG.pkce);
+        let url = oauth::auth_url(
+            &GEMINI_OAUTH_CONFIG,
+            "http://localhost:18080/api/oauth/gemini-oauth/callback",
+            "teststate",
+            Some(&oauth::Pkce::generate()),
+        );
+        assert!(url.contains("code_challenge="), "url: {url}");
+        assert!(url.contains("code_challenge_method=S256"), "url: {url}");
     }
 }

@@ -98,10 +98,11 @@ impl AntigravityTokens {
     }
 }
 
-/// Build the Google OAuth URL the user opens in their browser.
-pub fn auth_url(state: &str, port: u16) -> String {
+/// Build the Google OAuth URL the user opens in their browser. When
+/// `pkce` is given, adds the S256 `code_challenge` params (PKCE).
+pub fn auth_url(state: &str, port: u16, pkce: Option<&super::oauth::Pkce>) -> String {
     let redirect = format!("http://localhost:{port}{CALLBACK_PATH}");
-    let q = [
+    let mut params: Vec<(&str, String)> = vec![
         ("client_id", CLIENT_ID.to_string()),
         ("response_type", "code".to_string()),
         ("redirect_uri", redirect),
@@ -109,11 +110,16 @@ pub fn auth_url(state: &str, port: u16) -> String {
         ("state", state.to_string()),
         ("access_type", "offline".to_string()),
         ("prompt", "consent".to_string()),
-    ]
-    .iter()
-    .map(|(k, v)| format!("{k}={}", percent_encode(v)))
-    .collect::<Vec<_>>()
-    .join("&");
+    ];
+    if let Some(pkce) = pkce {
+        params.push(("code_challenge", pkce.challenge.clone()));
+        params.push(("code_challenge_method", "S256".to_string()));
+    }
+    let q = params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", percent_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
     format!("{AUTH_URL}?{q}")
 }
 
@@ -137,19 +143,28 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Exchange an authorization code for tokens (stores them).
-pub async fn exchange_code(code: &str, port: u16) -> Result<AntigravityTokens, ProviderError> {
+/// Exchange an authorization code for tokens (stores them). When `pkce`
+/// is given, sends its `code_verifier` (PKCE).
+pub async fn exchange_code(
+    code: &str,
+    port: u16,
+    pkce: Option<&super::oauth::Pkce>,
+) -> Result<AntigravityTokens, ProviderError> {
     let redirect = format!("http://localhost:{port}{CALLBACK_PATH}");
+    let mut form: Vec<(&str, &str)> = vec![
+        ("grant_type", "authorization_code"),
+        ("client_id", CLIENT_ID),
+        ("client_secret", CLIENT_SECRET),
+        ("code", code),
+        ("redirect_uri", redirect.as_str()),
+    ];
+    if let Some(pkce) = pkce {
+        form.push(("code_verifier", pkce.verifier.as_str()));
+    }
     let client = reqwest::Client::new();
     let res = client
         .post(TOKEN_URL)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", CLIENT_ID),
-            ("client_secret", CLIENT_SECRET),
-            ("code", code),
-            ("redirect_uri", redirect.as_str()),
-        ])
+        .form(&form)
         .send()
         .await
         .map_err(ProviderError::from_reqwest)?;
@@ -580,10 +595,23 @@ mod tests {
 
     #[test]
     fn auth_url_uses_given_port() {
-        let url = auth_url("teststate", 54321);
+        let url = auth_url("teststate", 54321, None);
         // redirect_uri is URL-encoded: localhost%3A54321
         assert!(url.contains("54321"), "url: {url}");
         assert!(!url.contains("18081"), "url: {url}");
+        // No PKCE params when no Pkce is passed.
+        assert!(!url.contains("code_challenge"), "url: {url}");
+    }
+
+    #[test]
+    fn auth_url_adds_pkce_challenge_when_given() {
+        let pkce = crate::providers::oauth::Pkce::generate();
+        let url = auth_url("teststate", 54321, Some(&pkce));
+        assert!(url.contains("code_challenge_method=S256"), "url: {url}");
+        assert!(
+            url.contains(&format!("code_challenge={}", pkce.challenge)),
+            "url: {url}"
+        );
     }
 
     #[test]
