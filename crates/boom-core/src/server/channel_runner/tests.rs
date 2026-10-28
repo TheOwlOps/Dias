@@ -2385,3 +2385,346 @@ async fn slack_live_adapter_batch_is_answered_and_warmup_does_not_disable() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// BBP P7: capability consumption — the pre-emption choke point
+// (`act_via_adapter` + `preempted_by_capabilities`), capability
+// resolution, and chunked `send_reply`.
+// ---------------------------------------------------------------------------
+
+use crate::server::channels::model::{
+    builtin_capabilities as p7_builtin_caps, ReactionSupport as P7ReactionSupport,
+    Support as P7Support,
+};
+
+/// A fake adapter that RECORDS every `act` call (action names, in
+/// order) and answers `Ok` — the call count is the proof that
+/// pre-emption happens before the adapter is touched.
+struct RecordingAdapter {
+    manifest: ManifestAlias,
+    acts: Arc<Mutex<Vec<String>>>,
+    send_texts: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ChannelAdapter for RecordingAdapter {
+    fn manifest(&self) -> &ManifestAlias {
+        &self.manifest
+    }
+
+    async fn connect(&self, _account_id: &str) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn disconnect(&self, _account_id: &str) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn test(&self, _account_id: &str) -> Result<AccountInfo, ChanErr> {
+        Ok(AccountInfo {
+            platform_user_id: "rec-1".to_string(),
+            display_name: None,
+        })
+    }
+
+    async fn subscribe(&self, _account_id: &str, _sink: EventSink) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn act(
+        &self,
+        _address: Option<ChannelAddress>,
+        action: ChannelAction,
+    ) -> ActionResponse {
+        self.acts.lock().unwrap().push(action.name().to_string());
+        if let ChannelAction::MessageSend { content } = &action {
+            self.send_texts
+                .lock()
+                .unwrap()
+                .push(content.plain_text());
+            // Distinct message id per send, from the call count.
+            let n = self.acts.lock().unwrap().len();
+            return ActionResponse::ok(
+                uuid::Uuid::new_v4().to_string(),
+                serde_json::json!({ "message_id": format!("rec-{n}") }),
+            );
+        }
+        ActionResponse::ok(uuid::Uuid::new_v4().to_string(), serde_json::json!({}))
+    }
+}
+
+fn p7_state_with_adapter(
+    channel: &str,
+    caps: crate::server::channels::model::ChannelCapabilities,
+) -> (AppState, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(FileChannelRegistry::with_base_dir(dir.path().to_path_buf()));
+    // Keep the tempdir alive for the state's lifetime by leaking
+    // it (test process scope; the registry only reads from it).
+    std::mem::forget(dir);
+    let storage = Arc::new(MemoryStorage::new());
+    let harness = Arc::new(FixedHarness {
+        reply: "unused".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let mut state = make_state(registry, storage, harness);
+    let mut manifest = ManifestAlias::builtin_whatsapp_personal();
+    manifest.id = channel.to_string();
+    manifest.capabilities = caps;
+    let acts = Arc::new(Mutex::new(Vec::new()));
+    let send_texts = Arc::new(Mutex::new(Vec::new()));
+    let adapters = AdapterRegistry::new();
+    adapters.register_adapter(
+        channel,
+        Arc::new(RecordingAdapter {
+            manifest,
+            acts: acts.clone(),
+            send_texts: send_texts.clone(),
+        }),
+    );
+    state.channel_adapters = Arc::new(adapters);
+    (state, acts, send_texts)
+}
+
+fn p7_address(channel: &str) -> Option<ChannelAddress> {
+    Some(ChannelAddress::new(
+        channel,
+        "default",
+        "chat-1",
+        crate::server::channels::model::ConversationKind::Direct,
+    ))
+}
+
+#[test]
+fn preempted_by_capabilities_matrix() {
+    let mut caps = p7_builtin_caps("telegram").expect("telegram caps");
+    let react = |emoji: &str| ChannelAction::MessageReact {
+        message_id: "m-1".to_string(),
+        emoji: emoji.to_string(),
+    };
+    let unreact = |emoji: &str| ChannelAction::MessageUnreact {
+        message_id: "m-1".to_string(),
+        emoji: emoji.to_string(),
+    };
+    let assert_preempted = |caps: &crate::server::channels::model::ChannelCapabilities,
+                            action: &ChannelAction| {
+        let resp = preempted_by_capabilities(caps, action).expect("must be pre-empted");
+        assert_eq!(resp.status, crate::server::channels::model::ActionStatus::Unsupported);
+        assert_eq!(resp.retcode, 4001);
+    };
+
+    // Reactions: None pre-empts both react and unreact.
+    caps.reactions = P7ReactionSupport::None;
+    assert_preempted(&caps, &react("👍"));
+    assert_preempted(&caps, &unreact("👍"));
+    // Fixed(set): a member passes, a non-member is pre-empted.
+    caps.reactions = P7ReactionSupport::Fixed(vec!["👍".to_string()]);
+    assert!(preempted_by_capabilities(&caps, &react("👍")).is_none());
+    assert_preempted(&caps, &react("🔥"));
+    // Any: everything passes.
+    caps.reactions = P7ReactionSupport::Any;
+    assert!(preempted_by_capabilities(&caps, &react("🔥")).is_none());
+
+    // Typing gate.
+    caps.typing = false;
+    assert_preempted(&caps, &ChannelAction::TypingStart);
+    assert_preempted(&caps, &ChannelAction::TypingStop);
+    caps.typing = true;
+    assert!(preempted_by_capabilities(&caps, &ChannelAction::TypingStart).is_none());
+
+    // Edit gate: only Unsupported is pre-empted.
+    caps.edit = P7Support::Unsupported;
+    assert_preempted(
+        &caps,
+        &ChannelAction::MessageEdit {
+            message_id: "m-1".to_string(),
+            content: MessageContent::text("x"),
+        },
+    );
+    caps.edit = P7Support::Degraded;
+    assert!(preempted_by_capabilities(
+        &caps,
+        &ChannelAction::MessageEdit {
+            message_id: "m-1".to_string(),
+            content: MessageContent::text("x"),
+        }
+    )
+    .is_none());
+
+    // Delete gate: for_everyone only.
+    caps.delete_for_everyone = P7Support::Unsupported;
+    assert_preempted(
+        &caps,
+        &ChannelAction::MessageDelete {
+            message_id: "m-1".to_string(),
+            for_everyone: true,
+        },
+    );
+    assert!(preempted_by_capabilities(
+        &caps,
+        &ChannelAction::MessageDelete {
+            message_id: "m-1".to_string(),
+            for_everyone: false,
+        }
+    )
+    .is_none());
+    caps.delete_for_everyone = P7Support::Native;
+    assert!(preempted_by_capabilities(
+        &caps,
+        &ChannelAction::MessageDelete {
+            message_id: "m-1".to_string(),
+            for_everyone: true,
+        }
+    )
+    .is_none());
+
+    // Everything else is never pre-empted, even on a channel that
+    // supports almost nothing.
+    let bare = p7_builtin_caps("zalo").expect("zalo caps"); // reactions None, edit/delete Unsupported
+    for action in [
+        ChannelAction::MessageSend { content: MessageContent::text("hi") },
+        ChannelAction::ConversationGet,
+        ChannelAction::ConversationMembers,
+        ChannelAction::UserGet { platform_user_id: "u-1".to_string() },
+        ChannelAction::HistoryList { before: None, limit: None },
+        ChannelAction::AccountStatus,
+        ChannelAction::AccountLogout,
+    ] {
+        assert!(
+            preempted_by_capabilities(&bare, &action).is_none(),
+            "{} must not be pre-empted",
+            action.name()
+        );
+    }
+}
+
+#[tokio::test]
+async fn act_via_adapter_preempts_react_and_typing_with_zero_adapter_calls() {
+    let mut caps = p7_builtin_caps("telegram").expect("telegram caps");
+    caps.reactions = P7ReactionSupport::None;
+    caps.typing = false;
+    let (state, acts, _texts) = p7_state_with_adapter("testchan", caps);
+
+    let resp = act_via_adapter(
+        &state,
+        "testchan",
+        p7_address("testchan"),
+        ChannelAction::MessageReact {
+            message_id: "m-1".to_string(),
+            emoji: "👍".to_string(),
+        },
+    )
+    .await
+    .expect("adapter exists → a response");
+    assert_eq!(resp.status, crate::server::channels::model::ActionStatus::Unsupported);
+    assert_eq!(resp.retcode, 4001);
+    assert_eq!(acts.lock().unwrap().len(), 0, "pre-empted react must not reach the adapter");
+
+    let resp = act_via_adapter(
+        &state,
+        "testchan",
+        p7_address("testchan"),
+        ChannelAction::TypingStart,
+    )
+    .await
+    .expect("adapter exists → a response");
+    assert_eq!(resp.retcode, 4001);
+    assert_eq!(acts.lock().unwrap().len(), 0, "pre-empted typing must not reach the adapter");
+}
+
+#[tokio::test]
+async fn act_via_adapter_forwards_supported_action_exactly_once() {
+    let mut caps = p7_builtin_caps("telegram").expect("telegram caps");
+    caps.reactions = P7ReactionSupport::Any;
+    caps.typing = true;
+    let (state, acts, _texts) = p7_state_with_adapter("testchan", caps);
+
+    let resp = act_via_adapter(
+        &state,
+        "testchan",
+        p7_address("testchan"),
+        ChannelAction::MessageReact {
+            message_id: "m-1".to_string(),
+            emoji: "🔥".to_string(),
+        },
+    )
+    .await
+    .expect("response");
+    assert_eq!(resp.status, crate::server::channels::model::ActionStatus::Ok);
+    assert_eq!(acts.lock().unwrap().len(), 1);
+    assert_eq!(acts.lock().unwrap()[0], "message.react");
+
+    // No adapter registered → None (the caller uses legacy).
+    let resp = act_via_adapter(
+        &state,
+        "no-such-channel",
+        p7_address("no-such-channel"),
+        ChannelAction::TypingStart,
+    )
+    .await;
+    assert!(resp.is_none());
+}
+
+#[tokio::test]
+async fn send_reply_chunks_at_declared_max_and_marks_every_chunk_seen() {
+    let mut caps = p7_builtin_caps("telegram").expect("telegram caps");
+    caps.max_text_len = Some(5);
+    let (state, acts, texts) = p7_state_with_adapter("testchan", caps);
+
+    // 15 chars with word boundaries at the cap.
+    let sent = send_reply(&state, "testchan", "chat-1", "hello world again")
+        .await
+        .expect("chunked send succeeds");
+    let recorded = texts.lock().unwrap().clone();
+    assert!(recorded.len() > 1, "the reply must be chunked: {recorded:?}");
+    assert!(
+        recorded.iter().all(|c| c.chars().count() <= 5),
+        "every chunk within the cap: {recorded:?}"
+    );
+    assert_eq!(recorded.join(" "), "hello world again");
+    assert_eq!(acts.lock().unwrap().len(), recorded.len());
+    // The return is the LAST chunk's id (RecordingAdapter mints
+    // rec-<call count> per send).
+    assert_eq!(sent.as_deref(), Some(format!("rec-{}", recorded.len()).as_str()));
+    // EVERY chunk id is claimed seen, not just the last.
+    for n in 1..=recorded.len() {
+        assert!(
+            !state
+                .storage
+                .claim_channel_seen_id("testchan", &format!("rec-{n}")),
+            "chunk id rec-{n} must already be claimed by send_reply"
+        );
+    }
+}
+
+#[tokio::test]
+async fn send_reply_single_chunk_when_text_fits_the_cap() {
+    let mut caps = p7_builtin_caps("telegram").expect("telegram caps");
+    caps.max_text_len = Some(2000);
+    let (state, acts, texts) = p7_state_with_adapter("testchan", caps);
+    let sent = send_reply(&state, "testchan", "chat-1", "short reply")
+        .await
+        .expect("send succeeds");
+    assert_eq!(sent.as_deref(), Some("rec-1"));
+    assert_eq!(acts.lock().unwrap().len(), 1);
+    assert_eq!(texts.lock().unwrap().as_slice(), ["short reply"]);
+}
+
+#[test]
+fn resolve_capabilities_prefers_registry_then_builtin() {
+    let mut caps = p7_builtin_caps("telegram").expect("telegram caps");
+    caps.max_text_len = Some(42);
+    let (state, _acts, _texts) = p7_state_with_adapter("telegram", caps);
+    // Registry v2 wins over the builtin table (4096).
+    assert_eq!(
+        resolve_capabilities(&state, "telegram").map(|c| c.max_text_len),
+        Some(Some(42))
+    );
+    // No adapter for discord → the builtin table answers.
+    assert_eq!(
+        resolve_capabilities(&state, "discord").map(|c| c.max_text_len),
+        Some(Some(2000))
+    );
+    // Neither knows the id → None.
+    assert!(resolve_capabilities(&state, "no-such-channel").is_none());
+}

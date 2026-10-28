@@ -43,8 +43,11 @@
 //!
 //! ## v1 limits
 //!
-//! - Replies are sent as ONE message (no chunking of long replies)
-//!   and are not streamed into the channel (no typing indicators).
+//! - Replies are not streamed into the channel (no typing
+//!   indicators). Long replies ARE chunked since BBP P7:
+//!   `send_reply` splits at the channel's declared `max_text_len`
+//!   via `chunk_text` and sends the chunks in order (see
+//!   `send_reply`'s docs).
 //! - Discord is polled over REST (no gateway websocket): each
 //!   configured channel id (`"poll_channel_ids"` in the binding) is
 //!   fetched once per cycle, so inbound latency is up to one poll
@@ -107,8 +110,9 @@ use super::{
         adapter::{ChannelHandle, EventSink},
         discord, line, messenger, slack, telegram, whatsapp, zalo,
         model::{
-            ActionStatus, ChannelAction, ChannelAddress, ConversationKind, EventEnvelope,
-            EventKind, MessageContent,
+            builtin_capabilities, chunk_text, degrade_content, ActionResponse, ActionStatus,
+            ChannelAction, ChannelAddress, ChannelCapabilities, ConversationKind, EventEnvelope,
+            EventKind, MessageContent, ReactionSupport, Support,
         },
     },
     routes::{
@@ -1035,47 +1039,147 @@ async fn dispatch_turn(
     Ok(reply)
 }
 
-/// Send the reply through the channel adapter's own `send_text`
-/// (the same functions the channel tools and the registry self-test
-/// use), with the credential + API base from the registry. `Ok`
-/// carries the platform message id when the adapter returns one.
-/// Shared with the cron scheduler, which delivers job replies to a
-/// job's `deliver_to` target through this same path.
-pub(crate) async fn send_reply(
+/// The channel's declared capabilities for capability
+/// consumption (BBP P7, design §5): registry v2 first (an
+/// adapter's manifest is the live declaration), the builtin
+/// §5.2 table as the fallback for channels with no adapter.
+pub(crate) fn resolve_capabilities(
+    state: &AppState,
+    channel: &str,
+) -> Option<ChannelCapabilities> {
+    state
+        .channel_adapters
+        .capabilities(channel)
+        .or_else(|| builtin_capabilities(channel))
+}
+
+/// Pure capability pre-emption (BBP P7): when `caps` declares an
+/// action impossible, the answer is a local `unsupported` (4001)
+/// response and the adapter is never called. Returns `None` when
+/// the action is NOT pre-empted (the adapter decides). Gated:
+///
+/// - `MessageReact` / `MessageUnreact`: `reactions` is
+///   [`ReactionSupport::None`], or `Fixed(set)` not containing
+///   the emoji;
+/// - `TypingStart` / `TypingStop`: `caps.typing` is false;
+/// - `MessageEdit`: `caps.edit` is [`Support::Unsupported`];
+/// - `MessageDelete` with `for_everyone: true`:
+///   `caps.delete_for_everyone` is [`Support::Unsupported`]
+///   (a `for_everyone: false` delete is NOT gated — deleting an
+///   own-side copy is a lesser operation the row does not model).
+///
+/// Every other action is not pre-empted.
+pub(crate) fn preempted_by_capabilities(
+    caps: &ChannelCapabilities,
+    action: &ChannelAction,
+) -> Option<ActionResponse> {
+    let unsupported = || ActionResponse::unsupported(uuid::Uuid::new_v4().to_string());
+    match action {
+        ChannelAction::MessageReact { emoji, .. }
+        | ChannelAction::MessageUnreact { emoji, .. } => match &caps.reactions {
+            ReactionSupport::None => Some(unsupported()),
+            ReactionSupport::Fixed(set) if !set.iter().any(|e| e == emoji) => {
+                Some(unsupported())
+            }
+            _ => None,
+        },
+        ChannelAction::TypingStart | ChannelAction::TypingStop => {
+            if caps.typing {
+                None
+            } else {
+                Some(unsupported())
+            }
+        }
+        ChannelAction::MessageEdit { .. } => {
+            if caps.edit == Support::Unsupported {
+                Some(unsupported())
+            } else {
+                None
+            }
+        }
+        ChannelAction::MessageDelete { for_everyone, .. } => {
+            if *for_everyone && caps.delete_for_everyone == Support::Unsupported {
+                Some(unsupported())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The capability choke point for adapter actions (BBP P7): every
+/// runner-issued adapter action goes through here. Returns `None`
+/// when registry v2 has no adapter for the channel (the caller
+/// uses its legacy path); otherwise consults the channel's
+/// capabilities via [`preempted_by_capabilities`] BEFORE calling
+/// `act` — a pre-empted action returns its local 4001 response
+/// with ZERO adapter calls — and otherwise forwards to the
+/// adapter exactly once.
+pub(crate) async fn act_via_adapter(
+    state: &AppState,
+    channel: &str,
+    address: Option<ChannelAddress>,
+    action: ChannelAction,
+) -> Option<ActionResponse> {
+    let handle = state.channel_adapters.adapter(channel)?;
+    if let Some(caps) = resolve_capabilities(state, channel) {
+        if let Some(preempted) = preempted_by_capabilities(&caps, &action) {
+            return Some(preempted);
+        }
+    }
+    Some(handle.act(address, action).await)
+}
+
+/// Send ONE chunk of a reply through the dual-stack logic
+/// (extracted from the pre-P7 `send_reply` body, behavior
+/// unchanged): the registry-v2 adapter — via
+/// [`act_via_adapter`], with the content first run through
+/// [`degrade_content`] against the channel's capabilities
+/// (degradations are logged; a plain `Text` content passes
+/// through degradation unchanged) — is preferred, and only an
+/// `Ok` action response is final; a failed / unsupported /
+/// pre-empted response (or no adapter at all) falls through to
+/// the legacy per-channel match.
+async fn send_one_chunk(
     state: &AppState,
     channel: &str,
     chat_id: &str,
     text: &str,
 ) -> Result<Option<String>, String> {
-    // BBP dual-stack (Amendment A): when registry v2 has an adapter
-    // for this channel, the adapter is the PREFERRED send path —
-    // but only an `Ok` action response is final. A failed /
-    // unsupported response (or no adapter at all) falls through to
-    // the legacy match below, which is unchanged.
-    if let Some(handle) = state.channel_adapters.adapter(channel) {
-        let response = handle
-            .act(
-                Some(ChannelAddress {
-                    channel_id: channel.to_string(),
-                    account_id: "default".to_string(),
-                    conversation_id: chat_id.to_string(),
-                    conversation_kind: ConversationKind::Direct,
-                    thread_id: None,
-                }),
-                ChannelAction::MessageSend {
-                    content: MessageContent::text(text),
-                },
-            )
-            .await;
-        if response.status == ActionStatus::Ok {
-            return Ok(response
-                .data
-                .get("message_id")
-                .and_then(|v| {
+    if state.channel_adapters.adapter(channel).is_some() {
+        let mut content = MessageContent::text(text);
+        if let Some(caps) = resolve_capabilities(state, channel) {
+            let (degraded, degradations) = degrade_content(&content, &caps);
+            for degradation in &degradations {
+                state.api_log(format!(
+                    "channel runner: {channel}/{chat_id}: degraded {} for channel capabilities",
+                    degradation.detail
+                ));
+            }
+            content = degraded;
+        }
+        let response = act_via_adapter(
+            state,
+            channel,
+            Some(ChannelAddress {
+                channel_id: channel.to_string(),
+                account_id: "default".to_string(),
+                conversation_id: chat_id.to_string(),
+                conversation_kind: ConversationKind::Direct,
+                thread_id: None,
+            }),
+            ChannelAction::MessageSend { content },
+        )
+        .await;
+        if let Some(response) = response {
+            if response.status == ActionStatus::Ok {
+                return Ok(response.data.get("message_id").and_then(|v| {
                     v.as_str()
                         .map(|s| s.to_string())
                         .or_else(|| v.as_i64().map(|n| n.to_string()))
                 }));
+            }
         }
     }
     let token = state
@@ -1107,6 +1211,67 @@ pub(crate) async fn send_reply(
             .map(Some),
         other => Err(format!("no send function for channel {other}")),
     }
+}
+
+/// Send the reply through the channel adapter's own `send_text`
+/// (the same functions the channel tools and the registry self-test
+/// use), with the credential + API base from the registry. `Ok`
+/// carries the platform message id when the adapter returns one.
+/// Shared with the cron scheduler, which delivers job replies to a
+/// job's `deliver_to` target through this same path.
+///
+/// BBP P7 (capability consumption, design §5): the channel's
+/// declared `max_text_len` (registry v2 first, builtin table as
+/// fallback — see [`resolve_capabilities`]) chunks the reply via
+/// [`chunk_text`], and the chunks go through the dual-stack
+/// single-send ([`send_one_chunk`]) IN ORDER. Every chunk id the
+/// platform returns is claimed via [`mark_seen`] (so a chunk that
+/// comes back through a poll cannot look like an owner takeover);
+/// `Ok` carries the LAST chunk's id. A mid-sequence failure logs
+/// which chunk failed — stating plainly that delivery is PARTIAL
+/// (the earlier chunks are already on the channel) — and returns
+/// `Err`. When the capability cap is unknown, or the text fits in
+/// one message, there is exactly one chunk and behavior is
+/// byte-identical to the pre-P7 single send.
+pub(crate) async fn send_reply(
+    state: &AppState,
+    channel: &str,
+    chat_id: &str,
+    text: &str,
+) -> Result<Option<String>, String> {
+    let max_chars = resolve_capabilities(state, channel)
+        .and_then(|caps| caps.max_text_len)
+        .map(|n| n as usize)
+        .filter(|n| *n > 0);
+    let chunks: Vec<String> = match max_chars {
+        Some(max) if text.chars().count() > max => chunk_text(text, max),
+        _ => vec![text.to_string()],
+    };
+    let total = chunks.len();
+    let mut last_id: Option<String> = None;
+    for (idx, chunk) in chunks.iter().enumerate() {
+        match send_one_chunk(state, channel, chat_id, chunk).await {
+            Ok(sent_id) => {
+                if let Some(id) = &sent_id {
+                    mark_seen(state.storage.as_ref(), channel, id);
+                }
+                last_id = sent_id;
+            }
+            Err(e) => {
+                if total > 1 {
+                    state.api_log(format!(
+                        "channel runner: {channel}/{chat_id}: send_reply chunk {}/{} failed: {e} — partial delivery ({}/{} chunks sent)",
+                        idx + 1,
+                        total,
+                        idx,
+                        total
+                    ));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(last_id)
 }
 
 #[cfg(test)]
