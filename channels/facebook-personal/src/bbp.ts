@@ -64,7 +64,22 @@ import type { FbOutgoingMessage } from "./types/ws3-fca-augment";
 export const BRIDGE_VERSION = "0.1.0";
 export const CHANNEL_ID = "facebook-personal";
 export const ACCOUNT_ID = "default";
-const RING_CAP = 500;
+/**
+ * Ring-buffer capacity. The Zalo/WhatsApp surfaces use 500; this
+ * bridge uses 2000, deliberately: the core runner dedupes
+ * redelivered message.created envelopes by claiming the platform
+ * message_id in a persistent seen-set capped at 5000 ids
+ * (channel_runner MAX_SEEN_IDS), so a stale-cursor redelivery is
+ * harmless exactly while the redelivered ids remain inside that
+ * horizon. A 2000-deep ring (a) quadruples the churn a slow
+ * consumer can fall behind by before its cursor is evicted, and
+ * (b) keeps even a FULL-buffer redelivery (2000 envelopes, of
+ * which only a fraction are messages) comfortably inside the
+ * core's 5000-id claim horizon, so eviction can never re-deliver
+ * a message the runner has forgotten. Memory stays bounded by
+ * this constant.
+ */
+const RING_CAP = 2000;
 const MAX_BODY_BYTES = 65536;
 
 /**
@@ -433,7 +448,7 @@ export class BbpSurface {
   }
 
   /**
-   * Cursor drain (NON-destructive — identical semantics to the
+   * Cursor drain (NON-destructive — same delivery semantics as the
    * Zalo surface): unknown/null cursor -> all buffered events; a
    * known cursor -> the events after it; an unknown STALE cursor
    * (already evicted) -> all buffered events (consumers dedupe by
@@ -444,10 +459,49 @@ export class BbpSurface {
    * can advance this cursor.
    */
   drain(after?: string | null): Envelope[] {
-    if (after == null || after === "") return [...this.#buffer];
+    return this.drainWithMeta(after).events;
+  }
+
+  /**
+   * Drain with cursor-eviction signalling. `evicted` is true
+   * exactly when a non-null cursor was supplied, is NOT in the
+   * ring (it fell off the back under churn — or names a previous
+   * instance), and the ring is non-empty: the consumer has missed
+   * the events between its cursor and `first_event_id` and is
+   * being re-offered the whole surviving buffer.
+   *
+   * The HTTP drain route surfaces this as the
+   * `X-BBP-Cursor-Evicted: true` response header (plus
+   * `X-BBP-Buffer-First` / `X-BBP-Buffer-Last`). It is a header,
+   * NOT an in-band envelope, on purpose: the core's BridgeClient
+   * advances its cursor to the event_id of EVERY envelope it
+   * receives, so a synthetic in-band marker — whose id is by
+   * construction absent from the ring — would itself look evicted
+   * on the next poll and retrigger the signal (and a full
+   * redelivery) on every cycle. A header is invisible to the
+   * current client and readable by any future one.
+   */
+  drainWithMeta(after?: string | null): {
+    events: Envelope[];
+    evicted: boolean;
+    first_event_id: string | null;
+    last_event_id: string | null;
+  } {
+    const first = this.#buffer[0]?.event_id ?? null;
+    const last = this.#buffer[this.#buffer.length - 1]?.event_id ?? null;
+    if (after == null || after === "") {
+      return { events: [...this.#buffer], evicted: false, first_event_id: first, last_event_id: last };
+    }
     const idx = this.#buffer.findIndex((e) => e.event_id === after);
-    if (idx === -1) return [...this.#buffer];
-    return this.#buffer.slice(idx + 1);
+    if (idx === -1) {
+      return {
+        events: [...this.#buffer],
+        evicted: this.#buffer.length > 0,
+        first_event_id: first,
+        last_event_id: last,
+      };
+    }
+    return { events: this.#buffer.slice(idx + 1), evicted: false, first_event_id: first, last_event_id: last };
   }
 
   // -- address / actor builders ----------------------------------------
@@ -530,7 +584,19 @@ export class BbpSurface {
       });
   }
 
+  #lastLoginState: string | null = null;
+
+  /**
+   * Login-state transitions only: a repeated notification of the
+   * state the ring already ends with is dropped. Without this, an
+   * auth-error flap (dropSession fires the tap on every failed
+   * call) could flood the ring with duplicate login.state_changed
+   * envelopes and evict real messages under exactly the churn the
+   * ring cap is sized against.
+   */
   ingestStatus(state: "connected" | "logged_out"): void {
+    if (state === this.#lastLoginState) return;
+    this.#lastLoginState = state;
     this.#emit(
       this.#envelope("login.state_changed", { data: { state } }),
     );
@@ -1334,7 +1400,20 @@ export async function startBbpServer(
           return;
         }
         if (pathname === "/bbp/v1/events/drain") {
-          json(res, bbp.drain(url.searchParams.get("after")));
+          const drained = bbp.drainWithMeta(url.searchParams.get("after"));
+          if (drained.evicted) {
+            // Cursor-evicted signal (see drainWithMeta): the
+            // caller's cursor fell off the ring; this response is
+            // a resync from the oldest surviving envelope.
+            res.setHeader("X-BBP-Cursor-Evicted", "true");
+            if (drained.first_event_id) {
+              res.setHeader("X-BBP-Buffer-First", drained.first_event_id);
+            }
+            if (drained.last_event_id) {
+              res.setHeader("X-BBP-Buffer-Last", drained.last_event_id);
+            }
+          }
+          json(res, drained.events);
           return;
         }
         errJson(res, "not found", 404);

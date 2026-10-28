@@ -181,7 +181,7 @@ function request(method, pathname, { headers = {}, body } = {}) {
           } catch {
             /* non-JSON — keep raw text */
           }
-          resolve({ status: res.statusCode, body: parsed, text });
+          resolve({ status: res.statusCode, body: parsed, text, headers: res.headers });
         });
       },
     );
@@ -870,9 +870,6 @@ test("bridge.json capabilities deep-equal the in-code constant (+ manifest shape
   assert.equal(manifest.world, "personal");
   assert.equal(manifest.unofficial, true);
   assert.equal(manifest.state_dir, "facebook_personal");
-  // §10.3: ephemeral BBP listener — no fixed port in the manifest.
-  assert.equal(manifest.transport.default_port, null);
-  assert.equal(manifest.transport.bind, "127.0.0.1");
   assert.deepEqual(manifest.capabilities, JSON.parse(JSON.stringify(BBP_CAPABILITIES)));
   assert.equal(
     crypto.createHash("sha256").update(JSON.stringify(BBP_CAPABILITIES)).digest("hex"),
@@ -887,6 +884,161 @@ test("bridge.json capabilities deep-equal the in-code constant (+ manifest shape
       steps: ["external_instructions:import_cookies", "verify"],
     },
   ]);
+});
+
+test("bridge.json deep-equals the core builtin manifest on EVERY field", () => {
+  // The expected value is builtin_facebook_personal() from
+  // crates/boom-core/src/server/channels/model.rs (core @b47a1c9),
+  // transcribed field by field. Rust serializes Option::None as an
+  // ABSENT key (skip_serializing_if) — so runtime has no `entry`,
+  // transport has no `default_port`, and there is no top-level
+  // `pacing` key. The core drift guard compares capabilities; this
+  // test pins the rest (actions/events/login_flows/transport/
+  // runtime/secrets/config_schema) to the same values.
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "bridge.json"), "utf8"),
+  );
+  const expected = {
+    manifest_version: 1,
+    id: "facebook-personal",
+    display_name: "Facebook Personal",
+    kind: "bridge",
+    version: "0.1.0",
+    protocol_versions: [1],
+    world: "personal",
+    unofficial: true,
+    runtime: { kind: "sea-binary", asset: "facebook-personal-bridge" },
+    transport: { type: "http", bind: "127.0.0.1" },
+    state_dir: "facebook_personal",
+    config_schema: { type: "object", properties: {} },
+    secrets: [{ key: "bridge_token", storage: "per-boot", required: true }],
+    capabilities: JSON.parse(JSON.stringify(BBP_CAPABILITIES)),
+    login_flows: [
+      {
+        id: "external_instructions",
+        label_i18n: "loginFlow.externalTitle",
+        steps: ["external_instructions:import_cookies", "verify"],
+      },
+    ],
+    actions: [...BBP_ACTIONS],
+    events: [...BBP_EVENTS],
+  };
+  assert.deepEqual(manifest, expected);
+  assert.equal("default_port" in manifest.transport, false);
+  assert.equal("entry" in manifest.runtime, false);
+  assert.equal("pacing" in manifest, false);
+});
+
+test("BBP port defaults to 17892; env overrides (0 = ephemeral)", () => {
+  const { bbpPort } = require("../dist/config.js");
+  const savedA = process.env.BOOM_FACEBOOK_BRIDGE_PORT;
+  const savedB = process.env.FB_BBP_PORT;
+  try {
+    delete process.env.BOOM_FACEBOOK_BRIDGE_PORT;
+    delete process.env.FB_BBP_PORT;
+    assert.equal(bbpPort(), 17892);
+    process.env.BOOM_FACEBOOK_BRIDGE_PORT = "0";
+    assert.equal(bbpPort(), 0);
+    process.env.BOOM_FACEBOOK_BRIDGE_PORT = "17900";
+    assert.equal(bbpPort(), 17900);
+    process.env.BOOM_FACEBOOK_BRIDGE_PORT = "not-a-port";
+    assert.equal(bbpPort(), 17892, "invalid override falls back to the default");
+  } finally {
+    if (savedA === undefined) delete process.env.BOOM_FACEBOOK_BRIDGE_PORT;
+    else process.env.BOOM_FACEBOOK_BRIDGE_PORT = savedA;
+    if (savedB === undefined) delete process.env.FB_BBP_PORT;
+    else process.env.FB_BBP_PORT = savedB;
+  }
+});
+
+// -- churn: ring capacity + cursor-evicted signalling -------------------------
+
+test("login.state_changed is emitted on transitions only (no auth-flap flood)", async () => {
+  const beforeLen = (await drain()).length;
+  handle.bbp.ingestStatus("connected");
+  handle.bbp.ingestStatus("connected");
+  handle.bbp.ingestStatus("connected");
+  handle.bbp.ingestStatus("logged_out");
+  handle.bbp.ingestStatus("logged_out");
+  const all = await drain();
+  assert.equal(all.length, beforeLen + 2);
+  const states = all.slice(beforeLen).map((e) => e.data.state);
+  assert.deepEqual(states, ["connected", "logged_out"]);
+});
+
+test("churn: ring holds exactly 2000, evicted cursor is signalled via header, valid cursor is not", async () => {
+  const ingestMsg = (n) =>
+    session.ingestEvent({
+      type: "message",
+      threadID: "u-111",
+      senderID: "111",
+      body: `churn ${n}`,
+      messageID: `churn-${n}`,
+      timestamp: 1700010000000 + n * 1000,
+      attachments: [],
+      participantIDs: ["111", "999000"],
+    });
+
+  // Five early messages; capture a cursor that churn will evict.
+  for (let n = 0; n < 5; n++) ingestMsg(n);
+  await handle.bbp.whenIdle();
+  const early = (await drain()).filter((e) => e.message?.message_id?.startsWith("churn-"));
+  assert.equal(early.length, 5);
+  const evictedCursor = early[2].event_id;
+
+  // Concentrated churn: 2100 more messages (2105 total > 2000 cap).
+  for (let n = 5; n < 2105; n++) ingestMsg(n);
+  await handle.bbp.whenIdle();
+
+  const all = await drain();
+  assert.equal(all.length, 2000, "ring is capped at exactly 2000");
+  assert.equal(new Set(all.map((e) => e.event_id)).size, 2000, "no duplicate event_ids");
+  const churn = all.filter((e) => e.message?.message_id?.startsWith("churn-"));
+  assert.equal(new Set(churn.map((e) => e.message.message_id)).size, churn.length, "no duplicate messages");
+  assert.ok(!all.some((e) => e.event_id === evictedCursor), "early cursor was evicted");
+
+  // Evicted cursor over HTTP: header signal + full surviving buffer.
+  const resEvicted = await request(
+    "GET",
+    `/bbp/v1/events/drain?after=${encodeURIComponent(evictedCursor)}`,
+    { headers: auth() },
+  );
+  assert.equal(resEvicted.status, 200);
+  assert.equal(resEvicted.headers["x-bbp-cursor-evicted"], "true");
+  assert.equal(resEvicted.headers["x-bbp-buffer-first"], all[0].event_id);
+  assert.equal(resEvicted.headers["x-bbp-buffer-last"], all[all.length - 1].event_id);
+  assert.equal(resEvicted.body.length, 2000);
+
+  // Valid cursors: no signal, exact tail semantics.
+  const last = all[all.length - 1];
+  const secondLast = all[all.length - 2];
+  const resTail = await request(
+    "GET",
+    `/bbp/v1/events/drain?after=${encodeURIComponent(secondLast.event_id)}`,
+    { headers: auth() },
+  );
+  assert.equal(resTail.headers["x-bbp-cursor-evicted"], undefined);
+  assert.deepEqual(resTail.body.map((e) => e.event_id), [last.event_id]);
+  const resEmpty = await request(
+    "GET",
+    `/bbp/v1/events/drain?after=${encodeURIComponent(last.event_id)}`,
+    { headers: auth() },
+  );
+  assert.equal(resEmpty.headers["x-bbp-cursor-evicted"], undefined);
+  assert.deepEqual(resEmpty.body, []);
+
+  // No-cursor drain: never signalled.
+  const resAll = await request("GET", "/bbp/v1/events/drain", { headers: auth() });
+  assert.equal(resAll.headers["x-bbp-cursor-evicted"], undefined);
+  assert.equal(resAll.body.length, 2000);
+
+  // The MCP inbox (cap 200) churned independently: it holds only
+  // the newest churn messages, and polling it does not change the
+  // BBP ring at all.
+  const poll = await tool("fb_poll_messages").run({ limit: 200 });
+  assert.ok(poll.messages.length > 0 && poll.messages.length <= 200);
+  assert.ok(poll.messages.every((m) => Number(String(m.message_id).split("-")[1]) >= 1905));
+  assert.equal((await drain()).length, 2000);
 });
 
 // -- account.logout (last in-process: it wipes the session) --------------------
