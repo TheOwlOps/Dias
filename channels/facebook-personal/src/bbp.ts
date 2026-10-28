@@ -878,6 +878,10 @@ export class BbpSurface {
   async #needSession(echo: string): Promise<Envelope | null> {
     try {
       await ensureApi();
+      // A successful session call proves the login is live again —
+      // clear any latched boot-login failure so hello/status stop
+      // reporting logged_out.
+      this.#loginFailed = false;
       return null;
     } catch (e) {
       return this.#mapError(echo, e);
@@ -1069,19 +1073,30 @@ export class BbpSurface {
       case "account.status": {
         // Diagnostic action: answers ok even when logged out (the
         // Zalo surface's shape), with account identity ONLY here —
-        // never in hello. Attempts the lazy login when a session
-        // file exists so a live session reports connected.
+        // never in hello. Attempts the lazy login whenever a
+        // session file exists so a live session reports connected —
+        // INCLUDING after a failed boot-time login: the failed
+        // state must not latch for the life of the process, or the
+        // core's connect() (which polls this action) could never
+        // recover a bridge whose session was repaired out-of-band
+        // (fresh cookie import, transient network at boot) without
+        // a restart. fb_status has the same attempt-per-call
+        // semantics; one attempt per call, never a loop.
         let state = this.loginState();
         let account: Envelope | null = null;
-        if (state !== "logged_out") {
+        let fileExists = false;
+        try {
+          fileExists = fs.existsSync(appStatePath());
+        } catch {
+          fileExists = false;
+        }
+        if (state !== "logged_out" || fileExists) {
           try {
             const api = await ensureApi();
+            this.#loginFailed = false;
+            state = "connected";
             const uid = selfUserId() ?? str((api as any)?.userID ?? "");
-            if (uid) {
-              state = "connected";
-              account = { platform_user_id: uid };
-              this.#loginFailed = false;
-            }
+            account = uid ? { platform_user_id: uid } : null;
           } catch {
             state = "logged_out";
             account = null;

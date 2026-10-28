@@ -319,6 +319,45 @@ test("missing action_id is failed 1001 with an empty echo", async () => {
   assert.equal(body.echo, "");
 });
 
+test("account.status recovers after a failed login once the session is fixed (no restart)", async () => {
+  // Session file present but unreadable: the login attempt fails
+  // and the failure latches — hello reports logged_out.
+  fs.writeFileSync(APPSTATE, "{ not json");
+  try {
+    const s1 = await postAction({ action_id: "rec-1", action: "account.status" });
+    assert.equal(s1.data.login_state, "logged_out");
+    const h1 = await request("GET", "/bbp/v1/hello");
+    assert.equal(h1.body.login_state, "logged_out");
+
+    // The session is repaired out-of-band (fresh cookies, network
+    // back). Simulated with an api whose user id is NOT resolvable,
+    // so the self-id cache cannot mask the latch: account.status
+    // must RETRY the login and report connected — the core's
+    // connect() polls this action, and a latched failure would
+    // otherwise need a bridge restart to recover.
+    session.setApiForTest({
+      userID: undefined,
+      getCurrentUserID: () => null,
+      sendMessage: async () => ({ messageID: "x" }),
+      listenMqtt: () => ({ stopListeningAsync: async () => {} }),
+    });
+    const s2 = await postAction({ action_id: "rec-2", action: "account.status" });
+    assert.equal(
+      s2.data.login_state,
+      "connected",
+      "status retried the login after the latched failure",
+    );
+    // (hello is not asserted here: with an unresolvable user id
+    // hello reports "starting" by design — identity, not liveness,
+    // is what hello's connected state certifies.)
+  } finally {
+    // Restore the standard fake for the remaining tests and drop
+    // the bogus session file.
+    session.setApiForTest(fake);
+    fs.rmSync(APPSTATE, { force: true });
+  }
+});
+
 // -- session injection -------------------------------------------------------
 
 test("account.status after fake login reports connected + the account id", async () => {
@@ -855,6 +894,66 @@ test("bbp-endpoint.json exists with mode 0600 and matching port/instance/token",
   assert.equal(parsed.port, handle.port);
   assert.equal(parsed.instance_id, handle.instanceId);
   assert.equal(parsed.token, handle.bridgeToken);
+});
+
+test("endpoint file lifecycle: a dead instance's file is stale, a restart overwrites it with the live instance", async () => {
+  // Separate state dir so the main handle's endpoint file (asserted
+  // above) is untouched. Mirrors the core supervisor's adoption
+  // contract: the file is a CLAIM, hello is the PROOF — the file is
+  // never deleted on shutdown, so after a crash it still names the
+  // dead instance until a new instance boots and overwrites it.
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "fb-bbp-ep-"));
+  const prevAppState = process.env.FB_APPSTATE_PATH;
+  process.env.FB_APPSTATE_PATH = path.join(dir2, "appstate.json");
+  const epFile = path.join(dir2, "bbp-endpoint.json");
+  const helloAt = (port) =>
+    new Promise((resolve, reject) => {
+      const req = http.get(
+        { host: "127.0.0.1", port, path: "/bbp/v1/hello" },
+        (res) => {
+          let raw = "";
+          res.on("data", (c) => (raw += c));
+          res.on("end", () => resolve(JSON.parse(raw)));
+        },
+      );
+      req.on("error", reject);
+    });
+  try {
+    const a = await startBbpServer({ port: 0 });
+    const fileA = JSON.parse(fs.readFileSync(epFile, "utf8"));
+    assert.equal(fileA.instance_id, a.instanceId);
+    assert.equal((await helloAt(a.port)).instance_id, a.instanceId);
+
+    // Instance A dies WITHOUT deleting the file (crash-shaped
+    // shutdown; close() intentionally leaves the file in place).
+    await a.close();
+    const stale = JSON.parse(fs.readFileSync(epFile, "utf8"));
+    assert.equal(stale.instance_id, a.instanceId, "file survives shutdown");
+    await assert.rejects(
+      helloAt(a.port),
+      "the dead instance's port refuses — the stale file is not liveness",
+    );
+
+    // A new instance boots in the same state dir: the file now
+    // names the LIVE instance, and hello agrees with it — which is
+    // exactly the pair the supervisor's adoption check compares.
+    const b = await startBbpServer({ port: 0 });
+    try {
+      const fileB = JSON.parse(fs.readFileSync(epFile, "utf8"));
+      assert.notEqual(fileB.instance_id, a.instanceId);
+      assert.equal(fileB.instance_id, b.instanceId);
+      assert.equal(fileB.token, b.bridgeToken);
+      assert.equal((await helloAt(b.port)).instance_id, fileB.instance_id);
+    } finally {
+      await b.close();
+    }
+  } finally {
+    process.env.FB_APPSTATE_PATH = prevAppState;
+    // startBbpServer re-registers the session taps on the newest
+    // surface; hand them back to the main handle so the remaining
+    // ingest-driven tests keep feeding its ring buffer.
+    handle.bbp.registerTaps();
+  }
 });
 
 // -- bridge.json drift guard ---------------------------------------------------
