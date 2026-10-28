@@ -243,7 +243,9 @@ pub async fn set_channel_binding(
 }
 
 /// `POST /api/channels/{id}/connect` — body `{token}` →
-/// 200 `{ok: true, id, bot_username, message}`.
+/// 200 `{ok: true, id, bot_username, message}`. (BBP P4: for
+/// `slack` the body may also carry an optional `app_token`,
+/// persisted into the stored channel's secrets after connect.)
 ///
 /// The token is verified live against the platform API *before* it is
 /// persisted; a rejected token is never saved. Missing token → 400,
@@ -258,17 +260,47 @@ pub async fn connect_channel(
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => return Err(ApiError::bad_request("token is required")),
     };
+    // BBP P4 (additive, Slack only): an OPTIONAL `app_token`
+    // (the app-level `xapp-...` token Socket Mode needs beside
+    // the bot token) may ride along in the connect body. Other
+    // channels ignore the field exactly as they ignore any
+    // unknown field today. Absent/blank for Slack = the stored
+    // app token (if any) is preserved untouched.
+    let app_token = if id == "slack" {
+        body.get("app_token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     // Drop the cleartext as soon as the registry call returns; the
     // registry itself never echoes it back.
     let result = state.channels.connect(&id, &token).await;
     drop(token);
     match result {
-        Ok(info) => Ok(Json(json!({
-            "ok": true,
-            "id": id,
-            "bot_username": info.bot_username,
-            "message": info.message,
-        }))),
+        Ok(info) => {
+            // Persist the app token AFTER the successful connect
+            // (connect verified + wrote the credential file
+            // first, preserving any previously stored secrets);
+            // merging it in second means a failed secret write is
+            // reported rather than leaving a half-saved connect.
+            if let Some(secret) = app_token {
+                let stored = state
+                    .channels
+                    .set_channel_secret(&id, "app_token", &secret);
+                drop(secret);
+                if let Err(e) = stored {
+                    return Err(channel_error(e));
+                }
+            }
+            Ok(Json(json!({
+                "ok": true,
+                "id": id,
+                "bot_username": info.bot_username,
+                "message": info.message,
+            })))
+        }
         Err(e) => Err(channel_error(e)),
     }
 }

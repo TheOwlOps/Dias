@@ -1482,6 +1482,108 @@ impl ChannelRegistry for FileChannelRegistry {
         )))
     }
 
+    fn set_channel_secret(
+        &self,
+        id: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), ChannelError> {
+        // BBP P4 (additive): persist ONE named secret (Slack's
+        // app-level token) into the stored channel's `secrets`
+        // map. Same conventions as `set_binding`/`set_risk_ack`:
+        // unknown id → 404; a config we cannot parse is refused,
+        // never overwritten; only the one secret key is touched,
+        // so the credential, binding, other secrets and every
+        // unmodelled field survive. A reconnect WITHOUT the
+        // secret preserves the stored one via `connect`'s existing
+        // secrets carry-over — this method is only called when a
+        // new value was actually supplied.
+        if !KNOWN_CHANNELS.contains(&id) {
+            return Err(ChannelError::not_found(format!("unknown channel: {id}")));
+        }
+        if key.trim().is_empty() || value.trim().is_empty() {
+            return Err(ChannelError::bad_request("secret key and value are required"));
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| ChannelError::new(500, "failed to save channel config"))?;
+
+        // Path 1: the per-channel file is the effective config.
+        // Merge at the raw-JSON level and touch ONLY
+        // `secrets.<key>`.
+        if let Some(path) = self.channel_path(id) {
+            match fs::read_to_string(&path) {
+                Ok(raw) => {
+                    let mut doc: Value = serde_json::from_str(&raw).map_err(|_| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not valid JSON — refusing to overwrite it",
+                        )
+                    })?;
+                    let obj = doc.as_object_mut().ok_or_else(|| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not a JSON object — refusing to overwrite it",
+                        )
+                    })?;
+                    let secrets = obj
+                        .entry("secrets".to_string())
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    let secrets_obj = secrets.as_object_mut().ok_or_else(|| {
+                        ChannelError::new(
+                            500,
+                            "channel config secrets is not a JSON object — refusing to overwrite it",
+                        )
+                    })?;
+                    secrets_obj.insert(key.to_string(), Value::String(value.to_string()));
+                    let text = serde_json::to_string_pretty(&doc).map_err(|e| {
+                        ChannelError::new(
+                            500,
+                            format!("failed to serialize channel config: {e}"),
+                        )
+                    })?;
+                    let filename = safe_filename(id).ok_or_else(|| {
+                        ChannelError::new(500, format!("invalid channel id: {id}"))
+                    })?;
+                    atomic_write_secret(&self.channels_dir, &filename, &text).map_err(|e| {
+                        ChannelError::new(
+                            500,
+                            format!("failed to save channel config: {e}"),
+                        )
+                    })?;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(ChannelError::new(
+                        500,
+                        format!("failed to read channel config: {e}"),
+                    ));
+                }
+            }
+        }
+
+        // Path 2: the effective config lives in the legacy single
+        // file. Round-trip the loaded struct (token included)
+        // through `save_channel`, which migrates it into the
+        // per-channel file and scrubs the legacy entry.
+        match load_stored_channel_raw_from(&self.base_dir, id) {
+            Some(mut stored) => {
+                stored
+                    .secrets
+                    .insert(key.to_string(), value.to_string());
+                self.save_channel(id, &stored)
+                    .map_err(|e| ChannelError::new(500, e))?;
+                Ok(())
+            }
+            None => Err(ChannelError::bad_request(format!(
+                "{} chưa được kết nối — hãy connect trước khi lưu secret",
+                display_name(id)
+            ))),
+        }
+    }
+
     /// API base override for a channel (used by bot tools).
     fn channel_api_base(&self, id: &str) -> String {
         match id {

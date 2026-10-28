@@ -1316,6 +1316,22 @@ pub trait ChannelRegistry: Send + Sync {
             "channel risk acknowledgement is not supported by this registry",
         ))
     }
+    /// Store one named secret in a channel's stored config
+    /// (BBP P4, additive: Slack's app-level `xapp` token lands in
+    /// `secrets["app_token"]` this way). Must preserve the
+    /// channel's credential and every other stored field — a
+    /// secret write never clobbers the connection. The value is
+    /// never echoed back. Default: unsupported.
+    fn set_channel_secret(
+        &self,
+        _id: &str,
+        _key: &str,
+        _value: &str,
+    ) -> Result<(), ChannelError> {
+        Err(ChannelError::bad_request(
+            "channel secrets are not supported by this registry",
+        ))
+    }
     /// Raw stored token for a channel (for operation dispatch by bot
     /// tools). `Err` when the channel is not connected.
     fn channel_token(&self, id: &str) -> Result<String, ChannelError> {
