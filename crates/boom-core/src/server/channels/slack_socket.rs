@@ -110,11 +110,16 @@
 //! ness is derived from `<@BOTID>` markup in the message text,
 //! which the text converter carves into `Mention` segments.
 //! Typing is `Unsupported` (the capability table declares Slack
-//! exposes no bot typing API). `history.list` is NOT implemented
-//! in v1 although the capability table declares backfill
-//! `Degraded` (platform-supported via `conversations.history`,
-//! scope-gated): `act` answers it `Unsupported` (4001) honestly
-//! and the manifest does not list it.
+//! exposes no bot typing API). `history.list` IS implemented
+//! (P7) via `conversations.history`, and the manifest lists it.
+//! The capability table's backfill cell nevertheless STAYS
+//! `Degraded`: the call is scope-gated (it needs the
+//! `channels:history` / `groups:history` scopes, which a given
+//! install may not have granted) and the mapping is
+//! degraded-fidelity (history payloads carry no user profiles,
+//! so display names are best-effort and file segments keep their
+//! private URLs unresolved) — `Degraded` remains the honest cell
+//! for an implemented-but-partial backfill.
 //!
 //! ## Panic discipline
 //!
@@ -237,6 +242,7 @@ pub fn slack_manifest() -> ChannelManifest {
             "message.unreact",
             "user.get",
             "account.status",
+            "history.list",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -951,6 +957,145 @@ pub fn post_message_payload(channel: &str, text: &str, thread_ts: Option<&str>) 
     payload
 }
 
+/// The `conversations.history` payload for one `history.list`
+/// action (pure, P7): the channel is the conversation id with a
+/// thread composite split back to its parent channel
+/// ([`split_thread_composite`] — history is a channel-level call;
+/// thread replies are not separately backfilled in v1), `latest`
+/// is the `before` cursor when one was given (omitted otherwise),
+/// `limit` defaults to 50 and clamps to the BBP bound of 100,
+/// and `inclusive` is false (the `before` message itself is the
+/// cursor, not part of the page).
+pub fn history_payload(
+    conversation_id: &str,
+    before: Option<&str>,
+    limit: Option<u32>,
+) -> Value {
+    let (channel, _thread_ts) = split_thread_composite(conversation_id);
+    let mut payload = json!({
+        "channel": channel,
+        "limit": limit.unwrap_or(50).min(100),
+        "inclusive": false,
+    });
+    if let Some(before) = before {
+        payload["latest"] = json!(before);
+    }
+    payload
+}
+
+/// Map a `conversations.history` response body to BBP messages
+/// (pure, P7). Slack returns messages newest-first and this
+/// mapping preserves that order exactly.
+///
+/// Each `messages[]` item has the same JSON shape as a message
+/// event, so items are parsed through the same slack-morphism
+/// model and converted with the same helpers the live path uses
+/// ([`segments_for`], [`actor_for`], [`slack_address`]). Unlike
+/// the live path, history includes ALL authors — the bot's own
+/// messages included (Discord history precedent): self-authored
+/// items are marked instead of dropped, with `raw = {"self":
+/// true}` when the author matches `ctx`'s self ids. Items that
+/// fail to parse, carry a non-message subtype, or have no
+/// mappable segments are skipped (the module's log-and-skip
+/// discipline, minus the log — this fn is pure).
+///
+/// Returns the messages plus `next_before`: the oldest returned
+/// message's raw Slack ts when the body says `has_more`, else
+/// `None` — pass it as the next call's `before`.
+pub fn history_messages_from_response(
+    body: &Value,
+    channel_id: &str,
+    ctx: &MappingCtx,
+) -> (Vec<ChannelMessage>, Option<String>) {
+    let empty: Vec<Value> = Vec::new();
+    let items = body
+        .get("messages")
+        .and_then(|m| m.as_array())
+        .unwrap_or(&empty);
+    let mut out: Vec<ChannelMessage> = Vec::new();
+    let mut oldest_ts: Option<String> = None;
+    for item in items {
+        // The history item shape omits the channel (it is the
+        // request's channel); inject it so the item parses as a
+        // message event.
+        let mut patched = item.clone();
+        if let Some(obj) = patched.as_object_mut() {
+            obj.entry("channel".to_string())
+                .or_insert_with(|| json!(channel_id));
+        }
+        let Ok(event) = serde_json::from_value::<SlackMessageEvent>(patched) else {
+            continue;
+        };
+        match &event.subtype {
+            None
+            | Some(SlackMessageEventType::FileShare)
+            | Some(SlackMessageEventType::MeMessage)
+            | Some(SlackMessageEventType::ThreadBroadcast)
+            | Some(SlackMessageEventType::BotMessage) => {}
+            Some(_) => continue,
+        }
+        let sender_user = event.sender.user.as_ref().map(|u| u.0.as_str());
+        let sender_bot = event.sender.bot_id.as_ref().map(|b| b.0.as_str());
+        let is_self = ctx.is_self_user(sender_user) || ctx.is_self_bot(sender_bot);
+        let ts_raw = event.origin.ts.0.clone();
+        let content: Option<&SlackMsgContent> = event.content.as_ref();
+        let segments = segments_for(
+            content.and_then(|c| c.text.as_deref()),
+            content.and_then(|c| c.files.as_ref()),
+        );
+        if segments.is_empty() {
+            continue;
+        }
+        let thread_ts = event.origin.thread_ts.as_ref().map(|t| t.0.as_str());
+        let address = slack_address(
+            &ctx.account_id,
+            channel_id,
+            event.origin.channel_type.as_ref().map(|t| t.0.as_str()),
+            &ts_raw,
+            thread_ts,
+        );
+        let is_thread_reply = address.thread_id.is_some();
+        let display = event
+            .sender
+            .user_profile
+            .as_ref()
+            .and_then(|p| {
+                p.display_name
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| p.real_name.clone())
+            })
+            .or_else(|| event.sender.username.clone());
+        oldest_ts = Some(ts_raw.clone());
+        out.push(ChannelMessage {
+            message_id: ts_raw.clone(),
+            address,
+            author: actor_for(sender_user, sender_bot, display),
+            content: MessageContent(segments),
+            ts: slack_ts_to_rfc3339(&ts_raw),
+            edited_ts: None,
+            reply_to: if is_thread_reply {
+                thread_ts.map(|t| t.to_string())
+            } else {
+                None
+            },
+            // Self-marking (see the fn docs): history includes
+            // the account's own messages; `raw` records which.
+            raw: if is_self {
+                Some(json!({ "self": true }))
+            } else {
+                None
+            },
+        });
+    }
+    let has_more = body
+        .get("has_more")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let next_before = if has_more { oldest_ts } else { None };
+    (out, next_before)
+}
+
 /// POST one JSON Web API method with the bot token as bearer and
 /// parse the body. Used for the calls legacy `slack.rs` has no
 /// variant for (threaded postMessage, reactions). Transport
@@ -1328,10 +1473,53 @@ impl ChannelAdapter for SlackAdapter {
                     Err(e) => ActionResponse::failed(echo, 2001, e),
                 }
             }
+            ChannelAction::HistoryList { before, limit } => {
+                // P7: `conversations.history` (see the module docs
+                // for why backfill nonetheless stays Degraded).
+                // The payload builder splits a thread composite
+                // back to the parent channel.
+                let payload = history_payload(
+                    &address.conversation_id,
+                    before.as_deref(),
+                    limit,
+                );
+                match post_json(&self.api_base, &token, "conversations.history", &payload).await {
+                    Ok(body) => {
+                        if body.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                            // Slack's error string is a stable
+                            // code (e.g. "missing_scope"), never a
+                            // credential — safe to surface, and it
+                            // makes the scope gate diagnosable.
+                            let message = body
+                                .get("error")
+                                .and_then(|v| v.as_str())
+                                .map(|e| format!("Slack conversations.history failed: {e}"))
+                                .unwrap_or_else(|| {
+                                    "Slack conversations.history failed".to_string()
+                                });
+                            return ActionResponse::failed(echo, 2001, message);
+                        }
+                        let ctx = self.mapping_ctx();
+                        let (messages, next_before) =
+                            history_messages_from_response(&body, &channel, &ctx);
+                        match serde_json::to_value(&messages) {
+                            Ok(value) => ActionResponse::ok(
+                                echo,
+                                json!({ "messages": value, "next_before": next_before }),
+                            ),
+                            Err(_) => ActionResponse::failed(
+                                echo,
+                                2001,
+                                "failed to serialize history messages",
+                            ),
+                        }
+                    }
+                    Err(e) => ActionResponse::failed(echo, 2001, e),
+                }
+            }
             // TypingStart/Stop included: Slack exposes no bot
             // typing API (capability table: typing false) —
             // `unsupported` (4001) is the spec-honest answer.
-            // HistoryList likewise (see the module docs).
             _ => ActionResponse::unsupported(echo),
         }
     }
@@ -1806,6 +1994,180 @@ mod tests {
         assert_eq!(threaded["thread_ts"], "1699999999.000200");
     }
 
+    // -- History (P7) ---------------------------------------------------
+
+    #[test]
+    fn history_payload_splits_thread_clamps_limit_and_passes_before() {
+        // Thread composite → the parent channel is queried.
+        let payload = history_payload("C123:1699999999.000200", Some("1700000100.000000"), Some(250));
+        assert_eq!(payload["channel"], "C123");
+        assert_eq!(payload["latest"], "1700000100.000000");
+        assert_eq!(payload["limit"], 100, "limit clamps to the BBP bound");
+        assert_eq!(payload["inclusive"], false);
+        assert!(payload.get("thread_ts").is_none());
+        // Bare channel, no cursor: limit defaults to 50 and
+        // `latest` is omitted entirely.
+        let payload = history_payload("C123", None, None);
+        assert_eq!(payload["channel"], "C123");
+        assert_eq!(payload["limit"], 50);
+        assert!(payload.get("latest").is_none());
+        // An explicit in-range limit passes through untouched.
+        let payload = history_payload("C123", None, Some(7));
+        assert_eq!(payload["limit"], 7);
+    }
+
+    #[test]
+    fn history_response_maps_text_mention_and_file_and_marks_self() {
+        // Fixture in the `conversations.history` shape: newest
+        // first, as Slack returns.
+        let body = json!({
+            "ok": true,
+            "has_more": true,
+            "messages": [
+                {
+                    "type": "message",
+                    "user": "UBOT",
+                    "text": "my own earlier reply",
+                    "ts": "1700000300.000000",
+                },
+                {
+                    "type": "message",
+                    "user": "U111",
+                    "text": "hi <@U999|bob>",
+                    "ts": "1700000200.000000",
+                },
+                {
+                    "type": "message",
+                    "subtype": "file_share",
+                    "user": "U222",
+                    "text": "the report",
+                    "ts": "1700000100.000000",
+                    "files": [
+                        { "id": "F1", "name": "report.pdf",
+                          "mimetype": "application/pdf",
+                          "url_private": "https://files.example/report.pdf" }
+                    ],
+                },
+            ],
+        });
+        let (messages, next_before) = history_messages_from_response(&body, "C123", &ctx());
+        assert_eq!(messages.len(), 3);
+        // Newest-first order preserved.
+        assert_eq!(messages[0].message_id, "1700000300.000000");
+        assert_eq!(messages[1].message_id, "1700000200.000000");
+        assert_eq!(messages[2].message_id, "1700000100.000000");
+        assert_eq!(messages[0].address.conversation_id, "C123");
+        assert_eq!(messages[0].address.conversation_kind, ConversationKind::Channel);
+        assert_eq!(messages[0].ts, "2023-11-14T22:18:20+00:00");
+        // History includes ALL authors: the bot's own message is
+        // present and MARKED self via the ctx self ids.
+        assert_eq!(messages[0].author.platform_user_id, "UBOT");
+        assert_eq!(messages[0].raw, Some(json!({ "self": true })));
+        assert_eq!(messages[1].raw, None);
+        // Mention carving reuses the live-path conversion.
+        assert!(matches!(
+            messages[1].content.0[1],
+            MessageSegment::Mention { ref user_id, .. } if user_id == "U999"
+        ));
+        assert_eq!(messages[1].author.platform_user_id, "U111");
+        // File share maps to a File segment.
+        match messages[2].content.0.last() {
+            Some(MessageSegment::File { media }) => {
+                assert_eq!(media.name.as_deref(), Some("report.pdf"));
+            }
+            other => panic!("expected trailing File segment, got {other:?}"),
+        }
+        // has_more → next_before is the OLDEST returned ts.
+        assert_eq!(next_before.as_deref(), Some("1700000100.000000"));
+
+        // No has_more → no cursor.
+        let body = json!({
+            "ok": true,
+            "has_more": false,
+            "messages": [
+                { "type": "message", "user": "U111", "text": "only", "ts": "1700000100.000000" },
+            ],
+        });
+        let (messages, next_before) = history_messages_from_response(&body, "C123", &ctx());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(next_before, None);
+    }
+
+    #[tokio::test]
+    async fn act_history_list_posts_conversations_history() {
+        let (base, handle) = mock_server(
+            200,
+            r#"{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U111","text":"from history","ts":"1700000100.000000"}]}"#,
+        )
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        seed_slack(dir.path(), Some("xapp-TESTTOKEN"));
+        let adapter = SlackAdapter::new(dir.path().to_path_buf(), base);
+        let resp = adapter
+            .act(
+                Some(ChannelAddress::new(
+                    "slack",
+                    "default",
+                    "C123:1699999999.000200",
+                    ConversationKind::Thread,
+                )),
+                ChannelAction::HistoryList {
+                    before: Some("1700000200.000000".to_string()),
+                    limit: Some(500),
+                },
+            )
+            .await;
+        assert_eq!(resp.status, ActionStatus::Ok);
+        let messages = resp.data["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["message_id"], "1700000100.000000");
+        assert_eq!(resp.data["next_before"], Value::Null);
+        let reqs = handle.await.expect("server task");
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].starts_with("POST /conversations.history "),
+            "req: {}",
+            reqs[0]
+        );
+        // Thread composite split to the parent channel, clamped
+        // limit, cursor as `latest`.
+        assert!(reqs[0].contains(r#""channel":"C123""#), "req: {}", reqs[0]);
+        assert!(reqs[0].contains(r#""limit":100"#), "req: {}", reqs[0]);
+        assert!(
+            reqs[0].contains(r#""latest":"1700000200.000000""#),
+            "req: {}",
+            reqs[0]
+        );
+        let body = reqs[0].split("\r\n\r\n").nth(1).unwrap_or("");
+        assert!(!body.contains("TESTTOKEN"), "token must not leak into the body: {body}");
+    }
+
+    #[tokio::test]
+    async fn act_history_list_without_token_fails_locally() {
+        // No stored channel at all: the act call answers 5001
+        // from the local token lookup — the (unreachable) API base
+        // is never contacted. Same pattern as the no-token send
+        // assertion in the contract tests below.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = SlackAdapter::new(
+            dir.path().to_path_buf(),
+            "http://127.0.0.1:1".to_string(),
+        );
+        let resp = adapter
+            .act(
+                Some(ChannelAddress::new(
+                    "slack",
+                    "default",
+                    "C123",
+                    ConversationKind::Channel,
+                )),
+                ChannelAction::HistoryList { before: None, limit: None },
+            )
+            .await;
+        assert_eq!(resp.status, ActionStatus::Failed);
+        assert_eq!(resp.retcode, 5001);
+    }
+
     #[tokio::test]
     async fn act_send_threaded_posts_thread_ts_to_bare_channel() {
         let (base, handle) = mock_server(200, r#"{"ok":true,"channel":"C123","ts":"2.3"}"#).await;
@@ -1942,7 +2304,7 @@ mod tests {
             manifest.actions,
             vec![
                 "message.send", "message.edit", "message.delete", "message.react",
-                "message.unreact", "user.get", "account.status",
+                "message.unreact", "user.get", "account.status", "history.list",
             ]
         );
         assert_eq!(
