@@ -16,6 +16,7 @@ pub mod groups;
 pub mod health;
 pub mod marketplace;
 pub mod misc;
+pub mod message_feedback;
 pub mod providers;
 pub mod oauth;
 pub mod usage;

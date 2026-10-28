@@ -459,6 +459,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bot-templates/{key}/use",
             post(bot_templates::use_bot_template),
         )
+        // Message feedback (like/dislike per message id)
+        .route(
+            "/api/messages/{message_id}/feedback",
+            get(message_feedback::get_message_feedback)
+                .post(message_feedback::post_message_feedback),
+        )
         // MCP servers
         .route(
             "/api/mcp/servers",
