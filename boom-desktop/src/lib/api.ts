@@ -8,9 +8,10 @@
  * `isBackendUnreachableError()` and render a fallback instead of crashing.
  */
 import type {
-  Bot, BotDraft, BotTemplate, ChannelState, ChannelStatus, ChatReply, ChatRequest, ChatStatus, Health,
+  Bot, BotDraft, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
+  ChatReply, ChatRequest, ChatStatus, Health,
   McpApprovalDiff, McpApprovalInfo, McpCatalog, McpCatalogEntry, McpImportPreview, McpServerConfig,
-  McpServerStatus, McpServerTool, Session,
+  McpServerStatus, McpServerTool, ReactionSupport, SegmentKind, Session, SupportLevel,
 } from './types';
 import { parseSessionPlanResponse } from './planState';
 
@@ -176,11 +177,135 @@ function cleanChannelDetail(detail: string | null): string | null {
   return trimmed;
 }
 
-function parseChannelEntry(c: unknown): ChannelStatus {
+const SUPPORT_LEVELS: readonly SupportLevel[] = ['native', 'degraded', 'unsupported'];
+const SEGMENT_KINDS: readonly SegmentKind[] = [
+  'text', 'mention', 'reply', 'image', 'voice', 'video', 'file', 'sticker',
+  'location', 'contact', 'link', 'face', 'poke', 'forward',
+];
+
+function parseSupportLevel(v: unknown): SupportLevel | undefined {
+  return typeof v === 'string' && (SUPPORT_LEVELS as readonly string[]).includes(v)
+    ? (v as SupportLevel)
+    : undefined;
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/** Nullable number field: absent/null → null; a finite number → itself; anything else → malformed. */
+function parseNullableNumber(v: unknown): number | null | undefined {
+  if (v === undefined || v === null) return null;
+  return isFiniteNumber(v) ? v : undefined;
+}
+
+/**
+ * Parse the additive `capabilities` field of a channel row (BBP P7).
+ * Tolerant by contract: a well-formed row becomes the typed object;
+ * a missing or malformed row yields `undefined` — this never throws,
+ * so one bad capabilities payload cannot blank the channel list and
+ * the rest of the channel entry keeps parsing exactly as before.
+ */
+export function parseChannelCapabilities(v: unknown): ChannelCapabilities | undefined {
+  if (!isRecord(v)) return undefined;
+  const boolFields = [
+    'direct_messages', 'groups', 'threads', 'typing', 'presence',
+    'receipt_delivered', 'receipt_read', 'multi_account',
+  ] as const;
+  for (const f of boolFields) {
+    if (typeof v[f] !== 'boolean') return undefined;
+  }
+  const maxTextLen = parseNullableNumber(v.max_text_len);
+  if (maxTextLen === undefined) return undefined;
+  const mediaMaxBytes = parseNullableNumber(v.media_max_bytes);
+  if (mediaMaxBytes === undefined) return undefined;
+
+  if (!isRecord(v.segments)) return undefined;
+  const segments = {} as Record<SegmentKind, SupportLevel>;
+  for (const kind of SEGMENT_KINDS) {
+    const level = parseSupportLevel(v.segments[kind]);
+    if (level === undefined) return undefined;
+    segments[kind] = level;
+  }
+
+  const edit = parseSupportLevel(v.edit);
+  const deleteForEveryone = parseSupportLevel(v.delete_for_everyone);
+  const historyBackfill = parseSupportLevel(v.history_backfill);
+  if (edit === undefined || deleteForEveryone === undefined || historyBackfill === undefined) {
+    return undefined;
+  }
+
+  let reactions: ReactionSupport;
+  if (v.reactions === 'none' || v.reactions === 'any') {
+    reactions = v.reactions;
+  } else if (isRecord(v.reactions) && isStringArray(v.reactions.fixed)) {
+    reactions = { fixed: [...v.reactions.fixed] };
+  } else {
+    return undefined;
+  }
+
+  let replyWindow: ChannelCapabilities['reply_window'] = null;
+  if (v.reply_window !== undefined && v.reply_window !== null) {
+    if (
+      !isRecord(v.reply_window) ||
+      !isFiniteNumber(v.reply_window.window_secs) ||
+      (v.reply_window.outside_window !== 'template_only' &&
+        v.reply_window.outside_window !== 'forbidden')
+    ) {
+      return undefined;
+    }
+    replyWindow = {
+      window_secs: v.reply_window.window_secs,
+      outside_window: v.reply_window.outside_window,
+    };
+  }
+
+  let pacing: ChannelCapabilities['pacing'] = null;
+  if (v.pacing !== undefined && v.pacing !== null) {
+    if (
+      !isRecord(v.pacing) ||
+      !isFiniteNumber(v.pacing.min_interval_ms) ||
+      !isFiniteNumber(v.pacing.jitter_ms)
+    ) {
+      return undefined;
+    }
+    const daily = parseNullableNumber(v.pacing.daily_soft_cap);
+    if (daily === undefined) return undefined;
+    pacing = {
+      min_interval_ms: v.pacing.min_interval_ms,
+      jitter_ms: v.pacing.jitter_ms,
+      ...(v.pacing.daily_soft_cap !== undefined ? { daily_soft_cap: daily } : {}),
+    };
+  }
+
+  return {
+    direct_messages: v.direct_messages as boolean,
+    groups: v.groups as boolean,
+    threads: v.threads as boolean,
+    max_text_len: maxTextLen,
+    segments: segments as ChannelSegmentSupport,
+    edit,
+    delete_for_everyone: deleteForEveryone,
+    reactions,
+    typing: v.typing as boolean,
+    presence: v.presence as boolean,
+    receipt_delivered: v.receipt_delivered as boolean,
+    receipt_read: v.receipt_read as boolean,
+    reply_window: replyWindow,
+    media_max_bytes: mediaMaxBytes,
+    history_backfill: historyBackfill,
+    multi_account: v.multi_account as boolean,
+    pacing,
+  };
+}
+
+export function parseChannelEntry(c: unknown): ChannelStatus {
   if (!isRecord(c)) throw new Error('malformed response: channel entry');
   const name = reqString(c.name ?? c.id, 'channel.name');
   const id = typeof c.id === 'string' && c.id.trim() !== '' ? c.id : name;
   const state = 'status' in c ? parseChannelState(c.status) : parseChannelState(c.connected);
+  // Capabilities (BBP P7; absent/malformed on the wire → key omitted, never throws).
+  const capabilities = parseChannelCapabilities(c.capabilities);
   return {
     id,
     name,
@@ -194,6 +319,7 @@ function parseChannelEntry(c: unknown): ChannelStatus {
     // Risk acknowledgement (BBP P2; absent on older backends → not acked).
     risk_acknowledged: c.risk_acknowledged === true,
     risk_acknowledged_at: typeof c.risk_acknowledged_at === 'string' ? c.risk_acknowledged_at : null,
+    ...(capabilities ? { capabilities } : {}),
   };
 }
 

@@ -255,6 +255,71 @@ export type ChannelState =
   | 'risk-ack-required'
   | 'unknown';
 
+/** Three-valued support level for a capability (BBP §5.1). */
+export type SupportLevel = 'native' | 'degraded' | 'unsupported';
+
+/** One support level per message segment kind. */
+export interface ChannelSegmentSupport {
+  text: SupportLevel;
+  mention: SupportLevel;
+  reply: SupportLevel;
+  image: SupportLevel;
+  voice: SupportLevel;
+  video: SupportLevel;
+  file: SupportLevel;
+  sticker: SupportLevel;
+  location: SupportLevel;
+  contact: SupportLevel;
+  link: SupportLevel;
+  face: SupportLevel;
+  poke: SupportLevel;
+  forward: SupportLevel;
+}
+
+export type SegmentKind = keyof ChannelSegmentSupport;
+
+/** Reaction capability: none, any emoji, or a fixed platform set. */
+export type ReactionSupport = 'none' | 'any' | { fixed: string[] };
+
+/** Proactive-send constraint of business channels. */
+export interface ChannelReplyWindow {
+  window_secs: number;
+  outside_window: 'template_only' | 'forbidden';
+}
+
+/** Default send pacing for personal bridges. */
+export interface ChannelPacingPolicy {
+  min_interval_ms: number;
+  jitter_ms: number;
+  /** Absent when the policy has no daily soft cap. */
+  daily_soft_cap?: number | null;
+}
+
+/**
+ * A channel's declared capabilities (BBP §5.1), mirroring the Rust
+ * `ChannelCapabilities` row carried additively on `GET /api/channels`.
+ */
+export interface ChannelCapabilities {
+  direct_messages: boolean;
+  groups: boolean;
+  threads: boolean;
+  /** Chars per single message; null = no known cap. */
+  max_text_len: number | null;
+  segments: ChannelSegmentSupport;
+  edit: SupportLevel;
+  delete_for_everyone: SupportLevel;
+  reactions: ReactionSupport;
+  typing: boolean;
+  presence: boolean;
+  receipt_delivered: boolean;
+  receipt_read: boolean;
+  reply_window: ChannelReplyWindow | null;
+  media_max_bytes: number | null;
+  history_backfill: SupportLevel;
+  multi_account: boolean;
+  pacing: ChannelPacingPolicy | null;
+}
+
 export interface ChannelStatus {
   /** Stable identifier, used in /api/channels/:id/* URLs. Falls back to `name` when the backend omits it. */
   id: string;
@@ -272,6 +337,8 @@ export interface ChannelStatus {
   risk_acknowledged: boolean;
   /** When the risk acknowledgement was recorded (ISO), when in effect. */
   risk_acknowledged_at: string | null;
+  /** Declared channel capabilities (BBP P7); absent on older backends or when malformed. */
+  capabilities?: ChannelCapabilities;
 }
 
 export interface ChatMessage {
