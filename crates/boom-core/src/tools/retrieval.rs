@@ -17,7 +17,10 @@
 //! tools actually performed: one `web_search` execution = 1 searched
 //! (however many hits), one `web_fetch` execution = 1 fetched,
 //! `deep_research` contributes the sub-queries it reports searching
-//! and the sources it reports reading.
+//! and the sources it reports reading. An execution served from a
+//! tool's own result cache still counts — it is the execution that
+//! produced the sources shown — so consumers must not label these
+//! counts as live network requests.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};

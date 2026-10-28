@@ -290,14 +290,19 @@ pub const SETTLE_ERROR: &str = "Lượt trả lời kết thúc trước khi bư
 /// being worked on any more, and leaving it "open" would make the
 /// next turn's gate and re-injection treat a dead plan as live
 /// work. `done` and already-`blocked` steps are untouched (a
-/// blocked step's existing `error` is preserved verbatim).
+/// blocked step's existing `error` is preserved verbatim), and a
+/// transitioned step that already carries a model-supplied `error`
+/// keeps it — the model's own reason is more specific than the
+/// generic settle reason, which is only filled in when absent.
 /// Returns whether any step changed.
 pub fn settle_steps(steps: &mut [PlanStep]) -> bool {
     let mut changed = false;
     for step in steps.iter_mut() {
         if step.status == "pending" || step.status == "in_progress" {
             step.status = "blocked".to_string();
-            step.error = Some(SETTLE_ERROR.to_string());
+            if step.error.is_none() {
+                step.error = Some(SETTLE_ERROR.to_string());
+            }
             changed = true;
         }
     }
