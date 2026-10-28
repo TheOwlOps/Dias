@@ -1748,6 +1748,7 @@ fn w2_01_memory_storage_parallel_claim_same_id_exactly_one_true() {
             "iteration {iter}: claimed ids were lost: {ids:?}"
         );
     }
+}
 
 // ---------------------------------------------------------------------------
 // BBP P3: the generalized adapter drain (Discord gateway dual-stack)
