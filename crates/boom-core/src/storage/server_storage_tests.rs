@@ -660,6 +660,7 @@ fn distinct_bot_input(tag: &str) -> ApiNewBot {
         skill_names: vec![format!("skill-{tag}")],
         provider_id: Some(format!("prov-{tag}")),
         model: Some(format!("model-{tag}")),
+        template_key: None,
     }
 }
 
