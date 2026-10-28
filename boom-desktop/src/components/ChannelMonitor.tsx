@@ -1,24 +1,38 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  File,
   FlaskConical,
   Hash,
+  History,
+  Image,
+  Keyboard,
   Loader2,
   MessageCircle,
   MessageSquare,
   MessagesSquare,
+  Mic,
+  Pencil,
   Phone,
   Plug,
   RefreshCw,
   Send,
   Smartphone,
+  Smile,
+  Sticker,
   Unplug,
+  Video,
   type LucideIcon,
 } from "lucide-react";
 import { EmptyState } from "./EmptyState";
 import ChannelConnectDialog from "./ChannelConnectDialog";
 import { disconnectChannel, getChannels, testChannel } from "../lib/api";
+import {
+  AFFORDANCE_KEYS,
+  affordanceStates,
+  type AffordanceKey,
+} from "../lib/capabilities";
 import { useLanguage } from "../lib/language";
-import type { ChannelState, ChannelStatus } from "../lib/types";
+import type { ChannelCapabilities, ChannelState, ChannelStatus } from "../lib/types";
 
 const REFRESH_MS = 30_000;
 
@@ -103,6 +117,93 @@ function StatusDot({ state, size = 8 }: { state: ChannelState; size?: number }) 
         flexShrink: 0,
       }}
     />
+  );
+}
+
+const AFFORDANCE_META: Record<AffordanceKey, { icon: LucideIcon; labelKey: string }> = {
+  image: { icon: Image, labelKey: "capabilities.image" },
+  voice: { icon: Mic, labelKey: "capabilities.voice" },
+  video: { icon: Video, labelKey: "capabilities.video" },
+  file: { icon: File, labelKey: "capabilities.file" },
+  sticker: { icon: Sticker, labelKey: "capabilities.sticker" },
+  react: { icon: Smile, labelKey: "capabilities.react" },
+  typing: { icon: Keyboard, labelKey: "capabilities.typing" },
+  edit: { icon: Pencil, labelKey: "capabilities.edit" },
+  history: { icon: History, labelKey: "capabilities.history" },
+};
+
+const chipBase: React.CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  padding: "2px 6px",
+  borderRadius: 999,
+  border: "1px solid var(--border)",
+  background: "var(--surface-2)",
+  color: "var(--text)",
+  fontSize: 11,
+  lineHeight: 1.4,
+  whiteSpace: "nowrap",
+};
+
+/**
+ * Affordance strip for one channel card (BBP P7): one small chip per
+ * affordance declared in the channel's capabilities row. Enabled chips
+ * render normally; degraded chips (works via conversion) get a dashed
+ * border marker; disabled chips are greyed and carry the localized
+ * not-supported reason as a `title` tooltip. Renders nothing when the
+ * channel carries no capabilities row.
+ */
+export function CapabilityStrip({
+  caps,
+}: {
+  caps: ChannelCapabilities | null | undefined;
+}) {
+  const { t } = useLanguage();
+  const states = affordanceStates(caps);
+  if (!states) return null;
+  return (
+    <div
+      className="channel-capabilities"
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 4,
+        padding: "2px 10px 6px 54px",
+      }}
+    >
+      {AFFORDANCE_KEYS.map((key) => {
+        const state = states[key];
+        const meta = AFFORDANCE_META[key];
+        const Icon = meta.icon;
+        const modifier = !state.enabled
+          ? "is-disabled"
+          : state.support === "degraded"
+            ? "is-degraded"
+            : "is-enabled";
+        return (
+          <span
+            key={key}
+            className={`capability-chip ${modifier}`}
+            data-affordance={key}
+            data-support={state.support}
+            title={!state.enabled ? t("capabilities.notSupported") : undefined}
+            style={{
+              ...chipBase,
+              ...(state.support === "degraded"
+                ? { borderStyle: "dashed" }
+                : {}),
+              ...(!state.enabled
+                ? { opacity: 0.45, color: "var(--muted)" }
+                : {}),
+            }}
+          >
+            <Icon size={11} aria-hidden />
+            <span>{t(meta.labelKey)}</span>
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -414,6 +515,7 @@ export function ChannelMonitor({ compact = false }: ChannelMonitorProps) {
               )}
               <StatusDot state={c.state} />
             </div>
+            <CapabilityStrip caps={c.capabilities} />
             {(rowError || testNote) && (
               <div
                 style={{
