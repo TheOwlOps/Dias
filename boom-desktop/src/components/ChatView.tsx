@@ -35,7 +35,9 @@ import BackendStatus from "./BackendStatus";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
-import { Thoughts } from "./Thoughts";
+import { Thoughts, narrationObjectLabel } from "./Thoughts";
+import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
+import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
@@ -967,7 +969,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       }, 2000);
       const steps: ThoughtStep[] = [];
       const seenPhases = new Set<string>();
-      const onStatus = (st: { phase: string; detail?: string }) => {
+      const onStatus = (st: { phase: string; detail?: string; kind?: string; object?: string }) => {
         // A4-H5: a stale turn (bot switched mid-flight) must not
         // mutate the new conversation's plan, phase, thoughts or
         // streaming bubble.
@@ -1061,13 +1063,17 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           return;
         }
         setPhase(st.phase);
-        const key = `${st.phase} ${st.detail ?? ""}`;
+        const key = `${st.phase} ${st.detail ?? ""} ${st.kind ?? ""} ${st.object ?? ""}`;
         if (!seenPhases.has(key)) {
           seenPhases.add(key);
           const step: ThoughtStep = {
             phase: st.phase,
             atMs: Date.now() - turnStart,
             detail: st.detail,
+            // Structured narration fields, copied ONLY from the SSE
+            // payload's own kind/object — never derived from detail.
+            kind: st.kind,
+            object: st.object,
           };
           steps.push(step);
           setLiveSteps((prev) => [...prev, step]);
@@ -1607,11 +1613,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         ? t("chat.stallWaiting", {
                             elapsed: formatElapsedClock(stallMs),
                           })
-                        : phase === "tool_call" || phase === "tool_result"
-                          ? t("chat.phase_working")
-                          : phase && t(`chat.phase_${phase}`) !== `chat.phase_${phase}`
-                            ? t(`chat.phase_${phase}`)
-                            : null
+                        : (liveSteps.length > 0
+                            ? narrationObjectLabel(liveSteps[liveSteps.length - 1], t)
+                            : null) ??
+                          (phase === "tool_call" || phase === "tool_result"
+                            ? t("chat.phase_working")
+                            : phase && t(`chat.phase_${phase}`) !== `chat.phase_${phase}`
+                              ? t(`chat.phase_${phase}`)
+                              : null)
                     }
                   />
                 )}
@@ -1699,6 +1708,16 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                     >
                       {copied ? <Check size={13} /> : <Copy size={13} />}
                     </button>
+                    {/* Feedback (like/dislike): only assistant replies
+                        with a persisted server id (history rows, h-<n>) —
+                        live/local replies have no server identity yet. */}
+                    {!isUser && !isTyping && msg.text.trim() && isPersistedDmMessageId(msg.id) && (
+                      <MessageFeedbackButtons
+                        messageId={msg.id}
+                        buttonClassName="gc-action-btn"
+                        errorClassName="gc-feedback-error"
+                      />
+                    )}
                     {isUser && !sending && msg.text.trim() && (
                       <button
                         type="button"

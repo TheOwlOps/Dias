@@ -130,7 +130,13 @@
     "codeSelectToCopy": "자동 복사 실패 — 코드가 선택되었습니다. Ctrl+C / ⌘C를 누르세요",
     "continuePrompt": "아까 멈춘 부분부터 계속해 줘.",
     "prevVersion": "이전 버전",
-    "nextVersion": "다음 버전"
+    "nextVersion": "다음 버전",
+    "feedbackLike": "이 답변이 좋아요",
+    "feedbackDislike": "이 답변이 별로예요",
+    "feedbackError": "피드백을 저장하지 못했습니다",
+    "narration_search": "{object}에서 검색 중…",
+    "narration_fetch": "{object} 읽는 중…",
+    "narration_browse": "{object} 여는 중…"
   },
   "tplph": {
     "coder": "src/…에서 실패하는 테스트를 고치고 원인을 설명해 줘…",

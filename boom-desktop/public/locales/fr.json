@@ -130,7 +130,13 @@
     "codeSelectToCopy": "Copie automatique impossible — le code est sélectionné ; appuyez sur Ctrl+C / ⌘C",
     "continuePrompt": "Continue là où tu t'étais arrêté.",
     "prevVersion": "Version précédente",
-    "nextVersion": "Version suivante"
+    "nextVersion": "Version suivante",
+    "feedbackLike": "J'aime cette réponse",
+    "feedbackDislike": "Je n'aime pas cette réponse",
+    "feedbackError": "Impossible d'enregistrer votre avis",
+    "narration_search": "Recherche sur {object}…",
+    "narration_fetch": "Lecture de {object}…",
+    "narration_browse": "Ouverture de {object}…"
   },
   "tplph": {
     "coder": "Corrige le test en échec dans src/… et explique la cause…",

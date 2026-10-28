@@ -338,6 +338,18 @@ export interface ThoughtStep {
   atMs: number;
   /** Extra detail from the backend, e.g. the tool name for tool_call. */
   detail?: string;
+  /**
+   * Structured step kind from the SSE status payload
+   * ("search" | "fetch" | "browse" | "compute" | "other"). Only
+   * present on steps collected live from a backend that emits it —
+   * persisted/replayed steps simply lack it.
+   */
+  kind?: string;
+  /**
+   * Sanitized HOST the step is aimed at (search/fetch/browse kinds
+   * only, backend-enforced). Never parsed out of `detail` client-side.
+   */
+  object?: string;
 }
 
 /** Payload of the SSE `event: status` emitted by POST /api/chat. */
@@ -345,4 +357,8 @@ export interface ChatStatus {
   phase: string;
   /** Extra detail, e.g. the tool name for tool_call/tool_result. */
   detail?: string;
+  /** Structured step kind (see ThoughtStep.kind); absent on older backends. */
+  kind?: string;
+  /** Sanitized host for search/fetch/browse steps; absent otherwise. */
+  object?: string;
 }

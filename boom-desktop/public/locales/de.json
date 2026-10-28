@@ -130,7 +130,13 @@
     "codeSelectToCopy": "Automatisches Kopieren nicht möglich — der Code ist markiert; drücken Sie Strg+C / ⌘C",
     "continuePrompt": "Mach weiter, wo du aufgehört hast.",
     "prevVersion": "Vorherige Version",
-    "nextVersion": "Nächste Version"
+    "nextVersion": "Nächste Version",
+    "feedbackLike": "Diese Antwort gefällt mir",
+    "feedbackDislike": "Diese Antwort gefällt mir nicht",
+    "feedbackError": "Feedback konnte nicht gespeichert werden",
+    "narration_search": "Suche auf {object}…",
+    "narration_fetch": "Lese {object}…",
+    "narration_browse": "Öffne {object}…"
   },
   "tplph": {
     "coder": "Behebe den fehlschlagenden Test in src/… und erkläre die Ursache…",

@@ -130,7 +130,13 @@
     "codeSelectToCopy": "自動コピーできませんでした — コードが選択されています。Ctrl+C / ⌘C を押してください",
     "continuePrompt": "さっきの続きから続けて。",
     "prevVersion": "前のバージョン",
-    "nextVersion": "次のバージョン"
+    "nextVersion": "次のバージョン",
+    "feedbackLike": "この返信が良い",
+    "feedbackDislike": "この返信が良くない",
+    "feedbackError": "フィードバックを保存できませんでした",
+    "narration_search": "{object} を検索中…",
+    "narration_fetch": "{object} を読んでいます…",
+    "narration_browse": "{object} を開いています…"
   },
   "tplph": {
     "coder": "src/… で失敗しているテストを直して原因を説明して…",

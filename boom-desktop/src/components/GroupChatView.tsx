@@ -57,6 +57,8 @@ import {
   getBotsRef,
 } from "../lib/botGroups";
 import { BotAvatar } from "./BotAvatar";
+import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
+import { isPersistedGroupMessageId } from "../lib/feedback";
 import { closePartialMarkdown } from "./chatHelpers";
 import { useChatScroll } from "../lib/useChatScroll";
 import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
@@ -1347,6 +1349,21 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     {emoji}
                   </button>
                 ))}
+                {/* Feedback (like/dislike): only bot replies whose id
+                    is a persisted server id (bmsg_…, adopted by
+                    adoptServerIds or loaded from detail) — local uid()
+                    rows have no server identity yet. */}
+                {!isYou &&
+                  m.bot_id !== "system" &&
+                  m.bot_id !== "__dm__" &&
+                  !m.stopped &&
+                  isPersistedGroupMessageId(m.id) && (
+                    <MessageFeedbackButtons
+                      messageId={m.id}
+                      buttonClassName="msg-action-btn"
+                      errorClassName="msg-feedback-error"
+                    />
+                  )}
               </div>
               <div className={`msg-appear tc-msg ${isYou ? "tc-msg--you" : "tc-msg--bot"}`}>
                 <div className="tc-msg-avatar">

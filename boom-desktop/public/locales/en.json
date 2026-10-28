@@ -130,7 +130,13 @@
     "codeSelectToCopy": "Couldn't copy automatically — the code is selected; press Ctrl+C / ⌘C",
     "continuePrompt": "Continue from where you left off.",
     "prevVersion": "Previous version",
-    "nextVersion": "Next version"
+    "nextVersion": "Next version",
+    "feedbackLike": "Like this reply",
+    "feedbackDislike": "Dislike this reply",
+    "feedbackError": "Couldn't save your feedback",
+    "narration_search": "Searching {object}…",
+    "narration_fetch": "Reading {object}…",
+    "narration_browse": "Opening {object}…"
   },
   "tplph": {
     "coder": "Fix the failing test in src/… and explain what caused it…",

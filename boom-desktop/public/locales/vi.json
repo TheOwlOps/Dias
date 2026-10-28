@@ -130,7 +130,13 @@
     "codeSelectToCopy": "Không tự sao chép được — code đã được chọn sẵn, hãy nhấn Ctrl+C / ⌘C",
     "continuePrompt": "Tiếp tục từ chỗ bạn vừa dừng.",
     "prevVersion": "Bản trước",
-    "nextVersion": "Bản tiếp"
+    "nextVersion": "Bản tiếp",
+    "feedbackLike": "Thích câu trả lời này",
+    "feedbackDislike": "Không thích câu trả lời này",
+    "feedbackError": "Không lưu được đánh giá của bạn",
+    "narration_search": "Đang tìm trên {object}…",
+    "narration_fetch": "Đang đọc {object}…",
+    "narration_browse": "Đang mở {object}…"
   },
   "tplph": {
     "coder": "Sửa test đang fail trong src/… và giải thích nguyên nhân giúp mình…",

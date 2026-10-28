@@ -51,6 +51,42 @@ function phaseLabel(phase: string, t: (k: string) => string): string {
   return labeled === key ? phase : labeled;
 }
 
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+/** Kinds that may carry a structured narration object (a sanitized host). */
+const NARRATION_OBJECT_KINDS = new Set(["search", "fetch", "browse"]);
+
+/**
+ * The object-slot label for a step, or null when the step carries no
+ * usable structured object (kind not in search/fetch/browse, object
+ * missing/empty, or the template is untranslated). The object comes
+ * ONLY from `step.object`; `detail` is never parsed for one, so
+ * compute/other steps can never leak a URL (or path) out of their
+ * detail string.
+ */
+export function narrationObjectLabel(step: ThoughtStep, t: Translate): string | null {
+  if (
+    step.kind &&
+    NARRATION_OBJECT_KINDS.has(step.kind) &&
+    typeof step.object === "string" &&
+    step.object !== ""
+  ) {
+    const key = `chat.narration_${step.kind}`;
+    const labeled = t(key, { object: step.object });
+    if (labeled !== key) return labeled;
+  }
+  return null;
+}
+
+/**
+ * Live narration label for one step: the object-slot label when the
+ * backend's structured kind/object are present ("Searching
+ * example.com…"), otherwise the plain phase label.
+ */
+export function narrationLabel(step: ThoughtStep, t: Translate): string {
+  return narrationObjectLabel(step, t) ?? phaseLabel(step.phase, t);
+}
+
 /**
  * True when a step represents a failure: a dedicated `error` phase, or a
  * `tool_result` whose detail carries the backend's error marker — the
@@ -83,8 +119,9 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null, though
   // nothing rather than a log of what ran.
   if (!live && !hasBody) return null;
 
+  const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined;
   const summary = live
-    ? (liveLabel ?? t("chat.thinking"))
+    ? (liveLabel ?? (lastStep ? narrationLabel(lastStep, t) : t("chat.thinking")))
     : turnMs != null
       ? t("chat.thoughtsDoneIn").replace("{d}", formatDuration(turnMs, t))
       : t("chat.thoughts");

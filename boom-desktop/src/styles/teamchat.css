@@ -432,6 +432,11 @@
   border-color: var(--border-input);
 }
 
+.tc-msg .msg-action-btn.is-active {
+  background: var(--fill-active);
+  color: var(--text);
+}
+
 /* ------------------------------------------------------------------
  * Entrance animation for new rows.
  * ------------------------------------------------------------------ */

@@ -426,6 +426,17 @@
   border-color: var(--success);
 }
 
+.msg-action-btn.is-active {
+  background: var(--fill-active);
+  color: var(--text);
+}
+
+.msg-feedback-error {
+  font-size: var(--text-caption-size);
+  color: var(--danger);
+  padding: 0 4px;
+}
+
 /* ------------------------------------------------------------------ */
 /* 2. Markdown polish for assistant messages (react-markdown output).  */
 /*    CodeBlock already ships a copy button; here we darken code       */

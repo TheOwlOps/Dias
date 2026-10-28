@@ -553,6 +553,40 @@ export function getSessionMessages(sessionId: string): Promise<SessionMessage[]>
   return getJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, parseSessionMessages);
 }
 
+/* ---------------- Per-message feedback (like / dislike) ----------------- */
+
+/** One viewer's verdict on a message. The backend has no "clear": re-posting replaces. */
+export type MessageFeedbackValue = 'like' | 'dislike';
+
+function parseMessageFeedback(v: unknown): MessageFeedbackValue | null {
+  if (!isRecord(v) || !isRecord(v.feedback)) {
+    throw new Error('malformed response: /api/messages/:id/feedback');
+  }
+  const value = v.feedback.value;
+  if (value === null || value === undefined) return null;
+  if (value === 'like' || value === 'dislike') return value;
+  throw new Error('malformed response: feedback.value must be "like", "dislike" or null');
+}
+
+/**
+ * Current feedback for one message: GET /api/messages/:id/feedback →
+ * `{ok: true, feedback: {message_id, value, updated_at}}`, where `value`
+ * is null when the message has no feedback yet. Feedback is keyed by
+ * the message id exactly as given (DM and group ids both work).
+ */
+export function getMessageFeedback(messageId: string): Promise<MessageFeedbackValue | null> {
+  return getJson(`/api/messages/${encodeURIComponent(messageId)}/feedback`, parseMessageFeedback);
+}
+
+/**
+ * Store (or replace) the feedback verdict for one message:
+ * POST /api/messages/:id/feedback with `{value}`. There is no delete —
+ * posting the other value is how a verdict changes.
+ */
+export function postMessageFeedback(messageId: string, value: MessageFeedbackValue): Promise<void> {
+  return sendJson('POST', `/api/messages/${encodeURIComponent(messageId)}/feedback`, () => undefined, { value });
+}
+
 /** Compact a session: LLM summarizes history, replaces it with the summary. */
 export function compactSession(sessionId: string): Promise<{ ok: boolean; summary?: string; reason?: string }> {
   return sendJson('POST', `/api/sessions/${encodeURIComponent(sessionId)}/compact`, (v) => {
@@ -1048,6 +1082,8 @@ function handleSseEvent(name: string, data: unknown, onStatus: ((s: ChatStatus) 
       onStatus?.({
         phase: data.phase,
         detail: typeof data.detail === 'string' ? data.detail : undefined,
+        kind: typeof data.kind === 'string' ? data.kind : undefined,
+        object: typeof data.object === 'string' ? data.object : undefined,
       });
     }
   } else if (name === 'message') {

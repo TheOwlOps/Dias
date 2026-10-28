@@ -250,6 +250,13 @@
 
 .gc-action-btn:disabled { opacity: 0.4; cursor: default; }
 .gc-action-btn.is-copied { color: var(--success); }
+.gc-action-btn.is-active { background: var(--fill-active); color: var(--text); }
+
+.gc-feedback-error {
+  font-size: var(--text-caption-size);
+  color: var(--danger);
+  padding: 0 4px;
+}
 
 /* -- Thinking indicator ---------------------------------------------- */
 /* Bot-side row: bouncing avatar + bubble with playful dots + status. */

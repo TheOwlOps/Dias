@@ -130,7 +130,13 @@
     "codeSelectToCopy": "无法自动复制 — 代码已选中，请按 Ctrl+C / ⌘C",
     "continuePrompt": "从你刚才停下的地方继续。",
     "prevVersion": "上一个版本",
-    "nextVersion": "下一个版本"
+    "nextVersion": "下一个版本",
+    "feedbackLike": "喜欢这条回复",
+    "feedbackDislike": "不喜欢这条回复",
+    "feedbackError": "无法保存你的反馈",
+    "narration_search": "正在 {object} 上搜索…",
+    "narration_fetch": "正在读取 {object}…",
+    "narration_browse": "正在打开 {object}…"
   },
   "tplph": {
     "coder": "修复 src/… 中失败的测试并解释原因…",

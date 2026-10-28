@@ -130,7 +130,13 @@
     "codeSelectToCopy": "No se pudo copiar automáticamente — el código está seleccionado; pulsa Ctrl+C / ⌘C",
     "continuePrompt": "Continúa desde donde lo dejaste.",
     "prevVersion": "Versión anterior",
-    "nextVersion": "Versión siguiente"
+    "nextVersion": "Versión siguiente",
+    "feedbackLike": "Me gusta esta respuesta",
+    "feedbackDislike": "No me gusta esta respuesta",
+    "feedbackError": "No se pudo guardar tu valoración",
+    "narration_search": "Buscando en {object}…",
+    "narration_fetch": "Leyendo {object}…",
+    "narration_browse": "Abriendo {object}…"
   },
   "tplph": {
     "coder": "Corrige el test que falla en src/… y explica la causa…",
