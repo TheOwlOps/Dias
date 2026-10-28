@@ -1828,7 +1828,7 @@ mod bridge_personal_row_tests {
         let raw: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read config"))
                 .expect("config JSON");
-        assert_eq!(raw["token"], "facebook-personal-configured");
+        assert_eq!(raw["token"], "pending-login");
 
         // Setup with a binding writes bot_id + auto_reply.
         let resp = facebook_personal_setup(
@@ -1847,7 +1847,7 @@ mod bridge_personal_row_tests {
         let raw: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read config"))
                 .expect("config JSON");
-        assert_eq!(raw["token"], "facebook-personal-configured");
+        assert_eq!(raw["token"], "pending-login");
         assert_eq!(raw["bot_id"], "bot1");
 
         // The old risk-ack detour keeps working afterwards: the

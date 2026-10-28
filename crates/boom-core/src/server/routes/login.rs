@@ -159,9 +159,7 @@ fn external_instructions_step(topic: &str) -> Value {
         ),
         "message-content-intent" => (
             (1..=3)
-                .map(|n| {
-                    format!("loginFlow.instructions.discord.messageContentIntent.s{n}")
-                })
+                .map(|n| format!("loginFlow.instructions.discord.messageContentIntent.s{n}"))
                 .collect(),
             vec![json!({
                 "label_i18n": "loginFlow.instructions.discord.messageContentIntent.link1",
@@ -247,10 +245,7 @@ fn translate_step(raw: &str, fb_import_available: bool) -> Value {
 }
 
 /// One channel's `login-flows` entry from its manifest.
-fn login_flow_channel_json(
-    manifest: &ChannelManifest,
-    fb_import_available: bool,
-) -> Value {
+fn login_flow_channel_json(manifest: &ChannelManifest, fb_import_available: bool) -> Value {
     let flows: Vec<Value> = manifest
         .login_flows
         .iter()
@@ -401,8 +396,9 @@ pub async fn login_submit(
                     }
                 }
                 ("slack", "app_token") => {
-                    let result =
-                        state.channels.set_channel_secret("slack", "app_token", &value);
+                    let result = state
+                        .channels
+                        .set_channel_secret("slack", "app_token", &value);
                     drop(value);
                     match result {
                         Ok(()) => submit_result(true, "stored", None),
@@ -411,7 +407,11 @@ pub async fn login_submit(
                 }
                 ("whatsapp-personal", "phone") => {
                     drop(value);
-                    if state.channel_adapters.adapter("whatsapp-personal").is_none() {
+                    if state
+                        .channel_adapters
+                        .adapter("whatsapp-personal")
+                        .is_none()
+                    {
                         submit_result(
                             false,
                             "bridge_offline",
@@ -790,9 +790,8 @@ pub(crate) async fn run_fb_cookies_import_with(
     boom_home: &Path,
     cookies_json: &str,
 ) -> Value {
-    let unavailable = |detail: &str| {
-        json!({ "ok": false, "state": "unavailable", "detail": detail.to_string() })
-    };
+    let unavailable =
+        |detail: &str| json!({ "ok": false, "state": "unavailable", "detail": detail.to_string() });
     let state_dir = boom_home.join("facebook_personal");
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
         return unavailable(&format!("cannot create the Facebook state dir: {e}"));
@@ -870,9 +869,7 @@ pub(crate) async fn run_fb_cookies_import_with(
 /// honest `unavailable` verdict when there is none).
 async fn run_fb_cookies_import(boom_home: &Path, cookies_json: &str) -> Value {
     match fb_import_invocation() {
-        Some(invocation) => {
-            run_fb_cookies_import_with(&invocation, boom_home, cookies_json).await
-        }
+        Some(invocation) => run_fb_cookies_import_with(&invocation, boom_home, cookies_json).await,
         None => json!({
             "ok": false,
             "state": "unavailable",
@@ -914,8 +911,7 @@ mod login_route_tests {
     use crate::server::{
         channels::{adapter::AdapterRegistry, FileChannelRegistry},
         defaults::{
-            EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness,
-            StaticProviderRegistry,
+            EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, StaticProviderRegistry,
         },
         state::TurnLocks,
     };
@@ -947,9 +943,7 @@ mod login_route_tests {
     }
 
     fn make_state(boom_home: &Path) -> AppState {
-        make_state_with_registry(FileChannelRegistry::with_base_dir(
-            boom_home.to_path_buf(),
-        ))
+        make_state_with_registry(FileChannelRegistry::with_base_dir(boom_home.to_path_buf()))
     }
 
     fn make_state_with_api(boom_home: &Path, api_base: &str) -> AppState {
@@ -1151,10 +1145,7 @@ mod login_route_tests {
         assert_eq!(wa_flows.len(), 2);
         for flow in wa_flows {
             assert_eq!(flow["steps"][0]["kind"], "risk_ack");
-            assert_eq!(
-                flow["steps"][0]["label_i18n"],
-                "whatsappPersonal.riskTitle"
-            );
+            assert_eq!(flow["steps"][0]["label_i18n"], "whatsappPersonal.riskTitle");
             assert_eq!(
                 flow["steps"][0]["help_i18n"],
                 "whatsappPersonal.riskWarning"
@@ -1178,7 +1169,10 @@ mod login_route_tests {
         assert_eq!(fb["unofficial"], true);
         let fb_flows = fb["flows"].as_array().expect("fb flows");
         assert_eq!(fb_flows.len(), 2);
-        assert_eq!(step_kinds(&fb_flows[0]), ["external_instructions", "verify"]);
+        assert_eq!(
+            step_kinds(&fb_flows[0]),
+            ["external_instructions", "verify"]
+        );
         assert_eq!(
             fb_flows[0]["steps"][0]["steps_i18n"],
             json!([
@@ -1194,7 +1188,10 @@ mod login_route_tests {
         assert_eq!(phase_b["label_i18n"], "loginFlow.cookiesTitle");
         assert_eq!(step_kinds(phase_b), ["cookies_import", "verify"]);
         assert_eq!(phase_b["steps"][0]["hint_i18n"], "loginFlow.cookiesHint");
-        assert_eq!(phase_b["steps"][0]["required_cookies"], json!(["c_user", "xs"]));
+        assert_eq!(
+            phase_b["steps"][0]["required_cookies"],
+            json!(["c_user", "xs"])
+        );
         // server_action must agree with the shared locator helper.
         let expected = if fb_import_invocation().is_some() {
             "bridge_import"
@@ -1486,7 +1483,10 @@ process.exit(0);
             .expect("fb state dir")
             .filter_map(|e| e.ok())
             .collect();
-        assert!(leftovers.is_empty(), "temp file must be deleted: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temp file must be deleted: {leftovers:?}"
+        );
 
         // Rejected verdict (missing `xs`, like the real CLI's gate).
         let bad = run_fb_cookies_import_with(
@@ -1528,12 +1528,9 @@ process.exit(0);
         if fb_import_invocation().is_none() {
             let dir2 = tempfile::tempdir().expect("tempdir");
             let state = make_state(dir2.path());
-            let resp = facebook_cookies_import(
-                State(state),
-                body(json!({ "cookies_json": "[]" })),
-            )
-            .await
-            .expect("unavailable is a 200 state, not an HTTP error");
+            let resp = facebook_cookies_import(State(state), body(json!({ "cookies_json": "[]" })))
+                .await
+                .expect("unavailable is a 200 state, not an HTTP error");
             assert_eq!(resp.0["ok"], false);
             assert_eq!(resp.0["state"], "unavailable");
         }
