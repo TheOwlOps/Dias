@@ -697,6 +697,9 @@ pub fn reaction_emoji_string(emoji: &ReactionType) -> String {
                 format!("<:{name}:{id}>")
             }
         }
+        // ReactionType is non-exhaustive upstream; any future
+        // variant renders via its Display impl.
+        other => other.to_string(),
     }
 }
 
@@ -848,7 +851,7 @@ pub fn build_outbound(content: &MessageContent, address: &ChannelAddress) -> Out
     // space so "hi" + sticker "wave" does not garble into
     // "hiwave"; native chunks (Text/Mention/Link) concatenate
     // exactly like the inbound carving produced them.
-    let mut push_degraded = |plan: &mut OutboundPlan, chunk: &str| {
+    let push_degraded = |plan: &mut OutboundPlan, chunk: &str| {
         if chunk.is_empty() {
             return;
         }
@@ -1420,6 +1423,12 @@ impl ChannelAdapter for DiscordAdapter {
                             "title": user_display_name(&pc.recipient),
                             "kind": "direct",
                         }),
+                        // Channel is non-exhaustive upstream.
+                        _ => json!({
+                            "id": target.to_string(),
+                            "title": "",
+                            "kind": "unknown",
+                        }),
                     };
                     ActionResponse::ok(echo, data)
                 }
@@ -1430,7 +1439,9 @@ impl ChannelAdapter for DiscordAdapter {
                 // has no member list to give.
                 let guild_id = match http.get_channel(target).await {
                     Ok(Channel::Guild(gc)) => gc.guild_id,
-                    Ok(Channel::Private(_)) => return ActionResponse::unsupported(echo),
+                    // DMs and any other channel shape have no
+                    // guild member list to give.
+                    Ok(_) => return ActionResponse::unsupported(echo),
                     Err(_) => return platform_failed(echo),
                 };
                 match http.get_guild_members(guild_id, Some(100), None).await {
