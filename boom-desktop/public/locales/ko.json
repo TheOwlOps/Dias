@@ -766,6 +766,18 @@
       "saveAndConnect": "저장하고 연결"
     }
   },
+  "capabilities": {
+    "image": "이미지",
+    "voice": "음성",
+    "video": "동영상",
+    "file": "파일",
+    "sticker": "스티커",
+    "react": "반응",
+    "typing": "입력 중",
+    "edit": "편집",
+    "history": "기록",
+    "notSupported": "이 채널에서 지원되지 않습니다"
+  },
   "zalo": {
     "checkingBridge": "브리지 확인 중…",
     "downloadingBridge": "Zalo Bridge를 처음 다운로드하는 중…",

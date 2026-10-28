@@ -766,6 +766,18 @@
       "saveAndConnect": "保存并连接"
     }
   },
+  "capabilities": {
+    "image": "图片",
+    "voice": "语音",
+    "video": "视频",
+    "file": "文件",
+    "sticker": "贴纸",
+    "react": "表情回应",
+    "typing": "正在输入",
+    "edit": "编辑",
+    "history": "历史记录",
+    "notSupported": "此频道不支持"
+  },
   "zalo": {
     "checkingBridge": "正在检查桥接…",
     "downloadingBridge": "首次下载 Zalo Bridge…",

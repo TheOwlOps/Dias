@@ -766,6 +766,18 @@
       "saveAndConnect": "Guardar y conectar"
     }
   },
+  "capabilities": {
+    "image": "Imagen",
+    "voice": "Voz",
+    "video": "Video",
+    "file": "Archivo",
+    "sticker": "Pegatina",
+    "react": "Reaccionar",
+    "typing": "Escribiendo",
+    "edit": "Editar",
+    "history": "Historial",
+    "notSupported": "No se admite en este canal"
+  },
   "zalo": {
     "checkingBridge": "Comprobando el puente…",
     "downloadingBridge": "Descargando Zalo Bridge por primera vez…",

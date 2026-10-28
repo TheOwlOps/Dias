@@ -766,6 +766,18 @@
       "saveAndConnect": "Lưu & Kết nối"
     }
   },
+  "capabilities": {
+    "image": "Ảnh",
+    "voice": "Thoại",
+    "video": "Video",
+    "file": "Tệp",
+    "sticker": "Nhãn dán",
+    "react": "Thả cảm xúc",
+    "typing": "Đang soạn",
+    "edit": "Chỉnh sửa",
+    "history": "Lịch sử",
+    "notSupported": "Không được hỗ trợ trên kênh này"
+  },
   "zalo": {
     "checkingBridge": "Đang kiểm tra bridge…",
     "downloadingBridge": "Đang tải Zalo Bridge lần đầu…",

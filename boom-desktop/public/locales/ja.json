@@ -766,6 +766,18 @@
       "saveAndConnect": "保存して接続"
     }
   },
+  "capabilities": {
+    "image": "画像",
+    "voice": "音声",
+    "video": "動画",
+    "file": "ファイル",
+    "sticker": "ステッカー",
+    "react": "リアクション",
+    "typing": "入力中",
+    "edit": "編集",
+    "history": "履歴",
+    "notSupported": "このチャンネルではサポートされていません"
+  },
   "zalo": {
     "checkingBridge": "ブリッジを確認中…",
     "downloadingBridge": "Zalo Bridge を初回ダウンロード中…",
