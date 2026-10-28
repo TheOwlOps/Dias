@@ -276,6 +276,23 @@
 // excluded; what IS guaranteed is that every literal-IP navigation
 // target is checked exactly, hop by hop, and names are checked
 // against the same system-resolver answers Node receives.
+// SECOND RESIDUAL (round-3 review): the popup first-chain walk
+// (handleSsrfRoute) releases a chain based on responses to its
+// route.fetch probes, but Chromium's real navigation afterwards
+// is a separate request that nothing binds to the probed
+// responses. A redirector that varies its answers between the
+// probe and the browser (e.g. by hit count) can show the walk a
+// fully vetted benign chain — including a loop or a terminal
+// response through decided URLs — and then hand Chromium an
+// unvetted hop to a blocked address. Same structural class as
+// the DNS-rebinding residual above (check-then-fetch), confirmed
+// live with stateful fixtures at the visited-loop and terminal
+// exits. Layer-2 (CDP) chains are NOT affected: there Chromium's
+// own hops are paused and decided pre-connect. Closing this
+// would require deciding the popup's actual first navigation
+// pre-connect, which no layer can do (the page/frame do not
+// exist yet — see the gatekeeper header); accepted and recorded
+// here rather than silently unlisted.
 //
 // Errors are JSON-RPC error objects: {code, message, data:{code}}
 // where data.code is a stable machine string the Rust side maps to
