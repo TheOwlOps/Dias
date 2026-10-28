@@ -291,6 +291,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         // chat
         .route("/api/chat", post(chat::chat))
         .route("/api/turns/cancel", post(bots::cancel_turn))
+        .route("/api/turns/status", get(bots::turn_status))
         // tools
         .route("/api/tools", get(tools::list_tools))
         .route("/api/tools/run", post(tools::run_tool))
@@ -1072,7 +1073,70 @@ mod tests {
         );
     }
 
-    // --- JsonBody Content-Type enforcement ---------------------------------
+    // --- Turn status (GET /api/turns/status) --------------------------------
+
+    /// The status endpoint reflects the SAME TurnLocks the chat/group
+    /// routes acquire: holding a `chat:` / `group:` guard makes the
+    /// matching query answer `running: true`; releasing it (or asking
+    /// about an unknown conversation) answers `false`. On the pre-fix
+    /// tree this route does not exist (404), so this test fails there.
+    #[tokio::test]
+    async fn turn_status_reflects_held_and_released_locks() {
+        // Literal lock keys (not the key helpers) so this test also
+        // compiles — and fails on the 404 — against the pre-fix tree.
+        let state = AppState::with_defaults();
+        // Hold a DM-session lock and a group lock on the shared state.
+        let dm_guard = state
+            .turn
+            .try_acquire("chat:sess-status-dm")
+            .expect("dm lock acquires");
+        let group_guard = state
+            .turn
+            .try_acquire("group:grp-status-1")
+            .expect("group lock acquires");
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let get_status = |uri: &str| {
+            let router = router_with_token(state.clone(), TEST_TOKEN.to_string());
+            let bearer = bearer.clone();
+            let uri = uri.to_string();
+            async move {
+                let (status, body) = call(
+                    router,
+                    "GET",
+                    &uri,
+                    &[("origin", "https://evil.com"), ("authorization", &bearer)],
+                    "",
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "GET status must answer 200");
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        // Held locks read as running, per conversation kind.
+        let v = get_status("/api/turns/status?session_id=sess-status-dm").await;
+        assert_eq!(v["running"], serde_json::json!(true), "dm held: {v}");
+        let v = get_status("/api/turns/status?group_id=grp-status-1").await;
+        assert_eq!(v["running"], serde_json::json!(true), "group held: {v}");
+        // A bot_id query naming the DM's bot does not confuse the
+        // session answer; the session key is what the chat route holds.
+        let v = get_status("/api/turns/status?bot_id=some-bot").await;
+        assert_eq!(v["running"], serde_json::json!(false), "bot idle: {v}");
+        // Unknown conversations are never running.
+        let v = get_status("/api/turns/status?session_id=nope&group_id=nope").await;
+        assert_eq!(v["running"], serde_json::json!(false), "unknown: {v}");
+        let v = get_status("/api/turns/status").await;
+        assert_eq!(v["running"], serde_json::json!(false), "no ids: {v}");
+        // Releasing a lock flips its answer back to not-running.
+        drop(dm_guard);
+        let v = get_status("/api/turns/status?session_id=sess-status-dm").await;
+        assert_eq!(v["running"], serde_json::json!(false), "dm released: {v}");
+        // The group lock is unaffected by the DM release.
+        let v = get_status("/api/turns/status?group_id=grp-status-1").await;
+        assert_eq!(v["running"], serde_json::json!(true), "group still held: {v}");
+        drop(group_guard);
+        let v = get_status("/api/turns/status?group_id=grp-status-1").await;
+        assert_eq!(v["running"], serde_json::json!(false), "group released: {v}");
+    }
 
     async fn extract_json(
         content_type: Option<&str>,

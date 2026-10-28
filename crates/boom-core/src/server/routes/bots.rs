@@ -3,10 +3,11 @@
 //! `POST /api/bots/{id}/message` (one real harness turn as the bot).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::super::{
@@ -345,7 +346,7 @@ pub(crate) async fn run_bot_message_turn(
     // turn is refused; other bots and groups proceed in parallel.
     let _guard = state
         .turn
-        .try_acquire(&format!("bot:{}", bot.id))
+        .try_acquire(&crate::server::state::bot_turn_key(&bot.id))
         .ok_or_else(|| BotTurnError::Busy)?;
 
     let (system_prompt, tools) = resolve_bot_context(state, Some(&bot.id), Some(text))
@@ -402,7 +403,7 @@ pub(crate) async fn run_bot_message_turn(
     // bot's signal for POST /api/turns/cancel. Nested inside a group
     // turn it passes through — the group owns cancellation there.
     let result = crate::harness::cancel::scope_turn(
-        &format!("bot:{}", bot.id),
+        &crate::server::state::bot_turn_key(&bot.id),
         with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
             state.harness.run_turn(req).await
         }),
@@ -872,6 +873,52 @@ mod tests {
     }
 }
 
+/// Query for `GET /api/turns/status`: any combination of the three
+/// conversation identifiers; the answer is `running` when ANY of the
+/// named conversations has a turn in flight.
+#[derive(Deserialize, Default)]
+pub struct TurnStatusQuery {
+    pub session_id: Option<String>,
+    pub group_id: Option<String>,
+    pub bot_id: Option<String>,
+}
+
+/// `GET /api/turns/status?session_id=…&group_id=…&bot_id=…` →
+/// `{running, session_id, group_id, bot_id}`.
+///
+/// Whether a turn is currently running for the named conversation(s),
+/// read from the SAME [`TurnLocks`](crate::server::state::TurnLocks)
+/// state (via the SAME key helpers) the chat / bot-message / group
+/// routes acquire and `POST /api/turns/cancel` signals. The desktop
+/// polls this when a conversation view opens (and lightly while it
+/// stays open) so a turn started elsewhere — another view, a channel,
+/// a cron fire — shows as busy instead of looking dead, and so the
+/// view can revalidate when the turn clears. Unknown ids are simply
+/// not running; with no ids at all the answer is `running: false`.
+pub async fn turn_status(
+    State(state): State<AppState>,
+    Query(q): Query<TurnStatusQuery>,
+) -> Json<Value> {
+    let mut running = false;
+    if let Some(sid) = q.session_id.as_deref().filter(|s| !s.is_empty()) {
+        running |= state.turn.is_running(&crate::server::state::chat_turn_key(sid));
+    }
+    if let Some(gid) = q.group_id.as_deref().filter(|s| !s.is_empty()) {
+        running |= state
+            .turn
+            .is_running(&crate::server::state::group_turn_key(gid));
+    }
+    if let Some(bid) = q.bot_id.as_deref().filter(|s| !s.is_empty()) {
+        running |= state.turn.is_running(&crate::server::state::bot_turn_key(bid));
+    }
+    Json(json!({
+        "running": running,
+        "session_id": q.session_id,
+        "group_id": q.group_id,
+        "bot_id": q.bot_id,
+    }))
+}
+
 /// `POST /api/turns/cancel` `{bot_id?, group_id?, session_id?}` —
 /// ask the running turn of that conversation to stop (the desktop's
 /// Stop button). The turn ends at its next step boundary, or at once
@@ -880,13 +927,13 @@ mod tests {
 pub async fn cancel_turn(JsonBody(body): JsonBody) -> Json<Value> {
     let mut cancelled = false;
     if let Some(gid) = body.get("group_id").and_then(Value::as_str) {
-        cancelled |= crate::harness::cancel::request_cancel(&format!("group:{gid}"));
+        cancelled |= crate::harness::cancel::request_cancel(&crate::server::state::group_turn_key(gid));
     }
     if let Some(bid) = body.get("bot_id").and_then(Value::as_str) {
-        cancelled |= crate::harness::cancel::request_cancel(&format!("bot:{bid}"));
+        cancelled |= crate::harness::cancel::request_cancel(&crate::server::state::bot_turn_key(bid));
     }
     if let Some(sid) = body.get("session_id").and_then(Value::as_str) {
-        cancelled |= crate::harness::cancel::request_cancel(&format!("chat:{sid}"));
+        cancelled |= crate::harness::cancel::request_cancel(&crate::server::state::chat_turn_key(sid));
     }
     Json(json!({ "cancelled": cancelled }))
 }

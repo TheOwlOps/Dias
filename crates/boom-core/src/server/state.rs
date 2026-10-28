@@ -1450,9 +1450,44 @@ pub struct TurnLocks {
     map: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+/// The turn-lock / cancel-registry key for a 1:1 (DM) chat session
+/// (`POST /api/chat`, channel runner). Every site that acquires,
+/// scopes, cancels or probes a DM turn derives its key here so the
+/// spellings can never drift apart.
+pub fn chat_turn_key(session_id: &str) -> String {
+    format!("chat:{session_id}")
+}
+
+/// The turn-lock / cancel-registry key for a bot group conversation
+/// (`POST /api/bot-groups/{id}/message`).
+pub fn group_turn_key(group_id: &str) -> String {
+    format!("group:{group_id}")
+}
+
+/// The turn-lock / cancel-registry key for a single bot's 1:1 turn
+/// (`POST /api/bots/{id}/message`, cron fires).
+pub fn bot_turn_key(bot_id: &str) -> String {
+    format!("bot:{bot_id}")
+}
+
 impl TurnLocks {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether a turn is currently running under `key` (its lock is
+    /// held). Unknown keys are never running. This only OBSERVES the
+    /// lock: it briefly try-locks an idle key's mutex and releases it
+    /// immediately, without creating a map entry.
+    pub fn is_running(&self, key: &str) -> bool {
+        let arc = {
+            let Ok(map) = self.map.lock() else { return false };
+            map.get(key).cloned()
+        };
+        match arc {
+            Some(arc) => arc.try_lock().is_err(),
+            None => false,
+        }
     }
 
     /// Try to take the lock for `key`; `None` when that conversation

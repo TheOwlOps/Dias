@@ -1099,7 +1099,7 @@ pub async fn post_group_message(
     // request gets 429; other groups proceed in parallel.
     let guard = state
         .turn
-        .try_acquire(&format!("group:{}", group.id))
+        .try_acquire(&crate::server::state::group_turn_key(&group.id))
         .ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
     // Persist the incoming message now that the turn is actually running.
@@ -1191,7 +1191,7 @@ pub async fn post_group_message(
         tokio::spawn(async move {
             let _guard = guard;
             let outcome = crate::harness::cancel::scope_turn(
-                &format!("group:{}", task_group.id),
+                &crate::server::state::group_turn_key(&task_group.id),
                 dispatch_group_message(
                     &task_state,
                     &task_group,
@@ -1233,7 +1233,7 @@ pub async fn post_group_message(
     }
 
     let mut payload = crate::harness::cancel::scope_turn(
-        &format!("group:{}", group.id),
+        &crate::server::state::group_turn_key(&group.id),
         dispatch_group_message(
             &state,
             &group,

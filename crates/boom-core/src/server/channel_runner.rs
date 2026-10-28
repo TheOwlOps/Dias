@@ -968,7 +968,7 @@ async fn dispatch_turn(
     // may still be winding down — then gives up on this message).
     let mut guard = None;
     for _ in 0..20 {
-        if let Some(g) = state.turn.try_acquire(&format!("chat:{session_id}")) {
+        if let Some(g) = state.turn.try_acquire(&crate::server::state::chat_turn_key(&session_id)) {
             guard = Some(g);
             break;
         }
