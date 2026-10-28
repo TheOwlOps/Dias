@@ -49,8 +49,9 @@
 //! `thread_id` = the thread's own channel id — a Discord thread id
 //! IS a channel id, so REST actions address threads directly).
 //! No voice. Typing/presence envelopes are NOT emitted (no consumer
-//! exists yet; the capability table declares platform support, the
-//! runner-side affordances are a later phase).
+//! exists yet); the capability row's `presence` is therefore
+//! `false` — it records what this adapter delivers, not the
+//! gateway platform's theoretical support (P7 correction).
 //!
 //! ## Deliberate non-goals / parity notes
 //!
@@ -143,10 +144,12 @@ use crate::server::channels::adapter::{AccountInfo, ChannelAdapter, EventSink};
 ///   documented cache-miss fallback.
 ///
 /// Deliberately NOT requested: `GUILD_MEMBERS` and
-/// `GUILD_PRESENCES` are privileged and v1 needs neither — the
-/// capability table's `presence: true` row declares that the
-/// Discord gateway supports presence, not that this adapter
-/// subscribes to it in v1 (no presence consumer exists yet).
+/// `GUILD_PRESENCES` are privileged and v1 needs neither. The
+/// capability row's `presence` is `false` (P7 correction): the
+/// Discord gateway platform exposes presence, but this adapter
+/// emits no Presence envelopes and no consumer exists — the row
+/// records what the adapter delivers, so it stays false until a
+/// presence pipeline actually lands.
 pub fn discord_intents() -> GatewayIntents {
     GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::DIRECT_MESSAGES
@@ -2263,6 +2266,10 @@ mod tests {
             builtin_capabilities("discord").expect("builtin table")
         );
         assert_eq!(manifest.capabilities.max_text_len, Some(2000));
+        // P7: presence is false — the adapter emits no Presence
+        // envelopes and no consumer exists (platform support is
+        // not adapter delivery).
+        assert!(!manifest.capabilities.presence);
     }
 
     #[test]
