@@ -9,6 +9,7 @@ pub mod bot_templates;
 pub mod bot_template_store;
 pub mod mcp;
 pub mod channels;
+pub mod login;
 pub mod connectors;
 pub mod chat;
 pub mod combos;

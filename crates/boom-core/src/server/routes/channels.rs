@@ -131,13 +131,87 @@ fn whatsapp_personal_row(state: &AppState) -> Value {
     })
 }
 
-/// The list row for any channel id (the whatsapp-personal row is
+/// Shared shape of the bridge-personal rows (BBP P6, mirroring
+/// `whatsapp_personal_row`): manifest-derived metadata, status from
+/// real sources only — a registry-v2 handle → `connected`; else
+/// `not-configured` with an honest detail (a stored config or
+/// binding alone does not claim a connection). Neither Zalo nor
+/// Facebook has a risk gate, so these rows NEVER emit
+/// `risk_ack_required` (the `risk_acknowledged*` fields are carried
+/// for shape parity with the WhatsApp row only).
+fn bridge_personal_row(
+    state: &AppState,
+    manifest: &super::super::channels::model::ChannelManifest,
+    not_configured_detail: &str,
+) -> Value {
+    let binding = state.channels.binding(&manifest.id);
+    let risk = state.channels.risk_ack(&manifest.id);
+    let registered = state.channel_adapters.adapter(&manifest.id).is_some();
+    let has_stored = binding.bot_id.is_some()
+        || binding.auto_reply
+        || risk.acknowledged_at.is_some()
+        || super::super::channels::stored_channel_file_exists_from(
+            &super::super::state::boom_home_dir(),
+            &manifest.id,
+        );
+    let (status, detail) = if registered {
+        ("connected", None)
+    } else if has_stored {
+        (
+            "not-configured",
+            Some("Stored config exists, but the bridge is not connected yet".to_string()),
+        )
+    } else {
+        ("not-configured", Some(not_configured_detail.to_string()))
+    };
+    json!({
+        "id": manifest.id,
+        "name": manifest.display_name,
+        "status": status,
+        "supported": true,
+        "detail": detail,
+        "bot_id": binding.bot_id,
+        "auto_reply": binding.auto_reply,
+        "risk_acknowledged": risk.acknowledged,
+        "risk_acknowledged_at": risk.acknowledged_at,
+        "unofficial": manifest.unofficial,
+        "world": "personal",
+        "default_port": manifest.transport.default_port,
+    })
+}
+
+/// The `zalo-personal` row (BBP P6): manifest-derived like the
+/// WhatsApp row; no risk gate (the Zalo supervisor never required
+/// an acknowledgement).
+fn zalo_personal_row(state: &AppState) -> Value {
+    use super::super::channels::model::ChannelManifest;
+    bridge_personal_row(
+        state,
+        &ChannelManifest::builtin_zalo_personal(),
+        "Personal Zalo account — QR login via the bridge built into Boom.",
+    )
+}
+
+/// The `facebook-personal` row (BBP P6): manifest-derived like the
+/// WhatsApp row; NO risk gate — Facebook Personal never had one
+/// (design §10.3), so this row never emits `risk_ack_required`.
+fn facebook_personal_row(state: &AppState) -> Value {
+    use super::super::channels::model::ChannelManifest;
+    bridge_personal_row(
+        state,
+        &ChannelManifest::builtin_facebook_personal(),
+        "Personal Facebook account — cookie-import login via the bridge built into Boom.",
+    )
+}
+
+/// The list row for any channel id (the bridge-personal rows are
 /// manifest-derived; every other id uses the legacy registry row).
 fn channel_row_for(state: &AppState, id: &str) -> Value {
-    if id == "whatsapp-personal" {
-        whatsapp_personal_row(state)
-    } else {
-        channel_row(state, id)
+    match id {
+        "whatsapp-personal" => whatsapp_personal_row(state),
+        "zalo-personal" => zalo_personal_row(state),
+        "facebook-personal" => facebook_personal_row(state),
+        _ => channel_row(state, id),
     }
 }
 
@@ -152,7 +226,72 @@ pub async fn list_channels(State(state): State<AppState>) -> Json<Value> {
     // its own right (see `whatsapp_personal_row`); the legacy
     // `whatsapp` (Cloud) row above is untouched.
     channels.push(whatsapp_personal_row(&state));
+    // BBP P6 (additive): zalo-personal + facebook-personal rows,
+    // manifest-derived like WhatsApp's (deduped defensively — the
+    // legacy `channel_ids()` does not contain bridge-personal ids).
+    for row in [zalo_personal_row(&state), facebook_personal_row(&state)] {
+        if !channels.iter().any(|c| c["id"] == row["id"]) {
+            channels.push(row);
+        }
+    }
     Json(json!({ "channels": channels, "count": channels.len() }))
+}
+
+/// `POST /api/channels/facebook-personal/setup` — body
+/// `{bot_id: string|null, auto_reply: bool}` → 200 with the
+/// facebook-personal channel row plus `ok: true` (BBP P6).
+///
+/// Creates the FB StoredChannel the same way the risk-ack path
+/// does today, through the registry's public trait surface only:
+/// `set_risk_ack(id, false)` on a bridge-personal id with no config
+/// creates the stored file with the placeholder token (its path-3
+/// file creation), WITHOUT recording any acknowledgement —
+/// Facebook has no risk gate, so setup must not manufacture one.
+/// On an existing config it is a no-op merge (the two risk keys are
+/// removed if present, everything else preserved). The binding is
+/// then written with `set_binding` when a bot is named or
+/// auto-reply is requested. The old risk-ack route keeps working
+/// afterwards exactly as before.
+pub async fn facebook_personal_setup(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let bot_id = match body.get("bot_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        }
+        Some(_) => return Err(ApiError::bad_request("bot_id must be a string or null")),
+    };
+    let auto_reply = match body.get("auto_reply") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ApiError::bad_request("auto_reply must be a boolean")),
+    };
+    // Step 1: ensure the stored channel exists (placeholder-token
+    // file creation via the existing risk-ack path, ack = false so
+    // no acknowledgement is recorded).
+    state
+        .channels
+        .set_risk_ack("facebook-personal", false)
+        .map_err(channel_error)?;
+    // Step 2: the binding, when the caller asked for one.
+    if bot_id.is_some() || auto_reply {
+        state
+            .channels
+            .set_binding("facebook-personal", bot_id.as_deref(), auto_reply)
+            .map_err(channel_error)?;
+    }
+    let mut row = facebook_personal_row(&state);
+    if let Some(obj) = row.as_object_mut() {
+        obj.insert("ok".to_string(), Value::Bool(true));
+    }
+    Ok(Json(row))
 }
 
 /// `POST /api/channels/{id}/risk-ack` — body `{acknowledged: bool}`
@@ -1563,6 +1702,187 @@ mod risk_ack_route_tests {
         )
         .await
         .expect_err("non-boolean must fail");
+        assert_eq!(err.status.as_u16(), 400);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bridge-personal rows + FB setup route tests (BBP P6)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod bridge_personal_row_tests {
+    use super::*;
+    use crate::server::{
+        channels::{adapter::AdapterRegistry, FileChannelRegistry},
+        defaults::{
+            EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness,
+            StaticProviderRegistry,
+        },
+        state::TurnLocks,
+    };
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+        time::Instant,
+    };
+
+    fn make_state(boom_home: &std::path::Path) -> AppState {
+        AppState {
+            harness: Arc::new(NoHarness),
+            tools: Arc::new(EmptyToolRegistry),
+            providers: Arc::new(StaticProviderRegistry::default()),
+            storage: Arc::new(MemoryStorage::new()),
+            updater: Arc::new(GithubUpdater::new("test")),
+            channels: Arc::new(FileChannelRegistry::with_base_dir(boom_home.to_path_buf())),
+            channel_adapters: Arc::new(AdapterRegistry::new()),
+            version: "test".to_string(),
+            start: Instant::now(),
+            skills_dir: None,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            turn: Arc::new(TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance".to_string(),
+            mcp: boom_mcp::McpManager::new(),
+        }
+    }
+
+    fn body(value: Value) -> JsonBody {
+        match value {
+            Value::Object(map) => JsonBody(map),
+            _ => panic!("body must be an object"),
+        }
+    }
+
+    fn row_for<'a>(list: &'a Value, id: &str) -> &'a Value {
+        list["channels"]
+            .as_array()
+            .expect("channels array")
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap_or_else(|| panic!("row {id} missing from GET /api/channels"))
+    }
+
+    #[tokio::test]
+    async fn list_channels_includes_zalo_and_facebook_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+        let list = list_channels(State(state)).await.0;
+
+        let zalo = row_for(&list, "zalo-personal");
+        assert_eq!(zalo["name"], "Zalo Personal");
+        assert_eq!(zalo["status"], "not-configured");
+        assert_eq!(zalo["supported"], true);
+        assert_eq!(zalo["unofficial"], true);
+        assert_eq!(zalo["world"], "personal");
+        assert_eq!(zalo["default_port"], 17890);
+        assert_eq!(zalo["bot_id"], Value::Null);
+        assert_eq!(zalo["auto_reply"], false);
+
+        let fb = row_for(&list, "facebook-personal");
+        assert_eq!(fb["name"], "Facebook Personal");
+        assert_eq!(fb["status"], "not-configured");
+        assert_eq!(fb["supported"], true);
+        assert_eq!(fb["unofficial"], true);
+        assert_eq!(fb["world"], "personal");
+        // The FB manifest declares no fixed port.
+        assert_eq!(fb["default_port"], Value::Null);
+
+        // Neither row ever reports the WhatsApp risk-gate state,
+        // and no row id is duplicated.
+        let rows = list["channels"].as_array().expect("channels array");
+        for id in ["zalo-personal", "facebook-personal"] {
+            assert_eq!(rows.iter().filter(|c| c["id"] == id).count(), 1);
+        }
+        assert!(
+            rows.iter()
+                .all(|c| c["id"] == "whatsapp-personal" || c["status"] != "risk_ack_required"),
+            "only whatsapp-personal may be risk_ack_required: {list}"
+        );
+        assert_eq!(list["count"], rows.len());
+    }
+
+    #[tokio::test]
+    async fn facebook_setup_creates_config_and_binding_and_risk_ack_detour_still_works() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+
+        // Setup with no binding: creates the stored channel only.
+        let resp = facebook_personal_setup(
+            State(state.clone()),
+            body(json!({ "bot_id": null, "auto_reply": false })),
+        )
+        .await
+        .expect("setup succeeds");
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["id"], "facebook-personal");
+        assert_eq!(resp.0["status"], "not-configured");
+        // Setup records NO risk acknowledgement (FB has no gate).
+        assert_eq!(resp.0["risk_acknowledged"], false);
+        let path = dir
+            .path()
+            .join("channels")
+            .join("facebook-personal.json");
+        assert!(path.is_file(), "setup created the channel config file");
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read config"))
+                .expect("config JSON");
+        assert_eq!(raw["token"], "facebook-personal-configured");
+
+        // Setup with a binding writes bot_id + auto_reply.
+        let resp = facebook_personal_setup(
+            State(state.clone()),
+            body(json!({ "bot_id": "bot1", "auto_reply": true })),
+        )
+        .await
+        .expect("setup with binding succeeds");
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["bot_id"], "bot1");
+        assert_eq!(resp.0["auto_reply"], true);
+        let binding = state.channels.binding("facebook-personal");
+        assert_eq!(binding.bot_id.as_deref(), Some("bot1"));
+        assert!(binding.auto_reply);
+        // The placeholder credential survived the binding write.
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read config"))
+                .expect("config JSON");
+        assert_eq!(raw["token"], "facebook-personal-configured");
+        assert_eq!(raw["bot_id"], "bot1");
+
+        // The old risk-ack detour keeps working afterwards: the
+        // generic route records the ack and the FB row reflects it —
+        // but the FB row's status is STILL never risk_ack_required.
+        let resp = set_channel_risk_ack(
+            State(state.clone()),
+            Path("facebook-personal".to_string()),
+            body(json!({ "acknowledged": true })),
+        )
+        .await
+        .expect("risk-ack route still works for facebook-personal");
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["risk_acknowledged"], true);
+        assert_ne!(resp.0["status"], "risk_ack_required");
+        assert!(state.channels.risk_ack("facebook-personal").acknowledged);
+    }
+
+    #[tokio::test]
+    async fn facebook_setup_rejects_bad_body_types() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+        let err = facebook_personal_setup(
+            State(state.clone()),
+            body(json!({ "bot_id": 42, "auto_reply": false })),
+        )
+        .await
+        .expect_err("non-string bot_id must fail");
+        assert_eq!(err.status.as_u16(), 400);
+        let err = facebook_personal_setup(
+            State(state),
+            body(json!({ "bot_id": null, "auto_reply": "yes" })),
+        )
+        .await
+        .expect_err("non-boolean auto_reply must fail");
         assert_eq!(err.status.as_u16(), 400);
     }
 }

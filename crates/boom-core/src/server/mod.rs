@@ -348,6 +348,27 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/channels/{id}/risk-ack",
             post(routes::channels::set_channel_risk_ack),
         )
+        // BBP P6 unified login UI backend (additive; see routes::login).
+        .route(
+            "/api/channels/login-flows",
+            get(routes::login::login_flows),
+        )
+        .route(
+            "/api/channels/{id}/login/submit",
+            post(routes::login::login_submit),
+        )
+        .route(
+            "/api/channels/{id}/login/status",
+            get(routes::login::login_status),
+        )
+        .route(
+            "/api/channels/facebook-personal/login/cookies",
+            post(routes::login::facebook_cookies_import),
+        )
+        .route(
+            "/api/channels/facebook-personal/setup",
+            post(routes::channels::facebook_personal_setup),
+        )
         .route(
             "/api/channels/{id}/updates",
             get(routes::channels::poll_updates),
