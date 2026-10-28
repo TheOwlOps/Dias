@@ -1636,6 +1636,21 @@ impl AppState {
                         super::channels::telegram::API_BASE.to_string(),
                     )),
                 );
+                // BBP P3 (additive): the Discord GATEWAY adapter,
+                // registered beside Telegram with the same
+                // resolution the legacy registry uses for Discord —
+                // base dir `boom_home_dir()` and
+                // `discord::API_BASE` — so it reads the same
+                // StoredChannel file and verifies against the same
+                // API base as the legacy REST-poll path, which stays
+                // in place as the fallback (dual-stack).
+                registry.register_adapter(
+                    "discord",
+                    Arc::new(super::channels::discord_gateway::DiscordAdapter::new(
+                        boom_home_dir(),
+                        super::channels::discord::API_BASE.to_string(),
+                    )),
+                );
                 registry
             }),
             version,
