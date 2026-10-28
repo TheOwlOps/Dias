@@ -1634,6 +1634,349 @@ async fn whatsapp_personal_without_handle_ingests_nothing() {
     assert!(bridge.actions.lock().unwrap().is_empty());
     assert!(prompts.lock().unwrap().is_empty());
 }
+// ---------------------------------------------------------------------------
+// BBP bridge ingestion (P5): facebook-personal end-to-end through
+// the runner — same channel-agnostic Bridge path as Zalo/WhatsApp.
+// The handle under test is the one the discovery-only supervisor
+// registers after endpoint-file adoption; with no handle (bridge
+// absent / not logged in) the channel is inert.
+// ---------------------------------------------------------------------------
+
+/// A fake BBP bridge for facebook-personal: hello, a drain yielding
+/// ONE `message.created` envelope, and an actions endpoint
+/// recording every raw request. With `redeliver`, the drain ignores
+/// the cursor and returns the SAME envelope on every poll (a bridge
+/// re-delivering after a restart — the runner's seen-id claim is
+/// what must keep it to exactly one reply).
+fn fake_facebook_bridge(self_event: bool, redeliver: bool) -> FakeBridge {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake bridge");
+    let addr = listener.local_addr().expect("fake bridge addr");
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = actions.clone();
+    // Redelivery is bounded to exactly two deliveries of the same
+    // envelope (the duplicate case under test) — an unbounded
+    // redeliver would make the client's drain loop spin.
+    let drain_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut sock) = stream else { continue };
+            let recorded = recorded.clone();
+            let drain_count = drain_count.clone();
+            std::thread::spawn(move || {
+                let mut req: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&req[..header_end]).into_owned();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req.len() < header_end + content_len {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let request_line = text.lines().next().unwrap_or("").to_string();
+                let body = if request_line.starts_with("GET /bbp/v1/hello") {
+                    serde_json::json!({
+                        "bridge_id": "facebook-personal",
+                        "bridge_version": "0.1.0",
+                        "protocol_versions": [1],
+                        "instance_id": "inst-fake-fb",
+                        "manifest_version": 1,
+                        "login_state": "connected",
+                        "capabilities_hash": "abc123",
+                    })
+                    .to_string()
+                } else if request_line.starts_with("GET /bbp/v1/events/drain") {
+                    let drain_no =
+                        drain_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let deliver = if redeliver {
+                        drain_no < 2
+                    } else {
+                        !request_line.contains("after=ev-1")
+                    };
+                    if !deliver {
+                        "[]".to_string()
+                    } else {
+                        let address = serde_json::json!({
+                            "channel_id": "facebook-personal",
+                            "account_id": "default",
+                            "conversation_id": "peer-1",
+                            "conversation_kind": "direct",
+                        });
+                        let author = serde_json::json!({
+                            "platform_user_id": "peer-1",
+                            "display_name": "Peer One",
+                        });
+                        serde_json::json!([{
+                            "protocol": "bbp",
+                            "version": 1,
+                            "type": "event",
+                            "event_id": "ev-1",
+                            "ts": "2026-10-28T00:00:00Z",
+                            "channel_id": "facebook-personal",
+                            "account_id": "default",
+                            "kind": "message.created",
+                            "address": address,
+                            "actor": author,
+                            "message": {
+                                "message_id": "fm-1",
+                                "address": address,
+                                "author": author,
+                                "content": [{ "type": "text", "text": "hello facebook bot" }],
+                                "ts": "2026-10-28T00:00:00Z",
+                            },
+                            "data": { "self": self_event },
+                        }])
+                        .to_string()
+                    }
+                } else if request_line.starts_with("POST /bbp/v1/actions") {
+                    recorded.lock().unwrap().push(text.clone());
+                    let payload = text.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(payload).unwrap_or(serde_json::json!({}));
+                    let action_id = parsed["action_id"].as_str().unwrap_or("").to_string();
+                    serde_json::json!({
+                        "status": "ok",
+                        "retcode": 0,
+                        "data": { "message_id": "fm-out" },
+                        "echo": action_id,
+                    })
+                    .to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            });
+        }
+    });
+    FakeBridge {
+        url: format!("http://{addr}"),
+        actions,
+    }
+}
+
+/// Facebook counterpart of `zalo_bridge_state`: a stored
+/// `facebook-personal` binding (token placeholder + auto-reply
+/// opt-in) and — when `register_handle` — the Bridge handle the
+/// discovery-only supervisor registered after adoption.
+fn facebook_bridge_state(
+    dir: &std::path::Path,
+    bridge_url: &str,
+    prompts: Arc<Mutex<Vec<String>>>,
+    register_handle: bool,
+) -> AppState {
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let channels_dir = dir.join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("facebook-personal.json"),
+        serde_json::json!({
+            "token": "facebook-personal-configured",
+            "connected_at": "2026-10-28T00:00:00",
+            "bot_id": bot.id,
+            "auto_reply": true,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.to_path_buf());
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from bot".to_string(),
+        prompts,
+    });
+    let mut state = make_state(Arc::new(registry), storage, harness);
+    if register_handle {
+        let adapters = AdapterRegistry::new();
+        adapters.register_bridge(
+            "facebook-personal",
+            Arc::new(BridgeClient::new(
+                "facebook-personal",
+                bridge_url,
+                Some("fake-token".to_string()),
+                ChannelManifest::builtin_facebook_personal(),
+            )),
+        );
+        state.channel_adapters = Arc::new(adapters);
+    }
+    state
+}
+
+#[tokio::test]
+async fn facebook_personal_auto_reply_end_to_end_via_run_cycle() {
+    let bridge = fake_facebook_bridge(false, false);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = facebook_bridge_state(dir.path(), &bridge.url, prompts.clone(), true);
+
+    let binding = state
+        .channels
+        .auto_reply_binding("facebook-personal")
+        .expect("facebook-personal binding present");
+    let _ = binding;
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..50 {
+        run_cycle(&state, &book, &sem).await;
+        if !bridge.actions.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let actions = bridge.actions.lock().unwrap();
+    assert_eq!(actions.len(), 1, "recorded actions: {actions:?}");
+    let body = actions[0].split("\r\n\r\n").nth(1).expect("action body");
+    let sent: serde_json::Value = serde_json::from_str(body).expect("action body is json");
+    assert_eq!(sent["action"], "message.send");
+    assert_eq!(sent["address"]["conversation_id"], "peer-1");
+    assert_eq!(sent["address"]["channel_id"], "facebook-personal");
+    assert_eq!(
+        sent["params"]["content"][0],
+        serde_json::json!({ "type": "text", "text": "pong from bot" })
+    );
+    drop(actions);
+
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("hello facebook bot"),
+        "prompt: {}",
+        prompts[0]
+    );
+}
+
+#[tokio::test]
+async fn facebook_personal_redelivered_event_replies_exactly_once() {
+    // The SAME event delivered over and over (bridge redelivery
+    // after a restart): the runner's atomic seen-id claim
+    // (`claim_channel_seen_id` in the shared gate) must keep it to
+    // exactly one turn and one reply.
+    let bridge = fake_facebook_bridge(false, true);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = facebook_bridge_state(dir.path(), &bridge.url, prompts.clone(), true);
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    // First wait for the one legitimate reply…
+    for _ in 0..50 {
+        run_cycle(&state, &book, &sem).await;
+        if !bridge.actions.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(bridge.actions.lock().unwrap().len(), 1);
+    // …then keep cycling while the bridge keeps redelivering the
+    // same envelope: no second turn, no second reply.
+    for _ in 0..10 {
+        run_cycle(&state, &book, &sem).await;
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    }
+    assert_eq!(
+        bridge.actions.lock().unwrap().len(),
+        1,
+        "redelivery must not produce a second reply: {:?}",
+        bridge.actions.lock().unwrap()
+    );
+    assert_eq!(
+        prompts.lock().unwrap().len(),
+        1,
+        "redelivery must not run a second turn"
+    );
+    // The claim is recorded under the FB channel's seen-set.
+    assert!(
+        state
+            .storage
+            .channel_seen_ids("facebook-personal")
+            .contains(&"fm-1".to_string()),
+        "seen ids: {:?}",
+        state.storage.channel_seen_ids("facebook-personal")
+    );
+}
+
+#[tokio::test]
+async fn facebook_personal_self_event_is_never_answered() {
+    // data.self == true: the account owner's own send echoed by
+    // the bridge — dropped by the generic bridge-ingestion filter
+    // before any turn or reply.
+    let bridge = fake_facebook_bridge(true, false);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = facebook_bridge_state(dir.path(), &bridge.url, prompts.clone(), true);
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..12 {
+        run_cycle(&state, &book, &sem).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    assert!(
+        bridge.actions.lock().unwrap().is_empty(),
+        "self events must produce no action call: {:?}",
+        bridge.actions.lock().unwrap()
+    );
+    assert!(
+        prompts.lock().unwrap().is_empty(),
+        "self events must not run a turn"
+    );
+}
+
+#[tokio::test]
+async fn facebook_personal_without_handle_ingests_nothing() {
+    // Bridge absent (MCP server not running / no appState ⇒ the
+    // supervisor registered NO handle): the runner has nothing to
+    // drain — the channel is inert even though a bridge-shaped
+    // process answers somewhere and a binding exists. Quiet no-op.
+    let bridge = fake_facebook_bridge(false, false);
+    let dir = tempfile::tempdir().unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let state = facebook_bridge_state(dir.path(), &bridge.url, prompts.clone(), false);
+    assert!(
+        state.channel_adapters.adapter("facebook-personal").is_none(),
+        "precondition: no handle registered"
+    );
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    for _ in 0..6 {
+        run_cycle(&state, &book, &sem).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    assert!(bridge.actions.lock().unwrap().is_empty());
+    assert!(prompts.lock().unwrap().is_empty());
+}
+
 // A2-W2-01: seen-id claiming must be atomic. These tests bind ONLY to
 // the pre-fix surface (`gate` / `mark_seen` / `channel_seen_ids`)
 // against the real SQLite backend, so they compile — and fail — on
