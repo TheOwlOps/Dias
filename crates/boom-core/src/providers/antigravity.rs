@@ -150,6 +150,25 @@ pub async fn exchange_code(
     port: u16,
     pkce: Option<&super::oauth::Pkce>,
 ) -> Result<AntigravityTokens, ProviderError> {
+    exchange_code_at(
+        code,
+        port,
+        pkce,
+        TOKEN_URL,
+        super::oauth::GOOGLE_USERINFO_URL,
+    )
+    .await
+}
+
+/// URL-injectable variant of [`exchange_code`] (tests point the token
+/// and userinfo endpoints at mocks; mirrors `refresh_access_token_at`).
+async fn exchange_code_at(
+    code: &str,
+    port: u16,
+    pkce: Option<&super::oauth::Pkce>,
+    token_url: &str,
+    userinfo_url: &str,
+) -> Result<AntigravityTokens, ProviderError> {
     let redirect = format!("http://localhost:{port}{CALLBACK_PATH}");
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
@@ -163,7 +182,7 @@ pub async fn exchange_code(
     }
     let client = reqwest::Client::new();
     let res = client
-        .post(TOKEN_URL)
+        .post(token_url)
         .form(&form)
         .send()
         .await
@@ -180,7 +199,7 @@ pub async fn exchange_code(
         ProviderError::Parse(format!("bad token response: {e}"))
     })?;
     let expires_in = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
-    let tokens = AntigravityTokens {
+    let mut tokens = AntigravityTokens {
         refresh_token: v
             .get("refresh_token")
             .and_then(Value::as_str)
@@ -192,11 +211,10 @@ pub async fn exchange_code(
             .unwrap_or_default()
             .to_string(),
         expires_at: now_secs() + expires_in,
-        // Same identity capture as the generic OAuth framework. Note
+        // Identity from the token response itself (usually empty:
         // Google only issues an `id_token` when the `openid` scope is
-        // requested and Antigravity's scope set has none, so in
-        // practice this stays empty unless Google's response changes —
-        // the status route then honestly reports no email.
+        // requested and Antigravity's scope set has none). The
+        // userinfo fetch below fills the email in that case.
         email: super::oauth::identity_from_token_response(&v).0,
         project_id: String::new(),
     };
@@ -204,6 +222,17 @@ pub async fn exchange_code(
         return Err(ProviderError::MissingKey(
             "no refresh token returned — re-authenticate with prompt=consent".to_string(),
         ));
+    }
+    // Best-effort Google userinfo identity (shared helper with the
+    // generic OAuth path): fetched before the single save below so
+    // the stored record carries the email atomically. Any failure
+    // leaves the email empty and never fails the connect.
+    if tokens.email.is_empty() {
+        if let Some(email) =
+            super::oauth::fetch_userinfo_email_at(userinfo_url, &tokens.access_token).await
+        {
+            tokens.email = email;
+        }
     }
     tokens
         .save()
@@ -887,6 +916,116 @@ mod tests {
             }
         });
         (format!("http://{addr}/token"), count, task)
+    }
+
+    /// Static JSON endpoint for the exchange/userinfo tests: reads
+    /// one request (headers + Content-Length body, if any) per
+    /// connection and always answers with (status, payload).
+    async fn spawn_static_json_server(
+        status: u16,
+        payload: Value,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let payload = payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let (header_end, content_length) = loop {
+                        let Ok(n) = socket.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            break (pos + 4, len);
+                        }
+                    };
+                    while buf.len() < header_end + content_length {
+                        let Ok(n) = socket.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body_str = payload.to_string();
+                    let reason = if status == 200 { "OK" } else { "Internal Server Error" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                        body_str.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}/"), task)
+    }
+
+    #[tokio::test]
+    async fn exchange_stores_userinfo_email() {
+        let _home = AgTestHome::new().await;
+        let (token_url, token_server) = spawn_static_json_server(
+            200,
+            json!({
+                "access_token": "ag-access",
+                "refresh_token": "ag-refresh",
+                "expires_in": 3600
+            }),
+        )
+        .await;
+        let (userinfo_url, userinfo_server) =
+            spawn_static_json_server(200, json!({ "email": "ag@example.com" })).await;
+        let tokens = exchange_code_at("auth-code", 54321, None, &token_url, &userinfo_url)
+            .await
+            .expect("exchange must succeed");
+        assert_eq!(tokens.email, "ag@example.com");
+        let saved = AntigravityTokens::load().expect("saved record");
+        assert_eq!(saved.email, "ag@example.com");
+        assert_eq!(saved.access_token, "ag-access");
+        token_server.abort();
+        userinfo_server.abort();
+    }
+
+    #[tokio::test]
+    async fn exchange_userinfo_failure_still_succeeds_with_empty_email() {
+        let _home = AgTestHome::new().await;
+        let (token_url, token_server) = spawn_static_json_server(
+            200,
+            json!({
+                "access_token": "ag-access",
+                "refresh_token": "ag-refresh",
+                "expires_in": 3600
+            }),
+        )
+        .await;
+        let (userinfo_url, userinfo_server) =
+            spawn_static_json_server(500, json!({ "error": "boom" })).await;
+        let tokens = exchange_code_at("auth-code", 54321, None, &token_url, &userinfo_url)
+            .await
+            .expect("exchange must succeed despite userinfo 500");
+        assert_eq!(tokens.email, "");
+        let saved = AntigravityTokens::load().expect("saved record");
+        assert_eq!(saved.email, "");
+        assert_eq!(saved.refresh_token, "ag-refresh");
+        token_server.abort();
+        userinfo_server.abort();
     }
 
     #[tokio::test]

@@ -9,8 +9,8 @@
 
 use super::oauth::{
     access_token, apply_refresh_response, decode_jwt_payload, exchange_code,
-    identity_from_token_response, refresh_token, should_clear_on_refresh_failure, tokens_from_json,
-    OAuthConfig, OAuthTokens, Pkce,
+    fill_email_from_userinfo_at, identity_from_token_response, refresh_token,
+    should_clear_on_refresh_failure, tokens_from_json, OAuthConfig, OAuthTokens, Pkce,
 };
 use serde_json::{json, Value};
 
@@ -307,6 +307,7 @@ fn test_cfg(provider_id: &'static str, token_url: &'static str) -> OAuthConfig {
         pkce: false,
         extra_params: &[],
         fixed_redirect_uri: None,
+        fetch_userinfo_email: false,
     }
 }
 
@@ -671,6 +672,52 @@ async fn failed_refresh_does_not_clear_credentials_rotated_by_someone_else() {
     assert_eq!(saved.refresh_token, "rotated-refresh");
     assert_eq!(saved.access_token, "winner-access");
     server.abort();
+}
+
+#[tokio::test]
+async fn gemini_userinfo_email_is_saved_after_exchange() {
+    // The generic callback sequence for a fetch_userinfo_email
+    // provider: exchange → best-effort userinfo fill → save.
+    let _home = OAuthTestHome::new().await;
+    const PID: &str = "gemini-oauth";
+    let (token_url, _cap, token_server) = spawn_capture_server().await;
+    let mut cfg = test_cfg(PID, leaked_url(token_url));
+    cfg.fetch_userinfo_email = true;
+    let mut tokens = exchange_code(&cfg, "auth-code-3", "http://localhost/callback", None, "st")
+        .await
+        .expect("exchange must succeed");
+    assert_eq!(tokens.email, "", "token response carries no identity");
+
+    let (userinfo_url, _count, userinfo_server) =
+        spawn_token_server(|_body: &str| (200, json!({ "email": "gemini@example.com" }))).await;
+    fill_email_from_userinfo_at(&mut tokens, &userinfo_url).await;
+    tokens.save(PID).unwrap();
+    let saved = OAuthTokens::load(PID).expect("saved record");
+    assert_eq!(saved.email, "gemini@example.com");
+    token_server.abort();
+    userinfo_server.abort();
+}
+
+#[tokio::test]
+async fn gemini_userinfo_failure_still_saves_with_empty_email() {
+    let _home = OAuthTestHome::new().await;
+    const PID: &str = "gemini-oauth";
+    let (token_url, _cap, token_server) = spawn_capture_server().await;
+    let cfg = test_cfg(PID, leaked_url(token_url));
+    let mut tokens = exchange_code(&cfg, "auth-code-4", "http://localhost/callback", None, "st")
+        .await
+        .expect("exchange must succeed even though userinfo will fail");
+
+    let (userinfo_url, _count, userinfo_server) =
+        spawn_token_server(|_body: &str| (500, json!({ "error": "boom" }))).await;
+    // Must not panic or error: email simply stays empty.
+    fill_email_from_userinfo_at(&mut tokens, &userinfo_url).await;
+    tokens.save(PID).unwrap();
+    let saved = OAuthTokens::load(PID).expect("saved record");
+    assert_eq!(saved.email, "");
+    assert_eq!(saved.access_token, "exchanged-access");
+    token_server.abort();
+    userinfo_server.abort();
 }
 
 #[test]

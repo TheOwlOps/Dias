@@ -37,6 +37,12 @@ pub struct OAuthConfig {
     /// runs a dedicated listener on it; the main server's dynamic port
     /// cannot be used.
     pub fixed_redirect_uri: Option<&'static str>,
+    /// After a successful exchange, best-effort fetch the account
+    /// email from Google's userinfo endpoint (see
+    /// [`fill_email_from_userinfo`]). Only gemini-oauth sets this: its
+    /// scope set earns no `id_token`, so userinfo is the only identity
+    /// source. Defaults to `false` for the other generic providers.
+    pub fetch_userinfo_email: bool,
 }
 
 /// Stored OAuth tokens for one provider.
@@ -441,6 +447,67 @@ pub async fn exchange_code(
         .await
         .map_err(|e| ProviderError::Parse(format!("bad token response: {e}")))?;
     tokens_from_json(&v)
+}
+
+/// Google's userinfo endpoint, as called by the official gemini-cli
+/// and 9Router (`?alt=json`) to learn the connected account's email.
+pub const GOOGLE_USERINFO_URL: &str =
+    "https://www.googleapis.com/oauth2/v2/userinfo?alt=json";
+
+/// Best-effort: fetch the account email from Google's userinfo
+/// endpoint with `access_token`. Returns `None` on ANY failure
+/// (network, non-2xx, unparseable body, missing/empty `email`) —
+/// callers must treat that as "email stays empty", never as a failed
+/// connect. Shared by the generic OAuth path and Antigravity.
+pub async fn fetch_userinfo_email(access_token: &str) -> Option<String> {
+    fetch_userinfo_email_at(GOOGLE_USERINFO_URL, access_token).await
+}
+
+/// URL-injectable variant of [`fetch_userinfo_email`] (tests point it
+/// at a mock endpoint; mirrors `antigravity`'s `*_at` precedent).
+pub(crate) async fn fetch_userinfo_email_at(
+    userinfo_url: &str,
+    access_token: &str,
+) -> Option<String> {
+    if access_token.is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::new();
+    let res = client
+        .get(userinfo_url)
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let v: Value = res.json().await.ok()?;
+    v.get("email").and_then(Value::as_str).and_then(|e| {
+        let e = e.trim();
+        if e.is_empty() {
+            None
+        } else {
+            Some(e.to_string())
+        }
+    })
+}
+
+/// Fill `tokens.email` from Google userinfo when it is still empty.
+/// Best-effort in the same sense as [`fetch_userinfo_email`]: any
+/// failure leaves the email empty and never fails the caller.
+pub async fn fill_email_from_userinfo(tokens: &mut OAuthTokens) {
+    fill_email_from_userinfo_at(tokens, GOOGLE_USERINFO_URL).await
+}
+
+/// URL-injectable variant of [`fill_email_from_userinfo`].
+pub(crate) async fn fill_email_from_userinfo_at(tokens: &mut OAuthTokens, userinfo_url: &str) {
+    if !tokens.email.is_empty() {
+        return;
+    }
+    if let Some(email) = fetch_userinfo_email_at(userinfo_url, &tokens.access_token).await {
+        tokens.email = email;
+    }
 }
 
 /// Per-provider single-flight lock for token refresh (H5).

@@ -161,7 +161,15 @@ pub async fn callback(
         pkce.as_ref(),
         &state,
     ).await {
-        Ok(tokens) => {
+        Ok(mut tokens) => {
+            // Best-effort Google userinfo identity (gemini-oauth only,
+            // gated by the config flag): fills the email the token
+            // response itself cannot carry (no `openid` scope → no
+            // id_token). Any failure leaves the email empty and never
+            // fails the connect.
+            if cfg.fetch_userinfo_email {
+                oauth::fill_email_from_userinfo(&mut tokens).await;
+            }
             let _ = tokens.save(&provider_id);
             Ok(callback_success_page())
         }

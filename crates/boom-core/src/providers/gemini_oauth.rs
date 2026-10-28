@@ -47,6 +47,7 @@ pub static GEMINI_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
     // claude/codex declare no such params and stay untouched.
     extra_params: &[("access_type", "offline"), ("prompt", "consent")],
     fixed_redirect_uri: None,
+    fetch_userinfo_email: true,
 };
 
 const API_BASE: &str = "https://cloudcode-pa.googleapis.com";

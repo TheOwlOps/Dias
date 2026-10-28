@@ -33,6 +33,7 @@ pub static CODEX_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
     // OpenAI registered exactly this redirect for the Codex CLI client;
     // the authorize endpoint rejects any other redirect_uri outright.
     fixed_redirect_uri: Some("http://127.0.0.1:1455/auth/callback"),
+    fetch_userinfo_email: false,
 };
 
 const API_URL: &str = "https://chatgpt.com/backend-api/codex/responses";

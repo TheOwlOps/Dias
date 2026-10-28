@@ -26,6 +26,7 @@ pub static CLAUDE_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
     pkce: true,
     extra_params: &[("code", "true")],
     fixed_redirect_uri: None,
+    fetch_userinfo_email: false,
 };
 
 /// Claude via OAuth subscription.
