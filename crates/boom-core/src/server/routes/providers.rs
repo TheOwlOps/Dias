@@ -231,10 +231,7 @@ pub async fn antigravity_callback(
             .or(params.get("error"))
             .cloned()
             .unwrap_or_else(|| "missing code".to_string());
-        return Ok(axum::response::Html(format!(
-            "<html><body style='font-family:sans-serif'><h2>Antigravity auth failed</h2><p>{}</p></body></html>",
-            html_escape(&err)
-        )));
+        return Ok(super::oauth::callback_failure_page(&err));
     }
     // Login-CSRF check BEFORE any code exchange: the state must be one
     // this server minted for Antigravity, unexpired and unused.
@@ -243,10 +240,8 @@ pub async fn antigravity_callback(
         app_state.api_log(
             "antigravity callback rejected: unknown or expired state".to_string(),
         );
-        return Ok(axum::response::Html(
-            "<html><body style='font-family:sans-serif'><h2>Antigravity auth failed</h2>\
-             <p>Unknown or expired sign-in state — start the connection again from Boom.</p></body></html>"
-                .to_string(),
+        return Ok(super::oauth::callback_failure_page(
+            "Unknown or expired sign-in state — start the connection again from Boom.",
         ));
     }
     // Consume the PKCE verifier stored for this state at auth-url time.
@@ -265,40 +260,33 @@ pub async fn antigravity_callback(
         app_state.api_log(
             "antigravity callback rejected: missing PKCE verifier".to_string(),
         );
-        return Ok(axum::response::Html(
-            "<html><body style='font-family:sans-serif'><h2>Antigravity auth failed</h2>\
-             <p>Unknown or expired sign-in state — start the connection again from Boom.</p></body></html>"
-                .to_string(),
+        return Ok(super::oauth::callback_failure_page(
+            "Unknown or expired sign-in state — start the connection again from Boom.",
         ));
     };
     match crate::providers::antigravity::exchange_code(&code, app_state.api_port, Some(&pkce))
         .await
     {
-        Ok(_) => Ok(axum::response::Html(
-            "<html><body style='font-family:sans-serif'><h2>Antigravity connected</h2>\
-             <p>You can close this tab and return to Boom.</p></body></html>"
-                .to_string(),
-        )),
-        Err(e) => Ok(axum::response::Html(format!(
-            "<html><body style='font-family:sans-serif'><h2>Antigravity auth failed</h2><p>{}</p></body></html>",
-            html_escape(&e.to_string())
-        ))),
+        Ok(_) => Ok(super::oauth::callback_success_page()),
+        Err(e) => Ok(super::oauth::callback_failure_page(&e.to_string())),
     }
 }
 
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 /// `GET /api/providers/antigravity/status` → `{connected, email}`.
+/// Additive: `expires_at` (unix secs) is included only when connected
+/// and the stored expiry is known (> 0); omitted otherwise.
 pub async fn antigravity_status() -> Json<Value> {
     match crate::providers::antigravity::AntigravityTokens::load() {
-        Some(t) if t.is_connected() => Json(json!({
-            "connected": true,
-            "email": t.email,
-        })),
+        Some(t) if t.is_connected() => {
+            let mut v = json!({
+                "connected": true,
+                "email": t.email,
+            });
+            if t.expires_at > 0 {
+                v["expires_at"] = json!(t.expires_at);
+            }
+            Json(v)
+        }
         _ => Json(json!({ "connected": false })),
     }
 }
@@ -373,5 +361,63 @@ mod tests {
             !consume_valid_antigravity_state(&state),
             "replayed state must be rejected"
         );
+    }
+
+    // -- Status expires_at (temp BOOM_HOME, mirrors oauth_tests) ------
+
+    struct TestHome {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        old: Option<String>,
+    }
+
+    impl TestHome {
+        async fn new() -> Self {
+            let lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let old = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self { _lock: lock, _dir: dir, old }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_status_includes_expires_at_only_when_positive() {
+        let _home = TestHome::new().await;
+        crate::providers::antigravity::AntigravityTokens {
+            refresh_token: "r".to_string(),
+            access_token: "a".to_string(),
+            expires_at: 1_893_456_000,
+            email: "ag@example.com".to_string(),
+            project_id: String::new(),
+        }
+        .save()
+        .unwrap();
+        let Json(v) = antigravity_status().await;
+        assert_eq!(v["connected"], true);
+        assert_eq!(v["email"], "ag@example.com");
+        assert_eq!(v["expires_at"], 1_893_456_000);
+
+        crate::providers::antigravity::AntigravityTokens {
+            refresh_token: "r".to_string(),
+            access_token: "a".to_string(),
+            expires_at: 0,
+            email: "ag@example.com".to_string(),
+            project_id: String::new(),
+        }
+        .save()
+        .unwrap();
+        let Json(v) = antigravity_status().await;
+        assert_eq!(v["connected"], true);
+        assert!(v.get("expires_at").is_none(), "expires_at must be omitted when 0: {v}");
     }
 }

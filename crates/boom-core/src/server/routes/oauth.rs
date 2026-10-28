@@ -63,6 +63,13 @@ pub async fn auth_url(
     State(app_state): State<AppState>,
     Path(provider_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    // Antigravity parity by delegation: its flow is NOT shape-compatible
+    // with the generic framework (registered redirect URI is the legacy
+    // `/api/providers/antigravity/callback` path, exchange/storage differ),
+    // so the generic surface calls the legacy handler as-is.
+    if provider_id == "antigravity" {
+        return super::providers::antigravity_auth_url(State(app_state)).await;
+    }
     let cfg = oauth_config(&provider_id)
         .ok_or_else(|| ApiError::bad_request(format!("unknown OAuth provider: {provider_id}")))?;
     // Mint a single-use CSPRNG state bound to this provider; the
@@ -99,6 +106,10 @@ pub async fn callback(
     Path(provider_id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Html<String>, ApiError> {
+    // Antigravity parity by delegation (see `auth_url`).
+    if provider_id == "antigravity" {
+        return super::providers::antigravity_callback(State(app_state), Query(params)).await;
+    }
     let cfg = oauth_config(&provider_id)
         .ok_or_else(|| ApiError::bad_request(format!("unknown OAuth provider: {provider_id}")))?;
     let code = params.get("code").cloned().unwrap_or_default();
@@ -109,7 +120,7 @@ pub async fn callback(
             .or(params.get("error"))
             .cloned()
             .unwrap_or_else(|| "missing code".to_string());
-        return Ok(html_page("OAuth failed", &err));
+        return Ok(callback_failure_page(&err));
     }
     // Login-CSRF check BEFORE any code exchange: the state must be one
     // this server minted for this provider, unexpired and unused.
@@ -119,8 +130,7 @@ pub async fn callback(
         app_state.api_log(format!(
             "oauth callback rejected for {provider_id}: unknown or expired state"
         ));
-        return Ok(html_page(
-            "OAuth failed",
+        return Ok(callback_failure_page(
             "Unknown or expired sign-in state — start the connection again from Boom.",
         ));
     }
@@ -140,8 +150,7 @@ pub async fn callback(
         app_state.api_log(format!(
             "oauth callback rejected for {provider_id}: missing PKCE verifier"
         ));
-        return Ok(html_page(
-            "OAuth failed",
+        return Ok(callback_failure_page(
             "Unknown or expired sign-in state — start the connection again from Boom.",
         ));
     }
@@ -153,46 +162,90 @@ pub async fn callback(
     ).await {
         Ok(tokens) => {
             let _ = tokens.save(&provider_id);
-            Ok(html_page(
-                &format!("{} connected", cfg.provider_id),
-                "You can close this tab and return to Boom.",
-            ))
+            Ok(callback_success_page())
         }
-        Err(e) => Ok(html_page("OAuth failed", &e.to_string())),
+        Err(e) => Ok(callback_failure_page(&e.to_string())),
     }
 }
 
-fn html_page(title: &str, body: &str) -> axum::response::Html<String> {
-    let t = html_escape(title);
-    let b = html_escape(body);
+/// The single branded callback template shared by every OAuth callback
+/// surface (generic callback, the fixed-port listener, and the
+/// Antigravity legacy/delegated callbacks). Dark (`#000`) styling,
+/// inline CSS only, no external assets.
+fn callback_page(heading: &str, inner: &str) -> axum::response::Html<String> {
+    let h = html_escape(heading);
     axum::response::Html(format!(
-        "<html><body style='font-family:sans-serif'><h2>{t}</h2><p>{b}</p></body></html>"
+        "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+         <title>Boom</title><style>\
+         body{{background:#000;color:#f5f5f5;font-family:sans-serif;margin:0;\
+         display:flex;min-height:100vh;align-items:center;justify-content:center}}\
+         main{{max-width:32rem;padding:2rem;text-align:center}}\
+         .wordmark{{font-size:2rem;font-weight:700;margin-bottom:1rem}}\
+         h1{{font-size:1.25rem;line-height:1.5}}p{{color:#d4d4d4;line-height:1.6}}\
+         </style></head><body><main><div class=\"wordmark\">Boom</div>\
+         <h1>{h}</h1>{inner}</main></body></html>"
     ))
+}
+
+/// Branded success page shown after any OAuth callback completes.
+pub(crate) fn callback_success_page() -> axum::response::Html<String> {
+    callback_page(
+        "Đăng nhập thành công — quay lại Boom, bạn có thể đóng tab này",
+        "",
+    )
+}
+
+/// Branded failure page. `reason` is provider-supplied text and is
+/// HTML-escaped before it lands in the page.
+pub(crate) fn callback_failure_page(reason: &str) -> axum::response::Html<String> {
+    let inner = format!(
+        "<p>{}</p><p>Quay lại Boom và thử lại.</p>",
+        html_escape(reason)
+    );
+    callback_page("Đăng nhập thất bại", &inner)
 }
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
 }
 
 /// `GET /api/oauth/{provider}/status` → `{connected, email}`.
+/// Additive: `expires_at` (unix secs) is included only when connected
+/// and the stored expiry is known (> 0); omitted otherwise.
 pub async fn status(Path(provider_id): Path<String>) -> Json<Value> {
+    // Antigravity parity by delegation (see `auth_url`).
+    if provider_id == "antigravity" {
+        return super::providers::antigravity_status().await;
+    }
     let cfg = match oauth_config(&provider_id) {
         Some(c) => c,
         None => return Json(json!({ "connected": false })),
     };
     match oauth::OAuthTokens::load(cfg.provider_id) {
-        Some(t) if t.is_connected() => Json(json!({
-            "connected": true,
-            "email": t.email,
-        })),
+        Some(t) if t.is_connected() => {
+            let mut v = json!({
+                "connected": true,
+                "email": t.email,
+            });
+            if t.expires_at > 0 {
+                v["expires_at"] = json!(t.expires_at);
+            }
+            Json(v)
+        }
         _ => Json(json!({ "connected": false })),
     }
 }
 
 /// `POST /api/oauth/{provider}/disconnect` → `{ok}`.
 pub async fn disconnect(Path(provider_id): Path<String>) -> Json<Value> {
+    // Antigravity parity by delegation (see `auth_url`).
+    if provider_id == "antigravity" {
+        return super::providers::antigravity_disconnect().await;
+    }
     if let Some(cfg) = oauth_config(&provider_id) {
         oauth::OAuthTokens::clear(cfg.provider_id);
     }
@@ -306,8 +359,7 @@ async fn run_fixed_callback_listener(cfg: &'static OAuthConfig, std_listener: st
         let verifier = pkce_store().lock().unwrap().remove(&state);
         let Some(verifier) = verifier.filter(|_| state_ok) else {
             let _ = stream
-                .write_all(&http_response(&html_page(
-                    "OAuth failed",
+                .write_all(&http_response(&callback_failure_page(
                     "Unknown or expired sign-in state — start the connection again from Boom.",
                 )))
                 .await;
@@ -324,17 +376,14 @@ async fn run_fixed_callback_listener(cfg: &'static OAuthConfig, std_listener: st
                 .or(params.get("error"))
                 .cloned()
                 .unwrap_or_else(|| "missing code".to_string());
-            html_page("OAuth failed", &err)
+            callback_failure_page(&err)
         } else {
             match oauth::exchange_code(cfg, &code, cfg.fixed_redirect_uri.unwrap(), Some(&pkce)).await {
                 Ok(tokens) => {
                     let _ = tokens.save(cfg.provider_id);
-                    html_page(
-                        &format!("{} connected", cfg.provider_id),
-                        "You can close this tab and return to Boom.",
-                    )
+                    callback_success_page()
                 }
-                Err(e) => html_page("OAuth failed", &e.to_string()),
+                Err(e) => callback_failure_page(&e.to_string()),
             }
         };
         let _ = stream.write_all(&http_response(&page)).await;
@@ -481,5 +530,161 @@ mod tests {
             q.get("error_description").map(String::as_str),
             Some("access denied")
         );
+    }
+
+    // -- Branded callback template ------------------------------------
+
+    #[test]
+    fn callback_success_page_is_branded_with_exact_sentence() {
+        let page = callback_success_page().0;
+        assert!(page.contains("Boom"), "page: {page}");
+        assert!(
+            page.contains("Đăng nhập thành công — quay lại Boom, bạn có thể đóng tab này"),
+            "page: {page}"
+        );
+        assert!(page.contains("#000"), "page: {page}");
+        assert!(!page.contains("http://") && !page.contains("https://"), "no external assets: {page}");
+    }
+
+    #[test]
+    fn callback_failure_page_escapes_provider_reason() {
+        let reason = "<script>alert(1)</script> \"quoted\" 'single'";
+        let page = callback_failure_page(reason).0;
+        assert!(page.contains("Boom"), "page: {page}");
+        assert!(page.contains("#000"), "page: {page}");
+        assert!(page.contains("Đăng nhập thất bại"), "page: {page}");
+        assert!(
+            page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "escaped form must be present: {page}"
+        );
+        assert!(page.contains("&quot;quoted&quot;"), "page: {page}");
+        assert!(page.contains("&#x27;single&#x27;"), "page: {page}");
+        assert!(!page.contains("<script>"), "raw script must not appear: {page}");
+        assert!(page.contains("Quay lại Boom và thử lại."), "page: {page}");
+    }
+
+    #[test]
+    fn html_escape_escapes_quotes() {
+        assert_eq!(html_escape("\"'&<>"), "&quot;&#x27;&amp;&lt;&gt;");
+    }
+
+    // -- Temp BOOM_HOME harness (mirrors providers/oauth_tests.rs) ----
+
+    struct TestHome {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        old: Option<String>,
+    }
+
+    impl TestHome {
+        async fn new() -> Self {
+            let lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let old = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self { _lock: lock, _dir: dir, old }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    // -- Delegation: generic antigravity auth-url ----------------------
+
+    #[tokio::test]
+    async fn generic_antigravity_auth_url_delegates_to_legacy_flow() {
+        let _home = TestHome::new().await;
+        let mut state = AppState::with_defaults();
+        state.api_port = 54321;
+        let Json(v) = auth_url(State(state), Path("antigravity".to_string()))
+            .await
+            .expect("delegated antigravity auth-url must succeed");
+        let url = v["url"].as_str().expect("url field");
+        assert!(
+            url.starts_with("https://accounts.google.com/o/oauth2/v2/auth"),
+            "Google authorize endpoint expected: {url}"
+        );
+        // The legacy registered redirect path must be preserved.
+        assert!(
+            url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A54321%2Fapi%2Fproviders%2Fantigravity%2Fcallback"),
+            "legacy callback path expected: {url}"
+        );
+        let minted = v["state"].as_str().expect("state field");
+        assert!(url.contains(&format!("state={minted}")), "url: {url}");
+        assert_eq!(
+            oauth_state::take(minted).as_deref(),
+            Some("antigravity"),
+            "delegated state must be bound to \"antigravity\""
+        );
+    }
+
+    // -- Status expires_at ---------------------------------------------
+
+    #[tokio::test]
+    async fn generic_status_includes_expires_at_only_when_positive() {
+        let _home = TestHome::new().await;
+        oauth::OAuthTokens {
+            refresh_token: "r".to_string(),
+            access_token: "a".to_string(),
+            expires_at: 1_893_456_000,
+            email: "user@example.com".to_string(),
+            account_id: String::new(),
+        }
+        .save("claude-oauth")
+        .unwrap();
+        let Json(v) = status(Path("claude-oauth".to_string())).await;
+        assert_eq!(v["connected"], true);
+        assert_eq!(v["email"], "user@example.com");
+        assert_eq!(v["expires_at"], 1_893_456_000);
+
+        oauth::OAuthTokens {
+            refresh_token: "r".to_string(),
+            access_token: "a".to_string(),
+            expires_at: 0,
+            email: "user@example.com".to_string(),
+            account_id: String::new(),
+        }
+        .save("claude-oauth")
+        .unwrap();
+        let Json(v) = status(Path("claude-oauth".to_string())).await;
+        assert_eq!(v["connected"], true);
+        assert!(v.get("expires_at").is_none(), "expires_at must be omitted when 0: {v}");
+    }
+
+    #[tokio::test]
+    async fn generic_antigravity_status_delegates_and_includes_expires_at() {
+        let _home = TestHome::new().await;
+        crate::providers::antigravity::AntigravityTokens {
+            refresh_token: "r".to_string(),
+            access_token: "a".to_string(),
+            expires_at: 1_893_456_000,
+            email: "ag@example.com".to_string(),
+            project_id: String::new(),
+        }
+        .save()
+        .unwrap();
+        let Json(v) = status(Path("antigravity".to_string())).await;
+        assert_eq!(v["connected"], true);
+        assert_eq!(v["email"], "ag@example.com");
+        assert_eq!(v["expires_at"], 1_893_456_000);
+
+        crate::providers::antigravity::AntigravityTokens {
+            refresh_token: "r".to_string(),
+            access_token: "a".to_string(),
+            expires_at: 0,
+            email: "ag@example.com".to_string(),
+            project_id: String::new(),
+        }
+        .save()
+        .unwrap();
+        let Json(v) = status(Path("antigravity".to_string())).await;
+        assert_eq!(v["connected"], true);
+        assert!(v.get("expires_at").is_none(), "expires_at must be omitted when 0: {v}");
     }
 }
