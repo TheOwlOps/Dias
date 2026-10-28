@@ -28,6 +28,7 @@ pub mod line;
 pub mod messenger;
 pub mod model;
 pub mod slack;
+pub mod slack_socket;
 pub mod telegram;
 pub mod whatsapp;
 pub mod zalo;
