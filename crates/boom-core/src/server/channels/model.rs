@@ -1531,6 +1531,93 @@ impl ChannelManifest {
             pacing: Some(pacing),
         }
     }
+
+    /// The builtin manifest for the Facebook Personal bridge (P5) —
+    /// mirrors the other builtin bridge manifests, built from
+    /// [`facebook_personal_capabilities`]; the bridge ships the
+    /// same declaration as `channels/facebook-personal/bridge.json`
+    /// and the two are pinned equal on capabilities by a drift-guard
+    /// test in `server::bridges`. Deliberate differences from the
+    /// Zalo/WhatsApp manifests, per design §10.3: the BBP listener
+    /// lives in the SAME process as the MCP stdio server (stdout
+    /// belongs to MCP), binds an EPHEMERAL loopback port
+    /// (`default_port: None`) and announces itself through
+    /// `facebook_personal/bbp-endpoint.json`; login is phase-A
+    /// `external_instructions` (import cookies / run the login
+    /// helper out-of-app) plus a `verify` recheck — there is no QR
+    /// flow and no risk-acknowledgement gate.
+    pub fn builtin_facebook_personal() -> Self {
+        Self {
+            manifest_version: 1,
+            id: "facebook-personal".to_string(),
+            display_name: "Facebook Personal".to_string(),
+            kind: ManifestKind::Bridge,
+            version: "0.1.0".to_string(),
+            protocol_versions: vec![1],
+            world: ChannelWorld::Personal,
+            unofficial: true,
+            runtime: ManifestRuntime {
+                kind: "sea-binary".to_string(),
+                asset: Some("facebook-personal-bridge".to_string()),
+                entry: None,
+            },
+            transport: ManifestTransport {
+                transport_type: "http".to_string(),
+                bind: Some("127.0.0.1".to_string()),
+                default_port: None,
+            },
+            state_dir: "facebook_personal".to_string(),
+            config_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            secrets: vec![ManifestSecret {
+                key: "bridge_token".to_string(),
+                storage: "per-boot".to_string(),
+                required: true,
+            }],
+            capabilities: facebook_personal_capabilities(),
+            login_flows: vec![LoginFlow {
+                id: "external_instructions".to_string(),
+                label_i18n: "loginFlow.externalTitle".to_string(),
+                steps: vec![
+                    "external_instructions:import_cookies".to_string(),
+                    "verify".to_string(),
+                ],
+            }],
+            actions: [
+                "message.send",
+                "message.edit",
+                "message.delete",
+                "message.react",
+                "message.unreact",
+                "typing.start",
+                "typing.stop",
+                "conversation.get",
+                "conversation.members",
+                "user.get",
+                "history.list",
+                "account.logout",
+                "account.status",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            events: [
+                "message.created",
+                "message.deleted",
+                "reaction.added",
+                "reaction.removed",
+                "typing",
+                "receipt.delivered",
+                "receipt.read",
+                "login.state_changed",
+                "meta.heartbeat",
+                "meta.error",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            pacing: None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
