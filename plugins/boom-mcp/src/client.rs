@@ -152,6 +152,8 @@ pub struct McpServerStatus {
     pub url: String,
     /// Env var NAMES only — values may hold secrets and never leave the backend.
     pub env_keys: Vec<String>,
+    /// Header NAMES only — values may hold secrets and never leave the backend.
+    pub header_keys: Vec<String>,
     pub disabled: bool,
     pub running: bool,
     pub tool_count: usize,
@@ -2439,6 +2441,8 @@ impl McpManager {
                 .count();
             let mut env_keys: Vec<String> = srv_cfg.env.keys().cloned().collect();
             env_keys.sort();
+            let mut header_keys: Vec<String> = srv_cfg.headers.keys().cloned().collect();
+            header_keys.sort();
             // recent_log precedence (same as server_log): the HTTP
             // stream log when the server has one, else the stdio
             // stderr buffer when non-empty.
@@ -2487,6 +2491,7 @@ impl McpManager {
                 },
                 url: srv_cfg.url.clone(),
                 env_keys,
+                header_keys,
                 disabled: srv_cfg.disabled,
                 running,
                 tool_count,
@@ -3010,6 +3015,74 @@ for line in sys.stdin:
             .await
             .unwrap_err();
         assert!(matches!(err, McpError::InvalidArgs(_)), "got {err:?}");
+    }
+
+    /// Headers twin of the env keep-on-empty merge pinned by
+    /// `upsert_server_touches_only_that_server`: an upsert whose
+    /// header values are blanked (`""`, exactly what the desktop
+    /// toggle save sends from the status row) must preserve the
+    /// stored header secrets, and `statuses()` must report the
+    /// header NAMES (`header_keys`) without ever leaking values.
+    #[tokio::test]
+    async fn upsert_server_preserves_headers_on_empty_and_status_reports_header_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let mut initial = fake_single_tool_cfg("gamma");
+        initial
+            .headers
+            .insert("Authorization".to_string(), "Bearer secret-h".to_string());
+        initial
+            .headers
+            .insert("X-Api-Key".to_string(), "k-secret".to_string());
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert("h".to_string(), initial);
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 1);
+
+        // statuses() reports header keys (sorted, names only).
+        let statuses = mgr.statuses().await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(
+            statuses[0].header_keys,
+            vec!["Authorization".to_string(), "X-Api-Key".to_string()]
+        );
+        let status_json = serde_json::to_string(&statuses[0]).unwrap();
+        assert!(
+            !status_json.contains("secret-h") && !status_json.contains("k-secret"),
+            "header values must never leave the backend: {status_json}"
+        );
+
+        // Upsert with blanked header values (the toggle-save shape):
+        // the stored secrets must be merged back, not wiped.
+        let mut update = fake_single_tool_cfg("gamma");
+        update
+            .headers
+            .insert("Authorization".to_string(), String::new());
+        update.headers.insert("X-Api-Key".to_string(), String::new());
+        mgr.upsert_server("h", update).await.unwrap();
+
+        let stored = mgr.config().await;
+        assert_eq!(
+            stored.mcp_servers["h"].headers["Authorization"],
+            "Bearer secret-h"
+        );
+        assert_eq!(stored.mcp_servers["h"].headers["X-Api-Key"], "k-secret");
+        let disk: McpConfig = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            disk.mcp_servers["h"].headers["Authorization"],
+            "Bearer secret-h"
+        );
+        assert_eq!(disk.mcp_servers["h"].headers["X-Api-Key"], "k-secret");
+        // And the status surface still reports the keys after the save.
+        let statuses = mgr.statuses().await;
+        assert_eq!(
+            statuses[0].header_keys,
+            vec!["Authorization".to_string(), "X-Api-Key".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -3869,6 +3942,16 @@ for line in sys.stdin:
         assert_eq!(info.state, "pending_changes");
         mgr.approve_server("ssehttp").await.expect("approve new list");
         assert!(mgr.get_tool_def("mcp_ssehttp_shout").is_some());
+        // The served set is back to the FULL generation-2 set
+        // (echo + shout = 2), not just the newly added tool.
+        assert_eq!(
+            mgr.cached_tools()
+                .iter()
+                .filter(|d| d.server == "ssehttp")
+                .count(),
+            2,
+            "approve restores the full served tool set"
+        );
         wait_for_status(&mgr, "dirty flag cleared by refresh", |st| !st.tools_dirty)
             .await;
 
