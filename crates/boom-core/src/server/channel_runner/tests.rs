@@ -64,6 +64,7 @@ fn new_bot(name: &str) -> NewBot {
         skill_names: Vec::new(),
         provider_id: None,
         model: None,
+        template_key: None,
     }
 }
 

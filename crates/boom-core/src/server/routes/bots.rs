@@ -99,6 +99,8 @@ pub async fn create_bot(
         skill_names: opt_str_list(&body, "skill_names")?.unwrap_or_default(),
         provider_id: opt_string(&body, "provider_id").ok().filter(|v| !v.trim().is_empty()),
         model: opt_string(&body, "model").ok().filter(|v| !v.trim().is_empty()),
+        // Direct creation is never template-minted.
+        template_key: None,
     };
     match state.storage.create_bot(input) {
         Ok(bot) => Ok((
@@ -566,6 +568,7 @@ impl BotFactoryExecutor for StorageBotFactory {
                 skill_names: Vec::new(),
                 provider_id: None,
                 model: None,
+                template_key: None,
             })
             .map_err(|e| format!("could not create the bot: {e:?}"))?;
         let mut added_to_group = false;
@@ -779,6 +782,7 @@ mod tests {
                 skill_names: Vec::new(),
                 provider_id: None,
                 model: None,
+                template_key: None,
             })
             .unwrap()
     }

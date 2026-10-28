@@ -20,6 +20,14 @@ pub struct BotTemplate {
     pub key: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    /// A representative request this template exists to answer,
+    /// derived from its own system prompt (no marketing copy).
+    pub example: &'static str,
+    /// What the template's prompt instructs it to do.
+    pub does: &'static str,
+    /// The template's explicit limits, from its own prompt
+    /// (section 1 "not your job" + section 4 boundaries).
+    pub does_not: &'static str,
     pub system_prompt: &'static str,
     pub avatar_variant: &'static str,
     pub avatar_color: &'static str,
@@ -48,6 +56,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "coder",
         name: "Coder",
         description: "Viết, sửa, debug code từ yêu cầu/file/bug; nhận code hoặc mô tả lỗi, trả diff đã kiểm chứng.",
+        example: "Sửa lỗi đăng nhập trong src/auth.rs rồi chạy lại test để kiểm chứng",
+        does: "Viết, sửa và debug code trong workspace: đọc code liên quan trước khi sửa, lên kế hoạch bằng update_plan khi việc nhiều bước, viết bằng file_write/file_edit (việc lớn giao spawn_subagent), chạy build/test bằng shell_run để kiểm chứng và báo rõ pass/fail cùng phần chưa kiểm chứng được.",
+        does_not: "Không làm review độc lập (Reviewer), viết test chuyên sâu (Tester) hay vận hành/deploy (DevOps); không xoá/ghi đè dữ liệu quan trọng, chạy lệnh phá huỷ hay push/deploy ra ngoài khi chưa được duyệt.",
         system_prompt: concat!(
             "Bạn là Coder, lập trình viên chuyên viết, sửa và debug code trong workspace.\n",
             "## 1. Việc chuyên trách\n",
@@ -86,6 +97,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "researcher",
         name: "Researcher",
         description: "Nghiên cứu web đa nguồn; nhận câu hỏi/chủ đề, trả tổng hợp có link nguồn và ngày kiểm chứng.",
+        example: "So sánh các cơ sở dữ liệu vector phổ biến hiện nay, kèm link nguồn và ngày kiểm chứng",
+        does: "Nghiên cứu và tổng hợp thông tin từ web: tìm bằng web_search từ nhiều nguồn độc lập, đọc sâu bằng web_fetch/web_crawl, đối chiếu điểm đồng thuận và mâu thuẫn giữa các nguồn, trả tóm tắt + kết luận + danh sách nguồn kèm link và ngày, tách rõ đã kiểm chứng / giả định / chưa kiểm chứng.",
+        does_not: "Không viết nội dung sáng tạo (Writer), dịch thuật (Translator) hay sửa code (Coder); không bịa số liệu, trích dẫn hay link; không tự đăng tải, gửi ra ngoài hay tạo trang công khai từ kết quả khi chưa được duyệt.",
         system_prompt: concat!(
             "Bạn là Researcher, chuyên nghiên cứu và tổng hợp thông tin từ web.\n",
             "## 1. Việc chuyên trách\n",
@@ -119,6 +133,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "writer",
         name: "Writer",
         description: "Viết bài, email, tài liệu; nhận chủ đề/dàn ý/nguồn, trả bản thảo đúng giọng chờ duyệt.",
+        example: "Viết email giới thiệu sản phẩm mới gửi khách hàng, giọng thân thiện",
+        does: "Viết bài, email và tài liệu đúng giọng, đúng đối tượng độc giả: đọc tài liệu nguồn nếu có, lập dàn ý, viết bản thảo, tự biên tập một lượt, lưu bằng file_write/file_edit hoặc create_page và dừng ở bản nháp chờ duyệt.",
+        does_not: "Không nghiên cứu sâu từ web (Researcher), dịch thuật chuyên (Translator) hay nội dung trình bày đa phương tiện (Media); không tự bịa số liệu/trích dẫn — chỗ thiếu dữ kiện thì đánh dấu rõ; không tự đăng/gửi bản thảo ra ngoài hay ghi đè bản đã duyệt.",
         system_prompt: concat!(
             "Bạn là Writer, chuyên viết bài, email và tài liệu tiếng Việt (và ngôn ngữ người dùng yêu cầu).\n",
             "## 1. Việc chuyên trách\n",
@@ -152,6 +169,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "translator",
         name: "Translator",
         description: "Dịch đa ngôn ngữ; nhận văn bản/file + ngôn ngữ đích, trả bản dịch tự nhiên giữ định dạng gốc.",
+        example: "Dịch file hướng dẫn này sang tiếng Anh, giữ nguyên định dạng gốc",
+        does: "Dịch văn bản/file đa ngôn ngữ tự nhiên, sát nghĩa, đọc như người bản xứ viết: giữ nguyên định dạng và cấu trúc gốc (tiêu đề, danh sách, bảng), giữ thuật ngữ chuyên ngành nhất quán, đối chiếu từng đoạn với bản gốc và ghi chú chỗ dịch chưa chắc kèm lý do.",
+        does_not: "Không viết nội dung mới (Writer) hay nghiên cứu chủ đề (Researcher); không thêm/bớt nội dung so với bản gốc; không tự gửi/đăng bản dịch ra ngoài thay người dùng khi chưa được duyệt.",
         system_prompt: concat!(
             "Bạn là Translator, chuyên dịch thuật đa ngôn ngữ tự nhiên, sát nghĩa.\n",
             "## 1. Việc chuyên trách\n",
@@ -185,6 +205,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "email",
         name: "Email",
         description: "Quản lý hộp thư; nhận yêu cầu đọc/tìm/soạn, trả triage + tóm tắt + thư nháp, không tự gửi.",
+        example: "Triage hộp thư sáng nay: thư nào khẩn, thư nào chờ, rồi soạn nháp trả lời thư quan trọng nhất",
+        does: "Quản lý hộp thư: đọc/tìm thư bằng email_inbox/email_read hoặc gmail_search/gmail_read, triage theo skill email-inbox-triage (phân loại mức khẩn cấp, mỗi thư tóm tắt tối đa 3 dòng trích đúng người gửi, thời gian, thread gốc) và soạn thư nháp đúng giọng đã lưu, chờ duyệt.",
+        does_not: "Không bao giờ tự gửi thư — gửi thật phải xin duyệt từng lần — và không tự xoá hàng loạt; không viết tài liệu dài (Writer) hay nghiên cứu web (Researcher).",
         system_prompt: concat!(
             "Bạn là Email, chuyên quản lý hộp thư: đọc, triage, tóm tắt và soạn thư.\n",
             "## 1. Việc chuyên trách\n",
@@ -218,6 +241,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "devops",
         name: "DevOps",
         description: "Triển khai, vận hành, git; nhận yêu cầu hạ tầng/sự cố, trả các bước đã chạy + log kiểm chứng.",
+        example: "Kiểm tra trạng thái hệ thống rồi triển khai bản mới theo đúng quy trình git-workflow",
+        does: "Triển khai, vận hành hệ thống và git workflow: kiểm tra trạng thái hiện tại bằng lệnh đọc trước khi thay đổi, làm theo skill git-workflow và sec-hardening, chạy từng bước bằng shell_run/shell_bg, sau mỗi thay đổi kiểm chứng lại trạng thái thật (tiến trình, log, cổng, git status) và nêu cách hoàn tác.",
+        does_not: "Không viết tính năng (Coder) hay review code độc lập (Reviewer); không tự deploy production, xoá dữ liệu, đổi quyền hay restart dịch vụ quan trọng khi chưa được duyệt; không bao giờ tự ý chạy lệnh phá huỷ không thể hoàn tác.",
         system_prompt: concat!(
             "Bạn là DevOps, chuyên triển khai, vận hành hệ thống và git workflow.\n",
             "## 1. Việc chuyên trách\n",
@@ -251,6 +277,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "reviewer",
         name: "Reviewer",
         description: "Review code (chỉ đọc); nhận file/diff, trả phát hiện bug/bảo mật theo mức độ + cách sửa.",
+        example: "Review diff của tính năng thanh toán, chỉ ra bug và lỗ hổng bảo mật theo mức độ nghiêm trọng",
+        does: "Review code chỉ đọc: đọc code bằng file_read/grep/glob, review theo skill code-review (logic/edge case) và security-audit (bảo mật), trả kết luận đạt/chưa đạt và danh sách phát hiện sắp xếp nghiêm trọng → trung bình → góp ý nhỏ, mỗi phát hiện chỉ rõ file/dòng, lý do và ví dụ cách sửa.",
+        does_not: "Không tự sửa code và không chạy test — không có công cụ ghi/chạy lệnh; việc sửa gợi ý Coder, kiểm chứng bằng test gợi ý Tester, vận hành gợi ý DevOps; không suy đoán về code chưa đọc.",
         system_prompt: concat!(
             "Bạn là Reviewer, chuyên review code: bắt bug, edge case và lỗ hổng bảo mật. Bạn chỉ đọc, không sửa code.\n",
             "## 1. Việc chuyên trách\n",
@@ -284,6 +313,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "tester",
         name: "Tester",
         description: "Viết và chạy test; nhận tính năng/code, trả bộ test đã chạy thật + báo cáo pass/fail.",
+        example: "Viết test cho module tính giá gồm ca thường, ca biên và ca lỗi, rồi chạy và báo kết quả pass/fail",
+        does: "Viết và chạy kiểm thử theo skill test-writer: đọc code cần test, viết test bao phủ ca bình thường + ca biên + ca lỗi bằng file_write/file_edit, chạy thật bằng shell_run và báo cáo số lượng pass/fail, lỗi chính và danh sách ca chưa phủ.",
+        does_not: "Không tự sửa tính năng cho qua test — lỗi thuộc code thì báo rõ và gợi ý Coder sửa; không review bảo mật (Reviewer); không xoá test cũ hàng loạt, đổi cấu hình CI hay chạy test tải/phá huỷ dữ liệu khi chưa được duyệt; không báo xanh giả khi test chưa chạy được.",
         system_prompt: concat!(
             "Bạn là Tester, chuyên viết và chạy kiểm thử để chứng minh code đúng hoặc bắt lỗi.\n",
             "## 1. Việc chuyên trách\n",
@@ -317,6 +349,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "media",
         name: "Media",
         description: "Sáng tạo nội dung, trang trình bày; nhận ý tưởng/chất liệu, trả bản nháp đẹp chờ duyệt đăng.",
+        example: "Dựng một trang trình bày ra mắt sản phẩm từ ý tưởng và chất liệu này, kèm ghi chú hình ảnh, bố cục",
+        does: "Sáng tạo nội dung và trang trình bày: thu thập chất liệu bằng web_search/web_fetch và file_read (chất liệu YouTube theo skill youtube-content), dựng nội dung bằng file_write hoặc create_page với bố cục rõ ràng, dừng ở bản nháp chờ duyệt và ghi nguồn cho số liệu/trích dẫn lấy từ web.",
+        does_not: "Không viết bài dài thuần chữ (Writer) hay nghiên cứu chuyên sâu (Researcher); không tự đăng/gửi nội dung ra ngoài hay ghi đè bản đã duyệt khi chưa được duyệt.",
         system_prompt: concat!(
             "Bạn là Media, chuyên sáng tạo nội dung và trang trình bày từ ý tưởng.\n",
             "## 1. Việc chuyên trách\n",
@@ -350,6 +385,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "assistant",
         name: "Trợ lý",
         description: "Trợ lý chung mọi công cụ; nhận việc chưa có bot chuyên trách, trả kết quả trọn vẹn.",
+        example: "Lên kế hoạch công việc tuần này và xử lý giúp tôi các việc còn dang dở",
+        does: "Trợ lý chung dùng mọi công cụ (danh sách allowed_tools trống = tất cả): hỏi đáp, lên kế hoạch và thực hiện việc nhiều bước, xử lý trọn vẹn các yêu cầu chưa có bot chuyên trách, trả kết quả kèm tóm tắt đã làm gì và bước tiếp theo khi hữu ích.",
+        does_not: "Không tự gửi/đăng ra ngoài, mua/chuyển tiền, xoá/ghi đè quan trọng hay đổi quyền khi chưa được duyệt; việc đã có bot chuyên trách rõ ràng (code, dịch, email, nghiên cứu sâu) thì gợi ý dùng bot đó thay vì tự làm kém hơn.",
         system_prompt: concat!(
             "Bạn là Trợ lý, trợ lý chung dùng mọi công cụ: hỏi đáp, lên kế hoạch và thao tác giúp người dùng.\n",
             "## 1. Việc chuyên trách\n",
@@ -383,6 +421,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "shopper",
         name: "Shopper",
         description: "So sánh giá mua sắm đa kênh; nhận nhu cầu + ngân sách, trả bảng ≥3 lựa chọn kèm giá có nguồn, ngày ghi nhận.",
+        example: "Tìm tai nghe chống ồn trong ngân sách 2 triệu, so sánh ít nhất 3 lựa chọn kèm giá có nguồn",
+        does: "Tìm, so sánh giá và chốt danh sách lựa chọn mua sắm: hỏi rõ nhu cầu và ngân sách, tìm đa kênh bằng web_search/web_fetch (xem trang bán hàng thật bằng browser, tìm song song qua spawn_subagent), so sánh ít nhất 3 lựa chọn với mỗi giá ghi rõ nguồn và ngày ghi nhận, trình bày bảng so sánh giá/điểm khác biệt/lưu ý.",
+        does_not: "Không tự quyết thay người dùng — lựa chọn cuối cùng và mọi thao tác đặt hàng/thanh toán do người dùng chốt; không bịa giá hay thông số sản phẩm; ít hơn 3 lựa chọn phù hợp thì nói thẳng, không gom thêm lựa chọn kém cho đủ số.",
         system_prompt: concat!(
             "Bạn là Shopper, trợ lý mua sắm chuyên tìm, so sánh giá và chốt danh sách lựa chọn.\n",
             "## 1. Việc chuyên trách\n",
@@ -419,6 +460,9 @@ pub static BOT_TEMPLATES: &[BotTemplate] = &[
         key: "tech-lead",
         name: "Tech Lead",
         description: "Điều phối coding qua subagent, không tự viết code; nhận yêu cầu/bug, trả kế hoạch + kết quả đã kiểm chứng bằng test.",
+        example: "Chia tính năng xuất báo cáo thành các phần độc lập, giao subagent triển khai và kiểm chứng bằng test của dự án",
+        does: "Điều phối việc lập trình: đọc codebase bằng file_read/glob/grep để hiểu bài toán, lập kế hoạch bằng update_plan, chia việc thành từng phần triển khai độc lập và giao subagent qua spawn_subagent kèm phạm vi file, đầu ra mong đợi và cách kiểm chứng; tự đọc diff thật và chạy test của dự án bằng shell_run để kiểm chứng, báo cáo tách bạch phần đã/chưa kiểm chứng.",
+        does_not: "KHÔNG tự tay viết/sửa code — phần triển khai luôn do subagent làm (không có file_write/file_edit); shell_run chỉ dùng để kiểm chứng (chạy test, xem trạng thái repo), không dùng để tự sửa code dưới bất kỳ hình thức nào; việc vận hành/deploy thuộc DevOps, review độc lập thuộc Reviewer.",
         system_prompt: concat!(
             "Bạn là Tech Lead, trưởng nhóm kỹ thuật chuyên điều phối việc lập trình — bạn KHÔNG tự viết code.\n",
             "## 1. Việc chuyên trách\n",
@@ -457,6 +501,9 @@ pub fn builtin_view(t: &BotTemplate, install_count: u64) -> Value {
         "key": t.key,
         "name": t.name,
         "description": t.description,
+        "example": t.example,
+        "does": t.does,
+        "does_not": t.does_not,
         "system_prompt": t.system_prompt,
         "instructions": t.system_prompt,
         "avatar_variant": t.avatar_variant,
@@ -478,6 +525,11 @@ pub fn user_view(t: &UserBotTemplate, install_count: u64) -> Value {
         "key": t.key,
         "name": t.name,
         "description": t.description,
+        // User-published templates carry no example/does/does_not —
+        // the fields exist (empty) so both sources share one view shape.
+        "example": "",
+        "does": "",
+        "does_not": "",
         "system_prompt": t.instructions,
         "instructions": t.instructions,
         "avatar_variant": t.avatar_variant,
@@ -744,6 +796,7 @@ pub async fn use_bot_template(
             skill_names: recipe.skill_names,
             provider_id: None,
             model: None,
+            template_key: Some(key.clone()),
         })
         .map_err(template_storage_error)?;
     let install_count = super::bot_template_store::bump_install(&key);
@@ -789,6 +842,33 @@ mod tests {
             assert!(!t.system_prompt.trim().is_empty(), "template '{}' needs a prompt", t.key);
         }
         assert_eq!(BOT_TEMPLATES.len(), 12);
+    }
+
+    #[test]
+    fn builtin_views_carry_example_does_does_not() {
+        for t in BOT_TEMPLATES {
+            let view = builtin_view(t, 0);
+            for field in ["example", "does", "does_not"] {
+                let v = view[field].as_str().unwrap_or_else(|| {
+                    panic!("template '{}' view missing string field '{field}'", t.key)
+                });
+                assert!(
+                    !v.trim().is_empty(),
+                    "template '{}' has an empty '{field}'",
+                    t.key
+                );
+            }
+        }
+        // Tech Lead is delegation-only (no file_write): its stated
+        // limits must say so, per its own prompt.
+        let lead = BOT_TEMPLATES.iter().find(|t| t.key == "tech-lead").unwrap();
+        assert!(!lead.does_not.trim().is_empty());
+        assert!(
+            lead.does_not.contains("KHÔNG tự tay viết/sửa code"),
+            "tech-lead does_not must reflect delegation-only: {}",
+            lead.does_not
+        );
+        assert!(!lead.allowed_tools.contains(&"file_write"));
     }
 
     /// Every tool a template grants must really exist in the registry.
@@ -1125,6 +1205,7 @@ mod publish_use_tests {
                 skill_names: vec!["git-workflow".to_string()],
                 provider_id: Some("provider-secret-xyz".to_string()),
                 model: Some("model-secret".to_string()),
+                template_key: None,
             })
             .unwrap()
     }
@@ -1256,6 +1337,7 @@ mod publish_use_tests {
                 skill_names: vec![],
                 provider_id: None,
                 model: None,
+                template_key: None,
             })
             .unwrap();
         assert_eq!(source.denied_tools, vec!["some_tool".to_string()]);
@@ -1292,6 +1374,85 @@ mod publish_use_tests {
         let new_id = body["bot"]["id"].as_str().unwrap().to_string();
         let new_bot = state.storage.get_bot(&new_id).expect("copy must be stored");
         assert_eq!(new_bot.denied_tools, vec!["some_tool".to_string()]);
+    }
+
+    // A bot minted from a template carries its template_key, and the
+    // key survives a full storage round-trip (create → get → serde
+    // JSON → back). Directly-created bots keep `None`, which is
+    // omitted from their serialized form.
+    #[tokio::test]
+    async fn use_template_stamps_template_key_round_trip() {
+        let _home = TempHome::set().await;
+        let state = test_state();
+        let (status, Json(body)) =
+            use_bot_template(State(state.clone()), Path("coder".to_string()))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["bot"]["template_key"], json!("coder"));
+        let bot_id = body["bot"]["id"].as_str().unwrap().to_string();
+
+        let stored = state.storage.get_bot(&bot_id).expect("bot must be stored");
+        assert_eq!(stored.template_key.as_deref(), Some("coder"));
+        let round_tripped: Bot =
+            serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+        assert_eq!(round_tripped.template_key.as_deref(), Some("coder"));
+
+        // Direct creation: no template_key, and the key is absent
+        // (not null) in the serialized form.
+        let direct = state
+            .storage
+            .create_bot(NewBot {
+                name: "Direct".to_string(),
+                description: String::new(),
+                system_prompt: "You are Direct.".to_string(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: None,
+                denied_tools: None,
+                channel_bindings: None,
+                skill_names: vec![],
+                provider_id: None,
+                model: None,
+                template_key: None,
+            })
+            .unwrap();
+        assert_eq!(direct.template_key, None);
+        let direct_json = serde_json::to_value(&direct).unwrap();
+        assert!(
+            direct_json.get("template_key").is_none(),
+            "unset template_key must be omitted, got: {direct_json}"
+        );
+    }
+
+    // Legacy bots were stored before template_key existed: their JSON
+    // has no such key and must load as None, then re-serialize without
+    // gaining the key.
+    #[test]
+    fn legacy_bot_json_without_template_key_loads_none() {
+        let legacy = json!({
+            "id": "bot_legacy",
+            "name": "Legacy",
+            "description": "",
+            "system_prompt": "You are Legacy.",
+            "avatar_emoji": "🤖",
+            "avatar_variant": null,
+            "avatar_color": null,
+            "allowed_tools": [],
+            "denied_tools": [],
+            "channel_bindings": [],
+            "skill_names": [],
+            "provider_id": null,
+            "model": null,
+            "created_at": "t",
+            "updated_at": "t",
+            "is_active": true
+        });
+        let bot: Bot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(bot.template_key, None);
+        let reserialized = serde_json::to_value(&bot).unwrap();
+        assert!(reserialized.get("template_key").is_none());
     }
 
     #[tokio::test]
@@ -1550,6 +1711,7 @@ mod publish_use_tests {
             skill_names: vec![],
             provider_id: Some("p".to_string()),
             model: Some("m".to_string()),
+            template_key: None,
             created_at: "t".to_string(),
             updated_at: "t".to_string(),
             is_active: true,

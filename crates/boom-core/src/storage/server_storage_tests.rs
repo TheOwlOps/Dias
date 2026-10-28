@@ -53,6 +53,7 @@ fn new_bot_input(name: &str) -> ApiNewBot {
         skill_names: vec!["research".to_string()],
         provider_id: None,
         model: None,
+        template_key: None,
     }
 }
 
@@ -79,6 +80,21 @@ fn test_plugin(name: &str) -> ApiPluginMeta {
         author: "tester".to_string(),
         enabled: false,
     }
+}
+
+#[test]
+fn bot_template_key_round_trips_through_sqlite() {
+    let s = test_storage();
+    let mut input = new_bot_input("Templated");
+    input.template_key = Some("coder".to_string());
+    let bot = s.create_bot(input).expect("create bot");
+    assert_eq!(bot.template_key.as_deref(), Some("coder"));
+    let fetched = s.get_bot(&bot.id).expect("bot must reload from storage");
+    assert_eq!(fetched.template_key.as_deref(), Some("coder"));
+    // Direct-created bots keep None.
+    let plain = s.create_bot(new_bot_input("Plain")).expect("create bot");
+    assert_eq!(plain.template_key, None);
+    assert_eq!(s.get_bot(&plain.id).unwrap().template_key, None);
 }
 
 #[test]

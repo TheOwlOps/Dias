@@ -319,6 +319,14 @@ pub struct Bot {
     /// Model this bot uses with its provider. `None` = provider default.
     #[serde(default)]
     pub model: Option<String>,
+    /// Key of the template this bot was minted from (a builtin
+    /// `BOT_TEMPLATES` key or a user-published template key), set only
+    /// by the template "use" flow. Directly-created bots keep `None`.
+    /// Omitted from the serialized form when unset, so legacy bots
+    /// (whose stored JSON has no such key) load as `None` and
+    /// re-serialize unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_key: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub is_active: bool,
@@ -421,6 +429,9 @@ pub struct NewBot {
     pub skill_names: Vec<String>,
     pub provider_id: Option<String>,
     pub model: Option<String>,
+    /// Template key to stamp on the minted bot (see [`Bot::template_key`]).
+    /// Only the template "use" flow sets this; direct creation passes `None`.
+    pub template_key: Option<String>,
 }
 
 /// Group row — the exact `GET /api/groups` item shape.

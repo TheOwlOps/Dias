@@ -75,6 +75,11 @@ struct BotMeta {
     /// Model this bot uses with its provider (None = provider default).
     #[serde(default)]
     model: Option<String>,
+    /// Template key this bot was minted from, when created via the
+    /// template "use" flow. `#[serde(default)]`: meta blobs written
+    /// before this field existed load as `None`.
+    #[serde(default)]
+    template_key: Option<String>,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -181,6 +186,7 @@ impl SqliteStorage {
             skill_names: meta.skill_names,
             provider_id: meta.provider_id,
             model: meta.model,
+            template_key: meta.template_key,
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             is_active: row.active,
@@ -441,6 +447,7 @@ impl ApiStorage for SqliteStorage {
             skill_names: input.skill_names,
             provider_id: input.provider_id,
             model: input.model,
+            template_key: input.template_key,
             created_at: now.clone(),
             updated_at: now,
         };

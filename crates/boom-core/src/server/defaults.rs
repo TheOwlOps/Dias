@@ -334,6 +334,7 @@ impl Storage for MemoryStorage {
             skill_names: input.skill_names,
             provider_id: input.provider_id,
             model: input.model,
+            template_key: input.template_key,
             created_at: now.clone(),
             updated_at: now,
             is_active: true,
@@ -1884,6 +1885,7 @@ mod tests {
                 skill_names: Vec::new(),
                 provider_id: None,
                 model: None,
+                template_key: None,
             })
             .expect("create bot");
         let group = storage
