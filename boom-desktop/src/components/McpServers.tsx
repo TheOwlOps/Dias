@@ -12,13 +12,15 @@
  *   - an expandable tool list (GET …/tools) where each tool has a
  *     toggle. Toggling saves `disabled_tools` through the per-server
  *     PUT (saveMcpServer), rebuilding the rest of the config from the
- *     status row: env values never leave the backend, so env is resent
- *     as key → "" (the backend's keep-stored-secret rule, the same
- *     convention FacebookPersonalConnect uses), and `headers` is
- *     OMITTED — the status surface exposes no header keys, and an
- *     omitted headers field means "keep stored headers" to the
- *     backend. When the client holds a full config (install/review
- *     flows) headers round-trip explicitly via api.ts's serializer.
+ *     status row: env and header values never leave the backend, so
+ *     both are resent as key → "" from the status's `env_keys` /
+ *     `header_keys` (the backend's keep-stored-secret rule, the same
+ *     convention FacebookPersonalConnect uses for env) — omitting a
+ *     stored header key would delete that header on save. The
+ *     `disabled_tools` payload carries RAW server-side tool names
+ *     (see lib/mcpToggle). When the client holds a full config
+ *     (install/review flows) headers round-trip explicitly via
+ *     api.ts's serializer.
  *   - disabled tools render struck-through and dimmed.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -32,10 +34,10 @@ import {
 } from "../lib/api";
 import type {
   McpApprovalInfo,
-  McpServerConfig,
   McpServerStatus,
   McpServerTool,
 } from "../lib/types";
+import { configFromStatus, nextDisabledTools } from "../lib/mcpToggle";
 import { useLanguage } from "../lib/language";
 
 export function McpServers({ refreshTick = 0 }: { refreshTick?: number }) {
@@ -126,26 +128,10 @@ export function McpServers({ refreshTick = 0 }: { refreshTick?: number }) {
     }
   };
 
-  /** Rebuild the writable config from a status row (see header comment). */
-  const configFromStatus = (server: McpServerStatus, disabledTools: string[]): McpServerConfig => ({
-    command: server.command,
-    args: server.args,
-    env: Object.fromEntries(server.env_keys.map((k) => [k, ""])),
-    disabled: server.disabled,
-    ...(server.transport === "http" ? { transport: server.transport, url: server.url } : {}),
-    disabled_tools: disabledTools,
-  });
-
   const toggleTool = async (server: McpServerStatus, tool: McpServerTool) => {
     const tools = toolsByServer[server.name] ?? [];
     const nextDisabled = !tool.disabled;
-    const disabledTools = tools
-      .map((tl) => {
-        const boomName = tl.boom_name || `mcp_${server.name}_${tl.name}`;
-        const disabled = tl.name === tool.name ? nextDisabled : tl.disabled;
-        return disabled ? boomName : null;
-      })
-      .filter((v): v is string => v !== null);
+    const disabledTools = nextDisabledTools(tools, tool);
     setBusyFor(server.name, true);
     setRowError((prev) => ({ ...prev, [server.name]: "" }));
     try {

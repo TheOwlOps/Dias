@@ -615,6 +615,7 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     transport: typeof v.transport === 'string' ? v.transport : 'stdio',
     url: typeof v.url === 'string' ? v.url : '',
     env_keys: isStringArray(v.env_keys) ? v.env_keys : [],
+    header_keys: isStringArray(v.header_keys) ? v.header_keys : [],
     disabled: v.disabled === true,
     running: v.running === true,
     tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,

@@ -87,6 +87,7 @@ export interface McpServerStatus {
   /** Endpoint URL for http servers; "" for stdio servers. */
   url: string;
   env_keys: string[];
+  header_keys: string[];
   disabled: boolean;
   running: boolean;
   tool_count: number;
@@ -123,7 +124,7 @@ export interface McpServerConfig {
    * keep-on-empty behaviour.
    */
   headers?: Record<string, string>;
-  /** Boom tool names (mcp_<server>_<tool>) the user has disabled (Phase 1). */
+  /** Raw tool names as the server reports them, for tools the user has disabled (Phase 1). */
   disabled_tools?: string[];
 }
 

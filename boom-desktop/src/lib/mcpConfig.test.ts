@@ -17,7 +17,7 @@ const RAW = {
   transport: "http",
   url: "https://mcp.example.com/sse",
   headers: { Authorization: "Bearer token-123", "X-Api-Key": "k-456" },
-  disabled_tools: ["mcp_demo_delete_everything", "mcp_demo_send_money"],
+  disabled_tools: ["delete_everything", "send_money"],
 };
 
 describe("McpServerConfig headers + disabled_tools round-trip", () => {
@@ -42,7 +42,7 @@ describe("McpServerConfig headers + disabled_tools round-trip", () => {
       env: { TOKEN: "t" },
       disabled: true,
       headers: { "X-Trace": "1" },
-      disabled_tools: ["mcp_demo_slow_tool"],
+      disabled_tools: ["slow_tool"],
     };
     expect(serializeMcpServerConfig(parseMcpServerConfig(stdio))).toEqual(stdio);
   });
