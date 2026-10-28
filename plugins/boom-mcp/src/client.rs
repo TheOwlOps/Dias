@@ -154,6 +154,11 @@ pub struct McpServerStatus {
     pub env_keys: Vec<String>,
     /// Header NAMES only — values may hold secrets and never leave the backend.
     pub header_keys: Vec<String>,
+    /// Raw tool names disabled in this server's config, in stored
+    /// order. Config data, not secret: whole-config rebuilds on the
+    /// desktop (which resend every server) need it to avoid clearing
+    /// the user's per-tool disables on save.
+    pub disabled_tools: Vec<String>,
     pub disabled: bool,
     pub running: bool,
     pub tool_count: usize,
@@ -2492,6 +2497,7 @@ impl McpManager {
                 url: srv_cfg.url.clone(),
                 env_keys,
                 header_keys,
+                disabled_tools: srv_cfg.disabled_tools.clone(),
                 disabled: srv_cfg.disabled,
                 running,
                 tool_count,
@@ -3023,11 +3029,15 @@ for line in sys.stdin:
     /// toggle save sends from the status row) must preserve the
     /// stored header secrets, and `statuses()` must report the
     /// header NAMES (`header_keys`) without ever leaking values.
+    /// It also pins `statuses()` reporting the config's
+    /// `disabled_tools` verbatim, so whole-config rebuilds on the
+    /// desktop can resend them instead of clearing every disable.
     #[tokio::test]
     async fn upsert_server_preserves_headers_on_empty_and_status_reports_header_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
         let mut initial = fake_single_tool_cfg("gamma");
+        initial.disabled_tools = vec!["beta".to_string()];
         initial
             .headers
             .insert("Authorization".to_string(), "Bearer secret-h".to_string());
@@ -3052,10 +3062,14 @@ for line in sys.stdin:
             !status_json.contains("secret-h") && !status_json.contains("k-secret"),
             "header values must never leave the backend: {status_json}"
         );
+        // statuses() reports the config's disabled_tools verbatim
+        // (stored order) so whole-config rebuilds can resend them.
+        assert_eq!(statuses[0].disabled_tools, vec!["beta".to_string()]);
 
         // Upsert with blanked header values (the toggle-save shape):
         // the stored secrets must be merged back, not wiped.
         let mut update = fake_single_tool_cfg("gamma");
+        update.disabled_tools = vec!["beta".to_string()];
         update
             .headers
             .insert("Authorization".to_string(), String::new());
@@ -3083,6 +3097,7 @@ for line in sys.stdin:
             statuses[0].header_keys,
             vec!["Authorization".to_string(), "X-Api-Key".to_string()]
         );
+        assert_eq!(statuses[0].disabled_tools, vec!["beta".to_string()]);
     }
 
     #[tokio::test]
