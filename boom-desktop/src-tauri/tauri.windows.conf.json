@@ -3,9 +3,14 @@
   "app": {
     "windows": [
       {
-        "label": "main",
         "decorations": false,
-        "shadow": true
+        "fullscreen": false,
+        "height": 800,
+        "label": "main",
+        "resizable": true,
+        "shadow": true,
+        "title": "Boom",
+        "width": 1280
       }
     ]
   }
