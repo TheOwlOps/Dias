@@ -1748,4 +1748,145 @@ fn w2_01_memory_storage_parallel_claim_same_id_exactly_one_true() {
             "iteration {iter}: claimed ids were lost: {ids:?}"
         );
     }
+
+// ---------------------------------------------------------------------------
+// BBP P3: the generalized adapter drain (Discord gateway dual-stack)
+// — drain_adapter_events returns the gateway inbox messages AND
+// reports liveness from the started mark, which is the signal
+// process_channel uses to skip (live) or run (not live) the legacy
+// Discord poll.
+// ---------------------------------------------------------------------------
+
+use crate::server::channels::adapter::{AccountInfo, ChannelAdapter, EventSink};
+use crate::server::channels::model::{
+    ActionResponse, ChannelAction, ChannelAddress, ChannelManifest as ManifestAlias,
+};
+use crate::server::state::ChannelError as ChanErr;
+
+/// A fake IN-CORE adapter (the Discord gateway's shape): in
+/// `live` mode its subscribe pushes one message.created envelope
+/// and then stays open until the sink closes; in fail-fast mode
+/// subscribe returns Err immediately (the no-token case).
+struct FakeGatewayAdapter {
+    manifest: ManifestAlias,
+    live: bool,
+}
+
+#[async_trait::async_trait]
+impl ChannelAdapter for FakeGatewayAdapter {
+    fn manifest(&self) -> &ManifestAlias {
+        &self.manifest
+    }
+
+    async fn connect(&self, _account_id: &str) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn disconnect(&self, _account_id: &str) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn test(&self, _account_id: &str) -> Result<AccountInfo, ChanErr> {
+        Ok(AccountInfo {
+            platform_user_id: "999".to_string(),
+            display_name: None,
+        })
+    }
+
+    async fn subscribe(&self, _account_id: &str, sink: EventSink) -> Result<(), ChanErr> {
+        if !self.live {
+            return Err(ChanErr::bad_request("Discord chưa được kết nối"));
+        }
+        let inbound = msg("gw-1", "chan1", Some("@an_dev"), "hello gateway bot");
+        let channel_msg = crate::server::channels::model::ChannelMessage::from_inbound(
+            "discord",
+            crate::server::channels::model::ConversationKind::Channel,
+            &inbound,
+        );
+        let mut envelope = crate::server::channels::model::EventEnvelope::new(
+            "discord:gw-1",
+            "2026-10-28T00:00:00Z",
+            "discord",
+            "default",
+            crate::server::channels::model::EventKind::MessageCreated,
+        );
+        envelope.address = Some(channel_msg.address.clone());
+        envelope.actor = Some(channel_msg.author.clone());
+        envelope.message = Some(channel_msg);
+        if sink.push(envelope).await.is_err() {
+            return Ok(());
+        }
+        while !sink.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        Ok(())
+    }
+
+    async fn act(
+        &self,
+        _address: Option<ChannelAddress>,
+        _action: ChannelAction,
+    ) -> ActionResponse {
+        ActionResponse::unsupported(uuid::Uuid::new_v4().to_string())
+    }
+}
+
+fn fake_gateway_handle(live: bool) -> ChannelHandle {
+    ChannelHandle::InCore(Arc::new(FakeGatewayAdapter {
+        manifest: ManifestAlias::builtin_whatsapp_personal(),
+        live,
+    }))
+}
+
+#[tokio::test]
+async fn drain_adapter_events_returns_gateway_messages_and_reports_live() {
+    let book = RunnerBook::default();
+    let handle = fake_gateway_handle(true);
+    // The first drain spawns the subscription; poll-drain until
+    // the pushed envelope lands in the inbox (same pattern as the
+    // bridge end-to-end tests above).
+    let mut got: Vec<InboundMessage> = Vec::new();
+    let mut live = false;
+    for _ in 0..50 {
+        let (msgs, is_live) = drain_adapter_events(&book, "discord", &handle);
+        live = is_live;
+        if !msgs.is_empty() {
+            got = msgs;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(got.len(), 1, "gateway inbox must deliver the envelope");
+    assert_eq!(got[0].id, "gw-1");
+    assert_eq!(got[0].chat_id, "chan1");
+    assert_eq!(got[0].text, "hello gateway bot");
+    // The fake subscription stays open (it pends until the sink
+    // closes), so the started mark is still set: LIVE — the caller
+    // would skip the legacy Discord poll this cycle.
+    assert!(live, "a running subscription must report live");
+    assert!(book.bridge_book().is_started("discord"));
+}
+
+#[tokio::test]
+async fn drain_adapter_events_reports_not_live_after_fast_fail() {
+    let book = RunnerBook::default();
+    let handle = fake_gateway_handle(false);
+    // The fast-failing subscribe exits and its wrapper clears the
+    // started mark; drain until the drain reports NOT live with no
+    // messages (the caller's cue to fall through to the legacy
+    // Discord poll).
+    let mut saw_not_live = false;
+    for _ in 0..50 {
+        let (msgs, live) = drain_adapter_events(&book, "discord", &handle);
+        assert!(msgs.is_empty());
+        if !live {
+            saw_not_live = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_not_live,
+        "an exited subscription must eventually report not-live"
+    );
 }

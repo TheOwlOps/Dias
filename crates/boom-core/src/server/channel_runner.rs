@@ -59,6 +59,18 @@
 //!   message: the runner never answers history from before it was
 //!   bound. Slack has no poll at all (the adapter honestly returns
 //!   501) and is skipped quietly.
+//! - Discord dual-stack (BBP P3, additive): Discord ALSO has an
+//!   in-core gateway adapter (serenity, registry v2). When that
+//!   adapter's subscription is LIVE for a cycle, the runner
+//!   ingests gateway events and skips the REST poll above for that
+//!   cycle — poll cursors are left untouched, so the fallback's
+//!   place is never lost. When the subscription is NOT live (the
+//!   gateway adapter fast-fails with no stored token, or its task
+//!   has exited), the runner falls through to the REST poll
+//!   exactly as described above: poll-channel-id gate, per-channel
+//!   cursors, bootstrap semantics and self-exclusion all unchanged.
+//!   The poll path remains present and functional as the fallback;
+//!   the gateway is the preferred path, never the only one.
 //! - Bindings are edited in the channel JSON file by hand; there is
 //!   no settings UI or route for them yet.
 
@@ -151,6 +163,17 @@ impl BridgeBook {
         if let Ok(mut s) = self.started.lock() {
             s.remove(channel);
         }
+    }
+
+    /// Whether a subscription task is currently marked started
+    /// (BBP P3: the Discord gateway drain reads this as its
+    /// liveness signal — a cleared mark means `subscribe` exited
+    /// and the caller should fall back to the legacy path).
+    fn is_started(&self, channel: &str) -> bool {
+        self.started
+            .lock()
+            .map(|s| s.contains(channel))
+            .unwrap_or(false)
     }
 
     /// Take every queued envelope for a channel.
@@ -301,6 +324,22 @@ fn drain_bridge_events(
     channel: &str,
     handle: &ChannelHandle,
 ) -> Vec<InboundMessage> {
+    drain_subscription_events(book, channel, handle)
+}
+
+/// The generalized subscription drain (BBP P3): the exact
+/// mechanics [`drain_bridge_events`] has always used — ensure the
+/// subscription task is running (the `started` mark decides who
+/// spawns), forward its envelopes into the per-channel inbox, then
+/// drain the inbox — shared verbatim by bridge handles (P1) and by
+/// in-core adapter handles (the Discord gateway, via
+/// [`drain_adapter_events`]). The bridge path's behavior is
+/// unchanged: this is the same body, factored out, not a rewrite.
+fn drain_subscription_events(
+    book: &RunnerBook,
+    channel: &str,
+    handle: &ChannelHandle,
+) -> Vec<InboundMessage> {
     let bridge = book.bridge_book();
     if bridge.mark_started(channel) {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<EventEnvelope>(256);
@@ -339,6 +378,47 @@ fn drain_bridge_events(
     msgs
 }
 
+/// Adapter (in-core) ingestion for one cycle (BBP P3, Discord
+/// gateway): drain the subscription inbox exactly like the bridge
+/// path, and ALSO report subscription liveness.
+///
+/// Liveness is the dual-stack signal for Discord: live ⇒ the
+/// caller uses gateway messages and skips the legacy poll this
+/// cycle; NOT live ⇒ no subscription from an earlier cycle is
+/// running (it exited — the designed case is the Discord
+/// adapter's no-token fast-fail) and the caller falls through to
+/// the legacy poll.
+///
+/// Liveness is read from the `started` mark AT ENTRY, before this
+/// call's spawn attempt — deliberately. The mark a spawn just set
+/// cannot prove anything (the spawned task has not run yet within
+/// the same synchronous drain, so a post-spawn check would report
+/// live forever and the fallback could never engage); the mark at
+/// entry is exactly "a subscription spawned in an earlier cycle
+/// is still running". Consequence, a safer variant of the design's
+/// known race: the very first cycle reports NOT live and polls
+/// while the gateway warms up (one cycle of dual operation, no
+/// skipped poll, no lost messages — the storage seen-set dedupes
+/// any overlap, and poll cursors only ever advance inside the
+/// legacy branch) and from the second cycle on a healthy gateway
+/// reports live. A fast-failing subscription reports not-live on
+/// every cycle, so the legacy poll runs every cycle, exactly as
+/// it did before the gateway existed.
+///
+/// The drained messages are returned regardless of liveness: a
+/// subscription that delivered envelopes and then exited must not
+/// have them dropped — the caller merges them into the batch even
+/// on a fallback cycle.
+fn drain_adapter_events(
+    book: &RunnerBook,
+    channel: &str,
+    handle: &ChannelHandle,
+) -> (Vec<InboundMessage>, bool) {
+    let live = book.bridge_book().is_started(channel);
+    let msgs = drain_subscription_events(book, channel, handle);
+    (msgs, live)
+}
+
 /// Poll one bound channel once and process the whole batch. Messages
 /// are grouped by chat: turns within one chat run sequentially (the
 /// conversation stays coherent), different chats run in parallel
@@ -365,25 +445,70 @@ pub(crate) async fn process_channel(
     let msgs = if let Some(handle) = &bridge_handle {
         drain_bridge_events(book, channel, handle)
     } else if channel == "discord" {
-        // Discord polls per configured channel id (it has no "all
-        // channels" ingress); without ids there is nothing to poll —
-        // skip quietly instead of erroring every cycle.
-        if binding.poll_channel_ids.is_empty() {
-            if book.disable(channel) {
-                state.api_log(
-                    "channel runner: discord binding has no poll_channel_ids — \
-                     add \"poll_channel_ids\": [\"<channel id>\", ...] to \
-                     channels/discord.json to enable auto-reply",
-                );
+        // BBP P3 dual-stack (additive): when registry v2 holds an
+        // IN-CORE handle for Discord (the serenity gateway
+        // adapter), it is the PREFERRED ingress — ensure its
+        // subscription is spawned and drain its inbox. While the
+        // subscription is live, its messages (possibly none) are
+        // this cycle's batch and the legacy poll below is SKIPPED
+        // (poll cursors untouched). When it is NOT live — the
+        // adapter's subscribe exited, e.g. its no-token fast-fail —
+        // execution falls through to the legacy poll below
+        // (poll_discord + cursor persistence unchanged), with any
+        // gateway messages drained this cycle merged into the
+        // batch so a deliver-then-exit subscription loses nothing.
+        // See drain_adapter_events for how liveness is read.
+        let gateway_handle = state
+            .channel_adapters
+            .adapter(channel)
+            .filter(|h| matches!(h, ChannelHandle::InCore(_)));
+        let (gateway_msgs, gateway_live) = match &gateway_handle {
+            Some(handle) => drain_adapter_events(book, channel, handle),
+            None => (Vec::new(), false),
+        };
+        if gateway_live {
+            gateway_msgs
+        } else if binding.poll_channel_ids.is_empty() {
+            if gateway_handle.is_some() {
+                // A gateway handle exists, so the empty poll-id
+                // list must NOT disable the channel (the legacy
+                // gate below predates the gateway, which needs no
+                // poll ids at all): this cycle simply has nothing
+                // to fall back to — use whatever the gateway inbox
+                // held (possibly empty) and keep cycling.
+                gateway_msgs
+            } else {
+                // Discord polls per configured channel id (it has no "all
+                // channels" ingress); without ids there is nothing to poll —
+                // skip quietly instead of erroring every cycle.
+                if book.disable(channel) {
+                    state.api_log(
+                        "channel runner: discord binding has no poll_channel_ids — \
+                         add \"poll_channel_ids\": [\"<channel id>\", ...] to \
+                         channels/discord.json to enable auto-reply",
+                    );
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
-        match poll_discord(state, book, binding).await {
-            Ok((msgs, cursors)) => {
-                discord_cursors = cursors;
-                msgs
+        } else {
+            match poll_discord(state, book, binding).await {
+                Ok((msgs, cursors)) => {
+                    discord_cursors = cursors;
+                    let mut batch = gateway_msgs;
+                    batch.extend(msgs);
+                    batch
+                }
+                Err(e) => {
+                    if gateway_msgs.is_empty() {
+                        return Err(format!("poll {channel} failed: {e}"));
+                    }
+                    state.api_log(format!(
+                        "channel runner: poll {channel} failed: {e} — \
+                         delivering the gateway batch drained this cycle"
+                    ));
+                    gateway_msgs
+                }
             }
-            Err(e) => return Err(format!("poll {channel} failed: {e}")),
         }
     } else {
         let after = book.cursor(channel);
