@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from "lucide-react";
 import { API_BASE, getCombos, saveCombos } from "../lib/api";
 import type { ComboDef } from "../lib/types";
 import { useLanguage } from "../lib/language";
+import { useSavedTick } from "../lib/useSavedTick";
 
 interface ProviderInfo {
   id: string;
@@ -35,7 +36,9 @@ export default function ComboSettings() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  /** In-place saved tick on the Save button (P3.2) — replaces the old
+   *  persistent "Saved" span next to the button. */
+  const { saved, markSaved, resetSaved } = useSavedTick();
 
   const load = useCallback(async () => {
     try {
@@ -64,7 +67,7 @@ export default function ComboSettings() {
   const mutate = (next: ComboDef[]) => {
     setCombos(next);
     setDirty(true);
-    setSavedAt(null);
+    resetSaved();
   };
 
   const updateCombo = (idx: number, patch: Partial<ComboDef>) =>
@@ -108,7 +111,7 @@ export default function ComboSettings() {
     try {
       await saveCombos(combos);
       setDirty(false);
-      setSavedAt(Date.now());
+      markSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -273,13 +276,13 @@ export default function ComboSettings() {
           type="button"
           onClick={() => void save()}
           disabled={!dirty || saving}
-          className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
         >
-          {t("combos.save")}
+          {saved && (
+            <Check size={15} className="boom-tick-icon" aria-hidden="true" />
+          )}
+          {saved ? t("combos.saved") : t("combos.save")}
         </button>
-        {savedAt !== null && !dirty && (
-          <span className="text-xs text-emerald-400">{t("combos.saved")}</span>
-        )}
         {error && (
           <span className="text-xs text-red-400" role="alert">
             {error}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import { useSavedTick } from "../lib/useSavedTick";
 import ProviderLogo from "./ProviderLogo";
 
 // Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
@@ -181,6 +183,8 @@ function MethodForm({
 }) {
   const set = onChange;
   const { t } = useLanguage();
+  /** In-place saved tick on the Save button (P3.2) — no toast for saves. */
+  const { saved, markSaved } = useSavedTick();
   const isOAuth = OAUTH_IDS.has(meta.id);
 
   /** Persist the current form values; returns true when the save succeeded. */
@@ -223,6 +227,7 @@ function MethodForm({
   async function handleSave(): Promise<void> {
     const ok = await saveConfig();
     if (ok) {
+      markSaved();
       set({ conn: "ok", connMessage: t("providers.savedSuccess") });
       // Refresh the metadata (has_key / hint / saved model) and mark
       // this snapshot as the clean baseline for dirty tracking. The
@@ -467,10 +472,12 @@ function MethodForm({
         >
           {row.saving ? (
             <Loader2 className="h-4 w-4 animate-spin" />
+          ) : saved ? (
+            <Check className="boom-tick-icon h-4 w-4" />
           ) : (
             <Save className="h-4 w-4" />
           )}
-          {t("providers.save")}
+          {saved ? t("settings.saved") : t("providers.save")}
         </button>
       </div>
       {row.error && (
