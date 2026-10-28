@@ -1114,7 +1114,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   return (
     <section className="chat-view group-view relative" aria-label={`${t("group.chat")} ${group?.name ?? ""}`}>
       {/* Command header: identity, coordinator and live mission state. */}
-      <header className="tc-header group-command-header">
+      {/* P3.3: Tauri drag region (deep — avatar stack + name/status stay
+          drag-enabled; interactive children opt out with "false"). */}
+      <header className="tc-header group-command-header" data-tauri-drag-region="deep">
         <div className="group-command-identity">
           <div className="group-command-avatar">
             <MemberAvatarStack bots={members} size={38} chiefId={group?.chief_bot_id ?? undefined} />
@@ -1151,7 +1153,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <Activity size={13} aria-hidden="true" />
             {sending || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}
           </span>
-          <button
+          <button data-tauri-drag-region="false"
             type="button"
             onClick={() => {
               const target = browsingBotId ?? group?.chief_bot_id ?? members[0]?.id;
@@ -1175,7 +1177,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               )}
             </span>
           </button>
-          <button
+          <button data-tauri-drag-region="false"
             type="button"
             ref={membersToggleRef}
             onClick={() => setMembersOpen((v) => !v)}
@@ -1186,7 +1188,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             <PanelRight size={16} aria-hidden="true" />
             <span>{t("group.members")}</span>
           </button>
-          <button
+          <button data-tauri-drag-region="false"
             type="button"
             onClick={() => setConfirmDelete(true)}
             aria-label={t("group.deleteGroup")}

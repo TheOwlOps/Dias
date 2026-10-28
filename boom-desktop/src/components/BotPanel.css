@@ -60,13 +60,19 @@
   transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-/* Grok-style top bar: just the share + close icons, top-right. */
+/* Grok-style top bar: just the share + close icons, top-right.
+   P3.3 unified chrome: this is the panel's header in the single 48px
+   top band (was an auto-height row with 10px top padding), with no
+   text selection in the row. */
 .botpanel-topbar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
-  padding-top: 10px;
+  height: 48px;
+  min-height: 48px;
+  flex-shrink: 0;
+  user-select: none;
 }
 
 .botpanel-close {
@@ -661,4 +667,16 @@
 
 .botpanel-routine-created svg {
   color: var(--success);
+}
+
+/* ==================================================================
+ * P3.3 unified chrome — Windows reserve for the BotPanel header
+ * (case 1 of the reservation matrix documented in teamchat.css):
+ * when the panel is open its topbar is the top-right-most header, so
+ * IT reserves 186px (138px caption buttons + 48px pure-drag column)
+ * and the chat header does not. `data-botpanel-open` / `data-platform`
+ * are stamped by App (root div / <html>).
+ * ================================================================== */
+:root[data-platform="win"] [data-botpanel-open="true"] .botpanel-topbar {
+  padding-right: 186px;
 }

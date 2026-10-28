@@ -33,7 +33,11 @@
   },
   "app": {
     "name": "Boom",
-    "tagline": "Assistant IA multicanal"
+    "tagline": "Assistant IA multicanal",
+    "windowMinimize": "Réduire",
+    "windowMaximize": "Agrandir",
+    "windowRestore": "Restaurer",
+    "windowClose": "Fermer"
   },
   "chat": {
     "backendDown": "Le backend ne fonctionne pas",

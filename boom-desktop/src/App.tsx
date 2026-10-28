@@ -17,6 +17,8 @@ import {
   reconcilePreviews,
 } from "./lib/botGroups";
 import UpdateChecker from "./components/UpdateChecker";
+import WindowControls from "./components/WindowControls";
+import { applyPlatformDataset } from "./lib/platform";
 import { LanguageProvider } from "./lib/language";
 // Settings modal.
 import { Toast } from "./components/Toast";
@@ -101,6 +103,12 @@ export default function App() {
   // Global shortcuts: Cmd/Ctrl+K → command palette, Cmd/Ctrl+, → settings
   // (dispatches window CustomEvents; App listens for the settings one).
   useKeyboardShortcuts();
+  // P3.3 unified chrome: stamp the OS on <html> so the header
+  // reservation CSS can key on :root[data-platform="mac"|"win"|"linux"]
+  // (traffic-light reserve on macOS, caption-button reserve on Windows).
+  useEffect(() => {
+    applyPlatformDataset();
+  }, []);
   useEffect(() => {
     const openSettings = () => setSettingsOpen(true);
     window.addEventListener("boom:open-settings", openSettings);
@@ -438,15 +446,34 @@ export default function App() {
     workingBotIds,
   };
 
+  // P3.3: effective BotPanel visibility, mirroring the render gate
+  // below (bot selected + panel open + no group chat). The chrome
+  // reservation CSS keys on this: when the panel is open ITS header
+  // reserves the Windows caption space, otherwise the chat header does.
+  const botPanelVisible = Boolean(
+    botPanelOpen &&
+      !activeGroupId &&
+      activeBotId &&
+      bots.some((b) => b.id === activeBotId),
+  );
+
   return (
     <LanguageProvider>
     <WelcomeGate>
     <a href="#boom-main" className="skip-link">
       Skip to content
     </a>
-    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+    <div
+      className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]"
+      data-sidebar-collapsed={sidebarCollapsed}
+      data-botpanel-open={botPanelVisible}
+    >
       {/* Update banner — Tauri desktop only (renders null in the browser). */}
       <UpdateChecker />
+      {/* Self-drawn Windows caption buttons (fixed top-right cluster
+          over the unified 48px chrome row; null on macOS/Linux and
+          outside the Tauri runtime). */}
+      <WindowControls />
       <div className="flex min-h-0 w-full flex-1 overflow-hidden">
       {/* Left column — desktop sidebar (260px, 68px when collapsed) */}
       <div

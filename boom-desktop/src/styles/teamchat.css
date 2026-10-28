@@ -30,12 +30,15 @@
   gap: 10px;
   /* The one top strip of the center column (no separate app header):
    * same 48px height as the sidebar header so avatars/names align
-   * across the whole window, like the reference layout. */
+   * across the whole window, like the reference layout.
+   * P3.3 unified chrome: NO border-bottom on the merged chrome row
+   * (surface contrast carries the separation) and no text selection
+   * anywhere in the row. */
   padding: 8px 16px;
   flex-shrink: 0;
   height: 48px;
   min-height: 48px;
-  border-bottom: 1px solid var(--border);
+  user-select: none;
 }
 
 .tc-header-meta {
@@ -757,9 +760,14 @@
 }
 
 .group-command-header {
-  height: 60px;
-  min-height: 60px;
-  padding: 9px 14px 9px 16px;
+  /* P3.3 unified chrome: the group header joins the single 48px top
+     band (was 60px). Vertical padding drops to 0 so the 38px avatar
+     stack (48px with its own padding + border) fits the row exactly;
+     horizontal padding is unchanged. user-select:none comes from the
+     shared .tc-header rule above. */
+  height: 48px;
+  min-height: 48px;
+  padding: 0 14px 0 16px;
   gap: 16px;
   background: var(--surface);
   z-index: 6;
@@ -1652,4 +1660,47 @@
 }
 .group-add-bot select.tc-select {
   padding-right: 26px;
+}
+
+/* ==================================================================
+ * P3.3 unified chrome — OS reservation rules for the chat headers.
+ *
+ * `data-platform` lives on <html> (stamped by App via
+ * lib/platform.ts); `data-botpanel-open` / `data-sidebar-collapsed`
+ * live on the App root div, an ancestor of every header below.
+ *
+ * Windows (self-drawn caption buttons, 3 × 46px = 138px, plus a 48px
+ * pure-drag column in front of them → 186px right reserve). Exactly
+ * ONE header is top-right-most at a time:
+ *   1. BotPanel open  → the BotPanel header reserves (its rule lives
+ *      in BotPanel.css) and the chat header must NOT reserve, so the
+ *      :not() + [data-botpanel-open="false"] gate below applies.
+ *   2. Group open     → GroupChatView replaces ChatView and BotPanel
+ *      is hidden, so the group header reserves unconditionally.
+ *   3. Plain DM chat  → the chat header reserves (case 1's gate).
+ *
+ * macOS (native traffic lights overlay the top-left): when the
+ * sidebar is collapsed the chat header sits at the top-left, so it —
+ * not the (rail) sidebar — takes the 84px left reserve. The expanded
+ * sidebar case is handled by the .sidebar-header rule in
+ * Sidebar.css.
+ * ================================================================== */
+
+/* Case 3 (and never case 1): plain/group-less chat header. The group
+   header is excluded here because case 2 gives it its own rule. */
+:root[data-platform="win"]
+  [data-botpanel-open="false"]
+  .tc-header:not(.group-command-header) {
+  padding-right: 186px;
+}
+
+/* Case 2: group header (BotPanel is never rendered alongside it). */
+:root[data-platform="win"] .group-command-header {
+  padding-right: 186px;
+}
+
+/* macOS, collapsed sidebar: traffic-light reserve moves to the chat
+   (or group) header at the top-left. */
+:root[data-platform="mac"] [data-sidebar-collapsed="true"] .tc-header {
+  padding-left: 84px;
 }

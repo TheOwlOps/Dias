@@ -33,7 +33,11 @@
   },
   "app": {
     "name": "Boom",
-    "tagline": "マルチチャネル AI アシスタント"
+    "tagline": "マルチチャネル AI アシスタント",
+    "windowMinimize": "最小化",
+    "windowMaximize": "最大化",
+    "windowRestore": "元に戻す",
+    "windowClose": "閉じる"
   },
   "chat": {
     "backendDown": "バックエンドが起動していません",

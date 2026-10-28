@@ -734,8 +734,8 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
 
   return (
     <aside className="botpanel" aria-label={`${t("bot.panelAria")} ${bot.name}`}>
-      <div className="botpanel-topbar">
-        <button
+      <div className="botpanel-topbar" data-tauri-drag-region="deep">
+        <button data-tauri-drag-region="false"
           type="button"
           className="botpanel-close"
           onClick={() => setShareOpen(true)}
@@ -743,7 +743,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
         >
           <Share2 size={16} />
         </button>
-        <button
+        <button data-tauri-drag-region="false"
           type="button"
           className="botpanel-close"
           onClick={onClose}

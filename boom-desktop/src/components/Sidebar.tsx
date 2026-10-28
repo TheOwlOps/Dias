@@ -849,27 +849,29 @@ export default function Sidebar({
 
   return (
     <aside className="sidebar" role="navigation" aria-label={t("sidebar.teammates")}>
-      <div className="sidebar-header">
+      {/* P3.3: the sidebar header is a Tauri drag region (deep — static
+          children drag; every interactive child opts out with "false"). */}
+      <div className="sidebar-header" data-tauri-drag-region="deep">
         <div className="sidebar-header-actions">
           <div className="relative sidebar-create-wrap" ref={menuRef}>
-            <button type="button" className="sidebar-create-btn" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
+            <button type="button" data-tauri-drag-region="false" className="sidebar-create-btn" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
               <Plus size={16} aria-hidden="true" />
               <span>{t("sidebar.createBot")}</span>
             </button>
             {menuOpen && (
-              <div role="menu" className="menu-pop-in absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
-                <button type="button" role="menuitem" onClick={closeAnd(startCreatingBot)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
+              <div role="menu" data-tauri-drag-region="false" className="menu-pop-in absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">
+                <button type="button" data-tauri-drag-region="false" role="menuitem" onClick={closeAnd(startCreatingBot)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                   <BotIcon size={15} className="shrink-0 text-[var(--muted)]" />
                   {t("sidebar.createBot")}
                 </button>
-                <button type="button" role="menuitem" onClick={closeAnd(onCreateGroup)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
+                <button type="button" data-tauri-drag-region="false" role="menuitem" onClick={closeAnd(onCreateGroup)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-[var(--text)] hover:bg-[var(--surface-2)]">
                   <Users size={15} className="shrink-0 text-[var(--muted)]" />
                   {t("sidebar.createGroup")}
                 </button>
               </div>
             )}
           </div>
-          <button className="icon-btn" onClick={onToggle} title={t("sidebar.collapseSidebar")} aria-label={t("sidebar.collapseSidebar")}>
+          <button className="icon-btn" data-tauri-drag-region="false" onClick={onToggle} title={t("sidebar.collapseSidebar")} aria-label={t("sidebar.collapseSidebar")}>
             <PanelLeftClose size={18} />
           </button>
         </div>

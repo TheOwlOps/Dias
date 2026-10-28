@@ -33,7 +33,11 @@
   },
   "app": {
     "name": "Boom",
-    "tagline": "多渠道 AI 助手"
+    "tagline": "多渠道 AI 助手",
+    "windowMinimize": "最小化",
+    "windowMaximize": "最大化",
+    "windowRestore": "还原",
+    "windowClose": "关闭"
   },
   "chat": {
     "backendDown": "后端未运行",

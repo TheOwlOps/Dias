@@ -33,7 +33,11 @@
   },
   "app": {
     "name": "Boom",
-    "tagline": "Trợ lý AI đa kênh"
+    "tagline": "Trợ lý AI đa kênh",
+    "windowMinimize": "Thu nhỏ",
+    "windowMaximize": "Phóng to",
+    "windowRestore": "Khôi phục",
+    "windowClose": "Đóng"
   },
   "chat": {
     "backendDown": "Backend không chạy",

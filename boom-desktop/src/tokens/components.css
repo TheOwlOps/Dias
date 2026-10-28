@@ -443,10 +443,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  /* P3.3 unified chrome: the sidebar header is one half of the single
+     48px top band — no border-bottom (surface contrast with the main
+     column carries the separation), no text selection in the row. */
   height: 48px;
   min-height: 48px;
   padding: 8px 16px;
   flex-shrink: 0;
+  user-select: none;
 }
 
 .sidebar-header-actions {

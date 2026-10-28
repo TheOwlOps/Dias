@@ -609,3 +609,18 @@
     display: none;
   }
 }
+
+/* ==================================================================
+ * P3.3 unified chrome — macOS traffic-light reserve for the sidebar
+ * header. With the sidebar expanded, the sidebar header is the
+ * top-left-most header, so it keeps ≥84px clear on its left for the
+ * native traffic lights (trafficLightPosition x:16, y:20 in
+ * tauri.macos.conf.json) plus a gap. The mobile-drawer sidebar uses
+ * the same .sidebar-header, so it inherits the reserve. When the
+ * sidebar is collapsed the reserve moves to the chat header instead
+ * (see teamchat.css). The base .sidebar-header rule lives in
+ * tokens/components.css (already 48px, no border-bottom).
+ * ================================================================== */
+:root[data-platform="mac"] .sidebar-header {
+  padding-left: 84px;
+}

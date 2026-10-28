@@ -33,7 +33,11 @@
   },
   "app": {
     "name": "Boom",
-    "tagline": "멀티 채널 AI 어시스턴트"
+    "tagline": "멀티 채널 AI 어시스턴트",
+    "windowMinimize": "최소화",
+    "windowMaximize": "최대화",
+    "windowRestore": "복원",
+    "windowClose": "닫기"
   },
   "chat": {
     "backendDown": "백엔드가 실행 중이 아닙니다",

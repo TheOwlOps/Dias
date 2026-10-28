@@ -1426,7 +1426,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       {/* Team-chat header: avatar + bot name + Online status.
           No bot-picker dropdown (sidebar owns selection via onBotApi),
           no panel toggle button. */}
-      <header className="tc-header">
+      {/* P3.3: Tauri drag region (deep — the 32px avatar + name stay
+          drag-enabled; interactive children opt out with "false").
+          Double-click toggles maximize natively — no manual handler. */}
+      <header className="tc-header" data-tauri-drag-region="deep">
         {activeBot ? (
           <BotAvatar
             botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
@@ -1451,6 +1454,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           {activeBot && (
             <button
               type="button"
+              data-tauri-drag-region="false"
               onClick={() => {
                 if (browserBotId === activeBot.id) {
                   setBrowserBotId(null);
