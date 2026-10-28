@@ -127,6 +127,38 @@ describe("getLoginFlows", () => {
     expect(channels[2].flows[0].steps[1]).toEqual({ kind: "verify" });
   });
 
+  it("skips unknown future step kinds and degrades unknown display kinds", async () => {
+    // Forward-compat (reviewer note): the server passes future step
+    // kinds through ({kind:"unknown"} / new kinds) — parsing must
+    // skip them, not fail every channel's flows.
+    const body = {
+      channels: [
+        {
+          id: "zalo-personal",
+          display_name: "Zalo Personal",
+          unofficial: true,
+          flows: [
+            {
+              id: "qr",
+              label_i18n: "loginFlow.qrTitle",
+              steps: [
+                { kind: "progress", phase: "start" },
+                { kind: "unknown" },
+                { kind: "display_and_wait", display: "hologram" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    fetchMock.mockResolvedValue(jsonResponse(body));
+    const channels = await getLoginFlows();
+    expect(channels).toHaveLength(1);
+    expect(channels[0].flows[0].steps).toEqual([
+      { kind: "display_and_wait", display: "socket_status" },
+    ]);
+  });
+
   it("surfaces the server's error message on a non-2xx response", async () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: "login flows not wired" }, false, 501, "Not Implemented"));
     await expect(getLoginFlows()).rejects.toBeInstanceOf(BackendUnreachableError);

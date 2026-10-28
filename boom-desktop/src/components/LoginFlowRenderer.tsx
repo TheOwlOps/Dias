@@ -384,10 +384,12 @@ export function DisplayAndWaitStepView({
           </span>
         </label>
       )}
-      {step.display === "code" && status?.detail && (
-        <p className="text-center font-mono text-2xl font-semibold tracking-widest text-[var(--text)]">
-          {status.detail}
-        </p>
+      {step.display === "code" && status?.detail && status.state !== "error" && (
+        // The status detail is prose (e.g. the bridge's login_state),
+        // never a pairing code: the server emits codes only as a
+        // typed display payload, and none exists for this step today.
+        // Render it as ordinary text, not as a code (reviewer note).
+        <p className="text-sm text-[var(--muted)]">{status.detail}</p>
       )}
       {!display && (
         <p className="flex items-center gap-2 text-sm text-[var(--muted)]">

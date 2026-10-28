@@ -805,6 +805,10 @@ pub(crate) async fn run_fb_cookies_import_with(
         std::process::id()
     ));
     if let Err(e) = write_owner_only_file(&tmp, cookies_json) {
+        // A partial write may have left cookie material behind:
+        // remove the temp file on this path too (reviewer note —
+        // every other exit path deletes it below).
+        let _ = std::fs::remove_file(&tmp);
         return unavailable(&format!("cannot write the cookies temp file: {e}"));
     }
 
@@ -1489,10 +1493,12 @@ process.exit(0);
         );
 
         // Rejected verdict (missing `xs`, like the real CLI's gate).
+        // The input deliberately carries a secret-looking cookie
+        // value so the no-echo assertion below is meaningful.
         let bad = run_fb_cookies_import_with(
             &invocation,
             &boom_home,
-            r#"[{"name":"c_user","value":"1000"}]"#,
+            r#"[{"name":"c_user","value":"secret-cuser"}]"#,
         )
         .await;
         assert_eq!(bad["ok"], false);
@@ -1503,7 +1509,7 @@ process.exit(0);
             bad
         );
         // The verdict/detail never carries a cookie value.
-        assert!(!bad.to_string().contains("secret-xs"));
+        assert!(!bad.to_string().contains("secret-cuser"));
     }
 
     #[tokio::test]

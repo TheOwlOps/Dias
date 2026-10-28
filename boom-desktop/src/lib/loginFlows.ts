@@ -210,7 +210,7 @@ function optString(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-function parseStep(v: unknown): LoginFlowStep {
+function parseStep(v: unknown): LoginFlowStep | null {
   if (!isRecord(v)) throw new Error("malformed response: login flow step");
   switch (v.kind) {
     case "user_input":
@@ -237,13 +237,15 @@ function parseStep(v: unknown): LoginFlowStep {
           : [],
       };
     case "display_and_wait": {
-      const display = v.display;
-      if (
-        display !== "qr_png" && display !== "qr_text" && display !== "code" &&
-        display !== "invite_url" && display !== "socket_status"
-      ) {
-        throw new Error("malformed response: step.display");
-      }
+      // Forward-compat (reviewer note): the server passes future
+      // display kinds through verbatim; an unknown one degrades to
+      // the generic status-wait instead of failing the whole
+      // login-flows response for every channel.
+      const display =
+        v.display === "qr_png" || v.display === "qr_text" || v.display === "code" ||
+        v.display === "invite_url" || v.display === "socket_status"
+          ? v.display
+          : "socket_status";
       return {
         kind: "display_and_wait",
         display,
@@ -272,7 +274,11 @@ function parseStep(v: unknown): LoginFlowStep {
     case "verify":
       return { kind: "verify" };
     default:
-      throw new Error(`malformed response: unknown login step kind ${String(v.kind)}`);
+      // Forward-compat (reviewer note): the server passes future
+      // step kinds through as {kind:"unknown"} so the UI can skip
+      // them; an unknown kind must not fail parsing for every
+      // channel. Known kinds with malformed fields still throw.
+      return null;
   }
 }
 
@@ -293,7 +299,9 @@ export function parseLoginFlows(v: unknown): LoginChannelFlows[] {
             return {
               id: reqString(f.id, "flow.id"),
               label_i18n: reqString(f.label_i18n, "flow.label_i18n"),
-              steps: f.steps.map(parseStep),
+              steps: f.steps
+                .map(parseStep)
+                .filter((s): s is LoginFlowStep => s !== null),
             };
           })
         : [],
