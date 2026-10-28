@@ -1540,9 +1540,10 @@ impl ChannelManifest {
     /// test in `server::bridges`. Deliberate differences from the
     /// Zalo/WhatsApp manifests, per design §10.3: the BBP listener
     /// lives in the SAME process as the MCP stdio server (stdout
-    /// belongs to MCP), binds an EPHEMERAL loopback port
-    /// (`default_port: None`) and announces itself through
-    /// `facebook_personal/bbp-endpoint.json`; login is phase-A
+    /// belongs to MCP), and the manifest declares no fixed port
+    /// (`default_port: None`) — the bridge announces the ACTUAL
+    /// bound loopback port (17892 by default, env-overridable)
+    /// through `facebook_personal/bbp-endpoint.json`; login is phase-A
     /// `external_instructions` (import cookies / run the login
     /// helper out-of-app) plus a `verify` recheck — there is no QR
     /// flow and no risk-acknowledgement gate.
@@ -1606,8 +1607,10 @@ impl ChannelManifest {
                 "reaction.added",
                 "reaction.removed",
                 "typing",
-                "receipt.delivered",
                 "receipt.read",
+                "member.added",
+                "member.left",
+                "conversation.renamed",
                 "login.state_changed",
                 "meta.heartbeat",
                 "meta.error",
