@@ -292,8 +292,11 @@ async fn run_cycle(state: &AppState, book: &RunnerBook, sem: &Arc<Semaphore>) {
         }
     }
     // BBP bridge channels (additive, P1): ids registered in registry
-    // v2 as `Bridge` handles that are NOT legacy channels — today
-    // that is exactly `zalo-personal`. Same gates as the legacy loop
+    // v2 as `Bridge` handles that are NOT legacy channels —
+    // `zalo-personal` (P1), `whatsapp-personal` (P2) and
+    // `facebook-personal` (P5, discovery-only supervision: the
+    // handle exists only while the MCP-owned bridge is adopted).
+    // Same gates as the legacy loop
     // (an auto-reply binding must exist; a disabled channel is
     // skipped); ingestion itself branches inside `process_channel`.
     for channel in state.channel_adapters.ids() {

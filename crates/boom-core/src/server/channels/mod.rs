@@ -57,6 +57,7 @@ fn display_name(id: &str) -> &'static str {
         "messenger" => "Messenger",
         "zalo-personal" => "Zalo Personal",
         "whatsapp-personal" => "WhatsApp Personal",
+        "facebook-personal" => "Facebook Personal",
         _ => "Unknown",
     }
 }
@@ -65,7 +66,8 @@ fn display_name(id: &str) -> &'static str {
 /// NOT legacy registry channels (no token connect flow), but whose
 /// stored config files the registry still manages — binding writes
 /// and the P2 risk-ack store accept these ids additively.
-pub(crate) const BRIDGE_PERSONAL_CHANNELS: &[&str] = &["zalo-personal", "whatsapp-personal"];
+pub(crate) const BRIDGE_PERSONAL_CHANNELS: &[&str] =
+    &["zalo-personal", "whatsapp-personal", "facebook-personal"];
 
 /// Channels with a real platform implementation (verify + send;
 /// Telegram and Discord also poll for ingress; Messenger/WhatsApp/LINE/
