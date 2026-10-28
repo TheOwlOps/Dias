@@ -1546,7 +1546,9 @@ impl ChannelManifest {
     /// through `facebook_personal/bbp-endpoint.json`; login is phase-A
     /// `external_instructions` (import cookies / run the login
     /// helper out-of-app) plus a `verify` recheck — there is no QR
-    /// flow and no risk-acknowledgement gate.
+    /// flow and no risk-acknowledgement gate. (P6 adds a second,
+    /// core-side `cookies_import` flow for the in-app import; see the
+    /// `login_flows` field below.)
     pub fn builtin_facebook_personal() -> Self {
         Self {
             manifest_version: 1,
@@ -1575,14 +1577,31 @@ impl ChannelManifest {
                 required: true,
             }],
             capabilities: facebook_personal_capabilities(),
-            login_flows: vec![LoginFlow {
-                id: "external_instructions".to_string(),
-                label_i18n: "loginFlow.externalTitle".to_string(),
-                steps: vec![
-                    "external_instructions:import_cookies".to_string(),
-                    "verify".to_string(),
-                ],
-            }],
+            login_flows: vec![
+                LoginFlow {
+                    id: "external_instructions".to_string(),
+                    label_i18n: "loginFlow.externalTitle".to_string(),
+                    steps: vec![
+                        "external_instructions:import_cookies".to_string(),
+                        "verify".to_string(),
+                    ],
+                },
+                // BBP P6 (additive): the phase-B in-app cookie import.
+                // The step string `cookies_import` is not a §6 step
+                // kind; the login-flows endpoint expands it into the
+                // typed `cookies_import` step (with the per-request
+                // `server_action`, which depends on whether this
+                // install can locate the bridge's import-cookies CLI).
+                // The bridge's own bridge.json keeps declaring only
+                // the phase-A flow — the drift guard in
+                // `server::bridges` pins capabilities (and id) only,
+                // so this core-side flow does not drift it.
+                LoginFlow {
+                    id: "cookies_import".to_string(),
+                    label_i18n: "loginFlow.cookiesTitle".to_string(),
+                    steps: vec!["cookies_import".to_string(), "verify".to_string()],
+                },
+            ],
             actions: [
                 "message.send",
                 "message.edit",
