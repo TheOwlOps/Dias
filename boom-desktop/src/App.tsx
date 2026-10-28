@@ -20,8 +20,10 @@ import UpdateChecker from "./components/UpdateChecker";
 import WindowControls from "./components/WindowControls";
 import { applyPlatformDataset } from "./lib/platform";
 import { LanguageProvider } from "./lib/language";
+import { Toaster } from "sonner";
+import { notify } from "./lib/notify";
+import "./styles/toast.css";
 // Settings modal.
-import { Toast } from "./components/Toast";
 import { Tooltip } from "./components/Tooltip";
 import BackendStatus from "./components/BackendStatus";
 import WelcomeGate from "./components/WelcomeGate";
@@ -262,17 +264,14 @@ export default function App() {
     void loadGroups();
   }, [loadGroups]);
 
-  const [toast, setToast] = useState<{
-    id: number;
-    message: string;
-    type: "success" | "error";
-  } | null>(null);
-
-  // Stable identity (F4 prerequisite): the body only uses the
-  // functional setToast form, so an empty-deps callback is safe.
+  // App-level toasts run on Sonner via lib/notify (P3.2 durations).
+  // showToast keeps its historical (message, type) signature so every
+  // existing call site works unchanged.
   const showToast = useCallback(
-    (message: string, type: "success" | "error" = "success") =>
-      setToast((prev) => ({ id: (prev?.id ?? 0) + 1, message, type })),
+    (message: string, type: "success" | "error" = "success") => {
+      if (type === "error") notify.error(message);
+      else notify.success(message);
+    },
     [],
   );
 
@@ -582,9 +581,15 @@ export default function App() {
         />
       )}
 
-      {toast !== null && (
-        <Toast key={toast.id} message={toast.message} type={toast.type} />
-      )}
+      {/* Sonner toast host (P3.2 config; visuals in styles/toast.css). */}
+      <Toaster
+        position="bottom-right"
+        visibleToasts={3}
+        gap={14}
+        offset={24}
+        richColors={false}
+        closeButton={false}
+      />
 
       {/* Command palette (Cmd/Ctrl+K). Self-contained open state. */}
       <CommandPalette actions={commandActions} />
