@@ -170,6 +170,56 @@ export async function callApi<T>(p: Promise<T>): Promise<T> {
 let apiPromise: Promise<FbApi> | null = null;
 let listener: FbListenEmitter | null = null;
 let lastEventAt: number | null = null;
+// Cached logged-in user id, refreshed on every successful login
+// (ensureApi) and on the test seam. Lets synchronous consumers —
+// the BBP surface's self-message marking — know the account id
+// without forcing a login attempt.
+let selfIdCache: string | null = null;
+
+/** The logged-in account's user id when a session is live, else null. */
+export function selfUserId(): string | null {
+  return selfIdCache;
+}
+
+// ----- BBP v1 fan-out (additive, P5) --------------------------------------
+//
+// The BBP surface (src/bbp.ts) keeps its OWN ring buffer + cursor.
+// It is fed from the same ingest point as the MCP inbox via this
+// tap: every event ingestEvent queues is ALSO handed to the tap,
+// synchronously, with best-effort group hints derived from the raw
+// listen event. The tap never touches the inbox array, and the
+// inbox drain never touches BBP state — the two consumers are
+// fully independent (a dedicated test pins this).
+
+export interface BbpIngestHints {
+  /** Best-effort group flag from the raw event, when derivable. */
+  isGroup?: boolean;
+}
+
+type BbpTap = (item: InboxEvent, hints: BbpIngestHints) => void;
+let bbpTap: BbpTap | null = null;
+
+/** Register (or clear, with null) the BBP ingest tap. */
+export function setBbpTap(tap: BbpTap | null): void {
+  bbpTap = tap;
+}
+
+type BbpStatusTap = (state: "connected" | "logged_out") => void;
+let bbpStatusTap: BbpStatusTap | null = null;
+
+/** Register (or clear, with null) the BBP login-state tap. */
+export function setBbpStatusTap(tap: BbpStatusTap | null): void {
+  bbpStatusTap = tap;
+}
+
+function notifyBbpStatus(state: "connected" | "logged_out"): void {
+  if (!bbpStatusTap) return;
+  try {
+    bbpStatusTap(state);
+  } catch {
+    /* a BBP consumer must never break the session */
+  }
+}
 let inbox: InboxEvent[] = [];
 let inboxLoaded = false;
 let persistTimer: NodeJS.Timeout | null = null;
@@ -264,6 +314,24 @@ function pushInbox(item: InboxEvent): void {
 }
 
 /**
+ * Queue one normalised event: the MCP inbox push PLUS the BBP tap
+ * fan-out (same event, independent consumer). The tap runs after
+ * the inbox push and is fully guarded — a throwing BBP consumer
+ * can never lose or corrupt the MCP delivery.
+ */
+function queue(item: InboxEvent, hints: BbpIngestHints): InboxEvent {
+  pushInbox(item);
+  if (bbpTap) {
+    try {
+      bbpTap(item, hints);
+    } catch {
+      /* BBP is additive: its failures never affect the inbox */
+    }
+  }
+  return item;
+}
+
+/**
  * Normalise one raw listen event into the inbox. Returns the item
  * queued, or null when the event type is not one the bridge tracks
  * (or a replayed message was deduped). Exported so tests can drive
@@ -272,6 +340,15 @@ function pushInbox(item: InboxEvent): void {
 export function ingestEvent(event: FbListenEvent): InboxEvent | null {
   loadInbox();
   const type = event.type || "";
+  // BBP group hints (not stored on the inbox item — the MCP poll
+  // output shape is unchanged): a listen event carrying more than
+  // two participants is a group thread, and thread-log ("event")
+  // rows only occur in group threads.
+  const hints: BbpIngestHints = {};
+  if (Array.isArray(event.participantIDs)) {
+    hints.isGroup = event.participantIDs.length > 2;
+  }
+  if (type === "event") hints.isGroup = true;
   const base = {
     thread_id: asId(event.threadID),
     sender_id: asId(event.senderID),
@@ -303,8 +380,7 @@ export function ingestEvent(event: FbListenEvent): InboxEvent | null {
           body: trimText(event.messageReply.body),
         };
       }
-      pushInbox(item);
-      return item;
+      return queue(item, hints);
     }
     case "message_reaction": {
       const item: InboxEvent = {
@@ -313,8 +389,7 @@ export function ingestEvent(event: FbListenEvent): InboxEvent | null {
         reaction: event.reaction,
         user_id: asId(event.userID),
       };
-      pushInbox(item);
-      return item;
+      return queue(item, hints);
     }
     case "message_unsend": {
       const item: InboxEvent = {
@@ -322,8 +397,7 @@ export function ingestEvent(event: FbListenEvent): InboxEvent | null {
         type,
         deletion_timestamp: event.deletionTimestamp,
       };
-      pushInbox(item);
-      return item;
+      return queue(item, hints);
     }
     case "event": {
       const item: InboxEvent = {
@@ -336,8 +410,7 @@ export function ingestEvent(event: FbListenEvent): InboxEvent | null {
           : undefined,
         log_message_data: safeDataClone(event.logMessageData),
       };
-      pushInbox(item);
-      return item;
+      return queue(item, hints);
     }
     case "read_receipt": {
       const reader = asId(event.reader);
@@ -348,8 +421,7 @@ export function ingestEvent(event: FbListenEvent): InboxEvent | null {
         reader,
         timestamp: event.time ?? null,
       };
-      pushInbox(item);
-      return item;
+      return queue(item, hints);
     }
     case "typ": {
       const item: InboxEvent = {
@@ -359,8 +431,7 @@ export function ingestEvent(event: FbListenEvent): InboxEvent | null {
         timestamp: null,
         is_typing: !!event.isTyping,
       };
-      pushInbox(item);
-      return item;
+      return queue(item, hints);
     }
     default:
       return null;
@@ -397,6 +468,8 @@ export function stopListening(): void {
 function dropSession(): void {
   stopListening();
   apiPromise = null;
+  selfIdCache = null;
+  notifyBbpStatus("logged_out");
 }
 
 export interface SessionLiveness {
@@ -436,6 +509,15 @@ export function sessionLiveness(api: FbApi | null): SessionLiveness {
  */
 export function setApiForTest(api: FbApi | null): void {
   apiPromise = api ? Promise.resolve(api) : null;
+  if (api) {
+    try {
+      selfIdCache = currentUserID(api);
+    } catch {
+      selfIdCache = null;
+    }
+  } else {
+    selfIdCache = null;
+  }
 }
 
 /**
@@ -463,6 +545,8 @@ export async function logoutSession(): Promise<{ server_confirmed: boolean }> {
   }
   stopListening();
   apiPromise = null;
+  selfIdCache = null;
+  notifyBbpStatus("logged_out");
   inbox = [];
   inboxLoaded = true;
   seenIds.length = 0;
@@ -519,6 +603,12 @@ export function ensureApi(): Promise<FbApi> {
       }
     }
     startListening(api);
+    try {
+      selfIdCache = currentUserID(api);
+    } catch {
+      selfIdCache = null;
+    }
+    notifyBbpStatus("connected");
     // Persist the library-normalised appState back to disk: Meta
     // rotates session cookies, and the pre-Wave-2 bridge kept using
     // the originally imported set until it died — the rotated set

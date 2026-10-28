@@ -41,6 +41,36 @@ export function inboxPath(): string {
   return path.join(path.dirname(appStatePath()), "inbox.json");
 }
 
+/**
+ * BBP v1 endpoint file (bridge-protocol-design §9.2 mechanism 2):
+ * written by the BBP surface at listener boot (mode 0600) NEXT TO
+ * the bridge's other state files — i.e. beside the appState file,
+ * exactly like the inbox — announcing the bound loopback port, the
+ * per-boot instance id and the per-boot bridge token. Mirrors the
+ * Zalo/WhatsApp bridges' `bbp-endpoint.json`.
+ */
+export function bbpEndpointPath(): string {
+  return path.join(path.dirname(appStatePath()), "bbp-endpoint.json");
+}
+
+/**
+ * Port for the BBP HTTP listener. The next sequential bridge port
+ * after Zalo Personal (17890) and WhatsApp Personal (17891):
+ * 17892. Overridable with $BOOM_FACEBOOK_BRIDGE_PORT (the
+ * BOOM_<CHANNEL>_BRIDGE_PORT convention of the other bridges;
+ * $FB_BBP_PORT is accepted as a bridge-local alias). Port 0 is a
+ * valid override and means "ephemeral" (tests).
+ */
+export function bbpPort(): number {
+  const raw =
+    process.env.BOOM_FACEBOOK_BRIDGE_PORT || process.env.FB_BBP_PORT;
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0 && n <= 65535) return Math.floor(n);
+  }
+  return 17892;
+}
+
 export function proxyFromEnv(): string | undefined {
   return process.env.HTTPS_PROXY || process.env.https_proxy || undefined;
 }

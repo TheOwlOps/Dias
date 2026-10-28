@@ -1,0 +1,115 @@
+{
+  "actions": [
+    "message.send",
+    "message.edit",
+    "message.react",
+    "message.unreact",
+    "message.delete",
+    "typing.start",
+    "typing.stop",
+    "conversation.get",
+    "conversation.members",
+    "user.get",
+    "history.list",
+    "account.status",
+    "account.logout"
+  ],
+  "capabilities": {
+    "delete_for_everyone": "native",
+    "direct_messages": true,
+    "edit": "degraded",
+    "groups": true,
+    "history_backfill": "degraded",
+    "max_text_len": null,
+    "media_max_bytes": null,
+    "multi_account": false,
+    "pacing": null,
+    "presence": true,
+    "reactions": "any",
+    "receipt_delivered": true,
+    "receipt_read": true,
+    "reply_window": null,
+    "segments": {
+      "contact": "unsupported",
+      "face": "degraded",
+      "file": "native",
+      "forward": "unsupported",
+      "image": "native",
+      "link": "native",
+      "location": "native",
+      "mention": "native",
+      "poke": "unsupported",
+      "reply": "native",
+      "sticker": "native",
+      "text": "native",
+      "video": "native",
+      "voice": "degraded"
+    },
+    "threads": false,
+    "typing": true
+  },
+  "config_schema": {
+    "properties": {},
+    "type": "object"
+  },
+  "display_name": "Facebook Personal",
+  "events": [
+    "message.created",
+    "message.deleted",
+    "reaction.added",
+    "reaction.removed",
+    "typing",
+    "receipt.read",
+    "member.added",
+    "member.left",
+    "conversation.renamed",
+    "login.state_changed",
+    "meta.heartbeat",
+    "meta.error"
+  ],
+  "id": "facebook-personal",
+  "kind": "bridge",
+  "login_flows": [
+    {
+      "id": "cookie_import",
+      "label_i18n": "loginFlow.cookieImportTitle",
+      "steps": [
+        "user_input:cookies_file",
+        "display_and_wait:appstate_saved"
+      ]
+    },
+    {
+      "id": "browser",
+      "label_i18n": "loginFlow.browserTitle",
+      "steps": [
+        "display_and_wait:browser_login",
+        "display_and_wait:appstate_saved"
+      ]
+    }
+  ],
+  "manifest_version": 1,
+  "protocol_versions": [
+    1
+  ],
+  "runtime": {
+    "asset": "facebook-personal-bridge",
+    "entry": null,
+    "kind": "sea-binary"
+  },
+  "secrets": [
+    {
+      "key": "bridge_token",
+      "required": true,
+      "storage": "per-boot"
+    }
+  ],
+  "state_dir": "facebook_personal",
+  "transport": {
+    "bind": "127.0.0.1",
+    "default_port": 17892,
+    "type": "http"
+  },
+  "unofficial": true,
+  "version": "0.2.0",
+  "world": "personal"
+}

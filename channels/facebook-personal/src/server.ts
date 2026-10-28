@@ -35,6 +35,8 @@ import pkg from "../package.json";
 import { appStatePath } from "./config";
 import { stopListening } from "./session";
 import { TOOLS } from "./tools";
+import { startBbpServer } from "./bbp";
+import type { BbpServerHandle } from "./bbp";
 
 const PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26"];
 
@@ -123,7 +125,34 @@ rl.on("line", (line) => {
 });
 rl.on("close", () => {
   stopListening();
+  if (bbpHandle) {
+    // Best-effort: the process is exiting anyway (the endpoint file
+    // intentionally stays behind, exactly like the Zalo/WhatsApp
+    // reference bridges — a stale file fails the supervisor's hello
+    // check and is never mistaken for a live bridge).
+    bbpHandle.server.close();
+    bbpHandle = null;
+  }
   process.exit(0);
 });
+
+// BBP v1 surface (additive, P5): an HTTP listener on 127.0.0.1 in
+// THIS process, sharing the session singleton above — one login,
+// one MQTT listener. It never writes to stdout (the MCP transport)
+// and a bind/start failure is logged to stderr only: the MCP server
+// must keep working without it. Disable with FB_BBP_DISABLED=1.
+let bbpHandle: BbpServerHandle | null = null;
+if (process.env.FB_BBP_DISABLED !== "1") {
+  startBbpServer()
+    .then((h) => {
+      bbpHandle = h;
+    })
+    .catch((e) => {
+      console.error(
+        "fb-personal: BBP surface failed to start (MCP continues):",
+        String(e instanceof Error ? e.message : e).slice(0, 200)
+      );
+    });
+}
 
 console.error("fb-personal: MCP server ready (session: " + appStatePath() + ")");
