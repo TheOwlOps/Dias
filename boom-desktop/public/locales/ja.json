@@ -725,6 +725,7 @@
       "connected": "接続済み",
       "disconnected": "未接続",
       "unsupported": "未対応",
+      "riskAckRequired": "リスクの確認が必要です",
       "unknown": "不明"
     },
     "rowSettingsLabel": "チャネル設定",
@@ -736,6 +737,7 @@
     "testFailed": "テストに失敗しました",
     "testPassed": "テスト成功",
     "zaloPersonalDetail": "個人用 Zalo アカウント — Boom に内蔵されたブリッジ経由の QR ログイン。",
+    "whatsappPersonalDetail": "個人用 WhatsApp アカウント — Boom に内蔵されたブリッジ経由の QR ログイン。事前にリスクの確認が必要です。",
     "facebookPersonalDetail": "個人用 Facebook アカウント — 内蔵 MCP ブリッジ経由の Cookie セッション。ログインはアプリの外で行います。",
     "binding": {
       "label": "自動返信ボット",
@@ -786,6 +788,20 @@
     "qrLoadFailed": "QR コードを読み込めませんでした",
     "startTimeout": "ブリッジが時間内に起動しませんでした。再試行するか、下のコマンドで手動で起動してください。",
     "startUnavailableInBrowser": "ブリッジの起動はデスクトップアプリでのみ可能です。デスクトップで Boom を開くか、下のコマンドで手動で起動してください。"
+  },
+  "whatsappPersonal": {
+    "riskTitle": "非公式チャネル — 接続する前にご確認ください",
+    "riskWarning": "WhatsApp Personal は、WhatsApp Web を模した非公式のブリッジ経由で接続します。WhatsApp により接続した番号が禁止される場合があり、禁止が恒久的になることもあります。",
+    "riskSecondary": "失っても問題ない予備の番号を使ってください — メインの番号は使わないでください。",
+    "riskCheckbox": "禁止されるリスクを理解した上で続行します",
+    "confirmAck": "確認して続行",
+    "ackFailed": "確認を記録できませんでした",
+    "ackRecorded": "リスクを確認しました",
+    "connected": "WhatsApp Personal に接続しました",
+    "statusWaiting": "ブリッジはまだ接続していません",
+    "statusNote": "Boom のスーパーバイザーは、下で自動返信を有効にしたボットが紐付けられ、リスクが確認されると WhatsApp ブリッジを起動します。その後、ブリッジが待機状態を報告したら、ブリッジ自身のログインセッションの QR コードをスキャンしてログインが完了します（WhatsApp の「設定 → リンク済みデバイス → デバイスをリンク」）。Boom はこのブリッジ用の QR をまだ表示しません。",
+    "startLogin": "ログインを開始",
+    "loginRequested": "ログインをリクエストしました — ブリッジセッションが準備でき次第 QR スキャンを求めます。このパネルはブリッジの状態に連動して更新されます。"
   },
   "facebookPersonal": {
     "checking": "Facebook Personal ブリッジを確認しています…",

@@ -725,6 +725,7 @@
       "connected": "Verbunden",
       "disconnected": "Nicht verbunden",
       "unsupported": "Nicht unterstützt",
+      "riskAckRequired": "Risikobestätigung erforderlich",
       "unknown": "Unbekannt"
     },
     "rowSettingsLabel": "Kanal-Einstellungen",
@@ -736,6 +737,7 @@
     "testFailed": "Test fehlgeschlagen",
     "testPassed": "Test bestanden",
     "zaloPersonalDetail": "Persönliches Zalo-Konto — QR-Anmeldung über die in Boom integrierte Bridge.",
+    "whatsappPersonalDetail": "Persönliches WhatsApp-Konto — QR-Anmeldung über die in Boom integrierte Bridge; Risikobestätigung erforderlich.",
     "facebookPersonalDetail": "Persönliches Facebook-Konto — Cookie-Sitzung über die integrierte MCP-Bridge; die Anmeldung erfolgt außerhalb der App.",
     "binding": {
       "label": "Auto-Antwort-Bot",
@@ -786,6 +788,20 @@
     "qrLoadFailed": "QR-Code konnte nicht geladen werden",
     "startTimeout": "Die Bridge ist nicht rechtzeitig gestartet. Versuchen Sie es erneut oder starten Sie sie unten manuell.",
     "startUnavailableInBrowser": "Die Bridge kann nur in der Desktop-App gestartet werden. Öffnen Sie Boom auf dem Desktop oder starten Sie sie manuell mit dem Befehl unten."
+  },
+  "whatsappPersonal": {
+    "riskTitle": "Inoffizieller Kanal — vor dem Verbinden lesen",
+    "riskWarning": "WhatsApp Personal verbindet sich über eine inoffizielle Bridge, die WhatsApp Web nachahmt. WhatsApp kann die verbundene Nummer sperren, und eine Sperre kann dauerhaft sein.",
+    "riskSecondary": "Verwenden Sie eine Zweitnummer, deren Verlust Sie verkraften können — nicht Ihre Hauptnummer.",
+    "riskCheckbox": "Ich verstehe das Sperrrisiko und möchte fortfahren",
+    "confirmAck": "Bestätigen & fortfahren",
+    "ackFailed": "Die Bestätigung konnte nicht gespeichert werden",
+    "ackRecorded": "Risiko bestätigt",
+    "connected": "WhatsApp Personal verbunden",
+    "statusWaiting": "Bridge noch nicht verbunden",
+    "statusNote": "Der Supervisor von Boom startet die WhatsApp-Bridge, sobald unten ein Bot mit aktivierter Auto-Antwort zugeordnet ist und das Risiko bestätigt wurde. Die Anmeldung wird dann durch Scannen des QR-Codes aus der eigenen Anmeldesitzung der Bridge abgeschlossen (in WhatsApp: Einstellungen → Verknüpfte Geräte → Gerät verknüpfen), sobald die Bridge meldet, dass sie wartet — Boom zeigt für diese Bridge noch keinen QR-Code an.",
+    "startLogin": "Anmeldung starten",
+    "loginRequested": "Anmeldung angefordert — die Bridge-Sitzung bittet um einen QR-Scan, sobald sie bereit ist; dieses Panel aktualisiert sich anhand des Bridge-Status."
   },
   "facebookPersonal": {
     "checking": "Facebook-Personal-Bridge wird geprüft…",

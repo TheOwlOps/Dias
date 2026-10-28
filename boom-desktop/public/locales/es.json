@@ -725,6 +725,7 @@
       "connected": "Conectado",
       "disconnected": "No conectado",
       "unsupported": "No compatible",
+      "riskAckRequired": "Se requiere confirmación del riesgo",
       "unknown": "Desconocido"
     },
     "rowSettingsLabel": "ajustes del canal",
@@ -736,6 +737,7 @@
     "testFailed": "Error en la prueba",
     "testPassed": "Prueba superada",
     "zaloPersonalDetail": "Cuenta personal de Zalo: inicio de sesión con QR mediante el puente integrado en Boom.",
+    "whatsappPersonalDetail": "Cuenta personal de WhatsApp: inicio de sesión con QR mediante el puente integrado en Boom; se requiere confirmación del riesgo.",
     "facebookPersonalDetail": "Cuenta personal de Facebook: sesión con cookies mediante el puente MCP integrado; el inicio de sesión se realiza fuera de la aplicación.",
     "binding": {
       "label": "Bot de respuesta automática",
@@ -786,6 +788,20 @@
     "qrLoadFailed": "No se pudo cargar el código QR",
     "startTimeout": "El puente no se inició a tiempo. Inténtalo de nuevo o ejecútalo manualmente abajo.",
     "startUnavailableInBrowser": "Iniciar el puente solo está disponible en la app de escritorio. Abre Boom en el escritorio o ejecútalo manualmente con el comando de abajo."
+  },
+  "whatsappPersonal": {
+    "riskTitle": "Canal no oficial: lee esto antes de conectar",
+    "riskWarning": "WhatsApp Personal se conecta mediante un puente no oficial que imita WhatsApp Web. WhatsApp puede prohibir el número que conectes, y la prohibición puede ser permanente.",
+    "riskSecondary": "Usa un número secundario que puedas permitirte perder, no tu número principal.",
+    "riskCheckbox": "Entiendo el riesgo de prohibición y quiero continuar",
+    "confirmAck": "Confirmar y continuar",
+    "ackFailed": "No se pudo registrar la confirmación",
+    "ackRecorded": "Riesgo confirmado",
+    "connected": "WhatsApp Personal conectado",
+    "statusWaiting": "El puente aún no está conectado",
+    "statusNote": "El supervisor de Boom inicia el puente de WhatsApp cuando se vincula abajo un bot con la respuesta automática activada y se ha confirmado el riesgo. Después, el inicio de sesión se completa escaneando el código QR de la propia sesión de inicio del puente (en WhatsApp: Ajustes → Dispositivos vinculados → Vincular un dispositivo) en cuanto el puente indica que está esperando; Boom aún no muestra un código QR para este puente.",
+    "startLogin": "Iniciar sesión",
+    "loginRequested": "Inicio de sesión solicitado: la sesión del puente pedirá escanear un código QR cuando esté lista; este panel se actualiza según el estado del puente."
   },
   "facebookPersonal": {
     "checking": "Comprobando el puente de Facebook Personal…",
