@@ -3,6 +3,7 @@ import {
   ChevronDown,
   FlaskConical,
   Loader2,
+  LogIn,
   Plug,
   Unplug,
 } from "lucide-react";
@@ -12,6 +13,7 @@ import MessengerOAuthConnect from "./MessengerOAuthConnect";
 import ZaloPersonalConnect from "./ZaloPersonalConnect";
 import WhatsAppPersonalConnect from "./WhatsAppPersonalConnect";
 import FacebookPersonalConnect from "./FacebookPersonalConnect";
+import LoginFlowRenderer from "./LoginFlowRenderer";
 import {
   disconnectChannel,
   getChannels,
@@ -21,6 +23,7 @@ import {
   setChannelBinding,
   testChannel,
 } from "../lib/api";
+import { getLoginFlows, type LoginChannelFlows } from "../lib/loginFlows";
 import { checkBridgeRunning, getZaloPersonalStatus } from "../lib/zaloPersonal";
 import { useLanguage } from "../lib/language";
 import type { Bot, ChannelState, ChannelStatus } from "../lib/types";
@@ -168,6 +171,8 @@ function ChannelRow({
   onZaloPersonalConnected,
   onWhatsAppPersonalChanged,
   onFacebookPersonalChanged,
+  hasUnifiedLogin,
+  onUnifiedLogin,
 }: {
   channel: ChannelStatus;
   expanded: boolean;
@@ -184,6 +189,9 @@ function ChannelRow({
   onZaloPersonalConnected(): void;
   onWhatsAppPersonalChanged(): void;
   onFacebookPersonalChanged(): void;
+  /** P6: this channel declares unified login flows (additional path). */
+  hasUnifiedLogin: boolean;
+  onUnifiedLogin(): void;
 }) {
   const { t } = useLanguage();
   const connected = channel.state === "connected";
@@ -275,6 +283,16 @@ function ChannelRow({
               )}
             </div>
           )}
+          {hasUnifiedLogin && (
+            /* P6 unified login — an ADDITIONAL path; the bespoke panels
+               above stay exactly as they were. */
+            <div className="flex gap-1.5 pt-0.5">
+              <button type="button" onClick={onUnifiedLogin} className={btnCls}>
+                <LogIn className="h-3.5 w-3.5" />
+                {t("loginFlow.ui.openUnified")}
+              </button>
+            </div>
+          )}
           {connected && !isZaloPersonal && !isFacebookPersonal && (
             <ChannelBindingControls
               channel={channel}
@@ -309,6 +327,10 @@ export default function ChannelAccordion({ query }: { query: string }) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   /** Channel currently in the Connect dialog. */
   const [connecting, setConnecting] = useState<ChannelStatus | null>(null);
+  /** P6: unified login flows per channel id (GET /api/channels/login-flows). */
+  const [loginFlows, setLoginFlows] = useState<LoginChannelFlows[]>([]);
+  /** P6: channel currently in the unified login modal, if any. */
+  const [unifiedLogin, setUnifiedLogin] = useState<ChannelStatus | null>(null);
   /** Channel ids with an in-flight disconnect or test. */
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
@@ -369,6 +391,13 @@ export default function ChannelAccordion({ query }: { query: string }) {
     // previous list in place.
     try {
       setBots(await listBots());
+    } catch {
+      /* keep previous list */
+    }
+    // P6: unified login flows ride alongside the channel fetch; a
+    // failure leaves the previous flows (rows simply show no button).
+    try {
+      setLoginFlows(await getLoginFlows());
     } catch {
       /* keep previous list */
     }
@@ -519,6 +548,10 @@ export default function ChannelAccordion({ query }: { query: string }) {
             onZaloPersonalConnected={() => setZaloPersonalConnected(true)}
             onWhatsAppPersonalChanged={() => void load()}
             onFacebookPersonalChanged={() => void probeFacebookPersonal()}
+            hasUnifiedLogin={loginFlows.some(
+              (entry) => entry.id === c.id && entry.flows.length > 0,
+            )}
+            onUnifiedLogin={() => setUnifiedLogin(c)}
           />
         ))}
       </ul>
@@ -528,6 +561,20 @@ export default function ChannelAccordion({ query }: { query: string }) {
         onClose={() => setConnecting(null)}
         onConnected={() => void load()}
       />
+      {unifiedLogin &&
+        (() => {
+          const entry = loginFlows.find((e) => e.id === unifiedLogin.id);
+          if (!entry) return null;
+          return (
+            <LoginFlowRenderer
+              channelId={unifiedLogin.id}
+              displayName={displayName(unifiedLogin)}
+              flows={entry.flows}
+              onClose={() => setUnifiedLogin(null)}
+              onChanged={() => void load()}
+            />
+          );
+        })()}
     </section>
   );
 }
