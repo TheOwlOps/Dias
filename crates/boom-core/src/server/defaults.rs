@@ -1651,6 +1651,22 @@ impl AppState {
                         super::channels::discord::API_BASE.to_string(),
                     )),
                 );
+                // BBP P4 (additive): the Slack SOCKET MODE adapter,
+                // registered beside Discord with the same
+                // resolution the legacy registry uses for Slack —
+                // base dir `boom_home_dir()` and `slack::API_BASE`
+                // — so it reads the same StoredChannel file (bot
+                // token + `secrets["app_token"]`) and verifies
+                // against the same API base as the legacy path,
+                // which stays in place as the fallback (dual-stack:
+                // the legacy 501 poll is unchanged).
+                registry.register_adapter(
+                    "slack",
+                    Arc::new(super::channels::slack_socket::SlackAdapter::new(
+                        boom_home_dir(),
+                        super::channels::slack::API_BASE.to_string(),
+                    )),
+                );
                 registry
             }),
             version,

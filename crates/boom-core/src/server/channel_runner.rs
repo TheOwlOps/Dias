@@ -71,6 +71,24 @@
 //!   cursors, bootstrap semantics and self-exclusion all unchanged.
 //!   The poll path remains present and functional as the fallback;
 //!   the gateway is the preferred path, never the only one.
+//! - Slack dual-stack (BBP P4, additive): Slack ALSO has an
+//!   in-core Socket Mode adapter (slack-morphism, registry v2).
+//!   When that adapter's subscription is LIVE for a cycle, the
+//!   runner ingests socket events and the legacy poll is skipped
+//!   for that cycle. When it is NOT live — the adapter fast-fails
+//!   when either token (xoxb bot token, xapp app token) is
+//!   missing — the runner falls through to the legacy poll path:
+//!   `poll_updates` answers its honest 501 and, with no socket
+//!   handle registered, the channel is disabled quietly exactly
+//!   as above. With a socket handle registered the 501 cycle is
+//!   a quiet no-op instead of a permanent disable: the entry-
+//!   liveness rule (see `drain_adapter_events`) reports the very
+//!   first, still-warming-up cycle as not live, and permanently
+//!   disabling there would kill a gateway that is about to go
+//!   live — the Discord branch's non-destructive fallback is the
+//!   precedent. The 501 poll remains present and functional as
+//!   the fallback; the socket is the preferred path, never the
+//!   only one.
 //! - Bindings are edited in the channel JSON file by hand; there is
 //!   no settings UI or route for them yet.
 
@@ -507,6 +525,81 @@ pub(crate) async fn process_channel(
                          delivering the gateway batch drained this cycle"
                     ));
                     gateway_msgs
+                }
+            }
+        }
+    } else if channel == "slack" {
+        // BBP P4 dual-stack (additive): when registry v2 holds an
+        // IN-CORE handle for Slack (the Socket Mode adapter), it
+        // is the PREFERRED ingress — ensure its subscription is
+        // spawned and drain its inbox. While the subscription is
+        // live, its messages (possibly none) are this cycle's
+        // batch and the legacy poll below is SKIPPED. When it is
+        // NOT live — the adapter's subscribe exited, e.g. its
+        // two-token fast-fail — execution falls through to the
+        // legacy poll path: `poll_updates` answers 501, with any
+        // socket messages drained this cycle merged into the
+        // batch so a deliver-then-exit subscription loses
+        // nothing. See drain_adapter_events for how liveness is
+        // read, and the module docs for why the 501 disable is
+        // applied only when no socket handle is registered.
+        let socket_handle = state
+            .channel_adapters
+            .adapter(channel)
+            .filter(|h| matches!(h, ChannelHandle::InCore(_)));
+        let (socket_msgs, socket_live) = match &socket_handle {
+            Some(handle) => drain_adapter_events(book, channel, handle),
+            None => (Vec::new(), false),
+        };
+        if socket_live {
+            socket_msgs
+        } else {
+            let after = book.cursor(channel);
+            match state
+                .channels
+                .poll_updates(channel, None, after.as_deref())
+                .await
+            {
+                Ok(m) => {
+                    let mut batch = socket_msgs;
+                    batch.extend(m);
+                    batch
+                }
+                Err(e) if e.status == 501 => {
+                    // The legacy adapter has no poll at all — skip
+                    // quietly. With NO socket handle this is the
+                    // pre-P4 world: disable the channel, exactly
+                    // as the generic path below does. With a
+                    // handle, do NOT disable: entry-liveness
+                    // reports the first warm-up cycle as not live,
+                    // and a permanent disable there would kill a
+                    // gateway that is about to go live (module
+                    // docs); a fast-failing adapter simply keeps
+                    // cycling quietly and self-heals when the
+                    // owner pastes the missing app token.
+                    if socket_handle.is_none() {
+                        if book.disable(channel) {
+                            state.api_log(format!(
+                                "channel runner: {channel} has no inbound poll — auto-reply disabled for it"
+                            ));
+                        }
+                        return Ok(());
+                    }
+                    if socket_msgs.is_empty() {
+                        return Ok(());
+                    }
+                    socket_msgs
+                }
+                Err(e) => {
+                    if socket_msgs.is_empty() {
+                        return Err(format!("poll {channel} failed: {}", e.message));
+                    }
+                    state.api_log(format!(
+                        "channel runner: poll {channel} failed: {} — \
+                         delivering the socket batch drained this cycle",
+                        e.message
+                    ));
+                    socket_msgs
                 }
             }
         }
