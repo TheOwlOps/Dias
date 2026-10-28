@@ -1175,6 +1175,45 @@ fn registry_risk_ack_unknown_channel_is_404_and_unconnected_is_400() {
 }
 
 #[test]
+fn registry_set_channel_secret_merges_only_the_named_secret() {
+    let (dir, reg) = test_registry("http://127.0.0.1:1");
+    write_channel_file(
+        &dir,
+        "slack",
+        r#"{"token":"xoxb-TESTTOKEN","bot_id":"bot-1","secrets":{"other":"keep-me"}}"#,
+    );
+    reg.set_channel_secret("slack", "app_token", "xapp-TESTTOKEN")
+        .expect("set app_token");
+    // Raw-JSON merge: token, other fields and OTHER secrets survive.
+    let value = read_channel_json(&dir, "slack");
+    assert_eq!(value["token"], "xoxb-TESTTOKEN");
+    assert_eq!(value["bot_id"], "bot-1");
+    assert_eq!(value["secrets"]["other"], "keep-me");
+    assert_eq!(value["secrets"]["app_token"], "xapp-TESTTOKEN");
+    // And the typed load path sees both tokens.
+    let stored = load_stored_channel_from(dir.path(), "slack").expect("stored slack");
+    assert_eq!(stored.token, "xoxb-TESTTOKEN");
+    assert_eq!(stored.secret("app_token"), Some("xapp-TESTTOKEN"));
+}
+
+#[test]
+fn registry_set_channel_secret_unknown_is_404_and_unconnected_is_400() {
+    let (_dir, reg) = test_registry("http://127.0.0.1:1");
+    let err = reg
+        .set_channel_secret("no-such-channel", "app_token", "xapp-X")
+        .unwrap_err();
+    assert_eq!(err.status, 404);
+    let err = reg
+        .set_channel_secret("slack", "app_token", "xapp-X")
+        .unwrap_err();
+    assert_eq!(err.status, 400, "connect first: {}", err.message);
+    let err = reg
+        .set_channel_secret("slack", "app_token", "  ")
+        .unwrap_err();
+    assert_eq!(err.status, 400, "empty value refused: {}", err.message);
+}
+
+#[test]
 fn registry_risk_ack_preserves_existing_config_fields() {
     let (dir, reg) = test_registry("http://127.0.0.1:1");
     write_channel_file(

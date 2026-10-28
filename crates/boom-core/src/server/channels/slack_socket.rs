@@ -184,7 +184,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 /// display-and-wait step (the core verifies `auth.test` and opens
 /// the socket). `label_i18n` reuses `loginFlow.tokenTitle`, the
 /// same token-flow key Telegram's and Discord's manifests use.
-fn slack_manifest() -> ChannelManifest {
+pub fn slack_manifest() -> ChannelManifest {
     ChannelManifest {
         manifest_version: 1,
         id: "slack".to_string(),
@@ -1837,7 +1837,15 @@ mod tests {
             "req: {}",
             reqs[0]
         );
-        assert!(!reqs[0].contains("TESTTOKEN"), "token must not leak into the body");
+        // The token travels ONLY in the Authorization header —
+        // never in the request body.
+        let body = reqs[0].split("\r\n\r\n").nth(1).unwrap_or("");
+        assert!(!body.contains("TESTTOKEN"), "token must not leak into the body: {body}");
+        assert!(
+            reqs[0].to_lowercase().contains("authorization: bearer "),
+            "req: {}",
+            reqs[0]
+        );
     }
 
     #[tokio::test]

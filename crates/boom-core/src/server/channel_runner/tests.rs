@@ -1891,3 +1891,154 @@ async fn drain_adapter_events_reports_not_live_after_fast_fail() {
         "an exited subscription must eventually report not-live"
     );
 }
+
+// ---------------------------------------------------------------------------
+// BBP P4: the Slack dual-stack branch in process_channel. A live
+// socket adapter's batch is ingested and answered through the
+// adapter; the warm-up cycles (adapter not live yet) fall through
+// to the legacy 501 poll WITHOUT permanently disabling the channel
+// — the exact regression the branch guards against.
+// ---------------------------------------------------------------------------
+
+struct FakeSlackAdapter {
+    manifest: ManifestAlias,
+    acts: Arc<Mutex<Vec<(Option<String>, String)>>>,
+}
+
+#[async_trait::async_trait]
+impl ChannelAdapter for FakeSlackAdapter {
+    fn manifest(&self) -> &ManifestAlias {
+        &self.manifest
+    }
+
+    async fn connect(&self, _account_id: &str) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn disconnect(&self, _account_id: &str) -> Result<(), ChanErr> {
+        Ok(())
+    }
+
+    async fn test(&self, _account_id: &str) -> Result<AccountInfo, ChanErr> {
+        Ok(AccountInfo {
+            platform_user_id: "UBOT".to_string(),
+            display_name: None,
+        })
+    }
+
+    async fn subscribe(&self, _account_id: &str, sink: EventSink) -> Result<(), ChanErr> {
+        let inbound = msg("1700000000.000100", "C1", Some("U1"), "hello slack bot");
+        let channel_msg = crate::server::channels::model::ChannelMessage::from_inbound(
+            "slack",
+            crate::server::channels::model::ConversationKind::Channel,
+            &inbound,
+        );
+        let mut envelope = crate::server::channels::model::EventEnvelope::new(
+            "slack:1700000000.000100",
+            "2026-10-28T00:00:00Z",
+            "slack",
+            "default",
+            crate::server::channels::model::EventKind::MessageCreated,
+        );
+        envelope.address = Some(channel_msg.address.clone());
+        envelope.actor = Some(channel_msg.author.clone());
+        envelope.message = Some(channel_msg);
+        if sink.push(envelope).await.is_err() {
+            return Ok(());
+        }
+        while !sink.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        Ok(())
+    }
+
+    async fn act(
+        &self,
+        address: Option<ChannelAddress>,
+        action: ChannelAction,
+    ) -> ActionResponse {
+        if let ChannelAction::MessageSend { content } = action {
+            let text = content.plain_text();
+            self.acts
+                .lock()
+                .unwrap()
+                .push((address.map(|a| a.conversation_id), text));
+            return ActionResponse::ok(
+                uuid::Uuid::new_v4().to_string(),
+                serde_json::json!({ "message_id": "1700000001.000200" }),
+            );
+        }
+        ActionResponse::unsupported(uuid::Uuid::new_v4().to_string())
+    }
+}
+
+#[tokio::test]
+async fn slack_live_adapter_batch_is_answered_and_warmup_does_not_disable() {
+    let dir = std::env::temp_dir().join(format!(
+        "boom-slack-runner-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let channels_dir = dir.join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("slack.json"),
+        r#"{"token":"xoxb-test","auto_reply":true,"bound_bot_id":"bot1"}"#,
+    )
+    .unwrap();
+    let registry = Arc::new(FileChannelRegistry::with_base_dir(dir.clone()));
+    let storage = Arc::new(MemoryStorage::new());
+    storage.create_bot(new_bot("Slacky")).unwrap();
+    // MemoryStorage assigns its own id; point the binding at it.
+    let bot_id = storage.list_bots()[0].id.clone();
+    std::fs::write(
+        channels_dir.join("slack.json"),
+        format!(
+            r#"{{"token":"xoxb-test","auto_reply":true,"bound_bot_id":"{bot_id}"}}"#
+        ),
+    )
+    .unwrap();
+    let harness = Arc::new(FixedHarness {
+        reply: "slack reply".to_string(),
+        prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let state = make_state(registry, storage.clone(), harness);
+    let acts = Arc::new(Mutex::new(Vec::new()));
+    state.channel_adapters.register_adapter(
+        "slack",
+        Arc::new(FakeSlackAdapter {
+            manifest: crate::server::channels::slack_socket::slack_manifest(),
+            acts: acts.clone(),
+        }),
+    );
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    let mut b = binding(None);
+    b.bot_id = bot_id.clone();
+    // Drive cycles until the adapter's reply lands (warm-up cycles
+    // take the legacy 501 fallback; the live cycle answers through
+    // the adapter). The channel must never end up disabled.
+    let mut answered = false;
+    for _ in 0..40 {
+        process_channel(&state, &book, &sem, "slack", &b).await.unwrap();
+        if !acts.lock().unwrap().is_empty() {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(answered, "the live socket batch must be answered via the adapter");
+    let recorded = acts.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0.as_deref(), Some("C1"));
+    assert!(
+        recorded[0].1.contains("slack reply"),
+        "reply text: {}",
+        recorded[0].1
+    );
+    drop(recorded);
+    assert!(
+        !book.is_disabled("slack"),
+        "warm-up 501 cycles must not permanently disable a socket channel"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
