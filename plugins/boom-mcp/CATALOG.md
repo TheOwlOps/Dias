@@ -1,0 +1,64 @@
+# MCP catalog — model and maintenance
+
+`catalog.json` (next to this file) is Boom's MCP catalog **as data**:
+a versioned JSON snapshot shipped with the app, parsed once by
+`src/catalog.rs` and served verbatim by `GET /api/mcp/catalog`.
+
+## The model
+
+- **Runtime NEVER queries the Official MCP Registry** (or Glama, or
+  any other directory). No live feed, no cache to go stale, no
+  network dependency and no third-party trust signal imported at
+  runtime: what ships is what users see. The registry is still in
+  "preview" with no uptime guarantee — a shipped snapshot is the
+  only honest foundation.
+- **Featured shelf** (`verified: true, featured: true`): a small
+  hand-vetted shortlist. Every stdio template pins an **exact**
+  version (`pkg@x.y.z`); remote entries declare their required
+  secrets (`in: env | header`) and carry honest risk notes (closed
+  backends, token budgets, license traps — e.g. Firecrawl's AGPL
+  core). Featured entries are edited by hand, in review, only.
+- **Community section** (`verified: false, featured: false`):
+  metadata-only snapshot of well-known registry entries — name,
+  publisher, description, source URL, and **no runnable
+  `config_template`** (`{}`). The UI labels this section
+  "Community — unvetted"; installing from it means pasting your own
+  config through the importer like anywhere else.
+- **Blocklist** (same file, `blocklist` section): package names
+  (optionally version-scoped) and URL patterns the importer and the
+  install route refuse outright — archived
+  `@modelcontextprotocol/server-*` packages (2025-05-28, "no
+  security guarantees"; the old Postgres server additionally has a
+  known read-only-bypass SQL injection), the `postmark-mcp@1.0.16`
+  supply-chain backdoor version, and dead hosted endpoints
+  (Smithery, shutting down 2026-10-31).
+
+## Sync procedure (maintainers)
+
+`scripts/sync_catalog.py` (Python 3, standard library only) refreshes
+the Community snapshot from the Official MCP Registry:
+
+```sh
+python3 scripts/sync_catalog.py            # dry-run: diff report only
+python3 scripts/sync_catalog.py --write    # apply + bump registry_synced_at
+```
+
+What it does:
+
+1. Fetches `GET https://registry.modelcontextprotocol.io/v0.1/servers`
+   with cursor pagination and
+   `updated_since=<catalog.registry_synced_at>`.
+2. Maps results into Community metadata (name / publisher /
+   description / source URL). Community entries never gain a
+   `config_template` from the feed.
+3. **Never overwrites Featured entries or their pins.** Feed entries
+   colliding with a Featured entry are printed as a *featured drift*
+   report — re-pin by hand after checking the upstream release.
+4. Re-checks every blocklist name against the feed and reports hits
+   (the block stands regardless).
+5. On `--write`, replaces the Community section and sets
+   `registry_synced_at` to today (UTC).
+
+After a sync, run `cargo test -p boom-mcp` — the catalog tests pin
+the Featured shelf's shape (12 entries, exact-version pins,
+blocklist seed) and fail if a sync broke the contract.
