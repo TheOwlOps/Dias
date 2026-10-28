@@ -567,6 +567,7 @@ export default function ChannelAccordion({ query }: { query: string }) {
           if (!entry) return null;
           return (
             <LoginFlowRenderer
+              key={unifiedLogin.id}
               channelId={unifiedLogin.id}
               displayName={displayName(unifiedLogin)}
               flows={entry.flows}

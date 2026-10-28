@@ -326,6 +326,7 @@ export function DisplayAndWaitStepView({
     let cancelled = false;
     void pollLoginStatus(channelId, {
       intervalMs: step.poll_interval_ms ?? LOGIN_POLL_INTERVAL_MS,
+      fetchStatus: getLoginStatus,
       onStatus: (s) => { if (!cancelled) setStatus(s); },
     }).then((outcome) => {
       if (cancelled) return;
