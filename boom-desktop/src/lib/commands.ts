@@ -215,6 +215,11 @@ export const SECTION_ORDER: Record<CommandSection, number> = {
   settings: 4,
 };
 
+/** Sections in display order — the single source for palette rendering. */
+export const SECTION_SEQUENCE: CommandSection[] = (
+  Object.keys(SECTION_ORDER) as CommandSection[]
+).sort((a, b) => SECTION_ORDER[a] - SECTION_ORDER[b]);
+
 /** Hide threshold: commands scoring at or below this are excluded. */
 export const SCORE_HIDE_THRESHOLD = 0.0015;
 

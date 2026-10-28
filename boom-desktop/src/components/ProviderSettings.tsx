@@ -181,10 +181,16 @@ function MethodForm({
   onChange: (patch: Partial<RowState>) => void;
   onSaved: (id: string, snapshot: RowState) => void;
 }) {
-  const set = onChange;
   const { t } = useLanguage();
   /** In-place saved tick on the Save button (P3.2) — no toast for saves. */
-  const { saved, markSaved } = useSavedTick();
+  const { saved, markSaved, resetSaved } = useSavedTick();
+  // Every form edit flows through `set`: any edit after a save clears
+  // the saved tick (the form is dirty again). handleSave re-arms the
+  // tick via markSaved() AFTER its own final set() call below.
+  const set = (patch: Partial<RowState>) => {
+    resetSaved();
+    onChange(patch);
+  };
   const isOAuth = OAUTH_IDS.has(meta.id);
 
   /** Persist the current form values; returns true when the save succeeded. */
@@ -227,8 +233,8 @@ function MethodForm({
   async function handleSave(): Promise<void> {
     const ok = await saveConfig();
     if (ok) {
-      markSaved();
       set({ conn: "ok", connMessage: t("providers.savedSuccess") });
+      markSaved();
       // Refresh the metadata (has_key / hint / saved model) and mark
       // this snapshot as the clean baseline for dirty tracking. The
       // typed key is dropped from state — it now lives only in the

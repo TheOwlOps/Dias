@@ -34,6 +34,7 @@ export function ComposerMenuWithPill() {
   const [switching, setSwitching] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
 
   const load = () => {
     getProvidersState()
@@ -43,7 +44,7 @@ export function ComposerMenuWithPill() {
         setActiveProvider(activeId);
         if (activeId) {
           const p = body.providers.find((x) => x.id === activeId);
-          setActiveModel(p?.models[0] ?? activeId);
+          setActiveModel(p?.saved_model ?? p?.models[0] ?? null);
           setProviderName(p?.name ?? null);
         } else {
           setActiveModel(null);
@@ -118,7 +119,7 @@ export function ComposerMenuWithPill() {
   const composerCommands = buildComposerCommands({
     t,
     onAttachFile: () => fileRef.current?.click(),
-    onAttachFolder: () => setOpen(false),
+    onAttachFolder: () => folderRef.current?.click(),
   });
   const attachCommands = composerCommands.filter((c) =>
     c.id.startsWith("attach-"),
@@ -154,6 +155,31 @@ export function ComposerMenuWithPill() {
           setOpen(false);
           if (files.length > 0) {
             // ChatView owns the attachment state and the send path.
+            window.dispatchEvent(
+              new CustomEvent("boom:attach-images", { detail: { files } }),
+            );
+          }
+        }}
+      />
+
+      <input
+        ref={(el) => {
+          folderRef.current = el;
+          // Directory picking is non-standard — set the attribute
+          // imperatively so it works regardless of JSX typings.
+          if (el) el.setAttribute("webkitdirectory", "");
+        }}
+        type="file"
+        className="hidden"
+        multiple
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          setOpen(false);
+          if (files.length > 0) {
+            // Same downstream path as Add file: the folder's files go
+            // through ChatView's one attachment pipeline.
             window.dispatchEvent(
               new CustomEvent("boom:attach-images", { detail: { files } }),
             );
@@ -553,7 +579,7 @@ export function HeaderModelPill() {
           if (activeId) {
             const p = body.providers.find((x) => x.id === activeId);
             setProviders(body.providers);
-            setActiveModel(p?.saved_model ?? p?.models[0] ?? activeId);
+            setActiveModel(p?.saved_model ?? p?.models[0] ?? null);
             setProviderName(p?.name ?? null);
             setProviderEffort(p?.effort ?? null);
           }

@@ -2,11 +2,13 @@
  * CommandPalette — cmdk command palette (Ctrl/Cmd+K), P3.1.
  *
  * Renders defs from the ONE registry in `src/lib/commands.ts`.
- * Self-contained open state: opens on Ctrl/Cmd+K via its own window
- * keydown listener, and on the `boom:open-command-palette` window
- * CustomEvent (dispatched by the keyboard-shortcuts owner and by the
- * header ⌘K hint chip). Closing restores focus to the element that
- * had it before the palette opened. No open/close animation.
+ * Self-contained open state: the palette OWNS the Ctrl/Cmd+K binding
+ * via its own window keydown listener (the keyboard-shortcuts hook
+ * deliberately does not dispatch it — see useKeyboardShortcuts), and
+ * also opens on the `boom:open-command-palette` window CustomEvent
+ * for explicit dispatchers (e.g. a header ⌘K hint chip). Closing
+ * restores focus to the element that had it before the palette
+ * opened. No open/close animation.
  *
  * Nested pages (root state machine): 'root' | 'models' | 'effort' |
  * 'panel'. Ctrl+K on a selected root item with a `panel` opens its
@@ -31,6 +33,7 @@ import {
   recentCommandIds,
   recordCommandUse,
   scoreCommand,
+  SECTION_SEQUENCE,
   type CommandDef,
   type CommandSection,
   type FrecencyMap,
@@ -55,13 +58,7 @@ const SECTION_HEADING_KEY: Record<CommandSection, string> = {
   chats: "command.sectionChats",
   settings: "command.sectionSettings",
 };
-const SECTION_ORDER: CommandSection[] = [
-  "actions",
-  "bots",
-  "groups",
-  "chats",
-  "settings",
-];
+
 const EFFORTS = ["low", "medium", "high"] as const;
 
 export default function CommandPalette({
@@ -80,7 +77,6 @@ export default function CommandPalette({
   );
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const suppressOpenEventRef = useRef(false);
 
   const byId = useMemo(
     () => new Map(commands.map((c) => [c.id, c])),
@@ -89,10 +85,12 @@ export default function CommandPalette({
 
   const close = () => setOpen(false);
 
+  // One Esc layer: leaving a page does NOT also clear the query —
+  // clearing is the next Esc stage on the root page (P3.1 stack:
+  // panel → clear query → close).
   const backToRoot = () => {
     setPage("root");
     setPanelParent(null);
-    setQuery("");
   };
 
   // Open: remember the focused element + load frecency; close: restore.
@@ -128,9 +126,6 @@ export default function CommandPalette({
           setOpen(true);
           return;
         }
-        // The shortcuts hook re-dispatches this keypress as the open
-        // CustomEvent — suppress that echo so it cannot undo us.
-        suppressOpenEventRef.current = true;
         if (page === "root") {
           const selected = byId.get(selectedId);
           if (selected?.panel && selected.panel.length > 0) {
@@ -144,13 +139,7 @@ export default function CommandPalette({
         // On a nested page Ctrl+K is a no-op (footer hint is root-scoped).
       }
     };
-    const onCustom = () => {
-      if (suppressOpenEventRef.current) {
-        suppressOpenEventRef.current = false;
-        return;
-      }
-      setOpen(true);
-    };
+    const onCustom = () => setOpen(true);
     window.addEventListener("keydown", onKey);
     window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, onCustom);
     return () => {
@@ -331,7 +320,7 @@ export default function CommandPalette({
                     {recentDefs.map(renderItem)}
                   </Command.Group>
                 )}
-                {SECTION_ORDER.map((section) => {
+                {SECTION_SEQUENCE.map((section) => {
                   let defs = commands.filter(
                     (c) => c.section === section && !recentIds.has(c.id),
                   );

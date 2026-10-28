@@ -106,8 +106,8 @@ function noop(): void {
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export default function App() {
-  // Global shortcuts: Cmd/Ctrl+K → command palette, Cmd/Ctrl+, → settings
-  // (dispatches window CustomEvents; App listens for the settings one).
+  // Global shortcuts: Cmd/Ctrl+, → settings (window CustomEvent; App
+  // listens for it). The command palette owns Cmd/Ctrl+K itself.
   useKeyboardShortcuts();
   // P3.3 unified chrome: stamp the OS on <html> so the header
   // reservation CSS can key on :root[data-platform="mac"|"win"|"linux"]

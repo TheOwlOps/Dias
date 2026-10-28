@@ -4,14 +4,19 @@ import { useEffect } from "react";
  * useKeyboardShortcuts — global keyboard shortcuts for the desktop app.
  *
  * Dispatches CustomEvents on `window` (decoupled by design):
- *   - `boom:open-command-palette` on Cmd/Ctrl+K
  *   - `boom:open-settings`         on Cmd/Ctrl+,
  *   - `boom:focus-composer`        on `/` (outside editable fields)
  *
- * Consumers (command palette, App, chat views) listen for these events
- * themselves; this hook owns no UI. `Enter` is deliberately NOT hijacked
- * — the chat composer owns it. Cmd+K works even when focus is inside an
- * input/textarea/contentEditable; Cmd+, and `/` are ignored there so
+ * Cmd/Ctrl+K is deliberately NOT handled here: the command palette owns
+ * that keybinding with its own window listener (it needs the keypress
+ * itself for its Action Panel layer), and having this hook re-dispatch
+ * the same press as `boom:open-command-palette` forced the palette into
+ * a fragile echo-suppression dance. The event still exists for explicit
+ * dispatchers (e.g. a ⌘K hint chip); the palette listens for it.
+ *
+ * Consumers (App, chat views) listen for these events themselves; this
+ * hook owns no UI. `Enter` is deliberately NOT hijacked — the chat
+ * composer owns it. Cmd+, and `/` are ignored inside editable fields so
  * typing is never interrupted.
  */
 export function useKeyboardShortcuts(): void {
@@ -28,11 +33,7 @@ export function useKeyboardShortcuts(): void {
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
 
-        if (key === "k") {
-          // Always active, even from text fields.
-          e.preventDefault();
-          window.dispatchEvent(new CustomEvent("boom:open-command-palette"));
-        } else if (key === ",") {
+        if (key === ",") {
           // Ignored inside editable fields to avoid interrupting typing.
           if (inEditableField(e.target)) return;
           e.preventDefault();
