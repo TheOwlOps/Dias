@@ -1186,6 +1186,7 @@ pub fn run() {
         // Opener plugin: lets the UI open the system browser (e.g. the
         // Facebook OAuth login page for Messenger connect).
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             // Logging is initialised in every build (not just debug builds).
             // Backend lifecycle events must be visible in production: a
