@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Monitor, Pencil, X, Square } from "lucide-react";
-import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn } from "../lib/api";
+import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn } from "../lib/api";
+import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
 import { PlanCard } from "./PlanCard";
 import {
   applyLoadedPlan,
@@ -148,6 +149,20 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const inputRefText = useRef(input);
   inputRefText.current = input;
   const [sending, setSending] = useState(false);
+  // Remote-busy: a turn for the DISPLAYED session is running
+  // server-side but was not started by this view instance (sent from
+  // another session view, a channel, a cron). Discovered and tracked
+  // by the TurnRevalidator effect below; the composer treats
+  // `sending || remoteBusy` as busy so a busy conversation never
+  // presents an idle composer (and a probe send can never 429).
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const remoteBusyRef = useRef(false);
+  const setRemoteBusyBoth = useCallback((v: boolean) => {
+    remoteBusyRef.current = v;
+    setRemoteBusy(v);
+  }, []);
+  const revalidatorRef = useRef<TurnRevalidator | null>(null);
+  const busy = sending || remoteBusy;
   /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
   const [browserBotId, setBrowserBotId] = useState<string | null>(null);
   /** Grokbot access levels: "side" = pinned preview panel in the chat
@@ -362,10 +377,24 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // Load persisted chat history for the active bot (P1). Session IDs are
   // namespaced per bot (`botmsg_<bot_id>`), so this only ever loads the
   // current bot's own history.
+  // Session identity of the previous history-effect run: the
+  // switch-only resets below (error card, remote-busy) must not fire
+  // on the deferred-history re-run (historyNonce), which is the SAME
+  // session settling after a local turn.
+  const prevHistorySessionRef = useRef<string | null>(null);
+
   useEffect(() => {
     // A4-H5: a new session generation begins — any turn still in
     // flight from the previous session is now stale.
     turnGenRef.current += 1;
+    if (prevHistorySessionRef.current !== sessionIdForBot) {
+      prevHistorySessionRef.current = sessionIdForBot;
+      // Parity with GroupChatView's switch effect: a fatal error card
+      // from the previous session must not follow the user into this
+      // one (it previously survived every bot switch).
+      setError(null);
+      setRemoteBusyBoth(false);
+    }
     // The stale turn will never clear its in-flight marker (its
     // finally is generation-guarded), so clear it here; a send in
     // THIS session sets it again before any fetch can resolve.
@@ -449,6 +478,62 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionIdForBot, dispatchPlan, historyNonce]);
 
+  // Turn revalidation (remote-busy): on entry — and lightly while
+  // this view stays open — ask the server whether a turn is running
+  // for the DISPLAYED session. A running turn flips the composer
+  // into its busy presentation (disabled, stop wired to this
+  // session's cancel); while busy, persisted messages are polled so
+  // the remote reply renders in place when it lands; when the turn
+  // clears, a final refetch settles the transcript. Keyed to the
+  // displayed session only: switching stops this revalidator, and
+  // the `alive` flag makes any in-flight refetch a no-op afterwards.
+  useEffect(() => {
+    if (!sessionIdForBot) {
+      revalidatorRef.current = null;
+      return;
+    }
+    const sid = sessionIdForBot;
+    const botId = activeBotId ?? undefined;
+    let alive = true;
+    const refetchMessages = async () => {
+      const history = await getSessionMessages(sid);
+      if (!alive) return;
+      const mapped = history.map((m) => ({
+        id: `h-${m.id}`,
+        role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
+        text: m.content,
+        ts: m.created_at * 1000,
+      }));
+      setMessages((prev) => reconcilePolledMessages(prev, mapped));
+      // The remote turn's plan settles with it — refresh the card too.
+      try {
+        const plan = await getSessionPlan(sid);
+        if (alive) dispatchPlan((st) => applyLoadedPlan(st, sid, plan));
+      } catch {
+        /* no plan endpoint / no plan: the bar simply stays as-is */
+      }
+    };
+    const rv = new TurnRevalidator({
+      fetchStatus: async () =>
+        (await getTurnStatus({ session_id: sid, bot_id: botId })).running,
+      refetchMessages,
+      onBusyChange: (b) => {
+        if (alive) setRemoteBusyBoth(b);
+      },
+      isLocalTurnActive: () => activeTurnSessionRef.current === sid,
+    });
+    revalidatorRef.current = rv;
+    rv.start();
+    return () => {
+      alive = false;
+      rv.stop();
+      if (revalidatorRef.current === rv) revalidatorRef.current = null;
+    };
+    // dispatchPlan is a stable useCallback; activeBotId is read for
+    // the status query's bot key and changes only with the session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionIdForBot, activeBotId]);
+
   // Reset to the default session when switching bots.
   useEffect(() => {
     setSessionSuffix("");
@@ -487,9 +572,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // sidebar row can show its working presence + avatar motion. Clears
   // when the turn settles or the bot switches.
   useEffect(() => {
-    onTurnActive?.(sending && activeBot ? activeBot.id : null);
+    onTurnActive?.(busy && activeBot ? activeBot.id : null);
     return () => onTurnActive?.(null);
-  }, [sending, activeBot, onTurnActive]);
+  }, [busy, activeBot, onTurnActive]);
 
   // The browser panel is per-bot: switching bots closes it (its unmount
   // releases any control hold and stops that bot's screencast stream).
@@ -781,7 +866,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const send = useCallback(
     async (promptText?: string) => {
       const prompt = (promptText ?? input).trim();
-      if ((!prompt && attachments.length === 0) || sending) return;
+      if ((!prompt && attachments.length === 0) || sending || remoteBusyRef.current) return;
       const sentImages = promptText ? [] : attachments;
       setError(null);
 
@@ -1247,7 +1332,18 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           setLiveStreamId(null);
         }
         if (!stale) {
-          if (isProviderNotConfiguredError(err)) {
+          if (isAgentBusyError(err)) {
+            // The server refused this send because a turn is ALREADY
+            // running for this session (429 "agent busy"): the bot is
+            // working, not dead. The optimistic user bubble was never
+            // persisted (the turn lock is taken before the user
+            // message is stored), so it comes back out; the UI enters
+            // remote-busy mode and the revalidator polls the turn to
+            // completion, rendering its reply in place.
+            setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+            setRemoteBusyBoth(true);
+            void revalidatorRef.current?.checkNow();
+          } else if (isProviderNotConfiguredError(err)) {
             // The backend is up but no AI provider key is configured (HTTP 503
             // "agent brain not configured"). Show the gentle inline prompt
             // instead of the scary backend-unreachable error card.
@@ -1404,7 +1500,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // the team-chat header); `botMenuOpen` state is driven by switchBot only.
   void onTogglePanel;
 
-  const canSend = !sending && (input.trim().length > 0 || attachments.length > 0);
+  const canSend = !busy && (input.trim().length > 0 || attachments.length > 0);
 
   // Id of the newest assistant message — the only one that gets Regenerate.
   const lastAssistantId = useMemo(() => {
@@ -1442,7 +1538,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             name={activeBot.name}
             emoji={activeBot.avatar_emoji}
             size={32}
-            status={sending ? avatarMood : input.trim() ? "listening" : "online"}
+            status={sending ? avatarMood : remoteBusy ? "thinking" : input.trim() ? "listening" : "online"}
             followGaze
           />
         ) : (
@@ -1854,7 +1950,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           once a block-reveal segment has landed (the answer itself is
           now the progress signal — the whisper must not overlap it),
           otherwise the same "reasoning…" status appears three times at once. */}
-      {sending && !phase && liveSegCount === 0 && (
+      {busy && !phase && liveSegCount === 0 && (
         <div className="gc-sending" role="status" aria-live="polite">
           <span className="gc-dots" aria-hidden="true">
             <span />
@@ -1915,13 +2011,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               value={input}
               onChange={handleInput}
               onKeyDown={handleKeyDown}
-              placeholder={sending ? t("chat.replying") : specialtyText ?? (rotatingPh.text || t("chat.placeholder"))}
-              disabled={sending}
+              placeholder={sending ? t("chat.replying") : remoteBusy ? t("chat.agentBusy") : specialtyText ?? (rotatingPh.text || t("chat.placeholder"))}
+              disabled={busy}
               aria-label={t("chat.messageInput")}
             />
             </div>
             <ComposerVoiceButton />
-            {sending ? (
+            {busy ? (
               <button
                 type="button"
                 className="gc-send gc-stop"

@@ -32,7 +32,8 @@ import {
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
 import { BrowserViewPanel } from "./BrowserViewPanel";
-import { getBrowserStatus, cancelTurn } from "../lib/api";
+import { getBrowserStatus, cancelTurn, getTurnStatus, isAgentBusyError } from "../lib/api";
+import { TurnRevalidator } from "../lib/turnRevalidation";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
 import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
@@ -116,6 +117,24 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const { draft: input, setDraft: setInput, clearDraft } = useDraft(`group:${groupId}`);
   const [fromBotId, setFromBotId] = useState("");
   const [sending, setSending] = useState(false);
+  // Remote-busy: a turn for THIS group is running server-side but was
+  // not started by this view instance (sent, then the user switched
+  // away and back mid-flight; or started from a channel). Tracked by
+  // the TurnRevalidator effect below; the composer treats
+  // `sending || remoteBusy` as busy.
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const remoteBusyRef = useRef(false);
+  const setRemoteBusyBoth = useCallback((v: boolean) => {
+    remoteBusyRef.current = v;
+    setRemoteBusy(v);
+  }, []);
+  const revalidatorRef = useRef<TurnRevalidator | null>(null);
+  const busy = sending || remoteBusy;
+  // Mirror of `sending` for the revalidator's local-turn check.
+  const sendingRef = useRef(false);
+  useEffect(() => {
+    sendingRef.current = sending;
+  }, [sending]);
   // Image attachments for the next group message: member bots receive
   // them in their turns (backend validates + forwards), and the local
   // bubble renders them from the data URLs.
@@ -418,6 +437,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // quote, staged images, a send error or a live stream from group
     // A leaked into group B (blank transcript, cross-group sends).
     setSending(false);
+    setRemoteBusyBoth(false);
     setStreamBots([]);
     setReplyingNames([]);
     setReplyTo(null);
@@ -452,6 +472,47 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // scroll wiring above; listed deps stay as the original effect's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupId, load]);
+
+  // Turn revalidation (remote-busy): on entry — and lightly while
+  // this view stays open — ask the server whether a turn is running
+  // for THIS group. A running turn flips the composer into its busy
+  // presentation (disabled, stop wired to the group's cancel); while
+  // busy, the group detail is polled so replies persisted by the
+  // remote turn render in place when they land; when the turn
+  // clears, a final refetch settles the transcript. Keyed to the
+  // displayed group only: switching stops this revalidator, and the
+  // generation guard makes any in-flight refetch a no-op afterwards.
+  useEffect(() => {
+    const gid = groupId;
+    let alive = true;
+    const refetchMessages = async () => {
+      const genAtStart = groupGenRef.current;
+      const detail = await apiGetGroupDetail(gid);
+      if (!alive || genAtStart !== groupGenRef.current) return;
+      setGroup(detail.group);
+      setMessages((prev) =>
+        prev.length === detail.messages.length &&
+        prev.every((m, i) => m.id === detail.messages[i].id && m.text === detail.messages[i].text)
+          ? prev
+          : detail.messages,
+      );
+    };
+    const rv = new TurnRevalidator({
+      fetchStatus: async () => (await getTurnStatus({ group_id: gid })).running,
+      refetchMessages,
+      onBusyChange: (b) => {
+        if (alive) setRemoteBusyBoth(b);
+      },
+      isLocalTurnActive: () => sendingRef.current,
+    });
+    revalidatorRef.current = rv;
+    rv.start();
+    return () => {
+      alive = false;
+      rv.stop();
+      if (revalidatorRef.current === rv) revalidatorRef.current = null;
+    };
+  }, [groupId, setRemoteBusyBoth]);
 
   // Follow growth only while pinned (the machine owns the position;
   // a detached reader is never yanked — P2.1).
@@ -511,7 +572,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
   const send = useCallback(async () => {
     const text = input.trim();
-    if ((!text && attachments.length === 0) || sending) return;
+    if ((!text && attachments.length === 0) || sending || remoteBusyRef.current) return;
     const sentAttachments = attachments;
     setSendError(null);
 
@@ -820,6 +881,19 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       })();
     } catch (err) {
       if (streamRaf !== null) window.cancelAnimationFrame(streamRaf);
+      // Busy rejection (429 "agent busy"): a turn is ALREADY running
+      // for this group server-side — the group is working, not dead.
+      // The optimistic user entry was never persisted (the turn lock
+      // is taken before the incoming message is stored), so it comes
+      // back out; the view enters remote-busy mode and the
+      // revalidator polls the turn to completion, rendering its
+      // replies in place. No error card.
+      if (gen === groupGenRef.current && isAgentBusyError(err)) {
+        setMessages((prev) => prev.filter((m) => m.id !== userEntry.id));
+        setRemoteBusyBoth(true);
+        void revalidatorRef.current?.checkNow();
+        return;
+      }
       // A4-H2: a stale turn's failure must not stamp the new group.
       if (gen === groupGenRef.current) {
         setStreamBots([]);
@@ -1047,7 +1121,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     inputRef.current?.focus();
   }, []);
 
-  const canSend = !sending && (input.trim().length > 0 || attachments.length > 0);
+  const canSend = !busy && (input.trim().length > 0 || attachments.length > 0);
 
   // Who will actually receive the current draft, mirroring the backend's
   // dispatch order (send-as fan-out > @mentions > chief triage). Shown as
@@ -1133,14 +1207,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               )}
             </div>
             <div className="tc-header-status">
-              <span className={`tc-online-dot${sending || streamBots.length > 0 ? " is-live" : ""}`} aria-hidden="true" />
+              <span className={`tc-online-dot${busy || streamBots.length > 0 ? " is-live" : ""}`} aria-hidden="true" />
               <span>
                 {t("group.teamWorkspace")} ·{" "}
                 {t(members.length === 1 ? "group.memberCountOne" : "group.memberCount", {
                   count: members.length,
                 })}
               </span>
-              {(sending || streamBots.length > 0) && (
+              {(busy || streamBots.length > 0) && (
                 <span className="group-live-label">
                   {t("group.workingCount", {
                     count: streamBots.length || replyingNames.length,
@@ -1151,9 +1225,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           </div>
         </div>
         <div className="group-command-actions">
-          <span className={`group-mission-pill${sending || streamBots.length > 0 ? " is-live" : ""}`}>
+          <span className={`group-mission-pill${busy || streamBots.length > 0 ? " is-live" : ""}`}>
             <Activity size={13} aria-hidden="true" />
-            {sending || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}
+            {busy || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}
           </span>
           <button data-tauri-drag-region="false"
             type="button"
@@ -1624,7 +1698,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
       {/* Aggregation line (P2.4): with ≥3 bots working past 10s, a
           single group-level line beats N per-bot status whispers. */}
-      {sending &&
+      {busy &&
         streamBots.length >= 3 &&
         streamBots.some((b) => !b.done) &&
         groupTurnNow - groupTurnStartRef.current > 10000 && (
@@ -1740,8 +1814,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             onChange={handleInput}
             onSelect={handleSelect}
             onKeyDown={handleKeyDown}
-            placeholder={sending ? t("group.composerSending") : rotatingPh.text || t("group.messageToGroup", { name: group?.name ?? t("group.groupWord") })}
-            disabled={sending}
+            placeholder={busy ? t("group.composerSending") : rotatingPh.text || t("group.messageToGroup", { name: group?.name ?? t("group.groupWord") })}
+            disabled={busy}
             aria-label={t("group.messageInput")}
             role="combobox"
             aria-expanded={activeMention !== undefined}
@@ -1765,7 +1839,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             />
           )}
         </div>
-        {sending ? (
+        {busy ? (
           <button
             type="button"
             className="tc-send tc-stop"
@@ -1818,10 +1892,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               </button>
             </div>
 
-            <div className={`group-mission-card${sending || streamBots.length > 0 ? " is-live" : ""}`}>
+            <div className={`group-mission-card${busy || streamBots.length > 0 ? " is-live" : ""}`}>
               <div className="group-mission-card-top">
                 <span className="group-live-orb" aria-hidden="true" />
-                <span>{sending || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}</span>
+                <span>{busy || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}</span>
                 <Activity size={15} aria-hidden="true" />
               </div>
               {chief && (
