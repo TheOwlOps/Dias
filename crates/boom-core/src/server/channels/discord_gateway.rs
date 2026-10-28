@@ -953,10 +953,6 @@ fn user_id_of(raw: &str) -> Option<UserId> {
     parse_id(raw, UserId::new)
 }
 
-fn guild_id_of(raw: &str) -> Option<GuildId> {
-    parse_id(raw, GuildId::new)
-}
-
 /// The channel a REST action addresses: the thread id when the
 /// address carries one (a thread id IS a channel id), else the
 /// conversation id (a guild channel id, or the DM channel id).
