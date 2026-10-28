@@ -331,6 +331,213 @@ fn segment_plain_text(segment: &MessageSegment) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// §5 consumption (P7): text chunking + segment degradation (pure)
+// ---------------------------------------------------------------------------
+
+/// Split `text` into chunks of at most `max_chars` **chars**
+/// (never bytes — a chunk boundary never splits a UTF-8 char).
+///
+/// Rules:
+/// - Empty input yields no chunks; `max_chars == 0` is degenerate
+///   and yields the whole text as a single chunk (callers pass a
+///   declared `max_text_len`, always ≥ 1 in practice) rather than
+///   looping forever.
+/// - Within each window of `max_chars` chars, the split prefers
+///   the LAST whitespace/newline boundary in the window: the chunk
+///   is the text before that boundary (trailing whitespace
+///   trimmed), and the boundary whitespace itself is consumed —
+///   it appears in no chunk. A boundary at the very start of the
+///   window does not count (it would produce an empty chunk).
+/// - When the window contains no usable boundary, the split is
+///   hard at exactly `max_chars` chars.
+/// - Chunk order is input order, and joining the chunks with a
+///   single space reconstructs the input modulo the consumed
+///   boundary whitespace.
+pub fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if max_chars == 0 {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while rest.chars().count() > max_chars {
+        if !chunks.is_empty() {
+            // A previous hard split can land immediately before a
+            // whitespace char; that whitespace is a boundary and
+            // is consumed like any other (never a chunk's leading
+            // char, never an empty chunk).
+            rest = rest.trim_start();
+            if rest.chars().count() <= max_chars {
+                break;
+            }
+        }
+        // Byte offset just past the `max_chars`-th char of `rest`.
+        let window_end = rest
+            .char_indices()
+            .nth(max_chars)
+            .map(|(byte, _)| byte)
+            .unwrap_or(rest.len());
+        let window = &rest[..window_end];
+        // Last whitespace byte offset inside the window, if it is
+        // usable (not at offset 0 and the text before it is not
+        // all whitespace).
+        let boundary = window
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map(|(byte, _)| byte)
+            .filter(|byte| *byte > 0 && !window[..*byte].trim().is_empty());
+        match boundary {
+            Some(byte) => {
+                let piece = window[..byte].trim_end();
+                chunks.push(piece.to_string());
+                // Consume the boundary whitespace run entirely.
+                rest = rest[byte..].trim_start();
+            }
+            None => {
+                chunks.push(window.to_string());
+                rest = &rest[window_end..];
+            }
+        }
+        if rest.is_empty() {
+            break;
+        }
+    }
+    if !rest.is_empty() {
+        chunks.push(rest.to_string());
+    }
+    chunks
+}
+
+/// The wire name of a segment's kind (e.g. `"voice"`), used in
+/// [`Degradation`] records.
+pub fn segment_kind_name(segment: &MessageSegment) -> &'static str {
+    match segment {
+        MessageSegment::Text { .. } => "text",
+        MessageSegment::Mention { .. } => "mention",
+        MessageSegment::Reply { .. } => "reply",
+        MessageSegment::Image { .. } => "image",
+        MessageSegment::Voice { .. } => "voice",
+        MessageSegment::Video { .. } => "video",
+        MessageSegment::File { .. } => "file",
+        MessageSegment::Sticker { .. } => "sticker",
+        MessageSegment::Location { .. } => "location",
+        MessageSegment::Contact { .. } => "contact",
+        MessageSegment::Link { .. } => "link",
+        MessageSegment::Face { .. } => "face",
+        MessageSegment::Poke { .. } => "poke",
+        MessageSegment::Forward { .. } => "forward",
+    }
+}
+
+fn segment_support(segment: &MessageSegment, caps: &ChannelCapabilities) -> Support {
+    let s = &caps.segments;
+    match segment {
+        MessageSegment::Text { .. } => s.text,
+        MessageSegment::Mention { .. } => s.mention,
+        MessageSegment::Reply { .. } => s.reply,
+        MessageSegment::Image { .. } => s.image,
+        MessageSegment::Voice { .. } => s.voice,
+        MessageSegment::Video { .. } => s.video,
+        MessageSegment::File { .. } => s.file,
+        MessageSegment::Sticker { .. } => s.sticker,
+        MessageSegment::Location { .. } => s.location,
+        MessageSegment::Contact { .. } => s.contact,
+        MessageSegment::Link { .. } => s.link,
+        MessageSegment::Face { .. } => s.face,
+        MessageSegment::Poke { .. } => s.poke,
+        MessageSegment::Forward { .. } => s.forward,
+    }
+}
+
+/// One segment transformation performed by [`degrade_content`]:
+/// which segment kind was replaced, what it became, and a compact
+/// `"from→to"` detail string (e.g. `"voice→file"`,
+/// `"sticker→text"`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Degradation {
+    /// Segment kind that was transformed (see
+    /// [`segment_kind_name`]).
+    pub segment: String,
+    /// What it was transformed into: `"file"` or `"text"`.
+    pub transformed_to: String,
+    /// Compact summary: `"<segment>→<transformed_to>"`.
+    pub detail: String,
+}
+
+impl Degradation {
+    fn new(segment: &MessageSegment, transformed_to: &str) -> Self {
+        let kind = segment_kind_name(segment).to_string();
+        Self {
+            detail: format!("{kind}→{transformed_to}"),
+            segment: kind,
+            transformed_to: transformed_to.to_string(),
+        }
+    }
+}
+
+/// Degrade `content` for a channel declaring `caps` (design §3.1
+/// rule 5 / §5, P7): ONLY segments whose declared support is
+/// [`Support::Unsupported`] are transformed — `Native` and
+/// `Degraded` segments pass through untouched (`Degraded`
+/// conversion happens at the adapter/bridge edge, not here).
+///
+/// Mapping for an `Unsupported` segment:
+/// - `Voice` / `Video` / `Image` → `File { media }` (the media
+///   payload preserved verbatim) when `caps.segments.file` is
+///   `Native` or `Degraded`; otherwise → `Text` of the segment's
+///   plain-text rendering (e.g. `[voice 3s]`).
+/// - Every other segment type → `Text` of its plain-text
+///   rendering (a `Reply` becomes its `> quote` line; body
+///   segments are separate and unaffected).
+/// - `Text` always passes through unchanged, whatever its
+///   declared support.
+///
+/// Nothing is dropped: every input segment yields exactly one
+/// output segment, and every replacement is recorded, in segment
+/// order, in the returned [`Degradation`] list.
+pub fn degrade_content(
+    content: &MessageContent,
+    caps: &ChannelCapabilities,
+) -> (MessageContent, Vec<Degradation>) {
+    let mut out: Vec<MessageSegment> = Vec::with_capacity(content.0.len());
+    let mut degradations: Vec<Degradation> = Vec::new();
+    for segment in &content.0 {
+        // Text always passes through unchanged.
+        if matches!(segment, MessageSegment::Text { .. }) {
+            out.push(segment.clone());
+            continue;
+        }
+        if segment_support(segment, caps) != Unsupported {
+            out.push(segment.clone());
+            continue;
+        }
+        let file_ok = matches!(caps.segments.file, Native | Degraded);
+        let media = match segment {
+            MessageSegment::Voice { media, .. }
+            | MessageSegment::Video { media, .. }
+            | MessageSegment::Image { media, .. } => Some(media),
+            _ => None,
+        };
+        match media {
+            Some(media) if file_ok => {
+                degradations.push(Degradation::new(segment, "file"));
+                out.push(MessageSegment::File { media: media.clone() });
+            }
+            _ => {
+                degradations.push(Degradation::new(segment, "text"));
+                out.push(MessageSegment::Text {
+                    text: segment_plain_text(segment),
+                });
+            }
+        }
+    }
+    (MessageContent(out), degradations)
+}
+
 /// One normalized channel message (design §4.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelMessage {
@@ -981,7 +1188,13 @@ fn discord_capabilities() -> ChannelCapabilities {
     caps.delete_for_everyone = Native; // own messages only
     caps.reactions = ReactionSupport::Any;
     caps.typing = true;
-    caps.presence = true; // gateway presence
+    // Presence is `false` here even though the Discord gateway
+    // platform exposes presence: the v1 gateway adapter emits no
+    // Presence envelopes and no consumer exists, so this row
+    // records what the adapter actually delivers, not what the
+    // platform could do. (P7 truth-in-labeling correction; the
+    // model has no platform-vs-adapter distinction.)
+    caps.presence = false;
     caps.history_backfill = Native; // REST history per channel
     caps
 }
@@ -2361,6 +2574,10 @@ mod tests {
         let discord = builtin_capabilities("discord").unwrap();
         assert_eq!(discord.max_text_len, Some(2000));
         assert_eq!(discord.reactions, ReactionSupport::Any);
+        // P7: presence records what the v1 adapter delivers (no
+        // Presence envelopes, no consumer) — false, not the
+        // platform's theoretical support.
+        assert!(!discord.presence);
 
         let slack = builtin_capabilities("slack").unwrap();
         assert_eq!(slack.max_text_len, Some(4000));
@@ -2404,6 +2621,234 @@ mod tests {
 
         let fb = builtin_capabilities("facebook-personal").unwrap();
         assert_eq!(fb.reactions, ReactionSupport::Any);
+    }
+
+    // -- Chunking + degradation (P7, §5 consumption) ---------------------------
+
+    #[test]
+    fn chunk_text_exact_boundary_and_one_over() {
+        assert_eq!(chunk_text("hello", 5), vec!["hello"]);
+        assert_eq!(chunk_text("hello!", 5), vec!["hello", "!"]);
+        assert_eq!(chunk_text("", 5), Vec::<String>::new());
+        assert_eq!(chunk_text("hi", 10), vec!["hi"]);
+        // Degenerate cap never loops and never loses the text.
+        assert_eq!(chunk_text("abc", 0), vec!["abc"]);
+    }
+
+    #[test]
+    fn chunk_text_counts_chars_not_bytes_and_never_splits_a_char() {
+        // Vietnamese diacritics: each vowel+tone is ONE char but
+        // multiple bytes.
+        let text = "tiếng việt đẹp"; // 14 chars
+        let chunks = chunk_text(text, 6);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 6), "{chunks:?}");
+        assert_eq!(chunks.join(" "), text);
+        // Emoji (4-byte, some ZWJ sequences) and CJK (3-byte):
+        // hard splits land on char boundaries exactly.
+        let emoji = "😀😃😄😁😆"; // 5 chars
+        assert_eq!(chunk_text(emoji, 2), vec!["😀😃", "😄😁", "😆"]);
+        let cjk = "你好世界朋友"; // 6 chars
+        assert_eq!(chunk_text(cjk, 4), vec!["你好世界", "朋友"]);
+        // Mixed multibyte with a whitespace boundary.
+        let mixed = "xin chào 😀 bạn";
+        let chunks = chunk_text(mixed, 8);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 8), "{chunks:?}");
+        assert_eq!(chunks.join(" "), mixed);
+    }
+
+    #[test]
+    fn chunk_text_prefers_last_whitespace_boundary_and_consumes_it() {
+        // Window "hello world" (11): last boundary is after
+        // "hello", so the first chunk is "hello" — NOT the full
+        // window — and the space is consumed (no chunk carries it).
+        assert_eq!(
+            chunk_text("hello world foo bar", 11),
+            vec!["hello", "world foo", "bar"]
+        );
+        // Newlines are boundaries too.
+        assert_eq!(
+            chunk_text("line one\nline two\nline three", 12),
+            vec!["line one", "line two", "line three"]
+        );
+        // No chunk is ever empty or whitespace-padded at a split.
+        for chunk in chunk_text("aa  bb cc dd ee", 5) {
+            assert!(!chunk.is_empty());
+            assert_eq!(chunk, chunk.trim());
+        }
+    }
+
+    #[test]
+    fn chunk_text_hard_splits_without_boundary_and_preserves_order() {
+        let text = "abcdefghijklmnopqrstuvwxyz";
+        let chunks = chunk_text(text, 10);
+        assert_eq!(chunks, vec!["abcdefghij", "klmnopqrst", "uvwxyz"]);
+        // Hard splits lose nothing: plain concatenation is exact.
+        assert_eq!(chunks.concat(), text);
+        // A single very long word among words still hard-splits.
+        let chunks = chunk_text("go abcdefghijklmnop end", 8);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 8), "{chunks:?}");
+        assert!(chunks[0] == "go");
+    }
+
+    #[test]
+    fn chunk_text_reconstruction_modulo_boundary_whitespace() {
+        let text = "the quick brown fox jumps over the lazy dog again";
+        let chunks = chunk_text(text, 10);
+        assert!(chunks.len() > 2);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 10));
+        assert_eq!(chunks.join(" "), text);
+    }
+
+    fn caps_with(segments: SegmentSupport) -> ChannelCapabilities {
+        let mut caps = base_caps();
+        caps.segments = segments;
+        caps
+    }
+
+    fn sample_media() -> MediaRef {
+        let mut m = MediaRef::url("https://x/media.bin".to_string());
+        m.name = Some("media.bin".to_string());
+        m
+    }
+
+    fn one_of_each_segment() -> Vec<MessageSegment> {
+        vec![
+            MessageSegment::Text { text: "body".to_string() },
+            MessageSegment::Mention { user_id: "u-2".to_string(), display_name: Some("Bob".to_string()) },
+            MessageSegment::Reply {
+                message_id: "m-0".to_string(),
+                quote: Some(Box::new(MessageContent::text("quoted words"))),
+            },
+            MessageSegment::Image { media: sample_media(), caption: Some("a cat".to_string()) },
+            MessageSegment::Voice { media: sample_media(), duration_ms: Some(3000) },
+            MessageSegment::Video { media: sample_media(), duration_ms: Some(9000), thumb: None },
+            MessageSegment::File { media: sample_media() },
+            MessageSegment::Sticker { media: None, native_id: Some("st-1".to_string()), keyword: Some("wave".to_string()) },
+            MessageSegment::Location { lat: 1.5, lon: 2.5, label: Some("Home".to_string()) },
+            MessageSegment::Contact { user_id: "u-9".to_string(), display_name: "Carol".to_string() },
+            MessageSegment::Link { url: "https://example.com".to_string(), title: None, media: None },
+            MessageSegment::Face { face_id: "f-1".to_string(), name: Some("smile".to_string()) },
+            MessageSegment::Poke { user_id: Some("u-2".to_string()) },
+            MessageSegment::Forward { messages: vec![], origin: None },
+        ]
+    }
+
+    #[test]
+    fn degrade_all_unsupported_matrix_to_text_when_file_unsupported() {
+        // Everything Unsupported (base_caps), file included: every
+        // non-text segment becomes its plain-text rendering, in
+        // order, and every replacement is recorded.
+        let caps = caps_with(SegmentSupport::all(Unsupported));
+        let content = MessageContent(one_of_each_segment());
+        let expected_plain = content.plain_text();
+        let (out, degradations) = degrade_content(&content, &caps);
+        assert_eq!(out.0.len(), content.0.len(), "nothing is dropped");
+        // Text passes through; everything else is now Text.
+        assert!(out.0.iter().all(|s| matches!(s, MessageSegment::Text { .. })));
+        assert_eq!(degradations.len(), content.0.len() - 1);
+        let details: Vec<&str> = degradations.iter().map(|d| d.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            vec![
+                "mention→text", "reply→text", "image→text", "voice→text",
+                "video→text", "file→text", "sticker→text", "location→text",
+                "contact→text", "link→text", "face→text", "poke→text",
+                "forward→text",
+            ]
+        );
+        // Information survives: the degraded plain text equals the
+        // original derived plain text (reply keeps its quote line).
+        assert_eq!(out.plain_text(), expected_plain);
+        assert!(out.plain_text().contains("> quoted words"));
+    }
+
+    #[test]
+    fn degrade_voice_video_image_to_file_when_file_supported() {
+        for file_support in [Native, Degraded] {
+            let mut segments = SegmentSupport::all(Unsupported);
+            segments.file = file_support;
+            let caps = caps_with(segments);
+            let content = MessageContent(vec![
+                MessageSegment::Voice { media: sample_media(), duration_ms: Some(3000) },
+                MessageSegment::Video { media: sample_media(), duration_ms: None, thumb: None },
+                MessageSegment::Image { media: sample_media(), caption: None },
+                MessageSegment::Sticker { media: None, native_id: None, keyword: Some("wave".to_string()) },
+            ]);
+            let (out, degradations) = degrade_content(&content, &caps);
+            assert!(matches!(out.0[0], MessageSegment::File { .. }), "{file_support:?}");
+            assert!(matches!(out.0[1], MessageSegment::File { .. }), "{file_support:?}");
+            assert!(matches!(out.0[2], MessageSegment::File { .. }), "{file_support:?}");
+            // The media payload survives the conversion verbatim.
+            match &out.0[0] {
+                MessageSegment::File { media } => {
+                    assert_eq!(media.name.as_deref(), Some("media.bin"));
+                }
+                _ => unreachable!(),
+            }
+            // Sticker has no file conversion: it degrades to text.
+            assert!(matches!(out.0[3], MessageSegment::Text { .. }));
+            let details: Vec<&str> = degradations.iter().map(|d| d.detail.as_str()).collect();
+            assert_eq!(
+                details,
+                vec!["voice→file", "video→file", "image→file", "sticker→text"]
+            );
+        }
+    }
+
+    #[test]
+    fn degrade_voice_to_text_note_when_file_unsupported() {
+        let caps = caps_with(SegmentSupport::all(Unsupported));
+        let content = MessageContent(vec![MessageSegment::Voice {
+            media: sample_media(),
+            duration_ms: Some(5500),
+        }]);
+        let (out, degradations) = degrade_content(&content, &caps);
+        assert_eq!(out.plain_text(), "[voice 5s]");
+        assert_eq!(degradations.len(), 1);
+        assert_eq!(degradations[0].segment, "voice");
+        assert_eq!(degradations[0].transformed_to, "text");
+        assert_eq!(degradations[0].detail, "voice→text");
+    }
+
+    #[test]
+    fn degrade_native_and_degraded_segments_pass_through_untouched() {
+        for support in [Native, Degraded] {
+            let caps = caps_with(SegmentSupport::all(support));
+            let content = MessageContent(one_of_each_segment());
+            let (out, degradations) = degrade_content(&content, &caps);
+            assert_eq!(out, content, "{support:?} must not transform anything");
+            assert!(degradations.is_empty());
+        }
+        // Mixed: only the Unsupported kinds transform.
+        let mut segments = SegmentSupport::all(Native);
+        segments.sticker = Unsupported;
+        segments.voice = Unsupported;
+        segments.file = Unsupported;
+        let caps = caps_with(segments);
+        let content = MessageContent(vec![
+            MessageSegment::Text { text: "keep".to_string() },
+            MessageSegment::Voice { media: sample_media(), duration_ms: None },
+            MessageSegment::Sticker { media: None, native_id: None, keyword: Some("wave".to_string()) },
+            MessageSegment::Image { media: sample_media(), caption: None },
+        ]);
+        let (out, degradations) = degrade_content(&content, &caps);
+        assert_eq!(out.0.len(), 4);
+        assert!(matches!(out.0[0], MessageSegment::Text { ref text } if text == "keep"));
+        assert!(matches!(out.0[1], MessageSegment::Text { .. })); // voice→text (file unsupported)
+        assert!(matches!(out.0[2], MessageSegment::Text { .. })); // sticker→text
+        assert!(matches!(out.0[3], MessageSegment::Image { .. })); // native: untouched
+        assert_eq!(degradations.len(), 2);
+    }
+
+    #[test]
+    fn degrade_text_passes_even_when_text_declared_unsupported() {
+        // Text is the universal fallback rendering; it is never
+        // itself degraded away.
+        let caps = caps_with(SegmentSupport::all(Unsupported));
+        let content = MessageContent::text("plain words");
+        let (out, degradations) = degrade_content(&content, &caps);
+        assert_eq!(out, content);
+        assert!(degradations.is_empty());
     }
 
     // -- Manifest (§8) ----------------------------------------------------------
