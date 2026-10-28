@@ -40,7 +40,6 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import type { ServerResponse } from "http";
-import pkg from "../package.json";
 import { appStatePath, bbpEndpointPath, bbpPort } from "./config";
 import {
   callApi,
@@ -55,7 +54,14 @@ import { TOOLS } from "./tools";
 import type { ToolDef } from "./tools";
 import type { FbOutgoingMessage } from "./types/ws3-fca-augment";
 
-export const BRIDGE_VERSION = pkg.version;
+/**
+ * BBP surface version — the manifest version shared by every BBP
+ * bridge (bridge.json + the core's builtin manifest both declare
+ * "0.1.0" for the v1 surface). This is deliberately NOT the bridge
+ * package version (0.2.0), which the MCP serverInfo keeps reporting
+ * unchanged.
+ */
+export const BRIDGE_VERSION = "0.1.0";
 export const CHANNEL_ID = "facebook-personal";
 export const ACCOUNT_ID = "default";
 const RING_CAP = 500;
@@ -119,17 +125,17 @@ export const CAPABILITIES_HASH = crypto
 export const BBP_ACTIONS = [
   "message.send",
   "message.edit",
+  "message.delete",
   "message.react",
   "message.unreact",
-  "message.delete",
   "typing.start",
   "typing.stop",
   "conversation.get",
   "conversation.members",
   "user.get",
   "history.list",
-  "account.status",
   "account.logout",
+  "account.status",
 ];
 
 /** BBP event kinds this bridge actually emits (bridge.json). */
@@ -294,6 +300,44 @@ export class BbpSurface {
     setBbpStatusTap((state) => this.ingestStatus(state));
   }
 
+  #loginAttempt: Promise<void> | null = null;
+  #loginFailed = false;
+
+  /**
+   * Background login attempt, kicked once at BBP boot when a saved
+   * appState exists. This reuses the existing lazy-login machinery
+   * (ensureApi, with the existing login options — autoMarkRead /
+   * autoMarkDelivery stay false, so connecting never marks the
+   * owner's inbox read); it exists because the core supervisor
+   * adopts this bridge only once hello reports login_state
+   * "connected" (the P5 connected-login gate), and a purely lazy
+   * hello could never get there before the first MCP tool call.
+   * With NO appState it does nothing at all: events yield nothing
+   * and actions fail cleanly with 5001 — no retry loop, no spam
+   * (a failure is remembered, not retried, until an action or a
+   * fresh boot tries again).
+   */
+  kickLogin(): void {
+    if (this.#loginAttempt || selfUserId()) return;
+    let exists = false;
+    try {
+      exists = fs.existsSync(appStatePath());
+    } catch {
+      exists = false;
+    }
+    if (!exists) return;
+    this.#loginFailed = false;
+    this.#loginAttempt = (async () => {
+      try {
+        await ensureApi();
+      } catch {
+        this.#loginFailed = true;
+      } finally {
+        this.#loginAttempt = null;
+      }
+    })();
+  }
+
   /** Resolves when every queued ingest has been mapped + emitted.
    *  Tests (and graceful shutdown) use this; the live path is
    *  fire-and-forget through the tap. */
@@ -304,20 +348,24 @@ export class BbpSurface {
   // -- hello (§3.7: no account PII by construction) -------------------
 
   /**
-   * Login state WITHOUT forcing a login attempt (hello must stay
-   * cheap and quiet when logged out): a live session id means
-   * connected; a saved appState that has not been used yet means
-   * starting (lazy login semantics — the first action performs
-   * it); no appState means logged_out.
+   * Login state for hello, derived from the session singleton
+   * WITHOUT hello itself forcing a login: a live session id means
+   * connected; a saved appState with a boot login attempt in
+   * flight (or not yet kicked) means starting; no appState — or a
+   * remembered failed attempt — means logged_out.
    */
   loginState(): string {
     if (selfUserId()) return "connected";
+    let exists = false;
     try {
-      if (fs.existsSync(appStatePath())) return "starting";
+      exists = fs.existsSync(appStatePath());
     } catch {
-      /* fall through to logged_out */
+      exists = false;
     }
-    return "logged_out";
+    if (!exists) return "logged_out";
+    if (this.#loginAttempt) return "starting";
+    if (this.#loginFailed) return "logged_out";
+    return "starting";
   }
 
   hello(): Envelope {
@@ -966,10 +1014,12 @@ export class BbpSurface {
             if (uid) {
               state = "connected";
               account = { platform_user_id: uid };
+              this.#loginFailed = false;
             }
           } catch {
             state = "logged_out";
             account = null;
+            this.#loginFailed = true;
           }
         } else if (selfUserId()) {
           state = "connected";
@@ -1353,6 +1403,11 @@ export async function startBbpServer(
     );
   }
   console.error(`fb-personal: BBP v1 listening on http://127.0.0.1:${actualPort}`);
+
+  // Establish the session in the background when a saved appState
+  // exists, so hello can report "connected" for the supervisor's
+  // adoption gate (see BbpSurface.kickLogin). No appState -> no-op.
+  bbp.kickLogin();
 
   return {
     server,

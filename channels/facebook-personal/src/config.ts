@@ -54,12 +54,15 @@ export function bbpEndpointPath(): string {
 }
 
 /**
- * Port for the BBP HTTP listener. The next sequential bridge port
- * after Zalo Personal (17890) and WhatsApp Personal (17891):
- * 17892. Overridable with $BOOM_FACEBOOK_BRIDGE_PORT (the
- * BOOM_<CHANNEL>_BRIDGE_PORT convention of the other bridges;
- * $FB_BBP_PORT is accepted as a bridge-local alias). Port 0 is a
- * valid override and means "ephemeral" (tests).
+ * Port for the BBP HTTP listener. Per design §10.3 (and the core's
+ * builtin_facebook_personal manifest, whose transport.default_port
+ * is None), this bridge binds an EPHEMERAL loopback port (0): the
+ * MCP server owns the process and there is no fixed BBP port to
+ * squat — the bound port is announced through bbp-endpoint.json
+ * instead. An explicit port can still be pinned with
+ * $BOOM_FACEBOOK_BRIDGE_PORT (the BOOM_<CHANNEL>_BRIDGE_PORT
+ * convention of the other bridges; $FB_BBP_PORT is accepted as a
+ * bridge-local alias), mainly for tests and debugging.
  */
 export function bbpPort(): number {
   const raw =
@@ -68,7 +71,7 @@ export function bbpPort(): number {
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 0 && n <= 65535) return Math.floor(n);
   }
-  return 17892;
+  return 0;
 }
 
 export function proxyFromEnv(): string | undefined {

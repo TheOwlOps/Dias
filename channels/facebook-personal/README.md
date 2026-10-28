@@ -81,6 +81,33 @@ appState back to that file (Meta rotates cookies; the rotated set is
 no longer lost on restart), and the inbound-event inbox persists
 next to it as `inbox.json`.
 
+## BBP v1 surface (additive)
+
+Beside the MCP stdio server, the same process serves the BBP v1
+channel protocol (`bridge.json`, `src/bbp.ts`) — the surface Boom's
+core consumes to treat Facebook Personal as a real channel. It
+shares the MCP server's session singleton (one login, one MQTT
+listener) and never writes to stdout (the MCP transport).
+
+* Binds an **ephemeral** 127.0.0.1 port (§10.3; pin one with
+  `BOOM_FACEBOOK_BRIDGE_PORT` if needed) and announces
+  `{port, instance_id, token}` in `bbp-endpoint.json` (mode 0600)
+  next to the session files at boot.
+* `GET /bbp/v1/hello` (unauthenticated, no account PII),
+  `GET /bbp/v1/events` (SSE) + `GET /bbp/v1/events/drain?after=<cursor>`,
+  `POST /bbp/v1/actions` — every other route is token-gated
+  (`X-Bridge-Token`, 401 before routing).
+* Events come from an **independent ring buffer + cursor** fed by
+  the same ingest fan-out as the MCP inbox: BBP draining never
+  touches the inbox, and `fb_poll_messages` never advances the BBP
+  cursor.
+* When a saved appState exists, the surface establishes the session
+  in the background at boot (same login options — connecting never
+  marks the inbox read) so hello can report `connected`. With no
+  appState, events yield nothing and actions fail with retcode
+  5001 (`not_logged_in`). Disable the surface with
+  `FB_BBP_DISABLED=1`.
+
 ## Tools
 
 | Tool | What it does |
