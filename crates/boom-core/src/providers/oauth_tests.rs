@@ -8,8 +8,9 @@
 //! claude-oauth, codex-oauth) could never chat after the first hour.
 
 use super::oauth::{
-    access_token, apply_refresh_response, decode_jwt_payload, identity_from_token_response,
-    refresh_token, should_clear_on_refresh_failure, tokens_from_json, OAuthConfig, OAuthTokens,
+    access_token, apply_refresh_response, decode_jwt_payload, exchange_code,
+    identity_from_token_response, refresh_token, should_clear_on_refresh_failure, tokens_from_json,
+    OAuthConfig, OAuthTokens, Pkce,
 };
 use serde_json::{json, Value};
 
@@ -390,6 +391,182 @@ async fn spawn_token_server(
         }
     });
     (format!("http://{addr}/token"), count, task)
+}
+
+/// One request captured by [`spawn_capture_server`].
+#[derive(Debug, Clone)]
+struct CapturedRequest {
+    content_type: String,
+    body: String,
+}
+
+/// Spawn a token endpoint that records each request's Content-Type
+/// and raw body, then always answers with a successful token JSON.
+/// Returns (url, captured requests, server task).
+async fn spawn_capture_server() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured_task = captured.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = captured_task.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let (header_end, content_length, content_type) = loop {
+                    let Ok(n) = socket.read(&mut tmp).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        let mut len = 0usize;
+                        let mut ctype = String::new();
+                        for l in head.lines() {
+                            if let Some((k, v)) = l.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    len = v.trim().parse::<usize>().unwrap_or(0);
+                                } else if k.trim().eq_ignore_ascii_case("content-type") {
+                                    ctype = v.trim().to_string();
+                                }
+                            }
+                        }
+                        break (pos + 4, len, ctype);
+                    }
+                };
+                while buf.len() < header_end + content_length {
+                    let Ok(n) = socket.read(&mut tmp).await else { return };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body = String::from_utf8_lossy(
+                    &buf[header_end..(header_end + content_length).min(buf.len())],
+                )
+                .to_string();
+                captured.lock().unwrap().push(CapturedRequest {
+                    content_type,
+                    body,
+                });
+                let payload = json!({
+                    "access_token": "exchanged-access",
+                    "refresh_token": "exchanged-refresh",
+                    "expires_in": 3600
+                });
+                let body_str = payload.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                    body_str.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}/token"), captured, task)
+}
+
+#[tokio::test]
+async fn claude_exchange_sends_state_in_json_body_with_all_prior_fields() {
+    let (url, captured, server) = spawn_capture_server().await;
+    let mut cfg = test_cfg("claude-oauth", leaked_url(url));
+    cfg.pkce = true;
+    let pkce = Pkce {
+        verifier: "test-verifier".to_string(),
+        challenge: String::new(),
+    };
+    let tokens = exchange_code(
+        &cfg,
+        "auth-code-1",
+        "http://localhost:18080/api/oauth/claude-oauth/callback",
+        Some(&pkce),
+        "validated-state-123",
+    )
+    .await
+    .expect("claude exchange must succeed");
+    assert_eq!(tokens.access_token, "exchanged-access");
+    assert_eq!(tokens.refresh_token, "exchanged-refresh");
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    let req = &reqs[0];
+    assert!(
+        req.content_type.contains("application/json"),
+        "claude exchange must be JSON, got: {}",
+        req.content_type
+    );
+    let body: Value = serde_json::from_str(&req.body).expect("JSON body");
+    assert_eq!(body["state"], "validated-state-123");
+    // All previously-sent fields unchanged.
+    assert_eq!(body["grant_type"], "authorization_code");
+    assert_eq!(body["client_id"], "test-client");
+    assert_eq!(body["code"], "auth-code-1");
+    assert_eq!(
+        body["redirect_uri"],
+        "http://localhost:18080/api/oauth/claude-oauth/callback"
+    );
+    assert_eq!(body["code_verifier"], "test-verifier");
+    server.abort();
+}
+
+#[tokio::test]
+async fn codex_exchange_form_body_has_no_state_field() {
+    let (url, captured, server) = spawn_capture_server().await;
+    let mut cfg = test_cfg("codex-oauth", leaked_url(url));
+    cfg.pkce = true;
+    let pkce = Pkce {
+        verifier: "test-verifier".to_string(),
+        challenge: String::new(),
+    };
+    let tokens = exchange_code(
+        &cfg,
+        "auth-code-2",
+        "http://127.0.0.1:1455/auth/callback",
+        Some(&pkce),
+        "validated-state-456",
+    )
+    .await
+    .expect("codex exchange must succeed");
+    assert_eq!(tokens.access_token, "exchanged-access");
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    let req = &reqs[0];
+    assert!(
+        req.content_type
+            .contains("application/x-www-form-urlencoded"),
+        "codex exchange must stay form-encoded, got: {}",
+        req.content_type
+    );
+    assert_eq!(
+        form_field(&req.body, "state"),
+        None,
+        "form exchange must not carry state: {}",
+        req.body
+    );
+    assert_eq!(
+        form_field(&req.body, "grant_type").as_deref(),
+        Some("authorization_code")
+    );
+    assert_eq!(
+        form_field(&req.body, "client_id").as_deref(),
+        Some("test-client")
+    );
+    assert_eq!(form_field(&req.body, "code").as_deref(), Some("auth-code-2"));
+    assert_eq!(
+        form_field(&req.body, "code_verifier").as_deref(),
+        Some("test-verifier")
+    );
+    server.abort();
 }
 
 /// Rotating handler: only the CURRENT refresh token succeeds, and a

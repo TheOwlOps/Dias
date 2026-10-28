@@ -159,6 +159,7 @@ pub async fn callback(
         &code,
         &redirect_uri_for(&provider_id, cfg, app_state.api_port),
         pkce.as_ref(),
+        &state,
     ).await {
         Ok(tokens) => {
             let _ = tokens.save(&provider_id);
@@ -378,7 +379,7 @@ async fn run_fixed_callback_listener(cfg: &'static OAuthConfig, std_listener: st
                 .unwrap_or_else(|| "missing code".to_string());
             callback_failure_page(&err)
         } else {
-            match oauth::exchange_code(cfg, &code, cfg.fixed_redirect_uri.unwrap(), Some(&pkce)).await {
+            match oauth::exchange_code(cfg, &code, cfg.fixed_redirect_uri.unwrap(), Some(&pkce), &state).await {
                 Ok(tokens) => {
                     let _ = tokens.save(cfg.provider_id);
                     callback_success_page()

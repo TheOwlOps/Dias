@@ -379,12 +379,16 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
-/// Exchange an authorization code for tokens.
+/// Exchange an authorization code for tokens. `state` is the OAuth
+/// state the caller has already validated against the one minted for
+/// this provider at authorize time (both callback surfaces consume it
+/// before calling here).
 pub async fn exchange_code(
     cfg: &OAuthConfig,
     code: &str,
     redirect_uri: &str,
     pkce: Option<&Pkce>,
+    state: &str,
 ) -> Result<OAuthTokens, ProviderError> {
     let client = reqwest::Client::new();
     // Handle `code#state` form (some providers append state after #).
@@ -404,9 +408,16 @@ pub async fn exchange_code(
     // Anthropic wants JSON; most others accept form.
     let is_json = cfg.provider_id == "claude-oauth";
     let res = if is_json {
-        let body: std::collections::HashMap<&str, String> =
+        let mut body: std::collections::HashMap<&str, String> =
             form.into_iter().collect();
-        // Anthropic also wants `state` in the body.
+        // Anthropic's JSON exchange body also carries the validated
+        // `state` (9Router, CLIProxyAPI and the opencode Anthropic
+        // plugin all send it). Form-encoded exchanges (Codex, Gemini)
+        // send no `state` field — no reference does — so it is added
+        // only on this JSON branch, for claude-oauth.
+        if !state.is_empty() {
+            body.insert("state", state.to_string());
+        }
         client
             .post(cfg.token_url)
             .header("Content-Type", "application/json")
