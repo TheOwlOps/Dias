@@ -616,6 +616,8 @@ function parseMcpServerStatus(v: unknown): McpServerStatus {
     url: typeof v.url === 'string' ? v.url : '',
     env_keys: isStringArray(v.env_keys) ? v.env_keys : [],
     header_keys: isStringArray(v.header_keys) ? v.header_keys : [],
+    // Pre-Phase-1 backends omit disabled_tools — default to [].
+    disabled_tools: isStringArray(v.disabled_tools) ? v.disabled_tools : [],
     disabled: v.disabled === true,
     running: v.running === true,
     tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,

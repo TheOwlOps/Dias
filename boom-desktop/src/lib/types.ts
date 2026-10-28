@@ -88,6 +88,12 @@ export interface McpServerStatus {
   url: string;
   env_keys: string[];
   header_keys: string[];
+  /**
+   * Raw tool names disabled in this server's config, in stored
+   * order (Phase 1). Whole-config rebuilds resend them via
+   * configFromStatus; omitting them would clear every disable.
+   */
+  disabled_tools: string[];
   disabled: boolean;
   running: boolean;
   tool_count: number;

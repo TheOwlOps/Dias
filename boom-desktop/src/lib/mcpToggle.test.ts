@@ -11,6 +11,12 @@
  *    key → "" (exactly like env), or the backend's keep-on-empty
  *    merge has nothing to restore and a toggle save wipes the
  *    server's stored HTTP headers.
+ * 3. The Facebook-Personal register() path rebuilds EVERY existing
+ *    server through the same `configFromStatus(s, s.disabled_tools)`
+ *    call before its whole-config PUT — that rebuild must preserve
+ *    headers, env and disabled_tools, or one registration silently
+ *    wipes every other server's stored headers and re-enables tools
+ *    the user disabled.
  */
 import { describe, expect, it } from "vitest";
 import { configFromStatus, nextDisabledTools } from "./mcpToggle";
@@ -24,6 +30,7 @@ const STATUS: McpServerStatus = {
   url: "https://mcp.example.com/sse",
   env_keys: ["API_KEY"],
   header_keys: ["Authorization"],
+  disabled_tools: ["danger_tool"],
   disabled: false,
   running: true,
   tool_count: 2,
@@ -106,5 +113,32 @@ describe("configFromStatus — toggle save preserves headers like env", () => {
     expect(cfg.args).toEqual(["-y", "demo"]);
     expect("transport" in cfg).toBe(false);
     expect("url" in cfg).toBe(false);
+  });
+});
+
+describe("configFromStatus — Facebook-Personal register() rebuild path", () => {
+  it("preserves headers, env and disabled_tools of an unrelated http server", () => {
+    // The exact builder register() runs for every existing server:
+    // configFromStatus(s, s.disabled_tools).
+    const other: McpServerStatus = {
+      ...STATUS,
+      name: "other",
+      transport: "http",
+      url: "https://mcp.other.example/mcp",
+      env_keys: ["K"],
+      header_keys: ["Authorization"],
+      disabled_tools: ["danger_tool"],
+    };
+    const cfg = configFromStatus(other, other.disabled_tools);
+    expect(cfg.headers).toEqual({ Authorization: "" });
+    expect(cfg.env).toEqual({ K: "" });
+    expect(cfg.disabled_tools).toEqual(["danger_tool"]);
+    expect(cfg.transport).toBe("http");
+    expect(cfg.url).toBe("https://mcp.other.example/mcp");
+  });
+
+  it("the shared STATUS fixture's disabled_tools pass through unchanged", () => {
+    const cfg = configFromStatus(STATUS, STATUS.disabled_tools);
+    expect(cfg.disabled_tools).toEqual(["danger_tool"]);
   });
 });

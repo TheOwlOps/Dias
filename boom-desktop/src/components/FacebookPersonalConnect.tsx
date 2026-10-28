@@ -10,6 +10,7 @@ import {
   type FacebookPersonalServerInfo,
 } from "../lib/api";
 import type { McpServerConfig, McpServerStatus } from "../lib/types";
+import { configFromStatus } from "../lib/mcpToggle";
 import { useLanguage } from "../lib/language";
 
 const btnCls =
@@ -41,10 +42,13 @@ type Phase =
  * Registration is a merge, never a bare PUT: `PUT /api/mcp/servers`
  * replaces the WHOLE MCP config, so the current server list is read
  * first, every other entry is carried over, and only the
- * "facebook-personal" entry is added/replaced. Env values never leave
- * the backend (statuses expose key names only), so other servers'
- * env is resent as key → "" — the backend's merge rule keeps the
- * stored secret for an empty value.
+ * "facebook-personal" entry is added/replaced. Env and header values
+ * never leave the backend (statuses expose key names only), so other
+ * servers are rebuilt with `configFromStatus`: env/headers resent as
+ * key → "" — the backend's merge rule keeps the stored secret for an
+ * empty value — and each server's `disabled_tools` carried over, so
+ * this registration cannot wipe another server's headers or re-enable
+ * tools the user disabled.
  */
 export default function FacebookPersonalConnect({
   onChanged,
@@ -102,17 +106,12 @@ export default function FacebookPersonalConnect({
       const servers = await listMcpServers();
       const merged: Record<string, McpServerConfig> = {};
       for (const s of servers) {
-        merged[s.name] = {
-          command: s.command,
-          args: s.args,
-          // Env values never leave the backend — resend the key set
-          // with empty values; the backend keeps the stored secrets.
-          env: Object.fromEntries(s.env_keys.map((k) => [k, ""])),
-          disabled: s.disabled,
-          ...(s.transport === "http"
-            ? { transport: s.transport, url: s.url }
-            : {}),
-        };
+        // Rebuild via the shared helper: env AND header values never
+        // leave the backend, so both are resent as key → "" (the
+        // backend keeps the stored secrets), and the server's
+        // disabled_tools ride along — a hand-rolled rebuild that
+        // omitted either would wipe them on this whole-config save.
+        merged[s.name] = configFromStatus(s, s.disabled_tools);
       }
       merged[SERVER_NAME] = {
         command: info.path,
