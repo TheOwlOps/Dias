@@ -1632,6 +1632,7 @@ async fn whatsapp_personal_without_handle_ingests_nothing() {
 
     assert!(bridge.actions.lock().unwrap().is_empty());
     assert!(prompts.lock().unwrap().is_empty());
+}
 // A2-W2-01: seen-id claiming must be atomic. These tests bind ONLY to
 // the pre-fix surface (`gate` / `mark_seen` / `channel_seen_ids`)
 // against the real SQLite backend, so they compile — and fail — on
