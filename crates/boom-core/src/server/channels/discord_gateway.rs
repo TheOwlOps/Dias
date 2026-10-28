@@ -1775,7 +1775,7 @@ impl EventHandler for GatewayHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::channels::mock::mock_server;
+    use crate::server::channels::mock::{mock_server, mock_server_n};
     use crate::server::channels::model::ActionStatus;
 
     // -- Fixtures ----------------------------------------------------
@@ -2070,6 +2070,8 @@ mod tests {
             "message_id": "1001",
             "guild_id": "555",
             "emoji": { "id": null, "name": "👍" },
+            "burst": false,
+            "type": 0,
         }))
         .expect("reaction fixture parses");
         let envelope = envelope_from_reaction(&reaction, true, "default", None);
@@ -2132,7 +2134,8 @@ mod tests {
 
     #[tokio::test]
     async fn outbound_image_url_and_voice_become_attachments() {
-        let (base, _handle) = mock_server(200, "imgbytes").await;
+        // Two attachments = two downloads against the mock.
+        let (base, _handle) = mock_server_n(200, "imgbytes", 2).await;
         let http = serenity::http::Http::new("test-token");
         let dir = tempfile::tempdir().expect("tempdir");
         let url = format!("{base}/cat.png");
@@ -2349,9 +2352,11 @@ mod tests {
 
     #[tokio::test]
     async fn connect_and_test_against_mock_verify() {
-        let (base, _handle) = mock_server(
+        // connect() and test() each verify once = two requests.
+        let (base, _handle) = mock_server_n(
             200,
             r#"{"id":"999","username":"boomi","global_name":"Boomi Bot"}"#,
+            2,
         )
         .await;
         let dir = tempfile::tempdir().expect("tempdir");
