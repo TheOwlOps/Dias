@@ -12,11 +12,7 @@
 //! [`NOT_CONFIGURED_MESSAGE`] — before the turn lock and before the SSE
 //! branch — instead of running a turn.
 
-use std::{
-    collections::{HashSet, VecDeque},
-    pin::Pin,
-    task::{Context, Poll},
-};
+use std::collections::HashSet;
 
 use axum::{
     extract::State,
@@ -24,7 +20,6 @@ use axum::{
     response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
-use futures_core::Stream;
 use serde_json::{json, Value};
 
 use super::super::{
@@ -376,7 +371,7 @@ pub async fn chat(
     // same session gets 429; other sessions proceed in parallel ---------
     let guard = state
         .turn
-        .try_acquire(&format!("chat:{session_id}"))
+        .try_acquire(&crate::server::state::chat_turn_key(&session_id))
         .ok_or_else(|| ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "agent busy"))?;
 
     // Record the session row (idempotent) so `GET /api/sessions` lists the
@@ -431,35 +426,107 @@ pub async fn chat(
         .map(|v| v.contains("text/event-stream"))
         .unwrap_or(false);
 
+    // Both response shapes run the turn in a DETACHED task (the
+    // pattern the group route established): the task owns the turn
+    // lock, the cancel registration and the reply persistence, so a
+    // client disconnect — webview teardown, network reset — can no
+    // longer kill a DM turn mid-flight or lose its reply. The JSON
+    // handler awaits the task's outcome through a oneshot; the SSE
+    // response is a pure observer of the task's event channel.
     if wants_sse {
-        let stream = ChatSseStream::new(state, guard, req, session_id, strategy, factory_ctx);
+        let (wire_tx, wire_rx) = tokio::sync::mpsc::unbounded_channel::<ChatWireEvent>();
+        let task_harness = state.harness.clone();
+        let task_storage = state.storage.clone();
+        let task_session = session_id.clone();
+        let task_strategy = strategy.clone();
+        tokio::spawn(async move {
+            // The turn lock lives and dies with the TASK: dropping
+            // the SSE stream (client gone) does not release it early
+            // and does not strand it after the turn either.
+            let _guard = guard;
+            let outcome = execute_dm_turn(
+                task_harness,
+                task_storage,
+                req,
+                task_session.clone(),
+                factory_ctx,
+                Some(wire_tx.clone()),
+            )
+            .await;
+            match outcome.result {
+                Ok(r) => {
+                    let used = if r.strategy.is_empty() {
+                        task_strategy
+                    } else {
+                        r.strategy
+                    };
+                    let _ = wire_tx.send(ChatWireEvent::Message(json!({ "text": r.reply })));
+                    let _ = wire_tx.send(ChatWireEvent::Done(json!({
+                        "session_id": task_session,
+                        "strategy": used,
+                        "errors": r.errors,
+                        "sources": outcome.retrieval.sources_json(),
+                        "retrieval": outcome.retrieval.retrieval_json(),
+                    })));
+                }
+                Err(e) => {
+                    let msg = match e {
+                        TurnError::NotConfigured => NOT_CONFIGURED_MESSAGE.to_string(),
+                        TurnError::Failed(m) => friendly_turn_error(&m),
+                    };
+                    let _ = wire_tx.send(ChatWireEvent::Error(json!({ "error": msg })));
+                }
+            }
+        });
+        // Observer stream: the same event sequence the old inline
+        // stream produced — `status {phase:"thinking"}` first, one
+        // `status` per turn phase in order, then `message` + `done`
+        // (or a single `error`). Dropping it only drops the receiver;
+        // the turn task above is unaffected.
+        let stream = futures_util::stream::unfold(
+            (wire_rx, false),
+            |(mut rx, started)| async move {
+                if !started {
+                    return Some((
+                        Ok::<Event, axum::Error>(sse_event(
+                            "status",
+                            &json!({ "phase": "thinking" }),
+                        )),
+                        (rx, true),
+                    ));
+                }
+                match rx.recv().await {
+                    Some(wire) => Some((Ok::<Event, axum::Error>(wire.into_event()), (rx, true))),
+                    None => None,
+                }
+            },
+        );
         Ok(Sse::new(stream).into_response())
     } else {
-        // Per-turn retrieval collector: installed ONLY by this route
-        // (group/channel turns never set one, so their tools record
-        // nothing and their responses stay unchanged). The web tools
-        // record into it as they execute; the snapshot becomes the
-        // response's `sources` / `retrieval` fields below.
-        let retrieval = RetrievalCollector::new();
-        let run = state.harness.run_turn(req);
-        let result = crate::harness::cancel::scope_turn(
-            &format!("chat:{session_id}"),
-            async {
-                RETRIEVAL_CONTEXT
-                    .scope(retrieval.clone(), async {
-                        match &factory_ctx {
-                            Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx.clone(), run).await,
-                            None => run.await,
-                        }
-                    })
-                    .await
-            },
-        )
-        .await;
-        // The turn has ended (successfully or not): settle the
-        // session plan's still-open steps before replying.
-        settle_session_plan(&session_id);
-        let result = result.map_err(|e| match e {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<DmTurnOutcome>();
+        let task_harness = state.harness.clone();
+        let task_storage = state.storage.clone();
+        let task_session = session_id.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let outcome = execute_dm_turn(
+                task_harness,
+                task_storage,
+                req,
+                task_session,
+                factory_ctx,
+                None,
+            )
+            .await;
+            // A dropped receiver (client gone) is fine: the turn has
+            // already persisted its reply inside execute_dm_turn.
+            let _ = done_tx.send(outcome);
+        });
+        let outcome = done_rx.await.unwrap_or_else(|_| DmTurnOutcome {
+            result: Err(TurnError::Failed("turn task failed".to_string())),
+            retrieval: crate::tools::retrieval::RetrievalSnapshot::default(),
+        });
+        let result = outcome.result.map_err(|e| match e {
             TurnError::NotConfigured => ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 NOT_CONFIGURED_MESSAGE,
@@ -472,21 +539,15 @@ pub async fn chat(
                 )
             }
         })?;
-        drop(guard);
-        // Clean the reply (strip raw tool/JSON dumps) BEFORE it is
-        // persisted or returned, so history and the client agree.
-        let reply = clean_dm_reply(&result.reply);
-        // Persist the assistant reply so the next turn (and the session
-        // history endpoints) can see it. Best-effort.
-        state
-            .storage
-            .append_session_message(&session_id, "assistant", &reply);
+        // The reply was already cleaned and persisted exactly once
+        // by the turn task; `result.reply` is that cleaned text.
+        let reply = result.reply;
         let used_strategy = if result.strategy.is_empty() {
             strategy
         } else {
             result.strategy
         };
-        let retrieval = retrieval.snapshot();
+        let retrieval = outcome.retrieval;
         Ok(Json(json!({
             "reply": reply,
             "session_id": session_id,
@@ -500,40 +561,170 @@ pub async fn chat(
 }
 
 // ---------------------------------------------------------------------------
-// SSE stream: `status` is emitted immediately, then the turn runs; afterwards
-// `message` + `done` (or a single `error`). While the turn runs, every real
-// step it reports (reasoning → tool calls → writing) is forwarded as its own
-// `status {phase, detail?}` event, feeding the UI's Thoughts timeline.
-// The turn lock is held until the stream ends, mirroring Python's
-// `finally: turn_lock.release()`.
+// Detached DM turn execution (SSE + JSON): the turn runs in a spawned
+// task (see `chat()`), which owns the turn lock, the cancel scope and
+// the reply persistence. The task forwards each real step the turn
+// reports (reasoning → tool calls → writing) to the SSE observer as a
+// `status` wire event, in order, and finishes with the terminal
+// `message` + `done` (or a single `error`). A client disconnect drops
+// only the observer's receiver — the task, its turn and its
+// persistence are unaffected.
 // ---------------------------------------------------------------------------
 
-struct ChatSseStream {
-    cancel_key: String,
-    cancel_signal: std::sync::Arc<crate::harness::cancel::CancelSignal>,
-    cancel_created: bool,
-    started: bool,
-    finished: bool,
-    turn: Option<crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>>,
-    guard: Option<crate::server::state::TurnGuard>,
-    events: VecDeque<Result<Event, axum::Error>>,
-    /// Receives [`crate::harness::TurnPhase`] from the running turn.
-    phases: tokio::sync::mpsc::UnboundedReceiver<crate::harness::TurnPhase>,
-    session_id: String,
-    strategy: String,
-    /// Session store for persisting the assistant reply once the turn
-    /// completes (the JSON path appends it in the handler instead).
-    storage: std::sync::Arc<dyn crate::server::state::Storage>,
-    /// This turn's retrieval collector (scoped around the turn future
-    /// in `new`); snapshotted into the terminal `done` event.
-    retrieval: std::sync::Arc<RetrievalCollector>,
+/// One event from the spawned turn task to the SSE observer stream.
+/// The observer renders each variant with the exact SSE event name
+/// and payload shape the pre-refactor inline stream produced, so the
+/// frontend's stream contract is unchanged.
+enum ChatWireEvent {
+    /// A turn phase: rendered as `event: status`.
+    Status(Value),
+    /// The final reply text: rendered as `event: message`.
+    Message(Value),
+    /// Terminal success: rendered as `event: done`.
+    Done(Value),
+    /// Terminal failure: rendered as `event: error`.
+    Error(Value),
 }
 
-/// Serialize one turn phase as an SSE `status` event payload.
-/// `detail` is omitted when `None` (frontend treats a missing/non-string
-/// detail as absent).
-fn phase_event(phase: &crate::harness::TurnPhase) -> Event {
-    sse_event("status", &phase_payload(phase))
+impl ChatWireEvent {
+    fn into_event(self) -> Event {
+        match self {
+            ChatWireEvent::Status(v) => sse_event("status", &v),
+            ChatWireEvent::Message(v) => sse_event("message", &v),
+            ChatWireEvent::Done(v) => sse_event("done", &v),
+            ChatWireEvent::Error(v) => sse_event("error", &v),
+        }
+    }
+}
+
+/// The completed outcome of one DM turn, produced by the spawned
+/// task. For an `Ok` result the reply has already been cleaned
+/// (`result.reply` IS the cleaned text) and persisted exactly once
+/// by [`execute_dm_turn`] — callers must not persist it again.
+struct DmTurnOutcome {
+    result: Result<TurnResult, TurnError>,
+    /// Retrieval snapshot for the response's `sources` / `retrieval`
+    /// fields (JSON body / SSE `done` event).
+    retrieval: crate::tools::retrieval::RetrievalSnapshot,
+}
+
+/// Run one DM turn to completion — the single execution path behind
+/// both `/api/chat` response shapes.
+///
+/// - Cancellation: the turn runs under
+///   [`scope_turn`](crate::harness::cancel::scope_turn) with the
+///   session's `chat:` key, exactly like the routes' other turns, so
+///   `POST /api/turns/cancel` with this `session_id` stops it. The
+///   registration lives in THIS task, not in any HTTP stream, so a
+///   disconnect can neither cancel the turn nor strand the
+///   registration (the scope's `FinishOnDrop` cleans up on every
+///   exit path of the task).
+/// - Phases: when `wire` is given, the turn's progress sender feeds
+///   an in-task forward loop: phases are sent to the observer in
+///   arrival order, and any phase still buffered when the turn lands
+///   is drained BEFORE this function returns, so the caller queues
+///   the terminal events strictly after the last phase.
+/// - Persistence: on success the plan is settled and the cleaned
+///   reply is appended to the session exactly once, here — never by
+///   the observer or the handler. A turn stopped before producing
+///   anything leaves no phantom empty reply. Failures persist
+///   nothing.
+async fn execute_dm_turn(
+    harness: std::sync::Arc<dyn crate::server::state::Harness>,
+    storage: std::sync::Arc<dyn crate::server::state::Storage>,
+    mut req: TurnRequest,
+    session_id: String,
+    factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
+    wire: Option<tokio::sync::mpsc::UnboundedSender<ChatWireEvent>>,
+) -> DmTurnOutcome {
+    // Per-turn retrieval collector: installed ONLY by this route
+    // (group/channel turns never set one, so their tools record
+    // nothing and their responses stay unchanged). The web tools
+    // record into it as they execute; the snapshot becomes the
+    // response's `sources` / `retrieval` fields.
+    let retrieval = RetrievalCollector::new();
+    // The turn reports each real step into this channel when the
+    // client is streaming; the forward loop below turns them into
+    // `status` wire events while the turn runs.
+    let mut phase_rx = wire.as_ref().map(|_| {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::harness::TurnPhase>();
+        req.progress = Some(tx);
+        rx
+    });
+    let cancel_key = crate::server::state::chat_turn_key(&session_id);
+    let scoped = crate::harness::cancel::scope_turn(&cancel_key, async {
+        RETRIEVAL_CONTEXT
+            .scope(retrieval.clone(), async {
+                match factory_ctx {
+                    Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx, harness.run_turn(req)).await,
+                    None => harness.run_turn(req).await,
+                }
+            })
+            .await
+    });
+    tokio::pin!(scoped);
+    // Poll the turn while forwarding its phases in order. Both
+    // channels are unbounded, so forwarding never blocks the turn;
+    // when the observer is gone the sends simply fail and are
+    // ignored — the turn continues regardless.
+    let result = {
+        let mut phases_open = phase_rx.is_some();
+        loop {
+            tokio::select! {
+                biased;
+                maybe_phase = async {
+                    match phase_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if phases_open => {
+                    match maybe_phase {
+                        Some(phase) => {
+                            if let Some(w) = &wire {
+                                let _ = w.send(ChatWireEvent::Status(phase_payload(&phase)));
+                            }
+                        }
+                        None => phases_open = false,
+                    }
+                }
+                res = scoped.as_mut() => break res,
+            }
+        }
+    };
+    // Drain any phases the turn reported just before landing (the
+    // progress sender is dropped with the completed turn future, so
+    // everything it sent is already buffered here) — terminal events
+    // are queued by the caller only after this returns.
+    if let (Some(rx), Some(w)) = (&mut phase_rx, &wire) {
+        while let Ok(phase) = rx.try_recv() {
+            let _ = w.send(ChatWireEvent::Status(phase_payload(&phase)));
+        }
+    }
+    // The turn has ended (successfully or not): settle the session
+    // plan's still-open steps before the reply is persisted.
+    settle_session_plan(&session_id);
+    let result = match result {
+        Ok(mut r) => {
+            // Clean the reply (strip raw tool/JSON dumps) BEFORE it
+            // is persisted or emitted, so history and the live view
+            // agree. Persisted exactly once, here in the task. A turn
+            // stopped before producing anything leaves no phantom
+            // empty reply.
+            let stopped_empty =
+                r.errors.contains_key("cancelled") && r.reply.trim().is_empty();
+            let reply = clean_dm_reply(&r.reply);
+            if !stopped_empty {
+                storage.append_session_message(&session_id, "assistant", &reply);
+            }
+            r.reply = reply;
+            Ok(r)
+        }
+        Err(e) => Err(e),
+    };
+    DmTurnOutcome {
+        result,
+        retrieval: retrieval.snapshot(),
+    }
 }
 
 /// Build the `status` event payload for one turn phase: the raw
@@ -632,185 +823,11 @@ fn phase_object(kind: &str, detail: Option<&str>) -> Option<String> {
     url_host(phase_arg_summary(detail?)?)
 }
 
-impl ChatSseStream {
-    fn new(
-        state: AppState,
-        guard: crate::server::state::TurnGuard,
-        mut req: TurnRequest,
-        session_id: String,
-        strategy: String,
-        factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
-    ) -> Self {
-        let harness = state.harness.clone();
-        let storage = state.storage.clone();
-        // The turn reports each real step into this channel; the stream
-        // below drains it into `status` SSE events while the turn runs.
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        req.progress = Some(tx);
-        let turn = Box::pin(async move { harness.run_turn(req).await })
-            as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
-        // The stream polls this boxed future, so scoping it here
-        // installs the selected bot's identity on every poll — for
-        // the whole turn — exactly like an .await-scoped call.
-        let turn = match factory_ctx {
-            Some(ctx) => Box::pin(BOT_FACTORY_CONTEXT.scope(ctx, turn))
-                as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>,
-            None => turn,
-        };
-        // Cancellable scope (desktop Stop button): register this
-        // session's signal for POST /api/turns/cancel and scope it
-        // around the turn the same way; ::poll_next unregisters when
-        // the turn lands (Drop covers an abandoned stream).
-        let cancel_key = format!("chat:{session_id}");
-        let (cancel_signal, cancel_created) = crate::harness::cancel::register(&cancel_key);
-        let turn = Box::pin(crate::harness::cancel::TURN_CANCEL.scope(cancel_signal.clone(), turn))
-            as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
-        // Retrieval collector, scoped the same way: the web tools
-        // record into it while the turn runs, and the terminal `done`
-        // event carries its snapshot.
-        let retrieval = RetrievalCollector::new();
-        let turn = Box::pin(RETRIEVAL_CONTEXT.scope(retrieval.clone(), turn))
-            as crate::server::BoxFuture<'static, Result<TurnResult, TurnError>>;
-        Self {
-            cancel_key,
-            cancel_signal,
-            cancel_created,
-            started: false,
-            finished: false,
-            turn: Some(turn),
-            guard: Some(guard),
-            events: VecDeque::new(),
-            phases: rx,
-            session_id,
-            strategy,
-            storage,
-            retrieval,
-        }
-    }
-
-    /// Move every phase reported so far into the outbound event queue, in order.
-    fn drain_phases(&mut self) {
-        while let Ok(phase) = self.phases.try_recv() {
-            self.events.push_back(Ok(phase_event(&phase)));
-        }
-    }
-}
-
-impl Drop for ChatSseStream {
-    /// An abandoned stream (client gone mid-turn) must not leave its
-    /// cancel registration behind: a stale signal — possibly already
-    /// cancelled — would instantly abort the session's next turn.
-    fn drop(&mut self) {
-        if self.cancel_created {
-            crate::harness::cancel::finish(&self.cancel_key, &self.cancel_signal);
-        }
-    }
-}
-
-impl Stream for ChatSseStream {
-    type Item = Result<Event, axum::Error>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        loop {
-            if this.finished {
-                return Poll::Ready(None);
-            }
-            if !this.started {
-                this.started = true;
-                return Poll::Ready(Some(Ok(sse_event(
-                    "status",
-                    &json!({ "phase": "thinking" }),
-                ))));
-            }
-            // Forward any turn progress reported since the last poll.
-            this.drain_phases();
-            if let Some(ev) = this.events.pop_front() {
-                if this.events.is_empty() && this.turn.is_none() {
-                    this.finished = true;
-                    this.guard = None; // release the turn lock
-                }
-                return Poll::Ready(Some(ev));
-            }
-            match this.turn.as_mut() {
-                Some(turn) => match turn.as_mut().poll(cx) {
-                    Poll::Ready(result) => {
-                        this.turn = None;
-                        // The turn has ended (successfully or not):
-                        // settle the session plan's still-open steps.
-                        settle_session_plan(&this.session_id);
-                        if this.cancel_created {
-                            crate::harness::cancel::finish(
-                                &this.cancel_key,
-                                &this.cancel_signal,
-                            );
-                        }
-                        // Drain final phases (e.g. `done`) BEFORE queueing
-                        // `message`/`done`, so the timeline stays ordered.
-                        this.drain_phases();
-                        match result {
-                            Ok(r) => {
-                                // Persist the assistant reply so the
-                                // next turn sees it in its history block.
-                                // A turn stopped before producing
-                                // anything leaves no phantom empty reply.
-                                let stopped_empty = r.errors.contains_key("cancelled")
-                                    && r.reply.trim().is_empty();
-                                // Clean the reply (strip raw tool/JSON
-                                // dumps) BEFORE persisting or emitting
-                                // it, so history and live view agree.
-                                let reply = clean_dm_reply(&r.reply);
-                                if !stopped_empty {
-                                    this.storage.append_session_message(
-                                        &this.session_id,
-                                        "assistant",
-                                        &reply,
-                                    );
-                                }
-                                let used = if r.strategy.is_empty() {
-                                    this.strategy.clone()
-                                } else {
-                                    r.strategy.clone()
-                                };
-                                this.events.push_back(Ok(sse_event(
-                                    "message",
-                                    &json!({ "text": reply }),
-                                )));
-                                let retrieval = this.retrieval.snapshot();
-                                this.events.push_back(Ok(sse_event(
-                                    "done",
-                                    &json!({ "session_id": this.session_id, "strategy": used, "errors": r.errors, "sources": retrieval.sources_json(), "retrieval": retrieval.retrieval_json() }),
-                                )));
-                            }
-                            Err(e) => {
-                                let msg = match e {
-                                    TurnError::NotConfigured => NOT_CONFIGURED_MESSAGE.to_string(),
-                                    TurnError::Failed(m) => friendly_turn_error(&m),
-                                };
-                                this.events.push_back(Ok(sse_event(
-                                    "error",
-                                    &json!({ "error": msg }),
-                                )));
-                            }
-                        }
-                        // Loop around to emit the first queued event.
-                    }
-                    Poll::Pending => return Poll::Pending,
-                },
-                None => {
-                    this.finished = true;
-                    this.guard = None;
-                    return Poll::Ready(None);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::friendly_turn_error;
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex as StdMutex};
 
     // -- plan re-injection into /api/chat turns ---------------------------
@@ -1495,5 +1512,247 @@ mod tests {
         let long = "x".repeat(1000);
         let msg = friendly_turn_error(&long);
         assert!(msg.len() < 600, "too long: {}", msg.len());
+    }
+
+    // -- detached DM turns: disconnect + cancel (switch-session fix) --
+
+    /// Harness double for the detach tests: marks that it started,
+    /// reports one phase, waits `delay`, then answers with a canned
+    /// reply.
+    struct SlowReplyHarness {
+        started: Arc<std::sync::atomic::AtomicBool>,
+        delay: std::time::Duration,
+        reply: String,
+    }
+
+    impl crate::server::Harness for SlowReplyHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            let started = self.started.clone();
+            let delay = self.delay;
+            let reply = self.reply.clone();
+            let progress = req.progress.clone();
+            Box::pin(async move {
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                if let Some(tx) = &progress {
+                    let _ = tx.send(crate::harness::TurnPhase::new("thinking"));
+                }
+                tokio::time::sleep(delay).await;
+                Ok(TurnResult {
+                    reply,
+                    strategy: "react".to_string(),
+                    errors: serde_json::Map::new(),
+                })
+            })
+        }
+    }
+
+    fn sse_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        );
+        headers
+    }
+
+    fn chat_body(session_id: &str, prompt: &str) -> serde_json::Map<String, Value> {
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!(prompt));
+        map.insert("session_id".to_string(), json!(session_id));
+        map
+    }
+
+    /// A DM turn must survive its SSE stream being dropped mid-turn
+    /// (webview teardown, network reset): the reply still lands in
+    /// the session history, exactly once. On the pre-fix tree the
+    /// turn future lived inside the stream, so dropping the stream
+    /// killed the turn and this test's persistence wait times out.
+    #[tokio::test]
+    async fn chat_sse_turn_survives_client_disconnect_and_persists_once() {
+        use futures_util::StreamExt;
+        let _home = TempHome::set().await;
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = test_state(Arc::new(SlowReplyHarness {
+            started: started.clone(),
+            delay: std::time::Duration::from_millis(400),
+            reply: "reply that must survive".to_string(),
+        }));
+        let resp = chat(
+            State(state.clone()),
+            sse_headers(),
+            JsonBody(chat_body("dm-disconnect-sse", "chào em")),
+        )
+        .await
+        .unwrap();
+        // Consume stream chunks until the turn has actually started,
+        // then drop the whole response — the dead-client case.
+        let mut stream = resp.into_body().into_data_stream();
+        for _ in 0..40 {
+            if started.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                stream.next(),
+            )
+            .await;
+        }
+        assert!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            "turn must have started before the disconnect"
+        );
+        drop(stream);
+        // The detached turn completes on its own and persists its
+        // reply exactly once.
+        let mut assistants: Vec<crate::server::state::SessionMessage> = Vec::new();
+        for _ in 0..100 {
+            assistants = state
+                .storage
+                .list_session_messages("dm-disconnect-sse")
+                .into_iter()
+                .filter(|m| m.role == "assistant")
+                .collect();
+            if !assistants.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(assistants.len(), 1, "assistant reply persisted exactly once");
+        assert_eq!(assistants[0].content, "reply that must survive");
+        // And the turn lock is released once the task winds down.
+        let mut released = false;
+        for _ in 0..40 {
+            if let Some(g) = state.turn.try_acquire("chat:dm-disconnect-sse") {
+                drop(g);
+                released = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(released, "turn lock released after the detached turn");
+    }
+
+    /// Harness double whose turn runs until its cancel signal fires,
+    /// then ends as a stopped turn (empty reply + `cancelled` error)
+    /// — the real ReAct loop's stop behavior.
+    struct CancellableHarness {
+        started: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl crate::server::Harness for CancellableHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _req: TurnRequest,
+        ) -> crate::server::BoxFuture<'_, Result<TurnResult, TurnError>> {
+            let started = self.started.clone();
+            Box::pin(async move {
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                let begin = std::time::Instant::now();
+                loop {
+                    if crate::harness::cancel::is_cancelled() {
+                        let mut errors = serde_json::Map::new();
+                        errors.insert(
+                            "cancelled".to_string(),
+                            json!("user stopped"),
+                        );
+                        return Ok(TurnResult {
+                            reply: String::new(),
+                            strategy: "react".to_string(),
+                            errors,
+                        });
+                    }
+                    if begin.elapsed() > std::time::Duration::from_secs(10) {
+                        return Ok(TurnResult {
+                            reply: "never cancelled".to_string(),
+                            strategy: "react".to_string(),
+                            errors: serde_json::Map::new(),
+                        });
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+        }
+    }
+
+    /// POST /api/turns/cancel must still stop a DM turn after the
+    /// detach refactor — crucially, even after the SSE stream that
+    /// started the turn has been dropped (the registration lives in
+    /// the turn task now, not in the stream). On the pre-fix tree
+    /// dropping the stream unregisters the signal, so the cancel
+    /// request below answers `false` and the test fails.
+    #[tokio::test]
+    async fn chat_sse_turn_stays_cancellable_after_client_disconnect() {
+        use futures_util::StreamExt;
+        let _home = TempHome::set().await;
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = test_state(Arc::new(CancellableHarness {
+            started: started.clone(),
+        }));
+        let resp = chat(
+            State(state.clone()),
+            sse_headers(),
+            JsonBody(chat_body("dm-cancel-sse", "viết dài giúp em")),
+        )
+        .await
+        .unwrap();
+        let mut stream = resp.into_body().into_data_stream();
+        for _ in 0..40 {
+            if started.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                stream.next(),
+            )
+            .await;
+        }
+        assert!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            "turn must have started before the disconnect"
+        );
+        // The client goes away; the turn keeps running in its task.
+        drop(stream);
+        // The exact call the cancel route makes for a session_id.
+        assert!(
+            crate::harness::cancel::request_cancel("chat:dm-cancel-sse"),
+            "cancel must reach the detached turn after disconnect"
+        );
+        // The turn winds down promptly: lock frees, registration is
+        // gone, and the stopped-empty turn persists no reply (the
+        // user message remains, exactly once).
+        let mut released = false;
+        for _ in 0..60 {
+            if let Some(g) = state.turn.try_acquire("chat:dm-cancel-sse") {
+                drop(g);
+                released = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(released, "cancelled turn must release its lock");
+        assert!(
+            !crate::harness::cancel::request_cancel("chat:dm-cancel-sse"),
+            "registration removed after the cancelled turn"
+        );
+        let history = state.storage.list_session_messages("dm-cancel-sse");
+        assert_eq!(
+            history.iter().filter(|m| m.role == "user").count(),
+            1,
+            "user message persisted exactly once"
+        );
+        assert_eq!(
+            history.iter().filter(|m| m.role == "assistant").count(),
+            0,
+            "stopped-empty turn persists no assistant reply"
+        );
     }
 }
