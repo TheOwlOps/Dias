@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, FileUp, FolderUp, Loader2, Mic, Plus, Square, Volume2, VolumeX } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import {
+  getProvidersState,
+  setProviderEffort,
+  setProviderModel,
+  type ProviderInfo,
+} from "../lib/api";
+import { buildComposerCommands } from "../lib/commands";
 import { useLanguage } from "../lib/language";
 import { speakText, transcribeAudio, useSpeechStatus } from "../lib/speech";
-
-interface ProviderInfo {
-  id: string;
-  name: string;
-  models: string[];
-  has_key: boolean;
-  effort?: string | null;
-}
 
 type Effort = "low" | "medium" | "high";
 
@@ -38,14 +36,13 @@ export function ComposerMenuWithPill() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = () => {
-    fetch(`${API_BASE}/api/providers`)
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((body: { providers?: ProviderInfo[]; active?: string | null }) => {
-        setProviders(body.providers ?? []);
-        const activeId = body.active ?? null;
+    getProvidersState()
+      .then((body) => {
+        setProviders(body.providers);
+        const activeId = body.active;
         setActiveProvider(activeId);
         if (activeId) {
-          const p = (body.providers ?? []).find((x) => x.id === activeId);
+          const p = body.providers.find((x) => x.id === activeId);
           setActiveModel(p?.models[0] ?? activeId);
           setProviderName(p?.name ?? null);
         } else {
@@ -81,12 +78,8 @@ export function ComposerMenuWithPill() {
     if (switching) return;
     setSwitching(true);
     try {
-      const res = await fetch(`${API_BASE}/api/providers/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider_id: providerId, api_key: "", model }),
-      });
-      if (res.ok) {
+      const ok = await setProviderModel(providerId, model);
+      if (ok) {
         setActiveProvider(providerId);
         setActiveModel(model);
         const p = providers.find((x) => x.id === providerId);
@@ -105,12 +98,8 @@ export function ComposerMenuWithPill() {
     if (!activeProvider || switching) return;
     setSwitching(true);
     try {
-      const res = await fetch(`${API_BASE}/api/providers/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider_id: activeProvider, effort }),
-      });
-      if (res.ok) load();
+      const ok = await setProviderEffort(activeProvider, effort);
+      if (ok) load();
     } catch {
       // ignore
     } finally {
@@ -120,6 +109,26 @@ export function ComposerMenuWithPill() {
   const activeEffort = (
     providers.find((p) => p.id === activeProvider)?.effort ?? null
   )?.toLowerCase();
+
+  // The "+" menu's attach actions and its model/effort section titles
+  // come from the ONE command registry (lib/commands) — no forked
+  // definitions. The provider-grouped model rows and the effort rows
+  // stay component-rendered (they are data, not actions) but every
+  // switch goes through the shared lib/api helpers above.
+  const composerCommands = buildComposerCommands({
+    t,
+    onAttachFile: () => fileRef.current?.click(),
+    onAttachFolder: () => setOpen(false),
+  });
+  const attachCommands = composerCommands.filter((c) =>
+    c.id.startsWith("attach-"),
+  );
+  const modelSectionTitle =
+    composerCommands.find((c) => c.id === "switch-model")?.title ??
+    t("providers.model");
+  const effortSectionTitle =
+    composerCommands.find((c) => c.id === "set-effort")?.title ??
+    t("composer.effortLevel");
 
   return (
     <div ref={ref} className="relative flex shrink-0 items-center gap-1.5">
@@ -155,28 +164,26 @@ export function ComposerMenuWithPill() {
       {open && (
         <div className="absolute bottom-full left-0 z-50 mb-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
           <div className="p-1.5">
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
-            >
-              <FileUp size={16} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
-              <span>{t("composer.addFile")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
-            >
-              <FolderUp size={16} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
-              <span>{t("composer.addFolder")}</span>
-            </button>
+            {attachCommands.map((cmd) => {
+              const CmdIcon = cmd.icon ?? FileUp;
+              return (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  onClick={cmd.run}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
+                >
+                  <CmdIcon size={16} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
+                  <span>{cmd.title}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="border-t border-[var(--border)]" />
 
           <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-            {t("providers.model")}
+            {modelSectionTitle}
           </div>
           <div className="max-h-48 overflow-y-auto p-1.5 pt-0">
             {providers.map((p) => (
@@ -223,7 +230,7 @@ export function ComposerMenuWithPill() {
           <div className="border-t border-[var(--border)]" />
 
           <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-            {t("composer.effortLevel")}
+            {effortSectionTitle}
           </div>
           <div className="p-1.5 pt-0">
             {(["low", "medium", "high"] as Effort[]).map((e) => {
@@ -539,15 +546,14 @@ export function HeaderModelPill() {
 
   useEffect(() => {
     const load = () => {
-      fetch(`${API_BASE}/api/providers`)
-        .then((r) => (r.ok ? r.json() : Promise.reject()))
-        .then((body: { providers?: ProviderInfo[]; active?: string | null }) => {
-          const activeId = body.active ?? null;
+      getProvidersState()
+        .then((body) => {
+          const activeId = body.active;
           setActiveProvider(activeId);
           if (activeId) {
-            const p = (body.providers ?? []).find((x) => x.id === activeId);
-            setProviders(body.providers ?? []);
-            setActiveModel((p as { saved_model?: string | null })?.saved_model ?? p?.models[0] ?? activeId);
+            const p = body.providers.find((x) => x.id === activeId);
+            setProviders(body.providers);
+            setActiveModel(p?.saved_model ?? p?.models[0] ?? activeId);
             setProviderName(p?.name ?? null);
             setProviderEffort(p?.effort ?? null);
           }
@@ -572,12 +578,8 @@ export function HeaderModelPill() {
     if (switching) return;
     setSwitching(true);
     try {
-      const res = await fetch(`${API_BASE}/api/providers/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider_id: providerId, api_key: "", model }),
-      });
-      if (res.ok) {
+      const ok = await setProviderModel(providerId, model);
+      if (ok) {
         setActiveProvider(providerId);
         setActiveModel(model);
         const p = providers.find((x) => x.id === providerId);

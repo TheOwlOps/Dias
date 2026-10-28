@@ -28,12 +28,16 @@ import { Tooltip } from "./components/Tooltip";
 import BackendStatus from "./components/BackendStatus";
 import WelcomeGate from "./components/WelcomeGate";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
-import CommandPalette, {
-  OPEN_COMMAND_PALETTE_EVENT,
-  type CommandAction,
-} from "./components/CommandPalette";
-import type { Bot } from "./lib/types";
-import { listBots, previewMcpImport, setActiveBot } from "./lib/api";
+import CommandPalette from "./components/CommandPalette";
+import type { Bot, Session } from "./lib/types";
+import {
+  listBots,
+  listSessions,
+  previewMcpImport,
+  setActiveBot,
+} from "./lib/api";
+import { buildCommands, type CommandDef } from "./lib/commands";
+import { useLanguage } from "./lib/language";
 import { parseMcpInstallDeeplink } from "./lib/mcpDeeplink";
 import { queueMcpReview } from "./lib/mcpReviewBus";
 
@@ -170,10 +174,10 @@ export default function App() {
   }, []);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("providers");
 
-  const openSettingsSection = (section: SettingsSection) => {
+  const openSettingsSection = useCallback((section: SettingsSection) => {
     setSettingsSection(section);
     setSettingsOpen(true);
-  };
+  }, []);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Bot roster — App is the single source of truth. Fetched once on mount
@@ -301,52 +305,62 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Command palette actions: static app commands + one entry per bot from
-  // the mirrored ChatView roster (botApiRef owns the actual switch call).
-  const commandActions = useMemo<CommandAction[]>(
-    () => [
-      {
-        id: "new-chat",
-        label: "New chat",
-        keywords: "create session conversation start",
-        run: () => {
-          setActiveSession(null);
-          setMobileNavOpen(false);
-        },
-      },
-      {
-        id: "open-settings",
-        label: "Open settings",
-        keywords: "preferences configuration options",
-        run: () => setSettingsOpen(true),
-      },
-      {
-        id: "toggle-sidebar",
-        label: "Toggle sidebar",
-        keywords: "collapse expand navigation panel",
-        run: () => setSidebarCollapsed((v) => !v),
-      },
-      ...bots.map((bot) => ({
-        id: `switch-bot-${bot.id}`,
-        label: `Switch to ${bot.name}`,
-        keywords: `bot assistant switch ${bot.name} ${bot.id}`,
-        run: () => {
-          void botApiRef.current?.switchBot(bot.id);
-          setActiveGroupId(null);
-        },
-      })),
-      ...groups.map((g) => ({
-        id: `open-group-${g.id}`,
-        label: `Open group ${g.name}`,
-        keywords: `group bot group chat ${g.name} ${g.id}`,
-        run: () => {
-          setActiveGroupId(g.id);
-          setMobileNavOpen(false);
-        },
-      })),
-    ],
-    [bots, groups],
+  // Recent sessions for the command palette (Chats section, top 5).
+  const [paletteSessions, setPaletteSessions] = useState<Session[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    listSessions()
+      .then((list) => {
+        if (!cancelled) setPaletteSessions(list);
+      })
+      .catch(() => {
+        /* palette renders without a Chats section */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Command-registry callbacks (stable identities; the registry itself
+  // is built by CommandPaletteHost inside the LanguageProvider).
+  const handlePaletteSwitchBot = useCallback((id: string) => {
+    void botApiRef.current?.switchBot(id);
+    setActiveGroupId(null);
+    setMobileNavOpen(false);
+  }, []);
+  const handleOpenBotSettings = useCallback((id: string) => {
+    void botApiRef.current?.switchBot(id);
+    setBotPanelOpen(true);
+    setActiveGroupId(null);
+    setMobileNavOpen(false);
+  }, []);
+  const handleOpenSession = useCallback((id: string) => {
+    setActiveSession(id);
+    setActiveGroupId(null);
+    setMobileNavOpen(false);
+  }, []);
+  const handleOpenMarketplace = useCallback(
+    () => setMarketplaceOpen(true),
+    [],
   );
+  // Theme setter wired exactly like SettingsPage: persist to
+  // localStorage `boom.theme` (JSON), apply the root class/dataset,
+  // and broadcast `boom:settings-changed`.
+  const handleSetTheme = useCallback((theme: "dark" | "light") => {
+    try {
+      localStorage.setItem("boom.theme", JSON.stringify(theme));
+    } catch {
+      /* storage unavailable — theme still applies this session */
+    }
+    const root = document.documentElement;
+    root.classList.toggle("light", theme === "light");
+    root.dataset.theme = theme;
+    window.dispatchEvent(
+      new CustomEvent("boom:settings-changed", {
+        detail: { key: "boom.theme", value: theme },
+      }),
+    );
+  }, []);
 
   // Sidebar handlers with stable identities (F1–F4, perf-sidebar-
   // audit): inline arrows here used to break the memoized rows'
@@ -441,7 +455,7 @@ export default function App() {
     onBotsChanged: handleBotsChanged,
     onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
-    onOpenMarketplace: () => setMarketplaceOpen(true),
+    onOpenMarketplace: handleOpenMarketplace,
     workingBotIds,
   };
 
@@ -591,10 +605,82 @@ export default function App() {
         closeButton={false}
       />
 
-      {/* Command palette (Cmd/Ctrl+K). Self-contained open state. */}
-      <CommandPalette actions={commandActions} />
+      {/* Command palette (Cmd/Ctrl+K). Self-contained open state; its
+          commands come from the ONE registry (lib/commands). */}
+      <CommandPaletteHost
+        bots={bots}
+        groups={groups}
+        sessions={paletteSessions}
+        contextLabel={
+          activeGroupId
+            ? groups.find((g) => g.id === activeGroupId)?.name
+            : activeBotId
+              ? bots.find((b) => b.id === activeBotId)?.name
+              : undefined
+        }
+        onNewChat={handleNewChat}
+        onCreateGroup={handleCreateGroup}
+        onToggleSidebar={handleToggleSidebar}
+        onOpenMarketplace={handleOpenMarketplace}
+        onSwitchBot={handlePaletteSwitchBot}
+        onOpenGroup={handleSelectGroup}
+        onOpenSession={handleOpenSession}
+        onOpenSettingsSection={openSettingsSection}
+        onOpenBotSettings={handleOpenBotSettings}
+        onSetTheme={handleSetTheme}
+      />
     </div>
     </WelcomeGate>
     </LanguageProvider>
+  );
+}
+
+/**
+ * Builds the command registry and renders the palette. Lives inside
+ * the LanguageProvider subtree (App itself renders the provider, so
+ * App cannot call useLanguage) — this host is the one place where the
+ * localized `t` meets buildCommands(ctx) with App's real state.
+ */
+function CommandPaletteHost(props: {
+  bots: Bot[];
+  groups: BotGroup[];
+  sessions: Session[];
+  contextLabel?: string;
+  onNewChat: () => void;
+  onCreateGroup: () => void;
+  onToggleSidebar: () => void;
+  onOpenMarketplace: () => void;
+  onSwitchBot: (botId: string) => void;
+  onOpenGroup: (groupId: string) => void;
+  onOpenSession: (sessionId: string) => void;
+  onOpenSettingsSection: (section: SettingsSection) => void;
+  onOpenBotSettings: (botId: string) => void;
+  onSetTheme: (theme: "dark" | "light") => void;
+}) {
+  const { t } = useLanguage();
+  const commands: CommandDef[] = useMemo(
+    () =>
+      buildCommands({
+        t,
+        bots: props.bots,
+        groups: props.groups,
+        sessions: props.sessions,
+        onNewChat: props.onNewChat,
+        onCreateGroup: props.onCreateGroup,
+        onToggleSidebar: props.onToggleSidebar,
+        onOpenMarketplace: props.onOpenMarketplace,
+        onSwitchBot: props.onSwitchBot,
+        onOpenGroup: props.onOpenGroup,
+        onOpenSession: props.onOpenSession,
+        onOpenSettingsSection: props.onOpenSettingsSection,
+        onOpenBotSettings: props.onOpenBotSettings,
+        onSetTheme: props.onSetTheme,
+      }),
+    // Callbacks are stable useCallbacks in App; data deps drive rebuilds.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [t, props.bots, props.groups, props.sessions],
+  );
+  return (
+    <CommandPalette commands={commands} contextLabel={props.contextLabel} />
   );
 }

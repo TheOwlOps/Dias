@@ -231,6 +231,73 @@ function parseChatReply(v: unknown): ChatReply {
 
 export function getHealth(): Promise<Health> { return getJson('/api/health', parseHealth); }
 export function listSessions(): Promise<Session[]> { return getJson('/api/sessions', parseSessions); }
+
+/* ------------------------------------------------------------------ */
+/* Providers — single source for model / effort switching.             */
+/* Used by ComposerMenu, HeaderModelPill and the command palette's     */
+/* nested model/effort pages so every surface issues identical calls.  */
+/* ------------------------------------------------------------------ */
+
+/** One provider row from `GET /api/providers`. */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  models: string[];
+  has_key: boolean;
+  effort?: string | null;
+  /** Model saved in the provider config, when the backend reports it. */
+  saved_model?: string | null;
+}
+
+export interface ProvidersState {
+  providers: ProviderInfo[];
+  active: string | null;
+}
+
+/** GET `{API_BASE}/api/providers` → `{ providers, active }`. */
+export async function getProvidersState(): Promise<ProvidersState> {
+  const res = await fetch(`${API_BASE}/api/providers`);
+  if (!res.ok) throw new Error(`GET /api/providers failed: HTTP ${res.status}`);
+  const body = (await res.json()) as {
+    providers?: ProviderInfo[];
+    active?: string | null;
+  };
+  return { providers: body.providers ?? [], active: body.active ?? null };
+}
+
+/**
+ * POST /api/providers/config `{ provider_id, api_key: "", model }`.
+ * The empty api_key keeps the saved key (same call ComposerMenu and
+ * Settings have always made). Resolves to the response's `ok`.
+ */
+export async function setProviderModel(
+  providerId: string,
+  model: string,
+): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/providers/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider_id: providerId, api_key: "", model }),
+  });
+  return res.ok;
+}
+
+/**
+ * POST /api/providers/config `{ provider_id, effort }`.
+ * Effort is stored per provider; the route keeps the saved key/model
+ * when only the effort is sent.
+ */
+export async function setProviderEffort(
+  providerId: string,
+  effort: string,
+): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/providers/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider_id: providerId, effort }),
+  });
+  return res.ok;
+}
 /**
  * Fetch the channel list. Tries the new contract (GET /api/channels) first
  * and falls back to the legacy GET /api/channels/status during the backend
