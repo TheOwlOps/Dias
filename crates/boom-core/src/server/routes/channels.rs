@@ -54,6 +54,21 @@ fn channel_error(e: ChannelError) -> ApiError {
 /// `list_channels` and the risk-ack route, which returns the updated
 /// row). `risk_acknowledged`/`risk_acknowledged_at` are additive
 /// (BBP P2): false/null for channels that never recorded an ack.
+/// The channel's declared capabilities (BBP P7, design §5) as a
+/// JSON value: registry v2 first, the builtin §5.2 table as the
+/// fallback — the same resolution the runner consumes — or
+/// `null` when neither knows the id. Additive row field:
+/// existing consumers are unaffected.
+fn capabilities_value(state: &AppState, id: &str) -> Value {
+    use super::super::channels::model::builtin_capabilities;
+    state
+        .channel_adapters
+        .capabilities(id)
+        .or_else(|| builtin_capabilities(id))
+        .map(|caps| serde_json::to_value(caps).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null)
+}
+
 fn channel_row(state: &AppState, id: &str) -> Value {
     let info = state.channels.info(id);
     let binding = state.channels.binding(id);
@@ -68,6 +83,7 @@ fn channel_row(state: &AppState, id: &str) -> Value {
         "auto_reply": binding.auto_reply,
         "risk_acknowledged": risk.acknowledged,
         "risk_acknowledged_at": risk.acknowledged_at,
+        "capabilities": capabilities_value(state, id),
     })
 }
 
@@ -125,6 +141,7 @@ fn whatsapp_personal_row(state: &AppState) -> Value {
         "auto_reply": binding.auto_reply,
         "risk_acknowledged": risk.acknowledged,
         "risk_acknowledged_at": risk.acknowledged_at,
+        "capabilities": capabilities_value(state, "whatsapp-personal"),
         "unofficial": manifest.unofficial,
         "world": "personal",
         "default_port": manifest.transport.default_port,
@@ -1674,6 +1691,36 @@ mod risk_ack_route_tests {
         .expect("revoke succeeds");
         assert_eq!(resp.0["risk_acknowledged"], false);
         assert!(!state.channels.risk_ack("whatsapp-personal").acknowledged);
+    }
+
+    #[test]
+    fn channel_rows_carry_additive_capabilities_field() {
+        // BBP P7: rows expose the declared capabilities (registry
+        // v2 first, builtin table as fallback), null when neither
+        // knows the id. Additive only — the pre-existing fields
+        // are all still present.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+
+        let row = channel_row(&state, "telegram");
+        assert_eq!(row["id"], "telegram");
+        assert!(row["status"].is_string());
+        let caps = &row["capabilities"];
+        assert_eq!(caps["max_text_len"], 4096);
+        assert_eq!(caps["segments"]["text"], "native");
+        assert_eq!(caps["typing"], true);
+
+        let row = whatsapp_personal_row(&state);
+        assert_eq!(row["id"], "whatsapp-personal");
+        let caps = &row["capabilities"];
+        assert!(caps.is_object(), "whatsapp-personal caps: {caps}");
+        assert_eq!(caps["reply_window"], Value::Null);
+        assert_eq!(caps["pacing"]["min_interval_ms"], 1200);
+
+        // An id neither registry nor table knows → null, row
+        // itself still renders.
+        let row = channel_row(&state, "no-such-channel");
+        assert_eq!(row["capabilities"], Value::Null);
     }
 
     #[tokio::test]
