@@ -337,11 +337,14 @@ fn tools_payload(
     json!({ "tools": tools })
 }
 
-/// `GET /api/mcp/servers/{name}/tools` → `{tools: [...]}` from the
-/// served tool cache. 404 when the server is not in the config; a
-/// configured server with nothing currently served (paused for
-/// approval, never connected, …) returns an empty list with 200 —
-/// the approval endpoint carries the detail.
+/// `GET /api/mcp/servers/{name}/tools` → `{tools: [...]}` — the
+/// full offered set (served + disabled + approval-paused), shaped
+/// from [`boom_mcp::McpManager::server_tool_defs`]: per-tool
+/// disabled tools appear with `disabled: true` so the toggle list
+/// can re-enable them, and a paused server still lists the tools
+/// under review. 404 when the server is not in the config; a
+/// configured server that has never connected returns an empty
+/// list with 200 — the approval endpoint carries the detail.
 pub async fn get_mcp_server_tools(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -353,12 +356,7 @@ pub async fn get_mcp_server_tools(
     let srv = cfg.mcp_servers.get(&name).ok_or_else(|| {
         ApiError::not_found(format!("mcp server not found: '{name}'"))
     })?;
-    let defs: Vec<boom_mcp::McpToolDef> = state
-        .mcp
-        .cached_tools()
-        .into_iter()
-        .filter(|d| d.server == name)
-        .collect();
+    let defs: Vec<boom_mcp::McpToolDef> = state.mcp.server_tool_defs(&name).await;
     Ok(Json(tools_payload(&defs, &srv.disabled_tools)))
 }
 

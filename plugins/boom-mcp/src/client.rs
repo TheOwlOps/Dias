@@ -2318,6 +2318,43 @@ impl McpManager {
             .collect()
     }
 
+    /// Full last-fetched tool definitions for ONE server,
+    /// regardless of served state: per-tool disabled tools and
+    /// tools of an approval-paused server are INCLUDED. This is
+    /// the listing surface (the per-tool toggle list, approval
+    /// review) — serving surfaces keep using [`Self::cached_tools`]
+    /// / [`Self::get_tool_def`], which stay served-only.
+    ///
+    /// Semantics: when a `last_seen` snapshot exists for the
+    /// server, its defs are returned wholesale (they are the full
+    /// offered set from the most recent successful fetch, retained
+    /// while the server is paused), sorted by raw tool name for
+    /// stability and deduped by raw tool name. Only when no
+    /// snapshot exists (the server has never connected this
+    /// session) does this fall back to the served defs for that
+    /// server from the tools cache — pre-first-connect there is
+    /// nothing, so an empty vec is correct there too.
+    pub async fn server_tool_defs(&self, name: &str) -> Vec<McpToolDef> {
+        if let Some(seen) = self.last_seen.read().await.get(name) {
+            let mut defs = seen.defs.clone();
+            defs.sort_by(|a, b| a.tool.cmp(&b.tool));
+            let mut kept: Vec<McpToolDef> = Vec::with_capacity(defs.len());
+            for def in defs {
+                if !kept.iter().any(|d: &McpToolDef| d.tool == def.tool) {
+                    kept.push(def);
+                }
+            }
+            return kept;
+        }
+        let mut defs: Vec<McpToolDef> = self
+            .cached_tools()
+            .into_iter()
+            .filter(|d| d.server == name)
+            .collect();
+        defs.sort_by(|a, b| a.tool.cmp(&b.tool));
+        defs
+    }
+
     /// Look up one cached tool by its Boom name — the routing table
     /// for `mcp_*` names (SEP-986: resolved here, never re-parsed).
     /// `None` for unknown, per-tool disabled, or approval-paused
@@ -4070,6 +4107,73 @@ for line in sys.stdin:
         // the server is approved with the toggle in place.
         let info = mgr.approval("s").await.expect("server known");
         assert_eq!(info.state, "approved");
+    }
+
+    /// `server_tool_defs` is the full-offered-set listing surface:
+    /// it returns disabled tools (which `cached_tools` hides) and,
+    /// after a rug-pull tool-set change pauses the server, it still
+    /// returns the NEW offered set (which `cached_tools` withholds
+    /// entirely) — the approval UX depends on seeing what changed.
+    #[tokio::test]
+    async fn server_tool_defs_returns_full_offered_set_including_disabled_and_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        // No snapshot and no cache yet: empty is correct.
+        assert!(mgr.server_tool_defs("s").await.is_empty());
+        assert!(mgr.server_tool_defs("ghost").await.is_empty());
+
+        // Connect a fake offering alpha+beta with beta disabled.
+        let mut srv = fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], "");
+        srv.disabled_tools = vec!["beta".to_string()];
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert("s".to_string(), srv);
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 1, "only alpha is served");
+
+        // Full offered set: BOTH tools, sorted by raw name.
+        let defs = mgr.server_tool_defs("s").await;
+        assert_eq!(
+            defs.iter().map(|d| d.tool.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        assert_eq!(defs[0].server, "s");
+        assert_eq!(defs[1].boom_name, "mcp_s_beta");
+        // Served cache: only alpha.
+        assert_eq!(
+            mgr.cached_tools()
+                .iter()
+                .filter(|d| d.server == "s")
+                .map(|d| d.tool.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha"]
+        );
+
+        // Rug-pull: the tool set changes (alpha's description
+        // changes, beta is replaced by gamma) -> the server pauses.
+        mgr.upsert_server(
+            "s",
+            fake_tools_cfg(&[("alpha", "newdesc"), ("gamma", "thirddesc")], ""),
+        )
+        .await
+        .unwrap();
+        wait_for_approval(&mgr, "s", "pending_changes").await;
+        assert_eq!(mgr.refresh().await.unwrap(), 0, "paused server serves nothing");
+
+        // The listing still shows the NEW offered set...
+        let defs = mgr.server_tool_defs("s").await;
+        assert_eq!(
+            defs.iter().map(|d| d.tool.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "gamma"]
+        );
+        assert!(
+            defs[0].description.contains("newdesc"),
+            "new offered def, not the stale one: {}",
+            defs[0].description
+        );
+        // ...while the served cache withholds all of it.
+        assert!(def_names(&mgr, "s").is_empty(), "paused: nothing served");
+        assert!(mgr.cached_tools().is_empty());
     }
 
     #[test]
