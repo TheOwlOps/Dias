@@ -487,6 +487,22 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/mcp/facebook-personal-server",
             get(mcp::facebook_personal_server),
         )
+        // MCP Phase 1: catalog / import / install / tools / approval
+        .route("/api/mcp/catalog", get(mcp::get_mcp_catalog))
+        .route("/api/mcp/import/preview", post(mcp::preview_mcp_import))
+        .route("/api/mcp/install", post(mcp::install_mcp_server))
+        .route(
+            "/api/mcp/servers/{name}/tools",
+            get(mcp::get_mcp_server_tools),
+        )
+        .route(
+            "/api/mcp/servers/{name}/approval",
+            get(mcp::get_mcp_server_approval),
+        )
+        .route(
+            "/api/mcp/servers/{name}/approve",
+            post(mcp::approve_mcp_server),
+        )
         // bot groups (multi-bot chat rooms)
         .route(
             "/api/bot-groups",

@@ -103,6 +103,16 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
                 .collect()
         })
         .unwrap_or_default();
+    let disabled_tools = obj
+        .get("disabled_tools")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(McpServerConfig {
         command,
         args,
@@ -111,6 +121,7 @@ fn parse_server_config(v: &Value) -> Result<McpServerConfig, ApiError> {
         transport,
         url,
         headers,
+        disabled_tools,
     })
 }
 
@@ -219,6 +230,171 @@ pub async fn get_mcp_server_log(
 }
 
 
+/* ---------------- MCP Phase 1: catalog / import / install ------- */
+
+/// `GET /api/mcp/catalog` → the shipped catalog snapshot
+/// (`{version, entries}` — runtime never queries a registry).
+pub async fn get_mcp_catalog() -> Json<Value> {
+    Json(
+        serde_json::to_value(boom_mcp::catalog::catalog())
+            .unwrap_or_else(|_| json!({ "version": 0, "entries": [] })),
+    )
+}
+
+/// `POST /api/mcp/import/preview` — body `{text}` → the importer's
+/// preview. Malformed input is a 400 via the importer's
+/// `InvalidArgs`, NEVER a 200 with an empty server list.
+pub async fn preview_mcp_import(
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("body must contain {text: string}"))?;
+    let preview = boom_mcp::import::import_config(text).map_err(tool_error)?;
+    Ok(Json(
+        serde_json::to_value(preview).map_err(|e| {
+            ApiError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("mcp: failed to serialize import preview: {e}"),
+            )
+        })?,
+    ))
+}
+
+/// The install hygiene gate, split out as a pure function so route
+/// tests can drive it without AppState machinery: re-runs the
+/// importer's blocklist/pin evaluation server-side (the preview is
+/// never trusted). Blocked → 403, an `@latest` pin → 400, otherwise
+/// the warning message strings to return with the install.
+fn install_gate(
+    name: &str,
+    cfg: &McpServerConfig,
+) -> Result<Vec<String>, ApiError> {
+    let (warnings, blocked) = boom_mcp::import::evaluate_hygiene(name, cfg);
+    if let Some(hit) = blocked.into_iter().next() {
+        return Err(tool_error(boom_mcp::McpError::Blocked(format!(
+            "package '{}' is blocked: {}",
+            hit.package, hit.reason
+        ))));
+    }
+    for spec in boom_mcp::import::package_specs(cfg) {
+        let (_, version) = boom_mcp::import::parse_package_spec(&spec);
+        if version.as_deref() == Some("latest") {
+            return Err(tool_error(boom_mcp::McpError::InvalidArgs(format!(
+                "pin an exact version for package '{spec}' — '@latest' installs are not allowed"
+            ))));
+        }
+    }
+    Ok(warnings.into_iter().map(|w| w.message).collect())
+}
+
+/// `POST /api/mcp/install` — body `{name, config}` → `{ok: true,
+/// warnings: [...]}`. Installs ONE reviewed server: hygiene is
+/// re-checked here, then the config is upserted. First-connect
+/// approval baselining is the manager's designed semantics — this
+/// route does NOT approve anything beyond it.
+pub async fn install_mcp_server(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let config_value = body
+        .get("config")
+        .ok_or_else(|| ApiError::bad_request("body must contain {config: {...}}"))?;
+    let cfg = parse_server_config(config_value)?;
+    let warnings = install_gate(&name, &cfg)?;
+    state.mcp.upsert_server(&name, cfg).await.map_err(tool_error)?;
+    Ok(Json(json!({ "ok": true, "warnings": warnings })))
+}
+
+/// Shape one server's tool list for `GET …/tools`, split out for
+/// tests: raw tool name, Boom name, description, and whether the
+/// raw name is in the server's `disabled_tools`.
+fn tools_payload(
+    defs: &[boom_mcp::McpToolDef],
+    disabled_tools: &[String],
+) -> Value {
+    let tools: Vec<Value> = defs
+        .iter()
+        .map(|d| {
+            json!({
+                "name": d.tool,
+                "boom_name": d.boom_name,
+                "description": d.description,
+                "disabled": disabled_tools.iter().any(|t| t == &d.tool),
+            })
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+/// `GET /api/mcp/servers/{name}/tools` → `{tools: [...]}` from the
+/// served tool cache. 404 when the server is not in the config; a
+/// configured server with nothing currently served (paused for
+/// approval, never connected, …) returns an empty list with 200 —
+/// the approval endpoint carries the detail.
+pub async fn get_mcp_server_tools(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let cfg = state.mcp.config().await;
+    let srv = cfg.mcp_servers.get(&name).ok_or_else(|| {
+        ApiError::not_found(format!("mcp server not found: '{name}'"))
+    })?;
+    let defs: Vec<boom_mcp::McpToolDef> = state
+        .mcp
+        .cached_tools()
+        .into_iter()
+        .filter(|d| d.server == name)
+        .collect();
+    Ok(Json(tools_payload(&defs, &srv.disabled_tools)))
+}
+
+/// `GET /api/mcp/servers/{name}/approval` → `{state, diff?}` (the
+/// diff is omitted unless the state is `pending_changes`). 404 for
+/// an unknown server.
+pub async fn get_mcp_server_approval(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    let info = state.mcp.approval(&name).await.ok_or_else(|| {
+        ApiError::not_found(format!("mcp server not found: '{name}'"))
+    })?;
+    let mut out = json!({ "state": info.state });
+    if let Some(diff) = &info.diff {
+        out["diff"] = serde_json::to_value(diff).unwrap_or(Value::Null);
+    }
+    Ok(Json(out))
+}
+
+/// `POST /api/mcp/servers/{name}/approve` → `{ok: true}`:
+/// re-baselines the server from its last-seen config + tools.
+pub async fn approve_mcp_server(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if name.trim().is_empty() {
+        return Err(ApiError::bad_request("server name is required"));
+    }
+    state.mcp.approve_server(&name).await.map_err(tool_error)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// `GET /api/mcp/boom-server` — where the bundled `boom-mcp` sidecar
 /// lives. The desktop installer places `boom-mcp(.exe)` next to the
 /// app executable (Tauri externalBin); the MCP UI uses this path to
@@ -317,6 +493,92 @@ mod tests {
         assert!(mcp_servers_map(wrong_key.as_object().unwrap()).is_err());
         let non_object = json!({"mcpServers": "nope"});
         assert!(mcp_servers_map(non_object.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn parse_server_config_disabled_tools() {
+        let cfg = parse_server_config(
+            &json!({"command": "npx", "disabled_tools": ["a", "b"]}),
+        )
+        .unwrap();
+        assert_eq!(cfg.disabled_tools, vec!["a".to_string(), "b".to_string()]);
+        let cfg = parse_server_config(&json!({"command": "npx"})).unwrap();
+        assert!(cfg.disabled_tools.is_empty());
+    }
+
+    #[test]
+    fn install_gate_blocks_archived_package_before_upsert() {
+        let cfg = parse_server_config(
+            &json!({"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres@2025.3.28"]}),
+        )
+        .unwrap();
+        let err = install_gate("pg", &cfg).unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+        assert!(err.message().contains("blocked"));
+    }
+
+    #[test]
+    fn install_gate_rejects_latest_pin() {
+        let cfg = parse_server_config(
+            &json!({"command": "npx", "args": ["-y", "some-pkg@latest"]}),
+        )
+        .unwrap();
+        let err = install_gate("u", &cfg).unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(err.message().contains("pin an exact version"));
+    }
+
+    #[test]
+    fn install_gate_unpinned_proceeds_with_warning() {
+        let cfg = parse_server_config(
+            &json!({"command": "npx", "args": ["-y", "some-pkg"]}),
+        )
+        .unwrap();
+        let warnings = install_gate("u", &cfg).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("unpinned package 'some-pkg'"));
+        // A pinned, clean config passes with no warnings.
+        let cfg = parse_server_config(
+            &json!({"command": "npx", "args": ["-y", "some-pkg@1.2.3"]}),
+        )
+        .unwrap();
+        assert!(install_gate("u", &cfg).unwrap().is_empty());
+    }
+
+    #[test]
+    fn install_gate_blocks_smithery_url() {
+        let cfg = parse_server_config(
+            &json!({"transport": "http", "url": "https://server.smithery.ai/@x/y/mcp"}),
+        )
+        .unwrap();
+        let err = install_gate("s", &cfg).unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn tools_payload_marks_disabled_tools() {
+        let defs = vec![
+            boom_mcp::McpToolDef {
+                boom_name: "mcp_s_alpha".to_string(),
+                server: "s".to_string(),
+                tool: "alpha".to_string(),
+                description: "A".to_string(),
+                input_schema: json!({}),
+            },
+            boom_mcp::McpToolDef {
+                boom_name: "mcp_s_beta".to_string(),
+                server: "s".to_string(),
+                tool: "beta".to_string(),
+                description: "B".to_string(),
+                input_schema: json!({}),
+            },
+        ];
+        let payload = tools_payload(&defs, &["beta".to_string()]);
+        let tools = payload["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], json!("alpha"));
+        assert_eq!(tools[0]["disabled"], json!(false));
+        assert_eq!(tools[1]["disabled"], json!(true));
     }
 
     #[test]
