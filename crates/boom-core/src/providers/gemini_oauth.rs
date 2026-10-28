@@ -40,7 +40,12 @@ pub static GEMINI_OAUTH_CONFIG: OAuthConfig = OAuthConfig {
         "https://www.googleapis.com/auth/userinfo.profile",
     ],
     pkce: true,
-    extra_params: &[],
+    // Google only issues a refresh token when the authorize request
+    // asks for offline access with an explicit consent prompt. The
+    // generic builder appends `extra_params` verbatim even on the
+    // PKCE branch, so gemini carries both alongside its S256 PKCE —
+    // claude/codex declare no such params and stay untouched.
+    extra_params: &[("access_type", "offline"), ("prompt", "consent")],
     fixed_redirect_uri: None,
 };
 
@@ -292,5 +297,47 @@ mod tests {
         );
         assert!(url.contains("code_challenge="), "url: {url}");
         assert!(url.contains("code_challenge_method=S256"), "url: {url}");
+    }
+
+    #[test]
+    fn gemini_authorize_url_carries_offline_params_alongside_pkce() {
+        // The official gemini-cli sends `access_type=offline` and
+        // 9Router sends both offline params; without them Google
+        // issues no refresh token. They must coexist with S256 PKCE.
+        let url = oauth::auth_url(
+            &GEMINI_OAUTH_CONFIG,
+            "http://localhost:18080/api/oauth/gemini-oauth/callback",
+            "teststate",
+            Some(&oauth::Pkce::generate()),
+        );
+        assert!(url.contains("access_type=offline"), "url: {url}");
+        assert!(url.contains("prompt=consent"), "url: {url}");
+        assert!(url.contains("code_challenge="), "url: {url}");
+        assert!(url.contains("code_challenge_method=S256"), "url: {url}");
+    }
+
+    #[test]
+    fn claude_and_codex_authorize_urls_do_not_gain_offline_params() {
+        for cfg in [
+            &crate::providers::claude_oauth::CLAUDE_OAUTH_CONFIG,
+            &crate::providers::codex_oauth::CODEX_OAUTH_CONFIG,
+        ] {
+            let url = oauth::auth_url(
+                cfg,
+                "http://localhost:18080/callback",
+                "teststate",
+                Some(&oauth::Pkce::generate()),
+            );
+            assert!(
+                !url.contains("access_type"),
+                "{} url must not gain access_type: {url}",
+                cfg.provider_id
+            );
+            assert!(
+                !url.contains("prompt=consent"),
+                "{} url must not gain prompt=consent: {url}",
+                cfg.provider_id
+            );
+        }
     }
 }
