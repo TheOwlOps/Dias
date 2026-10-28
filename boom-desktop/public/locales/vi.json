@@ -237,6 +237,19 @@
     "accountOf": "Tài khoản {name}",
     "signIn": "Đăng nhập"
   },
+  "oauth": {
+    "signInWithChatGPT": "Đăng nhập bằng ChatGPT",
+    "signInWithClaude": "Đăng nhập bằng Claude",
+    "waitingTitle": "Đang chờ đăng nhập…",
+    "waitingHint": "Hãy hoàn tất đăng nhập trong trình duyệt — trang này sẽ tự cập nhật khi xong.",
+    "timedOut": "Đăng nhập đã hết thời gian chờ — xác nhận trên trình duyệt không hoàn tất kịp. Vui lòng thử lại.",
+    "errorGeneric": "Đăng nhập thất bại. Vui lòng thử lại.",
+    "errorHttp": "Nhà cung cấp đã từ chối yêu cầu đăng nhập",
+    "errorNetwork": "Không kết nối được tới máy chủ đăng nhập",
+    "errorNoAuthUrl": "Nhà cung cấp không trả về liên kết đăng nhập. Vui lòng thử lại.",
+    "errorStatusCheck": "Không kiểm tra được trạng thái đăng nhập",
+    "errorDisconnect": "Không ngắt kết nối được tài khoản"
+  },
   "combos": {
     "intro": "Combo là một chuỗi dự phòng gồm nhiều cặp provider/model. Để dùng, đặt tên combo làm model của một provider (mục Providers) hoặc của một bot — mỗi lần gọi sẽ thử lần lượt các thành viên theo thứ tự (hoặc xoay vòng) khi có thành viên lỗi.",
     "loadFailed": "Không tải được danh sách combo.",

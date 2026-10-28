@@ -237,6 +237,19 @@
     "accountOf": "{name}-Konto",
     "signIn": "Anmelden"
   },
+  "oauth": {
+    "signInWithChatGPT": "Mit ChatGPT anmelden",
+    "signInWithClaude": "Mit Claude anmelden",
+    "waitingTitle": "Warten auf Anmeldung…",
+    "waitingHint": "Schließen Sie die Anmeldung in Ihrem Browser ab — diese Seite aktualisiert sich automatisch, sobald sie fertig ist.",
+    "timedOut": "Zeitüberschreitung bei der Anmeldung — die Bestätigung im Browser wurde nicht rechtzeitig abgeschlossen. Bitte versuchen Sie es erneut.",
+    "errorGeneric": "Anmeldung fehlgeschlagen. Bitte versuchen Sie es erneut.",
+    "errorHttp": "Der Anbieter hat die Anmeldeanfrage abgelehnt",
+    "errorNetwork": "Der Anmeldeserver konnte nicht erreicht werden",
+    "errorNoAuthUrl": "Der Anbieter hat keinen Anmeldelink zurückgegeben. Bitte versuchen Sie es erneut.",
+    "errorStatusCheck": "Der Anmeldestatus konnte nicht geprüft werden",
+    "errorDisconnect": "Das Konto konnte nicht getrennt werden"
+  },
   "combos": {
     "intro": "Eine Combo ist eine Fallback-Kette aus Provider/Modell-Paaren. Zur Nutzung den Combo-Namen als Modell eines Providers (Tab Providers) oder eines Bots setzen — jeder Aufruf versucht dann die Mitglieder der Reihe nach (oder rotierend), wenn eines fehlschlägt.",
     "loadFailed": "Combos konnten nicht geladen werden.",

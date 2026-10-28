@@ -237,6 +237,19 @@
     "accountOf": "Compte {name}",
     "signIn": "Se connecter"
   },
+  "oauth": {
+    "signInWithChatGPT": "Se connecter avec ChatGPT",
+    "signInWithClaude": "Se connecter avec Claude",
+    "waitingTitle": "En attente de la connexion…",
+    "waitingHint": "Terminez la connexion dans votre navigateur — cette page se mettra à jour automatiquement dès qu'elle sera terminée.",
+    "timedOut": "La connexion a expiré — la confirmation dans le navigateur ne s'est pas terminée à temps. Veuillez réessayer.",
+    "errorGeneric": "La connexion a échoué. Veuillez réessayer.",
+    "errorHttp": "Le fournisseur a rejeté la demande de connexion",
+    "errorNetwork": "Impossible de joindre le serveur de connexion",
+    "errorNoAuthUrl": "Le fournisseur n'a pas renvoyé de lien de connexion. Veuillez réessayer.",
+    "errorStatusCheck": "Impossible de vérifier l'état de la connexion",
+    "errorDisconnect": "Impossible de déconnecter le compte"
+  },
   "combos": {
     "intro": "Un combo est une chaîne de secours de paires fournisseur/modèle. Pour l'utiliser, définissez le nom du combo comme modèle d'un fournisseur (onglet Providers) ou d'un bot : chaque appel essaie alors les membres dans l'ordre (ou en rotation) en cas d'échec.",
     "loadFailed": "Impossible de charger les combos.",

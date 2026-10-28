@@ -237,6 +237,19 @@
     "accountOf": "{name} アカウント",
     "signIn": "サインイン"
   },
+  "oauth": {
+    "signInWithChatGPT": "ChatGPT でログイン",
+    "signInWithClaude": "Claude でログイン",
+    "waitingTitle": "ログインを待っています…",
+    "waitingHint": "ブラウザでログインを完了してください — 完了するとこのページは自動的に更新されます。",
+    "timedOut": "ログインがタイムアウトしました — ブラウザでの確認が時間内に完了しませんでした。もう一度お試しください。",
+    "errorGeneric": "ログインに失敗しました。もう一度お試しください。",
+    "errorHttp": "プロバイダーがログインリクエストを拒否しました",
+    "errorNetwork": "ログインサーバーに接続できませんでした",
+    "errorNoAuthUrl": "プロバイダーからログインリンクが返されませんでした。もう一度お試しください。",
+    "errorStatusCheck": "ログイン状態を確認できませんでした",
+    "errorDisconnect": "アカウントの接続を解除できませんでした"
+  },
   "combos": {
     "intro": "コンボは provider/model のフォールバックチェーンです。使うには、プロバイダー（Providersタブ）またはボットのモデルにコンボ名を設定します。各呼び出しは順番に（またはローテーションで）メンバーを試し、失敗時に切り替えます。",
     "loadFailed": "コンボを読み込めませんでした。",

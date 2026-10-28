@@ -237,6 +237,19 @@
     "accountOf": "{name} 계정",
     "signIn": "로그인"
   },
+  "oauth": {
+    "signInWithChatGPT": "ChatGPT로 로그인",
+    "signInWithClaude": "Claude로 로그인",
+    "waitingTitle": "로그인을 기다리는 중…",
+    "waitingHint": "브라우저에서 로그인을 완료하세요 — 완료되면 이 페이지가 자동으로 업데이트됩니다.",
+    "timedOut": "로그인 시간이 초과되었습니다 — 브라우저 확인이 제시간에 완료되지 않았습니다. 다시 시도해 주세요.",
+    "errorGeneric": "로그인에 실패했습니다. 다시 시도해 주세요.",
+    "errorHttp": "제공업체가 로그인 요청을 거부했습니다",
+    "errorNetwork": "로그인 서버에 연결할 수 없습니다",
+    "errorNoAuthUrl": "제공업체가 로그인 링크를 반환하지 않았습니다. 다시 시도해 주세요.",
+    "errorStatusCheck": "로그인 상태를 확인할 수 없습니다",
+    "errorDisconnect": "계정 연결을 해제할 수 없습니다"
+  },
   "combos": {
     "intro": "콤보는 provider/model 쌍으로 이루어진 폴백 체인입니다. 사용하려면 제공자(Providers 탭)나 봇의 모델에 콤보 이름을 설정하세요. 각 호출은 순서대로(또는 순환하며) 멤버를 시도하고 실패 시 전환합니다.",
     "loadFailed": "콤보를 불러오지 못했습니다.",

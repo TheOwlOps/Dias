@@ -237,6 +237,19 @@
     "accountOf": "{name} 帐户",
     "signIn": "登录"
   },
+  "oauth": {
+    "signInWithChatGPT": "使用 ChatGPT 登录",
+    "signInWithClaude": "使用 Claude 登录",
+    "waitingTitle": "正在等待登录…",
+    "waitingHint": "请在浏览器中完成登录 — 完成后此页面会自动更新。",
+    "timedOut": "登录超时 — 浏览器确认未能及时完成。请重试。",
+    "errorGeneric": "登录失败。请重试。",
+    "errorHttp": "提供商拒绝了登录请求",
+    "errorNetwork": "无法连接到登录服务器",
+    "errorNoAuthUrl": "提供商未返回登录链接。请重试。",
+    "errorStatusCheck": "无法检查登录状态",
+    "errorDisconnect": "无法断开帐户连接"
+  },
   "combos": {
     "intro": "组合是由多个 provider/model 组成的回退链。使用方法：将组合名称设置为某个提供商（Providers 页）或机器人的 model — 每次调用会按顺序（或轮换）尝试各成员，失败时自动切换。",
     "loadFailed": "无法加载组合列表。",

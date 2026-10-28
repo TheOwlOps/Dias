@@ -237,6 +237,19 @@
     "accountOf": "{name} account",
     "signIn": "Sign in"
   },
+  "oauth": {
+    "signInWithChatGPT": "Sign in with ChatGPT",
+    "signInWithClaude": "Sign in with Claude",
+    "waitingTitle": "Waiting for sign-in…",
+    "waitingHint": "Complete the sign-in in your browser — this page updates automatically when it finishes.",
+    "timedOut": "Sign-in timed out — the browser confirmation didn't finish in time. Please try again.",
+    "errorGeneric": "Sign-in failed. Please try again.",
+    "errorHttp": "The provider rejected the sign-in request",
+    "errorNetwork": "Couldn't reach the sign-in server",
+    "errorNoAuthUrl": "The provider didn't return a sign-in link. Please try again.",
+    "errorStatusCheck": "Couldn't check the sign-in status",
+    "errorDisconnect": "Couldn't disconnect the account"
+  },
   "combos": {
     "intro": "A combo is a fallback chain of provider/model pairs. To use one, set the combo name as the model of a provider (Providers tab) or of a bot — each call then tries the members in order (or rotates between them) when one fails.",
     "loadFailed": "Could not load combos.",

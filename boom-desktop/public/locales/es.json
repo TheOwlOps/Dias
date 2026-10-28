@@ -237,6 +237,19 @@
     "accountOf": "Cuenta de {name}",
     "signIn": "Iniciar sesión"
   },
+  "oauth": {
+    "signInWithChatGPT": "Iniciar sesión con ChatGPT",
+    "signInWithClaude": "Iniciar sesión con Claude",
+    "waitingTitle": "Esperando el inicio de sesión…",
+    "waitingHint": "Completa el inicio de sesión en tu navegador: esta página se actualizará automáticamente cuando termine.",
+    "timedOut": "El inicio de sesión agotó el tiempo de espera: la confirmación en el navegador no se completó a tiempo. Inténtalo de nuevo.",
+    "errorGeneric": "El inicio de sesión falló. Inténtalo de nuevo.",
+    "errorHttp": "El proveedor rechazó la solicitud de inicio de sesión",
+    "errorNetwork": "No se pudo contactar con el servidor de inicio de sesión",
+    "errorNoAuthUrl": "El proveedor no devolvió un enlace de inicio de sesión. Inténtalo de nuevo.",
+    "errorStatusCheck": "No se pudo comprobar el estado del inicio de sesión",
+    "errorDisconnect": "No se pudo desconectar la cuenta"
+  },
   "combos": {
     "intro": "Un combo es una cadena de respaldo de pares proveedor/modelo. Para usarlo, pon el nombre del combo como modelo de un proveedor (pestaña Providers) o de un bot: cada llamada probará los miembros en orden (o rotando) cuando uno falle.",
     "loadFailed": "No se pudieron cargar los combos.",
