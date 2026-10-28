@@ -828,6 +828,72 @@
     "refreshFailed": "Đã ghi đăng ký, nhưng bridge không khởi động được: {error}",
     "noToolsAfterRegister": "Đã ghi đăng ký, nhưng bridge báo 0 tool — có thể đã lỗi khi khởi động. Hãy Kiểm tra lại, hoặc huỷ đăng ký rồi đăng ký lại."
   },
+  "loginFlow": {
+    "qrTitle": "Đăng nhập bằng mã QR",
+    "pairingTitle": "Đăng nhập bằng mã ghép đôi",
+    "tokenTitle": "Đăng nhập bằng token bot",
+    "externalTitle": "Đăng nhập trong trình duyệt",
+    "cookiesTitle": "Nhập cookie trình duyệt",
+    "field": {
+      "tokenLabel": "Token bot",
+      "tokenHelp": "Dán token bot. Token chỉ được gửi tới backend Boom local và lưu tại đó.",
+      "botTokenLabel": "Token bot (xoxb-…)",
+      "botTokenHelp": "Slack Bot User OAuth token, bắt đầu bằng xoxb-. Tìm trong mục OAuth & Permissions sau khi cài app.",
+      "appTokenLabel": "Token cấp app (xapp-…)",
+      "appTokenHelp": "Slack app-level token cho Socket Mode, bắt đầu bằng xapp-. Token phải có scope connections:write.",
+      "phoneLabel": "Số điện thoại",
+      "phoneHelp": "Số WhatsApp cần liên kết, theo định dạng quốc tế (ví dụ +84…). Boom sẽ hiện mã ghép đôi để nhập trên điện thoại."
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "Tạo một Slack app: mở trang Slack app và chọn tạo app từ manifest, để các scope và Socket Mode được điền sẵn.",
+          "s2": "Bật Socket Mode trong cài đặt app (Socket Mode → Enable Socket Mode).",
+          "s3": "Tạo app-level token với scope connections:write — thiếu đúng scope này Slack sẽ từ chối mở kết nối socket.",
+          "s4": "Cài app vào workspace của bạn (OAuth & Permissions → Install to Workspace) và chấp thuận các quyền được yêu cầu.",
+          "s5": "Sao chép cả hai token — bot token (xoxb-…) và app-level token (xapp-…) — rồi dán vào các bước tiếp theo.",
+          "link1": "Tạo Slack app"
+        },
+        "link1": "Tạo Slack app"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "Mở Discord Developer Portal, chọn ứng dụng của bạn (hoặc tạo mới), rồi mở trang Bot.",
+          "s2": "Trong mục Privileged Gateway Intents, bật Message Content — thiếu nó Discord gửi tin nhắn guild với nội dung trống và bot trông như bỏ qua mọi tin nhắn.",
+          "s3": "Lưu thay đổi, sao chép bot token và dán vào bước tiếp theo.",
+          "link1": "Mở Discord Developer Portal"
+        },
+        "link1": "Mở Discord Developer Portal"
+      }
+    },
+    "cookiesHint": "Dán JSON cookie từ phiên trình duyệt đã đăng nhập vào đây, hoặc chọn file cookie đã xuất. Boom kiểm tra các cookie bắt buộc có mặt và chuyển phiên cho bridge.",
+    "cookiesUnavailable": "Bản build này không nhập được cookie — bridge Facebook Personal không nhập được phiên, nên việc đăng nhập phải thực hiện ngoài app (xem panel Facebook Personal).",
+    "ui": {
+      "openUnified": "Đăng nhập hợp nhất",
+      "title": "Đăng nhập vào {name}",
+      "chooseFlow": "Chọn cách đăng nhập:",
+      "doneThis": "Tôi đã làm xong",
+      "submit": "Gửi",
+      "ackContinue": "Tiếp tục",
+      "ackRecorded": "Đã xác nhận rủi ro trước đó",
+      "connected": "Đã kết nối — đăng nhập hoàn tất.",
+      "waitingQr": "Đang chờ mã QR… hãy quét bằng điện thoại khi mã hiện ra.",
+      "waitingGeneric": "Đang chờ đăng nhập hoàn tất…",
+      "timeout": "Đăng nhập quá thời gian sau 5 phút. Bạn có thể thử lại.",
+      "retry": "Thử lại",
+      "close": "Đóng",
+      "pasteLabel": "JSON cookie",
+      "fileButton": "Chọn file cookie",
+      "importing": "Đang nhập…",
+      "checkNow": "Kiểm tra ngay",
+      "notYet": "Chưa kết nối — hoàn thành các bước trên rồi kiểm tra lại.",
+      "errorGeneric": "Đã xảy ra lỗi. Vui lòng thử lại.",
+      "inviteLabel": "Link mời bot",
+      "openLink": "Mở link",
+      "required": "Trường này là bắt buộc.",
+      "facebookSetupFailed": "Đã đăng nhập, nhưng lưu cài đặt Facebook Personal thất bại: {error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "Tìm dịch vụ… (ví dụ: Gmail, Spotify)",
     "loadingServices": "Đang tải dịch vụ",

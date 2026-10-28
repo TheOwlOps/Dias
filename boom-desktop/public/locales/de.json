@@ -828,6 +828,72 @@
     "refreshFailed": "Die Registrierung wurde gespeichert, aber die Bridge konnte nicht gestartet werden: {error}",
     "noToolsAfterRegister": "Die Registrierung wurde gespeichert, aber die Bridge meldete 0 Tools — sie ist möglicherweise nicht richtig gestartet. Prüfen Sie erneut oder registrieren Sie sie neu."
   },
+  "loginFlow": {
+    "qrTitle": "Mit QR-Code anmelden",
+    "pairingTitle": "Mit Kopplungscode anmelden",
+    "tokenTitle": "Mit Bot-Token anmelden",
+    "externalTitle": "Im Browser anmelden",
+    "cookiesTitle": "Browser-Cookies importieren",
+    "field": {
+      "tokenLabel": "Bot-Token",
+      "tokenHelp": "Fügen Sie das Bot-Token ein. Es wird nur an das lokale Boom-Backend gesendet und dort gespeichert.",
+      "botTokenLabel": "Bot-Token (xoxb-…)",
+      "botTokenHelp": "Das Slack Bot User OAuth Token, beginnend mit xoxb-. Sie finden es nach der Installation der App unter OAuth & Permissions.",
+      "appTokenLabel": "App-Level-Token (xapp-…)",
+      "appTokenHelp": "Das Slack App-Level-Token für Socket Mode, beginnend mit xapp-. Es benötigt den Scope connections:write.",
+      "phoneLabel": "Telefonnummer",
+      "phoneHelp": "Die zu verknüpfende WhatsApp-Nummer im internationalen Format (z. B. +49…). Boom zeigt einen Kopplungscode, den Sie auf dem Telefon eingeben."
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "Erstellen Sie eine Slack-App: Öffnen Sie die Slack-App-Seite und erstellen Sie die App aus einem Manifest, damit Scopes und Socket Mode vorausgefüllt sind.",
+          "s2": "Aktivieren Sie Socket Mode in den App-Einstellungen (Socket Mode → Enable Socket Mode).",
+          "s3": "Erzeugen Sie ein App-Level-Token mit dem Scope connections:write — ohne genau diesen Scope verweigert Slack die Socket-Verbindung.",
+          "s4": "Installieren Sie die App in Ihrem Workspace (OAuth & Permissions → Install to Workspace) und genehmigen Sie die angeforderten Berechtigungen.",
+          "s5": "Kopieren Sie beide Tokens — das Bot-Token (xoxb-…) und das App-Level-Token (xapp-…) — und fügen Sie sie in den nächsten Schritten ein.",
+          "link1": "Slack-App erstellen"
+        },
+        "link1": "Slack-App erstellen"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "Öffnen Sie das Discord Developer Portal, wählen Sie Ihre Anwendung (oder erstellen Sie eine) und öffnen Sie die Bot-Seite.",
+          "s2": "Aktivieren Sie unter Privileged Gateway Intents die Option Message Content — ohne sie liefert Discord Guild-Nachrichten mit leerem Inhalt und der Bot scheint sie zu ignorieren.",
+          "s3": "Speichern Sie die Änderungen, kopieren Sie das Bot-Token und fügen Sie es im nächsten Schritt ein.",
+          "link1": "Discord Developer Portal öffnen"
+        },
+        "link1": "Discord Developer Portal öffnen"
+      }
+    },
+    "cookiesHint": "Fügen Sie hier die Cookies-JSON Ihrer angemeldeten Browser-Sitzung ein oder wählen Sie die exportierte Cookie-Datei. Boom prüft, ob die erforderlichen Cookies vorhanden sind, und übergibt die Sitzung an die Bridge.",
+    "cookiesUnavailable": "Der Cookie-Import ist in diesem Build nicht verfügbar — die Facebook-Personal-Bridge kann keine Sitzung importieren, daher muss die Anmeldung außerhalb der App erfolgen (siehe Facebook-Personal-Bereich).",
+    "ui": {
+      "openUnified": "Einheitliche Anmeldung",
+      "title": "Bei {name} anmelden",
+      "chooseFlow": "Wählen Sie eine Anmeldemethode:",
+      "doneThis": "Ich habe das gemacht",
+      "submit": "Absenden",
+      "ackContinue": "Weiter",
+      "ackRecorded": "Risiko bereits bestätigt",
+      "connected": "Verbunden — Anmeldung abgeschlossen.",
+      "waitingQr": "Warten auf den QR-Code … scannen Sie ihn mit Ihrem Telefon, sobald er erscheint.",
+      "waitingGeneric": "Warten auf den Abschluss der Anmeldung …",
+      "timeout": "Die Anmeldung hat nach 5 Minuten eine Zeitüberschreitung erreicht. Sie können es erneut versuchen.",
+      "retry": "Erneut versuchen",
+      "close": "Schließen",
+      "pasteLabel": "Cookies-JSON",
+      "fileButton": "Cookie-Datei wählen",
+      "importing": "Importieren …",
+      "checkNow": "Jetzt prüfen",
+      "notYet": "Noch nicht verbunden — schließen Sie die obigen Schritte ab und prüfen Sie dann erneut.",
+      "errorGeneric": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.",
+      "inviteLabel": "Bot-Einladungslink",
+      "openLink": "Link öffnen",
+      "required": "Dieses Feld ist erforderlich.",
+      "facebookSetupFailed": "Angemeldet, aber das Speichern der Facebook-Personal-Einrichtung ist fehlgeschlagen: {error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "Dienste suchen … (z. B. Gmail, Spotify)",
     "loadingServices": "Dienste werden geladen",

@@ -828,6 +828,72 @@
     "refreshFailed": "Registration was saved, but the bridge could not be started: {error}",
     "noToolsAfterRegister": "Registration was saved, but the bridge reported 0 tools — it may have failed to launch. Try Recheck, or unregister and register again."
   },
+  "loginFlow": {
+    "qrTitle": "Sign in with QR code",
+    "pairingTitle": "Sign in with pairing code",
+    "tokenTitle": "Sign in with bot token",
+    "externalTitle": "Sign in in your browser",
+    "cookiesTitle": "Import browser cookies",
+    "field": {
+      "tokenLabel": "Bot token",
+      "tokenHelp": "Paste the bot token. It is sent only to the local Boom backend and stored there.",
+      "botTokenLabel": "Bot token (xoxb-…)",
+      "botTokenHelp": "The Slack Bot User OAuth token, starting with xoxb-. Find it under OAuth & Permissions after installing the app.",
+      "appTokenLabel": "App-level token (xapp-…)",
+      "appTokenHelp": "The Slack app-level token for Socket Mode, starting with xapp-. It must have the connections:write scope.",
+      "phoneLabel": "Phone number",
+      "phoneHelp": "The WhatsApp number to link, in international format (for example +84…). Boom shows a pairing code to enter on the phone."
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "Create a Slack app: open the Slack app page and choose to create the app from a manifest, so the scopes and Socket Mode are pre-filled.",
+          "s2": "Enable Socket Mode in the app settings (Socket Mode → Enable Socket Mode).",
+          "s3": "Generate an app-level token with the connections:write scope — without that exact scope Slack refuses to open the socket connection.",
+          "s4": "Install the app to your workspace (OAuth & Permissions → Install to Workspace) and approve the requested permissions.",
+          "s5": "Copy both tokens — the bot token (xoxb-…) and the app-level token (xapp-…) — and paste them in the next steps.",
+          "link1": "Create a Slack app"
+        },
+        "link1": "Create a Slack app"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "Open the Discord Developer Portal, pick your application (or create one), and open the Bot page.",
+          "s2": "Under Privileged Gateway Intents, turn on Message Content — without it Discord delivers guild messages with empty content and the bot appears to ignore them.",
+          "s3": "Save the changes, copy the bot token, and paste it in the next step.",
+          "link1": "Open Discord Developer Portal"
+        },
+        "link1": "Open Discord Developer Portal"
+      }
+    },
+    "cookiesHint": "Paste the cookies JSON from your signed-in browser session here, or choose the exported cookie file. Boom checks that the required cookies are present and hands the session to the bridge.",
+    "cookiesUnavailable": "Cookie import is not available in this build — the Facebook Personal bridge cannot import a session, so signing in has to happen outside the app (see the Facebook Personal panel).",
+    "ui": {
+      "openUnified": "Unified sign-in",
+      "title": "Sign in to {name}",
+      "chooseFlow": "Choose a sign-in method:",
+      "doneThis": "I've done this",
+      "submit": "Submit",
+      "ackContinue": "Continue",
+      "ackRecorded": "Risk already acknowledged",
+      "connected": "Connected — sign-in complete.",
+      "waitingQr": "Waiting for the QR code… scan it with your phone when it appears.",
+      "waitingGeneric": "Waiting for sign-in to complete…",
+      "timeout": "Sign-in timed out after 5 minutes. You can try again.",
+      "retry": "Retry",
+      "close": "Close",
+      "pasteLabel": "Cookies JSON",
+      "fileButton": "Choose cookie file",
+      "importing": "Importing…",
+      "checkNow": "Check now",
+      "notYet": "Not connected yet — finish the steps above, then check again.",
+      "errorGeneric": "Something went wrong. Please try again.",
+      "inviteLabel": "Bot invite link",
+      "openLink": "Open link",
+      "required": "This field is required.",
+      "facebookSetupFailed": "Signed in, but saving the Facebook Personal setup failed: {error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "Search services… (e.g. Gmail, Spotify)",
     "loadingServices": "Loading services",

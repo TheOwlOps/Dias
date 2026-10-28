@@ -828,6 +828,72 @@
     "refreshFailed": "登録は保存されましたが、ブリッジを起動できませんでした：{error}",
     "noToolsAfterRegister": "登録は保存されましたが、ブリッジがツール 0 件と報告しました — 起動に失敗した可能性があります。再確認するか、登録解除して再登録してください。"
   },
+  "loginFlow": {
+    "qrTitle": "QRコードでログイン",
+    "pairingTitle": "ペアリングコードでログイン",
+    "tokenTitle": "ボットトークンでログイン",
+    "externalTitle": "ブラウザでログイン",
+    "cookiesTitle": "ブラウザのCookieをインポート",
+    "field": {
+      "tokenLabel": "ボットトークン",
+      "tokenHelp": "ボットトークンを貼り付けてください。トークンはローカルのBoomバックエンドにのみ送信され、そこに保存されます。",
+      "botTokenLabel": "ボットトークン（xoxb-…）",
+      "botTokenHelp": "xoxb- で始まるSlack Bot User OAuthトークンです。アプリのインストール後、OAuth & Permissionsで確認できます。",
+      "appTokenLabel": "アプリレベルトークン（xapp-…）",
+      "appTokenHelp": "xapp- で始まる、Socket Mode用のSlackアプリレベルトークンです。connections:writeスコープが必要です。",
+      "phoneLabel": "電話番号",
+      "phoneHelp": "リンクするWhatsApp番号を国際形式（例：+81…）で入力します。Boomがペアリングコードを表示するので、電話で入力してください。"
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "Slackアプリを作成します：Slackのアプリページを開き、マニフェストからアプリを作成するオプションを選ぶと、スコープとSocket Modeが事前に設定されます。",
+          "s2": "アプリ設定でSocket Modeを有効にします（Socket Mode → Enable Socket Mode）。",
+          "s3": "connections:writeスコープを持つアプリレベルトークンを生成します — このスコープが正確にないと、Slackはソケット接続を拒否します。",
+          "s4": "アプリをワークスペースにインストールし（OAuth & Permissions → Install to Workspace）、要求された権限を承認します。",
+          "s5": "ボットトークン（xoxb-…）とアプリレベルトークン（xapp-…）の両方をコピーし、次のステップに貼り付けます。",
+          "link1": "Slackアプリを作成"
+        },
+        "link1": "Slackアプリを作成"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "Discord Developer Portalを開き、アプリケーションを選択（または作成）して、Botページを開きます。",
+          "s2": "Privileged Gateway IntentsでMessage Contentを有効にします — 無効だとDiscordはギルドメッセージを空の内容で配信し、ボットが無視しているように見えます。",
+          "s3": "変更を保存し、ボットトークンをコピーして次のステップに貼り付けます。",
+          "link1": "Discord Developer Portalを開く"
+        },
+        "link1": "Discord Developer Portalを開く"
+      }
+    },
+    "cookiesHint": "ログイン済みのブラウザセッションのCookie JSONをここに貼り付けるか、エクスポートしたCookieファイルを選択してください。Boomが必要なCookieの有無を確認し、セッションをブリッジに渡します。",
+    "cookiesUnavailable": "このビルドではCookieのインポートを利用できません — Facebook Personalブリッジがセッションをインポートできないため、ログインはアプリの外で行う必要があります（Facebook Personalパネルを参照）。",
+    "ui": {
+      "openUnified": "統合ログイン",
+      "title": "{name}にログイン",
+      "chooseFlow": "ログイン方法を選択：",
+      "doneThis": "完了しました",
+      "submit": "送信",
+      "ackContinue": "続ける",
+      "ackRecorded": "リスクは確認済みです",
+      "connected": "接続しました — ログインが完了しました。",
+      "waitingQr": "QRコードを待っています… 表示されたら電話でスキャンしてください。",
+      "waitingGeneric": "ログインの完了を待っています…",
+      "timeout": "ログインが5分でタイムアウトしました。再試行できます。",
+      "retry": "再試行",
+      "close": "閉じる",
+      "pasteLabel": "Cookie JSON",
+      "fileButton": "Cookieファイルを選択",
+      "importing": "インポート中…",
+      "checkNow": "今すぐ確認",
+      "notYet": "まだ接続されていません — 上のステップを完了してから再度確認してください。",
+      "errorGeneric": "問題が発生しました。もう一度お試しください。",
+      "inviteLabel": "ボット招待リンク",
+      "openLink": "リンクを開く",
+      "required": "この項目は必須です。",
+      "facebookSetupFailed": "ログインしましたが、Facebook Personal設定の保存に失敗しました：{error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "サービスを検索…（例：Gmail、Spotify）",
     "loadingServices": "サービスを読み込み中",

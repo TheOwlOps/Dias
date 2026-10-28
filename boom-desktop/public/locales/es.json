@@ -828,6 +828,72 @@
     "refreshFailed": "El registro se guardó, pero el puente no pudo iniciarse: {error}",
     "noToolsAfterRegister": "El registro se guardó, pero el puente informó 0 herramientas — es posible que no se haya lanzado bien. Vuelve a comprobar o cancela y registra de nuevo."
   },
+  "loginFlow": {
+    "qrTitle": "Iniciar sesión con código QR",
+    "pairingTitle": "Iniciar sesión con código de vinculación",
+    "tokenTitle": "Iniciar sesión con token de bot",
+    "externalTitle": "Iniciar sesión en tu navegador",
+    "cookiesTitle": "Importar cookies del navegador",
+    "field": {
+      "tokenLabel": "Token de bot",
+      "tokenHelp": "Pega el token de bot. Solo se envía al backend local de Boom y se guarda allí.",
+      "botTokenLabel": "Token de bot (xoxb-…)",
+      "botTokenHelp": "El token OAuth de usuario bot de Slack, que empieza por xoxb-. Lo encontrarás en OAuth & Permissions después de instalar la app.",
+      "appTokenLabel": "Token a nivel de app (xapp-…)",
+      "appTokenHelp": "El token a nivel de app de Slack para Socket Mode, que empieza por xapp-. Debe tener el permiso connections:write.",
+      "phoneLabel": "Número de teléfono",
+      "phoneHelp": "El número de WhatsApp que quieres vincular, en formato internacional (por ejemplo, +34…). Boom mostrará un código de vinculación para introducirlo en el teléfono."
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "Crea una app de Slack: abre la página de apps de Slack y elige crear la app desde un manifiesto, para que los permisos y Socket Mode queden preconfigurados.",
+          "s2": "Activa Socket Mode en los ajustes de la app (Socket Mode → Enable Socket Mode).",
+          "s3": "Genera un token a nivel de app con el permiso connections:write; sin ese permiso exacto, Slack rechaza abrir la conexión de socket.",
+          "s4": "Instala la app en tu workspace (OAuth & Permissions → Install to Workspace) y aprueba los permisos solicitados.",
+          "s5": "Copia ambos tokens —el token de bot (xoxb-…) y el token a nivel de app (xapp-…)— y pégalos en los pasos siguientes.",
+          "link1": "Crear una app de Slack"
+        },
+        "link1": "Crear una app de Slack"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "Abre el Discord Developer Portal, elige tu aplicación (o crea una) y abre la página Bot.",
+          "s2": "En Privileged Gateway Intents, activa Message Content; sin él, Discord entrega los mensajes del servidor con contenido vacío y el bot parece ignorarlos.",
+          "s3": "Guarda los cambios, copia el token de bot y pégalo en el paso siguiente.",
+          "link1": "Abrir Discord Developer Portal"
+        },
+        "link1": "Abrir Discord Developer Portal"
+      }
+    },
+    "cookiesHint": "Pega aquí el JSON de cookies de tu sesión de navegador iniciada, o elige el archivo de cookies exportado. Boom comprueba que estén las cookies necesarias y entrega la sesión al bridge.",
+    "cookiesUnavailable": "La importación de cookies no está disponible en esta compilación: el bridge de Facebook Personal no puede importar una sesión, así que el inicio de sesión debe hacerse fuera de la app (consulta el panel de Facebook Personal).",
+    "ui": {
+      "openUnified": "Inicio de sesión unificado",
+      "title": "Iniciar sesión en {name}",
+      "chooseFlow": "Elige un método de inicio de sesión:",
+      "doneThis": "Ya lo hice",
+      "submit": "Enviar",
+      "ackContinue": "Continuar",
+      "ackRecorded": "Riesgo ya reconocido",
+      "connected": "Conectado: inicio de sesión completado.",
+      "waitingQr": "Esperando el código QR… escanéalo con tu teléfono cuando aparezca.",
+      "waitingGeneric": "Esperando a que se complete el inicio de sesión…",
+      "timeout": "El inicio de sesión superó los 5 minutos. Puedes intentarlo de nuevo.",
+      "retry": "Reintentar",
+      "close": "Cerrar",
+      "pasteLabel": "JSON de cookies",
+      "fileButton": "Elegir archivo de cookies",
+      "importing": "Importando…",
+      "checkNow": "Comprobar ahora",
+      "notYet": "Aún no está conectado: completa los pasos anteriores y vuelve a comprobarlo.",
+      "errorGeneric": "Algo salió mal. Inténtalo de nuevo.",
+      "inviteLabel": "Enlace de invitación del bot",
+      "openLink": "Abrir enlace",
+      "required": "Este campo es obligatorio.",
+      "facebookSetupFailed": "Sesión iniciada, pero no se pudo guardar la configuración de Facebook Personal: {error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "Buscar servicios… (p. ej. Gmail, Spotify)",
     "loadingServices": "Cargando servicios",

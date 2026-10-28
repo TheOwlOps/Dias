@@ -828,6 +828,72 @@
     "refreshFailed": "注册已保存，但桥接无法启动：{error}",
     "noToolsAfterRegister": "注册已保存，但桥接报告 0 个工具 — 可能启动失败。请重新检查，或取消注册后重新注册。"
   },
+  "loginFlow": {
+    "qrTitle": "使用二维码登录",
+    "pairingTitle": "使用配对码登录",
+    "tokenTitle": "使用机器人令牌登录",
+    "externalTitle": "在浏览器中登录",
+    "cookiesTitle": "导入浏览器 Cookie",
+    "field": {
+      "tokenLabel": "机器人令牌",
+      "tokenHelp": "粘贴机器人令牌。令牌仅发送到本地 Boom 后端并保存在那里。",
+      "botTokenLabel": "机器人令牌（xoxb-…）",
+      "botTokenHelp": "以 xoxb- 开头的 Slack Bot User OAuth 令牌。安装应用后可在 OAuth & Permissions 中找到。",
+      "appTokenLabel": "应用级令牌（xapp-…）",
+      "appTokenHelp": "以 xapp- 开头的 Socket Mode 用 Slack 应用级令牌。必须具有 connections:write 权限范围。",
+      "phoneLabel": "电话号码",
+      "phoneHelp": "要关联的 WhatsApp 号码，使用国际格式（例如 +86…）。Boom 会显示配对码，请在手机上输入。"
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "创建 Slack 应用：打开 Slack 应用页面，选择从清单创建应用，这样权限范围和 Socket Mode 会预先填好。",
+          "s2": "在应用设置中启用 Socket Mode（Socket Mode → Enable Socket Mode）。",
+          "s3": "生成具有 connections:write 权限范围的应用级令牌——没有这个确切的权限范围，Slack 会拒绝打开套接字连接。",
+          "s4": "将应用安装到你的工作区（OAuth & Permissions → Install to Workspace），并批准所请求的权限。",
+          "s5": "复制两个令牌——机器人令牌（xoxb-…）和应用级令牌（xapp-…）——并在接下来的步骤中粘贴。",
+          "link1": "创建 Slack 应用"
+        },
+        "link1": "创建 Slack 应用"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "打开 Discord Developer Portal，选择你的应用（或新建一个），然后打开 Bot 页面。",
+          "s2": "在 Privileged Gateway Intents 下开启 Message Content——不开的话，Discord 传递的服务器消息内容为空，机器人看起来像忽略了消息。",
+          "s3": "保存更改，复制机器人令牌并粘贴到下一步。",
+          "link1": "打开 Discord Developer Portal"
+        },
+        "link1": "打开 Discord Developer Portal"
+      }
+    },
+    "cookiesHint": "将已登录浏览器会话的 Cookie JSON 粘贴到这里，或选择导出的 Cookie 文件。Boom 会检查必需的 Cookie 是否存在，并将把会话交给桥接程序。",
+    "cookiesUnavailable": "此版本无法导入 Cookie——Facebook Personal 桥接程序无法导入会话，因此登录必须在应用外完成（请参阅 Facebook Personal 面板）。",
+    "ui": {
+      "openUnified": "统一登录",
+      "title": "登录 {name}",
+      "chooseFlow": "选择登录方式：",
+      "doneThis": "我已完成",
+      "submit": "提交",
+      "ackContinue": "继续",
+      "ackRecorded": "风险已确认",
+      "connected": "已连接 — 登录完成。",
+      "waitingQr": "正在等待二维码… 二维码出现时请用手机扫描。",
+      "waitingGeneric": "正在等待登录完成…",
+      "timeout": "登录在 5 分钟后超时。你可以重试。",
+      "retry": "重试",
+      "close": "关闭",
+      "pasteLabel": "Cookie JSON",
+      "fileButton": "选择 Cookie 文件",
+      "importing": "正在导入…",
+      "checkNow": "立即检查",
+      "notYet": "尚未连接——请先完成上述步骤，然后再检查。",
+      "errorGeneric": "出现问题。请重试。",
+      "inviteLabel": "机器人邀请链接",
+      "openLink": "打开链接",
+      "required": "此字段为必填项。",
+      "facebookSetupFailed": "已登录，但保存 Facebook Personal 设置失败：{error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "搜索服务…（例如：Gmail、Spotify）",
     "loadingServices": "正在加载服务",

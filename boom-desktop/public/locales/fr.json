@@ -828,6 +828,72 @@
     "refreshFailed": "L'enregistrement a été sauvegardé, mais le bridge n'a pas pu démarrer : {error}",
     "noToolsAfterRegister": "L'enregistrement a été sauvegardé, mais le bridge a signalé 0 outil — son lancement a peut-être échoué. Revérifiez ou désenregistrez puis réenregistrez."
   },
+  "loginFlow": {
+    "qrTitle": "Se connecter avec un code QR",
+    "pairingTitle": "Se connecter avec un code d'association",
+    "tokenTitle": "Se connecter avec un jeton de bot",
+    "externalTitle": "Se connecter dans votre navigateur",
+    "cookiesTitle": "Importer les cookies du navigateur",
+    "field": {
+      "tokenLabel": "Jeton de bot",
+      "tokenHelp": "Collez le jeton de bot. Il est envoyé uniquement au backend Boom local et y est stocké.",
+      "botTokenLabel": "Jeton de bot (xoxb-…)",
+      "botTokenHelp": "Le jeton OAuth d'utilisateur bot Slack, commençant par xoxb-. Vous le trouverez dans OAuth & Permissions après l'installation de l'app.",
+      "appTokenLabel": "Jeton au niveau de l'app (xapp-…)",
+      "appTokenHelp": "Le jeton au niveau de l'app Slack pour Socket Mode, commençant par xapp-. Il doit disposer du scope connections:write.",
+      "phoneLabel": "Numéro de téléphone",
+      "phoneHelp": "Le numéro WhatsApp à associer, au format international (par exemple +33…). Boom affichera un code d'association à saisir sur le téléphone."
+    },
+    "instructions": {
+      "slack": {
+        "createApp": {
+          "s1": "Créez une app Slack : ouvrez la page des apps Slack et choisissez de créer l'app à partir d'un manifeste, afin que les scopes et Socket Mode soient préremplis.",
+          "s2": "Activez Socket Mode dans les paramètres de l'app (Socket Mode → Enable Socket Mode).",
+          "s3": "Générez un jeton au niveau de l'app avec le scope connections:write — sans ce scope précis, Slack refuse d'ouvrir la connexion socket.",
+          "s4": "Installez l'app dans votre workspace (OAuth & Permissions → Install to Workspace) et approuvez les autorisations demandées.",
+          "s5": "Copiez les deux jetons — le jeton de bot (xoxb-…) et le jeton au niveau de l'app (xapp-…) — et collez-les dans les étapes suivantes.",
+          "link1": "Créer une app Slack"
+        },
+        "link1": "Créer une app Slack"
+      },
+      "discord": {
+        "messageContentIntent": {
+          "s1": "Ouvrez le Discord Developer Portal, choisissez votre application (ou créez-en une), puis ouvrez la page Bot.",
+          "s2": "Sous Privileged Gateway Intents, activez Message Content — sans cela, Discord livre les messages de guilde avec un contenu vide et le bot semble les ignorer.",
+          "s3": "Enregistrez les modifications, copiez le jeton de bot et collez-le à l'étape suivante.",
+          "link1": "Ouvrir le Discord Developer Portal"
+        },
+        "link1": "Ouvrir le Discord Developer Portal"
+      }
+    },
+    "cookiesHint": "Collez ici le JSON des cookies de votre session de navigateur connectée, ou choisissez le fichier de cookies exporté. Boom vérifie que les cookies requis sont présents et transmet la session au bridge.",
+    "cookiesUnavailable": "L'import de cookies n'est pas disponible dans cette version — le bridge Facebook Personal ne peut pas importer de session, la connexion doit donc se faire hors de l'app (voir le panneau Facebook Personal).",
+    "ui": {
+      "openUnified": "Connexion unifiée",
+      "title": "Se connecter à {name}",
+      "chooseFlow": "Choisissez une méthode de connexion :",
+      "doneThis": "C'est fait",
+      "submit": "Envoyer",
+      "ackContinue": "Continuer",
+      "ackRecorded": "Risque déjà accepté",
+      "connected": "Connecté — connexion terminée.",
+      "waitingQr": "En attente du code QR… scannez-le avec votre téléphone lorsqu'il apparaît.",
+      "waitingGeneric": "En attente de la fin de la connexion…",
+      "timeout": "La connexion a expiré après 5 minutes. Vous pouvez réessayer.",
+      "retry": "Réessayer",
+      "close": "Fermer",
+      "pasteLabel": "JSON des cookies",
+      "fileButton": "Choisir le fichier de cookies",
+      "importing": "Importation…",
+      "checkNow": "Vérifier maintenant",
+      "notYet": "Pas encore connecté — terminez les étapes ci-dessus, puis vérifiez à nouveau.",
+      "errorGeneric": "Un problème est survenu. Veuillez réessayer.",
+      "inviteLabel": "Lien d'invitation du bot",
+      "openLink": "Ouvrir le lien",
+      "required": "Ce champ est requis.",
+      "facebookSetupFailed": "Connecté, mais l'enregistrement de la configuration Facebook Personal a échoué : {error}"
+    }
+  },
   "tools": {
     "searchPlaceholder": "Rechercher des services… (ex. Gmail, Spotify)",
     "loadingServices": "Chargement des services",
