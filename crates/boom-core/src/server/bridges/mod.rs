@@ -10,6 +10,15 @@
 //! the stored channel carries a bot binding AND
 //! `risk_acknowledged: true`, and the acknowledgement is conveyed
 //! to the bridge as `account.ack_risk` once per bridge instance).
+//!
+//! P5 addition: a THIRD spec, `facebook-personal`, is supervised
+//! DISCOVERY-ONLY (see [`supervised_specs`]). Its bridge process is
+//! owned by the MCP manager (it is the MCP stdio server, gaining a
+//! BBP listener in-process per design §10.3), so the supervisor
+//! never spawns, kills or restarts it — it only adopts it through
+//! its endpoint file, and only while its hello reports a connected
+//! login (no appState ⇒ no handle, no events, no log spam). The
+//! spawn-capable pair above is behaviorally unchanged.
 //! [`BridgeSupervisor`] owns the lifecycle seam for one BBP bridge
 //! channel (P1's `ZaloSupervisor`, kept as a type alias):
 //!
@@ -60,7 +69,7 @@ use crate::server::{
     channels::{
         adapter::{BridgeClient, ChannelAdapter, ChannelHandle},
         load_stored_channel_from, risk_acknowledged_from, stored_channel_file_exists_from,
-        model::{ActionStatus, ChannelAction, ChannelManifest},
+        model::{ActionStatus, ChannelAction, ChannelManifest, LoginState},
     },
     state::{boom_home_dir, AppState},
 };
@@ -69,6 +78,9 @@ use crate::server::{
 pub const ZALO_CHANNEL_ID: &str = "zalo-personal";
 /// The WhatsApp bridge channel id (added in P2).
 pub const WHATSAPP_CHANNEL_ID: &str = "whatsapp-personal";
+/// The Facebook Personal bridge channel id (added in P5,
+/// discovery-only: the process is owned by the MCP manager).
+pub const FACEBOOK_CHANNEL_ID: &str = "facebook-personal";
 /// Supervisor tick cadence (§9.4: hello poll every 10 s).
 const TICK_SECS: u64 = 10;
 /// Per-probe hello timeout.
@@ -123,6 +135,16 @@ pub struct BridgeSpec {
     /// config entry (even pre-credential, e.g. the file the
     /// risk-ack route creates) counts.
     pub spawn_needs_token_config: bool,
+    /// P5: `true` = the bridge process is spawned and owned
+    /// EXTERNALLY (Facebook Personal: the MCP manager owns the
+    /// stdio process that also hosts the BBP listener, §10.3). The
+    /// supervisor DISCOVERS such a bridge through its endpoint
+    /// file only: it never spawns, kills or restarts it, and it
+    /// registers the handle only while the bridge's hello reports
+    /// `login_state: connected` (no appState ⇒ no handle). `false`
+    /// for the core-spawned pair (Zalo/WhatsApp), whose behavior is
+    /// unchanged.
+    pub externally_spawned: bool,
 }
 
 impl BridgeSpec {
@@ -159,6 +181,7 @@ pub fn zalo_spec() -> BridgeSpec {
         legacy_instance_file: Some(".zalo_bridge_id"),
         requires_risk_ack: false,
         spawn_needs_token_config: true,
+        externally_spawned: false,
     }
 }
 
@@ -177,19 +200,55 @@ pub fn whatsapp_spec() -> BridgeSpec {
         legacy_instance_file: None,
         requires_risk_ack: true,
         spawn_needs_token_config: false,
+        externally_spawned: false,
     }
 }
 
-/// Every registered bridge spec, in supervision order.
+/// The Facebook Personal spec (P5): DISCOVERY-ONLY. The bridge
+/// process is the MCP stdio server (owned by the MCP manager /
+/// desktop, spawned from `mcp.json`); its BBP listener binds an
+/// ephemeral port and announces itself ONLY through
+/// `$BOOM_HOME/facebook_personal/bbp-endpoint.json` (§10.3) — so
+/// there is no port env, no token stdout line (stdout is the MCP
+/// protocol), no legacy surface and no risk-ack gate. Adoption is
+/// the Zalo shape (endpoint file + hello instance match + token)
+/// plus one FB-specific condition: hello must report a connected
+/// login (see [`BridgeSpec::externally_spawned`]).
+pub fn facebook_spec() -> BridgeSpec {
+    BridgeSpec {
+        channel_id: FACEBOOK_CHANNEL_ID,
+        manifest: ChannelManifest::builtin_facebook_personal(),
+        dev_script_rel: "channels/facebook-personal/dist/server.js",
+        token_prefixes: &[],
+        port_env: None,
+        spawn_env_keys: &[],
+        legacy_instance_file: None,
+        requires_risk_ack: false,
+        spawn_needs_token_config: false,
+        externally_spawned: true,
+    }
+}
+
+/// Every CORE-SPAWNED bridge spec, in supervision order (the P1/P2
+/// pair; their spawn/adopt/health/restart behavior is unchanged).
 pub fn bridge_specs() -> Vec<BridgeSpec> {
     vec![zalo_spec(), whatsapp_spec()]
 }
 
-/// Start one supervisor task per registered bridge spec (P2).
+/// Every SUPERVISED bridge spec, in supervision order: the
+/// core-spawned pair plus the discovery-only Facebook Personal
+/// spec (P5). This is the registry [`spawn_supervisors`] runs.
+pub fn supervised_specs() -> Vec<BridgeSpec> {
+    let mut specs = bridge_specs();
+    specs.push(facebook_spec());
+    specs
+}
+
+/// Start one supervisor task per supervised bridge spec (P2/P5).
 /// Called ONLY from the real serve paths, beside
 /// `channel_runner::spawn`.
 pub fn spawn_supervisors(state: AppState) -> Vec<tokio::task::JoinHandle<()>> {
-    bridge_specs()
+    supervised_specs()
         .into_iter()
         .map(|spec| {
             let state = state.clone();
@@ -647,6 +706,16 @@ impl BridgeSupervisor {
             return;
         }
 
+        // 2b. Externally-spawned bridges (P5, facebook-personal):
+        // the process is owned by the MCP manager — the supervisor
+        // never spawns one, and with no endpoint file there is
+        // nothing to discover. Quiet no-op (no stored config, no
+        // appState and a stopped MCP server all land here silently).
+        // Core-spawned specs never take this branch.
+        if self.spec.externally_spawned {
+            return;
+        }
+
         // 3. Pre-BBP legacy bridge: status-only, never registered.
         // Only specs with a legacy surface (Zalo) take this path;
         // WhatsApp adoption is endpoint-file only.
@@ -735,6 +804,15 @@ impl BridgeSupervisor {
         let hello = tokio::time::timeout(HELLO_TIMEOUT, client.hello()).await;
         match hello {
             Ok(Ok(hello)) if hello.instance_id == endpoint.instance_id => {
+                if self.spec.externally_spawned && hello.login_state != LoginState::Connected {
+                    // P5 (facebook-personal): the bridge process is
+                    // up but has no live session (no appState, or
+                    // still logging in) — no handle, no events, and
+                    // quiet: a later tick adopts it once the hello
+                    // reports `connected`. Core-spawned specs keep
+                    // their P1/P2 rule (register on hello match).
+                    return false;
+                }
                 if !self.registration_gate_open() {
                     // Risk-ack specs: a hello-verified bridge is
                     // still NOT registered until the owner has acked
@@ -1655,5 +1733,229 @@ mod tests {
         assert_eq!(whatsapp_sup.failures, 0);
         assert!(state.channel_adapters.adapter(ZALO_CHANNEL_ID).is_some());
         assert!(state.channel_adapters.adapter(WHATSAPP_CHANNEL_ID).is_some());
+    }
+
+    // -- P5: facebook-personal, the discovery-only third bridge ------
+
+    #[test]
+    fn supervised_specs_cover_three_bridges_with_facebook_discovery_only() {
+        // The spawn-capable registry is unchanged (the P2 test above
+        // still pins it at exactly two); supervision adds FB third.
+        let specs = supervised_specs();
+        assert_eq!(specs.len(), 3, "three supervised bridge specs");
+        assert_eq!(specs[0].channel_id, "zalo-personal");
+        assert_eq!(specs[1].channel_id, "whatsapp-personal");
+
+        let facebook = &specs[2];
+        assert_eq!(facebook.channel_id, FACEBOOK_CHANNEL_ID);
+        assert_eq!(facebook.channel_id, "facebook-personal");
+        assert_eq!(facebook.manifest.state_dir, "facebook_personal");
+        // Ephemeral BBP listener (§10.3): no fixed port at all.
+        assert_eq!(facebook.manifest.transport.default_port, None);
+        assert_eq!(facebook.default_port(), 0);
+        assert_eq!(
+            facebook.dev_script_rel,
+            "channels/facebook-personal/dist/server.js"
+        );
+        assert!(facebook
+            .binary_name()
+            .starts_with("facebook-personal-bridge"));
+        // Stdout belongs to the MCP protocol: no token line, no
+        // port env, no legacy surface, NO risk-ack gate.
+        assert!(facebook.token_prefixes.is_empty());
+        assert_eq!(facebook.port_env, None);
+        assert_eq!(facebook.legacy_instance_file, None);
+        assert!(!facebook.requires_risk_ack);
+        // The defining P5 property: externally spawned, discovery
+        // only — the core never spawns this bridge.
+        assert!(facebook.externally_spawned);
+        assert!(!specs[0].externally_spawned);
+        assert!(!specs[1].externally_spawned);
+        assert_eq!(
+            facebook.manifest.id,
+            ChannelManifest::builtin_facebook_personal().id
+        );
+        assert_eq!(
+            facebook.manifest.capabilities,
+            crate::server::channels::model::builtin_capabilities("facebook-personal")
+                .expect("facebook-personal has a builtin capability table")
+        );
+    }
+
+    #[test]
+    fn builtin_facebook_manifest_matches_bridge_json_capabilities() {
+        // Same drift guard as Zalo's and WhatsApp's: the bridge
+        // ships the SAME declaration as bridge.json; capabilities
+        // must serialize identically to the builtin manifest's.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../channels/facebook-personal/bridge.json");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("bridge.json must exist at {}: {e}", path.display()));
+        let bridge_json: serde_json::Value =
+            serde_json::from_str(&raw).expect("bridge.json parses");
+        let manifest = ChannelManifest::builtin_facebook_personal();
+        assert_eq!(bridge_json["id"], "facebook-personal");
+        assert_eq!(
+            serde_json::to_value(&manifest.capabilities).expect("caps serialize"),
+            bridge_json["capabilities"],
+            "builtin_facebook_personal() capabilities must equal bridge.json's"
+        );
+    }
+
+    /// Minimal fake FB BBP bridge: hello with a fixed instance id
+    /// and a configurable login_state, an empty drain. (The FB
+    /// bridge's hello carries bridge_id "facebook-personal".)
+    fn start_fake_facebook_bridge(instance_id: &str, login_state: &str) -> (String, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake bridge");
+        let addr = listener.local_addr().expect("fake bridge addr");
+        let instance_id = instance_id.to_string();
+        let login_state = login_state.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut sock) = stream else { continue };
+                let instance_id = instance_id.clone();
+                let login_state = login_state.clone();
+                std::thread::spawn(move || {
+                    let mut buf = vec![0u8; 8192];
+                    let Ok(n) = sock.read(&mut buf) else { return };
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let request_line = text.lines().next().unwrap_or("").to_string();
+                    let body = if request_line.starts_with("GET /bbp/v1/hello") {
+                        serde_json::json!({
+                            "bridge_id": "facebook-personal",
+                            "bridge_version": "0.1.0",
+                            "protocol_versions": [1],
+                            "instance_id": instance_id,
+                            "manifest_version": 1,
+                            "login_state": login_state,
+                            "capabilities_hash": "abc123",
+                        })
+                        .to_string()
+                    } else if request_line.starts_with("GET /bbp/v1/events/drain") {
+                        "[]".to_string()
+                    } else {
+                        "{}".to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                });
+            }
+        });
+        (format!("http://{addr}"), addr.port())
+    }
+
+    #[tokio::test]
+    async fn tick_adopts_facebook_bridge_from_endpoint_file() {
+        let (_base, port) = start_fake_facebook_bridge("fb-1", "connected");
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_endpoint_file_for(dir.path(), "facebook_personal", port, "fb-1");
+        // No stored channel config and NO risk acknowledgement:
+        // FB adoption has no gate beyond endpoint + hello + token.
+        let state = make_state(dir.path());
+        let mut supervisor = BridgeSupervisor::new_for_spec(
+            facebook_spec(),
+            state.clone(),
+            dir.path().to_path_buf(),
+        );
+
+        supervisor.tick().await;
+
+        let handle = state
+            .channel_adapters
+            .adapter(FACEBOOK_CHANNEL_ID)
+            .expect("facebook-personal registered after adoption");
+        assert!(
+            matches!(handle, ChannelHandle::Bridge(_)),
+            "adopted handle must be a Bridge"
+        );
+        assert_eq!(supervisor.adopted_instance.as_deref(), Some("fb-1"));
+        // Per-spec isolation: the other two bridges were not touched.
+        assert!(state.channel_adapters.adapter(ZALO_CHANNEL_ID).is_none());
+        assert!(state.channel_adapters.adapter(WHATSAPP_CHANNEL_ID).is_none());
+        // A second tick is a health check: still registered, healthy.
+        supervisor.tick().await;
+        assert!(state.channel_adapters.adapter(FACEBOOK_CHANNEL_ID).is_some());
+        assert_eq!(supervisor.failures, 0);
+    }
+
+    #[tokio::test]
+    async fn tick_does_not_adopt_facebook_without_connected_login() {
+        // Bridge process up (MCP server running) but no appState:
+        // hello reports logged_out ⇒ NO handle, no registration —
+        // and the tick stays quiet (no spawn, no parking).
+        let (_base, port) = start_fake_facebook_bridge("fb-2", "logged_out");
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_endpoint_file_for(dir.path(), "facebook_personal", port, "fb-2");
+        let state = make_state(dir.path());
+        let mut supervisor = BridgeSupervisor::new_for_spec(
+            facebook_spec(),
+            state.clone(),
+            dir.path().to_path_buf(),
+        );
+
+        supervisor.tick().await;
+
+        assert!(state.channel_adapters.adapter(FACEBOOK_CHANNEL_ID).is_none());
+        assert!(supervisor.adopted_instance.is_none());
+        assert!(supervisor.child.is_none(), "discovery-only: never spawn");
+        assert!(!supervisor.parked);
+    }
+
+    #[tokio::test]
+    async fn tick_facebook_absent_is_quiet_and_never_spawns() {
+        // Bridge not running: no endpoint file. Even WITH a stored
+        // facebook-personal config (which for a core-spawned spec
+        // would pass the spawn gate), the FB supervisor must do
+        // nothing — the MCP manager owns the process.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let channels_dir = dir.path().join("channels");
+        std::fs::create_dir_all(&channels_dir).expect("channels dir");
+        std::fs::write(
+            channels_dir.join("facebook-personal.json"),
+            r#"{"token":"facebook-personal-configured","auto_reply":true,"bot_id":"bot1"}"#,
+        )
+        .expect("write config");
+        let state = make_state(dir.path());
+        let mut supervisor = BridgeSupervisor::new_for_spec(
+            facebook_spec(),
+            state.clone(),
+            dir.path().to_path_buf(),
+        );
+
+        supervisor.tick().await;
+
+        assert!(state.channel_adapters.adapter(FACEBOOK_CHANNEL_ID).is_none());
+        assert!(
+            supervisor.child.is_none(),
+            "externally-spawned bridge must never be spawned by the core"
+        );
+        assert!(!supervisor.parked);
+    }
+
+    #[tokio::test]
+    async fn tick_does_not_adopt_facebook_on_instance_mismatch() {
+        let (_base, port) = start_fake_facebook_bridge("fb-live", "connected");
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_endpoint_file_for(dir.path(), "facebook_personal", port, "fb-stale");
+        let state = make_state(dir.path());
+        let mut supervisor = BridgeSupervisor::new_for_spec(
+            facebook_spec(),
+            state.clone(),
+            dir.path().to_path_buf(),
+        );
+
+        supervisor.tick().await;
+
+        assert!(state.channel_adapters.adapter(FACEBOOK_CHANNEL_ID).is_none());
+        assert!(supervisor.adopted_instance.is_none());
+        assert_eq!(
+            supervisor.mismatch_logged_for.as_deref(),
+            Some("fb-stale")
+        );
     }
 }
