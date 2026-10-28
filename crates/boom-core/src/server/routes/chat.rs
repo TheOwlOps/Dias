@@ -520,12 +520,103 @@ struct ChatSseStream {
 /// `detail` is omitted when `None` (frontend treats a missing/non-string
 /// detail as absent).
 fn phase_event(phase: &crate::harness::TurnPhase) -> Event {
+    sse_event("status", &phase_payload(phase))
+}
+
+/// Build the `status` event payload for one turn phase: the raw
+/// `phase`/`detail` (unchanged) plus a structured, SAFE summary —
+/// `kind` (what sort of step this is) and, narrowly, `object` (the
+/// host a search/fetch/browse step is aimed at). Safety rules:
+/// `object` appears ONLY for search/fetch/browse kinds, ONLY when
+/// the detail's argument summary is itself an http(s) URL, and is
+/// ONLY the host — no port, path, query, userinfo, raw args, file
+/// paths, prompts, or query text ever ride along.
+fn phase_payload(phase: &crate::harness::TurnPhase) -> Value {
     let mut payload = serde_json::Map::new();
     payload.insert("phase".to_string(), json!(phase.phase));
     if let Some(detail) = &phase.detail {
         payload.insert("detail".to_string(), json!(detail));
     }
-    sse_event("status", &Value::Object(payload))
+    let kind = phase_kind(&phase.phase, phase.detail.as_deref());
+    payload.insert("kind".to_string(), json!(kind));
+    if let Some(object) = phase_object(kind, phase.detail.as_deref()) {
+        payload.insert("object".to_string(), json!(object));
+    }
+    Value::Object(payload)
+}
+
+/// Phases that report a tool execution: the ReAct loop emits the
+/// tool name at the head of the detail for these (`tool_call` and
+/// its search-flavoured twin `searching` before execution,
+/// `tool_result` after).
+fn is_tool_phase(phase: &str) -> bool {
+    matches!(phase, "tool_call" | "searching" | "tool_result")
+}
+
+/// The tool name at the head of a tool phase's detail: details are
+/// `"{tool} · {arg summary}"`, `"{tool}"`, or `"{tool}:error"`
+/// (`tool_result` failures).
+fn phase_tool_name(detail: &str) -> &str {
+    let head = detail.split(" \u{b7} ").next().unwrap_or(detail);
+    head.split(':').next().unwrap_or(head).trim()
+}
+
+/// Classify a phase for the UI: web search-shaped tools are
+/// `search`, `web_fetch` is `fetch`, `browser_*` tools are
+/// `browse`, any other tool is `compute`, and non-tool phases are
+/// `other`.
+fn phase_kind(phase: &str, detail: Option<&str>) -> &'static str {
+    if !is_tool_phase(phase) {
+        return "other";
+    }
+    match detail.map(phase_tool_name).unwrap_or("") {
+        "web_search" | "deep_research" | "github_trending" | "web_scrape" | "web_map"
+        | "web_crawl" => "search",
+        "web_fetch" => "fetch",
+        tool if tool.starts_with("browser_") => "browse",
+        _ => "compute",
+    }
+}
+
+/// The detail's argument summary (the part after `"{tool} · "`),
+/// when the detail carries one.
+fn phase_arg_summary(detail: &str) -> Option<&str> {
+    detail
+        .split_once(" \u{b7} ")
+        .map(|(_, s)| s.trim())
+        .filter(|s| !s.is_empty())
+}
+
+/// Extract ONLY the host from a summary that is itself an http(s)
+/// URL: scheme required; the authority is cut at path/query/
+/// fragment; userinfo and port are stripped; IPv6 brackets are
+/// unwrapped. Anything else (query text, a filesystem path, prose)
+/// yields `None`.
+fn url_host(summary: &str) -> Option<String> {
+    let rest = summary
+        .strip_prefix("http://")
+        .or_else(|| summary.strip_prefix("https://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next()?,
+        None => authority.split(':').next()?,
+    };
+    let host = host.trim().trim_end_matches('\u{2026}');
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    Some(host.to_lowercase())
+}
+
+/// The `object` for a status payload, under the safety rules on
+/// [`phase_payload`]: search/fetch/browse kinds only, and only a
+/// URL summary's host.
+fn phase_object(kind: &str, detail: Option<&str>) -> Option<String> {
+    if !matches!(kind, "search" | "fetch" | "browse") {
+        return None;
+    }
+    url_host(phase_arg_summary(detail?)?)
 }
 
 impl ChatSseStream {
@@ -1188,6 +1279,78 @@ mod tests {
             .expect_err("foreign botmsg session must be rejected");
         assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(err.message(), "session_id must belong to this bot");
+    }
+
+    // -- structured kind/object on status events ------------------
+
+    fn payload_of(phase: &str, detail: Option<&str>) -> Value {
+        let p = match detail {
+            Some(d) => crate::harness::TurnPhase::with_detail(phase, d),
+            None => crate::harness::TurnPhase::new(phase),
+        };
+        phase_payload(&p)
+    }
+
+    #[test]
+    fn status_event_file_tool_has_kind_compute_and_no_object() {
+        let v = payload_of("tool_call", Some("read_file \u{b7} /home/son/private/notes.txt"));
+        assert_eq!(v["phase"], "tool_call");
+        assert_eq!(v["kind"], "compute", "payload: {v}");
+        // The filesystem path in the detail must NOT be promoted
+        // into a structured `object` key — the key is absent.
+        assert!(v.get("object").is_none(), "payload: {v}");
+    }
+
+    #[test]
+    fn status_event_web_fetch_object_is_exactly_the_host() {
+        let v = payload_of(
+            "searching",
+            Some("web_fetch \u{b7} https://user:secret@Example.COM:8443/private/path?q=token"),
+        );
+        assert_eq!(v["kind"], "fetch", "payload: {v}");
+        let object = v["object"].as_str().expect("object present");
+        // Host only: no userinfo, port, path, or query survives.
+        assert_eq!(object, "example.com");
+        assert!(
+            !object.contains('/') && !object.contains('?') && !object.contains(':')
+                && !object.contains('@'),
+            "object must be a bare host: {object}"
+        );
+    }
+
+    #[test]
+    fn status_event_path_or_query_text_never_leaks_into_object() {
+        // Even for a fetch-kind tool, a non-URL summary (a filesystem
+        // path here) yields NO object key at all.
+        let v = payload_of("tool_call", Some("web_fetch \u{b7} /home/son/private/file.txt"));
+        assert_eq!(v["kind"], "fetch", "payload: {v}");
+        assert!(v.get("object").is_none(), "payload: {v}");
+        // A search query's text (even one containing a path) is never
+        // promoted to an object either.
+        let v = payload_of("searching", Some("web_search \u{b7} giá vàng /home/son hôm nay"));
+        assert_eq!(v["kind"], "search", "payload: {v}");
+        assert!(v.get("object").is_none(), "payload: {v}");
+    }
+
+    #[test]
+    fn status_event_kind_mapping_and_browse_host() {
+        let v = payload_of(
+            "tool_call",
+            Some("browser_open \u{b7} https://sub.example.org:443/x"),
+        );
+        assert_eq!(v["kind"], "browse", "payload: {v}");
+        assert_eq!(v["object"], "sub.example.org", "payload: {v}");
+        // tool_result details carry only the tool name: the kind
+        // still resolves, but with no arg summary there is no object.
+        let v = payload_of("tool_result", Some("deep_research"));
+        assert_eq!(v["kind"], "search", "payload: {v}");
+        assert!(v.get("object").is_none(), "payload: {v}");
+        let v = payload_of("tool_result", Some("web_search:error"));
+        assert_eq!(v["kind"], "search", "payload: {v}");
+        // Non-tool phases are `other`, with no object.
+        let v = payload_of("thinking", None);
+        assert_eq!(v["kind"], "other", "payload: {v}");
+        assert!(v.get("object").is_none(), "payload: {v}");
     }
 
     #[test]
