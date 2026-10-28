@@ -46,6 +46,7 @@
     "emptyTitle": "こんにちは、Boomi です",
     "placeholder": "Boom にメッセージ…",
     "replying": "Boom が返信中…",
+    "agentBusy": "ボットはまだ前のメッセージを処理しています。",
     "retry": "再試行",
     "send": "送信",
     "startBackend": "バックエンドを起動",

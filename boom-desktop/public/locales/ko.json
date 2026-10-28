@@ -46,6 +46,7 @@
     "emptyTitle": "안녕하세요, Boomi예요",
     "placeholder": "Boom에게 메시지…",
     "replying": "Boom이 답장 중…",
+    "agentBusy": "봇이 아직 이전 메시지를 처리하고 있습니다.",
     "retry": "다시 시도",
     "send": "보내기",
     "startBackend": "백엔드 시작",

@@ -16,7 +16,7 @@
  * All responses are validated at runtime (unknown + narrowing); malformed
  * shapes throw instead of rendering garbage.
  */
-import { API_BASE } from "./api";
+import { API_BASE, AgentBusyError } from "./api";
 import type { PlanStep } from "./types";
 
 /* ------------------------------------------------------------------ types */
@@ -287,6 +287,10 @@ async function parseJsonBody(res: Response, path: string): Promise<unknown> {
       isRecord(body) && typeof body.error === "string"
         ? body.error
         : `HTTP ${res.status} ${res.statusText}`.trim();
+    // 429 = the group's turn lock refusing a second concurrent turn:
+    // surface it as the typed busy error (never a generic failure) so
+    // the group view can switch into its busy presentation.
+    if (res.status === 429) throw new AgentBusyError(msg);
     throw new Error(msg);
   }
   if (isRecord(body) && body.ok === false) {

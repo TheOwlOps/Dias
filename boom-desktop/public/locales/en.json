@@ -46,6 +46,7 @@
     "emptyTitle": "Hi, I'm Boomi",
     "placeholder": "Message Boom…",
     "replying": "Boom is replying…",
+    "agentBusy": "The bot is still working on the previous message.",
     "retry": "Retry",
     "send": "Send",
     "startBackend": "Start backend",

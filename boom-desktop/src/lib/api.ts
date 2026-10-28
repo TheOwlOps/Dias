@@ -59,6 +59,31 @@ export function isBackendUnreachableError(err: unknown): err is BackendUnreachab
 }
 
 /**
+ * Thrown when the backend refuses a turn because that conversation
+ * already has one running (HTTP 429 "agent busy" — the server's
+ * per-conversation turn lock). This is NOT an outage: the backend is
+ * up and the bot is mid-reply. Views catch it with
+ * `isAgentBusyError()` and switch into their busy presentation
+ * instead of showing the fatal backend-unreachable card. The user's
+ * copy for it is the `chat.agentBusy` i18n string, rendered by the
+ * views; `detail` keeps the server's raw message for debugging.
+ */
+export class AgentBusyError extends Error {
+  readonly detail?: string;
+
+  constructor(detail?: string) {
+    super(detail ? `agent busy (${detail})` : 'agent busy');
+    this.name = 'AgentBusyError';
+    this.detail = detail;
+  }
+}
+
+/** Type guard so components can react to busy rejections specifically. */
+export function isAgentBusyError(err: unknown): err is AgentBusyError {
+  return err instanceof AgentBusyError;
+}
+
+/**
  * Fetch with an AbortController timeout.
  * Transport failures are translated into BackendUnreachableError:
  * - network errors (backend down, connection refused, DNS failure)
@@ -102,10 +127,22 @@ async function readErrorMessage(res: Response): Promise<string> {
   return `HTTP ${res.status} ${res.statusText}`.trim();
 }
 
+/**
+ * Throw the right error for a failed response: HTTP 429 is the
+ * server's per-conversation turn lock refusing a second turn —
+ * an AgentBusyError, never a backend outage. Every other status
+ * keeps the BackendUnreachableError mapping.
+ */
+async function throwForFailedResponse(res: Response): Promise<never> {
+  const message = await readErrorMessage(res);
+  if (res.status === 429) throw new AgentBusyError(message);
+  throw new BackendUnreachableError(message);
+}
+
 /** GET `path`, validate the JSON body with `parse`. Failures throw BackendUnreachableError. */
 async function getJson<T>(path: string, parse: (v: unknown) => T): Promise<T> {
   const res = await fetchWithTimeout(`${API_BASE}${path}`, {}, DEFAULT_TIMEOUT_MS);
-  if (!res.ok) throw new BackendUnreachableError(await readErrorMessage(res));
+  if (!res.ok) await throwForFailedResponse(res);
   let body: unknown;
   try {
     body = (await res.json()) as unknown;
@@ -680,7 +717,7 @@ async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, pars
     headers: { 'Content-Type': 'application/json' },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   }, DEFAULT_TIMEOUT_MS);
-  if (!res.ok) throw new BackendUnreachableError(await readErrorMessage(res));
+  if (!res.ok) await throwForFailedResponse(res);
   let body: unknown;
   try {
     body = (await res.json()) as unknown;
@@ -1361,7 +1398,7 @@ export async function postChat(req: ChatRequest, onStatus?: (s: ChatStatus) => v
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify(req),
   }, CHAT_TIMEOUT_MS);
-  if (!res.ok) throw new BackendUnreachableError(await readErrorMessage(res));
+  if (!res.ok) await throwForFailedResponse(res);
   if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
     return await readSseReply(res, req, onStatus);
   }
@@ -1398,6 +1435,37 @@ export async function cancelTurn(ids: {
   } catch {
     return false;
   }
+}
+
+/** Whether a turn is currently running for a conversation. */
+export interface TurnStatus {
+  running: boolean;
+}
+
+export function parseTurnStatus(v: unknown): TurnStatus {
+  if (!isRecord(v)) throw new Error('malformed response: /api/turns/status');
+  return { running: v.running === true };
+}
+
+/**
+ * GET /api/turns/status — is a turn running for this conversation
+ * right now? Backed server-side by the same per-conversation turn
+ * locks the chat/group routes acquire, so it sees turns started from
+ * anywhere (another view, a channel, a cron fire). Conversation
+ * views poll it on entry and lightly while open to render their
+ * remote-busy state. Unknown ids answer `running: false`.
+ */
+export function getTurnStatus(ids: {
+  bot_id?: string;
+  group_id?: string;
+  session_id?: string;
+}): Promise<TurnStatus> {
+  const params = new URLSearchParams();
+  if (ids.session_id) params.set('session_id', ids.session_id);
+  if (ids.group_id) params.set('group_id', ids.group_id);
+  if (ids.bot_id) params.set('bot_id', ids.bot_id);
+  const qs = params.toString();
+  return getJson(`/api/turns/status${qs ? `?${qs}` : ''}`, parseTurnStatus);
 }
 
 /* ------------------------------------------------------------------ */

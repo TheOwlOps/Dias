@@ -46,6 +46,7 @@
     "emptyTitle": "嗨，我是 Boomi",
     "placeholder": "给 Boom 发消息…",
     "replying": "Boom 正在回复…",
+    "agentBusy": "机器人仍在处理上一条消息。",
     "retry": "重试",
     "send": "发送",
     "startBackend": "启动后端",
