@@ -23,6 +23,7 @@ import {
   setChannelBinding,
   testChannel,
 } from "../lib/api";
+import { normalizeSearchText } from "../lib/commands";
 import { getLoginFlows, type LoginChannelFlows } from "../lib/loginFlows";
 import { checkBridgeRunning, getZaloPersonalStatus } from "../lib/zaloPersonal";
 import { useLanguage } from "../lib/language";
@@ -477,7 +478,7 @@ export default function ChannelAccordion({ query }: { query: string }) {
   }
 
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeSearchText(query);
     // Zalo Personal and Facebook Personal are synthetic rows: neither
     // appears in the backend channel list (a separate bridge process /
     // an MCP server, not registry channels).
@@ -507,12 +508,18 @@ export default function ChannelAccordion({ query }: { query: string }) {
     };
     const all = [...(channels ?? []), zaloPersonal, facebookPersonal];
     if (!q) return all;
+    // Per-row match on the fields the row actually displays — its
+    // pretty display name plus its id/raw name — normalized like
+    // the rest of the app's search (lowercase, no diacritics).
+    // The previous predicate OR-ed in channel-independent literals
+    // ("zalo personal".includes(q), "channels".includes(q), …),
+    // which were true for EVERY row whenever the query happened to
+    // be a substring of those literals, so search never narrowed.
     return all.filter(
       (c) =>
-        c.name.toLowerCase().includes(q) ||
-        "zalo personal".includes(q) ||
-        "facebook personal".includes(q) ||
-        "channels".includes(q),
+        normalizeSearchText(displayName(c)).includes(q) ||
+        normalizeSearchText(c.id).includes(q) ||
+        normalizeSearchText(c.name).includes(q),
     );
   }, [channels, query, zaloPersonalConnected, facebookPersonalConnected]);
 
