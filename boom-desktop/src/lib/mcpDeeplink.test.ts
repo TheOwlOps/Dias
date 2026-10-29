@@ -41,6 +41,19 @@ describe("parseMcpInstallDeeplink", () => {
     expect(parseMcpInstallDeeplink(`boom://mcp/install?config=${b64url("42")}`)).toBeNull();
   });
 
+  it("accepts a trailing-slash install path like the backend importer does (C11)", () => {
+    const payload = JSON.stringify({ command: "npx" });
+    const link = `boom://mcp/install/?name=x&config=${b64url(payload)}`;
+    expect(parseMcpInstallDeeplink(link)).toEqual({ name: "x", rawPayload: payload });
+  });
+
+  it("still rejects genuinely different paths, with or without a trailing slash (C11)", () => {
+    const payload = b64url(JSON.stringify({ command: "npx" }));
+    expect(parseMcpInstallDeeplink(`boom://mcp/install/extra?config=${payload}`)).toBeNull();
+    expect(parseMcpInstallDeeplink(`boom://mcp/uninstall/?config=${payload}`)).toBeNull();
+    expect(parseMcpInstallDeeplink(`boom://mcp/?config=${payload}`)).toBeNull();
+  });
+
   it("rejects a link with no config param and non-URL input", () => {
     expect(parseMcpInstallDeeplink("boom://mcp/install?name=demo")).toBeNull();
     expect(parseMcpInstallDeeplink("boom://mcp/install")).toBeNull();

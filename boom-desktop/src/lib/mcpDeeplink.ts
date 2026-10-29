@@ -49,7 +49,10 @@ export function parseMcpInstallDeeplink(url: string): McpInstallDeeplink | null 
     return null;
   }
   if (parsed.protocol !== 'boom:') return null;
-  if (parsed.hostname !== 'mcp' || parsed.pathname !== '/install') return null;
+  // Tolerate ONE trailing slash ('/install/'): the backend importer
+  // accepts the same link, so dropping it here silently ignored a
+  // valid deeplink (C11). Genuinely different paths still reject.
+  if (parsed.hostname !== 'mcp' || !/^\/install\/?$/.test(parsed.pathname)) return null;
   const configParam = parsed.searchParams.get('config');
   if (!configParam) return null;
   const rawPayload = base64UrlDecode(configParam);
