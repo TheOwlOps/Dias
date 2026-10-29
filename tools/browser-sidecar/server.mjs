@@ -1341,29 +1341,61 @@ async function migrateLegacyState(botId, entry) {
     );
     if (!o || typeof o.origin !== "string" || !pairs.length) continue;
     try {
-      if (!seedPage) seedPage = await entry.context.newPage();
-      // The seed navigation goes through the same SSRF-guarded goto
-      // machinery as every other navigation, with the origin URL as
-      // its one-shot entry exemption (the origin comes from the
-      // bot's OWN saved state — and loopback test fixtures would
-      // otherwise be unseedable, exactly like RPC opens).
-      const seedUrl = o.origin.endsWith("/") ? o.origin : `${o.origin}/`;
-      entry.ssrfExemption = seedUrl;
-      try {
-        await seedPage.goto(seedUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
-      } finally {
-        if (entry.ssrfExemption === seedUrl) entry.ssrfExemption = null;
-      }
-      await seedPage.evaluate(
-        (items) => {
-          for (const it of items) {
-            try {
-              localStorage.setItem(it.name, it.value);
-            } catch {}
+      // Two attempts per origin: migration runs exactly once in a
+      // bot's life, and a transient failure (a guard install losing
+      // a race under load, a slow origin) must not silently cost
+      // the bot its saved localStorage. A failed attempt drops the
+      // seed page; the retry starts from a fresh one.
+      let seeded = false;
+      let lastError = null;
+      for (let attempt = 0; attempt < 2 && !seeded; attempt++) {
+        try {
+          if (!seedPage || seedPage.isClosed()) {
+            seedPage = await entry.context.newPage();
           }
-        },
-        pairs.map((p) => ({ name: p.name, value: String(p.value ?? "") }))
-      );
+          // The guard install is awaited BEFORE navigating, like
+          // ensureBotPage does for the tracked page: navigating
+          // first would race the context listener, which closes a
+          // page whose guard cannot be installed.
+          await installSsrfGuard(entry, seedPage);
+          // The seed navigation goes through the same SSRF-guarded
+          // goto machinery as every other navigation, with the
+          // origin URL as its one-shot entry exemption (the origin
+          // comes from the bot's OWN saved state — and loopback
+          // test fixtures would otherwise be unseedable, exactly
+          // like RPC opens).
+          const seedUrl = o.origin.endsWith("/") ? o.origin : `${o.origin}/`;
+          entry.ssrfExemption = seedUrl;
+          try {
+            await seedPage.goto(seedUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: 15_000,
+            });
+          } finally {
+            if (entry.ssrfExemption === seedUrl) entry.ssrfExemption = null;
+          }
+          await seedPage.evaluate(
+            (items) => {
+              for (const it of items) {
+                try {
+                  localStorage.setItem(it.name, it.value);
+                } catch {}
+              }
+            },
+            pairs.map((p) => ({ name: p.name, value: String(p.value ?? "") }))
+          );
+          seeded = true;
+        } catch (e) {
+          lastError = e;
+          if (seedPage) {
+            try {
+              await seedPage.close();
+            } catch {}
+            seedPage = null;
+          }
+        }
+      }
+      if (!seeded) throw lastError || new Error("seed failed");
     } catch (e) {
       console.error(
         `browser: legacy localStorage migration for bot "${botId}" at ${o.origin} failed: ${String(e).slice(0, 200)}`
