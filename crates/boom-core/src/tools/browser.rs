@@ -7,12 +7,16 @@
 //! Boom's fetch-based web tools cannot execute JS or interact with a
 //! page; these tools close that gap. Since Bot Browser v2 the sidecar
 //! runs a **per-bot pool**: every bot owns a persistent browser
-//! profile on disk (`$BOOM_HOME/bots/<bot_id>/browser/`, storage
-//! state), while live Chromium resources — a few shard processes,
-//! each hosting several isolated contexts — are rented from the pool
-//! and released as bots go idle (hot → warm → cold tiers, LRU
-//! eviction under RAM-derived caps). Closing or evicting a bot never
-//! loses its logins; the saved state restores them on its next open.
+//! profile on disk (`$BOOM_HOME/bots/<bot_id>/browser/profile/` — a
+//! real Chromium user-data-dir driven as a Playwright persistent
+//! context), while live Chromium resources — one process per live
+//! bot — are rented from the pool and released as bots go idle
+//! (hot → warm → cold tiers, LRU eviction under RAM-derived caps).
+//! Closing or evicting a bot never loses its logins; the profile on
+//! disk restores them on its next open. A derived `storage-state.json`
+//! snapshot is still written next to the profile (it feeds the
+//! saved-session awareness below and the sidecar's session-cookie
+//! restore), but the profile — not the snapshot — is the truth.
 //!
 //! * `browser_open {url, bot_id?}` — navigate (http/https only), return a snapshot
 //!   (the result also carries the [`BROWSER_HONESTY_RULE`] directive as
@@ -89,8 +93,9 @@
 //!   `$BOOM_CHROMIUM_PATH` → Playwright cache (headless-shell builds
 //!   preferred) → system Chrome/Chromium
 //!
-//! Limits: one page per bot, no uploads; persisted state covers
-//! cookies + localStorage (IndexedDB/service workers not captured);
+//! Limits: one page per bot, no uploads; persisted state is the
+//! bot's full Chromium profile (cookies, localStorage, IndexedDB
+//! and service-worker state all persist in its user-data-dir);
 //! refs are only valid until the next snapshot or navigation.
 
 use std::collections::HashMap;
@@ -601,7 +606,7 @@ impl BrowserManager {
     /// * Status fetch fails / times out / has an unexpected shape →
     ///   `None`: unknown state is stated as nothing, never invented.
     pub async fn live_computer_addendum(&self, bot_id: &str) -> Option<String> {
-        // Disk truth (same storage-state check the prompt block
+        // Disk truth (same profile check the prompt block
         // uses) decides WHICH off wording is truthful when the bot
         // turns out to be off: a bot with no saved profile has
         // nothing to "restore".
@@ -925,8 +930,10 @@ fn format_saved_sites(sites: &[String]) -> String {
 }
 
 /// The sync disk-truth block at a given profile dir. A profile
-/// exists ⇔ `storage-state.json` is present in it (the sidecar's
-/// own definition — the file `ensureBot` restores from).
+/// exists ⇔ the persistent profile dir (`profile/`) or the derived
+/// `storage-state.json` snapshot is present in it (the sidecar's
+/// own cold-bot definition — either artifact proves the bot has
+/// browsed; the snapshot additionally names the saved sites).
 fn computer_prompt_block_at(profile_dir: &Path) -> String {
     let state_file = profile_dir.join("storage-state.json");
     let has_profile = profile_dir_has_profile(profile_dir);
@@ -937,9 +944,9 @@ fn computer_prompt_block_at(profile_dir: &Path) -> String {
          It is isolated: no other bot can see or use it, and you cannot use another \
          bot's. It starts automatically the first time you use a browser tool.\n\
          What persists on it across turns: your saved sign-ins/cookies and site \
-         sessions, the page you left open (restored when the computer next starts), \
-         and files you download. Sessions a site keeps only in IndexedDB or service \
-         workers may not persist.\n\
+         sessions — including data a site keeps in IndexedDB or service workers, \
+         which lives in the same on-disk profile — the page you left open \
+         (usually restored when the computer next starts), and files you download.\n\
          The user can watch your screen and can take control from your Computer tab. \
          While the user holds control, your browser actions pause — when you hit a \
          login wall, 2FA or CAPTCHA, call browser_request_help and wait for them.",
@@ -976,12 +983,16 @@ pub fn computer_prompt_block(bot_id: &str) -> Option<String> {
 }
 
 /// Does a profile dir hold a saved profile? A profile exists ⇔
-/// `storage-state.json` is present in it (the sidecar's own
-/// definition — the file `ensureBot` restores from). This is the
-/// one disk-truth check shared by the prompt block and the live
-/// addendum.
+/// the persistent profile dir (`profile/` — the bot's real
+/// Chromium user-data-dir) OR the derived `storage-state.json`
+/// snapshot is present in it (the sidecar's own cold-bot
+/// definition: either artifact proves the bot has browsed — the
+/// profile dir covers a bot whose sidecar was hard-killed before
+/// its first snapshot landed, the snapshot covers a pre-migration
+/// profile not yet relaunched). This is the one disk-truth check
+/// shared by the prompt block and the live addendum.
 fn profile_dir_has_profile(profile_dir: &Path) -> bool {
-    profile_dir.join("storage-state.json").is_file()
+    profile_dir.join("storage-state.json").is_file() || profile_dir.join("profile").is_dir()
 }
 
 /// Disk truth for one bot: has it ever saved a browser profile?
@@ -2400,6 +2411,33 @@ rl.on("line", (line) => {
             "profile branch: {block}"
         );
         assert!(!block.contains("Saved sessions:"), "no sites: {block}");
+    }
+
+    #[test]
+    fn computer_block_with_persistent_profile_dir_only() {
+        // A bot whose sidecar was hard-killed before its first
+        // derived snapshot landed has ONLY the persistent profile
+        // dir on disk — that alone proves it has used its computer,
+        // so the "used before" branch (not "not used yet") applies,
+        // just without any saved-session sites to name.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("profile")).unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        assert!(
+            block.contains("You have used this computer before"),
+            "profile-dir branch: {block}"
+        );
+        assert!(!block.contains("Saved sessions:"), "no sites: {block}");
+        // The persistence sentence tells the NEW truth: IndexedDB /
+        // service-worker state persists in the profile.
+        assert!(
+            block.contains("IndexedDB or service workers"),
+            "IndexedDB persistence is stated: {block}"
+        );
+        assert!(
+            !block.contains("may not persist"),
+            "the old storage-state limit must not be claimed: {block}"
+        );
     }
 
     #[test]
