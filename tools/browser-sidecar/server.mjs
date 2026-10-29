@@ -1220,6 +1220,23 @@ function lruVictim(exceptBotId, { hotOnly = false } = {}) {
 // must never fail the call that triggered it.
 // ---------------------------------------------------------------------------
 
+// Read-modify-write profile.json (the bot's identity note in its
+// browser dir): existing fields survive — the migration stamp and
+// any future markers must not be clobbered by a routine save, and a
+// routine save's fields (bot_id, last_url) must not clobber them.
+function writeProfileJson(botId, patch) {
+  const dir = profileDir(botId);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let meta = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+    if (parsed && typeof parsed === "object") meta = parsed;
+  } catch {}
+  Object.assign(meta, patch);
+  fs.writeFileSync(path.join(dir, "profile.json"), JSON.stringify(meta), { mode: 0o600 });
+  try { fs.chmodSync(path.join(dir, "profile.json"), 0o600); } catch {}
+}
+
 async function saveBotState(botId) {
   const b = bots.get(botId);
   if (!b || !b.context) return;
@@ -1246,17 +1263,118 @@ async function saveBotState(botId) {
     // flow — noteLastUrl fires from snapshots and tier-downs, which
     // are exactly the paths that schedule or perform a save.
     try {
-      const meta = { bot_id: botId };
+      const patch = { bot_id: botId };
       const lastUrl = lastUrls.get(botId);
-      if (lastUrl) meta.last_url = lastUrl;
-      fs.writeFileSync(
-        path.join(dir, "profile.json"),
-        JSON.stringify(meta),
-        { mode: 0o600 }
-      );
-      try { fs.chmodSync(path.join(dir, "profile.json"), 0o600); } catch {}
+      if (lastUrl) patch.last_url = lastUrl;
+      writeProfileJson(botId, patch);
     } catch {}
   } catch {}
+}
+
+// The parsed derived snapshot for a bot, or null when it does not
+// exist / is unreadable / is malformed (callers treat that as "no
+// snapshot", never as an error).
+function readSnapshot(botId) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(stateFile(botId), "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Session-cookie restore (the OpenBot lesson): Chromium drops
+// cookies with no expiry when the browser process closes, even with
+// a persistent profile — so a bot whose site keeps its session ONLY
+// in a session cookie would be logged out at every cool. The derived
+// snapshot is the countermeasure: at every launch, the snapshot's
+// session cookies (expires <= 0 in storageState form) are re-added
+// to the fresh context. addCookies overwrites by name/domain/path,
+// so this is idempotent. PERSISTENT cookies are deliberately NOT
+// re-added: the profile's own cookie store kept them, and re-adding
+// a stale snapshot copy could resurrect a cookie the site expired
+// on purpose (logout). Best-effort: a failed restore never fails
+// the launch.
+async function restoreSessionCookies(botId, entry) {
+  const state = readSnapshot(botId);
+  if (!state || !Array.isArray(state.cookies)) return;
+  const sessionCookies = state.cookies.filter(
+    (c) => c && typeof c.name === "string" && !(typeof c.expires === "number" && c.expires > 0)
+  );
+  if (!sessionCookies.length) return;
+  try {
+    await entry.context.addCookies(sessionCookies);
+  } catch (e) {
+    console.error(
+      `browser: session-cookie restore for bot "${botId}" failed: ${String(e).slice(0, 200)}`
+    );
+  }
+}
+
+// Legacy migration, run once on a bot's first persistent-context
+// launch when a pre-migration storage-state.json exists but no
+// profile/ dir did: seed the fresh profile from the snapshot —
+// EVERY cookie (the profile is empty; nothing stale can be
+// resurrected) plus each origin's localStorage pairs, written by
+// visiting the origin and setting them in page context. Per-origin
+// best-effort: an unreachable origin loses only its own
+// localStorage, never the cookies and never the migration. The
+// caller stamps profile.json afterwards, so a bot never re-seeds
+// over newer live state.
+async function migrateLegacyState(botId, entry) {
+  const state = readSnapshot(botId);
+  if (!state) return;
+  if (Array.isArray(state.cookies) && state.cookies.length) {
+    try {
+      await entry.context.addCookies(state.cookies);
+    } catch (e) {
+      console.error(
+        `browser: legacy cookie migration for bot "${botId}" failed: ${String(e).slice(0, 200)}`
+      );
+    }
+  }
+  const origins = Array.isArray(state.origins) ? state.origins : [];
+  let seedPage = null;
+  for (const o of origins) {
+    const pairs = (o && Array.isArray(o.localStorage) ? o.localStorage : []).filter(
+      (p) => p && typeof p.name === "string"
+    );
+    if (!o || typeof o.origin !== "string" || !pairs.length) continue;
+    try {
+      if (!seedPage) seedPage = await entry.context.newPage();
+      // The seed navigation goes through the same SSRF-guarded goto
+      // machinery as every other navigation, with the origin URL as
+      // its one-shot entry exemption (the origin comes from the
+      // bot's OWN saved state — and loopback test fixtures would
+      // otherwise be unseedable, exactly like RPC opens).
+      const seedUrl = o.origin.endsWith("/") ? o.origin : `${o.origin}/`;
+      entry.ssrfExemption = seedUrl;
+      try {
+        await seedPage.goto(seedUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
+      } finally {
+        if (entry.ssrfExemption === seedUrl) entry.ssrfExemption = null;
+      }
+      await seedPage.evaluate(
+        (items) => {
+          for (const it of items) {
+            try {
+              localStorage.setItem(it.name, it.value);
+            } catch {}
+          }
+        },
+        pairs.map((p) => ({ name: p.name, value: String(p.value ?? "") }))
+      );
+    } catch (e) {
+      console.error(
+        `browser: legacy localStorage migration for bot "${botId}" at ${o.origin} failed: ${String(e).slice(0, 200)}`
+      );
+    }
+  }
+  if (seedPage) {
+    try {
+      await seedPage.close();
+    } catch {}
+  }
 }
 
 function scheduleSave(botId) {
@@ -2593,7 +2711,7 @@ async function ensureBot(botId) {
     await coolToCold(victim);
   }
   const proxyOpt = await getProxyOption();
-  const { context, shard } = await launchBotContext(botId);
+  const { context, shard, profileExisted } = await launchBotContext(botId);
   // A concurrent ensure for the same bot (e.g. an abandoned call
   // whose handler resumed after its CALL_TIMEOUT) may have registered
   // an entry while this context was being created: never overwrite
@@ -2673,6 +2791,25 @@ async function ensureBot(botId) {
       } catch {}
     });
   });
+  // Profile seeding, once the entry is fully wired (the migration's
+  // seed navigations ride the guard layers registered above):
+  //   * a bot upgrading from the storage-state era (snapshot exists,
+  //     profile dir did NOT before this launch) is migrated from
+  //     the snapshot and stamped, so it never re-seeds;
+  //   * every other launch re-adds the snapshot's SESSION cookies,
+  //     which Chromium dropped when the previous process closed.
+  if (!profileExisted && fs.existsSync(stateFile(botId))) {
+    await migrateLegacyState(botId, entry);
+    try {
+      writeProfileJson(botId, { bot_id: botId, persistent_migrated_ms: Date.now() });
+    } catch {}
+    // Land a fresh derived snapshot of the migrated state right
+    // away, so the on-disk snapshot matches the profile even if the
+    // sidecar dies before the first debounced save.
+    await saveBotState(botId);
+  } else {
+    await restoreSessionCookies(botId, entry);
+  }
   return entry;
 }
 
