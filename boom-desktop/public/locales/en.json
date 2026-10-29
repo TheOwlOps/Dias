@@ -1185,7 +1185,7 @@
       "featuredTitle": "Featured",
       "communityTitle": "Community — unvetted",
       "communityWarning": "Community entries are not vetted by Boom. Review any config carefully before installing.",
-      "communityHint": "Community servers can't be installed from here — copy their config and use the paste-import below, where it goes through the same mandatory review.",
+      "communityHint": "Community servers can't be installed from here — open an entry's source link to get its config, then use the paste-import below, where it goes through the same mandatory review.",
       "empty": "No catalog entries.",
       "loading": "Loading catalog…",
       "install": "Install"

@@ -1185,7 +1185,7 @@
       "featuredTitle": "Nổi bật",
       "communityTitle": "Cộng đồng — chưa kiểm chứng",
       "communityWarning": "Mục cộng đồng chưa được Boom kiểm chứng. Hãy xem kỹ mọi cấu hình trước khi cài.",
-      "communityHint": "Không cài trực tiếp server cộng đồng tại đây — sao chép cấu hình của chúng và dùng ô dán cấu hình bên dưới, nơi mọi server đều qua bước duyệt bắt buộc.",
+      "communityHint": "Không cài trực tiếp server cộng đồng tại đây — mở liên kết nguồn của một mục để lấy cấu hình của nó, rồi dùng ô dán cấu hình bên dưới, nơi mọi server đều qua bước duyệt bắt buộc.",
       "empty": "Chưa có mục nào trong catalog.",
       "loading": "Đang tải catalog…",
       "install": "Cài đặt"
