@@ -44,6 +44,13 @@
 //            returned snapshot's `fields`); selects resolve by label,
 //            then value, then numeric index (selectOption)
 //   close    {bot_id?}                    cool the bot fully (profile kept)
+//   purge    {bot_id?}                    PERMANENTLY delete the bot's
+//                                         computer: live context closed
+//                                         WITHOUT saving, in-memory
+//                                         records dropped, on-disk
+//                                         browser profile dir deleted
+//                                         (idempotent; downloads and
+//                                         other bots/<id>/ files kept)
 //   status   {}                           pool observability payload
 //
 // v2 (live view + takeover) methods:
@@ -684,6 +691,22 @@ function stateFile(botId) {
   return path.join(profileDir(botId), "storage-state.json");
 }
 
+// The bot's last known URL as persisted in profile.json by
+// saveBotState — the only last-URL record that survives a sidecar
+// restart (the `lastUrls` map is process memory). Null when the bot
+// never saved one (or the file is unreadable / malformed).
+function persistedLastUrl(botId) {
+  try {
+    const meta = JSON.parse(
+      fs.readFileSync(path.join(profileDir(botId), "profile.json"), "utf8")
+    );
+    const url = meta && meta.last_url;
+    return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Pool state. `bots` tracks LIVE bots only (hot/warm); a cold bot has
 // no entry — its profile persists on disk. `lastUrls` survives cooling
@@ -1149,10 +1172,19 @@ async function saveBotState(botId) {
     try { fs.chmodSync(stateFile(botId), 0o600); } catch {}
     // Identity note so `status` can map a profile dir back to its bot
     // id even when the id had to be sanitized for the filesystem.
+    // It also carries the bot's last known URL: `lastUrls` itself is
+    // process memory, so persisting it here is what lets a bot
+    // reopen where it left off after a sidecar restart (the seed is
+    // read back in persistedLastUrl). This rides the existing save
+    // flow — noteLastUrl fires from snapshots and tier-downs, which
+    // are exactly the paths that schedule or perform a save.
     try {
+      const meta = { bot_id: botId };
+      const lastUrl = lastUrls.get(botId);
+      if (lastUrl) meta.last_url = lastUrl;
       fs.writeFileSync(
         path.join(dir, "profile.json"),
-        JSON.stringify({ bot_id: botId }),
+        JSON.stringify(meta),
         { mode: 0o600 }
       );
       try { fs.chmodSync(path.join(dir, "profile.json"), 0o600); } catch {}
@@ -2533,6 +2565,13 @@ async function ensureBot(botId) {
     return raced;
   }
   shard.botIds.add(botId);
+  // Seed the in-memory last-URL map from disk: after a sidecar
+  // restart this is what lets botPageForRead reopen the page the
+  // bot left (below) instead of landing on a blank page.
+  if (!lastUrls.has(botId)) {
+    const persisted = persistedLastUrl(botId);
+    if (persisted) lastUrls.set(botId, persisted);
+  }
   const entry = {
     shard,
     context,
@@ -2642,7 +2681,12 @@ async function ensureBotPage(botId) {
 }
 
 function botHasHistory(botId) {
-  return bots.has(botId) || lastUrls.has(botId) || fs.existsSync(stateFile(botId));
+  return (
+    bots.has(botId) ||
+    lastUrls.has(botId) ||
+    fs.existsSync(stateFile(botId)) ||
+    persistedLastUrl(botId) !== null
+  );
 }
 
 // The page for snapshot/click/type. A bot with history but no live
@@ -2669,9 +2713,14 @@ async function botPageForRead(botId) {
       // failure and is swallowed by design — the snapshot will
       // honestly show wherever the fresh page actually is.
       await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
-    } catch {
+    } catch (e) {
       // The last page may be gone; the snapshot will honestly show
-      // wherever the fresh page actually is.
+      // wherever the fresh page actually is. A failed seed/restore
+      // navigation is logged and swallowed — never fatal to the
+      // read that triggered the rehydration.
+      console.error(
+        `browser: restore navigation for bot "${botId}" to ${url} failed (${String(e).slice(0, 200)}); continuing with the fresh page`
+      );
     }
     await settle(b.page);
   }
@@ -2812,14 +2861,22 @@ async function teardownWedgedBot(botId) {
   const b = bots.get(botId);
   if (!b) return;
   const shard = b.shard;
-  // Synchronously (before any await) detach the bot from live state.
-  bots.delete(botId);
-  if (shard) shard.botIds.delete(botId);
   const timer = saveTimers.get(botId);
   if (timer) {
     clearTimeout(timer);
     saveTimers.delete(botId);
   }
+  // Save BEFORE teardown, through the same saveBotState path as a
+  // normal close: a wedged call must not cost the bot its latest
+  // login state. Bounded by the same 3s deadline as the context
+  // close below, and best-effort — a failed or timed-out save never
+  // blocks the teardown.
+  try {
+    await withDeadline(saveBotState(botId), 3_000, "wedged saveBotState()", "OP_TIMEOUT");
+  } catch {}
+  // Synchronously (before any await) detach the bot from live state.
+  bots.delete(botId);
+  if (shard) shard.botIds.delete(botId);
   // The abandoned handler may still settle later; its result is
   // dropped by the answered flag in handleLine. Once this teardown
   // has closed the context, the handler's page handles are dead. An
@@ -3260,6 +3317,52 @@ const handlers = {
     return { closed: true, was_open: wasOpen };
   },
 
+  // PERMANENT removal of one bot's computer (bot deletion in core):
+  // unlike `close`, nothing is saved and nothing is kept — the live
+  // context is closed without a state save, every in-memory record
+  // for the bot is dropped, and its on-disk browser profile dir
+  // (profileDir: storage-state.json + profile.json) is deleted.
+  // Downloads and any other files under bots/<id>/ are NOT touched
+  // (they belong to other subsystems). Idempotent: purging a bot
+  // that does not exist succeeds quietly.
+  async purge(params) {
+    const botId = botIdOf(params);
+    const timer = saveTimers.get(botId);
+    if (timer) {
+      clearTimeout(timer);
+      saveTimers.delete(botId);
+    }
+    const b = bots.get(botId) || null;
+    const wasLive = Boolean(b);
+    if (b) {
+      const shard = b.shard;
+      await stopViewQuiet(b);
+      bots.delete(botId);
+      if (shard) shard.botIds.delete(botId);
+      try {
+        await withDeadline(b.context.close(), OP_TIMEOUT_MS, "purge context.close()", "OP_TIMEOUT");
+      } catch {}
+      if (shard) {
+        try {
+          await maybeCloseShard(shard);
+        } catch {}
+      }
+    }
+    lastUrls.delete(botId);
+    controlHeld.delete(botId);
+    helpRequests.delete(botId);
+    for (let i = downloadRecords.length - 1; i >= 0; i--) {
+      if (downloadRecords[i].bot_id === botId) downloadRecords.splice(i, 1);
+    }
+    let profileRemoved = false;
+    try {
+      const dir = profileDir(botId);
+      profileRemoved = fs.existsSync(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+    return { purged: true, bot_id: botId, was_live: wasLive, profile_removed: profileRemoved };
+  },
+
   // --- live view + takeover (v2) -------------------------------------
 
   async view_start(params) {
@@ -3455,10 +3558,22 @@ const handlers = {
       const hasPage = pageOpen(b);
       if (hasPage) hot += 1;
       else warm += 1;
+      // Current page title (null when there is no page or the
+      // title cannot be read) — a local call on an already-open
+      // page; it never navigates.
+      let title = null;
+      if (hasPage) {
+        try {
+          title = await b.page.title();
+        } catch {
+          title = null;
+        }
+      }
       const item = {
         bot_id,
         tier: tierOf(b),
         has_page: hasPage,
+        title,
         used_at_ms: b.usedAt,
         control_held: controlHeld.get(bot_id) === true,
         help: helpRequests.get(bot_id) || null,
