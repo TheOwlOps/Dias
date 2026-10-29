@@ -124,8 +124,8 @@ otherwise.
 
 ## Resources
 
-- The image is roughly the size of a Node runtime + a distro Chromium
-  + the Boom binaries (see the release notes for the measured number).
+- The image as built from this Dockerfile measures **1.11 GB**
+  (Node 24 slim + distro Chromium + the Boom binaries and skills).
 - RAM is the real budget: each *live* bot browser costs a few hundred
   MB (the figure OpenBot's deployment notes converge on as well). The
   sidecar already caps and cools idle browsers on its own (defaults
@@ -136,7 +136,10 @@ otherwise.
   default 64MB `/dev/shm`. The healthcheck is declared in compose as
   well as in the image because Podman may ignore an image's
   `HEALTHCHECK` — with it declared in compose, `compose ps` shows a
-  truthful `(healthy)` on both engines.
+  truthful `(healthy)` on both engines. (Verified during development:
+  `podman build` in OCI image format drops the image `HEALTHCHECK`
+  outright — build with `--format docker` under Podman if you want
+  the image-level one kept; the compose declaration works either way.)
 
 ## Backup = copy the volume
 
