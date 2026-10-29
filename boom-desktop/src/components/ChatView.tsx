@@ -394,6 +394,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       // one (it previously survived every bot switch).
       setError(null);
       setRemoteBusyBoth(false);
+      // The no-provider card belongs to the previous bot too: a bot
+      // WITH a provider must not inherit the previous bot's card.
+      setNoProvider(false);
     }
     // The stale turn will never clear its in-flight marker (its
     // finally is generation-guarded), so clear it here; a send in
@@ -493,7 +496,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       return;
     }
     const sid = sessionIdForBot;
-    const botId = activeBotId ?? undefined;
     let alive = true;
     const refetchMessages = async () => {
       const history = await getSessionMessages(sid);
@@ -514,8 +516,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       }
     };
     const rv = new TurnRevalidator({
+      // Bug A1: query the SESSION lock only. A DM turn via /api/chat
+      // takes only the chat:{session} lock; the bot:{id} lock belongs
+      // to bot-message/cron turns on OTHER sessions, and OR-ing it
+      // here showed a false busy (and armed a Stop that cancelled a
+      // stranger's turn) whenever such a turn ran anywhere.
       fetchStatus: async () =>
-        (await getTurnStatus({ session_id: sid, bot_id: botId })).running,
+        (await getTurnStatus({ session_id: sid })).running,
       refetchMessages,
       onBusyChange: (b) => {
         if (alive) setRemoteBusyBoth(b);
@@ -529,8 +536,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       rv.stop();
       if (revalidatorRef.current === rv) revalidatorRef.current = null;
     };
-    // dispatchPlan is a stable useCallback; activeBotId is read for
-    // the status query's bot key and changes only with the session.
+    // dispatchPlan is a stable useCallback; activeBotId stays a dep
+    // because sessionIdForBot is derived from it (bot switch = new
+    // session = new revalidator).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionIdForBot, activeBotId]);
 
@@ -2022,9 +2030,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 type="button"
                 className="gc-send gc-stop"
                 onClick={() =>
+                  // Bug A1: cancel the SESSION's turn only — adding
+                  // bot_id also signalled the bot:{id} lock, stopping
+                  // bot-message/cron turns on other sessions.
                   void cancelTurn({
                     session_id: (sessionIdForBot || sessionId) ?? undefined,
-                    bot_id: activeBotId ?? undefined,
                   })
                 }
                 aria-label={t("chat.stop")}
