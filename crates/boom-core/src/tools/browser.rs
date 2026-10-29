@@ -1623,6 +1623,53 @@ impl Tool for BrowserClose {
     }
 }
 
+/// Scope a full pool `status` payload down to ONE bot: every
+/// per-bot collection keeps only that bot's entries (`bots`,
+/// `cold_bots`, `cold_details`, `help_requests`,
+/// `control_held_bots`, and `downloads` — whose records carry a
+/// `bot_id`), `shard_details` is dropped entirely (it names the
+/// other bots hosted on each shard), and pool-level aggregates
+/// (`shards`, the rss fields, `caps`, `counts`, `recycles`) pass
+/// through untouched. A bot must never learn another bot's page
+/// title/URL or help state from this tool — the prompt block's
+/// isolation claim depends on it.
+pub fn scope_browser_status_to_bot(status: Value, bot_id: &str) -> Value {
+    let Value::Object(mut obj) = status else {
+        return status;
+    };
+    let is_bot = |v: &Value| v.get("bot_id").and_then(Value::as_str) == Some(bot_id);
+    let keep_bot_rows = |obj: &mut serde_json::Map<String, Value>, key: &str| {
+        if let Some(Value::Array(rows)) = obj.get_mut(key) {
+            rows.retain(is_bot);
+        }
+    };
+    keep_bot_rows(&mut obj, "bots");
+    keep_bot_rows(&mut obj, "cold_details");
+    keep_bot_rows(&mut obj, "help_requests");
+    keep_bot_rows(&mut obj, "downloads");
+    for key in ["cold_bots", "control_held_bots"] {
+        if let Some(Value::Array(ids)) = obj.get_mut(key) {
+            ids.retain(|v| v.as_str() == Some(bot_id));
+        }
+    }
+    obj.remove("shard_details");
+    Value::Object(obj)
+}
+
+/// The `browser_status` tool's view of a pool status payload:
+/// scoped to the turn's bot when the call runs inside a bot turn,
+/// the full pool when there is no turn context (programmatic /
+/// server callers). The desktop UI does not use this tool — it
+/// reads the `GET /api/browser/status` HTTP route, which returns
+/// the pool verbatim — so scoping here cannot hide pool state
+/// from the user.
+pub fn browser_status_for_context(status: Value, context_bot: Option<&str>) -> Value {
+    match context_bot {
+        Some(bot_id) => scope_browser_status_to_bot(status, bot_id),
+        None => status,
+    }
+}
+
 pub struct BrowserStatus;
 #[async_trait]
 impl Tool for BrowserStatus {
@@ -1633,13 +1680,19 @@ impl Tool for BrowserStatus {
         "Report the browser pool's state: which bots currently hold a live browser \
          (tier hot = page open, warm = context alive), which bots have a saved profile \
          on disk (cold_bots), how many Chromium shards are running, and the pool caps. \
+         When you call it during your own turn, the report is scoped to YOUR browser \
+         only — other bots' pages and state are not shown. \
          Read-only; never launches a browser."
     }
     fn schema(&self) -> Value {
         schema_of(&[], &[])
     }
     async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
-        manager().call("status", json!({})).await
+        let status = manager().call("status", json!({})).await?;
+        Ok(browser_status_for_context(
+            status,
+            context_bot_id().as_deref(),
+        ))
     }
 }
 
@@ -1883,6 +1936,77 @@ rl.on("line", (line) => {
         assert_eq!(out["bots"][0]["tier"], "hot");
         assert_eq!(out["cold_bots"][0], "old-bot");
         assert_eq!(out["counts"]["live"], 1);
+    }
+
+    /// A stub two-bot pool payload for the browser_status scoping
+    /// tests: every per-bot collection carries bot-a AND bot-b.
+    fn stub_pool_status() -> Value {
+        json!({
+            "bots": [
+                { "bot_id": "bot-a", "tier": "hot", "has_page": true,
+                  "title": "A Page", "last_url": "https://a.example/" },
+                { "bot_id": "bot-b", "tier": "hot", "has_page": true,
+                  "title": "B Secret", "last_url": "https://b.example/" }
+            ],
+            "cold_bots": ["bot-a", "bot-b"],
+            "cold_details": [
+                { "bot_id": "bot-a", "last_url": "https://a.example/old" },
+                { "bot_id": "bot-b", "last_url": "https://b.example/old" }
+            ],
+            "help_requests": [
+                { "bot_id": "bot-a", "reason": "a needs help", "since_ms": 1 },
+                { "bot_id": "bot-b", "reason": "b needs help", "since_ms": 2 }
+            ],
+            "control_held_bots": ["bot-a", "bot-b"],
+            "downloads": [
+                { "bot_id": "bot-a", "filename": "a.txt", "state": "saved" },
+                { "bot_id": "bot-b", "filename": "b.txt", "state": "saved" }
+            ],
+            "shard_details": [
+                { "pid": 111, "rss_mb": 10, "bots": ["bot-a", "bot-b"] }
+            ],
+            "shards": 1,
+            "pool_rss_mb": 42,
+            "pool_rss_budget_mb": 1024,
+            "caps": { "hot": 2, "warm": 6 },
+            "counts": { "hot": 2, "warm": 0, "cold": 2, "live": 2 }
+        })
+    }
+
+    #[test]
+    fn browser_status_scoped_to_context_bot_shows_only_that_bot() {
+        let out = browser_status_for_context(stub_pool_status(), Some("bot-a"));
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains("bot-b"), "no other bot id anywhere: {text}");
+        assert!(!text.contains("B Secret"), "no other bot title: {text}");
+        assert!(!text.contains("b.example"), "no other bot URL: {text}");
+        assert!(!text.contains("b needs help"), "no other bot help: {text}");
+        // Every per-bot collection holds exactly bot-a's entry.
+        assert_eq!(out["bots"].as_array().unwrap().len(), 1);
+        assert_eq!(out["bots"][0]["bot_id"], "bot-a");
+        assert_eq!(out["cold_bots"], json!(["bot-a"]));
+        assert_eq!(out["cold_details"].as_array().unwrap().len(), 1);
+        assert_eq!(out["cold_details"][0]["bot_id"], "bot-a");
+        assert_eq!(out["help_requests"].as_array().unwrap().len(), 1);
+        assert_eq!(out["help_requests"][0]["bot_id"], "bot-a");
+        assert_eq!(out["control_held_bots"], json!(["bot-a"]));
+        assert_eq!(out["downloads"].as_array().unwrap().len(), 1);
+        assert_eq!(out["downloads"][0]["bot_id"], "bot-a");
+        // Shard detail names other bots → dropped in scoped mode.
+        assert!(out.get("shard_details").is_none(), "scoped: {out}");
+        // Pool-level aggregates are kept as-is.
+        assert_eq!(out["shards"], 1);
+        assert_eq!(out["pool_rss_mb"], 42);
+        assert_eq!(out["pool_rss_budget_mb"], 1024);
+        assert_eq!(out["caps"]["hot"], 2);
+        assert_eq!(out["counts"]["live"], 2);
+    }
+
+    #[test]
+    fn browser_status_without_context_is_the_full_pool_unchanged() {
+        let full = stub_pool_status();
+        let out = browser_status_for_context(full.clone(), None);
+        assert_eq!(out, full, "no context → byte-identical full pool");
     }
 
     #[tokio::test]
