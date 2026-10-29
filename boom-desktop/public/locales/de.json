@@ -1259,7 +1259,11 @@
     "urlNone": "Keine Seite geöffnet",
     "tierHot": "Aktiv",
     "tierWarm": "Leerlauf",
-    "tierCold": "Ruhezustand"
+    "tierCold": "Ruhezustand",
+    "savedProfile": "Anmeldestatus gespeichert — wird bei der nächsten Nutzung wiederhergestellt",
+    "neverUsed": "Noch nichts gespeichert — startet beim ersten Browsen des Bots",
+    "lastActive": "Zuletzt aktiv {time}",
+    "controlHeldNote": "Ein Nutzer hat die Steuerung — Browseraktionen des Bots sind pausiert"
   },
   "marketplace": {
     "title": "Marketplace",

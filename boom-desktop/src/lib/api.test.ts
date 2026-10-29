@@ -18,6 +18,7 @@ import {
   getTurnStatus,
   isAgentBusyError,
   isBackendUnreachableError,
+  parseBrowserStatus,
   parseTurnStatus,
   postChat,
 } from "./api";
@@ -113,5 +114,117 @@ describe("parseTurnStatus", () => {
     expect(parseTurnStatus({ running: false })).toEqual({ running: false });
     expect(parseTurnStatus({})).toEqual({ running: false });
     expect(() => parseTurnStatus(null)).toThrow();
+  });
+});
+
+describe("parseBrowserStatus — cold merge + retained live fields", () => {
+  it("retains used_at_ms and title on live entries", () => {
+    const s = parseBrowserStatus({
+      bots: [
+        {
+          bot_id: "b1",
+          tier: "hot",
+          has_page: true,
+          last_url: "https://example.com/",
+          title: "Example Domain",
+          used_at_ms: 123_456,
+          control_held: false,
+          help: null,
+        },
+      ],
+      cold_bots: [],
+    });
+    expect(s.bots).toHaveLength(1);
+    expect(s.bots[0].used_at_ms).toBe(123_456);
+    expect(s.bots[0].title).toBe("Example Domain");
+  });
+
+  it("synthesizes cold entries from cold_details, merged into bots", () => {
+    const s = parseBrowserStatus({
+      bots: [],
+      cold_bots: ["b-cold"],
+      cold_details: [
+        {
+          bot_id: "b-cold",
+          last_url: "https://news.example/story",
+          last_active_ms: 999,
+        },
+      ],
+    });
+    expect(s.bots).toHaveLength(1);
+    expect(s.bots[0]).toEqual({
+      bot_id: "b-cold",
+      tier: "cold",
+      has_page: false,
+      last_url: "https://news.example/story",
+      last_active_ms: 999,
+      help: null,
+    });
+    expect(s.cold_details).toHaveLength(1);
+  });
+
+  it("synthesizes a bare cold entry from cold_bots when no detail row exists", () => {
+    const s = parseBrowserStatus({ bots: [], cold_bots: ["b-old"] });
+    expect(s.bots).toEqual([
+      { bot_id: "b-old", tier: "cold", has_page: false, help: null },
+    ]);
+  });
+
+  it("live entry wins over cold detail and cold_bots for the same bot", () => {
+    const s = parseBrowserStatus({
+      bots: [
+        {
+          bot_id: "b1",
+          tier: "warm",
+          has_page: false,
+          used_at_ms: 5,
+          title: null,
+          help: null,
+        },
+      ],
+      cold_bots: ["b1"],
+      cold_details: [{ bot_id: "b1", last_url: "https://stale.example/", last_active_ms: 1 }],
+    });
+    expect(s.bots).toHaveLength(1);
+    expect(s.bots[0].tier).toBe("warm");
+    expect(s.bots[0].used_at_ms).toBe(5);
+    expect(s.bots[0].last_url).toBeUndefined();
+  });
+
+  it("dedupes repeated cold detail rows", () => {
+    const s = parseBrowserStatus({
+      bots: [],
+      cold_bots: ["b-cold", "b-cold"],
+      cold_details: [
+        { bot_id: "b-cold", last_url: "https://a.example/", last_active_ms: 1 },
+        { bot_id: "b-cold", last_url: "https://b.example/", last_active_ms: 2 },
+      ],
+    });
+    expect(s.bots).toHaveLength(1);
+    expect(s.bots[0].last_url).toBe("https://a.example/");
+  });
+
+  it("ignores malformed cold_details without dropping live entries", () => {
+    const s = parseBrowserStatus({
+      bots: [{ bot_id: "b1", tier: "hot", has_page: true, help: null }],
+      cold_bots: [],
+      cold_details: "not-an-array",
+    });
+    expect(s.bots).toHaveLength(1);
+    expect(s.bots[0].bot_id).toBe("b1");
+    expect(s.cold_details).toEqual([]);
+
+    const s2 = parseBrowserStatus({
+      bots: [],
+      cold_details: [
+        { last_url: "https://x.example/" },
+        { bot_id: 42 },
+        null,
+        { bot_id: "b-ok", last_url: 7, last_active_ms: "soon" },
+      ],
+    });
+    expect(s2.bots).toEqual([
+      { bot_id: "b-ok", tier: "cold", has_page: false, help: null },
+    ]);
   });
 });

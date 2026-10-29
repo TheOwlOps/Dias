@@ -12,9 +12,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { parseBot } from "../lib/api";
+import { parseBot, type BrowserBotStatus } from "../lib/api";
 import type { Bot } from "../lib/types";
-import { buildBotEditDraft, type BotEditFields } from "./BotPanel";
+import { botScreenState, buildBotEditDraft, type BotEditFields } from "./BotPanel";
 
 /** A GET /api/bots entry for a bot with provider + model pinned. */
 const BACKEND_BOT_PINNED = {
@@ -80,5 +80,82 @@ describe("BotPanel provider/model round-trip (A2-W1-01)", () => {
     const bot = parseBot(legacy);
     expect(bot.provider_id).toBeNull();
     expect(bot.model).toBeNull();
+  });
+});
+
+describe("BotScreenCard state mapping (botScreenState)", () => {
+  const live = (over: Partial<BrowserBotStatus>): BrowserBotStatus => ({
+    bot_id: "b1",
+    tier: "hot",
+    has_page: true,
+    ...over,
+  });
+
+  it("BS-01: no status entry at all is 'none' (never browsed, nothing saved)", () => {
+    expect(botScreenState(null)).toEqual({
+      kind: "none",
+      title: null,
+      url: null,
+      lastActiveMs: null,
+      helpReason: null,
+      controlHeld: false,
+    });
+  });
+
+  it("BS-02: live with a page carries title, URL and last-active", () => {
+    const s = botScreenState(
+      live({
+        title: "Example Domain",
+        last_url: "https://example.com/",
+        used_at_ms: 777,
+      }),
+    );
+    expect(s.kind).toBe("live-page");
+    expect(s.title).toBe("Example Domain");
+    expect(s.url).toBe("https://example.com/");
+    expect(s.lastActiveMs).toBe(777);
+  });
+
+  it("BS-03: live page without a title falls back to the URL (title null)", () => {
+    const s = botScreenState(live({ title: null, last_url: "https://example.com/" }));
+    expect(s.kind).toBe("live-page");
+    expect(s.title).toBeNull();
+    expect(s.url).toBe("https://example.com/");
+    // A blank title is no title either.
+    expect(botScreenState(live({ title: "  " })).title).toBeNull();
+  });
+
+  it("BS-04: live without a page is 'live-nopage'", () => {
+    const s = botScreenState(live({ tier: "warm", has_page: false, used_at_ms: 5 }));
+    expect(s.kind).toBe("live-nopage");
+    expect(s.lastActiveMs).toBe(5);
+  });
+
+  it("BS-05: a synthesized cold entry is 'cold' with its saved URL and mtime", () => {
+    const s = botScreenState({
+      bot_id: "b1",
+      tier: "cold",
+      has_page: false,
+      last_url: "https://news.example/story",
+      last_active_ms: 4242,
+      help: null,
+    });
+    expect(s.kind).toBe("cold");
+    expect(s.url).toBe("https://news.example/story");
+    expect(s.lastActiveMs).toBe(4242);
+  });
+
+  it("BS-06: help reason and control-held are surfaced, not dropped", () => {
+    const s = botScreenState(
+      live({
+        control_held: true,
+        help: { reason: "Stuck at a 2FA prompt", since_ms: 1000 },
+      }),
+    );
+    expect(s.controlHeld).toBe(true);
+    expect(s.helpReason).toBe("Stuck at a 2FA prompt");
+    const quiet = botScreenState(live({ control_held: false, help: null }));
+    expect(quiet.controlHeld).toBe(false);
+    expect(quiet.helpReason).toBeNull();
   });
 });

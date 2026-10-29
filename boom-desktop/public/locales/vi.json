@@ -1259,7 +1259,11 @@
     "urlNone": "Chưa mở trang nào",
     "tierHot": "Đang hoạt động",
     "tierWarm": "Đang nghỉ",
-    "tierCold": "Đang ngủ"
+    "tierCold": "Đang ngủ",
+    "savedProfile": "Đã lưu trạng thái đăng nhập — sẽ khôi phục khi dùng tiếp",
+    "neverUsed": "Chưa lưu gì — máy sẽ khởi động khi bot duyệt web lần đầu",
+    "lastActive": "Hoạt động gần nhất {time}",
+    "controlHeldNote": "Đang có người cầm lái — thao tác trình duyệt của bot tạm dừng"
   },
   "marketplace": {
     "title": "Marketplace",

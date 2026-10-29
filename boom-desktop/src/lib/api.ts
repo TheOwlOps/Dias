@@ -1526,20 +1526,36 @@ export function getDataDir(): Promise<string> {
 /** One bot's entry in the browser pool status (sidecar shape, read defensively). */
 export interface BrowserBotStatus {
   bot_id: string;
-  /** Pool tier: "hot" (page open), "warm" (context alive, no page), or a future value. */
+  /** Pool tier: "hot" (page open), "warm" (context alive, no page), "cold"
+   *  (profile on disk only — synthesized by `parseBrowserStatus` from the
+   *  sidecar's cold report), or a future value. */
   tier: string;
   has_page: boolean;
   last_url?: string;
+  /** Current page title (live entries; null when no page / unreadable). */
+  title?: string | null;
+  /** Last activity (live entries: the sidecar's `used_at_ms`). */
+  used_at_ms?: number;
+  /** Last activity for a cold entry: its saved session's mtime. */
+  last_active_ms?: number;
   /** True while a human holds the controls for this bot. */
   control_held?: boolean;
   /** Pending help request (e.g. a login wall or 2FA the bot cannot pass alone). */
   help?: { reason: string; since_ms: number } | null;
 }
 
+/** One cold bot's detail row from the sidecar's `cold_details`. */
+export interface BrowserColdDetail {
+  bot_id: string;
+  last_url?: string;
+  last_active_ms?: number | null;
+}
+
 /** Verbatim sidecar pool status; fields beyond `bots` are optional by contract. */
 export interface BrowserPoolStatus {
   bots: BrowserBotStatus[];
   cold_bots?: unknown;
+  cold_details?: BrowserColdDetail[];
   shards?: number;
   caps?: Record<string, unknown>;
   counts?: Record<string, unknown>;
@@ -1548,7 +1564,7 @@ export interface BrowserPoolStatus {
   control_held_bots?: unknown;
 }
 
-function parseBrowserStatus(v: unknown): BrowserPoolStatus {
+export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
   if (!isRecord(v)) return { bots: [] };
   const bots: BrowserBotStatus[] = [];
   if (Array.isArray(v.bots)) {
@@ -1566,14 +1582,60 @@ function parseBrowserStatus(v: unknown): BrowserPoolStatus {
         tier: typeof raw.tier === 'string' ? raw.tier : 'unknown',
         has_page: raw.has_page === true,
         ...(typeof raw.last_url === 'string' ? { last_url: raw.last_url } : {}),
+        ...(typeof raw.title === 'string' || raw.title === null ? { title: raw.title } : {}),
+        ...(typeof raw.used_at_ms === 'number' ? { used_at_ms: raw.used_at_ms } : {}),
         ...(typeof raw.control_held === 'boolean' ? { control_held: raw.control_held } : {}),
         help,
       });
     }
   }
+  // Cold bots (profile on disk, nothing live): the sidecar lists them
+  // separately (`cold_bots` ids + `cold_details` rows), so synthesize
+  // per-bot entries and merge them into `bots` — otherwise every
+  // consumer's `bots.find(bot_id)` misses the most common state (an
+  // idle bot with saved logins). A LIVE entry always wins: cold rows
+  // for a bot that is also live are dropped. Malformed detail rows
+  // are ignored individually.
+  const coldDetails: BrowserColdDetail[] = [];
+  if (Array.isArray(v.cold_details)) {
+    for (const raw of v.cold_details) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      coldDetails.push({
+        bot_id: raw.bot_id,
+        ...(typeof raw.last_url === 'string' ? { last_url: raw.last_url } : {}),
+        ...(typeof raw.last_active_ms === 'number' || raw.last_active_ms === null
+          ? { last_active_ms: raw.last_active_ms }
+          : {}),
+      });
+    }
+  }
+  const liveIds = new Set(bots.map((b) => b.bot_id));
+  const detailedIds = new Set<string>();
+  for (const detail of coldDetails) {
+    if (liveIds.has(detail.bot_id) || detailedIds.has(detail.bot_id)) continue;
+    detailedIds.add(detail.bot_id);
+    bots.push({
+      bot_id: detail.bot_id,
+      tier: 'cold',
+      has_page: false,
+      ...(detail.last_url !== undefined ? { last_url: detail.last_url } : {}),
+      ...(typeof detail.last_active_ms === 'number'
+        ? { last_active_ms: detail.last_active_ms }
+        : {}),
+      help: null,
+    });
+  }
+  if (Array.isArray(v.cold_bots)) {
+    for (const raw of v.cold_bots) {
+      if (typeof raw !== 'string' || liveIds.has(raw) || detailedIds.has(raw)) continue;
+      detailedIds.add(raw);
+      bots.push({ bot_id: raw, tier: 'cold', has_page: false, help: null });
+    }
+  }
   return {
     bots,
     ...(v.cold_bots !== undefined ? { cold_bots: v.cold_bots } : {}),
+    ...(v.cold_details !== undefined ? { cold_details: coldDetails } : {}),
     ...(typeof v.shards === 'number' ? { shards: v.shards } : {}),
     ...(isRecord(v.caps) ? { caps: v.caps } : {}),
     ...(isRecord(v.counts) ? { counts: v.counts } : {}),

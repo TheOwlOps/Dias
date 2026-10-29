@@ -155,6 +155,58 @@ function scheduleText(job: CronJobView, t: TranslateFn): string {
   return "";
 }
 
+/** The four real states a bot's computer can be in, for the screen card. */
+export type BotScreenStateKind = "live-page" | "live-nopage" | "cold" | "none";
+
+/** Render-ready view of one bot's computer state, derived purely
+ *  from its (merged) pool-status entry. Exported for tests. */
+export interface BotScreenState {
+  kind: BotScreenStateKind;
+  /** Open page's title (live-page only; null → fall back to the URL). */
+  title: string | null;
+  url: string | null;
+  /** Epoch ms of last activity (live `used_at_ms`, cold saved-session mtime). */
+  lastActiveMs: number | null;
+  /** Pending help-request reason, when the bot asked the user for help. */
+  helpReason: string | null;
+  /** True while a human holds control of this bot's browser. */
+  controlHeld: boolean;
+}
+
+/**
+ * Map a merged `BrowserBotStatus` entry (live entries from the
+ * sidecar, cold entries synthesized by `parseBrowserStatus`) onto
+ * the card's states: live with a page, live without one, cold with
+ * a saved profile, or no entry at all (never browsed — nothing
+ * saved). A missing entry is "none", NOT cold: cold requires the
+ * sidecar to report a profile on disk.
+ */
+export function botScreenState(status: BrowserBotStatus | null): BotScreenState {
+  if (status == null) {
+    return {
+      kind: "none",
+      title: null,
+      url: null,
+      lastActiveMs: null,
+      helpReason: null,
+      controlHeld: false,
+    };
+  }
+  const kind: BotScreenStateKind =
+    status.tier === "cold" ? "cold" : status.has_page ? "live-page" : "live-nopage";
+  return {
+    kind,
+    title:
+      typeof status.title === "string" && status.title.trim() !== ""
+        ? status.title
+        : null,
+    url: status.last_url ?? null,
+    lastActiveMs: status.used_at_ms ?? status.last_active_ms ?? null,
+    helpReason: status.help?.reason ?? null,
+    controlHeld: status.control_held === true,
+  };
+}
+
 /**
  * Screen card — Grok Bot's "<Bot>'s screen" panel pattern. Collapsed
  * it is a thumbnail-style status area fed by the existing browser pool
@@ -196,6 +248,10 @@ function BotScreenCard({ bot }: { bot: Bot }) {
           ? t("browserView.tierWarm")
           : t("browserView.tierCold");
 
+  const screen = botScreenState(status);
+  const lastActive =
+    screen.lastActiveMs != null ? formatSmartTime(screen.lastActiveMs) : "";
+
   return (
     <div className="botpanel-section">
       <h3 className="botpanel-section-title">
@@ -219,11 +275,45 @@ function BotScreenCard({ bot }: { bot: Bot }) {
         <>
           <div className="botpanel-screen-thumb">
             <Monitor size={26} aria-hidden="true" />
-            <span className="botpanel-screen-url">
-              {status?.last_url ?? t("browserView.urlNone")}
-            </span>
+            {screen.kind === "live-page" ? (
+              <>
+                <span className="botpanel-screen-url">
+                  {screen.title ?? screen.url ?? t("browserView.urlNone")}
+                </span>
+                {screen.title && screen.url && (
+                  <span className="botpanel-screen-url">{screen.url}</span>
+                )}
+              </>
+            ) : screen.kind === "cold" ? (
+              <>
+                <span className="botpanel-screen-url">
+                  {screen.url ?? t("browserView.urlNone")}
+                </span>
+                <span className="botpanel-note">{t("browserView.savedProfile")}</span>
+              </>
+            ) : screen.kind === "none" ? (
+              <>
+                <span className="botpanel-screen-url">{t("browserView.urlNone")}</span>
+                <span className="botpanel-note">{t("browserView.neverUsed")}</span>
+              </>
+            ) : (
+              <span className="botpanel-screen-url">{t("browserView.urlNone")}</span>
+            )}
             {status && <span className="botpanel-screen-tier">{tierLabel}</span>}
+            {lastActive && (
+              <span className="botpanel-note">
+                {t("browserView.lastActive", { time: lastActive })}
+              </span>
+            )}
           </div>
+          {screen.helpReason && (
+            <p className="botpanel-error">
+              {t("browserView.helpTitle")}: {screen.helpReason}
+            </p>
+          )}
+          {screen.controlHeld && (
+            <p className="botpanel-note">{t("browserView.controlHeldNote")}</p>
+          )}
           <button
             type="button"
             className="botpanel-pill-btn"

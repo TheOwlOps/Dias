@@ -1259,7 +1259,11 @@
     "urlNone": "열린 페이지 없음",
     "tierHot": "활성",
     "tierWarm": "유휴",
-    "tierCold": "절전"
+    "tierCold": "절전",
+    "savedProfile": "로그인 상태가 저장됨 — 다음 사용 시 복원됩니다",
+    "neverUsed": "아직 저장된 것이 없습니다 — 봇의 첫 브라우징 때 시작됩니다",
+    "lastActive": "마지막 활동 {time}",
+    "controlHeldNote": "사용자가 제어 중입니다 — 봇의 브라우저 동작이 일시 중지되었습니다"
   },
   "marketplace": {
     "title": "Marketplace",

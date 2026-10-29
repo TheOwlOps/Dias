@@ -1259,7 +1259,11 @@
     "urlNone": "No page open",
     "tierHot": "Active",
     "tierWarm": "Idle",
-    "tierCold": "Sleeping"
+    "tierCold": "Sleeping",
+    "savedProfile": "Sign-in state saved — restores on next use",
+    "neverUsed": "Nothing saved yet — it starts on the bot's first browsing",
+    "lastActive": "Last active {time}",
+    "controlHeldNote": "A user holds control — the bot's browser actions are paused"
   },
   "marketplace": {
     "title": "Marketplace",
