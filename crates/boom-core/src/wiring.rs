@@ -791,8 +791,14 @@ impl WiredHarness {
 
     async fn run_react_turn(
         &self,
-        req: sstate::TurnRequest,
+        mut req: sstate::TurnRequest,
     ) -> Result<sstate::TurnResult, sstate::TurnError> {
+        // Live computer state: append the "right now" addendum to
+        // the turn's system prompt before the chitchat/ReAct split,
+        // so BOTH paths see it. This seam is async and runs once per
+        // turn with `req.bot_id` in hand — `resolve_bot_context`
+        // (sync, ~10 call sites) can only contribute disk truth.
+        enrich_with_computer_state(&mut req).await;
         // Per-bot provider/model override: this bot calls its own provider.
         let active = match (&req.provider_override, &self.make_client_for) {
             (Some(ov), Some(factory)) => factory(&ov.provider_id, ov.model.as_deref())
@@ -1276,6 +1282,35 @@ pub(crate) fn gate_research_tools(
             }
         }
     }
+}
+
+/// Layer the live computer addendum onto a turn's system prompt.
+///
+/// Gated twice so non-browser turns pay nothing: no bot id (the
+/// user's main chat has no per-bot computer) or a tool shape that
+/// clearly leaves the bot no browser tool → prompt untouched. The
+/// probe itself never spawns the sidecar
+/// ([`crate::tools::browser::BrowserManager::live_computer_addendum`]):
+/// a dead sidecar means "computer off" at zero cost, and a failed
+/// or unparseable status means NO addendum — unknown state is
+/// never invented.
+async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) {
+    let Some(bot_id) = req.bot_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    if !crate::tools::browser::bot_tools_allow_any_browser(&req.tools) {
+        return;
+    }
+    let Some(addendum) = crate::tools::browser::manager()
+        .live_computer_addendum(bot_id)
+        .await
+    else {
+        return;
+    };
+    req.system_prompt = Some(match req.system_prompt.take() {
+        Some(base) if !base.trim().is_empty() => format!("{base}\n\n{addendum}"),
+        _ => addendum,
+    });
 }
 
 /// The system prompt for a ReAct (agent) turn: the caller's prompt

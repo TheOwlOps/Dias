@@ -1187,6 +1187,44 @@ fn vision_images_render_in_each_providers_wire_shape() {
     assert_eq!(blocks[1]["source"]["data"], "aGVsbG8=");
 }
 
+#[tokio::test]
+async fn computer_enrichment_appends_off_addendum_for_bot_turns_only() {
+    // A bot turn: the sidecar is not running in the test process
+    // (and this bot has no live entry even if one were), so the
+    // truthful addendum is the "off" one — appended after the base
+    // prompt. The probe must not spawn anything.
+    let mut req = turn_request();
+    req.bot_id = Some("wiring-test-bot".into());
+    req.system_prompt = Some("You are Alpha.".into());
+    enrich_with_computer_state(&mut req).await;
+    let out = req.system_prompt.expect("prompt");
+    assert!(out.starts_with("You are Alpha.\n\n"), "got: {out}");
+    assert!(
+        out.contains(crate::tools::browser::COMPUTER_OFF_ADDENDUM),
+        "got: {out}"
+    );
+
+    // No bot id (the user's main chat): prompt untouched.
+    let mut req = turn_request();
+    req.system_prompt = Some("You are Alpha.".into());
+    enrich_with_computer_state(&mut req).await;
+    assert_eq!(req.system_prompt.as_deref(), Some("You are Alpha."));
+
+    // A bot denied every browser tool: prompt untouched (the gate
+    // returns before any probe).
+    let mut req = turn_request();
+    req.bot_id = Some("wiring-test-bot".into());
+    req.tools = sstate::BotTools::DenyOnly(
+        crate::tools::browser::BROWSER_TOOL_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    );
+    req.system_prompt = Some("You are Alpha.".into());
+    enrich_with_computer_state(&mut req).await;
+    assert_eq!(req.system_prompt.as_deref(), Some("You are Alpha."));
+}
+
 #[test]
 fn react_system_prompt_appends_evidence_rules() {
     let mut req = turn_request();

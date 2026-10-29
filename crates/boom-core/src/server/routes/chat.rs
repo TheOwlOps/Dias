@@ -227,6 +227,24 @@ pub(crate) fn resolve_bot_context(
         (base, None) => base,
         (None, Some(goal)) => Some(goal),
     };
+    // Virtual computer: the bot is told it owns an isolated,
+    // persistent browser computer (disk truth only — profile
+    // existence + saved-session sites from its storage-state.json).
+    // Skipped only when the bot's tool shape clearly leaves it no
+    // browser tool at all. The live "right now" state (on/off, open
+    // page, user holding control) is layered on asynchronously in
+    // the harness, which can reach the sidecar without making this
+    // sync fn (and its ~10 call sites) async.
+    let computer_block = if crate::tools::browser::bot_tools_allow_any_browser(&tools) {
+        crate::tools::browser::computer_prompt_block(bot_id)
+    } else {
+        None
+    };
+    let system_prompt = match (system_prompt, computer_block) {
+        (Some(base), Some(computer)) => Some(format!("{base}\n\n{computer}")),
+        (base, None) => base,
+        (None, Some(computer)) => Some(computer),
+    };
     Ok((system_prompt, tools))
 }
 
@@ -913,6 +931,77 @@ mod tests {
         let steps = crate::tools::plan::normalize_steps(&Value::Array(raw)).unwrap();
         let path = crate::server::state::boom_home_dir().join("plans.json");
         crate::tools::plan::save_plan_at(&path, session_id, steps).unwrap();
+    }
+
+    fn new_computer_test_bot(
+        state: &AppState,
+        name: &str,
+        denied: Option<Vec<String>>,
+    ) -> crate::server::state::Bot {
+        state
+            .storage
+            .create_bot(crate::server::state::NewBot {
+                name: name.to_string(),
+                description: String::new(),
+                system_prompt: format!("You are {name}."),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: None,
+                denied_tools: denied,
+                channel_bindings: None,
+                skill_names: Vec::new(),
+                provider_id: None,
+                model: None,
+                template_key: None,
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_context_carries_computer_block_unless_browser_tools_denied() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: Arc::new(StdMutex::new(Vec::new())),
+        }));
+        // Default bot, no profile on disk yet: the block rides the
+        // assembled prompt and truthfully says "not used yet".
+        let bot = new_computer_test_bot(&state, "Surfer", None);
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(prompt.contains("## Your virtual computer"), "got: {prompt}");
+        assert!(
+            prompt.contains("You have not used this computer yet"),
+            "got: {prompt}"
+        );
+        // A saved profile on disk flips the block to prior use and
+        // names the saved-session sites from storage-state.json.
+        let dir = crate::tools::browser::bot_profile_dir(&bot.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("storage-state.json"),
+            r#"{"cookies":[{"domain":".example.com"}]}"#,
+        )
+        .unwrap();
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(
+            prompt.contains("You have used this computer before"),
+            "got: {prompt}"
+        );
+        assert!(prompt.contains("Saved sessions: example.com."), "got: {prompt}");
+        // A bot denied EVERY browser tool gets no computer block.
+        let denied_all: Vec<String> = crate::tools::browser::BROWSER_TOOL_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let bot2 = new_computer_test_bot(&state, "NoBrowser", Some(denied_all));
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot2.id), None).unwrap();
+        let prompt = prompt.unwrap_or_default();
+        assert!(
+            !prompt.contains("## Your virtual computer"),
+            "denied-all bot must not get the block, got: {prompt}"
+        );
     }
 
     async fn run_chat_turn(state: &AppState, session_id: &str, prompt: &str) {

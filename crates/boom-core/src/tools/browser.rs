@@ -94,7 +94,7 @@
 //! refs are only valid until the next snapshot or navigation.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -575,6 +575,44 @@ impl BrowserManager {
         self.call("purge", json!({ "bot_id": bot_id })).await
     }
 
+    /// Non-spawning peek: is a sidecar child currently alive? This
+    /// NEVER spawns one — unlike [`Self::call`], which respawns a
+    /// dead sidecar, this only inspects the slot. Turn-start
+    /// awareness uses it so a bot that has never browsed never pays
+    /// for (or keeps alive) a sidecar it does not need.
+    pub async fn is_running(&self) -> bool {
+        let mut slot = self.slot.lock().await;
+        match slot.as_mut() {
+            Some(s) => s.is_alive(),
+            None => false,
+        }
+    }
+
+    /// The "right now" computer addendum for one bot's turn (see
+    /// [`computer_addendum_from_status`] for the composition rules).
+    ///
+    /// * Sidecar not running → the computer is certainly off: the
+    ///   off addendum (saved state restores on next use). No spawn
+    ///   happens — the peek above is the only probe.
+    /// * Sidecar running → one `status` RPC (short timeout,
+    ///   fail-silent) and this bot's entry — and ONLY this bot's
+    ///   entry — is composed into the addendum.
+    /// * Status fetch fails / times out / has an unexpected shape →
+    ///   `None`: unknown state is stated as nothing, never invented.
+    pub async fn live_computer_addendum(&self, bot_id: &str) -> Option<String> {
+        if !self.is_running().await {
+            return Some(COMPUTER_OFF_ADDENDUM.to_string());
+        }
+        let status = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.call("status", json!({})),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        computer_addendum_from_status(bot_id, &status)
+    }
+
     /// Run one sidecar method. Transport failures (process died, pipe
     /// broke) get exactly one respawn + retry; JSON-RPC errors and
     /// spawn/configuration errors are returned as-is.
@@ -792,6 +830,206 @@ pub(crate) fn purge_bot_profile_dir(bot_id: &str) -> std::io::Result<bool> {
     } else {
         Ok(false)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Computer awareness: what the bot is told about its own computer
+// ---------------------------------------------------------------------------
+
+/// The browser tool names (registry group "browser"). Turn-context
+/// gating compares `BotTools` entries against these exact names —
+/// the same comparison `schemas_for_registry` makes when it decides
+/// which tool schemas a turn may use.
+pub const BROWSER_TOOL_NAMES: &[&str] = &[
+    "browser_open",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_close",
+    "browser_status",
+    "browser_request_help",
+    "browser_fill_saved_login",
+];
+
+/// Does this bot's tool shape leave it ANY browser tool? `All` →
+/// yes. `Allow(list)` → yes iff the list names a browser tool.
+/// `DenyOnly(list)` → yes iff at least one browser tool is NOT
+/// denied. Callers skip the computer block only when this returns
+/// false — i.e. only when the bot clearly has no browser tool at
+/// all; every ambiguous shape keeps the block (it describes a real
+/// thing the bot owns).
+pub fn bot_tools_allow_any_browser(tools: &crate::server::state::BotTools) -> bool {
+    use crate::server::state::BotTools;
+    match tools {
+        BotTools::All => true,
+        BotTools::Allow(list) => list
+            .iter()
+            .any(|t| BROWSER_TOOL_NAMES.contains(&t.as_str())),
+        BotTools::DenyOnly(list) => BROWSER_TOOL_NAMES
+            .iter()
+            .any(|name| !list.iter().any(|t| t == name)),
+    }
+}
+
+/// Saved-session sites shown in the prompt block before the
+/// "+N more" tail.
+const SAVED_SITES_SHOWN: usize = 6;
+
+/// The sites a bot has saved sessions for, from DISK truth only:
+/// the `cookies[].domain` values of its `storage-state.json`
+/// (leading dot stripped, lowercased, deduped, sorted). Any read
+/// or parse failure yields an empty list — a broken state file
+/// means "no sites to report", never a failed turn.
+fn saved_session_sites_at(state_file: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(state_file) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(cookies) = value.get("cookies").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut sites = std::collections::BTreeSet::new();
+    for cookie in cookies {
+        if let Some(domain) = cookie.get("domain").and_then(Value::as_str) {
+            let domain = domain.trim().trim_start_matches('.').to_lowercase();
+            if !domain.is_empty() {
+                sites.insert(domain);
+            }
+        }
+    }
+    sites.into_iter().collect()
+}
+
+/// `alpha.com, beta.com (+2 more)` — at most [`SAVED_SITES_SHOWN`]
+/// sites named, the rest counted.
+fn format_saved_sites(sites: &[String]) -> String {
+    let shown = sites
+        .iter()
+        .take(SAVED_SITES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if sites.len() > SAVED_SITES_SHOWN {
+        format!("{shown} (+{} more)", sites.len() - SAVED_SITES_SHOWN)
+    } else {
+        shown
+    }
+}
+
+/// The sync disk-truth block at a given profile dir. A profile
+/// exists ⇔ `storage-state.json` is present in it (the sidecar's
+/// own definition — the file `ensureBot` restores from).
+fn computer_prompt_block_at(profile_dir: &Path) -> String {
+    let state_file = profile_dir.join("storage-state.json");
+    let has_profile = state_file.is_file();
+    let mut block = String::from(
+        "## Your virtual computer\n\
+         You have your own virtual computer with a Chromium browser (browser_open, \
+         browser_snapshot, browser_click, browser_type, browser_close, browser_status). \
+         It is isolated: no other bot can see or use it, and you cannot use another \
+         bot's. It starts automatically the first time you use a browser tool.\n\
+         What persists on it across turns: your saved sign-ins/cookies and site \
+         sessions, the page you left open (restored when the computer next starts), \
+         and files you download. Sessions a site keeps only in IndexedDB or service \
+         workers may not persist.\n\
+         The user can watch your screen and can take control from your Computer tab. \
+         While the user holds control, your browser actions pause — when you hit a \
+         login wall, 2FA or CAPTCHA, call browser_request_help and wait for them.",
+    );
+    if has_profile {
+        block.push_str(
+            "\nYou have used this computer before — its saved state is on disk and \
+             restores when it next starts.",
+        );
+        let sites = saved_session_sites_at(&state_file);
+        if !sites.is_empty() {
+            block.push_str(&format!("\nSaved sessions: {}.", format_saved_sites(&sites)));
+        }
+    } else {
+        block.push_str(
+            "\nYou have not used this computer yet — nothing is saved; your sign-ins \
+             and open page will be saved from your first use.",
+        );
+    }
+    block
+}
+
+/// The per-turn computer block for `resolve_bot_context` (sync,
+/// disk truth only — the live "right now" line is layered on top
+/// asynchronously in the harness, see
+/// [`BrowserManager::live_computer_addendum`]). `None` only for an
+/// empty bot id; tool gating is the caller's job
+/// ([`bot_tools_allow_any_browser`]).
+pub fn computer_prompt_block(bot_id: &str) -> Option<String> {
+    if bot_id.trim().is_empty() {
+        return None;
+    }
+    Some(computer_prompt_block_at(&bot_profile_dir(bot_id)))
+}
+
+/// The addendum when the bot's computer is certainly off (sidecar
+/// not running, or the bot has no live entry): off, with its saved
+/// state restoring on next use.
+pub const COMPUTER_OFF_ADDENDUM: &str = "Right now your computer is off. \
+    Its saved sign-ins and the page you left open will be restored the next \
+    time you use a browser tool.";
+
+/// Compose the "right now" addendum from a sidecar `status`
+/// payload, using ONLY `bot_id`'s own live entry — no other bot's
+/// data ever enters the text. Returns `None` when the payload's
+/// shape is unexpected (no `bots` array): unknown ⇒ absent, never
+/// invented. A bot absent from the live entries is off.
+pub fn computer_addendum_from_status(bot_id: &str, status: &Value) -> Option<String> {
+    let bots = status.get("bots")?.as_array()?;
+    let entry = bots
+        .iter()
+        .find(|b| b.get("bot_id").and_then(Value::as_str) == Some(bot_id));
+    let Some(entry) = entry else {
+        return Some(COMPUTER_OFF_ADDENDUM.to_string());
+    };
+    let has_page = entry
+        .get("has_page")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let title = entry
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let url = entry
+        .get("last_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut text = if has_page {
+        match (title, url) {
+            (Some(t), Some(u)) => {
+                format!("Right now your computer is on — open page: \"{t}\" ({u}).")
+            }
+            (Some(t), None) => {
+                format!("Right now your computer is on — open page: \"{t}\".")
+            }
+            (None, Some(u)) => {
+                format!("Right now your computer is on — open page: {u}.")
+            }
+            (None, None) => "Right now your computer is on — a page is open.".to_string(),
+        }
+    } else {
+        "Right now your computer is on — no page is open.".to_string()
+    };
+    if entry
+        .get("control_held")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        text.push_str(
+            " The user currently holds control of it, so your browser actions \
+             are paused until they release it.",
+        );
+    }
+    Some(text)
 }
 
 // ---------------------------------------------------------------------------
@@ -1887,6 +2125,225 @@ rl.on("line", (line) => {
         let out = mgr.purge_bot("bot-9").await.unwrap();
         assert_eq!(out["echoed_method"], "purge");
         assert_eq!(out["echoed_params"]["bot_id"], "bot-9");
+    }
+
+    // -- computer awareness: prompt block (disk truth) ----------------
+
+    #[test]
+    fn computer_block_without_profile_says_not_used_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        assert!(block.contains("## Your virtual computer"), "got: {block}");
+        assert!(block.contains("isolated"), "isolation is stated: {block}");
+        assert!(
+            block.contains("starts automatically the first time you use a browser tool"),
+            "auto-start is stated: {block}"
+        );
+        assert!(
+            block.contains("saved sign-ins/cookies"),
+            "persistence is stated: {block}"
+        );
+        assert!(
+            block.contains("take control from your Computer tab"),
+            "user watch/control is stated: {block}"
+        );
+        assert!(
+            block.contains("You have not used this computer yet"),
+            "no-profile branch: {block}"
+        );
+        assert!(!block.contains("Saved sessions:"), "no sites line: {block}");
+        assert!(block.lines().count() <= 7, "block stays concise: {block}");
+    }
+
+    #[test]
+    fn computer_block_with_profile_but_no_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("storage-state.json"), "{}").unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        assert!(
+            block.contains("You have used this computer before"),
+            "profile branch: {block}"
+        );
+        assert!(!block.contains("Saved sessions:"), "no sites: {block}");
+    }
+
+    #[test]
+    fn computer_block_sites_are_deduped_sorted_and_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        // 8 unique sites after dedupe (".alpha.com" + "alpha.com"
+        // + "ALPHA.com" all collapse), deliberately unsorted.
+        let state = json!({ "cookies": [
+            { "domain": ".zeta.com" },
+            { "domain": "alpha.com" },
+            { "domain": ".alpha.com" },
+            { "domain": "ALPHA.com" },
+            { "domain": "beta.com" },
+            { "domain": ".gamma.com" },
+            { "domain": "delta.com" },
+            { "domain": "epsilon.com" },
+            { "domain": "eta.com" },
+            { "domain": "theta.com" },
+            { "domain": "" },
+            { "name": "no-domain-here" },
+        ]});
+        std::fs::write(
+            dir.path().join("storage-state.json"),
+            serde_json::to_string(&state).unwrap(),
+        )
+        .unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        assert!(
+            block.contains(
+                "Saved sessions: alpha.com, beta.com, delta.com, epsilon.com, \
+                 eta.com, gamma.com (+2 more)."
+            ),
+            "sorted, deduped, capped at 6 with a +N tail: {block}"
+        );
+    }
+
+    #[test]
+    fn computer_block_corrupt_state_file_means_profile_without_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("storage-state.json"), "{not json").unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        assert!(block.contains("You have used this computer before"));
+        assert!(!block.contains("Saved sessions:"));
+        // The public wrapper only refuses an empty bot id.
+        assert!(computer_prompt_block("").is_none());
+        assert!(computer_prompt_block("   ").is_none());
+    }
+
+    #[test]
+    fn computer_block_tool_gating_only_skips_when_no_browser_tool_remains() {
+        use crate::server::state::BotTools;
+        assert!(bot_tools_allow_any_browser(&BotTools::All));
+        assert!(bot_tools_allow_any_browser(&BotTools::Allow(vec![
+            "browser_open".to_string()
+        ])));
+        assert!(!bot_tools_allow_any_browser(&BotTools::Allow(vec![
+            "shell_run".to_string()
+        ])));
+        assert!(!bot_tools_allow_any_browser(&BotTools::Allow(vec![])));
+        // DenyOnly: denying SOME browser tools leaves others.
+        assert!(bot_tools_allow_any_browser(&BotTools::DenyOnly(vec![
+            "browser_open".to_string()
+        ])));
+        assert!(bot_tools_allow_any_browser(&BotTools::DenyOnly(vec![
+            "shell_run".to_string()
+        ])));
+        // DenyOnly denying EVERY browser tool is the clear-deny case.
+        let all_denied: Vec<String> =
+            BROWSER_TOOL_NAMES.iter().map(|s| s.to_string()).collect();
+        assert!(!bot_tools_allow_any_browser(&BotTools::DenyOnly(all_denied)));
+    }
+
+    // -- computer awareness: live addendum ----------------------------
+
+    #[test]
+    fn addendum_absent_from_live_is_off_and_leaks_no_other_bot() {
+        let status = json!({ "bots": [
+            { "bot_id": "other-bot", "tier": "hot", "has_page": true,
+              "title": "Secret Page", "last_url": "https://other.example/x" }
+        ], "cold_bots": ["me-bot"] });
+        let out = computer_addendum_from_status("me-bot", &status).unwrap();
+        assert_eq!(out, COMPUTER_OFF_ADDENDUM);
+        assert!(!out.contains("other"), "no other bot's data: {out}");
+        assert!(!out.contains("Secret"), "no other bot's data: {out}");
+    }
+
+    #[test]
+    fn addendum_live_page_names_title_and_url() {
+        let status = json!({ "bots": [
+            { "bot_id": "me-bot", "tier": "hot", "has_page": true,
+              "title": "Docs Home", "last_url": "https://docs.example/",
+              "control_held": false }
+        ]});
+        let out = computer_addendum_from_status("me-bot", &status).unwrap();
+        assert_eq!(
+            out,
+            "Right now your computer is on — open page: \"Docs Home\" \
+             (https://docs.example/)."
+        );
+    }
+
+    #[test]
+    fn addendum_live_page_missing_title_or_url_omits_that_part() {
+        let no_title = json!({ "bots": [
+            { "bot_id": "me-bot", "has_page": true, "title": null,
+              "last_url": "https://docs.example/" }
+        ]});
+        assert_eq!(
+            computer_addendum_from_status("me-bot", &no_title).unwrap(),
+            "Right now your computer is on — open page: https://docs.example/."
+        );
+        let no_url = json!({ "bots": [
+            { "bot_id": "me-bot", "has_page": true, "title": "Docs Home" }
+        ]});
+        assert_eq!(
+            computer_addendum_from_status("me-bot", &no_url).unwrap(),
+            "Right now your computer is on — open page: \"Docs Home\"."
+        );
+        let neither = json!({ "bots": [
+            { "bot_id": "me-bot", "has_page": true }
+        ]});
+        assert_eq!(
+            computer_addendum_from_status("me-bot", &neither).unwrap(),
+            "Right now your computer is on — a page is open."
+        );
+        let warm = json!({ "bots": [
+            { "bot_id": "me-bot", "has_page": false }
+        ]});
+        assert_eq!(
+            computer_addendum_from_status("me-bot", &warm).unwrap(),
+            "Right now your computer is on — no page is open."
+        );
+    }
+
+    #[test]
+    fn addendum_control_held_is_stated() {
+        let status = json!({ "bots": [
+            { "bot_id": "me-bot", "has_page": true, "title": "T",
+              "last_url": "https://x.example/", "control_held": true }
+        ]});
+        let out = computer_addendum_from_status("me-bot", &status).unwrap();
+        assert!(out.contains("open page: \"T\" (https://x.example/)"), "{out}");
+        assert!(
+            out.contains("The user currently holds control"),
+            "control-held sentence: {out}"
+        );
+        assert!(out.contains("paused"), "{out}");
+    }
+
+    #[test]
+    fn addendum_unknown_shape_is_absent() {
+        assert!(computer_addendum_from_status("me-bot", &json!({})).is_none());
+        assert!(
+            computer_addendum_from_status("me-bot", &json!({ "bots": "nope" })).is_none()
+        );
+        assert!(computer_addendum_from_status("me-bot", &Value::Null).is_none());
+    }
+
+    #[tokio::test]
+    async fn live_addendum_never_spawns_and_composes_from_status() {
+        let (_dir, mgr) = fake_manager();
+        // Fresh manager: not running, and asking must not spawn it.
+        assert!(!mgr.is_running().await);
+        let out = mgr.live_computer_addendum("fake-bot").await.unwrap();
+        assert_eq!(out, COMPUTER_OFF_ADDENDUM);
+        assert!(
+            !mgr.is_running().await,
+            "the peek + off addendum must never spawn the sidecar"
+        );
+        // Spawn it via a real call; now the addendum composes from
+        // the fake's status payload (fake-bot hot, has_page, no
+        // title field on the fake → URL-only form).
+        mgr.call("snapshot", json!({})).await.unwrap();
+        assert!(mgr.is_running().await);
+        let out = mgr.live_computer_addendum("fake-bot").await.unwrap();
+        assert_eq!(out, "Right now your computer is on — open page: fake://page.");
+        // A bot with no live entry (the fake lists it cold only) is off.
+        let out = mgr.live_computer_addendum("old-bot").await.unwrap();
+        assert_eq!(out, COMPUTER_OFF_ADDENDUM);
     }
 
     #[tokio::test]
