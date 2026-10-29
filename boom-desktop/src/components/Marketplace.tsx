@@ -214,9 +214,13 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--text)]">
           {entry.name}
         </span>
-        <span className="flex-none rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted)]">
-          v{entry.version}
-        </span>
+        {/* C8: hosted entries legitimately carry version:"" — only
+            render the badge when a version exists (no bare "v"). */}
+        {entry.version ? (
+          <span className="flex-none rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted)]">
+            v{entry.version}
+          </span>
+        ) : null}
       </span>
       <span className="flex items-center gap-1 text-xs text-[var(--muted)]">
         {t("marketplace.by")} {entry.publisher}
@@ -540,11 +544,29 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
                           <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
                             {entry.license}
                           </span>
-                          <span className="text-[11px] text-[var(--muted)]">v{entry.version}</span>
+                          {entry.version ? (
+                            <span className="text-[11px] text-[var(--muted)]">v{entry.version}</span>
+                          ) : null}
                         </span>
                         <span className="mt-1 block text-[13px] leading-snug text-[var(--muted)]">
                           {entry.description}
                         </span>
+                        {/* C9: community entries ship no config_template
+                            (it is empty in the catalog) — the one thing
+                            a row can hand the user is its source_url,
+                            which was parsed but rendered nowhere. */}
+                        {entry.source_url && (
+                          <span className="mt-1 block">
+                            <a
+                              href={entry.source_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[13px] break-all text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:decoration-sky-400"
+                            >
+                              {entry.source_url}
+                            </a>
+                          </span>
+                        )}
                         {entry.license_note && (
                           <span className="mt-1.5 block rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs font-medium leading-snug text-amber-300">
                             {entry.license_note}

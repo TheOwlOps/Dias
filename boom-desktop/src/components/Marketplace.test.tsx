@@ -1,0 +1,173 @@
+/** @vitest-environment jsdom */
+/**
+ * Interactive tests for the Marketplace MCP catalog (C8, C9), mounted
+ * in jsdom with fetch mocked per-route, following the
+ * OAuthConnect.test.tsx pattern. Rendered without a LanguageProvider:
+ * the context default `t` returns the i18n key itself.
+ *
+ * C8: hosted catalog entries legitimately carry version:"" — the UI
+ * rendered `v{entry.version}` unconditionally, producing bare "v"
+ * badges (15 of them against the real catalog). The badge may only
+ * render when a version exists.
+ *
+ * C9: community entries carry no installable config_template (the
+ * catalog ships it empty) but DO carry a source_url — which the UI
+ * parsed and then rendered nowhere, leaving the section a dead end
+ * whose hint told users to copy a config that was never shown. Each
+ * community row must expose its source_url as a real link.
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Marketplace } from "./Marketplace";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+  true;
+
+interface MockRes {
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+}
+
+function jsonRes(body: unknown, status = 200): MockRes {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  };
+}
+
+function catalogEntry(overrides: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: "entry",
+    name: "Entry",
+    publisher: "Example Org",
+    verified: false,
+    featured: false,
+    category: "tools",
+    description: "An example MCP server.",
+    license: "MIT",
+    key_badge: "keyless",
+    transport: "stdio",
+    version: "",
+    config_template: {},
+    required_secrets: [],
+    risk_notes: [],
+    ...overrides,
+  };
+}
+
+const CATALOG = {
+  version: 1,
+  entries: [
+    catalogEntry({
+      id: "hosted-featured",
+      name: "Hosted Featured",
+      featured: true,
+      version: "",
+      transport: "http",
+      config_template: { transport: "http", url: "https://example.com/mcp" },
+      source_url: "https://github.com/example/hosted-featured",
+    }),
+    catalogEntry({
+      id: "pinned-featured",
+      name: "Pinned Featured",
+      featured: true,
+      version: "1.2.3",
+      config_template: { command: "npx", args: ["-y", "pinned"] },
+      source_url: "https://github.com/example/pinned-featured",
+    }),
+    catalogEntry({
+      id: "community-one",
+      name: "Community One",
+      featured: false,
+      version: "",
+      source_url: "https://github.com/example/community-one",
+    }),
+    catalogEntry({
+      id: "community-two",
+      name: "Community Two",
+      featured: false,
+      version: "2.0.0",
+      source_url: "https://github.com/example/community-two",
+    }),
+  ],
+};
+
+const fetchMock = vi.fn(async (input: unknown) => {
+  const url = String(input);
+  if (url.includes("/api/bot-templates")) return jsonRes({ templates: [] });
+  if (url.includes("/api/mcp/catalog")) return jsonRes(CATALOG);
+  if (url.includes("/api/mcp/servers")) return jsonRes({ servers: [] });
+  return jsonRes({}, 404);
+});
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  fetchMock.mockClear();
+  vi.stubGlobal("fetch", fetchMock);
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+/** Mount the Marketplace and switch to the MCP tab, flush fetches. */
+async function mountMcpTab() {
+  await act(async () => {
+    root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
+  });
+  await act(async () => {});
+  const tab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
+    (b) => b.textContent?.includes("mcp.title"),
+  );
+  if (!tab) throw new Error("MCP tab not found");
+  await act(async () => {
+    tab.click();
+  });
+  await act(async () => {});
+}
+
+function dialogText(): string {
+  return container.querySelector(".marketplace-dialog")?.textContent ?? "";
+}
+
+/** Every element whose entire text is exactly the string `text`. */
+function elementsWithExactText(text: string): Element[] {
+  return [...container.querySelectorAll("*")].filter(
+    (el) => el.children.length === 0 && el.textContent === text,
+  );
+}
+
+describe("Marketplace MCP catalog (C8, C9)", () => {
+  it("renders no bare 'v' badge for entries whose version is empty (C8)", async () => {
+    await mountMcpTab();
+    expect(dialogText()).toContain("Hosted Featured");
+    expect(elementsWithExactText("v")).toEqual([]);
+  });
+
+  it("still renders the version badge when a version exists (C8)", async () => {
+    await mountMcpTab();
+    expect(dialogText()).toContain("v1.2.3");
+    expect(dialogText()).toContain("v2.0.0");
+  });
+
+  it("exposes each community entry's source_url as a real link (C9)", async () => {
+    await mountMcpTab();
+    const hrefs = [...container.querySelectorAll("a")].map((a) =>
+      a.getAttribute("href"),
+    );
+    expect(hrefs).toContain("https://github.com/example/community-one");
+    expect(hrefs).toContain("https://github.com/example/community-two");
+  });
+});
