@@ -63,9 +63,12 @@
 //! `download` is enforced inside the sidecar, which reads the same
 //! file. A denial is an error naming the rule and the file to edit.
 //!
-//! `bot_id` resolution (the memory tools' mechanism): the explicit
-//! argument wins; otherwise the current turn's bot from the
-//! `BOT_FACTORY_CONTEXT` task-local; otherwise `"default"`.
+//! `bot_id` resolution: inside a bot turn, the turn's bot from the
+//! `BOT_FACTORY_CONTEXT` task-local ALWAYS wins — an explicit
+//! `bot_id` argument that differs from it is refused, because the
+//! argument is model-supplied text and must never let one bot drive
+//! another bot's logged-in profile. Outside a turn (programmatic /
+//! server callers), the explicit argument wins, else `"default"`.
 //!
 //! Lifecycle (mirroring [`boom_mcp::client::McpManager`]): the sidecar is
 //! spawned lazily on first use and kept alive; a dead sidecar is
@@ -101,6 +104,7 @@ use async_trait::async_trait;
 use futures_util::{stream::unfold, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, Mutex};
@@ -561,6 +565,16 @@ impl BrowserManager {
         .await
     }
 
+    /// Permanently purge one bot's computer (sidecar `purge`): the
+    /// live context is closed WITHOUT saving, all in-memory pool
+    /// state for the bot is dropped, and its on-disk browser profile
+    /// (`bots/<id>/browser/`) is deleted. Used when a bot is deleted
+    /// so its saved logins cannot linger or be resurrected. Nothing
+    /// else under `bots/<id>/` (memory files, downloads) is touched.
+    pub async fn purge_bot(&self, bot_id: &str) -> Result<Value, ToolError> {
+        self.call("purge", json!({ "bot_id": bot_id })).await
+    }
+
     /// Run one sidecar method. Transport failures (process died, pipe
     /// broke) get exactly one respawn + retry; JSON-RPC errors and
     /// spawn/configuration errors are returned as-is.
@@ -644,7 +658,7 @@ async fn check_snapshot_final_url(snap: &Value) -> Result<(), ToolError> {
 pub(crate) async fn open_in_browser(url: &str) -> Result<Value, ToolError> {
     check_permission("visit")?;
     ssrf_check_browser_url(url).await?;
-    let bot_id = resolve_bot_id(&Value::Null);
+    let bot_id = resolve_bot_id(&Value::Null)?;
     let snap = manager()
         .call("open", json!({ "url": url, "bot_id": bot_id }))
         .await?;
@@ -671,21 +685,113 @@ fn context_bot_id() -> Option<String> {
 /// bot's authenticated profile is never served to another bot
 /// (audit A3-N1).
 pub(crate) fn current_bot_id() -> String {
-    resolve_bot_id(&Value::Null)
+    // No explicit argument is ever supplied on this path, so the
+    // turn-context clamp below cannot fire; the fallback is purely
+    // defensive.
+    resolve_bot_id(&Value::Null).unwrap_or_else(|_| "default".to_string())
 }
 
-/// Resolve the effective bot id for a browser call: an explicit
-/// non-empty `bot_id` argument wins; then the current turn's bot;
-/// then the shared `"default"` profile.
-fn resolve_bot_id(args: &Value) -> String {
+/// Resolve the effective bot id for a browser call.
+///
+/// ISOLATION CLAMP (behavior change): when the call runs inside a
+/// bot turn, the turn's bot is ALWAYS the effective id. The explicit
+/// `bot_id` argument is model-supplied text: an argument equal to
+/// the turn's bot is accepted, an argument naming a DIFFERENT bot is
+/// refused with an error — a bot can only operate its own computer,
+/// never silently drive another bot's logged-in profile. When no
+/// turn context exists (programmatic callers such as the
+/// `web_fetch` fallback and server routes), the legacy chain is
+/// unchanged: explicit argument, then the shared `"default"`.
+fn resolve_bot_id(args: &Value) -> Result<String, ToolError> {
     let from_arg = opt_str(args, "bot_id", "").trim();
+    if let Some(ctx_id) = context_bot_id() {
+        if !from_arg.is_empty() && from_arg != ctx_id {
+            return Err(ToolError::Other(format!(
+                "bot_id mismatch: this turn belongs to bot \"{ctx_id}\", but the call \
+                 asked for bot \"{from_arg}\". A bot can only operate its own browser \
+                 profile — call again without a bot_id argument (or with \
+                 bot_id \"{ctx_id}\") to use this bot's own computer."
+            )));
+        }
+        return Ok(ctx_id);
+    }
     if !from_arg.is_empty() {
-        return from_arg.to_string();
+        return Ok(from_arg.to_string());
     }
-    if let Some(id) = context_bot_id() {
-        return id;
+    Ok("default".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Bot profile paths (Rust mirror of the sidecar's path rules)
+// ---------------------------------------------------------------------------
+
+/// Faithful port of the sidecar's `sanitizeBotIdParts`
+/// (`tools/browser-sidecar/server.mjs`): returns `(dir_name,
+/// verbatim)`. Filename-safe ids stay verbatim; anything else has
+/// runs of unsafe chars collapsed to `_`, leading dots stripped,
+/// and a sha1 first-8-hex suffix of the ORIGINAL id appended (or
+/// `bot-<hash>` when nothing survives cleaning).
+fn sanitize_bot_id_parts(bot_id: &str) -> (String, bool) {
+    let mut cleaned = String::with_capacity(bot_id.len());
+    let mut in_unsafe_run = false;
+    for c in bot_id.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            cleaned.push(c);
+            in_unsafe_run = false;
+        } else if !in_unsafe_run {
+            cleaned.push('_');
+            in_unsafe_run = true;
+        }
     }
-    "default".to_string()
+    let cleaned = cleaned.trim_start_matches('.').to_string();
+    if !cleaned.is_empty() && cleaned == bot_id {
+        return (cleaned, true);
+    }
+    let hash = format!("{:x}", Sha1::digest(bot_id.as_bytes()));
+    let name = if cleaned.is_empty() {
+        format!("bot-{}", &hash[..8])
+    } else {
+        format!("{}-{}", cleaned, &hash[..8])
+    };
+    (name, false)
+}
+
+/// Port of the sidecar's `botDir`: verbatim ids live at
+/// `$BOOM_HOME/bots/<id>/`; sanitized ids live under
+/// `$BOOM_HOME/bots/.sanitized/<name>/`, where a crafted id can
+/// never collide with a literal safe id.
+pub(crate) fn bot_dir_path(bot_id: &str) -> PathBuf {
+    let (name, verbatim) = sanitize_bot_id_parts(bot_id);
+    let bots = boom_home_dir().join("bots");
+    if verbatim {
+        bots.join(name)
+    } else {
+        bots.join(".sanitized").join(name)
+    }
+}
+
+/// Port of the sidecar's `profileDir`: the bot's browser profile
+/// directory, `$BOOM_HOME/bots/<id>/browser/` (sanitized ids under
+/// `.sanitized/`, see [`bot_dir_path`]).
+pub(crate) fn bot_profile_dir(bot_id: &str) -> PathBuf {
+    bot_dir_path(bot_id).join("browser")
+}
+
+/// Delete a bot's on-disk browser profile dir directly from core.
+/// This is the fallback for when the sidecar `purge` RPC itself
+/// fails (e.g. the sidecar cannot start): the profile must not
+/// survive bot deletion just because Node is unavailable. ONLY the
+/// `browser/` profile dir is removed — memory files, downloads and
+/// anything else under `bots/<id>/` belong to other subsystems.
+/// Returns whether a directory was actually removed.
+pub(crate) fn purge_bot_profile_dir(bot_id: &str) -> std::io::Result<bool> {
+    let dir = bot_profile_dir(bot_id);
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -907,9 +1013,10 @@ async fn current_page_host(bot_id: &str) -> Option<String> {
 const BOT_ID_PROP: (&str, &str, &str) = (
     "bot_id",
     "string",
-    "Which bot's browser/profile to use. Defaults to the bot making this call in a bot \
-     conversation, else the shared \"default\" profile. Each bot's logins and cookies \
-     are its own and persist across calls.",
+    "Which bot's browser/profile to use. In a bot conversation this is always the bot \
+     making the call — naming a different bot is refused; omit it. Outside a bot \
+     conversation it defaults to the shared \"default\" profile. Each bot's logins and \
+     cookies are its own and persist across calls.",
 );
 
 /// Honesty directive attached to every successful `browser_open`
@@ -965,7 +1072,7 @@ impl Tool for BrowserOpen {
         // it, and the final URL after navigation (see
         // `ssrf_check_browser_url` for the residual hop-by-hop gap).
         ssrf_check_browser_url(&url).await?;
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         let mut result = manager()
             .call("open", json!({ "url": url, "bot_id": bot_id }))
             .await?;
@@ -991,7 +1098,7 @@ impl Tool for BrowserSnapshot {
         schema_of(&[BOT_ID_PROP], &[])
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         manager()
             .call("snapshot", json!({ "bot_id": bot_id }))
             .await
@@ -1020,7 +1127,7 @@ impl Tool for BrowserClick {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let r = req_str(&args, "ref")?;
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         manager()
             .call("click", json!({ "ref": r, "bot_id": bot_id }))
             .await
@@ -1121,7 +1228,7 @@ impl Tool for BrowserType {
             if submit {
                 check_permission("submit")?;
             }
-            let bot_id = resolve_bot_id(&args);
+            let bot_id = resolve_bot_id(&args)?;
             return manager()
                 .call(
                     "type",
@@ -1134,7 +1241,7 @@ impl Tool for BrowserType {
         if submit {
             check_permission("submit")?;
         }
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         manager()
             .call(
                 "type",
@@ -1160,7 +1267,7 @@ impl Tool for BrowserClose {
         schema_of(&[BOT_ID_PROP], &[])
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         manager()
             .call("close", json!({ "bot_id": bot_id }))
             .await
@@ -1216,7 +1323,7 @@ impl Tool for BrowserRequestHelp {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let reason = req_str(&args, "reason")?;
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         manager().set_help(&bot_id, Some(reason.as_str())).await?;
         Ok(json!({
             "ok": true,
@@ -1260,7 +1367,7 @@ impl Tool for BrowserFillSavedLogin {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         check_permission("fill_login")?;
-        let bot_id = resolve_bot_id(&args);
+        let bot_id = resolve_bot_id(&args)?;
         let host_arg = opt_str(&args, "host", "").trim();
         let host = if !host_arg.is_empty() {
             normalize_host(host_arg).ok_or_else(|| {
@@ -1348,7 +1455,7 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "frame", params: { bot_id: "other-bot", jpeg_base64: "T1RIRVI=", width: 640, height: 480 } });
     send({ jsonrpc: "2.0", method: "frame", params: { bot_id: "fake-bot", jpeg_base64: "RkFLRQ==", width: 800, height: 600 } });
     send({ jsonrpc: "2.0", id, result: { ok: true } });
-  } else if (["view_start", "view_stop", "control_set", "help_set", "fill_login", "input"].includes(method)) {
+  } else if (["view_start", "view_stop", "control_set", "help_set", "fill_login", "input", "purge"].includes(method)) {
     send({ jsonrpc: "2.0", id, result: { echoed_method: method, echoed_params: params || {} } });
   } else if (method === "boom") {
     send({ jsonrpc: "2.0", id, error: { code: -32001, message: "kaboom happened", data: { code: "FAKE_ERROR" } } });
@@ -1652,34 +1759,134 @@ rl.on("line", (line) => {
         }
     }
 
-    #[tokio::test]
-    async fn resolve_bot_id_prefers_arg_then_turn_context_then_default() {
-        use crate::groups::bot_factory::{BotFactoryContext, BOT_FACTORY_CONTEXT};
+    fn stub_ctx(requester: &str) -> crate::groups::bot_factory::BotFactoryContext {
         use std::sync::Arc;
-
-        // Explicit argument wins, with no context at all.
-        assert_eq!(resolve_bot_id(&json!({ "bot_id": "arg-bot" })), "arg-bot");
-        // No argument, no turn context: the shared default profile.
-        assert_eq!(resolve_bot_id(&json!({})), "default");
-        // Blank argument does not count as explicit.
-        assert_eq!(resolve_bot_id(&json!({ "bot_id": "  " })), "default");
-
-        let ctx = BotFactoryContext {
+        crate::groups::bot_factory::BotFactoryContext {
             executor: Arc::new(StubExecutor),
             group_id: None,
-            requester_bot_id: "ctx-bot".to_string(),
+            requester_bot_id: requester.to_string(),
             requester_bot_name: "Ctx".to_string(),
-        };
-        // Inside a bot turn, the turn's bot is used.
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_id_no_context_keeps_legacy_chain() {
+        // No turn context (programmatic / server callers): the
+        // explicit argument wins, unchanged from the legacy rule.
+        assert_eq!(
+            resolve_bot_id(&json!({ "bot_id": "arg-bot" })).unwrap(),
+            "arg-bot"
+        );
+        // No argument, no turn context: the shared default profile.
+        assert_eq!(resolve_bot_id(&json!({})).unwrap(), "default");
+        // Blank argument does not count as explicit.
+        assert_eq!(
+            resolve_bot_id(&json!({ "bot_id": "  " })).unwrap(),
+            "default"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_id_clamps_to_turn_context() {
+        use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
+        let ctx = stub_ctx("ctx-bot");
+        // No argument inside a bot turn: the turn's bot is used.
         let resolved = BOT_FACTORY_CONTEXT
             .scope(ctx.clone(), async { resolve_bot_id(&json!({})) })
-            .await;
+            .await
+            .unwrap();
         assert_eq!(resolved, "ctx-bot");
-        // …but an explicit argument still beats the turn context.
+        // An explicit argument EQUAL to the turn's bot is fine.
         let resolved = BOT_FACTORY_CONTEXT
-            .scope(ctx, async { resolve_bot_id(&json!({ "bot_id": "arg-bot" })) })
-            .await;
-        assert_eq!(resolved, "arg-bot");
+            .scope(ctx.clone(), async {
+                resolve_bot_id(&json!({ "bot_id": "ctx-bot" }))
+            })
+            .await
+            .unwrap();
+        assert_eq!(resolved, "ctx-bot");
+        // An explicit argument naming a DIFFERENT bot is refused:
+        // a bot can only operate its own computer, never another
+        // bot's logged-in profile.
+        let err = BOT_FACTORY_CONTEXT
+            .scope(ctx, async {
+                resolve_bot_id(&json!({ "bot_id": "other-bot" }))
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bot_id mismatch"), "got: {err}");
+        assert!(
+            err.contains("\"ctx-bot\""),
+            "error names the turn bot: {err}"
+        );
+        assert!(
+            err.contains("\"other-bot\""),
+            "error names the requested bot: {err}"
+        );
+    }
+
+    #[test]
+    fn sanitize_bot_id_parts_matches_sidecar_rules() {
+        // Verbatim: filename-safe ids pass through unchanged.
+        assert_eq!(
+            sanitize_bot_id_parts("bot-1_ABC.def"),
+            ("bot-1_ABC.def".to_string(), true)
+        );
+        // Dirty id: unsafe runs collapse to `_`, then a sha1
+        // first-8-hex suffix of the ORIGINAL id is appended. The
+        // expected suffix is sha1("a/b") = 3ec69c85… — the same
+        // digest the sidecar's createHash("sha1") produces.
+        assert_eq!(
+            sanitize_bot_id_parts("a/b"),
+            ("a_b-3ec69c85".to_string(), false)
+        );
+        // An id that cleans to nothing becomes bot-<hash>.
+        let (name, verbatim) = sanitize_bot_id_parts("...");
+        assert!(!verbatim);
+        assert!(name.starts_with("bot-"), "got: {name}");
+        // Path parity with the sidecar's botDir/profileDir: dirty
+        // ids live under bots/.sanitized/, verbatim ids directly.
+        let _home = temp_home();
+        assert_eq!(
+            bot_profile_dir("a/b"),
+            boom_home_dir()
+                .join("bots")
+                .join(".sanitized")
+                .join("a_b-3ec69c85")
+                .join("browser")
+        );
+        assert_eq!(
+            bot_profile_dir("plain-bot"),
+            boom_home_dir()
+                .join("bots")
+                .join("plain-bot")
+                .join("browser")
+        );
+    }
+
+    #[test]
+    fn purge_bot_profile_dir_removes_only_the_browser_dir() {
+        let _home = temp_home();
+        let dir = bot_profile_dir("victim-bot");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("storage-state.json"), "{}").unwrap();
+        // A sibling under bots/<id>/ (another subsystem's file) must
+        // survive the purge untouched.
+        let sibling = bot_dir_path("victim-bot").join("MEMORY.md");
+        std::fs::write(&sibling, "keep me").unwrap();
+        assert!(purge_bot_profile_dir("victim-bot").unwrap());
+        assert!(!dir.exists(), "profile dir must be gone");
+        assert!(sibling.exists(), "non-browser files must not be touched");
+        // Idempotent: purging again reports nothing removed, no error.
+        assert!(!purge_bot_profile_dir("victim-bot").unwrap());
+    }
+
+    #[tokio::test]
+    async fn purge_bot_wrapper_forwards_to_sidecar() {
+        let (_dir, mgr) = fake_manager();
+        let out = mgr.purge_bot("bot-9").await.unwrap();
+        assert_eq!(out["echoed_method"], "purge");
+        assert_eq!(out["echoed_params"]["bot_id"], "bot-9");
     }
 
     #[tokio::test]

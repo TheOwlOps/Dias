@@ -194,6 +194,27 @@ pub async fn delete_bot(
     if !state.storage.delete_bot(&bot_id) {
         return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
     }
+    // The bot's computer dies with it: purge its browser profile so
+    // saved logins neither linger on disk nor can be resurrected by a
+    // later call naming this id. Best-effort — a purge failure must
+    // NOT fail the delete (the bot row is already gone). If the
+    // sidecar RPC itself fails (e.g. the sidecar cannot start), fall
+    // back to deleting the profile dir from core, using the Rust
+    // mirror of the sidecar's botDir/profileDir rules. Only the
+    // `browser/` profile is removed; other files under bots/<id>/
+    // (memory, downloads) belong to other subsystems.
+    if let Err(e) = crate::tools::browser::manager().purge_bot(&bot_id).await {
+        eprintln!(
+            "[boom-core] browser purge for deleted bot '{bot_id}' failed via sidecar ({e}); \
+             falling back to direct profile-dir removal"
+        );
+        match crate::tools::browser::purge_bot_profile_dir(&bot_id) {
+            Ok(_) => {}
+            Err(e2) => eprintln!(
+                "[boom-core] browser profile purge fallback for bot '{bot_id}' also failed: {e2}"
+            ),
+        }
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
