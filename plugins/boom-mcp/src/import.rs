@@ -466,6 +466,154 @@ fn parse_map_dialect(
     finish_preview(dialect, raw, warnings)
 }
 
+/// A JSON tree shape that PRESERVES object entries as an ordered
+/// pair list — including duplicate keys, which `serde_json::Value`
+/// silently collapses (last one wins). Only the structure is kept;
+/// scalar leaves carry nothing. Used solely to detect duplicated
+/// server names in a pasted config BEFORE the `Value` parse can
+/// drop one of the user's servers without a trace.
+enum DupValue {
+    Object(Vec<(String, DupValue)>),
+    Leaf,
+}
+
+impl<'de> serde::Deserialize<'de> for DupValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct DupVisitor;
+        impl<'de> serde::de::Visitor<'de> for DupVisitor {
+            type Value = DupValue;
+
+            fn expecting(
+                &self,
+                f: &mut std::fmt::Formatter,
+            ) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_i64<E>(self, _v: i64) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_u64<E>(self, _v: u64) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_string<E>(self, _v: String) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_none<E>(self) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_unit<E>(self) -> Result<DupValue, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(DupValue::Leaf)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<DupValue, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<DupValue>()?.is_some() {}
+                Ok(DupValue::Leaf)
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<DupValue, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = Vec::new();
+                while let Some((k, v)) = map.next_entry::<String, DupValue>()? {
+                    out.push((k, v));
+                }
+                Ok(DupValue::Object(out))
+            }
+        }
+        deserializer.deserialize_any(DupVisitor)
+    }
+}
+
+/// The first key that appears twice in `pairs`, if any.
+fn first_duplicate_key(pairs: &[(String, DupValue)]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    for (k, _) in pairs {
+        if !seen.insert(k.clone()) {
+            return Some(k.clone());
+        }
+    }
+    None
+}
+
+/// Detect a duplicated server name in the name map the JSON
+/// dialect selection (see [`parse_json_dialects`]) would read:
+/// the first present dialect map (`mcpServers` / `mcp_servers` /
+/// `servers` / `context_servers`), or the top level itself for a
+/// bare server map. Returns `(map description, duplicated name)`.
+/// A single-server object carries no name map and yields `None`.
+fn duplicate_server_name(
+    text: &str,
+    obj: &serde_json::Map<String, Value>,
+) -> Option<(String, String)> {
+    let root = match serde_json::from_str::<DupValue>(text) {
+        Ok(DupValue::Object(pairs)) => pairs,
+        _ => return None,
+    };
+    for (key, dialect) in [
+        ("mcpServers", "claude-json"),
+        ("mcp_servers", "boom-json"),
+        ("servers", "vscode-json"),
+        ("context_servers", "zed-json"),
+    ] {
+        if obj.contains_key(key) {
+            return match root.iter().find(|(k, _)| k == key) {
+                Some((_, DupValue::Object(pairs))) => first_duplicate_key(pairs)
+                    .map(|d| (format!("'{key}' ({dialect})"), d)),
+                _ => None,
+            };
+        }
+    }
+    if obj.contains_key("command")
+        || obj.contains_key("url")
+        || obj.contains_key("serverUrl")
+    {
+        return None; // single server object: no name map
+    }
+    if !obj.is_empty() && obj.values().all(Value::is_object) {
+        return first_duplicate_key(&root)
+            .map(|d| ("top-level (bare-json)".to_string(), d));
+    }
+    None
+}
+
 fn parse_json_dialects(text: &str) -> Result<ImportPreview, McpError> {
     let value: Value = serde_json::from_str(text).map_err(|e| {
         invalid(format!(
@@ -475,6 +623,16 @@ fn parse_json_dialects(text: &str) -> Result<ImportPreview, McpError> {
     let obj = value.as_object().ok_or_else(|| {
         invalid("no MCP servers found in JSON input: top level is not an object")
     })?;
+
+    // Duplicate server names within one pasted config: the Value
+    // parse above already collapsed them (last wins), so detect
+    // them on the duplicate-preserving parse and fail loudly —
+    // one of the two entries must never silently vanish.
+    if let Some((map_desc, dup)) = duplicate_server_name(text, obj) {
+        return Err(invalid(format!(
+            "duplicate server name '{dup}' in {map_desc} map: two entries share the name and one would silently replace the other — rename one of them"
+        )));
+    }
 
     for (key, dialect) in [
         ("mcpServers", "claude-json"),
@@ -1018,6 +1176,53 @@ mod tests {
         let p2 = import_config(&link2).unwrap();
         assert_eq!(p2.dialect, "deeplink");
         assert_eq!(p2.servers[0].name, "cursor-one");
+    }
+
+    // --- duplicate / empty names (C3 / C4) -------------------------
+
+    #[test]
+    fn duplicate_server_names_are_a_preview_error() {
+        // Every dialect that carries a name map: the same server
+        // name twice in one pasted config must be an explicit
+        // preview error naming the key — never a silent last-wins
+        // drop of one entry.
+        for text in [
+            r#"{"mcpServers":{"dup":{"command":"node","args":["first.js"]},"dup":{"command":"node","args":["second.js"]}}}"#,
+            r#"{"mcp_servers":{"dup":{"command":"node"},"dup":{"command":"node"}}}"#,
+            r#"{"servers":{"dup":{"command":"node"},"dup":{"command":"node"}}}"#,
+            r#"{"context_servers":{"dup":{"command":"node"},"dup":{"command":"node"}}}"#,
+            r#"{"dup":{"command":"node"},"dup":{"command":"node"}}"#,
+        ] {
+            let err = import_config(text)
+                .err()
+                .unwrap_or_else(|| panic!("expected preview error for {text}"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("duplicate server name 'dup'"),
+                "error must name the duplicated key: {msg}"
+            );
+        }
+        // Distinct names in the same map still import fine.
+        let p = import_config(
+            r#"{"mcpServers":{"dup":{"command":"node"},"dup2":{"command":"node"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.servers.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_server_names_in_deeplink_payload_are_an_error() {
+        let payload =
+            r#"{"mcpServers":{"dup":{"command":"node"},"dup":{"command":"node"}}}"#;
+        let link = format!(
+            "boom://mcp/install?name=dup&config={}",
+            b64url_encode(payload.as_bytes())
+        );
+        let err = import_config(&link).unwrap_err();
+        assert!(
+            err.to_string().contains("duplicate server name 'dup'"),
+            "deeplink payload duplicates must surface too: {err}"
+        );
     }
 
     // --- normalization details ------------------------------------
