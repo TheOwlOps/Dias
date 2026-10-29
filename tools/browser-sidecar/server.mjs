@@ -3348,6 +3348,7 @@ const handlers = {
 
   async close(params) {
     const botId = botIdOf(params);
+    assertNotHeld(botId);
     const wasOpen = bots.has(botId);
     if (wasOpen) await coolToCold(botId);
     return { closed: true, was_open: wasOpen };

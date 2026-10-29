@@ -5,8 +5,8 @@
 //   a. view_start streams screencast frame notifications (non-empty
 //      JPEG), view_stop ends them;
 //   b. the action barrier: while control is held, bot open/snapshot/
-//      click are REFUSED with CONTROL_HELD, while human `input` still
-//      drives the page (mouse click + key typing land);
+//      click/close are REFUSED with CONTROL_HELD, while human `input`
+//      still drives the page (mouse click + key typing land);
 //   c. help requests surface in status and clear when control is
 //      released;
 //   d. fill_login fills a login form from (fake) vault values; the
@@ -299,7 +299,11 @@ try {
   if (!err || !err.data || err.data.code !== "CONTROL_HELD") {
     fail(`click while held should be CONTROL_HELD, got ${JSON.stringify(err)}`);
   }
-  ok("while control is held, bot open/snapshot/click are refused with CONTROL_HELD");
+  err = await rpcErr("close", { bot_id: BOT });
+  if (!err || err.code !== -32001 || !err.data || err.data.code !== "CONTROL_HELD") {
+    fail(`close while held should be CONTROL_HELD (-32001), got ${JSON.stringify(err)}`);
+  }
+  ok("while control is held, bot open/snapshot/click/close are refused with CONTROL_HELD");
 
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "move", x: 100, y: 32 });
   await rpc("input", { bot_id: BOT, kind: "mouse", action: "down", x: 100, y: 32 });
@@ -398,6 +402,14 @@ try {
     return s.downloads.find((d) => d.state === "denied");
   }, 10_000, "a denied download record");
   ok('with browser-permissions.json {"download":"deny"}, the next download was cancelled + recorded');
+
+  // (b, deferred) Close after release: control was released back in
+  // (c), so the close that was refused while held now succeeds.
+  const closeRes = await rpc("close", { bot_id: BOT });
+  if (!closeRes.closed || closeRes.was_open !== true) {
+    fail(`close after control release should be {closed:true, was_open:true}, got ${JSON.stringify(closeRes)}`);
+  }
+  ok("close works again after control is released");
 
   // Secrecy sweep: the fake password must not appear in ANY line the
   // sidecar emitted, on either stream, across the whole run.
