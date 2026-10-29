@@ -125,6 +125,50 @@ export function normalizeSearchText(s: string): string {
     .trim();
 }
 
+function wordsOf(text: string): string[] {
+  return text.split(/\s+/).filter(Boolean);
+}
+
+/** True when every query token is a prefix of some word in `words`. */
+function tokensMatchWords(tokens: string[], words: string[]): boolean {
+  return tokens.every((tok) => words.some((w) => w.startsWith(tok)));
+}
+
+/**
+ * Multi-word token score (C7): a multi-word query matches when EVERY
+ * word of the query matches a word of the title or of an alias —
+ * order-free, prefix-tolerant — instead of only matching as one
+ * whole string. Tiers keep whole-string matches ahead: all words in
+ * one alias 0.75 · spread over aliases 0.72 · title/mixed words 0.65 ·
+ * every word at least a substring somewhere 0.55. Returns 0 when any
+ * word matches nothing.
+ */
+function multiWordTokenScore(q: string, title: string, aliases: string[]): number {
+  const tokens = wordsOf(q);
+  if (tokens.length < 2) return 0;
+  const titleWords = wordsOf(title);
+  const aliasWordLists = aliases.map(wordsOf);
+  const aliasWords = aliasWordLists.flat();
+  if (aliasWordLists.some((ws) => tokensMatchWords(tokens, ws))) return 0.75;
+  if (tokensMatchWords(tokens, aliasWords)) return 0.72;
+  if (
+    tokensMatchWords(tokens, titleWords) ||
+    tokens.every(
+      (tok) =>
+        aliasWords.some((w) => w.startsWith(tok)) ||
+        titleWords.some((w) => w.startsWith(tok)),
+    )
+  ) {
+    return 0.65;
+  }
+  if (
+    tokens.every((tok) => title.includes(tok) || aliases.some((a) => a.includes(tok)))
+  ) {
+    return 0.55;
+  }
+  return 0;
+}
+
 /** 0 = exact alias, 1 = alias prefix, 2 = title prefix, 3 = other/fuzzy. */
 function matchKind(def: CommandDef, q: string): number {
   const title = normalizeSearchText(def.title);
@@ -132,6 +176,11 @@ function matchKind(def: CommandDef, q: string): number {
   if (aliases.includes(q) || title === q) return 0;
   if (aliases.some((a) => a.startsWith(q))) return 1;
   if (title.startsWith(q)) return 2;
+  const tokens = wordsOf(q);
+  if (tokens.length > 1) {
+    if (aliases.some((a) => tokensMatchWords(tokens, wordsOf(a)))) return 1;
+    if (tokensMatchWords(tokens, wordsOf(title))) return 2;
+  }
   return 3;
 }
 
@@ -167,10 +216,11 @@ function frecencyBoost(id: string, frecency?: FrecencyMap): number {
 /**
  * Score one command against a query.
  * exact alias/title 1.0 · alias prefix 0.8 · title prefix 0.7 ·
- * word-prefix 0.6 · substring 0.5 · subsequence fuzzy ≤0.35 (density
- * scaled). The result is multiplied by `def.scale` (destructive 0.5)
- * and gets a small frecency tiebreak boost (≤ +0.05) when a frecency
- * map is supplied.
+ * multi-word token match 0.75/0.72/0.65/0.55 (see
+ * multiWordTokenScore) · word-prefix 0.6 · substring 0.5 ·
+ * subsequence fuzzy ≤0.35 (density scaled). The result is multiplied
+ * by `def.scale` (destructive 0.5) and gets a small frecency tiebreak
+ * boost (≤ +0.05) when a frecency map is supplied.
  */
 export function scoreCommand(
   def: CommandDef,
@@ -181,6 +231,7 @@ export function scoreCommand(
   if (!q) return 1;
   const title = normalizeSearchText(def.title);
   const aliases = (def.aliases ?? []).map(normalizeSearchText);
+  const tokenScore = multiWordTokenScore(q, title, aliases);
   let base = 0;
   if (aliases.includes(q) || title === q) {
     base = 1.0;
@@ -194,6 +245,8 @@ export function scoreCommand(
     )
   ) {
     base = 0.6;
+  } else if (tokenScore > 0) {
+    base = tokenScore;
   } else if (title.includes(q) || aliases.some((a) => a.includes(q))) {
     base = 0.5;
   } else {
@@ -388,7 +441,7 @@ export function buildCommands(ctx: CommandContext): CommandDef[] {
       id: "open-marketplace",
       section: "actions",
       title: t("command.openMarketplace"),
-      aliases: ["marketplace", "cho", "templates", "mau bot", "store"],
+      aliases: ["marketplace", "thi truong", "cho", "templates", "mau bot", "store"],
       icon: Store,
       run: ctx.onOpenMarketplace,
     },

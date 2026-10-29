@@ -77,6 +77,89 @@ describe("scoreCommand / rankCommands", () => {
   });
 });
 
+describe("multi-word token matching (C7)", () => {
+  it("matches when every query word matches a title/alias word, in any order", () => {
+    const def1 = def({ id: "abg", title: "Alpha beta gamma" });
+    expect(scoreCommand(def1, "gamma alpha")).toBeGreaterThan(0.5);
+    expect(rankCommands([def1], "beta alpha").map((d) => d.id)).toEqual(["abg"]);
+  });
+
+  it("matches query words that are prefixes of alias words", () => {
+    const def1 = def({ id: "rs", title: "Whatever", aliases: ["nghien cuu sau"] });
+    expect(scoreCommand(def1, "nghie cuu")).toBe(0.8); // whole-query alias prefix still wins
+    expect(scoreCommand(def1, "cuu nghien")).toBeGreaterThan(0.5); // reordered tokens
+    expect(scoreCommand(def1, "nghie cuu s")).toBeGreaterThan(0.5); // prefix tokens
+  });
+
+  it("does not match when any query word matches nothing", () => {
+    const def1 = def({ id: "ab", title: "Alpha beta" });
+    expect(scoreCommand(def1, "alpha zzz")).toBe(0);
+    expect(rankCommands([def1], "alpha zzz")).toEqual([]);
+  });
+
+  it("token matching stays below exact and whole-query alias-prefix matches", () => {
+    const exact = def({ id: "e", title: "Something else", aliases: ["thi truong"] });
+    const tokenOnly = def({ id: "t", title: "Thi xyz truong abc" });
+    expect(scoreCommand(exact, "thi truong")).toBe(1);
+    expect(scoreCommand(tokenOnly, "thi truong")).toBeLessThan(scoreCommand(exact, "thi truong"));
+    const ranked = rankCommands([tokenOnly, exact], "thi truong");
+    expect(ranked[0].id).toBe("e");
+  });
+});
+
+describe("Vietnamese no-diacritic palette search (C7, Hunter C probe)", () => {
+  const T: Record<string, string> = {
+    "command.newChat": "New chat",
+    "command.createGroup": "Create group",
+    "command.toggleSidebar": "Toggle sidebar",
+    "command.openMarketplace": "Open marketplace",
+    "command.switchModel": "Switch model…",
+    "command.setEffort": "Set effort…",
+    "settings.sections.plugins": "Plugins",
+    "settings.sections.providers": "Providers",
+    "settings.sections.appearance": "Appearance",
+    "settings.sections.notifications": "Notifications",
+    "settings.sections.about": "About",
+    "settings.sections.usage": "Usage",
+    "settings.sections.browserLogins": "Browser logins",
+  };
+  const ctx: CommandContext = {
+    t: (k, p) =>
+      k === "command.switchToBot" || k === "command.openGroup"
+        ? `${k}:${String(p?.name)}`
+        : (T[k] ?? k),
+    bots: [],
+    groups: [],
+    sessions: [],
+    onNewChat: () => {},
+    onCreateGroup: () => {},
+    onToggleSidebar: () => {},
+    onOpenMarketplace: () => {},
+    onSwitchBot: () => {},
+    onOpenGroup: () => {},
+    onOpenSession: () => {},
+    onOpenSettingsSection: () => {},
+    onOpenBotSettings: () => {},
+  };
+  const defs = buildCommands(ctx);
+
+  it("'thi truong' surfaces the marketplace command", () => {
+    expect(rankCommands(defs, "thi truong").map((d) => d.id)).toContain("open-marketplace");
+  });
+
+  it("'truong thi' (reordered words) also surfaces the marketplace command", () => {
+    expect(rankCommands(defs, "truong thi").map((d) => d.id)).toContain("open-marketplace");
+  });
+
+  it("'cai dat' surfaces settings commands (control)", () => {
+    expect(rankCommands(defs, "cai dat").some((d) => d.id.startsWith("settings-"))).toBe(true);
+  });
+
+  it("'nhom' surfaces create-group (control)", () => {
+    expect(rankCommands(defs, "nhom").map((d) => d.id)).toContain("create-group");
+  });
+});
+
 describe("frecency", () => {
   it("records use and returns recent ids that still exist", () => {
     const storage = memoryStorage();
