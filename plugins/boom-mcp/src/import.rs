@@ -421,6 +421,27 @@ fn finish_preview(
     raw: Vec<(String, McpServerConfig)>,
     mut warnings: Vec<ImportWarning>,
 ) -> Result<ImportPreview, McpError> {
+    // Name validation happens HERE, at preview time — every
+    // dialect funnels through this function. An empty or
+    // whitespace-only name can never be installed (the install
+    // route rejects it), so it must never produce a successful
+    // preview either; the error identifies the entry by position
+    // and by its command/url, since the name itself is blank.
+    for (i, (name, config)) in raw.iter().enumerate() {
+        if name.trim().is_empty() {
+            let hint = if !config.command.is_empty() {
+                format!(" (command '{}')", config.command)
+            } else if !config.url.is_empty() {
+                format!(" (url '{}')", config.url)
+            } else {
+                String::new()
+            };
+            return Err(invalid(format!(
+                "server name is empty or whitespace-only in {dialect} input at entry #{}{hint} — every server needs a non-empty name before it can be installed",
+                i + 1
+            )));
+        }
+    }
     let mut servers = Vec::new();
     let mut blocked = Vec::new();
     for (name, config) in raw {
@@ -979,6 +1000,15 @@ fn parse_deeplink(text: &str) -> Result<ImportPreview, McpError> {
     // The query's name wins for a single unnamed (bare) payload.
     if let Some(n) = name_param {
         if preview.servers.len() == 1 && preview.servers[0].name == "imported" {
+            // The parameter becomes the server's name, so the
+            // preview-time name rule applies to it too (the
+            // payload-side check in finish_preview could not see
+            // this name — the payload entry was 'imported').
+            if n.trim().is_empty() {
+                return Err(invalid(
+                    "server name is empty or whitespace-only in deeplink input: the 'name' query parameter carries no usable name — every server needs a non-empty name before it can be installed",
+                ));
+            }
             preview.servers[0].name = n.clone();
             preview
                 .warnings
@@ -1208,6 +1238,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.servers.len(), 2);
+    }
+
+    #[test]
+    fn empty_or_whitespace_server_names_are_a_preview_error() {
+        // Name validation belongs at PREVIEW time: an entry the
+        // install route would reject with a bare 400 must never
+        // produce a successful preview (and a review modal).
+        for text in [
+            r#"{"mcpServers":{"":{"command":"node","args":["x.js"]}}}"#,
+            r#"{"mcpServers":{"   ":{"command":"node","args":["x.js"]}}}"#,
+            r#"{"servers":{" ":{"command":"node"}}}"#,
+            r#"{"context_servers":{"\t":{"command":"node"}}}"#,
+            r#"{"":{"command":"node"}}"#,
+            // One good entry does not excuse a blank sibling.
+            r#"{"mcpServers":{"good":{"command":"node"},"  ":{"command":"node"}}}"#,
+        ] {
+            let err = import_config(text)
+                .err()
+                .unwrap_or_else(|| panic!("expected preview error for {text}"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("server name is empty"),
+                "error must call out the empty name: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn deeplink_whitespace_name_param_is_a_preview_error() {
+        // A bare payload takes its name from the deeplink's name
+        // parameter; a whitespace-only parameter must not become
+        // an uninstallable whitespace-named preview entry.
+        let payload = r#"{"command":"node","args":["s.js"]}"#;
+        let link = format!(
+            "boom://mcp/install?name=%20%20&config={}",
+            b64url_encode(payload.as_bytes())
+        );
+        let err = import_config(&link).unwrap_err();
+        assert!(
+            err.to_string().contains("server name is empty"),
+            "whitespace deeplink name must be a preview error: {err}"
+        );
     }
 
     #[test]
