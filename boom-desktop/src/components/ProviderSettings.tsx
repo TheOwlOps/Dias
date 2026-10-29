@@ -568,7 +568,7 @@ export function ProviderSettings() {
             className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] pl-8 pr-2 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
-        <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label={t("providers.accessMethod")}>
+        <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label={t("providers.title")}>
           {(
             [
               { id: "all", label: t("providers.filterAll") },
