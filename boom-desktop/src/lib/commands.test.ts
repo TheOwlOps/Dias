@@ -86,7 +86,8 @@ describe("multi-word token matching (C7)", () => {
 
   it("matches query words that are prefixes of alias words", () => {
     const def1 = def({ id: "rs", title: "Whatever", aliases: ["nghien cuu sau"] });
-    expect(scoreCommand(def1, "nghie cuu")).toBe(0.8); // whole-query alias prefix still wins
+    expect(scoreCommand(def1, "nghien cuu")).toBe(0.8); // whole-query alias prefix still wins
+    expect(scoreCommand(def1, "nghie cuu")).toBe(0.75); // token prefixes of one alias
     expect(scoreCommand(def1, "cuu nghien")).toBeGreaterThan(0.5); // reordered tokens
     expect(scoreCommand(def1, "nghie cuu s")).toBeGreaterThan(0.5); // prefix tokens
   });
