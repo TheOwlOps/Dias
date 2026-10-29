@@ -747,6 +747,81 @@
       "step3": "Collez-les dans les deux champs ci-dessous, puis cliquez sur Enregistrer.",
       "signInWithFacebook": "Se connecter avec Facebook",
       "manualToken": "Ou collez manuellement un jeton de Page"
+    },
+    "fallbackDescription": "Service connecté",
+    "items": {
+      "gmail": {
+        "label": "Gmail",
+        "description": "Lire, rechercher et envoyer des e-mails"
+      },
+      "email": {
+        "label": "E-mail",
+        "description": "Se connecter avec un compte/mot de passe"
+      },
+      "gcalendar": {
+        "label": "Google Agenda",
+        "description": "Voir et créer des événements du calendrier"
+      },
+      "gdrive": {
+        "label": "Google Drive",
+        "description": "Rechercher, téléverser et télécharger des fichiers"
+      },
+      "github": {
+        "label": "GitHub",
+        "description": "Voir les dépôts, les tickets et rechercher du code"
+      },
+      "spotify": {
+        "label": "Spotify",
+        "description": "Rechercher de la musique et contrôler la lecture"
+      },
+      "social": {
+        "label": "Réseaux sociaux",
+        "description": "Publier sur Facebook, Instagram et Threads"
+      },
+      "places": {
+        "label": "Lieux",
+        "description": "Trouver des restaurants, des magasins, des adresses"
+      },
+      "flightaware": {
+        "label": "FlightAware",
+        "description": "Consulter le statut des vols"
+      },
+      "duffel": {
+        "label": "Duffel",
+        "description": "Rechercher des vols pas chers"
+      },
+      "ticketmaster": {
+        "label": "Ticketmaster",
+        "description": "Trouver des événements, concerts et billets"
+      },
+      "health": {
+        "label": "Santé",
+        "description": "Voir les pas, le sommeil et l'entraînement"
+      },
+      "canva": {
+        "label": "Canva",
+        "description": "Créer et exporter des designs"
+      },
+      "finances": {
+        "label": "Finances",
+        "description": "Voir les comptes bancaires et les transactions"
+      },
+      "meta_ads": {
+        "label": "Publicités Meta",
+        "description": "Gérer les campagnes Facebook/Instagram"
+      },
+      "shopify": {
+        "label": "Shopify",
+        "description": "Gérer la boutique, les commandes et les clients"
+      },
+      "stripe": {
+        "label": "Stripe",
+        "description": "Voir les clients, les factures et les paiements"
+      },
+      "tailscale": {
+        "label": "Tailscale",
+        "description": "Gérer les appareils d'un réseau privé"
+      }
     }
   },
   "channels": {

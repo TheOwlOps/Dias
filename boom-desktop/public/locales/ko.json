@@ -747,6 +747,81 @@
       "step3": "아래 두 필드에 붙여넣은 후 저장을 클릭하세요.",
       "signInWithFacebook": "Facebook으로 로그인",
       "manualToken": "또는 페이지 토큰을 직접 붙여넣기"
+    },
+    "fallbackDescription": "연결된 서비스",
+    "items": {
+      "gmail": {
+        "label": "Gmail",
+        "description": "이메일 읽기, 검색, 보내기"
+      },
+      "email": {
+        "label": "이메일",
+        "description": "계정/비밀번호로 로그인"
+      },
+      "gcalendar": {
+        "label": "Google 캘린더",
+        "description": "캘린더 일정 보기 및 만들기"
+      },
+      "gdrive": {
+        "label": "Google Drive",
+        "description": "파일 찾기, 업로드, 다운로드"
+      },
+      "github": {
+        "label": "GitHub",
+        "description": "레포·이슈 보기 및 코드 검색"
+      },
+      "spotify": {
+        "label": "Spotify",
+        "description": "음악 찾기 및 재생 제어"
+      },
+      "social": {
+        "label": "소셜 미디어",
+        "description": "Facebook, Instagram, Threads에 게시"
+      },
+      "places": {
+        "label": "장소",
+        "description": "식당, 상점, 주소 찾기"
+      },
+      "flightaware": {
+        "label": "FlightAware",
+        "description": "항공편 상태 조회"
+      },
+      "duffel": {
+        "label": "Duffel",
+        "description": "저렴한 항공권 검색"
+      },
+      "ticketmaster": {
+        "label": "Ticketmaster",
+        "description": "이벤트, 콘서트, 티켓 찾기"
+      },
+      "health": {
+        "label": "건강",
+        "description": "걸음 수, 수면, 운동 보기"
+      },
+      "canva": {
+        "label": "Canva",
+        "description": "디자인 만들기 및 내보내기"
+      },
+      "finances": {
+        "label": "금융",
+        "description": "은행 계좌와 거래 내역 보기"
+      },
+      "meta_ads": {
+        "label": "Meta 광고",
+        "description": "Facebook/Instagram 캠페인 관리"
+      },
+      "shopify": {
+        "label": "Shopify",
+        "description": "스토어, 주문, 고객 관리"
+      },
+      "stripe": {
+        "label": "Stripe",
+        "description": "고객, 청구서, 결제 보기"
+      },
+      "tailscale": {
+        "label": "Tailscale",
+        "description": "사설 네트워크의 기기 관리"
+      }
     }
   },
   "channels": {

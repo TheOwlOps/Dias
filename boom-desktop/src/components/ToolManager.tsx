@@ -162,7 +162,7 @@ function RunModal({
 
 /** Tool manager: channels subsection first, then connectors as unified cards. */
 export default function ToolManager({ view = "connections" }: { view?: "connections" }) {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const [query, setQuery] = useState("");
   const [tools, setTools] = useState<ToolDef[] | null>(null);
   const [connectors, setConnectors] = useState<ConnectorSummary[] | null>(null);
@@ -238,26 +238,26 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
   const connectorGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const byConnector = new Map<string, ToolDef[]>();
-    for (const t of tools ?? []) {
-      if (!isConnectorTool(t.name)) continue;
-      const cid = toolToConnectorId(t.name);
+    for (const tool of tools ?? []) {
+      if (!isConnectorTool(tool.name)) continue;
+      const cid = toolToConnectorId(tool.name);
       if (!cid) continue;
       // Search matches connector label, id, or tool name.
       if (q) {
-        const { label } = connectorLabel(cid);
-        const hay = `${label} ${cid} ${t.name} ${t.description}`.toLowerCase();
+        const { label } = connectorLabel(cid, t);
+        const hay = `${label} ${cid} ${tool.name} ${tool.description}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
       const list = byConnector.get(cid);
-      if (list) list.push(t);
-      else byConnector.set(cid, [t]);
+      if (list) list.push(tool);
+      else byConnector.set(cid, [tool]);
     }
-    // Sort by Vietnamese label.
+    // Sort by localized label.
     return [...byConnector.entries()].sort((a, b) =>
-      connectorLabel(a[0]).label.localeCompare(connectorLabel(b[0]).label, "vi"),
+      connectorLabel(a[0], t).label.localeCompare(connectorLabel(b[0], t).label, locale),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tools, query, connectors]);
+  }, [tools, query, connectors, t, locale]);
 
   /** Connectors with no tools (or not yet loaded) still show as cards. */
   const allConnectorIds = useMemo(() => {
@@ -265,9 +265,9 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
     for (const [cid] of connectorGroups) ids.add(cid);
     for (const c of connectors ?? []) ids.add(c.id.toLowerCase());
     return [...ids].sort((a, b) =>
-      connectorLabel(a).label.localeCompare(connectorLabel(b).label, "vi"),
+      connectorLabel(a, t).label.localeCompare(connectorLabel(b, t).label, locale),
     );
-  }, [connectorGroups, connectors]);
+  }, [connectorGroups, connectors, t, locale]);
 
   const handleConnect = async (id: string) => {
     setBusyIds((prev) => new Set(prev).add(id));
@@ -437,7 +437,7 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
           return (
             <RunModal
               tool={active}
-              connectorName={cs ? connectorLabel(cs.id).label : null}
+              connectorName={cs ? connectorLabel(cs.id, t).label : null}
               connectorConnected={cs?.connected ?? true}
               onClose={() => setActive(null)}
             />

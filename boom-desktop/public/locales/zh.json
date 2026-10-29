@@ -747,6 +747,81 @@
       "step3": "粘贴到下方两个输入框，然后点击保存。",
       "signInWithFacebook": "使用 Facebook 登录",
       "manualToken": "或手动粘贴 Page Token"
+    },
+    "fallbackDescription": "已连接的服务",
+    "items": {
+      "gmail": {
+        "label": "Gmail",
+        "description": "阅读、搜索和发送电子邮件"
+      },
+      "email": {
+        "label": "电子邮件",
+        "description": "使用账号/密码登录"
+      },
+      "gcalendar": {
+        "label": "Google 日历",
+        "description": "查看和创建日历活动"
+      },
+      "gdrive": {
+        "label": "Google Drive",
+        "description": "查找、上传和下载文件"
+      },
+      "github": {
+        "label": "GitHub",
+        "description": "查看仓库、议题和搜索代码"
+      },
+      "spotify": {
+        "label": "Spotify",
+        "description": "查找音乐并控制播放"
+      },
+      "social": {
+        "label": "社交媒体",
+        "description": "在 Facebook、Instagram、Threads 上发帖"
+      },
+      "places": {
+        "label": "地点",
+        "description": "查找餐厅、商店和地址"
+      },
+      "flightaware": {
+        "label": "FlightAware",
+        "description": "查询航班状态"
+      },
+      "duffel": {
+        "label": "Duffel",
+        "description": "搜索便宜机票"
+      },
+      "ticketmaster": {
+        "label": "Ticketmaster",
+        "description": "查找活动、演唱会和门票"
+      },
+      "health": {
+        "label": "健康",
+        "description": "查看步数、睡眠和锻炼"
+      },
+      "canva": {
+        "label": "Canva",
+        "description": "创建和导出设计"
+      },
+      "finances": {
+        "label": "财务",
+        "description": "查看银行账户和交易"
+      },
+      "meta_ads": {
+        "label": "Meta 广告",
+        "description": "管理 Facebook/Instagram 广告系列"
+      },
+      "shopify": {
+        "label": "Shopify",
+        "description": "管理商店、订单和客户"
+      },
+      "stripe": {
+        "label": "Stripe",
+        "description": "查看客户、发票和付款"
+      },
+      "tailscale": {
+        "label": "Tailscale",
+        "description": "管理专用网络中的设备"
+      }
     }
   },
   "channels": {

@@ -747,6 +747,81 @@
       "step3": "Paste them into the two fields below, then click Save.",
       "signInWithFacebook": "Sign in with Facebook",
       "manualToken": "Or paste a Page token manually"
+    },
+    "fallbackDescription": "Connected service",
+    "items": {
+      "gmail": {
+        "label": "Gmail",
+        "description": "Read, search and send email"
+      },
+      "email": {
+        "label": "Email",
+        "description": "Sign in with an account/password"
+      },
+      "gcalendar": {
+        "label": "Google Calendar",
+        "description": "View and create calendar events"
+      },
+      "gdrive": {
+        "label": "Google Drive",
+        "description": "Find, upload and download files"
+      },
+      "github": {
+        "label": "GitHub",
+        "description": "View repos, issues and search code"
+      },
+      "spotify": {
+        "label": "Spotify",
+        "description": "Find music and control playback"
+      },
+      "social": {
+        "label": "Social networks",
+        "description": "Post to Facebook, Instagram, Threads"
+      },
+      "places": {
+        "label": "Places",
+        "description": "Find restaurants, shops, addresses"
+      },
+      "flightaware": {
+        "label": "FlightAware",
+        "description": "Look up flight status"
+      },
+      "duffel": {
+        "label": "Duffel",
+        "description": "Search for cheap plane tickets"
+      },
+      "ticketmaster": {
+        "label": "Ticketmaster",
+        "description": "Find events, concerts, tickets"
+      },
+      "health": {
+        "label": "Health",
+        "description": "View steps, sleep, workouts"
+      },
+      "canva": {
+        "label": "Canva",
+        "description": "Create and export designs"
+      },
+      "finances": {
+        "label": "Finances",
+        "description": "View bank accounts, transactions"
+      },
+      "meta_ads": {
+        "label": "Meta Ads",
+        "description": "Manage Facebook/Instagram campaigns"
+      },
+      "shopify": {
+        "label": "Shopify",
+        "description": "Manage store, orders, customers"
+      },
+      "stripe": {
+        "label": "Stripe",
+        "description": "View customers, invoices, payments"
+      },
+      "tailscale": {
+        "label": "Tailscale",
+        "description": "Manage devices in a private network"
+      }
     }
   },
   "channels": {

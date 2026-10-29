@@ -28,7 +28,7 @@ export const GOOGLE_OAUTH_CONNECTOR_IDS = new Set([
 
 export interface ConnectorCardData {
   id: string;
-  /** Backend display name (fallback when no Vietnamese label). */
+  /** Backend display name (fallback when no localized label). */
   name: string;
   /** Backend description (fallback). */
   description: string;
@@ -75,11 +75,11 @@ export default function ConnectorCard({
 }: ConnectorCardProps) {
   const [expanded, setExpanded] = useState(false);
   const { t } = useLanguage();
-  const { label, description } = connectorLabel(connector.id);
-  // Prefer the Vietnamese label; fall back to backend name/description.
+  const { label, description } = connectorLabel(connector.id, t);
+  // Prefer the localized label; fall back to backend name/description.
   const displayName = label !== connector.id ? label : connector.name;
   const displayDesc =
-    description !== "Dịch vụ kết nối" ? description : connector.description;
+    description !== t("connectors.fallbackDescription") ? description : connector.description;
   const isGoogleOAuth = GOOGLE_OAUTH_CONNECTOR_IDS.has(connector.id);
   const isMetaOAuth = connector.id === "social";
   const isEmailPassword = connector.id === "email";

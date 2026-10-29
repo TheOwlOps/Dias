@@ -747,6 +747,81 @@
       "step3": "下の 2 つのフィールドに貼り付けて、保存をクリックしてください。",
       "signInWithFacebook": "Facebook でログイン",
       "manualToken": "またはページトークンを手動で貼り付ける"
+    },
+    "fallbackDescription": "接続サービス",
+    "items": {
+      "gmail": {
+        "label": "Gmail",
+        "description": "メールの閲覧、検索、送信"
+      },
+      "email": {
+        "label": "メール",
+        "description": "アカウント/パスワードでログイン"
+      },
+      "gcalendar": {
+        "label": "Google カレンダー",
+        "description": "カレンダーの予定の表示と作成"
+      },
+      "gdrive": {
+        "label": "Google Drive",
+        "description": "ファイルの検索、アップロード、ダウンロード"
+      },
+      "github": {
+        "label": "GitHub",
+        "description": "リポジトリや Issue の表示、コード検索"
+      },
+      "spotify": {
+        "label": "Spotify",
+        "description": "音楽の検索と再生の制御"
+      },
+      "social": {
+        "label": "ソーシャルメディア",
+        "description": "Facebook、Instagram、Threads への投稿"
+      },
+      "places": {
+        "label": "場所",
+        "description": "レストラン、店舗、住所を検索"
+      },
+      "flightaware": {
+        "label": "FlightAware",
+        "description": "フライト状況を照会"
+      },
+      "duffel": {
+        "label": "Duffel",
+        "description": "格安航空券を検索"
+      },
+      "ticketmaster": {
+        "label": "Ticketmaster",
+        "description": "イベント、コンサート、チケットを検索"
+      },
+      "health": {
+        "label": "健康",
+        "description": "歩数、睡眠、ワークアウトを表示"
+      },
+      "canva": {
+        "label": "Canva",
+        "description": "デザインの作成とエクスポート"
+      },
+      "finances": {
+        "label": "財務",
+        "description": "銀行口座と取引を表示"
+      },
+      "meta_ads": {
+        "label": "Meta 広告",
+        "description": "Facebook/Instagram キャンペーンを管理"
+      },
+      "shopify": {
+        "label": "Shopify",
+        "description": "ストア、注文、顧客を管理"
+      },
+      "stripe": {
+        "label": "Stripe",
+        "description": "顧客、請求書、支払いを表示"
+      },
+      "tailscale": {
+        "label": "Tailscale",
+        "description": "プライベートネットワーク内のデバイスを管理"
+      }
     }
   },
   "channels": {

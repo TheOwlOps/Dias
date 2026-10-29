@@ -747,6 +747,81 @@
       "step3": "Pégalos en los dos campos de abajo y luego haz clic en Guardar.",
       "signInWithFacebook": "Iniciar sesión con Facebook",
       "manualToken": "O pega un token de Página manualmente"
+    },
+    "fallbackDescription": "Servicio conectado",
+    "items": {
+      "gmail": {
+        "label": "Gmail",
+        "description": "Leer, buscar y enviar correos"
+      },
+      "email": {
+        "label": "Correo electrónico",
+        "description": "Iniciar sesión con cuenta y contraseña"
+      },
+      "gcalendar": {
+        "label": "Calendario de Google",
+        "description": "Ver y crear eventos del calendario"
+      },
+      "gdrive": {
+        "label": "Google Drive",
+        "description": "Buscar, subir y descargar archivos"
+      },
+      "github": {
+        "label": "GitHub",
+        "description": "Ver repositorios, incidencias y buscar código"
+      },
+      "spotify": {
+        "label": "Spotify",
+        "description": "Buscar música y controlar la reproducción"
+      },
+      "social": {
+        "label": "Redes sociales",
+        "description": "Publicar en Facebook, Instagram y Threads"
+      },
+      "places": {
+        "label": "Lugares",
+        "description": "Buscar restaurantes, tiendas y direcciones"
+      },
+      "flightaware": {
+        "label": "FlightAware",
+        "description": "Consultar el estado de los vuelos"
+      },
+      "duffel": {
+        "label": "Duffel",
+        "description": "Buscar vuelos baratos"
+      },
+      "ticketmaster": {
+        "label": "Ticketmaster",
+        "description": "Buscar eventos, conciertos y entradas"
+      },
+      "health": {
+        "label": "Salud",
+        "description": "Ver pasos, sueño y entrenamiento"
+      },
+      "canva": {
+        "label": "Canva",
+        "description": "Crear y exportar diseños"
+      },
+      "finances": {
+        "label": "Finanzas",
+        "description": "Ver cuentas bancarias y transacciones"
+      },
+      "meta_ads": {
+        "label": "Anuncios de Meta",
+        "description": "Gestionar campañas de Facebook/Instagram"
+      },
+      "shopify": {
+        "label": "Shopify",
+        "description": "Gestionar tienda, pedidos y clientes"
+      },
+      "stripe": {
+        "label": "Stripe",
+        "description": "Ver clientes, facturas y pagos"
+      },
+      "tailscale": {
+        "label": "Tailscale",
+        "description": "Gestionar dispositivos en una red privada"
+      }
     }
   },
   "channels": {
