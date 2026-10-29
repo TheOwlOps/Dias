@@ -243,12 +243,14 @@
     "saveActivatesHint": "L'enregistrement bascule le chat vers ce fournisseur.",
     "backToList": "Tous les fournisseurs",
     "filterAll": "Tous",
+    "filterGroup": "Filtrer les fournisseurs par statut",
     "emptyTitle": "Aucun fournisseur disponible",
     "emptyHint": "Le backend n'a renvoyé aucune définition de fournisseur. Redémarrez Boom ; si le problème persiste, consultez le journal du backend.",
     "modelsStatic": "Liste intégrée",
     "oauthExpires": "La connexion expire le {date}",
     "ollamaRunning": "Ollama est en cours d'exécution sur cet appareil",
-    "ollamaNotRunning": "Ollama ne répond pas sur cet appareil — les tests de connexion échoueront tant qu'il n'aura pas démarré"
+    "ollamaNotRunning": "Ollama ne répond pas sur cet appareil — les tests de connexion échoueront tant qu'il n'aura pas démarré",
+    "resetBaseUrl": "Réinitialiser l'URL de base par défaut"
   },
   "oauth": {
     "signInWithChatGPT": "Se connecter avec ChatGPT",

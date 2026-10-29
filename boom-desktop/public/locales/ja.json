@@ -243,12 +243,14 @@
     "saveActivatesHint": "保存すると、チャットはこのプロバイダーに切り替わります。",
     "backToList": "すべてのプロバイダー",
     "filterAll": "すべて",
+    "filterGroup": "ステータスでプロバイダーを絞り込む",
     "emptyTitle": "利用可能なプロバイダーがありません",
     "emptyHint": "バックエンドからプロバイダー定義が返されませんでした。Boom を再起動してください。解決しない場合はバックエンドのログを確認してください。",
     "modelsStatic": "組み込みリスト",
     "oauthExpires": "サインインの有効期限: {date}",
     "ollamaRunning": "Ollama はこのデバイスで実行中です",
-    "ollamaNotRunning": "Ollama がこのデバイスで応答していません — 起動するまで接続テストは失敗します"
+    "ollamaNotRunning": "Ollama がこのデバイスで応答していません — 起動するまで接続テストは失敗します",
+    "resetBaseUrl": "ベース URL をデフォルトにリセット"
   },
   "oauth": {
     "signInWithChatGPT": "ChatGPT でログイン",

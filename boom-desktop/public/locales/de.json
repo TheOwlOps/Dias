@@ -243,12 +243,14 @@
     "saveActivatesHint": "Beim Speichern wechselt der Chat zu diesem Anbieter.",
     "backToList": "Alle Anbieter",
     "filterAll": "Alle",
+    "filterGroup": "Anbieter nach Status filtern",
     "emptyTitle": "Keine Anbieter verfügbar",
     "emptyHint": "Das Backend hat keine Anbieterdefinitionen zurückgegeben. Starten Sie Boom neu; falls das Problem bestehen bleibt, prüfen Sie das Backend-Protokoll.",
     "modelsStatic": "Integrierte Liste",
     "oauthExpires": "Anmeldung läuft ab: {date}",
     "ollamaRunning": "Ollama läuft auf diesem Gerät",
-    "ollamaNotRunning": "Ollama antwortet auf diesem Gerät nicht — Verbindungstests schlagen fehl, bis es gestartet wird"
+    "ollamaNotRunning": "Ollama antwortet auf diesem Gerät nicht — Verbindungstests schlagen fehl, bis es gestartet wird",
+    "resetBaseUrl": "Basis-URL auf Standard zurücksetzen"
   },
   "oauth": {
     "signInWithChatGPT": "Mit ChatGPT anmelden",

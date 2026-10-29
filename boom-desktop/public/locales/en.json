@@ -243,12 +243,14 @@
     "saveActivatesHint": "Saving switches chat to this provider.",
     "backToList": "All providers",
     "filterAll": "All",
+    "filterGroup": "Filter providers by status",
     "emptyTitle": "No providers available",
     "emptyHint": "The backend returned no provider definitions. Restart Boom; if this persists, check the backend log.",
     "modelsStatic": "Built-in list",
     "oauthExpires": "Sign-in expires {date}",
     "ollamaRunning": "Ollama is running on this device",
-    "ollamaNotRunning": "Ollama isn't responding on this device — connection tests will fail until it starts"
+    "ollamaNotRunning": "Ollama isn't responding on this device — connection tests will fail until it starts",
+    "resetBaseUrl": "Reset base URL to default"
   },
   "oauth": {
     "signInWithChatGPT": "Sign in with ChatGPT",

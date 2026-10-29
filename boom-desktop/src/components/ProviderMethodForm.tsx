@@ -378,7 +378,7 @@ export function MethodSections({
                 type="button"
                 onClick={() => set({ baseUrl: meta.default_base_url, conn: "idle" })}
                 title={meta.default_base_url}
-                aria-label={t("providers.baseUrl")}
+                aria-label={t("providers.resetBaseUrl")}
                 className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />

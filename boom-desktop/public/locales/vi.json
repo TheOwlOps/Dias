@@ -243,12 +243,14 @@
     "saveActivatesHint": "Lưu sẽ chuyển chat sang provider này.",
     "backToList": "Tất cả provider",
     "filterAll": "Tất cả",
+    "filterGroup": "Lọc nhà cung cấp theo trạng thái",
     "emptyTitle": "Không có provider nào khả dụng",
     "emptyHint": "Backend không trả về định nghĩa provider nào. Hãy khởi động lại Boom; nếu vẫn vậy, hãy kiểm tra log của backend.",
     "modelsStatic": "Danh sách tích hợp sẵn",
     "oauthExpires": "Đăng nhập hết hạn vào {date}",
     "ollamaRunning": "Ollama đang chạy trên thiết bị này",
-    "ollamaNotRunning": "Ollama không phản hồi trên thiết bị này — kiểm tra kết nối sẽ thất bại cho đến khi nó khởi động"
+    "ollamaNotRunning": "Ollama không phản hồi trên thiết bị này — kiểm tra kết nối sẽ thất bại cho đến khi nó khởi động",
+    "resetBaseUrl": "Đặt lại Base URL về mặc định"
   },
   "oauth": {
     "signInWithChatGPT": "Đăng nhập bằng ChatGPT",

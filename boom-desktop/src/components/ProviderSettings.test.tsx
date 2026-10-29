@@ -402,6 +402,54 @@ describe("ProviderSettings — load states", () => {
   });
 });
 
+/* ---------------- compact band (560–899px) ------------------------ */
+
+describe("ProviderSettings — compact layout", () => {
+  let originalClientWidth: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    originalClientWidth = Object.getOwnPropertyDescriptor(
+      window.HTMLElement.prototype,
+      "clientWidth",
+    );
+    Object.defineProperty(window.HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get() {
+        return 700;
+      },
+    });
+  });
+
+  afterEach(() => {
+    if (originalClientWidth) {
+      Object.defineProperty(
+        window.HTMLElement.prototype,
+        "clientWidth",
+        originalClientWidth,
+      );
+    } else {
+      delete (window.HTMLElement.prototype as { clientWidth?: unknown })
+        .clientWidth;
+    }
+  });
+
+  it("renders row badges as dot + sr-only label so vendor names keep their width", async () => {
+    await mount();
+    const row = vendorButton("xAI (Grok)");
+    // The badge wording is still present, but visually hidden in the row…
+    const sr = row.querySelector(".sr-only");
+    expect(sr?.textContent).toBe("providers.notConfigured");
+    // …while the vendor name itself stays fully in the row text.
+    expect(row.textContent).toContain("xAI (Grok)");
+    // The detail header keeps the full visible badge for the selected vendor.
+    await click(row);
+    const detailBadge = [...container.querySelectorAll("span")].filter(
+      (s) => s.textContent === "providers.notConfigured" && !s.querySelector(".sr-only"),
+    );
+    expect(detailBadge.length).toBeGreaterThan(0);
+  });
+});
+
 /* ---------------- drill-in (<560px) ------------------------------- */
 
 describe("ProviderSettings — drill-in layout", () => {

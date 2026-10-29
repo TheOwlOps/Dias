@@ -243,12 +243,14 @@
     "saveActivatesHint": "保存后，聊天将切换到此提供商。",
     "backToList": "全部提供商",
     "filterAll": "全部",
+    "filterGroup": "按状态筛选提供商",
     "emptyTitle": "没有可用的提供商",
     "emptyHint": "后端未返回任何提供商定义。请重启 Boom；如仍存在，请检查后端日志。",
     "modelsStatic": "内置列表",
     "oauthExpires": "登录将于 {date} 过期",
     "ollamaRunning": "Ollama 正在此设备上运行",
-    "ollamaNotRunning": "Ollama 在此设备上没有响应——启动前连接测试将失败"
+    "ollamaNotRunning": "Ollama 在此设备上没有响应——启动前连接测试将失败",
+    "resetBaseUrl": "将 Base URL 重置为默认值"
   },
   "oauth": {
     "signInWithChatGPT": "使用 ChatGPT 登录",

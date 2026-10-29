@@ -69,7 +69,7 @@ const BADGE_DOT: Record<BadgeKind, string> = {
   notConfigured: "bg-[var(--border)]",
 };
 
-function StatusBadge({ kind }: { kind: BadgeKind }) {
+function StatusBadge({ kind, compact = false }: { kind: BadgeKind; compact?: boolean }) {
   const { t } = useLanguage();
   const label =
     kind === "connected"
@@ -82,7 +82,11 @@ function StatusBadge({ kind }: { kind: BadgeKind }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--muted)]">
       <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${BADGE_DOT[kind]}`} />
-      {label}
+      {/* Compact rows: the badge text (~95px) squeezed the vendor name
+          to "An…"/"Cu…" next to the 32px logo, so only the status dot
+          is visible; the label stays in the accessibility tree via
+          sr-only with identical wording and dot color semantics. */}
+      {compact ? <span className="sr-only">{label}</span> : label}
     </span>
   );
 }
@@ -568,7 +572,7 @@ export function ProviderSettings() {
             className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] pl-8 pr-2 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
-        <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label={t("providers.title")}>
+        <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label={t("providers.filterGroup")}>
           {(
             [
               { id: "all", label: t("providers.filterAll") },
@@ -638,7 +642,7 @@ export function ProviderSettings() {
                 {mode !== "compact" && vendorIsActive(vendor, activeId) && (
                   <ActiveBadge />
                 )}
-                <StatusBadge kind={vendorBadgeKind(vendor)} />
+                <StatusBadge kind={vendorBadgeKind(vendor)} compact={mode === "compact"} />
               </button>
             </li>
           );

@@ -243,12 +243,14 @@
     "saveActivatesHint": "Al guardar, el chat cambia a este proveedor.",
     "backToList": "Todos los proveedores",
     "filterAll": "Todos",
+    "filterGroup": "Filtrar proveedores por estado",
     "emptyTitle": "No hay proveedores disponibles",
     "emptyHint": "El backend no devolvió ninguna definición de proveedor. Reinicia Boom; si el problema persiste, revisa el registro del backend.",
     "modelsStatic": "Lista integrada",
     "oauthExpires": "El inicio de sesión vence el {date}",
     "ollamaRunning": "Ollama se está ejecutando en este dispositivo",
-    "ollamaNotRunning": "Ollama no responde en este dispositivo: las pruebas de conexión fallarán hasta que se inicie"
+    "ollamaNotRunning": "Ollama no responde en este dispositivo: las pruebas de conexión fallarán hasta que se inicie",
+    "resetBaseUrl": "Restablecer la URL base a la predeterminada"
   },
   "oauth": {
     "signInWithChatGPT": "Iniciar sesión con ChatGPT",
