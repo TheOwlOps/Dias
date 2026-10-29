@@ -11,28 +11,51 @@
 // caller. v2 is a per-bot pool built on one rule from the Bot Browser
 // v2 design (~/workspace/analysis/boom/bot-browser-v2-design.md):
 // OWNERSHIP IS PERMANENT, LIVENESS IS RENTED. Every bot owns a profile
-// on disk at $BOOM_HOME/bots/<bot_id>/browser/ (its storage-state.json
-// lives there); live Chromium resources are pooled and released when
-// the bot goes idle — closing or evicting a bot never loses its
-// logins, because the next context is created from the saved state.
+// on disk at $BOOM_HOME/bots/<bot_id>/browser/; live Chromium
+// resources are pooled and released when the bot goes idle — closing
+// or evicting a bot never loses its logins, because the profile on
+// disk IS the bot's browser state.
 //
-// Pool shape:
-//   * a small array of Chromium processes ("shards"), each hosting up
-//     to 6 BrowserContexts; one context per bot; one page per context.
-//     Shards launch lazily and close when they hold no contexts.
+// Pool shape (v3, persistent profiles):
+//   * one Chromium process per live bot, launched by Playwright as a
+//     PERSISTENT context (chromium.launchPersistentContext) whose
+//     user-data-dir is the bot's own on-disk profile:
+//     $BOOM_HOME/bots/<bot_id>/browser/profile/. Status reports each
+//     bot's process as its "shard" (shards / shard_details), so the
+//     wire shape is unchanged from the shared-process pool era.
 //   * tiers: hot = has an open page, warm = context alive, page
-//     closed, cold = nothing live, state on disk only. A periodic
+//     closed, cold = nothing live, profile on disk only. A periodic
 //     sweep cools idle bots (hot -> warm after BOOM_BROWSER_HOT_IDLE_MS,
 //     warm -> cold after BOOM_BROWSER_WARM_IDLE_MS), and `open`
 //     enforces the caps by cooling/evicting the LRU *other* bot — the
 //     requester is most-recently-used by definition, never its own
 //     victim. Caps default from total RAM (<=9GB: hot 2 / warm 6;
-//     <=17GB: hot 4 / warm 12; else hot 8 / warm 24).
+//     <=17GB: hot 4 / warm 12; else hot 8 / warm 24). Cooling/evicting
+//     now closes the bot's context (its Chromium exits); the profile
+//     directory stays on disk and the next ensure relaunches from it.
 //
-// Persistence coverage (honest limit): Playwright storageState covers
-// cookies + localStorage — the login state of most sites. IndexedDB
-// and service-worker state are NOT captured; full persistent-context
-// profiles are a later step.
+// Persistence coverage: a real Chromium user-data-dir persists
+// everything a desktop profile persists — cookies, localStorage,
+// IndexedDB, service-worker state. Two derived artifacts ride along:
+//   * storage-state.json — a storageState() SNAPSHOT of the live
+//     context, still written at the same triggers (debounced saves,
+//     tier-downs, shutdown). It is no longer the source of truth;
+//     it exists so (a) boom-core's awareness reader can report the
+//     bot's saved-session sites from disk, and (b) SESSION cookies
+//     (no expiry) survive a browser close: Chromium drops them when
+//     the process exits even with a persistent profile, so every
+//     launch re-adds the snapshot's session cookies via addCookies
+//     (idempotent overwrite by name/domain/path). Persistent
+//     cookies are NOT re-added — the profile's own cookie store is
+//     authoritative for them, so a site's logout/expiry is never
+//     resurrected from a stale snapshot.
+//   * Legacy migration: a bot whose profile predates persistent
+//     contexts (storage-state.json exists, no profile/ dir yet) is
+//     seeded on its first ensure — every snapshot cookie is added
+//     and each origin's localStorage pairs are written by visiting
+//     the origin (best-effort per origin: a dead origin loses only
+//     its localStorage, never the cookies), then profile.json is
+//     stamped persistent_migrated_ms so it never re-seeds.
 //
 // Methods (every method takes an optional bot_id, default "default"):
 //   open     {bot_id?, url}               navigate, then snapshot
@@ -106,23 +129,25 @@
 // when BOOM_BROWSER_NO_SANDBOX=1 — on a normal desktop account the
 // Chromium sandbox stays ON.
 //
-// v3 (memory hardening): shard processes are spawned DIRECTLY (exact
-// root PID known) and attached with chromium.connectOverCDP —
-// playwright's launch() does not expose the browser PID, and without
-// a PID there is no honest memory accounting. The sweep measures
-// each shard's process-tree RSS (one process-table read per sweep:
-// /proc on Linux, `ps` on macOS, a CIM query on Windows; where
-// measurement is unavailable the watchdog stays inert and status
-// reports rss_mb: null — it never guesses). Caps bound the NUMBER of
-// live bots and idleness reclaims idle memory, but a pathological
-// page or slow Chromium growth inside a long-lived shard is only
-// bounded by actually measuring it: a shard over its RSS cap
+// Memory watchdog: Playwright's launch does not expose the browser
+// PID, and without a PID there is no honest memory accounting, so
+// each bot-process root PID is discovered from the process table by
+// matching the --user-data-dir=<profile> argument of the bot's own
+// persistent context. The sweep measures each bot-process tree's
+// RSS (one process-table read per sweep: /proc on Linux, `ps` on
+// macOS, a CIM query on Windows; where measurement is unavailable
+// the watchdog stays inert and status reports rss_mb: null — it
+// never guesses). Caps bound the NUMBER of live bots and idleness
+// reclaims idle memory, but a pathological page or slow Chromium
+// growth inside a long-lived process is only bounded by actually
+// measuring it: a bot process over its RSS cap
 // (BOOM_BROWSER_SHARD_RSS_CAP_MB, default 600 PER HOSTED BOT — a
-// shard serving N bots may use N times that), a pool over its
-// budget (BOOM_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
-// floor 800MB), or a shard older than BOOM_BROWSER_SHARD_MAX_AGE_MS
+// "shard" serving N bots may use N times that; with one bot per
+// process N is 1), a pool over its budget
+// (BOOM_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
+// floor 800MB), or a process older than BOOM_BROWSER_SHARD_MAX_AGE_MS
 // (default 2h) with no hot bots gets RECYCLED — bot state saved
-// first, process tree killed, shard dropped; bots reopen lazily
+// first, process tree killed, entry dropped; bots reopen lazily
 // from profile + last URL, so a recycle is invisible except a page
 // reload. A shard hosting a bot a human is driving (control held)
 // or watching (active view) is never recycled. At most one shard is
@@ -321,7 +346,7 @@ import dns from "node:dns";
 import http from "node:http";
 import readline from "node:readline";
 import { createHash } from "node:crypto";
-import { spawn as spawnChild, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { chromium } from "playwright-core";
 
 const MAX_TEXT_CHARS = 8000;
@@ -329,7 +354,6 @@ const MAX_ELEMENTS = 200;
 const MAX_BATCH_FIELDS = 12;
 const MAX_SNAPSHOT_OPTIONS = 20;
 const NAV_TIMEOUT_MS = envInt("BOOM_BROWSER_NAV_TIMEOUT_MS", 60_000);
-const MAX_CONTEXTS_PER_SHARD = 6;
 const SAVE_DEBOUNCE_MS = 2_000;
 const MAX_BOT_ID_CHARS = 128;
 const MAX_TRACKED_URLS = 512;
@@ -690,6 +714,12 @@ function profileDir(botId) {
 function stateFile(botId) {
   return path.join(profileDir(botId), "storage-state.json");
 }
+// The bot's REAL Chromium user-data-dir (persistent context profile).
+// This directory is the bot's browser state; it is only ever removed
+// by `purge`, never by cooling, eviction, recycling or shutdown.
+function persistentProfileDir(botId) {
+  return path.join(profileDir(botId), "profile");
+}
 
 // The bot's last known URL as persisted in profile.json by
 // saveBotState — the only last-URL record that survives a sidecar
@@ -712,15 +742,15 @@ function persistedLastUrl(botId) {
 // no entry — its profile persists on disk. `lastUrls` survives cooling
 // for the life of the process so a rehydrated bot reopens where it was.
 // ---------------------------------------------------------------------------
-const shards = []; // { browser, botIds: Set<botId>, pid, proc, userDataDir, startedAt, rssMb }
-// Every spawned Chromium root process, from spawn until exit —
-// including shards still launching and shards whose destroyShard is
-// in flight. The hard-kill sweeps (shutdown, the process "exit"
-// hook) consult THIS set, not `shards`: a shard leaves `shards` the
-// moment its teardown starts, which is exactly when it most needs
-// killing, and a still-launching shard is not in `shards` at all.
-const shardRootProcs = new Set();
-let shardSeq = 0;
+const shards = []; // { botId, browser, context, botIds: Set<botId>, pid, userDataDir, startedAt, rssMb }
+// One shard per live bot: the bot's own Chromium process, reported
+// under the historical "shard" name in status (see the header).
+// Every discovered Chromium root PID, from discovery until the
+// bot's teardown completes. The hard-kill sweeps (shutdown, the
+// process "exit" hook) consult THIS set, not `shards`: a shard
+// leaves `shards` the moment its teardown starts, which is exactly
+// when its process most needs killing if the graceful close failed.
+const liveBrowserPids = new Set();
 const recycleStats = { total: 0, last_at_ms: null, last_reason: null };
 let lastPoolRssMb = null; // pool tree RSS at the last measured sweep
 const bots = new Map(); // botId -> { shard, context, page|null, usedAt, cdp, cdpPage, viewing }
@@ -795,7 +825,12 @@ async function readProcessTable() {
           const ppid = Number(rest[1]);
           const status = await fs.promises.readFile(`/proc/${pid}/status`, "utf8");
           const m = /^VmRSS:\s+(\d+)\s*kB/m.exec(status);
-          table.set(pid, { ppid, rssKb: m ? Number(m[1]) : 0 });
+          let cmdline = "";
+          try {
+            cmdline = (await fs.promises.readFile(`/proc/${pid}/cmdline`, "utf8"))
+              .replace(/\0/g, " ");
+          } catch {}
+          table.set(pid, { ppid, rssKb: m ? Number(m[1]) : 0, cmdline });
         } catch {
           // The process exited mid-read; skip it.
         }
@@ -804,16 +839,18 @@ async function readProcessTable() {
     }
     if (process.platform === "darwin") {
       const out = await new Promise((resolve, reject) => {
-        execFile("ps", ["-axo", "pid=,ppid=,rss="], { maxBuffer: 16 * 2 ** 20, timeout: 10_000 }, (e, stdout) =>
+        execFile("ps", ["-axo", "pid=,ppid=,rss=,command="], { maxBuffer: 16 * 2 ** 20, timeout: 10_000 }, (e, stdout) =>
           e ? reject(e) : resolve(stdout)
         );
       });
       const table = new Map();
       for (const line of String(out).split("\n")) {
         const parts = line.trim().split(/\s+/);
-        if (parts.length !== 3) continue;
-        const [pid, ppid, rss] = parts.map(Number);
-        if (Number.isFinite(pid)) table.set(pid, { ppid, rssKb: rss || 0 });
+        if (parts.length < 3) continue;
+        const [pid, ppid, rss] = parts.slice(0, 3).map(Number);
+        if (Number.isFinite(pid)) {
+          table.set(pid, { ppid, rssKb: rss || 0, cmdline: parts.slice(3).join(" ") });
+        }
       }
       return table;
     }
@@ -825,7 +862,7 @@ async function readProcessTable() {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize | ConvertTo-Json -Compress",
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress",
           ],
           { maxBuffer: 32 * 2 ** 20, timeout: 10_000 },
           (e, stdout) => (e ? reject(e) : resolve(stdout))
@@ -840,6 +877,7 @@ async function readProcessTable() {
         table.set(pid, {
           ppid: Number(r.ParentProcessId) || 0,
           rssKb: Math.round((Number(r.WorkingSetSize) || 0) / 1024),
+          cmdline: typeof r.CommandLine === "string" ? r.CommandLine : "",
         });
       }
       return table;
@@ -868,6 +906,27 @@ function subtreePids(table, rootPid) {
   return out;
 }
 
+// The root PID of the Chromium process tree serving one persistent
+// profile: candidates are processes whose command line carries
+// --user-data-dir=<dir> (the browser root AND its children can carry
+// it); the root is the candidate whose parent is not itself a
+// candidate (preferring a direct child of this sidecar when several
+// qualify). Null when no candidate exists (process already gone, or
+// the platform's table carries no command lines).
+function findProfileRootPid(table, userDataDir) {
+  const needle = `--user-data-dir=${userDataDir}`;
+  const candidates = [];
+  for (const [pid, info] of table) {
+    if (info.cmdline && info.cmdline.includes(needle)) candidates.push(pid);
+  }
+  if (!candidates.length) return null;
+  const candSet = new Set(candidates);
+  const roots = candidates.filter((pid) => !candSet.has(table.get(pid).ppid));
+  if (!roots.length) return candidates[0];
+  const own = roots.find((pid) => table.get(pid).ppid === process.pid);
+  return own !== undefined ? own : roots[0];
+}
+
 // Total RSS (MB, 1 decimal) of rootPid's process tree; null when the
 // root is absent from the table (it already exited — no measurement,
 // not zero).
@@ -891,11 +950,14 @@ function subtreeRssMb(table, rootPid) {
 function planRecycle(infos, cfg) {
   const open = infos.filter((i) => !i.protected);
   // The shard cap is a PER-BOT allowance, not a flat per-process
-  // one: a shard hosts up to MAX_CONTEXTS_PER_SHARD bots, and two
-  // healthy contexts legitimately exceed a single bot's cap (two
-  // bots measured ~630 MB against the 600 MB default — the flat cap
-  // recycled the whole shard and cooled BOTH bots for normal use).
-  // The pool budget below still bounds the aggregate.
+  // one: it is multiplied by the number of bots the shard serves
+  // (historically up to 6 contexts shared one process, and two
+  // healthy contexts legitimately exceeded a single bot's cap —
+  // two bots measured ~630 MB against the 600 MB default, and the
+  // flat cap recycled the whole shard and cooled BOTH bots for
+  // normal use). With persistent contexts a shard serves exactly
+  // one bot, so the multiplier is 1. The pool budget below still
+  // bounds the aggregate.
   const over = open.filter(
     (i) =>
       i.rssMb != null &&
@@ -957,22 +1019,75 @@ async function killProcessTree(rootPid) {
 }
 
 // ---------------------------------------------------------------------------
-// Shard lifecycle. Shards are spawned directly (not via
-// chromium.launch) so the pool owns an exact root PID + kill handle;
-// Playwright then attaches over CDP. Chromium writes the chosen
-// debugging port to <user-data-dir>/DevToolsActivePort (spawned with
-// --remote-debugging-port=0), which is what connectOverCDP dials.
-// The user-data-dir is pool scratch under $BOOM_HOME/browser-pool/
-// (claimed at startup below via claimPoolScratchDir — a live owner
-// keeps its dir, a second instance uses a per-instance dir) — bot
-// identity lives in the per-bot storageState profiles; bots always
-// get fresh isolated contexts, never the browser's default context.
+// Bot-process lifecycle. Each bot's Chromium is a Playwright
+// PERSISTENT context over the bot's own on-disk profile
+// (persistentProfileDir): the context owns its process, and closing
+// the context closes the process. The executable resolution is the
+// same findChromium() the pool has always used (playwright-core
+// ships no browser of its own).
+//
+// Playwright's launch does not expose the browser PID, so the root
+// PID is discovered from the process table (findProfileRootPid)
+// shortly after launch and refreshed by the watchdog; it feeds the
+// RSS measurement and the hard-kill fallbacks. A root that cannot
+// be discovered leaves the watchdog inert for that bot (rss null),
+// exactly like an unreadable process table did before.
 // ---------------------------------------------------------------------------
-function poolScratchDir() {
-  return POOL_SCRATCH_DIR;
+
+// Defensive SingletonLock sweep (the OpenBot lesson): a sidecar
+// that was SIGKILLed can leave Chromium's profile lock files behind
+// in the user-data-dir, and a stale lock whose owner is gone can
+// wedge the next launch on some Chromium builds. The lock is only
+// removed when its recorded owner PID is not alive (or cannot be
+// determined at all); a lock held by a LIVE process is left alone —
+// the launch then fails honestly instead of two Chromiums sharing
+// one profile.
+function sweepStaleProfileLocks(userDataDir) {
+  const lockPath = path.join(userDataDir, "SingletonLock");
+  let lockPid = null;
+  try {
+    const st = fs.lstatSync(lockPath);
+    let text = "";
+    if (st.isSymbolicLink()) {
+      text = fs.readlinkSync(lockPath); // "<hostname>-<pid>"
+    } else if (st.isFile()) {
+      text = fs.readFileSync(lockPath, "utf8");
+    }
+    const m = /(\d+)\s*$/.exec(text.trim());
+    if (m) lockPid = Number(m[1]);
+  } catch {
+    return; // No lock file — nothing to sweep.
+  }
+  if (lockPid && processAlive(lockPid)) return;
+  for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+    try {
+      fs.rmSync(path.join(userDataDir, name), { force: true });
+    } catch {}
+  }
 }
 
-async function launchShard() {
+// Background PID discovery for a freshly launched bot process:
+// the process table is polled briefly until the root shows up.
+// Fire-and-forget — a PID that never appears only means the
+// watchdog cannot measure this bot, never a failed launch.
+function discoverBotPid(shard) {
+  void (async () => {
+    for (let attempt = 0; attempt < 20 && !shard.pid; attempt++) {
+      const table = await readProcessTable();
+      if (table) {
+        const pid = findProfileRootPid(table, shard.userDataDir);
+        if (pid) {
+          shard.pid = pid;
+          liveBrowserPids.add(pid);
+          return;
+        }
+      }
+      await sleepMs(150);
+    }
+  })();
+}
+
+async function launchBotContext(botId) {
   const executablePath = findChromium();
   if (!executablePath) {
     throw new RpcError(
@@ -983,140 +1098,88 @@ async function launchShard() {
         "and system Chrome/Chromium installs)"
     );
   }
-  const isShell = /headless/i.test(executablePath);
-  const userDataDir = path.join(poolScratchDir(), `shard-${++shardSeq}`);
+  const userDataDir = persistentProfileDir(botId);
+  const profileExisted = fs.existsSync(userDataDir);
   fs.mkdirSync(userDataDir, { recursive: true });
+  sweepStaleProfileLocks(userDataDir);
   // On a normal desktop account the Chromium sandbox stays ON; it is
   // dropped only where Chromium cannot run with it (root) or the
   // operator explicitly opted in.
   const runningAsRoot = typeof process.getuid === "function" && process.getuid() === 0;
   const sandboxDisabled = process.env.BOOM_BROWSER_NO_SANDBOX === "1" || runningAsRoot;
-  const args = [
-    "--disable-dev-shm-usage",
-    "--no-first-run",
-    "--mute-audio",
-    "--window-size=1280,900",
-    `--user-data-dir=${userDataDir}`,
-    "--remote-debugging-port=0",
-  ];
   if (sandboxDisabled) {
-    args.push("--no-sandbox", "--disable-setuid-sandbox");
     console.error(
       `browser: Chromium sandbox disabled (${runningAsRoot ? "running as root — root cannot run Chromium's sandbox" : "BOOM_BROWSER_NO_SANDBOX=1 explicit opt-in"})`
     );
   }
-  // The headless-shell binary is headless-only; a full Chromium
-  // needs the flag.
-  if (!isShell) args.push("--headless=new");
   const proxyOpt = await getProxyOption();
+  // Cert validation stays ON by default; it is relaxed only when a
+  // proxy is in play (the sandbox egress proxy TLS-intercepts with a
+  // private CA — the documented environment pattern) or the operator
+  // explicitly opted in via BOOM_BROWSER_IGNORE_HTTPS_ERRORS=1.
+  const ignoreHTTPSErrors =
+    process.env.BOOM_BROWSER_IGNORE_HTTPS_ERRORS === "1" || Boolean(proxyOpt && proxyOpt.server);
+  const opts = {
+    executablePath,
+    headless: true,
+    chromiumSandbox: !sandboxDisabled,
+    args: ["--disable-dev-shm-usage", "--no-first-run", "--mute-audio"],
+    ignoreHTTPSErrors,
+    viewport: { width: 1280, height: 900 },
+    locale: "en-US",
+    acceptDownloads: true,
+  };
   if (proxyOpt && proxyOpt.server) {
     // The egress-proxy case: the auth relay (or the plain proxy)
-    // becomes a spawn flag, and cert acceptance moves to the flag
-    // too (contexts keep ignoreHTTPSErrors as before).
-    args.push(`--proxy-server=${proxyOpt.server}`, "--ignore-certificate-errors");
+    // serves the context; cert acceptance rides ignoreHTTPSErrors
+    // above, as it did for pool contexts.
+    opts.proxy = { server: proxyOpt.server };
   }
-  args.push("about:blank");
-  const proc = spawnChild(executablePath, args, {
-    stdio: ["ignore", "ignore", "pipe"],
-    windowsHide: true,
-  });
-  // Chromium's stderr is drained and discarded: Playwright's launch
-  // path kept it out of the sidecar's stderr too (only the sidecar's
-  // own log lines belong there).
-  if (proc.stderr) proc.stderr.on("data", () => {});
-  const fail = (detail) => {
-    try {
-      proc.kill("SIGKILL");
-    } catch {}
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {}
-    return new RpcError(
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, opts);
+  } catch (e) {
+    throw new RpcError(
       -32001,
       "CHROMIUM_NOT_FOUND",
-      `could not launch a Chromium/Chrome executable (${executablePath}): ${detail}`
+      `could not launch a Chromium/Chrome executable (${executablePath}): ${String(e).slice(0, 300)}`
     );
-  };
-  shardRootProcs.add(proc);
-  proc.once("exit", () => {
-    shardRootProcs.delete(proc);
-  });
-  let exited = false;
-  proc.once("exit", () => {
-    exited = true;
-  });
-  proc.on("error", () => {
-    exited = true;
-  });
-  let port = 0;
-  const portDeadline = Date.now() + 20_000;
-  while (!port && Date.now() < portDeadline) {
-    if (exited) throw fail("the process exited before opening its DevTools port");
-    try {
-      const content = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8");
-      port = Number(content.split("\n")[0]) || 0;
-    } catch {
-      await sleepMs(100);
-    }
-  }
-  if (!port) throw fail("timed out waiting for DevToolsActivePort");
-  let browser;
-  try {
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 20_000 });
-  } catch (e) {
-    throw fail(`CDP attach failed: ${String(e).slice(0, 300)}`);
   }
   const shard = {
-    browser,
-    botIds: new Set(),
-    pid: proc.pid || null,
-    proc,
+    botId,
+    browser: context.browser(),
+    context,
+    botIds: new Set([botId]),
+    pid: null,
     userDataDir,
     startedAt: Date.now(),
     rssMb: null,
   };
   shards.push(shard);
-  return shard;
+  discoverBotPid(shard);
+  return { context, shard, profileExisted };
 }
 
-async function pickShard() {
-  for (const s of [...shards]) {
-    if (!s.browser.isConnected() || (s.proc && s.proc.exitCode !== null)) {
-      await destroyShard(s);
-    }
-  }
-  for (const s of shards) {
-    if (s.botIds.size < MAX_CONTEXTS_PER_SHARD) return s;
-  }
-  return launchShard();
-}
-
-// Full teardown of one shard: detach/close the browser, kill the
-// process tree if it lingers (a CDP browser.close() only
-// disconnects), and drop the scratch profile dir.
+// Full teardown of one bot process: close the persistent context
+// (which closes its Chromium), kill the process tree if it lingers,
+// and drop the shard record. The user-data-dir is the bot's PROFILE
+// — it is never deleted here; only `purge` removes it.
 async function destroyShard(shard) {
   const i = shards.indexOf(shard);
   if (i !== -1) shards.splice(i, 1);
-  try {
-    await withDeadline(shard.browser.close(), OP_TIMEOUT_MS, "browser.close()", "OP_TIMEOUT");
-  } catch {}
+  if (shard.context) {
+    try {
+      await withDeadline(shard.context.close(), OP_TIMEOUT_MS, "context.close()", "OP_TIMEOUT");
+    } catch {}
+  }
   if (shard.pid && processAlive(shard.pid)) {
     await killProcessTree(shard.pid);
   }
-  if (shard.userDataDir) {
-    try {
-      await fs.promises.rm(shard.userDataDir, {
-        recursive: true,
-        force: true,
-        maxRetries: 3,
-        retryDelay: 200,
-      });
-    } catch {}
-  }
+  if (shard.pid) liveBrowserPids.delete(shard.pid);
 }
 
 async function maybeCloseShard(shard) {
-  if (shard.botIds.size > 0) return;
+  if (!shard || shard.botIds.size > 0) return;
   await destroyShard(shard);
 }
 
@@ -1148,11 +1211,15 @@ function lruVictim(exceptBotId, { hotOnly = false } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Persistence: storageState covers cookies + localStorage (most
-// sites' login state). IndexedDB / service workers are NOT captured —
-// that is the documented v1 limit, not a bug. Saves are best-effort:
-// a failed save must never fail the call that triggered it.
+// Derived snapshot: the bot's real state lives in its persistent
+// profile (user-data-dir) and needs no saving at all. What
+// saveBotState still writes is the DERIVED storage-state.json
+// snapshot (cookies + localStorage), for the two consumers named in
+// the header: session-cookie restore at launch, and boom-core's
+// disk-truth awareness reader. Saves are best-effort: a failed save
+// must never fail the call that triggered it.
 // ---------------------------------------------------------------------------
+
 async function saveBotState(botId) {
   const b = bots.get(botId);
   if (!b || !b.context) return;
@@ -2510,10 +2577,9 @@ async function coolToCold(botId) {
   const shard = b.shard;
   bots.delete(botId);
   shard.botIds.delete(botId);
-  try {
-    await withDeadline(b.context.close(), OP_TIMEOUT_MS, "context.close()", "OP_TIMEOUT");
-  } catch {}
-  await maybeCloseShard(shard);
+  // destroyShard closes the persistent context (its Chromium exits)
+  // and kills the tree if it lingers; the profile dir stays on disk.
+  await destroyShard(shard);
 }
 
 async function ensureBot(botId) {
@@ -2526,45 +2592,20 @@ async function ensureBot(botId) {
     if (!victim) break;
     await coolToCold(victim);
   }
-  const shard = await pickShard();
   const proxyOpt = await getProxyOption();
-  // Cert validation stays ON by default; it is relaxed only when a
-  // proxy is in play (the sandbox egress proxy TLS-intercepts with a
-  // private CA — the documented environment pattern) or the operator
-  // explicitly opted in via BOOM_BROWSER_IGNORE_HTTPS_ERRORS=1.
-  const ignoreHTTPSErrors =
-    process.env.BOOM_BROWSER_IGNORE_HTTPS_ERRORS === "1" || Boolean(proxyOpt && proxyOpt.server);
-  const opts = {
-    ignoreHTTPSErrors,
-    viewport: { width: 1280, height: 900 },
-    locale: "en-US",
-  };
-  const sf = stateFile(botId);
-  const hasState = fs.existsSync(sf);
-  if (hasState) opts.storageState = sf;
-  let context;
-  try {
-    context = await shard.browser.newContext(opts);
-  } catch (e) {
-    if (!hasState) throw internal(`could not create browser context: ${String(e).slice(0, 300)}`);
-    // A corrupt saved state must not brick the bot forever: retry
-    // with a clean context (the bot will have to log in again).
-    console.error(`browser: saved state for bot "${botId}" failed to load (${String(e).slice(0, 200)}); starting clean`);
-    delete opts.storageState;
-    context = await shard.browser.newContext(opts);
-  }
+  const { context, shard } = await launchBotContext(botId);
   // A concurrent ensure for the same bot (e.g. an abandoned call
   // whose handler resumed after its CALL_TIMEOUT) may have registered
   // an entry while this context was being created: never overwrite
-  // it — close the duplicate context and defer to that entry.
+  // it — destroy the duplicate process and defer to that entry.
   const raced = liveBot(botId);
   if (raced) {
+    shard.botIds.delete(botId);
     try {
-      await context.close();
+      await destroyShard(shard);
     } catch {}
     return raced;
   }
-  shard.botIds.add(botId);
   // Seed the in-memory last-URL map from disk: after a sidecar
   // restart this is what lets botPageForRead reopen the page the
   // bot left (below) instead of landing on a blank page.
@@ -2576,6 +2617,7 @@ async function ensureBot(botId) {
     shard,
     context,
     page: null,
+    freshLaunch: true,
     usedAt: Date.now(),
     // SSRF guard state (A3-N28): whether this context was created
     // with a proxy (its Fetch handler skips the hostname DNS check),
@@ -2647,7 +2689,18 @@ async function ensureBotPage(botId) {
     if (!victim) break;
     await coolToWarm(victim);
   }
-  b.page = await b.context.newPage();
+  // A persistent context is born with one page already open; on the
+  // FIRST page request after a launch, adopt that initial page
+  // instead of opening a second one. Later page requests create a
+  // fresh page (any other live page in the context is a popup the
+  // site opened, not the bot's tracked page).
+  if (b.freshLaunch) {
+    b.freshLaunch = false;
+    b.page = b.context.pages().find((p) => !p.isClosed()) || null;
+  }
+  if (!b.page) {
+    b.page = await b.context.newPage();
+  }
   // Downloads belong to the page: intercept every one for this bot
   // (policy check + save + record). The handler is fire-and-forget —
   // a download problem must never break the pool or the request that
@@ -2685,6 +2738,10 @@ function botHasHistory(botId) {
     bots.has(botId) ||
     lastUrls.has(botId) ||
     fs.existsSync(stateFile(botId)) ||
+    // A persistent profile with no derived snapshot yet (the
+    // sidecar was hard-killed before the first save landed) is
+    // still this bot's history — its logins live in the profile.
+    fs.existsSync(persistentProfileDir(botId)) ||
     persistedLastUrl(botId) !== null
   );
 }
@@ -2741,7 +2798,15 @@ function scanColdBots() {
   const seen = new Set();
   const checkDir = (baseDir, d) => {
     const dir = path.join(baseDir, d, "browser");
-    if (!fs.existsSync(path.join(dir, "storage-state.json"))) return;
+    // A bot is cold-with-a-profile when either artifact exists: the
+    // persistent profile dir (the real state) or the derived
+    // snapshot (covers pre-migration profiles not yet relaunched).
+    if (
+      !fs.existsSync(path.join(dir, "storage-state.json")) &&
+      !fs.existsSync(path.join(dir, "profile"))
+    ) {
+      return;
+    }
     let id = d;
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
@@ -2775,8 +2840,10 @@ function scanColdBots() {
 // Per-cold-bot detail for status: the persisted last URL (from
 // profile.json, same record persistedLastUrl reads — http(s) only)
 // and when the saved session was last written (storage-state.json
-// mtime; null when it cannot be stat'ed). Pure disk reads; a bot
-// whose profile.json is missing/malformed simply has no last_url.
+// mtime, falling back to the persistent profile dir's mtime when no
+// snapshot exists yet; null when neither can be stat'ed). Pure disk
+// reads; a bot whose profile.json is missing/malformed simply has
+// no last_url.
 function coldBotDetails() {
   return scanColdBots().map(({ bot_id, dir }) => {
     let last_url = null;
@@ -2795,7 +2862,11 @@ function coldBotDetails() {
     let last_active_ms = null;
     try {
       last_active_ms = fs.statSync(path.join(dir, "storage-state.json")).mtimeMs;
-    } catch {}
+    } catch {
+      try {
+        last_active_ms = fs.statSync(path.join(dir, "profile")).mtimeMs;
+      } catch {}
+    }
     return { bot_id, last_url, last_active_ms };
   });
 }
@@ -2819,6 +2890,8 @@ async function recycleShard(shard, reason) {
   // Every bot on the shard is cooled to disk first (same state save
   // as cooling), so each reopens lazily on its next use with profile
   // + last URL intact: a recycle is invisible except a page reload.
+  // (A shard now serves exactly one bot, but the loop keeps the
+  // historical shape.)
   for (const botId of [...shard.botIds]) {
     const b = bots.get(botId);
     if (!b) {
@@ -2832,9 +2905,6 @@ async function recycleShard(shard, reason) {
         if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
       }
       await saveBotState(botId);
-      try {
-        await withDeadline(b.context.close(), OP_TIMEOUT_MS, "context.close()", "OP_TIMEOUT");
-      } catch {}
     } catch {}
     const timer = saveTimers.get(botId);
     if (timer) {
@@ -2865,6 +2935,15 @@ async function runWatchdog() {
   let poolRss = 0;
   let measured = false;
   const infos = shards.map((s) => {
+    if (!s.pid) {
+      // The post-launch discovery may have missed (slow process
+      // table under load); retry here so measurement can begin.
+      const pid = findProfileRootPid(table, s.userDataDir);
+      if (pid) {
+        s.pid = pid;
+        liveBrowserPids.add(pid);
+      }
+    }
     s.rssMb = s.pid ? subtreeRssMb(table, s.pid) : null;
     if (s.rssMb != null) {
       poolRss += s.rssMb;
@@ -3759,83 +3838,36 @@ function handleLine(line) {
   });
 }
 
-function claimPoolScratchDir() {
-  const base = path.join(boomHome(), "browser-pool");
-  fs.mkdirSync(base, { recursive: true });
-  const lockPath = path.join(base, ".owner.json");
-  const readOwner = () => {
-    try {
-      return JSON.parse(fs.readFileSync(lockPath, "utf8"));
-    } catch {
-      return null;
-    }
-  };
-  // Claim the owner lock atomically ('wx' = create-or-fail): two
-  // sidecars starting in the same instant cannot both believe they
-  // own the pool scratch, and the previous incarnation's contents
-  // are only wiped AFTER the claim is won (audit A3-N51).
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let claimed = false;
-    try {
-      fs.writeFileSync(
-        lockPath,
-        JSON.stringify({ pid: process.pid, started_ms: Date.now() }),
-        { flag: "wx" }
-      );
-      claimed = true;
-    } catch {}
-    if (claimed) {
-      // We own the base dir: clear the previous (dead) incarnation's
-      // shard dirs, keeping the lock itself.
-      let names = [];
+// Legacy pool scratch cleanup: pre-persistent-context sidecars ran
+// their shard processes out of scratch user-data-dirs under
+// $BOOM_HOME/browser-pool*/ (claimed per incarnation). Those dirs
+// hold no bot state (identity always lived in the per-bot profiles),
+// so a leftover from an older sidecar version is removed on sight.
+// The per-bot profiles themselves are never touched here.
+try {
+  const home = boomHome();
+  for (const name of fs.readdirSync(home)) {
+    if (name === "browser-pool" || name.startsWith("browser-pool-")) {
       try {
-        names = fs.readdirSync(base);
+        fs.rmSync(path.join(home, name), { recursive: true, force: true });
       } catch {}
-      for (const name of names) {
-        if (name === ".owner.json") continue;
-        try {
-          fs.rmSync(path.join(base, name), { recursive: true, force: true });
-        } catch {}
-      }
-      return base;
     }
-    const owner = readOwner();
-    if (owner && owner.pid && owner.pid !== process.pid && processAlive(owner.pid)) {
-      // Another LIVE sidecar owns the pool scratch — a second
-      // instance must not delete its shards' user-data dirs from
-      // under it. Use a per-instance dir instead.
-      const mine = `${base}-${process.pid}`;
-      try { fs.rmSync(mine, { recursive: true, force: true }); } catch {}
-      fs.mkdirSync(mine, { recursive: true });
-      console.error(`browser: pool scratch ${base} is owned by live sidecar pid ${owner.pid}; using ${mine}`);
-      return mine;
-    }
-    // Stale or unreadable lock from a dead incarnation: remove it
-    // and retry the claim once.
-    try { fs.rmSync(lockPath, { force: true }); } catch {}
   }
-  // Ownership could not be established either way: fall back to a
-  // per-instance dir rather than wiping a possibly-live pool.
-  const mine = `${base}-${process.pid}`;
-  fs.mkdirSync(mine, { recursive: true });
-  return mine;
-}
-const POOL_SCRATCH_DIR = claimPoolScratchDir();
+} catch {}
 
 // Abrupt-exit insurance: the graceful paths (stdin close, SIGTERM)
-// cool every bot and destroy every shard properly. On a hard exit,
-// at least SIGKILL the shard roots — a dying browser takes its
-// process tree down with it — rather than orphaning Chromium.
+// cool every bot and destroy every bot process properly. On a hard
+// exit, at least SIGKILL the discovered Chromium roots — a dying
+// browser takes its process tree down with it — rather than
+// orphaning Chromium. (Roots are discovered asynchronously after
+// each launch; a root not yet discovered when the process dies is
+// the accepted residual — Chromium also exits when its Playwright
+// pipe closes.)
 process.on("exit", () => {
-  // The root registry, not `shards`: shards still launching or with
-  // a teardown in flight are not (or no longer) in `shards`, but
-  // their Chromium roots must never be orphaned.
-  for (const proc of shardRootProcs) {
-    if (proc.pid) {
-      try {
-        process.kill(proc.pid, "SIGKILL");
-      } catch {}
-    }
+  for (const pid of liveBrowserPids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
   }
 });
 
@@ -3852,15 +3884,13 @@ async function shutdown() {
   // NOT via enqueue: a wedged queued call must not be able to block
   // exit. closeAll is best-effort inside a hard deadline…
   await Promise.race([(async () => { try { await closeAll(); } catch {} })(), sleepMs(SHUTDOWN_TIMEOUT_MS)]);
-  // …then no Chromium root survives, wedged or not. The root
-  // registry is authoritative here: a shard whose destroyShard is
-  // still in flight has already left `shards`, and a still-
-  // launching shard was never in it.
-  for (const proc of shardRootProcs) {
-    if (proc.pid) { try { process.kill(proc.pid, "SIGKILL"); } catch {} }
+  // …then no Chromium root survives, wedged or not. The PID
+  // registry is authoritative here: a bot whose destroyShard is
+  // still in flight has already left `shards`, but its discovered
+  // root PID is still registered until its teardown completes.
+  for (const pid of liveBrowserPids) {
+    try { process.kill(pid, "SIGKILL"); } catch {}
   }
-  // Our scratch claim ends with us (the next owner wipes anyway).
-  try { fs.rmSync(POOL_SCRATCH_DIR, { recursive: true, force: true }); } catch {}
   process.exit(0);
 }
 rl.on("close", () => { void shutdown(); });
