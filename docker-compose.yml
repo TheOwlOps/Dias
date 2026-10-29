@@ -1,0 +1,72 @@
+# Boom — optional Docker mode (Option A). Native desktop stays the
+# default; this stack is for running boom-core-server + the browser
+# sidecar as one always-on unit. Guide: docs/docker-deploy.md.
+#
+#   podman compose up -d --build      # or: docker compose up -d --build
+#
+# Networking, stated plainly:
+#   * OUTBOUND (bots browsing): the service uses the engine's default
+#     bridge network — normal NAT egress with DNS. Bots browse the
+#     public internet from inside the container, exactly as natively.
+#     There is deliberately NO `internal: true` network and no
+#     `network_mode: none` anywhere in this file.
+#   * INBOUND (the API): published on the host's loopback only (below).
+#     That restricts who can reach the API; it has nothing to do with
+#     the bots' outbound browsing.
+services:
+  boom:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: boom:local
+    container_name: boom
+    restart: unless-stopped
+    ports:
+      # Host loopback 18080 -> container relay 18082 -> core 127.0.0.1:18080.
+      # (The core binds loopback inside the container by design; the
+      # image's entrypoint relays the container interface to it — see
+      # docker-entrypoint.sh.)
+      # To expose the API on your LAN/VPS deliberately, change this to
+      # "18080:18082" — and understand that anyone who can reach the
+      # port still needs the API token in /data/.api_token, but the
+      # port itself becomes network-visible. Loopback is the safe default.
+      - "127.0.0.1:18080:18082"
+    volumes:
+      # ALL of Boom's state lives here: settings, bots, and each bot's
+      # browser profile (its "computer"). Backing up this volume backs
+      # up everything; it survives image rebuilds and container recreation.
+      - boom-home:/data
+    # Optional operator overrides (provider keys are NOT read from env —
+    # they live in Boom's own settings storage inside the volume; .env is
+    # only for things like BOOM_API_PORT or a proxy). Copy .env.example
+    # to .env if you need it; the file is gitignored.
+    # NOTE: `required: false` is Docker Compose v2 / `podman compose`
+    # syntax. The Python `podman-compose` does not know that key — with
+    # podman-compose, either create the .env file or delete this block.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BOOM_HOME: /data
+      BOOM_API_PORT: "18080"
+    # Chromium crashes with the default 64MB /dev/shm; 1GB is the figure
+    # every Chromium-in-container deployment ends up at. (The sidecar
+    # also passes --disable-dev-shm-usage; this is belt and braces.)
+    shm_size: "1gb"
+    # On stop, the sidecar needs time to flush every bot's browser state
+    # to the volume (its own shutdown deadline is 5s per the sidecar
+    # code; core + Chromium teardown rides on top). 30s is comfortable.
+    stop_grace_period: 30s
+    # Declared here AND in the Dockerfile on purpose: Podman ignores an
+    # OCI image's HEALTHCHECK in some paths (the OpenBot lesson), so the
+    # compose declaration is the one that counts there. /api/health is
+    # auth-exempt and answers {"status":"ok",...} once the core serves.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18080/api/health').then(r=>r.json()).then(j=>process.exit(j.status==='ok'?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 40s
+
+volumes:
+  boom-home:
