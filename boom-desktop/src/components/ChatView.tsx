@@ -1349,8 +1349,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             // remote-busy mode and the revalidator polls the turn to
             // completion, rendering its reply in place.
             setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
-            setRemoteBusyBoth(true);
-            void revalidatorRef.current?.checkNow();
+            // Bug A2: hand the busy state to the revalidator, which
+            // OWNS the flag — setting the view flag directly here left
+            // it stuck when the revalidator itself never transitioned
+            // (429 landing just as the running turn ended).
+            if (revalidatorRef.current) {
+              void revalidatorRef.current.noteExternalBusy();
+            } else {
+              setRemoteBusyBoth(true);
+            }
           } else if (isProviderNotConfiguredError(err)) {
             // The backend is up but no AI provider key is configured (HTTP 503
             // "agent brain not configured"). Show the gentle inline prompt
