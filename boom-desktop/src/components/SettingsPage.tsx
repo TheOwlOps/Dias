@@ -570,7 +570,16 @@ export default function SettingsPage({ section: controlledSection }: { section?:
 
       {/* Section content — right */}
       <div className="min-w-0 flex-1 overflow-y-auto bg-[var(--bg)]">
-        <div className="mx-auto max-w-2xl space-y-4 p-6">
+        {/* Providers gets the wide exception (same rationale as
+            PluginsPage in SettingsModal): the max-w-2xl cap starves
+            the master–detail provider console of width. */}
+        <div
+          className={
+            section === "providers"
+              ? "mx-auto w-full space-y-4 p-6"
+              : "mx-auto max-w-2xl space-y-4 p-6"
+          }
+        >
           {section === "providers" && <ProviderSettings />}
 
           {section === "browserLogins" && <BrowserLoginsSettings />}

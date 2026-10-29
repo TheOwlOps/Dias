@@ -1,526 +1,270 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Check,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  Plug,
-  Save,
-  Search,
-  Settings2,
-  XCircle,
-} from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { ChevronLeft, Loader2, Search, Settings2 } from "lucide-react";
+import { API_BASE, getOllamaStatus } from "../lib/api";
 import { useLanguage } from "../lib/language";
-import { useSavedTick } from "../lib/useSavedTick";
 import ProviderLogo from "./ProviderLogo";
-import { OAuthConnect } from "./OAuthConnect";
+import {
+  MethodActionBar,
+  MethodSections,
+  useMethodActions,
+} from "./ProviderMethodForm";
+import {
+  buildVendors,
+  defaultMethodId,
+  initialRow,
+  isDirty,
+  isOAuthId,
+  methodBadgeKind,
+  methodSegmentLabelKey,
+  vendorBadgeKind,
+  vendorCaption,
+  vendorConfigured,
+  vendorIsActive,
+  VENDOR_OF_METHOD,
+  type BadgeKind,
+  type ProviderMeta,
+  type ProvidersResponse,
+  type RowState,
+  type VendorGroup,
+} from "./providerSettingsModel";
 
-// Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
-//   GET  /api/providers        -> { providers: ProviderMeta[], active: string | null }
-//   POST /api/providers/config -> { provider_id, api_key, model, base_url? } -> { ok: true }
-//   POST /api/providers/test   -> { provider_id } -> { ok: boolean, message: string }
+/* ------------------------------------------------------------------ */
+/* Container width (container-driven breakpoints, DESIGN §2)           */
+/* ------------------------------------------------------------------ */
 
-interface ProviderMeta {
-  id: string;
-  name: string;
-  models: string[];
-  needs_key: boolean;
-  default_base_url: string;
-  show_base_url: boolean;
-  allow_custom_model: boolean;
-  has_key: boolean;
-  /** Last 4 chars of saved key (e.g. "••••abcd") — proves real key stored. */
-  key_hint: string | null;
-  /** Stored reasoning effort ("low"/"medium"/"high") or null = provider default. */
-  effort: string | null;
-  /** Saved model id (not secret) — shown in the form so it doesn't look empty. */
-  saved_model: string | null;
-  /** Saved base URL (not secret). */
-  saved_base_url: string | null;
-  /** "live" when `models` came from the provider itself (plan-scoped),
-   *  "static" for the built-in fallback list. */
-  models_source?: string;
+type LayoutMode = "wide" | "compact" | "drill";
+
+function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>) {
+  const [width, setWidth] = useState(1024);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => setWidth(el.clientWidth || 1024);
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [ref]);
+  return width;
 }
 
-interface ProvidersResponse {
-  providers: ProviderMeta[];
-  active: string | null;
+function layoutMode(width: number): LayoutMode {
+  if (width >= 900) return "wide";
+  if (width >= 560) return "compact";
+  return "drill";
 }
 
-// NOTE (security): provider settings are intentionally NOT persisted in
-// localStorage. An API key in localStorage is readable by any JavaScript
-// running in the webview (XSS, a compromised dependency, devtools). Form
-// drafts live only in React state (this page's memory); the backend is the
-// sole persistence layer (~/.boom/providers.json, mode 0600) and the API
-// only ever reports `has_key`, never the key itself.
+/* ------------------------------------------------------------------ */
+/* Status badge — one vocabulary everywhere (DESIGN §5)                */
+/* ------------------------------------------------------------------ */
 
-type ConnState = "idle" | "testing" | "ok" | "fail";
+const BADGE_DOT: Record<BadgeKind, string> = {
+  connected: "bg-[var(--success)]",
+  keySaved: "bg-[var(--success)]",
+  configured: "bg-[var(--warning)]",
+  notConfigured: "bg-[var(--border)]",
+};
 
-interface RowState {
-  apiKey: string;
-  model: string;
-  baseUrl: string;
-  /** "default" | "low" | "medium" | "high" */
-  effort: string;
-  showKey: boolean;
-  conn: ConnState;
-  connMessage: string | null;
-  saving: boolean;
-  error: string | null;
-}
-
-function initialRow(meta: ProviderMeta): RowState {
-  return {
-    // The key field always starts empty: the backend never returns the
-    // stored key (only `has_key`), and sending "" keeps the stored key
-    // (backend sentinel "keep existing").
-    apiKey: "",
-    // Show the saved model/base_url so the form doesn't look empty after
-    // an update. Empty string = "keep existing" sentinel on save.
-    model: meta.saved_model ?? meta.models[0] ?? "",
-    baseUrl: meta.saved_base_url ?? meta.default_base_url,
-    effort: meta.effort ?? "default",
-    showKey: false,
-    conn: "idle",
-    connMessage: null,
-    saving: false,
-    error: null,
-  };
-}
-
-/** A row is "dirty" when its editable values differ from the last
- *  loaded/saved snapshot (a freshly typed API key always counts). */
-function isDirty(row: RowState, initial: RowState | undefined): boolean {
-  if (!initial) return false;
-  return (
-    row.apiKey !== "" ||
-    row.model !== initial.model ||
-    row.baseUrl !== initial.baseUrl ||
-    row.effort !== initial.effort
-  );
-}
-
-const OAUTH_IDS = new Set([
-  "antigravity",
-  "claude-oauth",
-  "codex-oauth",
-  "gemini-oauth",
-]);
-
-const inputCls =
-  "h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none";
-const labelCls = "mb-1.5 block text-xs font-medium text-[var(--text)]";
-const hintCls = "mt-1.5 text-[11px] leading-relaxed text-[var(--muted)]";
-const sectionTitleCls =
-  "text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]";
-
-function StatusPill({ state, message }: { state: ConnState; message: string | null }) {
+function StatusBadge({ kind }: { kind: BadgeKind }) {
   const { t } = useLanguage();
-  if (state === "idle") return null;
-  if (state === "testing") {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-xs text-[var(--text)]">
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        {t("providers.testing")}
-      </span>
-    );
-  }
-  const ok = state === "ok";
+  const label =
+    kind === "connected"
+      ? t("providers.connected")
+      : kind === "keySaved"
+        ? t("providers.keySaved")
+        : kind === "configured"
+          ? t("providers.configured")
+          : t("providers.notConfigured");
   return (
-    <span
-      title={message ?? undefined}
-      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs text-[var(--text)]"
-    >
-      {ok ? (
-        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-      ) : (
-        <XCircle className="h-3.5 w-3.5 text-red-400" />
-      )}
-      {ok ? t("providers.connected") : t("providers.failed")}
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--muted)]">
+      <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${BADGE_DOT[kind]}`} />
+      {label}
     </span>
   );
 }
 
-function StatusDot({ connected, configured }: { connected: boolean; configured: boolean }) {
+function ActiveBadge() {
+  const { t } = useLanguage();
   return (
-    <span
-      aria-hidden="true"
-      className={`h-2 w-2 shrink-0 rounded-full ${
-        connected
-          ? "bg-emerald-500"
-          : configured
-            ? "bg-amber-500"
-            : "bg-[var(--border)]"
-      }`}
-    />
+    <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-px text-[10px] font-medium text-[var(--text)]">
+      {t("providers.active")}
+    </span>
   );
 }
 
-/**
- * The configuration form for ONE access method of a vendor (its API-key
- * method or its OAuth variant). Owns the save/test calls; the parent
- * owns the row state and the saved-snapshot bookkeeping.
- */
-function MethodForm({
-  meta,
+/* ------------------------------------------------------------------ */
+/* Detail pane for one vendor (header + segments + sections + bar)     */
+/* ------------------------------------------------------------------ */
+
+function VendorDetail({
+  vendor,
+  methodMeta,
   row,
-  showHeader,
-  methodLabel,
+  activeId,
+  dirty,
+  methodDirty,
+  onSelectMethod,
   onChange,
   onSaved,
+  ollamaRunning,
+  oauthConnected,
+  oauthExpiresAt,
+  showBack,
+  onBack,
 }: {
-  meta: ProviderMeta;
+  vendor: VendorGroup;
+  methodMeta: ProviderMeta;
   row: RowState;
-  /** Render the method sub-header (logo + name + method tag). Used
-   *  when a vendor has two methods; a single-method vendor's detail
-   *  header already says whose form this is. */
-  showHeader: boolean;
-  methodLabel: string;
-  onChange: (patch: Partial<RowState>) => void;
+  activeId: string | null;
+  dirty: boolean;
+  methodDirty: (meta: ProviderMeta) => boolean;
+  onSelectMethod: (id: string) => void;
+  onChange: (id: string, patch: Partial<RowState>) => void;
   onSaved: (id: string, snapshot: RowState) => void;
+  ollamaRunning: boolean | null;
+  oauthConnected: boolean;
+  oauthExpiresAt: number | undefined;
+  showBack: boolean;
+  onBack: () => void;
 }) {
   const { t } = useLanguage();
-  /** In-place saved tick on the Save button (P3.2) — no toast for saves. */
-  const { saved, markSaved, resetSaved } = useSavedTick();
-  // Every form edit flows through `set`: any edit after a save clears
-  // the saved tick (the form is dirty again). handleSave re-arms the
-  // tick via markSaved() AFTER its own final set() call below.
-  const set = (patch: Partial<RowState>) => {
-    resetSaved();
-    onChange(patch);
-  };
-  const isOAuth = OAUTH_IDS.has(meta.id);
-
-  /** Persist the current form values; returns true when the save succeeded. */
-  async function saveConfig(): Promise<boolean> {
-    set({ saving: true, error: null });
-    try {
-      // The backend is the only persistence layer (writes
-      // ~/.boom/providers.json 0600). Nothing is cached in localStorage —
-      // an API key there would be readable by any JS in the webview.
-      // An untouched key input sends "" — the backend keeps the stored key
-      // (sentinel "keep existing").
-      const res = await fetch(`${API_BASE}/api/providers/config`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider_id: meta.id,
-          api_key: row.apiKey,
-          model: row.model,
-          base_url: meta.show_base_url ? row.baseUrl : undefined,
-          effort: row.effort,
-        }),
-      });
-      if (!res.ok) {
-        const body: unknown = await res.json().catch(() => null);
-        const msg =
-          typeof body === "object" && body !== null && "error" in body
-            ? String((body as { error: unknown }).error)
-            : `HTTP ${res.status}`;
-        throw new Error(msg);
-      }
-      return true;
-    } catch (e) {
-      set({ error: e instanceof Error ? e.message : t("providers.saveFailed") });
-      return false;
-    } finally {
-      set({ saving: false });
-    }
-  }
-
-  async function handleSave(): Promise<void> {
-    const ok = await saveConfig();
-    if (ok) {
-      set({ conn: "ok", connMessage: t("providers.savedSuccess") });
-      markSaved();
-      // Refresh the metadata (has_key / hint / saved model) and mark
-      // this snapshot as the clean baseline for dirty tracking. The
-      // typed key is dropped from state — it now lives only in the
-      // backend's 0600 store.
-      onSaved(meta.id, { ...row, apiKey: "", saving: false });
-      // Clear the success message after 3 seconds
-      setTimeout(() => {
-        set({ conn: "idle", connMessage: null });
-      }, 3000);
-    }
-  }
-
-  async function handleTest(): Promise<void> {
-    // The probe must run against the values currently in the form, not the
-    // previously saved config — save first, then test.
-    const saved = await saveConfig();
-    if (!saved) return;
-    onSaved(meta.id, { ...row, apiKey: "", saving: false });
-    set({ conn: "testing", connMessage: null, error: null });
-    try {
-      const res = await fetch(`${API_BASE}/api/providers/test`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider_id: meta.id }),
-      });
-      const body: unknown = await res.json().catch(() => null);
-      if (!res.ok) {
-        const msg =
-          typeof body === "object" && body !== null && "error" in body
-            ? String((body as { error: unknown }).error)
-            : `HTTP ${res.status}`;
-        throw new Error(msg);
-      }
-      const ok =
-        typeof body === "object" && body !== null && "ok" in body
-          ? Boolean((body as { ok: unknown }).ok)
-          : false;
-      const message =
-        typeof body === "object" && body !== null && "message" in body
-          ? String((body as { message: unknown }).message)
-          : null;
-      set({ conn: ok ? "ok" : "fail", connMessage: message });
-    } catch (e) {
-      set({
-        conn: "fail",
-        connMessage: null,
-        error: e instanceof Error ? e.message : t("providers.testFailed"),
-      });
-    }
-  }
+  const actions = useMethodActions({
+    meta: methodMeta,
+    row,
+    onChange: (patch) => onChange(methodMeta.id, patch),
+    onSaved,
+  });
+  const badge = methodBadgeKind(methodMeta);
+  const isActive = vendorIsActive(vendor, activeId);
 
   return (
-    <div>
-      {showHeader && (
-        <div className="mb-4 flex items-center gap-2.5">
-          <ProviderLogo providerId={meta.id} size={18} colored className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--text)]">
-            {meta.name}
-          </span>
-          <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">
-            {methodLabel}
-          </span>
-        </div>
+    <div className="flex h-full min-h-0 flex-col">
+      {showBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex shrink-0 items-center gap-1 border-b border-[var(--border)] px-4 py-2.5 text-left text-[13px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--text)]"
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+          {t("providers.backToList")}
+        </button>
       )}
-
-      <div className="space-y-6">
-        {(isOAuth || meta.needs_key) && (
-          <section>
-            <h5 className={`${sectionTitleCls} mb-3`}>{t("providers.authentication")}</h5>
-            {isOAuth && (
-              <OAuthConnect
-                providerId={meta.id}
-                providerName={meta.name}
-                labelCls={labelCls}
-                inputCls={inputCls}
-              />
-            )}
-            {meta.needs_key && (
-              <div className={isOAuth ? "mt-4" : undefined}>
-                <label className={labelCls} htmlFor={`${meta.id}-key`}>
-                  {t("providers.apiKey")}
-                  {meta.key_hint && (
-                    <span className="ml-2 rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-emerald-500">
-                      {meta.key_hint}
-                    </span>
-                  )}
-                </label>
-                <div className="relative">
-                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted)]" />
-                  <input
-                    id={`${meta.id}-key`}
-                    type={row.showKey ? "text" : "password"}
-                    value={row.apiKey}
-                    onChange={(e) => set({ apiKey: e.target.value, conn: "idle" })}
-                    placeholder={meta.has_key ? t("providers.savedKey") : t("providers.enterKey")}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className={`${inputCls} pl-9 pr-10`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => set({ showKey: !row.showKey })}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--muted)] hover:text-[var(--text)]"
-                    aria-label={row.showKey ? t("providers.hideKey") : t("providers.showKey")}
-                  >
-                    {row.showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                {meta.has_key && <p className={hintCls}>{t("providers.keyReplaceHint")}</p>}
-              </div>
-            )}
-          </section>
-        )}
-
-        <section>
-          <h5 className={`${sectionTitleCls} mb-3`}>{t("providers.modelSettings")}</h5>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_185px]">
-            <div>
-              <label className={labelCls} htmlFor={`${meta.id}-model`}>
-                {t("providers.model")}
-                {meta.models_source === "live" && (
-                  <span className="ml-2 whitespace-nowrap font-medium text-emerald-500">
-                    ● {t("providers.liveList")}
-                  </span>
-                )}
-              </label>
-              {meta.models.length > 0 && !meta.allow_custom_model ? (
-                <select
-                  id={`${meta.id}-model`}
-                  value={row.model}
-                  onChange={(e) => set({ model: e.target.value, conn: "idle" })}
-                  className={inputCls}
-                >
-                  {meta.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              ) : meta.models.length > 0 ? (
-                <select
-                  id={`${meta.id}-model`}
-                  value={meta.models.includes(row.model) ? row.model : "__custom"}
-                  onChange={(e) =>
-                    set({
-                      model: e.target.value === "__custom" ? "" : e.target.value,
-                      conn: "idle",
-                    })
-                  }
-                  className={inputCls}
-                >
-                  {meta.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                  <option value="__custom">{t("providers.customOption")}</option>
-                </select>
-              ) : null}
-              {meta.allow_custom_model &&
-                (meta.models.length === 0 || !meta.models.includes(row.model)) && (
-                  <input
-                    id={meta.models.length > 0 ? undefined : `${meta.id}-model`}
-                    type="text"
-                    value={row.model}
-                    onChange={(e) => set({ model: e.target.value, conn: "idle" })}
-                    placeholder={t("providers.modelPlaceholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className={`${inputCls} ${meta.models.length > 0 ? "mt-2" : ""}`}
-                  />
-                )}
-            </div>
-            <div>
-              <label className={labelCls} htmlFor={`${meta.id}-effort`}>
-                {t("providers.effort")}
-              </label>
-              <select
-                id={`${meta.id}-effort`}
-                value={row.effort}
-                onChange={(e) => set({ effort: e.target.value, conn: "idle" })}
-                className={inputCls}
-              >
-                <option value="default">{t("providers.effortDefault")}</option>
-                <option value="low">{t("providers.effortLow")}</option>
-                <option value="medium">{t("providers.effortMedium")}</option>
-                <option value="high">{t("providers.effortHigh")}</option>
-              </select>
-            </div>
+      <div className="flex shrink-0 items-center gap-3 border-b border-[var(--border)] px-5 py-3.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+          <ProviderLogo providerId={vendor.primary.id} size={19} colored />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h4 className="truncate text-sm font-semibold text-[var(--text)]">
+              {vendor.name}
+            </h4>
+            {isActive && <ActiveBadge />}
           </div>
-          <p className={hintCls}>{t("providers.effortHint")}</p>
-        </section>
-
-        {meta.show_base_url && (
-          <section>
-            <h5 className={`${sectionTitleCls} mb-3`}>{t("providers.endpoint")}</h5>
-            <label className={labelCls} htmlFor={`${meta.id}-url`}>
-              {t("providers.baseUrl")}
-            </label>
-            <input
-              id={`${meta.id}-url`}
-              type="text"
-              value={row.baseUrl}
-              onChange={(e) => set({ baseUrl: e.target.value, conn: "idle" })}
-              placeholder={meta.default_base_url || t("providers.baseUrlPlaceholder")}
-              autoComplete="off"
-              spellCheck={false}
-              className={`${inputCls} font-mono text-[13px]`}
-            />
-          </section>
-        )}
-      </div>
-
-      {/* Action bar: feedback on the left, actions on the right. */}
-      <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-[var(--border)] pt-4">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <StatusPill state={row.conn} message={row.connMessage} />
-          {row.connMessage && row.conn !== "idle" && (
-            <span className="truncate text-xs text-[var(--muted)]">{row.connMessage}</span>
-          )}
+          <p className="truncate font-mono text-[11px] text-[var(--muted)]">
+            {methodMeta.id}
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={handleTest}
-          disabled={row.conn === "testing" || row.saving}
-          title={t("providers.testButtonHint")}
-          className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 text-[13px] font-medium text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:opacity-50"
-        >
-          {row.conn === "testing" || row.saving ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Plug className="h-4 w-4" />
+        <span className="flex shrink-0 items-center gap-2">
+          <StatusBadge kind={badge} />
+          {dirty && (
+            <span className="inline-flex items-center gap-1 text-xs text-[var(--warning)]">
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />
+              {t("providers.unsavedChanges")}
+            </span>
           )}
-          {t("providers.test")}
-        </button>
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={row.saving}
-          className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--text)] px-4 text-[13px] font-medium text-[var(--bg)] transition-opacity hover:opacity-90 disabled:opacity-50"
-        >
-          {row.saving ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : saved ? (
-            <Check className="boom-tick-icon h-4 w-4" />
-          ) : (
-            <Save className="h-4 w-4" />
-          )}
-          {saved ? t("settings.saved") : t("providers.save")}
-        </button>
+        </span>
       </div>
-      {row.error && (
-        <p className="mt-3 rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-[var(--text)]">
-          {row.error}
-        </p>
+
+      {vendor.methods.length > 1 && (
+        <div className="shrink-0 border-b border-[var(--border)] px-5 py-3">
+          <span className="mb-2 block text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+            {t("providers.accessMethod")}
+          </span>
+          <div
+            role="radiogroup"
+            aria-label={t("providers.accessMethod")}
+            className="inline-flex max-w-full flex-wrap rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
+          >
+            {vendor.methods.map((m) => {
+              const selected = m.id === methodMeta.id;
+              const labelKey = methodSegmentLabelKey(m);
+              const label =
+                m.id === "antigravity"
+                  ? "Antigravity"
+                  : labelKey
+                    ? t(labelKey)
+                    : m.name;
+              const kind = methodBadgeKind(m);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => onSelectMethod(m.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    selected
+                      ? "bg-[var(--surface-2)] text-[var(--text)]"
+                      : "text-[var(--muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${BADGE_DOT[kind]}`}
+                  />
+                  {label}
+                  {methodDirty(m) && (
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warning)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        <MethodSections
+          meta={methodMeta}
+          row={row}
+          set={actions.set}
+          ollamaRunning={ollamaRunning}
+          oauthConnected={oauthConnected}
+          oauthExpiresAt={oauthExpiresAt}
+        />
+      </div>
+      <MethodActionBar row={row} dirty={dirty} actions={actions} />
     </div>
   );
 }
 
-/**
- * Vendor → its OAuth variant. The OAuth variant is NOT a separate
- * vendor: it renders as a second method form inside the vendor's
- * detail pane, so each vendor appears ONCE in the list (Anthropic +
- * Claude OAuth, OpenAI + Codex OAuth, Google + Gemini OAuth).
- * Antigravity stays its own vendor — it is a distinct product
- * surface, not a duplicate.
- */
-const OAUTH_PAIR: Record<string, string> = {
-  anthropic: "claude-oauth",
-  openai: "codex-oauth",
-  google: "gemini-oauth",
-};
-const PAIRED_OAUTH_IDS = new Set(Object.values(OAUTH_PAIR));
-const PRIMARY_OF_OAUTH: Record<string, string> = Object.fromEntries(
-  Object.entries(OAUTH_PAIR).map(([k, v]) => [v, k]),
-);
+/* ------------------------------------------------------------------ */
+/* ProviderSettings — list–detail console                              */
+/* ------------------------------------------------------------------ */
+
+type FilterKind = "all" | "configured" | "notConfigured";
 
 export function ProviderSettings() {
   const { t } = useLanguage();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const width = useContainerWidth(rootRef);
+  const mode = layoutMode(width);
+
   const [metas, setMetas] = useState<ProviderMeta[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [rows, setRows] = useState<Record<string, RowState>>({});
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
+  const [methodByVendor, setMethodByVendor] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [drillOpen, setDrillOpen] = useState(false);
   // Live model lists discovered from the provider (plan-scoped). The
   // static def list can't know what an API key vs a Plus/Max plan can
   // use — only the provider can. Fetched when a vendor is selected.
@@ -530,6 +274,14 @@ export function ProviderSettings() {
   const initialRef = useRef<Record<string, RowState>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const mounted = useRef(true);
+  // Display-only extras (DESIGN §4.1): Ollama daemon state + OAuth
+  // sign-in expiry, probed when the relevant method is selected.
+  const [ollamaRunning, setOllamaRunning] = useState<boolean | null>(null);
+  const [oauthProbe, setOauthProbe] = useState<{
+    id: string;
+    connected: boolean;
+    expiresAt: number | undefined;
+  } | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -562,6 +314,7 @@ export function ProviderSettings() {
       if (mounted.current) {
         setMetas(parsed.providers);
         setActiveId(parsed.active);
+        setLoadError(null);
         // Preserve in-progress edits: rows the user has touched keep
         // their state; untouched rows reset to the fresh snapshot.
         setRows((prev) => {
@@ -573,19 +326,21 @@ export function ProviderSettings() {
         });
         // Select the most relevant vendor by default: the active one,
         // otherwise the first with a saved key, otherwise the first.
-        setSelectedId((cur) => {
+        setSelectedVendorId((cur) => {
           if (cur) return cur;
-          const activeSel = parsed.active
-            ? (PRIMARY_OF_OAUTH[parsed.active] ?? parsed.active)
+          const vendors = buildVendors(parsed.providers);
+          const activeVendor = parsed.active
+            ? (VENDOR_OF_METHOD[parsed.active] ?? parsed.active)
             : null;
+          if (activeVendor && vendors.some((v) => v.id === activeVendor)) {
+            return activeVendor;
+          }
           const keyed = parsed.providers.find((p) => p.has_key)?.id;
-          const keyedSel = keyed ? (PRIMARY_OF_OAUTH[keyed] ?? keyed) : null;
-          return (
-            activeSel ??
-            keyedSel ??
-            parsed.providers.find((p) => !PAIRED_OAUTH_IDS.has(p.id))?.id ??
-            null
-          );
+          const keyedVendor = keyed ? (VENDOR_OF_METHOD[keyed] ?? keyed) : null;
+          if (keyedVendor && vendors.some((v) => v.id === keyedVendor)) {
+            return keyedVendor;
+          }
+          return vendors[0]?.id ?? null;
         });
       }
     } catch (e) {
@@ -600,17 +355,30 @@ export function ProviderSettings() {
     void loadProviders();
   }, [loadProviders]);
 
-  // Discover live models for the selected vendor (both its methods)
+  const vendors = metas ? buildVendors(metas) : [];
+  const selectedVendor =
+    vendors.find((v) => v.id === selectedVendorId) ?? null;
+  const selectedMethodId = selectedVendor
+    ? (() => {
+        const chosen = methodByVendor[selectedVendor.id];
+        return chosen && selectedVendor.methods.some((m) => m.id === chosen)
+          ? chosen
+          : defaultMethodId(selectedVendor, activeId);
+      })()
+    : null;
+  const selectedMethodMeta = selectedVendor
+    ? (selectedVendor.methods.find((m) => m.id === selectedMethodId) ??
+      selectedVendor.primary)
+    : null;
+
+  // Discover live models for the selected vendor (all its methods)
   // once per session per provider. Only for configured providers —
   // discovery needs the saved credential.
   useEffect(() => {
-    if (!selectedId || !metas) return;
-    const ids = [selectedId, OAUTH_PAIR[selectedId]].filter(
-      (x): x is string => Boolean(x),
-    );
-    for (const id of ids) {
-      const meta = metas.find((m) => m.id === id);
-      if (!meta?.has_key || liveTriedRef.current.has(id)) continue;
+    if (!selectedVendor || !metas) return;
+    for (const meta of selectedVendor.methods) {
+      if (!meta.has_key || liveTriedRef.current.has(meta.id)) continue;
+      const id = meta.id;
       liveTriedRef.current.add(id);
       void (async () => {
         try {
@@ -634,7 +402,55 @@ export function ProviderSettings() {
         }
       })();
     }
-  }, [selectedId, metas]);
+  }, [selectedVendor, metas]);
+
+  // Ollama daemon probe (display-only) when the Ollama method is shown.
+  useEffect(() => {
+    if (selectedMethodMeta?.id !== "ollama") return;
+    let cancelled = false;
+    setOllamaRunning(null);
+    void getOllamaStatus()
+      .then((s) => {
+        if (!cancelled) setOllamaRunning(s.running);
+      })
+      .catch(() => {
+        if (!cancelled) setOllamaRunning(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMethodMeta?.id]);
+
+  // OAuth expiry probe (display-only) when an OAuth method is shown.
+  // OAuthConnect keeps its own probe for its state machine; this one
+  // only feeds the "Sign-in expires {date}" line (DESIGN §4.1).
+  useEffect(() => {
+    const id = selectedMethodMeta?.id;
+    if (!id || !isOAuthId(id)) {
+      setOauthProbe(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/oauth/${id}/status`);
+        if (!res.ok || cancelled) return;
+        const body: unknown = await res.json();
+        if (cancelled || typeof body !== "object" || body === null) return;
+        const b = body as { connected?: unknown; expires_at?: unknown };
+        setOauthProbe({
+          id,
+          connected: Boolean(b.connected),
+          expiresAt: typeof b.expires_at === "number" ? b.expires_at : undefined,
+        });
+      } catch {
+        // Display-only: a failed probe just hides the expiry line.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMethodMeta?.id]);
 
   const updateRow = useCallback((id: string, patch: Partial<RowState>) => {
     setRows((prev) => {
@@ -653,74 +469,186 @@ export function ProviderSettings() {
     [loadProviders, updateRow],
   );
 
+  const rowDirty = useCallback(
+    (meta: ProviderMeta): boolean => {
+      const row = rows[meta.id];
+      const initial = initialRef.current[meta.id];
+      if (!row || !initial) return false;
+      return isDirty(row, initial);
+    },
+    [rows],
+  );
+
   if (loadError) {
     return (
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 text-sm text-[var(--text)]">
-        {t("providers.loadFailed")}: {loadError}
+      <div
+        ref={rootRef}
+        className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 text-sm text-[var(--text)]"
+      >
+        <p>
+          {t("providers.loadFailed")}: {loadError}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoadError(null);
+            void loadProviders();
+          }}
+          className="mt-3 inline-flex h-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 text-[13px] font-medium text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
+        >
+          {t("common.retry")}
+        </button>
       </div>
     );
   }
   if (metas === null) {
     return (
-      <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--muted)]">
+      <div
+        ref={rootRef}
+        className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--muted)]"
+      >
         <Loader2 className="h-4 w-4 animate-spin" />
         {t("providers.loading")}
       </div>
     );
   }
 
-  // Vendor order: the active vendor first, then configured ones,
-  // then the rest alphabetically — the list reads as a fleet summary,
-  // not a random registry dump.
-  const vendors = metas
-    .filter((meta) => !PAIRED_OAUTH_IDS.has(meta.id))
-    .sort((a, b) => {
-      const rank = (m: ProviderMeta) =>
-        m.id === activeId || OAUTH_PAIR[m.id] === activeId
-          ? 0
-          : m.has_key || (OAUTH_PAIR[m.id] ? metas.find((x) => x.id === OAUTH_PAIR[m.id])?.has_key : false)
-            ? 1
-            : 2;
-      const d = rank(a) - rank(b);
-      return d !== 0 ? d : a.name.localeCompare(b.name);
-    });
-  const pairOf = (id: string) => {
-    const pairId = OAUTH_PAIR[id];
-    return pairId ? metas.find((m) => m.id === pairId) : undefined;
-  };
-  const isConfigured = (meta: ProviderMeta) =>
-    meta.has_key || (pairOf(meta.id)?.has_key ?? false);
-  const isConnected = (meta: ProviderMeta) =>
-    rows[meta.id]?.conn === "ok" ||
-    (pairOf(meta.id) ? rows[pairOf(meta.id)!.id]?.conn === "ok" : false);
-  const configuredCount = vendors.filter(isConfigured).length;
+  const configuredCount = vendors.filter(vendorConfigured).length;
   const activeMeta = activeId ? metas.find((m) => m.id === activeId) : undefined;
 
   const q = query.trim().toLowerCase();
-  const visibleVendors = q
-    ? vendors.filter(
-        (m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
-      )
-    : vendors;
+  const matchesQuery = (v: VendorGroup): boolean => {
+    if (!q) return true;
+    if (v.name.toLowerCase().includes(q)) return true;
+    return v.methods.some(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        m.models.some((model) => model.toLowerCase().includes(q)) ||
+        (liveModels[m.id] ?? []).some((model) =>
+          model.toLowerCase().includes(q),
+        ),
+    );
+  };
+  const visibleVendors = vendors.filter(
+    (v) =>
+      matchesQuery(v) &&
+      (filter === "all" ||
+        (filter === "configured" ? vendorConfigured(v) : !vendorConfigured(v))),
+  );
 
-  const selectedMeta = selectedId
-    ? metas.find((m) => m.id === selectedId)
-    : undefined;
-  const selectedPair = selectedMeta ? pairOf(selectedMeta.id) : undefined;
   const withLive = (meta: ProviderMeta): ProviderMeta =>
     liveModels[meta.id]
       ? { ...meta, models: liveModels[meta.id], models_source: "live" }
       : meta;
-  const selectedDirty =
-    (selectedMeta
-      ? isDirty(rows[selectedMeta.id] ?? initialRow(selectedMeta), initialRef.current[selectedMeta.id])
-      : false) ||
-    (selectedPair
-      ? isDirty(rows[selectedPair.id] ?? initialRow(selectedPair), initialRef.current[selectedPair.id])
-      : false);
+
+  const showDetail = mode !== "drill" || drillOpen;
+
+  const listPane = (
+    <div
+      className={`flex min-h-0 flex-col border-[var(--border)] bg-[var(--surface)] ${
+        mode === "drill"
+          ? "w-full"
+          : mode === "compact"
+            ? "w-52 shrink-0 border-r"
+            : "w-60 shrink-0 border-r"
+      }`}
+    >
+      <div className="border-b border-[var(--border)] p-2.5">
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("providers.searchPlaceholder")}
+            aria-label={t("providers.searchPlaceholder")}
+            className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] pl-8 pr-2 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
+          />
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1" role="group" aria-label={t("providers.accessMethod")}>
+          {(
+            [
+              { id: "all", label: t("providers.filterAll") },
+              { id: "configured", label: t("providers.configured") },
+              { id: "notConfigured", label: t("providers.notConfigured") },
+            ] as Array<{ id: FilterKind; label: string }>
+          ).map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              aria-pressed={filter === chip.id}
+              onClick={() => setFilter(chip.id)}
+              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                filter === chip.id
+                  ? "border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]"
+                  : "border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <ul className="min-h-0 flex-1 divide-y divide-[var(--border)] overflow-y-auto">
+        {visibleVendors.map((vendor) => {
+          const selected = vendor.id === selectedVendorId;
+          const caption = vendorCaption(vendor);
+          const dirty = vendor.methods.some(rowDirty);
+          return (
+            <li key={vendor.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedVendorId(vendor.id);
+                  if (mode === "drill") setDrillOpen(true);
+                }}
+                aria-current={selected ? "true" : undefined}
+                aria-label={`${vendor.name} ${t("providers.settingsAria")}`}
+                className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors ${
+                  selected ? "bg-[var(--surface-2)]" : "hover:bg-[var(--surface-2)]"
+                }`}
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+                  <ProviderLogo providerId={vendor.primary.id} size={17} colored />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-[13px] font-medium text-[var(--text)]">
+                      {vendor.name}
+                    </span>
+                    {dirty && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warning)]"
+                      />
+                    )}
+                  </span>
+                  {mode === "wide" && (
+                    <span className="block truncate text-[11px] text-[var(--muted)]">
+                      {caption || vendor.id}
+                    </span>
+                  )}
+                </span>
+                {vendorIsActive(vendor, activeId) && <ActiveBadge />}
+                <StatusBadge kind={vendorBadgeKind(vendor)} />
+              </button>
+            </li>
+          );
+        })}
+        {visibleVendors.length === 0 && (
+          <li className="px-3 py-6 text-center text-xs text-[var(--muted)]">
+            {t("providers.noMatches")}
+          </li>
+        )}
+      </ul>
+    </div>
+  );
 
   return (
-    <div>
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       {/* Page header + fleet summary */}
       <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
         <div className="min-w-0">
@@ -746,174 +674,78 @@ export function ProviderSettings() {
         </p>
       </div>
 
-      {/* Master–detail console */}
-      <div className="flex h-[500px] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
-        {/* Vendor list */}
-        <div className="flex w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
-          <div className="border-b border-[var(--border)] p-2.5">
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("providers.searchPlaceholder")}
-                aria-label={t("providers.searchPlaceholder")}
-                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] pl-8 pr-2 text-[13px] text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:outline-none"
-              />
-            </div>
+      {/* Master–detail console: height fills the host, panes scroll
+          internally (no fixed 500px). */}
+      <div className="flex min-h-[440px] flex-1 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)]">
+        {vendors.length === 0 ? (
+          <div className="flex w-full flex-col items-center justify-center px-6 py-16 text-center">
+            <Settings2 className="h-8 w-8 text-[var(--muted)]" aria-hidden="true" />
+            <p className="mt-3 text-sm font-medium text-[var(--text)]">
+              {t("providers.emptyTitle")}
+            </p>
+            <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--muted)]">
+              {t("providers.emptyHint")}
+            </p>
           </div>
-          <ul className="min-h-0 flex-1 divide-y divide-[var(--border)] overflow-y-auto">
-            {visibleVendors.map((meta) => {
-              const selected = meta.id === selectedId;
-              const caption =
-                meta.saved_model ?? meta.models[0] ?? pairOf(meta.id)?.saved_model ?? "";
-              const dirty =
-                isDirty(rows[meta.id] ?? initialRow(meta), initialRef.current[meta.id]) ||
-                (pairOf(meta.id)
-                  ? isDirty(
-                      rows[pairOf(meta.id)!.id] ?? initialRow(pairOf(meta.id)!),
-                      initialRef.current[pairOf(meta.id)!.id],
-                    )
-                  : false);
-              return (
-                <li key={meta.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(meta.id)}
-                    aria-current={selected ? "true" : undefined}
-                    aria-label={`${meta.name} ${t("providers.settingsAria")}`}
-                    className={`flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors ${
-                      selected
-                        ? "bg-[var(--surface-2)]"
-                        : "hover:bg-[var(--surface-2)]"
-                    }`}
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg)]">
-                      <ProviderLogo providerId={meta.id} size={17} colored />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="truncate text-[13px] font-medium text-[var(--text)]">
-                          {meta.name}
-                        </span>
-                        {dirty && (
-                          <span
-                            aria-hidden="true"
-                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
-                          />
-                        )}
-                      </span>
-                      <span className="block truncate text-[11px] text-[var(--muted)]">
-                        {caption || meta.id}
-                      </span>
-                    </span>
-                    {(meta.id === activeId || pairOf(meta.id)?.id === activeId) && (
-                      <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg)] px-1.5 py-px text-[10px] font-medium text-[var(--text)]">
-                        {t("providers.active")}
-                      </span>
-                    )}
-                    <StatusDot
-                      connected={isConnected(meta)}
-                      configured={isConfigured(meta)}
-                    />
-                  </button>
-                </li>
-              );
-            })}
-            {visibleVendors.length === 0 && (
-              <li className="px-3 py-6 text-center text-xs text-[var(--muted)]">
-                {t("providers.noMatches")}
-              </li>
-            )}
-          </ul>
-        </div>
-
-        {/* Detail pane */}
-        <div className="min-w-0 flex-1">
-          {selectedMeta ? (
-            <div className="flex h-full flex-col">
-              <div className="flex items-center gap-3 border-b border-[var(--border)] px-5 py-3.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)]">
-                  <ProviderLogo providerId={selectedMeta.id} size={19} colored />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <h4 className="truncate text-sm font-semibold text-[var(--text)]">
-                      {selectedMeta.name}
-                    </h4>
-                    {(selectedMeta.id === activeId ||
-                      selectedPair?.id === activeId) && (
-                      <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-1.5 py-px text-[10px] font-medium text-[var(--text)]">
-                        {t("providers.active")}
-                      </span>
-                    )}
-                  </div>
-                  <p className="truncate font-mono text-[11px] text-[var(--muted)]">
-                    {selectedMeta.id}
+        ) : (
+          <>
+            {/* Drill-in (<560px): exactly one step renders at a time —
+                the list is the landing step, a tap opens the detail. */}
+            {mode !== "drill" || !showDetail ? listPane : null}
+            {mode !== "drill" || showDetail ? (
+            <div className="min-w-0 flex-1">
+              {selectedVendor && selectedMethodMeta ? (
+                <VendorDetail
+                  key={selectedMethodMeta.id}
+                  vendor={selectedVendor}
+                  methodMeta={withLive(selectedMethodMeta)}
+                  row={
+                    rows[selectedMethodMeta.id] ??
+                    initialRow(selectedMethodMeta)
+                  }
+                  activeId={activeId}
+                  dirty={rowDirty(selectedMethodMeta)}
+                  methodDirty={rowDirty}
+                  onSelectMethod={(id) =>
+                    setMethodByVendor((prev) => ({
+                      ...prev,
+                      [selectedVendor.id]: id,
+                    }))
+                  }
+                  onChange={updateRow}
+                  onSaved={handleSaved}
+                  ollamaRunning={
+                    selectedMethodMeta.id === "ollama" ? ollamaRunning : null
+                  }
+                  oauthConnected={
+                    oauthProbe?.id === selectedMethodMeta.id
+                      ? oauthProbe.connected
+                      : false
+                  }
+                  oauthExpiresAt={
+                    oauthProbe?.id === selectedMethodMeta.id
+                      ? oauthProbe.expiresAt
+                      : undefined
+                  }
+                  showBack={mode === "drill"}
+                  onBack={() => setDrillOpen(false)}
+                />
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center px-6 py-16 text-center">
+                  <Settings2 className="h-8 w-8 text-[var(--muted)]" aria-hidden="true" />
+                  <p className="mt-3 text-sm font-medium text-[var(--text)]">
+                    {t("providers.selectProvider")}
+                  </p>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--muted)]">
+                    {t("providers.selectProviderHint")}
                   </p>
                 </div>
-                <span className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--muted)]">
-                  <StatusDot
-                    connected={isConnected(selectedMeta)}
-                    configured={isConfigured(selectedMeta)}
-                  />
-                  {isConnected(selectedMeta)
-                    ? t("providers.connected")
-                    : isConfigured(selectedMeta)
-                      ? (selectedMeta.has_key && !OAUTH_IDS.has(selectedMeta.id)) ||
-                          (selectedPair?.has_key && !OAUTH_IDS.has(selectedPair.id))
-                        ? t("providers.keySaved")
-                        : t("providers.configured")
-                      : t("providers.notConfigured")}
-                  {selectedDirty && (
-                    <span className="ml-1 inline-flex items-center gap-1 text-amber-500">
-                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                      {t("providers.unsavedChanges")}
-                    </span>
-                  )}
-                </span>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-                <MethodForm
-                  meta={withLive(selectedMeta)}
-                  row={rows[selectedMeta.id] ?? initialRow(selectedMeta)}
-                  showHeader={Boolean(selectedPair)}
-                  methodLabel={t("providers.apiKey")}
-                  onChange={(patch) => updateRow(selectedMeta.id, patch)}
-                  onSaved={handleSaved}
-                />
-                {selectedPair && (
-                  <div className="mt-8 border-t border-[var(--border)] pt-6">
-                    <MethodForm
-                      meta={withLive(selectedPair)}
-                      row={rows[selectedPair.id] ?? initialRow(selectedPair)}
-                      showHeader
-                      methodLabel="OAuth"
-                      onChange={(patch) => updateRow(selectedPair.id, patch)}
-                      onSaved={handleSaved}
-                    />
-                  </div>
-                )}
-              </div>
+              )}
             </div>
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center px-6 py-16 text-center">
-              <Settings2 className="h-8 w-8 text-[var(--muted)]" aria-hidden="true" />
-              <p className="mt-3 text-sm font-medium text-[var(--text)]">
-                {t("providers.selectProvider")}
-              </p>
-              <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--muted)]">
-                {t("providers.selectProviderHint")}
-              </p>
-            </div>
-          )}
-        </div>
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   );
 }
-
