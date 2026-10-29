@@ -2729,6 +2729,14 @@ async function botPageForRead(botId) {
 }
 
 function coldBotIds() {
+  return scanColdBots().map((c) => c.bot_id);
+}
+
+// One disk scan of the cold (on-disk profile, not live) bots,
+// shared by coldBotIds() and the status payload's cold_details.
+// Each entry carries the bot's profile dir so detail readers do
+// not re-derive the (possibly sanitized) path.
+function scanColdBots() {
   const out = [];
   const seen = new Set();
   const checkDir = (baseDir, d) => {
@@ -2743,7 +2751,7 @@ function coldBotIds() {
       // Dedupe by real bot id: a pre-namespace-migration orphan dir
       // and its .sanitized successor describe the same bot.
       seen.add(id);
-      out.push(id);
+      out.push({ bot_id: id, dir });
     }
   };
   let dirs = [];
@@ -2762,6 +2770,34 @@ function coldBotIds() {
     for (const d of sub) checkDir(path.join(boomHome(), "bots", ".sanitized"), d);
   } catch {}
   return out;
+}
+
+// Per-cold-bot detail for status: the persisted last URL (from
+// profile.json, same record persistedLastUrl reads — http(s) only)
+// and when the saved session was last written (storage-state.json
+// mtime; null when it cannot be stat'ed). Pure disk reads; a bot
+// whose profile.json is missing/malformed simply has no last_url.
+function coldBotDetails() {
+  return scanColdBots().map(({ bot_id, dir }) => {
+    let last_url = null;
+    try {
+      const meta = JSON.parse(
+        fs.readFileSync(path.join(dir, "profile.json"), "utf8")
+      );
+      if (
+        meta &&
+        typeof meta.last_url === "string" &&
+        /^https?:\/\//i.test(meta.last_url)
+      ) {
+        last_url = meta.last_url;
+      }
+    } catch {}
+    let last_active_ms = null;
+    try {
+      last_active_ms = fs.statSync(path.join(dir, "storage-state.json")).mtimeMs;
+    } catch {}
+    return { bot_id, last_url, last_active_ms };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3586,6 +3622,10 @@ const handlers = {
     return {
       bots: live,
       cold_bots: cold,
+      // Additive per-cold-bot detail (last persisted URL + saved
+      // session mtime) so consumers can render an idle bot's
+      // computer honestly; `cold_bots` above stays a plain id list.
+      cold_details: coldBotDetails(),
       // Help/control state also exists for cold bots (it survives
       // cooling), so it is surfaced pool-wide, not only per live bot.
       help_requests: [...helpRequests].map(([bot_id, h]) => ({
