@@ -479,9 +479,12 @@ export default function ChannelAccordion({ query }: { query: string }) {
 
   const visible = useMemo(() => {
     const q = normalizeSearchText(query);
-    // Zalo Personal and Facebook Personal are synthetic rows: neither
-    // appears in the backend channel list (a separate bridge process /
-    // an MCP server, not registry channels).
+    // Zalo Personal and Facebook Personal have synthetic FALLBACK
+    // rows (their live state is probed from a separate bridge process
+    // / an MCP server, not the registry). Since BBP P6 the backend
+    // channel list ALSO returns real rows for both ids — the backend
+    // row wins, and a synthetic row is appended only when the
+    // backend omits its id (see `all` below).
     const zaloPersonal: ChannelStatus = {
       id: "zalo-personal",
       name: "zalo-personal",
@@ -506,7 +509,19 @@ export default function ChannelAccordion({ query }: { query: string }) {
       risk_acknowledged: false,
       risk_acknowledged_at: null,
     };
-    const all = [...(channels ?? []), zaloPersonal, facebookPersonal];
+    // One row per channel id, by construction: backend rows first,
+    // then any synthetic fallback whose id the backend did not
+    // return. This dedupe is generic over the synthesized ids (today
+    // zalo-personal + facebook-personal; whatsapp-personal is never
+    // synthesized here — it only ever arrives as a backend row), so
+    // a future backend row for a synthesized id cannot duplicate it
+    // or collide React keys again.
+    const backendRows = channels ?? [];
+    const backendIds = new Set(backendRows.map((c) => c.id));
+    const syntheticRows = [zaloPersonal, facebookPersonal].filter(
+      (row) => !backendIds.has(row.id),
+    );
+    const all = [...backendRows, ...syntheticRows];
     if (!q) return all;
     // Per-row match on the fields the row actually displays — its
     // pretty display name plus its id/raw name — normalized like
