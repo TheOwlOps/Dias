@@ -34,6 +34,8 @@
   "app": {
     "name": "Boom",
     "tagline": "Trợ lý AI đa kênh",
+    "activeBotUpdated": "Đã cập nhật bot đang dùng ✓",
+    "activeBotUpdateFailed": "Không đặt được bot đang dùng",
     "windowMinimize": "Thu nhỏ",
     "windowMaximize": "Phóng to",
     "windowRestore": "Khôi phục",

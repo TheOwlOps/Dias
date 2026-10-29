@@ -569,7 +569,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         /* storage unavailable — state still works in memory */
       }
     } else if (!pick) {
-      setBotError("Failed to load bots");
+      setBotError(t("chat.botsUnavailable"));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bots]);

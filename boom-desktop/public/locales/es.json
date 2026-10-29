@@ -34,6 +34,8 @@
   "app": {
     "name": "Boom",
     "tagline": "Asistente de IA multicanal",
+    "activeBotUpdated": "Bot activo actualizado ✓",
+    "activeBotUpdateFailed": "No se pudo establecer el bot activo",
     "windowMinimize": "Minimizar",
     "windowMaximize": "Maximizar",
     "windowRestore": "Restaurar",

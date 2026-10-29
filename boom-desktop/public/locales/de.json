@@ -34,6 +34,8 @@
   "app": {
     "name": "Boom",
     "tagline": "KI-Assistent für mehrere Kanäle",
+    "activeBotUpdated": "Aktiver Bot aktualisiert ✓",
+    "activeBotUpdateFailed": "Aktiver Bot konnte nicht festgelegt werden",
     "windowMinimize": "Minimieren",
     "windowMaximize": "Maximieren",
     "windowRestore": "Wiederherstellen",

@@ -105,7 +105,21 @@ function noop(): void {
 /** Shared empty set for the working-bot prop — a fresh Set() every render would defeat row memoization. */
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
+/**
+ * Root: mounts the LanguageProvider around AppContent — the content
+ * (like every other view) resolves localized strings through
+ * useLanguage, so it must live inside the provider subtree.
+ */
 export default function App() {
+  return (
+    <LanguageProvider>
+      <AppContent />
+    </LanguageProvider>
+  );
+}
+
+function AppContent() {
+  const { t } = useLanguage();
   // Global shortcuts: Cmd/Ctrl+, → settings (window CustomEvent; App
   // listens for it). The command palette owns Cmd/Ctrl+K itself.
   useKeyboardShortcuts();
@@ -282,10 +296,10 @@ export default function App() {
   const handleUseBot = async (id: string) => {
     try {
       await setActiveBot(id);
-      showToast("Active bot updated ✓", "success");
+      showToast(t("app.activeBotUpdated"), "success");
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : "Failed to set active bot",
+        err instanceof Error ? err.message : t("app.activeBotUpdateFailed"),
         "error",
       );
     }
@@ -477,7 +491,6 @@ export default function App() {
   );
 
   return (
-    <LanguageProvider>
     <WelcomeGate>
     <a href="#boom-main" className="skip-link">
       Skip to content
@@ -638,15 +651,14 @@ export default function App() {
       />
     </div>
     </WelcomeGate>
-    </LanguageProvider>
   );
 }
 
 /**
  * Builds the command registry and renders the palette. Lives inside
- * the LanguageProvider subtree (App itself renders the provider, so
- * App cannot call useLanguage) — this host is the one place where the
- * localized `t` meets buildCommands(ctx) with App's real state.
+ * the LanguageProvider subtree (mounted by the App wrapper above) —
+ * this host is the one place where the localized `t` meets
+ * buildCommands(ctx) with App's real state.
  */
 function CommandPaletteHost(props: {
   bots: Bot[];
