@@ -142,3 +142,41 @@ describe("configFromStatus — Facebook-Personal register() rebuild path", () =>
     expect(cfg.disabled_tools).toEqual(["danger_tool"]);
   });
 });
+
+describe("configFromStatus — C5: a stdio server's url survives a toggle save", () => {
+  it("preserves url for a stdio server whose status reports one (Hunter C probe)", () => {
+    const status: McpServerStatus = {
+      name: "dual",
+      command: "npx",
+      args: ["-y", "pkg@1.0.0"],
+      transport: "stdio",
+      url: "https://example.com/mcp",
+      env_keys: [],
+      header_keys: [],
+      disabled_tools: [],
+      disabled: false,
+      running: true,
+      tool_count: 1,
+      error: null,
+      stream_connected: false,
+      tools_dirty: false,
+      recent_log: [],
+      approval_state: "approved",
+    };
+    const cfg = configFromStatus(status, []);
+    expect(cfg.url).toBe("https://example.com/mcp");
+    expect(cfg.command).toBe("npx");
+  });
+
+  it("still omits url entirely when the status carries none", () => {
+    const bare: McpServerStatus = {
+      ...STATUS,
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "demo"],
+      url: "",
+    };
+    const cfg = configFromStatus(bare, []);
+    expect("url" in cfg).toBe(false);
+  });
+});

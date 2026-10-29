@@ -45,7 +45,12 @@ export function configFromStatus(
     env: Object.fromEntries(server.env_keys.map((k) => [k, ""])),
     headers: Object.fromEntries((server.header_keys ?? []).map((k) => [k, ""])),
     disabled: server.disabled,
-    ...(server.transport === "http" ? { transport: server.transport, url: server.url } : {}),
+    ...(server.transport === "http" ? { transport: server.transport } : {}),
+    // Preserve the url whenever the status carries one, regardless of
+    // transport: a stdio server whose entry also records a url (dual-
+    // transport entries) silently lost it on every toggle save when
+    // the url was only spread for http servers (C5).
+    ...(server.url ? { url: server.url } : {}),
     disabled_tools: disabledTools,
   };
 }
