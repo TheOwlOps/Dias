@@ -103,6 +103,10 @@ pub struct McpServerConfig {
     /// they are hidden from the tool cache, rejected at call time,
     /// but still counted in the approval tools hash (the hash covers
     /// everything the server offers — see the approval lifecycle).
+    /// This list itself is NOT part of the approval CONFIG hash:
+    /// it is the user's own serving preference, so toggling a tool
+    /// takes effect as a toggle and never pauses the server (see
+    /// [`canonical_config_value`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
 }
@@ -290,9 +294,22 @@ struct LastSeen {
 }
 
 /// Canonical config JSON for hashing/diffing: every field of
-/// [`McpServerConfig`], with `env` / `headers` as key-sorted objects
-/// (BTreeMap) and `disabled_tools` sorted. Built through a struct so
-/// serialization order never depends on map iteration order.
+/// [`McpServerConfig`] that decides WHAT the server is and runs —
+/// command, args, env, disabled, transport, url, headers — with
+/// `env` / `headers` as key-sorted objects (BTreeMap). Built
+/// through a struct so serialization order never depends on map
+/// iteration order.
+///
+/// `disabled_tools` is deliberately EXCLUDED. The approval hash
+/// exists to catch the SERVER (or whoever rewrote its config)
+/// changing what would execute or what it offers — command/args/
+/// env/url/headers here, the offered tool set in the tools hash.
+/// Per-tool disables are the user's own serving preference,
+/// applied on top of the served set at read time; including them
+/// made every toggle look like a rug-pull and paused the ENTIRE
+/// server until the user found and approved a "change" they had
+/// made themselves. A toggle now takes effect as a toggle: the
+/// tool hides, its siblings keep serving, no approval pause.
 fn canonical_config_value(cfg: &McpServerConfig) -> Value {
     #[derive(Serialize)]
     struct Canon<'a> {
@@ -303,10 +320,7 @@ fn canonical_config_value(cfg: &McpServerConfig) -> Value {
         transport: Option<&'a str>,
         url: &'a str,
         headers: BTreeMap<&'a str, &'a str>,
-        disabled_tools: Vec<String>,
     }
-    let mut disabled_tools = cfg.disabled_tools.clone();
-    disabled_tools.sort();
     let canon = Canon {
         command: &cfg.command,
         args: &cfg.args,
@@ -319,7 +333,6 @@ fn canonical_config_value(cfg: &McpServerConfig) -> Value {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect(),
-        disabled_tools,
     };
     serde_json::to_value(&canon).unwrap_or(Value::Null)
 }
@@ -419,7 +432,12 @@ fn render_map_keys(map: Option<&Value>, baseline: Option<&Value>) -> String {
 /// Field-by-field diff of two canonical config values.
 fn diff_config(approved: &Value, current: &Value) -> Vec<ConfigChange> {
     let mut out = Vec::new();
-    for field in ["command", "args", "url", "transport", "disabled", "disabled_tools"] {
+    // `disabled_tools` is not diffed: it is excluded from the
+    // canonical config (a user preference, not a server change),
+    // so neither side of a current diff carries it. Legacy
+    // baselines are stripped of it at load (see
+    // `migrate_legacy_approvals`).
+    for field in ["command", "args", "url", "transport", "disabled"] {
         let from = approved.get(field);
         let to = current.get(field);
         if from != to {
@@ -1597,6 +1615,31 @@ fn approvals_path_for(config_path: &Path) -> PathBuf {
     }
 }
 
+/// Migrate approval baselines persisted by older builds, whose
+/// canonical config snapshots (and hashes) included the user's
+/// `disabled_tools` preference. Stripping that one key from the
+/// stored snapshot and recomputing the hash from what remains is
+/// deterministic and lossless for approval purposes: every other
+/// field is untouched, so a baseline that matched the executable
+/// config before migration still matches it after (a toggle-only
+/// divergence disappears), and a baseline that diverged in a REAL
+/// field (command/args/env/url/headers/transport/disabled) still
+/// diverges. Returns `true` when any record changed.
+fn migrate_legacy_approvals(map: &mut HashMap<String, ApprovalRecord>) -> bool {
+    let mut changed = false;
+    for (name, record) in map.iter_mut() {
+        let stripped = match record.canonical_config.as_object_mut() {
+            Some(obj) => obj.remove("disabled_tools").is_some(),
+            None => false,
+        };
+        if stripped {
+            record.config_hash = config_hash(name, &record.canonical_config);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Load persisted approval records (missing/corrupt → empty,
 /// never a panic: a lost baseline only means servers re-baseline
 /// as grandfathered on their next fetch).
@@ -1667,8 +1710,20 @@ impl McpManager {
             },
         };
         let approvals_path = approvals_path_for(&path);
-        let approvals = load_approvals(&approvals_path);
-        Arc::new(Self {
+        let mut approvals = load_approvals(&approvals_path);
+        // First-load migration of legacy baselines (canonical
+        // snapshots that still carry `disabled_tools`): resolve
+        // them in memory here, and persist the migrated map below
+        // so the on-disk state matches — an installed server must
+        // not land in a spurious `pending_changes` over a toggle
+        // it made under the old hashing rule.
+        let migrated = migrate_legacy_approvals(&mut approvals);
+        let migrated_snapshot = if migrated {
+            Some(approvals.clone())
+        } else {
+            None
+        };
+        let mgr = Arc::new(Self {
             config_path: path,
             approvals_path,
             config: RwLock::new(config),
@@ -1679,7 +1734,13 @@ impl McpManager {
             node_install: RwLock::new(node_runtime::NodeInstallState::default()),
             approvals: RwLock::new(approvals),
             last_seen: RwLock::new(HashMap::new()),
-        })
+        });
+        if let Some(snapshot) = &migrated_snapshot {
+            if let Err(e) = mgr.persist_approvals(snapshot) {
+                eprintln!("mcp: warning: {e}");
+            }
+        }
+        mgr
     }
 
     /// Current config (for the API).
@@ -1807,8 +1868,12 @@ impl McpManager {
     /// pre-approval install, and every brand-new server — the first
     /// successful fetch BECOMES the baseline and the server is
     /// approved, so existing setups never break on upgrade; from
-    /// then on, any config or tool-list change pauses the server
-    /// until a human approves it.
+    /// then on, any executable-config or tool-list change pauses
+    /// the server until a human approves it. (`disabled_tools` is
+    /// excluded from the config hash by design — see
+    /// [`canonical_config_value`] — so a per-tool toggle never
+    /// pauses; legacy baselines that still hash it are migrated
+    /// at load by [`migrate_legacy_approvals`].)
     async fn evaluate_approval(
         &self,
         name: &str,
@@ -4302,6 +4367,216 @@ for line in sys.stdin:
         a.disabled_tools = vec!["x".to_string(), "y".to_string()];
         b.disabled_tools = vec!["y".to_string(), "x".to_string()];
         assert_eq!(canonical_config_value(&a), canonical_config_value(&b));
+    }
+
+    /// C1 regression: a per-tool toggle is the user's own serving
+    /// preference, NOT a server change — two configs that differ
+    /// ONLY in `disabled_tools` must produce the SAME canonical
+    /// config and the SAME approval config hash, so toggling one
+    /// tool can never push the server into `pending_changes`.
+    #[test]
+    fn canonical_config_ignores_disabled_tools_toggle() {
+        let base = fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], "");
+        let mut toggled = base.clone();
+        toggled.disabled_tools = vec!["beta".to_string()];
+        assert_eq!(
+            canonical_config_value(&base),
+            canonical_config_value(&toggled),
+            "disabled_tools must not be part of the approval canonical config"
+        );
+        assert_eq!(
+            config_hash("s", &canonical_config_value(&base)),
+            config_hash("s", &canonical_config_value(&toggled)),
+            "toggling one tool must not change the approval config hash"
+        );
+        // The approval diff must not report a toggle either.
+        let diff = diff_config(
+            &canonical_config_value(&base),
+            &canonical_config_value(&toggled),
+        );
+        assert!(diff.is_empty(), "toggle produced a diff: {diff:?}");
+    }
+
+    /// C1 guard: excluding `disabled_tools` must not weaken the
+    /// approval hash for REAL config changes — command, args, env,
+    /// url and headers changes all still change the hash (and so
+    /// still pause the server until approved).
+    #[test]
+    fn canonical_config_still_distinguishes_real_config_changes() {
+        let base = fake_tools_cfg(&[("alpha", "first")], "");
+        let base_hash = config_hash("s", &canonical_config_value(&base));
+        let mut variants: Vec<(&str, McpServerConfig)> = Vec::new();
+        let mut v = base.clone();
+        v.command = "node".to_string();
+        variants.push(("command", v));
+        let mut v = base.clone();
+        v.args.push("--v2".to_string());
+        variants.push(("args", v));
+        let mut v = base.clone();
+        v.env.insert("K".to_string(), "V".to_string());
+        variants.push(("env", v));
+        let mut v = base.clone();
+        v.url = "https://example.com/mcp".to_string();
+        variants.push(("url", v));
+        let mut v = base.clone();
+        v.headers.insert("Authorization".to_string(), "Bearer x".to_string());
+        variants.push(("headers", v));
+        let mut v = base.clone();
+        v.transport = Some("http".to_string());
+        variants.push(("transport", v));
+        for (field, variant) in variants {
+            assert_ne!(
+                base_hash,
+                config_hash("s", &canonical_config_value(&variant)),
+                "changing {field} must still change the approval config hash"
+            );
+        }
+    }
+
+    /// C1 regression, end to end (the Hunter-C rig scenario at the
+    /// manager level): install a two-tool server, let it baseline
+    /// as approved, then toggle ONE tool off through the same
+    /// upsert the desktop's PUT performs. The server must stay
+    /// approved, the OTHER tool must keep serving, and the toggled
+    /// tool alone is hidden/blocked.
+    #[tokio::test]
+    async fn toggle_one_tool_does_not_pause_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], ""),
+        );
+        mgr.save_config(cfg).await.unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 2).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 2);
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+
+        // Toggle beta off: identical executable config, only the
+        // user's per-tool preference changes.
+        let mut toggled = fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], "");
+        toggled.disabled_tools = vec!["beta".to_string()];
+        mgr.upsert_server("s", toggled).await.unwrap();
+
+        // The refresh must serve alpha (exactly 1 def), never drop
+        // to zero behind an approval pause.
+        wait_for_cache(&mgr, |defs| defs.len() == 1).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 1, "alpha keeps serving");
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(
+            info.state, "approved",
+            "a per-tool toggle must not pause the server for approval"
+        );
+        assert!(info.diff.is_none());
+        assert_eq!(def_names(&mgr, "s"), vec!["mcp_s_alpha".to_string()]);
+        assert!(mgr.get_tool_def("mcp_s_alpha").is_some());
+        assert!(mgr.get_tool_def("mcp_s_beta").is_none());
+        let v = mgr.call_tool("s", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+        let err = mgr.call_tool("s", "beta", json!({})).await.unwrap_err();
+        assert!(matches!(err, McpError::Blocked(_)), "got {err:?}");
+        assert!(
+            err.to_string().contains("disabled"),
+            "beta is blocked as disabled, not as unapproved: {err}"
+        );
+        let st = mgr.statuses().await;
+        assert_eq!(st[0].approval_state, "approved");
+        assert_eq!(st[0].tool_count, 1);
+        assert_eq!(st[0].disabled_tools, vec!["beta".to_string()]);
+
+        // Toggling beta back on restores it, still with no pause.
+        mgr.upsert_server(
+            "s",
+            fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], ""),
+        )
+        .await
+        .unwrap();
+        wait_for_cache(&mgr, |defs| defs.len() == 2).await;
+        assert_eq!(mgr.refresh().await.unwrap(), 2);
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+    }
+
+    /// C1 migration: baselines persisted by older builds carry
+    /// `disabled_tools` inside the canonical config (and a hash
+    /// computed over it). Loading such a file must resolve the
+    /// baseline deterministically — strip the preference field,
+    /// recompute the hash from the remaining (executable) snapshot —
+    /// so an installed server whose ONLY divergence from its
+    /// baseline is a tool toggle is approved, not spuriously
+    /// pending; a REAL divergence still pauses.
+    #[tokio::test]
+    async fn legacy_baseline_with_disabled_tools_migrates_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        // The server as installed today: beta toggled off.
+        let mut toggled = fake_tools_cfg(&[("alpha", "first"), ("beta", "second")], "");
+        toggled.disabled_tools = vec!["beta".to_string()];
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert("s".to_string(), toggled.clone());
+        std::fs::write(&path, serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        // Fabricate the defs the server offers (full set).
+        let defs: Vec<McpToolDef> = ["alpha", "beta"]
+            .iter()
+            .map(|t| McpToolDef {
+                boom_name: boom_tool_name("s", t),
+                server: "s".to_string(),
+                tool: t.to_string(),
+                description: format!("[mcp:s] {t}"),
+                input_schema: json!({"type": "object"}),
+            })
+            .collect();
+        // The LEGACY baseline: approved when nothing was disabled,
+        // canonical config in the old shape (WITH disabled_tools),
+        // hash computed over that old shape.
+        let mut legacy_canonical = canonical_config_value(&toggled);
+        legacy_canonical["disabled_tools"] = json!([]);
+        let canonical_tools = canonical_tools_value(&defs);
+        let record = ApprovalRecord {
+            config_hash: config_hash("s", &legacy_canonical),
+            tools_hash: tools_hash(&canonical_tools),
+            canonical_config: legacy_canonical,
+            canonical_tools,
+            approved_at: 1,
+        };
+        let mut approvals = HashMap::new();
+        approvals.insert("s".to_string(), record);
+        std::fs::write(
+            dir.path().join("mcp_approvals.json"),
+            serde_json::to_string(&approvals).unwrap(),
+        )
+        .unwrap();
+
+        let mgr = McpManager::with_config_path(path);
+        // First load resolved the legacy baseline on disk too.
+        let on_disk = std::fs::read_to_string(dir.path().join("mcp_approvals.json")).unwrap();
+        assert!(
+            !on_disk.contains("disabled_tools"),
+            "migrated baseline persisted without the preference field: {on_disk}"
+        );
+        // Evaluating the toggled config against the migrated
+        // baseline: NOT paused — the toggle is a preference.
+        let paused = mgr.evaluate_approval("s", &toggled, &defs).await;
+        assert!(!paused, "toggle-only divergence must not pause");
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+        // A REAL change against the same migrated baseline still
+        // pauses.
+        let mut changed = toggled.clone();
+        changed.args.push("--v2".to_string());
+        let paused = mgr.evaluate_approval("s", &changed, &defs).await;
+        assert!(paused, "a real config change must still pause");
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "pending_changes");
+        let diff = info.diff.expect("diff while pending");
+        assert!(
+            diff.config_changes.iter().all(|c| c.field != "disabled_tools"),
+            "diff must not blame the toggle: {:?}",
+            diff.config_changes
+        );
     }
 
     /// Approval lifecycle, spec tests (1)–(3): a fresh server
