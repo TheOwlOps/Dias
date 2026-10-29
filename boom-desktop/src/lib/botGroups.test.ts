@@ -27,7 +27,8 @@ import type { BotGroup, BotRef, GroupMessage } from "./botGroups";
  *  - stringList only filters by type: duplicates and "" survive.
  *  - chief_bot_id is `typeof string ? value : null` and the key is always
  *    present in the returned object.
- *  - created_at is optString: any non-string becomes "".
+ *  - created_at goes through epochOrIsoToIso: epoch-seconds numbers
+ *    become ISO strings, ISO strings pass through, anything else "".
  */
 
 // ---------------------------------------------------------------------------
@@ -245,8 +246,13 @@ describe("lib/botGroups parseGroup non-record input and created_at", () => {
     expect(parseGroup(input).created_at).toBe("");
   });
 
-  it('maps a numeric created_at to ""', () => {
-    expect(parseGroup(baseGroup({ created_at: 123 })).created_at).toBe("");
+  it("converts a numeric (epoch-seconds) created_at to ISO", () => {
+    expect(parseGroup(baseGroup({ created_at: 123 })).created_at).toBe(
+      new Date(123 * 1000).toISOString(),
+    );
+    expect(parseGroup(baseGroup({ created_at: 1761145200 })).created_at).toBe(
+      "2025-10-22T15:00:00.000Z",
+    );
   });
 
   it('maps a null created_at to ""', () => {
@@ -575,6 +581,22 @@ describe("lib/botGroups parseGroupMessage stream fields — full meta", () => {
     expect(msg.created_at).toBe("2026-01-01T00:00:00Z");
     expect(msg.reactions).toEqual([]);
     expect(msg.thought).toBe("t");
+  });
+});
+
+describe("lib/botGroups parseGroupMessage created_at", () => {
+  it("converts a numeric (epoch-seconds) created_at to ISO", () => {
+    expect(parseGroupMessage(baseMessage({ created_at: 1761145200 })).created_at).toBe(
+      "2025-10-22T15:00:00.000Z",
+    );
+  });
+
+  it('maps a non-positive / missing created_at to "" and keeps ISO strings', () => {
+    expect(parseGroupMessage(baseMessage({ created_at: 0 })).created_at).toBe("");
+    expect(parseGroupMessage(baseMessage({ created_at: null })).created_at).toBe("");
+    expect(
+      parseGroupMessage(baseMessage({ created_at: "2026-01-01T00:00:00Z" })).created_at,
+    ).toBe("2026-01-01T00:00:00Z");
   });
 });
 

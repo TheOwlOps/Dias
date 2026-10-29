@@ -210,7 +210,7 @@ export function parseGroup(v: unknown): BotGroup {
     name: reqString(v.name, "group.name"),
     bot_ids: stringList(v.bot_ids),
     chief_bot_id: typeof v.chief_bot_id === "string" ? v.chief_bot_id : null,
-    created_at: optString(v.created_at),
+    created_at: epochOrIsoToIso(v.created_at),
     last_message: parseLastMessage(v.last_message),
   };
 }
@@ -231,7 +231,7 @@ export function parseGroupMessage(v: unknown): GroupMessage {
     bot_id: optString(v.bot_id),
     bot_name: optString(v.bot_name),
     text: reqString(v.text, "message.text"),
-    created_at: optString(v.created_at),
+    created_at: epochOrIsoToIso(v.created_at),
     reactions: Array.isArray(v.reactions) ? v.reactions.map(parseReaction) : [],
     images: Array.isArray(v.images)
       ? v.images.filter((x): x is string => typeof x === "string")
