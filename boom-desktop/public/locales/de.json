@@ -236,7 +236,19 @@
     "noMatches": "Keine Anbieter entsprechen Ihrer Suche.",
     "keyReplaceHint": "Auf diesem Gerät ist ein Schlüssel gespeichert. Neuen Schlüssel eingeben, um ihn zu ersetzen.",
     "accountOf": "{name}-Konto",
-    "signIn": "Anmelden"
+    "signIn": "Anmelden",
+    "accessMethod": "Zugriffsmethode",
+    "methodOAuth": "OAuth",
+    "antigravityNote": "Antigravity ist eine separate Google-Produktoberfläche — eigene Modelle und eigene Anmeldung, hier gruppiert, weil sie Ihr Google-Konto verwendet.",
+    "saveActivatesHint": "Beim Speichern wechselt der Chat zu diesem Anbieter.",
+    "backToList": "Alle Anbieter",
+    "filterAll": "Alle",
+    "emptyTitle": "Keine Anbieter verfügbar",
+    "emptyHint": "Das Backend hat keine Anbieterdefinitionen zurückgegeben. Starten Sie Boom neu; falls das Problem bestehen bleibt, prüfen Sie das Backend-Protokoll.",
+    "modelsStatic": "Integrierte Liste",
+    "oauthExpires": "Anmeldung läuft ab: {date}",
+    "ollamaRunning": "Ollama läuft auf diesem Gerät",
+    "ollamaNotRunning": "Ollama antwortet auf diesem Gerät nicht — Verbindungstests schlagen fehl, bis es gestartet wird"
   },
   "oauth": {
     "signInWithChatGPT": "Mit ChatGPT anmelden",

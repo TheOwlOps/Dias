@@ -236,7 +236,19 @@
     "noMatches": "検索に一致するプロバイダーはありません。",
     "keyReplaceHint": "このデバイスにキーが保存されています。新しいキーを入力すると置き換わります。",
     "accountOf": "{name} アカウント",
-    "signIn": "サインイン"
+    "signIn": "サインイン",
+    "accessMethod": "アクセス方法",
+    "methodOAuth": "OAuth",
+    "antigravityNote": "Antigravity は Google の独立した製品です。独自のモデルとサインインを持ち、Google アカウントを使うためここにまとめています。",
+    "saveActivatesHint": "保存すると、チャットはこのプロバイダーに切り替わります。",
+    "backToList": "すべてのプロバイダー",
+    "filterAll": "すべて",
+    "emptyTitle": "利用可能なプロバイダーがありません",
+    "emptyHint": "バックエンドからプロバイダー定義が返されませんでした。Boom を再起動してください。解決しない場合はバックエンドのログを確認してください。",
+    "modelsStatic": "組み込みリスト",
+    "oauthExpires": "サインインの有効期限: {date}",
+    "ollamaRunning": "Ollama はこのデバイスで実行中です",
+    "ollamaNotRunning": "Ollama がこのデバイスで応答していません — 起動するまで接続テストは失敗します"
   },
   "oauth": {
     "signInWithChatGPT": "ChatGPT でログイン",

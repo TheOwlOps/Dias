@@ -236,7 +236,19 @@
     "noMatches": "Ningún proveedor coincide con tu búsqueda.",
     "keyReplaceHint": "Hay una clave guardada en este dispositivo. Escribe una nueva para reemplazarla.",
     "accountOf": "Cuenta de {name}",
-    "signIn": "Iniciar sesión"
+    "signIn": "Iniciar sesión",
+    "accessMethod": "Método de acceso",
+    "methodOAuth": "OAuth",
+    "antigravityNote": "Antigravity es una superficie de producto de Google independiente: tiene sus propios modelos e inicio de sesión, y se agrupa aquí porque usa tu cuenta de Google.",
+    "saveActivatesHint": "Al guardar, el chat cambia a este proveedor.",
+    "backToList": "Todos los proveedores",
+    "filterAll": "Todos",
+    "emptyTitle": "No hay proveedores disponibles",
+    "emptyHint": "El backend no devolvió ninguna definición de proveedor. Reinicia Boom; si el problema persiste, revisa el registro del backend.",
+    "modelsStatic": "Lista integrada",
+    "oauthExpires": "El inicio de sesión vence el {date}",
+    "ollamaRunning": "Ollama se está ejecutando en este dispositivo",
+    "ollamaNotRunning": "Ollama no responde en este dispositivo: las pruebas de conexión fallarán hasta que se inicie"
   },
   "oauth": {
     "signInWithChatGPT": "Iniciar sesión con ChatGPT",

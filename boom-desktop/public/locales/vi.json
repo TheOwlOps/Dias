@@ -236,7 +236,19 @@
     "noMatches": "Không có nhà cung cấp nào khớp với tìm kiếm.",
     "keyReplaceHint": "Đã có key lưu trên thiết bị này. Nhập key mới để thay thế.",
     "accountOf": "Tài khoản {name}",
-    "signIn": "Đăng nhập"
+    "signIn": "Đăng nhập",
+    "accessMethod": "Phương thức truy cập",
+    "methodOAuth": "OAuth",
+    "antigravityNote": "Antigravity là một bề mặt sản phẩm riêng của Google — model và đăng nhập riêng, được xếp ở đây vì nó dùng tài khoản Google của bạn.",
+    "saveActivatesHint": "Lưu sẽ chuyển chat sang provider này.",
+    "backToList": "Tất cả provider",
+    "filterAll": "Tất cả",
+    "emptyTitle": "Không có provider nào khả dụng",
+    "emptyHint": "Backend không trả về định nghĩa provider nào. Hãy khởi động lại Boom; nếu vẫn vậy, hãy kiểm tra log của backend.",
+    "modelsStatic": "Danh sách tích hợp sẵn",
+    "oauthExpires": "Đăng nhập hết hạn vào {date}",
+    "ollamaRunning": "Ollama đang chạy trên thiết bị này",
+    "ollamaNotRunning": "Ollama không phản hồi trên thiết bị này — kiểm tra kết nối sẽ thất bại cho đến khi nó khởi động"
   },
   "oauth": {
     "signInWithChatGPT": "Đăng nhập bằng ChatGPT",

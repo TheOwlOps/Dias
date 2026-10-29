@@ -236,7 +236,19 @@
     "noMatches": "No providers match your search.",
     "keyReplaceHint": "A key is saved on this device. Enter a new key to replace it.",
     "accountOf": "{name} account",
-    "signIn": "Sign in"
+    "signIn": "Sign in",
+    "accessMethod": "Access method",
+    "methodOAuth": "OAuth",
+    "antigravityNote": "Antigravity is a separate Google product surface — its own models and sign-in, grouped here because it uses your Google account.",
+    "saveActivatesHint": "Saving switches chat to this provider.",
+    "backToList": "All providers",
+    "filterAll": "All",
+    "emptyTitle": "No providers available",
+    "emptyHint": "The backend returned no provider definitions. Restart Boom; if this persists, check the backend log.",
+    "modelsStatic": "Built-in list",
+    "oauthExpires": "Sign-in expires {date}",
+    "ollamaRunning": "Ollama is running on this device",
+    "ollamaNotRunning": "Ollama isn't responding on this device — connection tests will fail until it starts"
   },
   "oauth": {
     "signInWithChatGPT": "Sign in with ChatGPT",
