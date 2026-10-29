@@ -3391,11 +3391,21 @@ const handlers = {
     for (let i = downloadRecords.length - 1; i >= 0; i--) {
       if (downloadRecords[i].bot_id === botId) downloadRecords.splice(i, 1);
     }
+    // Truthful report: a profile counts as removed only if it
+    // existed before the attempt AND is gone after it — the old
+    // code reported the pre-delete existence, so a swallowed
+    // rmSync failure still claimed success. An rmSync failure
+    // remains non-throwing (purge stays idempotent); it just
+    // reports false when the dir is in fact still there, and a
+    // bot that never had a profile still reports false.
     let profileRemoved = false;
     try {
       const dir = profileDir(botId);
-      profileRemoved = fs.existsSync(dir);
-      fs.rmSync(dir, { recursive: true, force: true });
+      const existedBefore = fs.existsSync(dir);
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+      profileRemoved = existedBefore && !fs.existsSync(dir);
     } catch {}
     return { purged: true, bot_id: botId, was_live: wasLive, profile_removed: profileRemoved };
   },
