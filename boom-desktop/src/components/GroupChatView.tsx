@@ -33,7 +33,7 @@ import {
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { getBrowserStatus, cancelTurn, getTurnStatus, isAgentBusyError } from "../lib/api";
-import { TurnRevalidator } from "../lib/turnRevalidation";
+import { TurnRevalidator, reconcileGroupMessages } from "../lib/turnRevalidation";
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
 import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
@@ -490,12 +490,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       const detail = await apiGetGroupDetail(gid);
       if (!alive || genAtStart !== groupGenRef.current) return;
       setGroup(detail.group);
-      setMessages((prev) =>
-        prev.length === detail.messages.length &&
-        prev.every((m, i) => m.id === detail.messages[i].id && m.text === detail.messages[i].text)
-          ? prev
-          : detail.messages,
-      );
+      // Bug A7: reconcile, don't wholesale-replace — stopped/error
+      // partials and slash/system entries exist only on the client
+      // (by design) and vanished on every remote-busy refetch cycle.
+      setMessages((prev) => reconcileGroupMessages(prev, detail.messages));
     };
     const rv = new TurnRevalidator({
       fetchStatus: async () => (await getTurnStatus({ group_id: gid })).running,
@@ -890,8 +888,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       // replies in place. No error card.
       if (gen === groupGenRef.current && isAgentBusyError(err)) {
         setMessages((prev) => prev.filter((m) => m.id !== userEntry.id));
-        setRemoteBusyBoth(true);
-        void revalidatorRef.current?.checkNow();
+        // Bug A2: the revalidator OWNS the busy flag (see ChatView) —
+        // setting the view flag directly here wedged the composer
+        // busy forever when the turn ended before the status landed.
+        if (revalidatorRef.current) {
+          void revalidatorRef.current.noteExternalBusy();
+        } else {
+          setRemoteBusyBoth(true);
+        }
         return;
       }
       // A4-H2: a stale turn's failure must not stamp the new group.
@@ -1844,8 +1848,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             type="button"
             className="tc-send tc-stop"
             onClick={() => {
-              stopRequestedRef.current = true;
-              void cancelTurn({ group_id: groupId });
+              // Bug A9: mark the turn user-stopped ONLY when the
+              // server actually signalled a turn — setting the flag
+              // unconditionally mislabeled turns whose cancel landed
+              // in the startup window (cancelled: false) and stamped
+              // their partials as stopped at settle time.
+              void cancelTurn({ group_id: groupId }).then((cancelled) => {
+                if (cancelled) stopRequestedRef.current = true;
+              });
             }}
             aria-label={t("chat.stop")}
             title={t("chat.stop")}
