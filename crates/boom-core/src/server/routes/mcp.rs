@@ -289,11 +289,54 @@ fn install_gate(
     Ok(warnings.into_iter().map(|w| w.message).collect())
 }
 
+/// Prepare an install that lands on an EXISTING server of the
+/// same name (split out as a pure function so route tests can
+/// drive it without AppState machinery). A reinstall replaces the
+/// executable config wholesale — env included; that replacement
+/// is the point of reinstalling — but two things must not happen
+/// silently:
+///
+/// 1. The replacement is SURFACED: a warning naming the server is
+///    appended to `warnings` (the handler also reports
+///    `replaced: true`), so the caller can tell the user an
+///    existing server was overwritten.
+/// 2. The existing server's `disabled_tools` — the user's own
+///    per-tool preferences — are preserved across the overwrite
+///    (union with the incoming list), so an update never silently
+///    re-enables tools the user had turned off.
+///
+/// Returns `true` when an existing server was replaced. This is
+/// install-route policy ONLY: the per-server PUT keeps its exact
+/// replace semantics (a toggle must be able to shrink
+/// `disabled_tools` again).
+fn prepare_reinstall(
+    name: &str,
+    existing: Option<&McpServerConfig>,
+    cfg: &mut McpServerConfig,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let Some(prev) = existing else {
+        return false;
+    };
+    for tool in &prev.disabled_tools {
+        if !cfg.disabled_tools.contains(tool) {
+            cfg.disabled_tools.push(tool.clone());
+        }
+    }
+    warnings.push(format!(
+        "replaced existing server '{name}': its previous configuration was overwritten \
+         (settings and env now come from the new config); its disabled_tools were preserved"
+    ));
+    true
+}
+
 /// `POST /api/mcp/install` — body `{name, config}` → `{ok: true,
-/// warnings: [...]}`. Installs ONE reviewed server: hygiene is
-/// re-checked here, then the config is upserted. First-connect
-/// approval baselining is the manager's designed semantics — this
-/// route does NOT approve anything beyond it.
+/// warnings: [...], replaced: bool}` (`replaced` is additive:
+/// `true` when an existing server of that name was overwritten —
+/// see [`prepare_reinstall`]). Installs ONE reviewed server:
+/// hygiene is re-checked here, then the config is upserted.
+/// First-connect approval baselining is the manager's designed
+/// semantics — this route does NOT approve anything beyond it.
 pub async fn install_mcp_server(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
@@ -310,10 +353,18 @@ pub async fn install_mcp_server(
     let config_value = body
         .get("config")
         .ok_or_else(|| ApiError::bad_request("body must contain {config: {...}}"))?;
-    let cfg = parse_server_config(config_value)?;
-    let warnings = install_gate(&name, &cfg)?;
+    let mut cfg = parse_server_config(config_value)?;
+    let mut warnings = install_gate(&name, &cfg)?;
+    let existing = state
+        .mcp
+        .config()
+        .await
+        .mcp_servers
+        .get(&name)
+        .cloned();
+    let replaced = prepare_reinstall(&name, existing.as_ref(), &mut cfg, &mut warnings);
     state.mcp.upsert_server(&name, cfg).await.map_err(tool_error)?;
-    Ok(Json(json!({ "ok": true, "warnings": warnings })))
+    Ok(Json(json!({ "ok": true, "warnings": warnings, "replaced": replaced })))
 }
 
 /// Shape one server's tool list for `GET …/tools`, split out for
@@ -551,6 +602,71 @@ mod tests {
         .unwrap();
         let err = install_gate("s", &cfg).unwrap_err();
         assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn install_over_existing_preserves_disabled_tools_and_warns() {
+        // The Hunter-C collision scenario: 'fake' is installed with
+        // beta toggled off, then a reinstall lands on the same name
+        // with new args/env and no disabled_tools. Pre-fix this
+        // silently wiped the toggle and reported no warning.
+        let existing = parse_server_config(
+            &json!({"command": "node", "args": ["fake.js"], "env": {"OLD": "1"}, "disabled_tools": ["beta"]}),
+        )
+        .unwrap();
+        let mut cfg = parse_server_config(
+            &json!({"command": "node", "args": ["fake.js", "--v2"], "env": {"REPLACED": "1"}}),
+        )
+        .unwrap();
+        let mut warnings: Vec<String> = Vec::new();
+        let replaced = prepare_reinstall("fake", Some(&existing), &mut cfg, &mut warnings);
+        assert!(replaced, "a reinstall over an existing name is a replacement");
+        assert_eq!(
+            cfg.disabled_tools,
+            vec!["beta".to_string()],
+            "the user's per-tool toggle survives the reinstall"
+        );
+        // Env replacement by the new config is expected (that is
+        // the point of reinstalling) — and the warning says so.
+        assert!(cfg.env.contains_key("REPLACED"));
+        assert!(!cfg.env.contains_key("OLD"));
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("replaced existing server 'fake'"),
+            "the response must say a replacement happened: {}",
+            warnings[0]
+        );
+        assert!(warnings[0].contains("disabled_tools were preserved"));
+    }
+
+    #[test]
+    fn install_over_existing_unions_disabled_tools() {
+        let existing = parse_server_config(
+            &json!({"command": "node", "disabled_tools": ["beta"]}),
+        )
+        .unwrap();
+        let mut cfg = parse_server_config(
+            &json!({"command": "node", "disabled_tools": ["alpha"]}),
+        )
+        .unwrap();
+        let mut warnings: Vec<String> = Vec::new();
+        assert!(prepare_reinstall("fake", Some(&existing), &mut cfg, &mut warnings));
+        let mut got = cfg.disabled_tools.clone();
+        got.sort();
+        assert_eq!(got, vec!["alpha".to_string(), "beta".to_string()]);
+    }
+
+    #[test]
+    fn install_fresh_server_is_not_a_replacement() {
+        let mut cfg = parse_server_config(
+            &json!({"command": "node", "disabled_tools": ["alpha"]}),
+        )
+        .unwrap();
+        let mut warnings: Vec<String> = Vec::new();
+        let replaced = prepare_reinstall("new", None, &mut cfg, &mut warnings);
+        assert!(!replaced);
+        assert!(warnings.is_empty(), "no replacement, no warning: {warnings:?}");
+        assert_eq!(cfg.disabled_tools, vec!["alpha".to_string()]);
     }
 
     #[test]
