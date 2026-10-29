@@ -1609,6 +1609,32 @@ export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
       });
     }
   }
+  // Pool-wide help/control state also exists for cold bots (it
+  // survives cooling in the sidecar), but cold entries are
+  // synthesized here and would otherwise lose it: merge the
+  // top-level `help_requests` / `control_held_bots` into the cold
+  // entries below. Malformed rows are ignored individually.
+  const helpByBot = new Map<string, { reason: string; since_ms: number }>();
+  if (Array.isArray(v.help_requests)) {
+    for (const raw of v.help_requests) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      if (typeof raw.reason !== 'string') continue;
+      helpByBot.set(raw.bot_id, {
+        reason: raw.reason,
+        since_ms: typeof raw.since_ms === 'number' ? raw.since_ms : 0,
+      });
+    }
+  }
+  const heldBots = new Set<string>();
+  if (Array.isArray(v.control_held_bots)) {
+    for (const raw of v.control_held_bots) {
+      if (typeof raw === 'string') heldBots.add(raw);
+    }
+  }
+  const coldHelpControl = (botId: string) => ({
+    help: helpByBot.get(botId) ?? null,
+    ...(heldBots.has(botId) ? { control_held: true } : {}),
+  });
   const liveIds = new Set(bots.map((b) => b.bot_id));
   const detailedIds = new Set<string>();
   for (const detail of coldDetails) {
@@ -1622,14 +1648,19 @@ export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
       ...(typeof detail.last_active_ms === 'number'
         ? { last_active_ms: detail.last_active_ms }
         : {}),
-      help: null,
+      ...coldHelpControl(detail.bot_id),
     });
   }
   if (Array.isArray(v.cold_bots)) {
     for (const raw of v.cold_bots) {
       if (typeof raw !== 'string' || liveIds.has(raw) || detailedIds.has(raw)) continue;
       detailedIds.add(raw);
-      bots.push({ bot_id: raw, tier: 'cold', has_page: false, help: null });
+      bots.push({
+        bot_id: raw,
+        tier: 'cold',
+        has_page: false,
+        ...coldHelpControl(raw),
+      });
     }
   }
   return {

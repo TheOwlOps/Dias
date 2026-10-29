@@ -204,6 +204,79 @@ describe("parseBrowserStatus — cold merge + retained live fields", () => {
     expect(s.bots[0].last_url).toBe("https://a.example/");
   });
 
+  it("merges pool-wide help + held control into synthesized cold entries", () => {
+    const s = parseBrowserStatus({
+      bots: [],
+      cold_bots: ["b-cold", "b-bare"],
+      cold_details: [
+        { bot_id: "b-cold", last_url: "https://news.example/story", last_active_ms: 999 },
+      ],
+      help_requests: [
+        { bot_id: "b-cold", reason: "stuck at 2FA", since_ms: 4242 },
+        { bot_id: "b-bare", reason: "login wall", since_ms: 7 },
+        { bot_id: "b-other", reason: "not a cold bot here", since_ms: 1 },
+      ],
+      control_held_bots: ["b-cold", "b-bare"],
+    });
+    expect(s.bots).toHaveLength(2);
+    const detailed = s.bots.find((b) => b.bot_id === "b-cold");
+    expect(detailed?.help).toEqual({ reason: "stuck at 2FA", since_ms: 4242 });
+    expect(detailed?.control_held).toBe(true);
+    // Bare cold entries (from cold_bots only) get the same merge.
+    const bare = s.bots.find((b) => b.bot_id === "b-bare");
+    expect(bare?.help).toEqual({ reason: "login wall", since_ms: 7 });
+    expect(bare?.control_held).toBe(true);
+  });
+
+  it("live entries keep their own help/control (top-level does not override)", () => {
+    const s = parseBrowserStatus({
+      bots: [
+        {
+          bot_id: "b1",
+          tier: "hot",
+          has_page: true,
+          control_held: false,
+          help: null,
+        },
+      ],
+      cold_bots: ["b1"],
+      help_requests: [{ bot_id: "b1", reason: "pool-wide", since_ms: 9 }],
+      control_held_bots: ["b1"],
+    });
+    expect(s.bots).toHaveLength(1);
+    expect(s.bots[0].help).toBeNull();
+    expect(s.bots[0].control_held).toBe(false);
+  });
+
+  it("ignores malformed top-level help_requests / control_held_bots safely", () => {
+    const s = parseBrowserStatus({
+      bots: [],
+      cold_bots: ["b-cold"],
+      help_requests: "not-an-array",
+      control_held_bots: 42,
+    });
+    expect(s.bots).toEqual([
+      { bot_id: "b-cold", tier: "cold", has_page: false, help: null },
+    ]);
+
+    const s2 = parseBrowserStatus({
+      bots: [],
+      cold_bots: ["b-cold"],
+      help_requests: [
+        { reason: "no bot id" },
+        { bot_id: 42, reason: "bad id" },
+        { bot_id: "b-cold" },
+        { bot_id: "b-cold", reason: 7 },
+        null,
+      ],
+      control_held_bots: [42, null, { bot_id: "b-cold" }],
+    });
+    expect(s2.bots).toEqual([
+      { bot_id: "b-cold", tier: "cold", has_page: false, help: null },
+    ]);
+    expect(s2.bots[0].control_held).toBeUndefined();
+  });
+
   it("ignores malformed cold_details without dropping live entries", () => {
     const s = parseBrowserStatus({
       bots: [{ bot_id: "b1", tier: "hot", has_page: true, help: null }],
