@@ -155,7 +155,10 @@ fn whatsapp_personal_row(state: &AppState) -> Value {
 /// binding alone does not claim a connection). Neither Zalo nor
 /// Facebook has a risk gate, so these rows NEVER emit
 /// `risk_ack_required` (the `risk_acknowledged*` fields are carried
-/// for shape parity with the WhatsApp row only).
+/// for shape parity with the WhatsApp row only). Capabilities ride
+/// along exactly like the WhatsApp row (P7): `capabilities_value`
+/// resolves registry v2 first, the builtin table as fallback, so the
+/// desktop can render capability chips for these ids too.
 fn bridge_personal_row(
     state: &AppState,
     manifest: &super::super::channels::model::ChannelManifest,
@@ -191,6 +194,7 @@ fn bridge_personal_row(
         "auto_reply": binding.auto_reply,
         "risk_acknowledged": risk.acknowledged,
         "risk_acknowledged_at": risk.acknowledged_at,
+        "capabilities": capabilities_value(state, &manifest.id),
         "unofficial": manifest.unofficial,
         "world": "personal",
         "default_port": manifest.transport.default_port,
@@ -1848,6 +1852,49 @@ mod bridge_personal_row_tests {
             "only whatsapp-personal may be risk_ack_required: {list}"
         );
         assert_eq!(list["count"], rows.len());
+    }
+
+    #[tokio::test]
+    async fn bridge_personal_rows_carry_capabilities() {
+        // BBP P7 parity: like the whatsapp-personal row, the
+        // zalo-personal and facebook-personal rows must carry the
+        // declared capabilities object (registry v2 first, builtin
+        // §5.2 table as fallback) — without it the desktop can never
+        // render capability chips for these ids. Regression: the
+        // shared `bridge_personal_row` helper omitted the field
+        // while `whatsapp_personal_row` included it.
+        use crate::server::channels::model::builtin_capabilities;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state(dir.path());
+        let list = list_channels(State(state)).await.0;
+
+        for id in ["whatsapp-personal", "zalo-personal", "facebook-personal"] {
+            let row = row_for(&list, id);
+            let caps = &row["capabilities"];
+            assert!(
+                caps.is_object(),
+                "{id} capabilities must be an object: {row}"
+            );
+            let expected = serde_json::to_value(
+                builtin_capabilities(id).expect("builtin capability table"),
+            )
+            .expect("caps serialize");
+            assert_eq!(
+                *caps, expected,
+                "{id} capabilities must resolve to the builtin table"
+            );
+        }
+        // Spot-check distinguishing fields of the bridge tables.
+        assert_eq!(
+            row_for(&list, "zalo-personal")["capabilities"]["max_text_len"],
+            4000
+        );
+        assert_eq!(
+            row_for(&list, "whatsapp-personal")["capabilities"]["pacing"]
+                ["min_interval_ms"],
+            1200
+        );
     }
 
     #[tokio::test]
