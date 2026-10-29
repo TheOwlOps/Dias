@@ -36,6 +36,7 @@
     "tagline": "Asistente de IA multicanal",
     "activeBotUpdated": "Bot activo actualizado ✓",
     "activeBotUpdateFailed": "No se pudo establecer el bot activo",
+    "botListRefreshFailed": "No se pudo actualizar la lista de bots",
     "windowMinimize": "Minimizar",
     "windowMaximize": "Maximizar",
     "windowRestore": "Restaurar",

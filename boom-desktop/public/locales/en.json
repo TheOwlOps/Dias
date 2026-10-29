@@ -36,6 +36,7 @@
     "tagline": "Multi-channel AI assistant",
     "activeBotUpdated": "Active bot updated ✓",
     "activeBotUpdateFailed": "Failed to set active bot",
+    "botListRefreshFailed": "Failed to refresh bot list",
     "windowMinimize": "Minimize",
     "windowMaximize": "Maximize",
     "windowRestore": "Restore",

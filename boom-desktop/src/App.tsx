@@ -435,7 +435,7 @@ function AppContent() {
         })
         .catch((err: unknown) => {
           showToast(
-            err instanceof Error ? err.message : "Failed to refresh bot list",
+            err instanceof Error ? err.message : t("app.botListRefreshFailed"),
             "error",
           );
         });

@@ -36,6 +36,7 @@
     "tagline": "多渠道 AI 助手",
     "activeBotUpdated": "已更新当前机器人 ✓",
     "activeBotUpdateFailed": "无法设置当前机器人",
+    "botListRefreshFailed": "无法刷新机器人列表",
     "windowMinimize": "最小化",
     "windowMaximize": "最大化",
     "windowRestore": "还原",

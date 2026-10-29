@@ -36,6 +36,7 @@
     "tagline": "멀티 채널 AI 어시스턴트",
     "activeBotUpdated": "활성 봇이 업데이트되었습니다 ✓",
     "activeBotUpdateFailed": "활성 봇을 설정하지 못했습니다",
+    "botListRefreshFailed": "봇 목록을 새로고침하지 못했습니다",
     "windowMinimize": "최소화",
     "windowMaximize": "최대화",
     "windowRestore": "복원",

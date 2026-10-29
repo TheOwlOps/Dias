@@ -36,6 +36,7 @@
     "tagline": "KI-Assistent für mehrere Kanäle",
     "activeBotUpdated": "Aktiver Bot aktualisiert ✓",
     "activeBotUpdateFailed": "Aktiver Bot konnte nicht festgelegt werden",
+    "botListRefreshFailed": "Bot-Liste konnte nicht aktualisiert werden",
     "windowMinimize": "Minimieren",
     "windowMaximize": "Maximieren",
     "windowRestore": "Wiederherstellen",

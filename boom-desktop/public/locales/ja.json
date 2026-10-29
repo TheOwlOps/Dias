@@ -36,6 +36,7 @@
     "tagline": "マルチチャネル AI アシスタント",
     "activeBotUpdated": "アクティブなボットを更新しました ✓",
     "activeBotUpdateFailed": "アクティブなボットを設定できませんでした",
+    "botListRefreshFailed": "ボットリストを更新できませんでした",
     "windowMinimize": "最小化",
     "windowMaximize": "最大化",
     "windowRestore": "元に戻す",
