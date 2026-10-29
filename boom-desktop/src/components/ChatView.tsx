@@ -874,7 +874,13 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const send = useCallback(
     async (promptText?: string) => {
       const prompt = (promptText ?? input).trim();
-      if ((!prompt && attachments.length === 0) || sending || remoteBusyRef.current) return;
+      if ((!prompt && attachments.length === 0) || sending || remoteBusyRef.current) {
+        // Bug A8: this send will not run — an armed regenerate version
+        // chain must die with it, or it leaks into the next unrelated
+        // turn and stamps it with a phantom version pager.
+        pendingVersionsRef.current = null;
+        return;
+      }
       const sentImages = promptText ? [] : attachments;
       setError(null);
 
@@ -1408,7 +1414,11 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
    * version model; a reload shows only the latest.)
    */
   const regenerate = useCallback(() => {
-    if (sending) return;
+    // Bug A8: while a REMOTE turn owns this session, regenerating
+    // would truncate the transcript and arm a version chain for a
+    // send that then no-ops on the busy guard — the chain leaked
+    // into the next unrelated turn (phantom version pager).
+    if (sending || remoteBusyRef.current) return;
     const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
     if (lastUserIdx < 0) return;
     const prompt = messages[lastUserIdx].text;
@@ -1788,7 +1798,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         <button
                           type="button"
                           onClick={regenerate}
-                          disabled={sending}
+                          disabled={busy}
                         >
                           {t("chat.regenerate")}
                         </button>
@@ -1848,7 +1858,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         type="button"
                         className="gc-action-btn"
                         onClick={regenerate}
-                        disabled={sending}
+                        disabled={busy}
                         aria-label={t("chat.regenerateReply")}
                         title={t("chat.regenerate")}
                       >
