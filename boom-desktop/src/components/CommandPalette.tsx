@@ -44,6 +44,13 @@ export interface CommandPaletteProps {
   commands: CommandDef[];
   /** Active bot/group name shown as the footer context badge. */
   contextLabel?: string;
+  /**
+   * Called every time the palette transitions to open (C10). The
+   * host uses it to refresh the data the palette searches — App's
+   * Chats-section sessions — so created/renamed/deleted sessions are
+   * never a stale mount-time snapshot.
+   */
+  onOpen?: () => void;
 }
 
 /** Event name another worker/window can dispatch to open the palette. */
@@ -64,6 +71,7 @@ const EFFORTS = ["low", "medium", "high"] as const;
 export default function CommandPalette({
   commands,
   contextLabel,
+  onOpen,
 }: CommandPaletteProps) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
@@ -77,6 +85,10 @@ export default function CommandPalette({
   );
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  // Latest onOpen without re-running the open effect when the host
+  // re-renders with a fresh callback identity.
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
 
   const byId = useMemo(
     () => new Map(commands.map((c) => [c.id, c])),
@@ -96,6 +108,8 @@ export default function CommandPalette({
   // Open: remember the focused element + load frecency; close: restore.
   useEffect(() => {
     if (open) {
+      // C10: let the host refresh the palette's search data (sessions).
+      onOpenRef.current?.();
       const active = document.activeElement;
       restoreFocusRef.current =
         active instanceof HTMLElement ? active : null;

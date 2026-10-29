@@ -53,9 +53,11 @@ let container: HTMLDivElement;
 let root: Root;
 /** Simulates SettingsModal/Marketplace/App: closes on window Escape. */
 let underlayEsc: ReturnType<typeof vi.fn>;
+let onOpen: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   underlayEsc = vi.fn();
+  onOpen = vi.fn();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -70,7 +72,7 @@ afterEach(async () => {
 
 async function mount() {
   await act(async () => {
-    root.render(<CommandPalette commands={COMMANDS} />);
+    root.render(<CommandPalette commands={COMMANDS} onOpen={onOpen} />);
   });
 }
 
@@ -172,4 +174,18 @@ describe("CommandPalette Escape layering (C6)", () => {
   });
 });
 
-// C10 tests are added by the C10 commit's extension of this file.
+describe("CommandPalette open notification (C10)", () => {
+  it("calls onOpen every time the palette opens, not just the first", async () => {
+    await mount();
+    expect(onOpen).not.toHaveBeenCalled();
+
+    await openPalette();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    await pressEscape(); // close (root, empty query)
+    expect(palettePanel()).toBeNull();
+
+    await openPalette();
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+});

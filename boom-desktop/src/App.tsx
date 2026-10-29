@@ -306,20 +306,26 @@ export default function App() {
   }, []);
 
   // Recent sessions for the command palette (Chats section, top 5).
+  // C10: NOT a mount-time snapshot — the palette calls
+  // refreshPaletteSessions every time it opens, so sessions created,
+  // renamed or deleted since mount are reflected (and deleted ones
+  // no longer open a dead session). The request counter drops stale
+  // responses when two refreshes race.
   const [paletteSessions, setPaletteSessions] = useState<Session[]>([]);
-  useEffect(() => {
-    let cancelled = false;
+  const paletteSessionsReqRef = useRef(0);
+  const refreshPaletteSessions = useCallback(() => {
+    const req = ++paletteSessionsReqRef.current;
     listSessions()
       .then((list) => {
-        if (!cancelled) setPaletteSessions(list);
+        if (paletteSessionsReqRef.current === req) setPaletteSessions(list);
       })
       .catch(() => {
         /* palette renders without a Chats section */
       });
-    return () => {
-      cancelled = true;
-    };
   }, []);
+  useEffect(() => {
+    refreshPaletteSessions();
+  }, [refreshPaletteSessions]);
 
   // Command-registry callbacks (stable identities; the registry itself
   // is built by CommandPaletteHost inside the LanguageProvider).
@@ -628,6 +634,7 @@ export default function App() {
         onOpenSettingsSection={openSettingsSection}
         onOpenBotSettings={handleOpenBotSettings}
         onSetTheme={handleSetTheme}
+        onPaletteOpen={refreshPaletteSessions}
       />
     </div>
     </WelcomeGate>
@@ -656,6 +663,7 @@ function CommandPaletteHost(props: {
   onOpenSettingsSection: (section: SettingsSection) => void;
   onOpenBotSettings: (botId: string) => void;
   onSetTheme: (theme: "dark" | "light") => void;
+  onPaletteOpen: () => void;
 }) {
   const { t } = useLanguage();
   const commands: CommandDef[] = useMemo(
@@ -681,6 +689,10 @@ function CommandPaletteHost(props: {
     [t, props.bots, props.groups, props.sessions],
   );
   return (
-    <CommandPalette commands={commands} contextLabel={props.contextLabel} />
+    <CommandPalette
+      commands={commands}
+      contextLabel={props.contextLabel}
+      onOpen={props.onPaletteOpen}
+    />
   );
 }
