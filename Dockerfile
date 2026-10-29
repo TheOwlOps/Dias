@@ -72,7 +72,8 @@ COPY skills/ /app/skills/
 COPY tools/browser-sidecar/server.mjs tools/browser-sidecar/package.json /app/tools/browser-sidecar/
 COPY --from=sidecar-deps /sidecar/node_modules /app/tools/browser-sidecar/node_modules
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
-RUN chmod +x /app/docker-entrypoint.sh /app/boom-core-server /app/boom-mcp \
+RUN chmod 755 /app/docker-entrypoint.sh /app/boom-core-server /app/boom-mcp \
+ && chmod -R a+rX /app/skills /app/tools \
  && mkdir -p /data && chown node:node /data
 
 # BOOM_BROWSER_NO_SANDBOX=1: running as the non-root `node` user is fine
