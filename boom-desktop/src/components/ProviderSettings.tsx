@@ -632,7 +632,12 @@ export function ProviderSettings() {
                     </span>
                   )}
                 </span>
-                {vendorIsActive(vendor, activeId) && <ActiveBadge />}
+                {/* Compact rows drop the Active pill (DESIGN §2:
+                    logo + name + badge only) so the vendor name is
+                    not squeezed out by pill + badge together. */}
+                {mode !== "compact" && vendorIsActive(vendor, activeId) && (
+                  <ActiveBadge />
+                )}
                 <StatusBadge kind={vendorBadgeKind(vendor)} />
               </button>
             </li>
