@@ -113,14 +113,26 @@ pub async fn await_cancellable<T>(fut: impl Future<Output = T>) -> Option<T> {
 static REGISTRY: Mutex<Option<HashMap<String, Arc<CancelSignal>>>> = Mutex::new(None);
 
 pub(crate) fn register(key: &str) -> (Arc<CancelSignal>, bool) {
-    let mut map = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    let map = map.get_or_insert_with(HashMap::new);
-    if let Some(existing) = map.get(key) {
-        return (existing.clone(), false);
+    let (signal, created) = {
+        let mut map = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let map = map.get_or_insert_with(HashMap::new);
+        if let Some(existing) = map.get(key) {
+            (existing.clone(), false)
+        } else {
+            let signal = Arc::new(CancelSignal::new());
+            map.insert(key.to_string(), signal.clone());
+            (signal, true)
+        }
+    };
+    // Startup window (bug A9): a Stop pressed after the route took
+    // the turn lock but before this task registered is recorded as a
+    // pending cancel (see `request_cancel_pending`); the turn it was
+    // meant for starts already cancelled instead of the Stop being
+    // answered with a false "nothing was cancelled".
+    if take_pending(key) {
+        signal.cancel();
     }
-    let signal = Arc::new(CancelSignal::new());
-    map.insert(key.to_string(), signal.clone());
-    (signal, true)
+    (signal, created)
 }
 
 pub(crate) fn finish(key: &str, signal: &Arc<CancelSignal>) {
@@ -143,6 +155,39 @@ pub fn request_cancel(key: &str) -> bool {
             signal.cancel();
             true
         }
+        None => false,
+    }
+}
+
+/// Pending cancels by conversation key: a Stop recorded while the
+/// turn's lock is already held but its signal is not yet registered
+/// (the startup window — routes acquire the lock in the handler,
+/// then persist/compact, then spawn the task that registers).
+/// Consumed once by the next [`register`] for the key; entries older
+/// than [`PENDING_TTL`] are ignored so a Stop aimed at a turn that
+/// never registered cannot poison a later, unrelated turn.
+static PENDING: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+
+const PENDING_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Record a cancel for a turn that is known to exist (its lock is
+/// held) but has not registered its signal yet. The next turn to
+/// register under `key` starts cancelled. Always `true`: the cancel
+/// was accepted and will be honored by that registration.
+pub fn request_cancel_pending(key: &str) -> bool {
+    let mut map = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+    map.get_or_insert_with(HashMap::new)
+        .insert(key.to_string(), std::time::Instant::now());
+    true
+}
+
+/// Take (remove) the pending cancel for `key`, if one exists and is
+/// still fresh. Stale entries are dropped and reported as absent.
+fn take_pending(key: &str) -> bool {
+    let mut map = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(map) = map.as_mut() else { return false };
+    match map.remove(key) {
+        Some(at) => at.elapsed() <= PENDING_TTL,
         None => false,
     }
 }
@@ -294,6 +339,40 @@ mod tests {
         );
         let seen_cancelled = scope_turn(key, async { is_cancelled() }).await;
         assert!(!seen_cancelled, "fresh turn must not inherit a fired signal");
+        assert!(!request_cancel(key), "registration removed after the turn");
+    }
+
+    #[tokio::test]
+    async fn pending_cancel_is_honored_by_the_next_registration() {
+        // Bug A9: Stop lands in the startup window — the cancel is
+        // recorded before any turn registered under the key — and the
+        // turn that then starts must observe itself cancelled from
+        // its very first step.
+        let key = "chat:cancel-pending-test";
+        assert!(request_cancel_pending(key));
+        let seen = scope_turn(key, async { is_cancelled() }).await;
+        assert!(seen, "registration must consume the pending cancel");
+        // Consumed once + registration cleaned: nothing lingers.
+        assert!(!request_cancel(key), "registration removed after the turn");
+        let fresh = scope_turn(key, async { is_cancelled() }).await;
+        assert!(!fresh, "pending cancel must not fire twice");
+    }
+
+    #[tokio::test]
+    async fn stale_pending_cancel_is_ignored() {
+        // A pending cancel whose turn never registered (error path
+        // between lock and spawn) expires: a much later turn for the
+        // same conversation must not cancel itself.
+        let key = "chat:cancel-pending-stale-test";
+        {
+            let mut map = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+            map.get_or_insert_with(HashMap::new).insert(
+                key.to_string(),
+                std::time::Instant::now() - (PENDING_TTL + std::time::Duration::from_secs(1)),
+            );
+        }
+        let seen = scope_turn(key, async { is_cancelled() }).await;
+        assert!(!seen, "expired pending cancel must be ignored");
         assert!(!request_cancel(key), "registration removed after the turn");
     }
 

@@ -872,6 +872,142 @@ mod tests {
         }
     }
 
+    /// Bug A9 (route level): a cancel that lands while the turn lock
+    /// is held but the turn task has not registered its signal yet —
+    /// the startup window — must be honored, not answered with
+    /// `{cancelled: false}`. The pending cancel is then consumed by
+    /// the turn's registration, which starts cancelled.
+    #[tokio::test]
+    async fn cancel_turn_honors_cancel_in_the_startup_window() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let key = crate::server::state::chat_turn_key("sess-startup-window");
+        // The route's state in the window: lock held (guard alive),
+        // no cancel signal registered under the key.
+        let guard = state.turn.try_acquire(&key).expect("lock must be free");
+        assert!(!crate::harness::cancel::request_cancel(&key), "nothing registered yet");
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "session_id".to_string(),
+            Value::String("sess-startup-window".to_string()),
+        );
+        let Json(v) = cancel_turn(State(state.clone()), JsonBody(body)).await;
+        assert_eq!(v["cancelled"], json!(true), "startup-window cancel must be accepted");
+        drop(guard);
+        // The turn now registers (its task got scheduled): it must
+        // observe the pending cancel from its first step.
+        let seen = crate::harness::cancel::scope_turn(&key, async {
+            crate::harness::cancel::is_cancelled()
+        })
+        .await;
+        assert!(seen, "pending cancel must fire at registration");
+        assert!(!crate::harness::cancel::request_cancel(&key), "registration cleaned up");
+    }
+
+    /// The honest counterpart: with no turn under the key at all,
+    /// cancel still answers `{cancelled: false}` (views rely on it
+    /// to NOT mark a turn user-stopped — bug A9 view side).
+    #[tokio::test]
+    async fn cancel_turn_reports_false_when_nothing_is_running() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "session_id".to_string(),
+            Value::String("sess-never-ran".to_string()),
+        );
+        let Json(v) = cancel_turn(State(state), JsonBody(body)).await;
+        assert_eq!(v["cancelled"], json!(false));
+    }
+
+    /// Bug A1 (server semantics, unchanged by design): turn_status
+    /// with ONLY a session_id reflects only that session's lock — a
+    /// held bot:{id} lock (bot-message/cron turn elsewhere) does not
+    /// leak into a session-only answer. The desktop DM view relies on
+    /// this now that it no longer sends bot_id.
+    #[tokio::test]
+    async fn turn_status_session_only_ignores_bot_lock() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let _bot_guard = state
+            .turn
+            .try_acquire(&crate::server::state::bot_turn_key("bot-a1"))
+            .expect("bot lock must be free");
+        let q = TurnStatusQuery {
+            session_id: Some("botmsg_bot-a1".to_string()),
+            group_id: None,
+            bot_id: None,
+        };
+        let Json(v) = turn_status(State(state.clone()), Query(q)).await;
+        assert_eq!(v["running"], json!(false), "bot lock must not leak into a session-only status");
+        // The combined query still ORs (generic API contract kept);
+        // the DM view simply no longer sends it.
+        let q = TurnStatusQuery {
+            session_id: Some("botmsg_bot-a1".to_string()),
+            group_id: None,
+            bot_id: Some("bot-a1".to_string()),
+        };
+        let Json(v) = turn_status(State(state), Query(q)).await;
+        assert_eq!(v["running"], json!(true));
+    }
+
+    /// Bug A1 (own-rig re-proof at handler level, per coordinator
+    /// caveat — no reliance on the hunt's live-rig logs): a live
+    /// bot:{id} turn (lock held + signal registered, the
+    /// bot-message/cron shape) is UNTOUCHED by a session-only cancel
+    /// — exactly what the fixed DM Stop button sends — which answers
+    /// `{cancelled: false}` for the idle DM session; only a bot_id
+    /// cancel stops the bot turn. This is the rig sequence (bot turn
+    /// running → session-only cancel false, turn still running →
+    /// bot_id cancel true) replayed deterministically in-process.
+    #[tokio::test]
+    async fn cancel_turn_session_only_does_not_touch_bot_turn() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness { prompts }));
+        let bot_key = crate::server::state::bot_turn_key("bot-a1-cancel");
+        let (reg_tx, reg_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let bot_key2 = bot_key.clone();
+        let turn = tokio::spawn(async move {
+            crate::harness::cancel::scope_turn(&bot_key2, async move {
+                let _ = reg_tx.send(());
+                let _ = release_rx.await;
+                crate::harness::cancel::is_cancelled()
+            })
+            .await
+        });
+        // run_bot_message_turn also holds the bot turn lock.
+        let _guard = state.turn.try_acquire(&bot_key).expect("bot lock free");
+        reg_rx.await.expect("bot turn must register its signal");
+
+        // Session-only cancel for that bot's default DM session: the
+        // DM session has no turn, so nothing is cancelled...
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "session_id".to_string(),
+            Value::String("botmsg_bot-a1-cancel".to_string()),
+        );
+        let Json(v) = cancel_turn(State(state.clone()), JsonBody(body)).await;
+        assert_eq!(v["cancelled"], json!(false), "session-only cancel must not claim the bot turn");
+        // ...and combining session_id WITH bot_id is what used to kill
+        // it (the old ChatView payload): the bot_id leg fires.
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "session_id".to_string(),
+            Value::String("botmsg_bot-a1-cancel".to_string()),
+        );
+        body.insert("bot_id".to_string(), Value::String("bot-a1-cancel".to_string()));
+        let Json(v) = cancel_turn(State(state.clone()), JsonBody(body)).await;
+        assert_eq!(v["cancelled"], json!(true), "bot_id leg must reach the bot turn");
+        let _ = release_tx.send(());
+        let saw_cancel = turn.await.expect("bot turn task must finish");
+        assert!(saw_cancel, "bot turn observes the bot_id cancel");
+    }
+
     #[test]
     fn history_block_respects_limit_and_content_cap() {
         let mut history: Vec<_> = (1..=30)
@@ -940,21 +1076,41 @@ pub async fn turn_status(
     }))
 }
 
+/// Cancel one conversation key for `POST /api/turns/cancel`: signal
+/// the live turn when one is registered; when the turn's LOCK is
+/// held but no signal is registered yet — the startup window (bug
+/// A9): the route took the lock in its handler and the spawned task
+/// registers only when it gets scheduled — record a pending cancel
+/// instead, which the turn's registration consumes so it starts
+/// cancelled. `false` only when no turn exists under the key at all.
+fn cancel_key(state: &AppState, key: &str) -> bool {
+    if crate::harness::cancel::request_cancel(key) {
+        return true;
+    }
+    if state.turn.is_running(key) {
+        return crate::harness::cancel::request_cancel_pending(key);
+    }
+    false
+}
+
 /// `POST /api/turns/cancel` `{bot_id?, group_id?, session_id?}` —
 /// ask the running turn of that conversation to stop (the desktop's
 /// Stop button). The turn ends at its next step boundary, or at once
 /// while it is generating. `{cancelled: false}` when nothing is
 /// running under the given ids.
-pub async fn cancel_turn(JsonBody(body): JsonBody) -> Json<Value> {
+pub async fn cancel_turn(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Json<Value> {
     let mut cancelled = false;
     if let Some(gid) = body.get("group_id").and_then(Value::as_str) {
-        cancelled |= crate::harness::cancel::request_cancel(&crate::server::state::group_turn_key(gid));
+        cancelled |= cancel_key(&state, &crate::server::state::group_turn_key(gid));
     }
     if let Some(bid) = body.get("bot_id").and_then(Value::as_str) {
-        cancelled |= crate::harness::cancel::request_cancel(&crate::server::state::bot_turn_key(bid));
+        cancelled |= cancel_key(&state, &crate::server::state::bot_turn_key(bid));
     }
     if let Some(sid) = body.get("session_id").and_then(Value::as_str) {
-        cancelled |= crate::harness::cancel::request_cancel(&crate::server::state::chat_turn_key(sid));
+        cancelled |= cancel_key(&state, &crate::server::state::chat_turn_key(sid));
     }
     Json(json!({ "cancelled": cancelled }))
 }

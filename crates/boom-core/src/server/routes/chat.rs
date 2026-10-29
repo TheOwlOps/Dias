@@ -1844,4 +1844,61 @@ mod tests {
             "stopped-empty turn persists no assistant reply"
         );
     }
+
+    /// Bug A9: a Stop requested IMMEDIATELY at stream start — before
+    /// the spawned turn task has registered its cancel signal — must
+    /// still stop the turn. The cancel route finds the turn lock
+    /// already held by the handler and records a pending cancel,
+    /// which the task's registration consumes. On the pre-fix tree
+    /// the same call answered `{cancelled: false}` (no registration
+    /// existed yet) and the turn ran to its 10s timeout.
+    #[tokio::test]
+    async fn chat_cancel_requested_at_stream_start_is_honored() {
+        let _home = TempHome::set().await;
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = test_state(Arc::new(CancellableHarness {
+            started: started.clone(),
+        }));
+        let resp = chat(
+            State(state.clone()),
+            sse_headers(),
+            JsonBody(chat_body("dm-cancel-start", "viết dài giúp em")),
+        )
+        .await
+        .unwrap();
+        // Do NOT wait for the turn to start: fire the exact cancel
+        // route call the desktop Stop button makes, right now. The
+        // handler already took the session's turn lock, so the route
+        // must accept the cancel (live signal or pending) — never a
+        // false "nothing was cancelled".
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "session_id".to_string(),
+            Value::String("dm-cancel-start".to_string()),
+        );
+        let axum::Json(v) =
+            crate::server::routes::bots::cancel_turn(State(state.clone()), JsonBody(body)).await;
+        assert_eq!(
+            v["cancelled"],
+            json!(true),
+            "cancel at stream start must be honored"
+        );
+        drop(resp);
+        // The turn winds down promptly (it would otherwise run 10s):
+        // the lock frees well inside that budget.
+        let mut released = false;
+        for _ in 0..60 {
+            if let Some(g) = state.turn.try_acquire("chat:dm-cancel-start") {
+                drop(g);
+                released = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(released, "turn cancelled at stream start must release its lock promptly");
+        assert!(
+            !crate::harness::cancel::request_cancel("chat:dm-cancel-start"),
+            "registration removed after the cancelled turn"
+        );
+    }
 }
