@@ -108,6 +108,7 @@
     "phase_tool_result": "Resultado de la herramienta recibido",
     "phase_working": "Trabajando",
     "phase_done": "Listo",
+    "phase_error": "Error",
     "ph1": "Pregunta lo que quieras…",
     "ph2": "Pídeme que escriba código…",
     "ph3": "Traduce, resume, crea…",

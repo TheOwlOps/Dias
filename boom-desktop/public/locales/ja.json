@@ -108,6 +108,7 @@
     "phase_tool_result": "ツールの結果を取得",
     "phase_working": "作業中",
     "phase_done": "完了",
+    "phase_error": "エラー",
     "ph1": "何でも聞いてください…",
     "ph2": "コードを書かせてみましょう…",
     "ph3": "翻訳、要約、作成…",

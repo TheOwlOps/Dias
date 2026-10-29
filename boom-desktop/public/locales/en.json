@@ -108,6 +108,7 @@
     "phase_tool_result": "Got tool result",
     "phase_working": "Working",
     "phase_done": "Done",
+    "phase_error": "Error",
     "ph1": "Ask anything…",
     "ph2": "Have me write code…",
     "ph3": "Translate, summarize, create…",

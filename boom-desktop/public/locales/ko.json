@@ -108,6 +108,7 @@
     "phase_tool_result": "도구 결과 수신",
     "phase_working": "작업 중",
     "phase_done": "완료",
+    "phase_error": "오류",
     "ph1": "무엇이든 물어보세요…",
     "ph2": "코드를 작성해 달라고 해보세요…",
     "ph3": "번역, 요약, 창작…",
