@@ -193,14 +193,44 @@ export default function CommandPalette({
   const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
+      // C6: never let a palette-consumed Escape reach the window
+      // listeners of the layer underneath (SettingsModal, Marketplace
+      // and App all close on window Escape). The capture-phase
+      // listener below is the primary guard; this covers the input
+      // path itself.
+      e.stopPropagation();
       if (page !== "root") backToRoot();
       else if (query) setQuery("");
       else close();
     } else if (e.key === "Backspace" && page !== "root" && query === "") {
       e.preventDefault();
+      e.stopPropagation();
       backToRoot();
     }
   };
+
+  // Escape layering (C6): while the palette is open it is the topmost
+  // layer, so it consumes Escape in the CAPTURE phase — ahead of the
+  // bubble-phase window listeners of whatever sits underneath, no
+  // matter which element inside the palette holds focus. One Esc runs
+  // exactly one palette stage (page → root, clear query, close) and
+  // nothing else. When the palette is closed this listener is gone
+  // and Escape behaves exactly as before for the layers below.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyCapture = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (page !== "root") backToRoot();
+      else if (query) setQuery("");
+      else close();
+    };
+    window.addEventListener("keydown", onKeyCapture, true);
+    return () => window.removeEventListener("keydown", onKeyCapture, true);
+    // backToRoot/close are plain setState wrappers, stable in effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, page, query]);
 
   const filter = (value: string, search: string): number => {
     if (page !== "root") return 1;
