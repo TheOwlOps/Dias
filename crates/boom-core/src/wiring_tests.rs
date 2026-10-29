@@ -1192,7 +1192,11 @@ async fn computer_enrichment_appends_off_addendum_for_bot_turns_only() {
     // A bot turn: the sidecar is not running in the test process
     // (and this bot has no live entry even if one were), so the
     // truthful addendum is the "off" one — appended after the base
-    // prompt. The probe must not spawn anything.
+    // prompt. The probe must not spawn anything. This bot has no
+    // saved profile on disk, so the truthful off wording is the
+    // first-use branch — it must NOT claim saved sign-ins / a page
+    // will be restored (that is the with-profile branch,
+    // COMPUTER_OFF_ADDENDUM).
     let mut req = turn_request();
     req.bot_id = Some("wiring-test-bot".into());
     req.system_prompt = Some("You are Alpha.".into());
@@ -1200,8 +1204,12 @@ async fn computer_enrichment_appends_off_addendum_for_bot_turns_only() {
     let out = req.system_prompt.expect("prompt");
     assert!(out.starts_with("You are Alpha.\n\n"), "got: {out}");
     assert!(
-        out.contains(crate::tools::browser::COMPUTER_OFF_ADDENDUM),
+        out.contains(crate::tools::browser::COMPUTER_OFF_NO_PROFILE_ADDENDUM),
         "got: {out}"
+    );
+    assert!(
+        !out.contains("will be restored"),
+        "no-profile bot must not be promised a restore, got: {out}"
     );
 
     // No bot id (the user's main chat): prompt untouched.
