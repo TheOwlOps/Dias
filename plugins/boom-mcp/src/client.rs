@@ -678,6 +678,25 @@ const CHILD_ENV_ALLOWLIST: &[&str] = &[
     "ALL_PROXY",
     "no_proxy",
     "NO_PROXY",
+    // TLS trust + proxy-operation config for the same reason: on a
+    // TLS-intercepting egress proxy (this VM's setup), the proxy
+    // vars alone are NOT enough — Node refuses/stalls on the
+    // proxied TLS handshake without the custom CA bundle, and
+    // npm's fetch retries then outlast any handshake timeout
+    // (verified live: with proxy vars passed but these stripped,
+    // a cold `npx` install still timed out at 90 s; the same
+    // command from a shell carrying them finished in ~18 s).
+    // These are filesystem paths and boolean flags, never secrets.
+    // Deliberately NOT passed: `NODE_OPTIONS` (it injects code
+    // into every Node child — a parent-env code path has no
+    // business reaching arbitrary installed servers).
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_USE_ENV_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
 ];
 
 fn env_key_allowed(key: &str) -> bool {
@@ -2914,6 +2933,9 @@ for line in sys.stdin:
             ("http_proxy", "http://proxy.invalid:8080"),
             ("HTTPS_PROXY", "http://proxy.invalid:8080"),
             ("no_proxy", "localhost,127.0.0.1"),
+            ("NODE_EXTRA_CA_CERTS", "/run/test/ca-bundle.pem"),
+            ("NODE_USE_ENV_PROXY", "1"),
+            ("SSL_CERT_FILE", "/run/test/ca-bundle.pem"),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -2936,6 +2958,15 @@ for line in sys.stdin:
         assert_eq!(env_get(&env, "http_proxy"), Some("http://proxy.invalid:8080"));
         assert_eq!(env_get(&env, "HTTPS_PROXY"), Some("http://proxy.invalid:8080"));
         assert_eq!(env_get(&env, "no_proxy"), Some("localhost,127.0.0.1"));
+        // TLS trust for the (possibly intercepting) proxy: paths and
+        // flags only — without these, Node/npm stall on the proxied
+        // TLS handshake and cold installs still time out.
+        assert_eq!(
+            env_get(&env, "NODE_EXTRA_CA_CERTS"),
+            Some("/run/test/ca-bundle.pem")
+        );
+        assert_eq!(env_get(&env, "NODE_USE_ENV_PROXY"), Some("1"));
+        assert_eq!(env_get(&env, "SSL_CERT_FILE"), Some("/run/test/ca-bundle.pem"));
         // Allowlisted baseline passes through.
         assert_eq!(env_get(&env, "PATH"), Some("/usr/bin:/bin"));
         assert_eq!(env_get(&env, "HOME"), Some("/home/tester"));
