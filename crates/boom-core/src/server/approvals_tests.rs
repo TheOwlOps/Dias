@@ -424,3 +424,103 @@ async fn broker_file_targets_in_granted_root_are_brokered() {
         .await;
     assert_eq!(escaped, None);
 }
+
+// ---------------------------------------------------------------------------
+// Broker Phase 1 — grants persistence + audit writer
+// ---------------------------------------------------------------------------
+
+fn broker_env(dir: &std::path::Path, timeout_secs: u64) -> BrokerEnv {
+    BrokerEnv {
+        approvals_path: dir.join("approvals.json"),
+        audit_path: dir.join("approval-decisions.jsonl"),
+        browser_permissions_path: dir.join("browser-permissions.json"),
+        timeout: std::time::Duration::from_secs(timeout_secs),
+    }
+}
+
+fn broker_in(dir: &std::path::Path) -> Broker {
+    Broker::new(broker_env(dir, 900))
+}
+
+#[test]
+fn broker_grants_file_roundtrip_and_old_files_load_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approvals.json");
+    // Old-format file (rules only, no `grants` field) loads with
+    // zero grants — Amendment A.
+    std::fs::write(&path, r#"{"enabled": true, "allow_always": [], "ask_first": []}"#).unwrap();
+    let loaded = load_approvals_file(&path).unwrap();
+    assert!(loaded.grants.is_empty());
+    // Saving grants preserves the rule fields.
+    let grant = BrokerGrant {
+        id: "grant_1".to_string(),
+        bot_id: "bot_a".to_string(),
+        tool: "shell_run".to_string(),
+        args_sha256: "ab".repeat(32),
+        summary: "echo hi".to_string(),
+        created_at: 42,
+    };
+    save_approvals_file(&path, &[grant.clone()]).unwrap();
+    let back = load_approvals_file(&path).unwrap();
+    assert_eq!(back.grants, vec![grant]);
+    assert!(back.enabled);
+    // 0600 on unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "approvals.json must be 0600");
+    }
+}
+
+#[test]
+fn broker_corrupt_approvals_file_is_a_hard_error_not_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approvals.json");
+    std::fs::write(&path, "{not json").unwrap();
+    assert!(load_approvals_file(&path).is_err());
+    // And the broker snapshot reports zero grants rather than
+    // silently inventing a clean store.
+    let broker = broker_in(dir.path());
+    assert!(broker.grants_snapshot().is_empty());
+}
+
+#[test]
+fn broker_revoke_grant_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approvals.json");
+    let grant = BrokerGrant {
+        id: "grant_revoke_me".to_string(),
+        bot_id: "bot_a".to_string(),
+        tool: "shell_run".to_string(),
+        args_sha256: "cd".repeat(32),
+        summary: "ls".to_string(),
+        created_at: 7,
+    };
+    save_approvals_file(&path, &[grant]).unwrap();
+    let broker = broker_in(dir.path());
+    assert_eq!(broker.grants_snapshot().len(), 1);
+    assert!(broker.revoke_grant("grant_revoke_me"));
+    assert!(broker.grants_snapshot().is_empty());
+    // Persisted: a fresh broker over the same dir sees it gone.
+    let broker2 = broker_in(dir.path());
+    assert!(broker2.grants_snapshot().is_empty());
+    assert!(!broker.revoke_grant("grant_revoke_me"));
+}
+
+#[test]
+fn broker_audit_append_writes_jsonl() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approval-decisions.jsonl");
+    append_audit_at(&path, &json!({"event": "requested", "request_id": "brok_1"}));
+    append_audit_at(&path, &json!({"event": "denied", "request_id": "brok_1"}));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["event"], "requested");
+    assert_eq!(lines[1]["event"], "denied");
+}
+

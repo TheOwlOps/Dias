@@ -795,6 +795,327 @@ pub fn shell_floor_rule(tool: &str, args: &Value) -> Option<&'static str> {
     None
 }
 
+// ---------------------------------------------------------------------------
+// Broker persistence: exact grants in approvals.json + decision
+// audit in approval-decisions.jsonl (DESIGN §4).
+// ---------------------------------------------------------------------------
+
+/// One persisted exact grant (DESIGN §2 step 2): created ONLY by a
+/// card decision of `allow_remember`, keyed by
+/// `(bot_id, tool, sha256(canonical args))`, revocable by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerGrant {
+    pub id: String,
+    pub bot_id: String,
+    pub tool: String,
+    pub args_sha256: String,
+    pub summary: String,
+    pub created_at: u64,
+}
+
+/// The on-disk shape of `$BOOM_HOME/approvals.json`: the legacy rule
+/// fields plus the additive `grants` array. Files written before
+/// the broker existed have no `grants` field and load with zero
+/// grants (Amendment A).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ApprovalsFile {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    allow_always: Vec<String>,
+    #[serde(default)]
+    ask_first: Vec<String>,
+    #[serde(default)]
+    grants: Vec<BrokerGrant>,
+}
+
+impl Default for ApprovalsFile {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_always: Vec::new(),
+            ask_first: Vec::new(),
+            grants: Vec::new(),
+        }
+    }
+}
+
+/// Load the approvals file for the broker. A missing file is an
+/// empty file; a file that exists but cannot be read or parsed is
+/// an ERROR — the broker treats unreadable state as a floor deny
+/// (fail-closed, DESIGN §2 step 1), never as "no grants".
+fn load_approvals_file(path: &std::path::Path) -> Result<ApprovalsFile, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("approvals file {} is not valid JSON: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ApprovalsFile::default()),
+        Err(e) => Err(format!("cannot read approvals file {}: {e}", path.display())),
+    }
+}
+
+/// Persist the approvals file with `grants`, preserving whatever
+/// rule fields the file already carries. Written 0600 like every
+/// other owner-only file in $BOOM_HOME.
+fn save_approvals_file(path: &std::path::Path, grants: &[BrokerGrant]) -> Result<(), String> {
+    let mut file = load_approvals_file(path).unwrap_or_default();
+    file.grants = grants.to_vec();
+    let body = serde_json::to_string_pretty(&file)
+        .map_err(|e| format!("cannot encode approvals file: {e}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, body)
+        .map_err(|e| format!("cannot write approvals file {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn audit_path() -> PathBuf {
+    boom_home_dir().join("approval-decisions.jsonl")
+}
+
+/// Append one audit line, `usage.rs` style: best-effort, a failed
+/// write never fails the turn, and the DECISION path never depends
+/// on the write.
+fn append_audit_at(path: &std::path::Path, line: &Value) {
+    let Ok(text) = serde_json::to_string(line) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{text}");
+    }
+}
+
+/// Where the broker reads/writes. Production values come from
+/// `$BOOM_HOME`; tests inject temp paths + a short timeout.
+#[derive(Debug, Clone)]
+pub struct BrokerEnv {
+    pub approvals_path: PathBuf,
+    pub audit_path: PathBuf,
+    pub browser_permissions_path: PathBuf,
+    pub timeout: Duration,
+}
+
+impl BrokerEnv {
+    pub fn production() -> Self {
+        let home = boom_home_dir();
+        Self {
+            approvals_path: home.join("approvals.json"),
+            audit_path: home.join("approval-decisions.jsonl"),
+            browser_permissions_path: home.join("browser-permissions.json"),
+            timeout: Duration::from_secs(BROKER_TIMEOUT_SECS),
+        }
+    }
+}
+
+/// The user's decision on a parked request, delivered over the
+/// pending's oneshot. `DenyTurnEnd` is the broker's own resolution
+/// when the owning turn ends (Stop / completion / teardown) — it
+/// audits with source `turn_end`, not `user`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    AllowOnce,
+    AllowRemember,
+    Deny,
+    DenyTurnEnd,
+}
+
+/// A parked brokered call (DESIGN §3). The sender is taken by
+/// whichever resolution path fires first; the entry is removed from
+/// the pending list at the same moment.
+struct PendingBroker {
+    id: String,
+    bot_id: String,
+    session_id: String,
+    tool: String,
+    class: BrokerClass,
+    /// `"broker"` or `"consent"` (DESIGN §6).
+    kind: &'static str,
+    summary: String,
+    args_sha256: String,
+    created_at: u64,
+    expires_at: u64,
+    sender: Option<tokio::sync::oneshot::Sender<Decision>>,
+}
+
+enum GrantStore {
+    NotLoaded,
+    Ready(Vec<BrokerGrant>),
+    /// The approvals file exists but is unreadable/corrupt: every
+    /// brokered evaluation floor-denies until it is fixed.
+    Broken(String),
+}
+
+#[derive(Default)]
+struct BrokerInner {
+    pending: Vec<PendingBroker>,
+    grants: GrantStore,
+    /// (bot_id, turn_key) pairs whose credential-fill consent has
+    /// been granted for the rest of that turn (DESIGN §6).
+    consented: HashSet<(String, String)>,
+    seq: u64,
+}
+
+impl Default for GrantStore {
+    fn default() -> Self {
+        GrantStore::NotLoaded
+    }
+}
+
+/// The permission broker: owns the parked pendings, the exact
+/// grants and the per-turn consent set for one environment. The
+/// production instance is a process global ([`global_broker`]);
+/// tests construct their own against temp paths.
+pub struct Broker {
+    env: BrokerEnv,
+    inner: Mutex<BrokerInner>,
+}
+
+impl Broker {
+    pub fn new(env: BrokerEnv) -> Self {
+        Self {
+            env,
+            inner: Mutex::new(BrokerInner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BrokerInner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Load the persisted grants on first use. `Err` carries the
+    /// reason the store is broken (floor-deny territory).
+    fn ensure_grants(&self, inner: &mut BrokerInner) -> Result<(), String> {
+        match &inner.grants {
+            GrantStore::Ready(_) => Ok(()),
+            GrantStore::Broken(e) => Err(e.clone()),
+            GrantStore::NotLoaded => match load_approvals_file(&self.env.approvals_path) {
+                Ok(file) => {
+                    inner.grants = GrantStore::Ready(file.grants);
+                    Ok(())
+                }
+                Err(e) => {
+                    inner.grants = GrantStore::Broken(e.clone());
+                    Err(e)
+                }
+            },
+        }
+    }
+
+    fn find_grant(inner: &BrokerInner, bot_id: &str, tool: &str, sha: &str) -> Option<BrokerGrant> {
+        match &inner.grants {
+            GrantStore::Ready(grants) => grants
+                .iter()
+                .find(|g| g.bot_id == bot_id && g.tool == tool && g.args_sha256 == sha)
+                .cloned(),
+            _ => None,
+        }
+    }
+
+    /// Persist the full grant list; the in-memory store is updated
+    /// by the caller only on success.
+    fn persist_grants(&self, grants: &[BrokerGrant]) -> Result<(), String> {
+        save_approvals_file(&self.env.approvals_path, grants)
+    }
+
+    /// The persisted grants (empty when the store is broken — the
+    /// snapshot also reports the error; see [`Broker::snapshot`]).
+    pub fn grants_snapshot(&self) -> Vec<BrokerGrant> {
+        let mut inner = self.lock();
+        let _ = self.ensure_grants(&mut inner);
+        match &inner.grants {
+            GrantStore::Ready(g) => g.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Revoke one grant by id (`POST /api/approvals/revoke`).
+    /// `false` when no such grant exists or the store is broken.
+    pub fn revoke_grant(&self, grant_id: &str) -> bool {
+        let mut inner = self.lock();
+        if self.ensure_grants(&mut inner).is_err() {
+            return false;
+        }
+        let GrantStore::Ready(grants) = &mut inner.grants else {
+            return false;
+        };
+        let Some(pos) = grants.iter().position(|g| g.id == grant_id) else {
+            return false;
+        };
+        let next: Vec<BrokerGrant> = grants
+            .iter()
+            .filter(|g| g.id != grant_id)
+            .cloned()
+            .collect();
+        if self.persist_grants(&next).is_err() {
+            return false;
+        }
+        grants.remove(pos);
+        true
+    }
+
+    /// Write one audit event (DESIGN §4). Fields are exactly the
+    /// spec's set; `summary` follows §2 (class summary only, never
+    /// raw args, never a credential value).
+    #[allow(clippy::too_many_arguments)]
+    fn audit(
+        &self,
+        event: &str,
+        request_id: &str,
+        bot_id: &str,
+        session_id: &str,
+        tool: &str,
+        class: BrokerClass,
+        summary: &str,
+        source: &str,
+        decision: &str,
+        extra: Option<Value>,
+    ) {
+        let mut line = json!({
+            "ts": now_secs(),
+            "event": event,
+            "request_id": request_id,
+            "bot_id": bot_id,
+            "session_id": session_id,
+            "tool": tool,
+            "class": class.as_str(),
+            "summary": summary,
+            "source": source,
+            "decision": decision,
+        });
+        if let (Some(extra), Some(obj)) = (extra, line.as_object_mut()) {
+            if let Some(extra_obj) = extra.as_object() {
+                for (k, v) in extra_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        append_audit_at(&self.env.audit_path, &line);
+    }
+}
+
+/// The production broker (one per process, `$BOOM_HOME`-backed).
+pub fn global_broker() -> Arc<Broker> {
+    static BROKER: OnceLock<Arc<Broker>> = OnceLock::new();
+    BROKER
+        .get_or_init(|| Arc::new(Broker::new(BrokerEnv::production())))
+        .clone()
+}
+
+
 #[cfg(test)]
 #[path = "approvals_tests.rs"]
 mod tests;
