@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "crates/core",
     "crates/boom-core",
     "plugins/boom-mcp",
     "crates/gateway",
