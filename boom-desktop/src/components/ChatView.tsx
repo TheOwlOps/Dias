@@ -33,6 +33,7 @@ import { MessageBubble } from "./MessageParts";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
 import BackendStatus from "./BackendStatus";
+import { ApprovalCard } from "./ApprovalCard";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
@@ -1997,6 +1998,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         </div>
       )}
 
+
+      {/* Broker/consent decision cards: a bot parked in this chat is
+          decidable here (renders nothing when no pendings/grants). */}
+      <ApprovalCard />
 
       <div className="gc-composer-wrap">
         <div className="gc-composer-inner">

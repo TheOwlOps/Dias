@@ -1,0 +1,320 @@
+/** @vitest-environment jsdom */
+/**
+ * ApprovalCard (broker Phase 2): the in-chat decision surface for the
+ * permission broker + the saved-login consent flow.
+ *
+ * Pins the DESIGN invariants reachable from the desktop:
+ * - a broker pending renders bot identity, the server summary and all
+ *   three decisions (allow once / allow + remember exact / deny),
+ *   and decide() is called with the exact decision strings;
+ * - a consent pending renders NO remember affordance at all, and its
+ *   body is the app-authored consent string whose only interpolated
+ *   variable is the server summary (the bare hostname);
+ * - a pending that vanishes from the snapshot vanishes from the UI;
+ * - a failed decide surfaces the inline note and refreshes (the stale
+ *   card disappears — never a dead button);
+ * - the saved-grants section renders collapsed, expands, and its
+ *   Revoke button calls the revoke route with the grant id;
+ * - the waiting notification fires once per NEW pending id, not on
+ *   every poll.
+ *
+ * The api + notifications modules are mocked; `useLanguage` is faked
+ * with a t() that echoes the key and appends interpolated params, so
+ * assertions see exactly which values a card interpolates.
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  getApprovals: vi.fn(),
+  decideApproval: vi.fn(async (_id: string, _decision: string) => {}),
+  revokeApprovalGrant: vi.fn(async (_grantId: string) => {}),
+  notifyTaskComplete: vi.fn((_title: string, _body?: string) => {}),
+}));
+
+vi.mock("../lib/api", () => ({
+  getApprovals: mocks.getApprovals,
+  decideApproval: mocks.decideApproval,
+  revokeApprovalGrant: mocks.revokeApprovalGrant,
+}));
+
+vi.mock("../lib/notifications", () => ({
+  notifyTaskComplete: mocks.notifyTaskComplete,
+}));
+
+vi.mock("../lib/language", () => ({
+  useLanguage: () => ({
+    locale: "en",
+    setLocale: () => {},
+    t: (key: string, params?: Record<string, string | number>) =>
+      params
+        ? `${key}|${Object.values(params).join("|")}`
+        : key,
+  }),
+}));
+
+import { ApprovalCard } from "./ApprovalCard";
+import type { ApprovalGrant, ApprovalPending } from "../lib/api";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+  true;
+
+function brokerPending(): ApprovalPending {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "brok_1",
+    tool: "shell_run",
+    bot_id: "bot-7",
+    session_id: "s1",
+    class: "shell",
+    kind: "broker",
+    summary: "npm test (cwd: /tmp/x)",
+    created_at: now,
+    expires_at: now + 900,
+  };
+}
+
+function consentPending(): ApprovalPending {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "brok_2",
+    tool: "browser_fill_saved_login",
+    bot_id: "bot-7",
+    session_id: "s1",
+    class: "credential_fill",
+    kind: "consent",
+    summary: "example.com",
+    created_at: now,
+    expires_at: now + 900,
+  };
+}
+
+function grant(): ApprovalGrant {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "grant_1",
+    bot_id: "bot-7",
+    tool: "shell_run",
+    summary: "npm test (cwd: /tmp/x)",
+    created_at: now,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+/** The snapshot the mocked getApprovals currently serves. */
+let snapshot: { pending: ApprovalPending[]; grants: ApprovalGrant[] };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  snapshot = { pending: [], grants: [] };
+  mocks.getApprovals.mockReset();
+  mocks.getApprovals.mockImplementation(async () => ({
+    pending: snapshot.pending,
+    grants: snapshot.grants,
+    broker_timeout_secs: 900,
+  }));
+  mocks.decideApproval.mockClear();
+  mocks.decideApproval.mockImplementation(async () => {});
+  mocks.revokeApprovalGrant.mockClear();
+  mocks.revokeApprovalGrant.mockImplementation(async () => {});
+  mocks.notifyTaskComplete.mockClear();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+  vi.useRealTimers();
+});
+
+async function mount() {
+  await act(async () => {
+    root.render(<ApprovalCard />);
+  });
+}
+
+async function poll(ms = 2000) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function buttons(): HTMLButtonElement[] {
+  return [...container.querySelectorAll("button")];
+}
+
+function buttonByText(text: string): HTMLButtonElement {
+  const el = buttons().find((b) => b.textContent === text);
+  expect(el, `button "${text}"`).toBeDefined();
+  return el as HTMLButtonElement;
+}
+
+describe("ApprovalCard broker pending", () => {
+  it("renders bot identity, the server summary and all three decision buttons", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount();
+    const card = container.querySelector('[data-kind="broker"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.brokerTitle");
+    expect(card!.textContent).toContain("shell_run");
+    expect(card!.textContent).toContain("approvals.botLabel|bot-7");
+    // The server-provided summary, verbatim plain text.
+    expect(card!.textContent).toContain("npm test (cwd: /tmp/x)");
+    expect(card!.textContent).toContain("approvals.expiresIn|15");
+    expect(buttonByText("approvals.allowOnce")).toBeDefined();
+    expect(buttonByText("approvals.allowRemember")).toBeDefined();
+    expect(buttonByText("approvals.deny")).toBeDefined();
+  });
+
+  it("calls decideApproval with the exact decision strings", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.allowRemember").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_1", "allow_remember");
+    mocks.decideApproval.mockClear();
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_1", "allow_once");
+    mocks.decideApproval.mockClear();
+    await act(async () => {
+      buttonByText("approvals.deny").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_1", "deny");
+  });
+
+  it("renders nothing when the snapshot is empty", async () => {
+    snapshot = { pending: [], grants: [] };
+    await mount();
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("a pending that vanishes from the snapshot disappears from the UI", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount();
+    expect(container.querySelector('[data-kind="broker"]')).not.toBeNull();
+    snapshot = { pending: [], grants: [] };
+    await poll();
+    expect(container.querySelector('[data-kind="broker"]')).toBeNull();
+    expect(container.innerHTML).toBe("");
+  });
+});
+
+describe("ApprovalCard consent pending", () => {
+  it("renders NO remember button and interpolates only the hostname into the app-authored body", async () => {
+    snapshot = { pending: [consentPending()], grants: [] };
+    await mount();
+    const card = container.querySelector('[data-kind="consent"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.consentTitle");
+    // Body = the app-authored consent string; the one interpolated
+    // value is the server summary (the bare hostname token).
+    expect(card!.textContent).toContain("approvals.consentBody|example.com");
+    expect(buttonByText("approvals.allowOnce")).toBeDefined();
+    expect(buttonByText("approvals.deny")).toBeDefined();
+    expect(
+      buttons().find((b) => b.textContent === "approvals.allowRemember"),
+    ).toBeUndefined();
+    expect(card!.textContent).not.toContain("approvals.allowRemember");
+  });
+
+  it("a consent pending with no hostname renders the no-host wording and still no remember button", async () => {
+    snapshot = { pending: [{ ...consentPending(), summary: null }], grants: [] };
+    await mount();
+    const card = container.querySelector('[data-kind="consent"]');
+    expect(card).not.toBeNull();
+    // No-host wording interpolates NOTHING (the fake t() would echo
+    // "approvals.consentBody|<value>" for the host branch).
+    expect(card!.textContent).toContain("approvals.consentBodyNoHost");
+    expect(card!.textContent).not.toContain("approvals.consentBody|");
+    expect(
+      buttons().find((b) => b.textContent === "approvals.allowRemember"),
+    ).toBeUndefined();
+  });
+
+  it("consent allow-once still decides with allow_once", async () => {
+    snapshot = { pending: [consentPending()], grants: [] };
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_2", "allow_once");
+  });
+});
+
+describe("ApprovalCard decide failure", () => {
+  it("surfaces the inline note, refreshes, and the stale card disappears", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount();
+    expect(container.querySelector('[data-kind="broker"]')).not.toBeNull();
+    mocks.decideApproval.mockImplementation(async () => {
+      throw new Error("approval request not found or expired");
+    });
+    // By the time the refresh after the failed decide runs, the
+    // server no longer lists the pending (it expired).
+    snapshot = { pending: [], grants: [] };
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(container.textContent).toContain("approvals.decideFailed");
+    expect(container.querySelector('[data-kind="broker"]')).toBeNull();
+    expect(mocks.getApprovals.mock.calls.length).toBeGreaterThan(1);
+  });
+});
+
+describe("ApprovalCard saved grants", () => {
+  it("renders the collapsible section and revoke calls through with the grant id", async () => {
+    snapshot = { pending: [], grants: [grant()] };
+    await mount();
+    const toggle = buttonByText("approvals.savedTitle (1)");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // Collapsed: the grant rows (and their Revoke buttons) are not shown yet.
+    expect(
+      buttons().find((b) => b.textContent === "approvals.revoke"),
+    ).toBeUndefined();
+    await act(async () => {
+      toggle.click();
+    });
+    expect(container.textContent).toContain("npm test (cwd: /tmp/x)");
+    expect(container.textContent).toContain("approvals.botLabel|bot-7");
+    await act(async () => {
+      buttonByText("approvals.revoke").click();
+    });
+    expect(mocks.revokeApprovalGrant).toHaveBeenCalledWith("grant_1");
+  });
+});
+
+describe("ApprovalCard waiting notification", () => {
+  it("fires once per new pending id — not on every poll — and again for a genuinely new id", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount();
+    expect(mocks.notifyTaskComplete).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyTaskComplete).toHaveBeenCalledWith(
+      "approvals.title",
+      "approvals.waitingNotification",
+    );
+    await poll();
+    await poll();
+    expect(mocks.notifyTaskComplete).toHaveBeenCalledTimes(1);
+    snapshot = { pending: [brokerPending(), consentPending()], grants: [] };
+    await poll();
+    expect(mocks.notifyTaskComplete).toHaveBeenCalledTimes(2);
+    await poll();
+    expect(mocks.notifyTaskComplete).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not fire when no pending appears", async () => {
+    snapshot = { pending: [], grants: [grant()] };
+    await mount();
+    await poll();
+    expect(mocks.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+});

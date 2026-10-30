@@ -1,0 +1,288 @@
+/**
+ * ApprovalCard — the in-chat decision surface for the permission
+ * broker (Phase 2, broker-takeover DESIGN §2/§3/§6).
+ *
+ * Polls `GET /api/approvals` while mounted and renders one card per
+ * parked pending:
+ *
+ * - kind "broker": bot identity + the server-provided, core-authored
+ *   `summary` (plain text only — rendered as a React text node, never
+ *   markup) + time remaining. Buttons: Allow once / Allow + remember
+ *   this exact action / Deny.
+ * - kind "consent" (credential fill): VISIBLY DISTINCT card. Every
+ *   visible string is an app-authored locale string; the ONLY
+ *   interpolated variable is the pending's summary — the bare
+ *   hostname token the server derived via normalize_host. When the
+ *   fill named no host (it targets the bot's current page), the
+ *   summary is empty and the card renders the dedicated no-host
+ *   locale string instead — nothing is ever presented as a
+ *   hostname that isn't one. Buttons: Allow once / Deny ONLY —
+ *   no remember affordance exists here at all (consent can never
+ *   create a grant, DESIGN §6).
+ *
+ * A pending seen for the first time fires the existing completion
+ * notification helper (`notifyTaskComplete`, preference-gated in
+ * lib/notifications.ts) with app-authored "waiting" text. Decide /
+ * revoke failures surface as a small inline note and trigger a
+ * refresh, so a stale card disappears instead of going dead.
+ *
+ * When the snapshot has no pendings and no grants, renders nothing —
+ * the chat layout is untouched.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, KeyRound, ShieldAlert } from "lucide-react";
+import { useLanguage } from "../lib/language";
+import {
+  decideApproval,
+  getApprovals,
+  revokeApprovalGrant,
+  type ApprovalDecision,
+  type ApprovalGrant,
+  type ApprovalPending,
+} from "../lib/api";
+import { notifyTaskComplete } from "../lib/notifications";
+
+const POLL_MS = 2000;
+
+export function ApprovalCard() {
+  const { t } = useLanguage();
+  const [pending, setPending] = useState<ApprovalPending[]>([]);
+  const [grants, setGrants] = useState<ApprovalGrant[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [grantsOpen, setGrantsOpen] = useState(false);
+  /** Ids already notified about — a pending notifies once, not per poll. */
+  const seenRef = useRef<Set<string>>(new Set());
+  /** Latest translations for the poll loop (avoids re-arming the interval on locale change). */
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const refresh = useCallback(async () => {
+    // Pause while the tab is hidden (the pattern BotAvatar uses).
+    if (typeof document !== "undefined" && document.hidden) return;
+    try {
+      const snap = await getApprovals();
+      for (const p of snap.pending) {
+        if (!seenRef.current.has(p.id)) {
+          seenRef.current.add(p.id);
+          notifyTaskComplete(
+            tRef.current("approvals.title"),
+            tRef.current("approvals.waitingNotification"),
+          );
+        }
+      }
+      setPending(snap.pending);
+      setGrants(snap.grants);
+    } catch {
+      /* server not up yet — the next poll retries */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const iv = window.setInterval(() => void refresh(), POLL_MS);
+    return () => window.clearInterval(iv);
+  }, [refresh]);
+
+  const decide = useCallback(
+    async (p: ApprovalPending, decision: ApprovalDecision) => {
+      setBusyId(p.id);
+      try {
+        await decideApproval(p.id, decision);
+        setNotice(null);
+      } catch {
+        // 404 (expired/already resolved) or the server's
+        // remember-rejection: say so, then refresh so the stale
+        // pending disappears rather than leaving a dead button.
+        setNotice(t("approvals.decideFailed"));
+      } finally {
+        setBusyId(null);
+        void refresh();
+      }
+    },
+    [refresh, t],
+  );
+
+  const revoke = useCallback(
+    async (g: ApprovalGrant) => {
+      setBusyId(g.id);
+      try {
+        await revokeApprovalGrant(g.id);
+        setNotice(null);
+      } catch {
+        setNotice(t("approvals.revokeFailed"));
+      } finally {
+        setBusyId(null);
+        void refresh();
+      }
+    },
+    [refresh, t],
+  );
+
+  if (pending.length === 0 && grants.length === 0 && notice === null) return null;
+
+  const nowSecs = Math.floor(Date.now() / 1000);
+
+  return (
+    <div className="approval-prompt">
+      {notice !== null && (
+        <div className="approval-prompt-note" role="status">
+          {notice}
+        </div>
+      )}
+      {pending.map((p) =>
+        p.kind === "consent" ? (
+          <div
+            key={p.id}
+            className="approval-prompt-card approval-prompt-consent"
+            role="alert"
+            data-kind="consent"
+          >
+            <KeyRound size={16} className="approval-prompt-icon" />
+            <div className="approval-prompt-body">
+              <div className="approval-prompt-title">{t("approvals.consentTitle")}</div>
+              {/* App-authored wording; {host} is the ONLY variable and
+                  is the server summary (a bare hostname token),
+                  rendered as plain text. No summary = the fill named
+                  no host: render the no-host wording, which
+                  interpolates nothing. */}
+              <div className="approval-prompt-hint">
+                {p.summary
+                  ? t("approvals.consentBody", { host: p.summary })
+                  : t("approvals.consentBodyNoHost")}
+              </div>
+              {p.bot_id && (
+                <div className="approval-prompt-exp">
+                  {t("approvals.botLabel", { bot: p.bot_id })}
+                </div>
+              )}
+              <div className="approval-prompt-exp">
+                <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+              </div>
+            </div>
+            <div className="approval-prompt-actions">
+              <button
+                type="button"
+                className="approval-prompt-allow"
+                disabled={busyId === p.id}
+                onClick={() => void decide(p, "allow_once")}
+              >
+                {t("approvals.allowOnce")}
+              </button>
+              <button
+                type="button"
+                className="approval-prompt-deny"
+                disabled={busyId === p.id}
+                onClick={() => void decide(p, "deny")}
+              >
+                {t("approvals.deny")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            key={p.id}
+            className="approval-prompt-card"
+            role="alert"
+            data-kind="broker"
+          >
+            <ShieldAlert size={16} className="approval-prompt-icon" />
+            <div className="approval-prompt-body">
+              <div className="approval-prompt-title">
+                {t("approvals.brokerTitle")} ·{" "}
+                <span className="approval-prompt-tool">{p.tool}</span>
+              </div>
+              <div className="approval-prompt-hint">{t("approvals.promptHint")}</div>
+              {p.bot_id && (
+                <div className="approval-prompt-exp">
+                  {t("approvals.botLabel", { bot: p.bot_id })}
+                </div>
+              )}
+              {/* Server-provided summary, plain text only. */}
+              {p.summary && <div className="approval-prompt-args">{p.summary}</div>}
+              <div className="approval-prompt-exp">
+                <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+              </div>
+            </div>
+            <div className="approval-prompt-actions">
+              <button
+                type="button"
+                className="approval-prompt-allow"
+                disabled={busyId === p.id}
+                onClick={() => void decide(p, "allow_once")}
+              >
+                {t("approvals.allowOnce")}
+              </button>
+              <button
+                type="button"
+                className="approval-prompt-remember"
+                disabled={busyId === p.id}
+                onClick={() => void decide(p, "allow_remember")}
+              >
+                {t("approvals.allowRemember")}
+              </button>
+              <button
+                type="button"
+                className="approval-prompt-deny"
+                disabled={busyId === p.id}
+                onClick={() => void decide(p, "deny")}
+              >
+                {t("approvals.deny")}
+              </button>
+            </div>
+          </div>
+        ),
+      )}
+      {grants.length > 0 && (
+        <div className="approval-grants">
+          <button
+            type="button"
+            className="approval-grants-toggle"
+            aria-expanded={grantsOpen}
+            onClick={() => setGrantsOpen((v) => !v)}
+          >
+            {grantsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            {t("approvals.savedTitle")} ({grants.length})
+          </button>
+          {grantsOpen && (
+            <ul className="approval-grants-list">
+              {grants.map((g) => (
+                <li key={g.id} className="approval-grants-item">
+                  <span className="approval-grants-text">
+                    {g.bot_id && (
+                      <span className="approval-grants-bot">
+                        {t("approvals.botLabel", { bot: g.bot_id })} ·{" "}
+                      </span>
+                    )}
+                    <span className="approval-prompt-tool">{g.tool}</span>{" "}
+                    <span className="approval-grants-summary">{g.summary}</span>{" "}
+                    <span className="approval-grants-date">
+                      {t("approvals.grantSavedOn", {
+                        date: new Date(g.created_at * 1000).toLocaleString(),
+                      })}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="approval-grants-revoke"
+                    disabled={busyId === g.id}
+                    onClick={() => void revoke(g)}
+                  >
+                    {t("approvals.revoke")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExpiryLabel({ expiresAt, nowSecs }: { expiresAt: number; nowSecs: number }) {
+  const { t } = useLanguage();
+  const remaining = expiresAt - nowSecs;
+  if (remaining <= 0) return <>{t("approvals.expired")}</>;
+  return <>{t("approvals.expiresIn", { n: Math.max(1, Math.ceil(remaining / 60)) })}</>;
+}

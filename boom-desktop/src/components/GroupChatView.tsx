@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
+import { ApprovalCard } from "./ApprovalCard";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { getBrowserStatus, cancelTurn, getTurnStatus, isAgentBusyError } from "../lib/api";
 import { TurnRevalidator, reconcileGroupMessages } from "../lib/turnRevalidation";
@@ -1718,6 +1719,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
             })}
           </div>
         )}
+
+      {/* Broker/consent decision cards: a bot parked in this group is
+          decidable here (renders nothing when no pendings/grants). */}
+      <ApprovalCard />
 
       {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
 

@@ -1083,6 +1083,23 @@
 .approval-prompt-allow { background: var(--warning); color: #111; border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; }
 .approval-prompt-deny { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 6px 12px; font-size: 12px; }
 .approval-prompt-granted { font-size: 12px; color: var(--success); padding: 2px 4px; }
+/* Broker + consent cards (Phase 2): remember button, inline error note,
+   the visibly distinct consent card, and the quiet saved-grants list. */
+.approval-prompt-remember { background: transparent; color: inherit; border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent); border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; }
+.approval-prompt-note { font-size: 12px; color: var(--danger); padding: 2px 4px; }
+.approval-prompt-card button:disabled { opacity: 0.55; }
+/* Consent (saved-login fill) must not look like a routine broker card:
+   danger-toned border/background and the key icon set it apart. */
+.approval-prompt-consent { border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.approval-prompt-consent .approval-prompt-icon { color: var(--danger); }
+.approval-prompt-consent .approval-prompt-allow { background: var(--danger); color: #fff; }
+.approval-grants { font-size: 12px; opacity: 0.85; }
+.approval-grants-toggle { display: inline-flex; align-items: center; gap: 4px; background: transparent; border: none; color: inherit; font-size: 12px; padding: 2px 4px; cursor: pointer; }
+.approval-grants-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.approval-grants-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 6px 8px; }
+.approval-grants-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.approval-grants-date { opacity: 0.6; }
+.approval-grants-revoke { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 4px 10px; font-size: 12px; flex: none; }
 
 /* Stop button in the 1:1 composer while a turn runs. */
 .gc-send.gc-stop {
