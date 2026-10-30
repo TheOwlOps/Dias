@@ -178,7 +178,10 @@
 // Snapshot refs (e1, e2, ...) are assigned per snapshot and the live
 // element handles are stored page-side on window.__boomRefs, so a ref
 // stays valid until the next snapshot or navigation — per bot, since
-// each bot has its own page.
+// each bot has its own page. Takeover D3 additionally binds refs to
+// the bot's perception epoch server-side (see perceptionGen): a
+// hold set or release invalidates all previously issued refs with
+// STALE_PERCEPTION until a fresh snapshot is taken.
 //
 // SSRF guard (A3-N28): boom-core validates the URL handed to
 // `open` (and the final URL the sidecar reports) with
@@ -856,6 +859,46 @@ function noteLastUrl(botId, url) {
 // Download outcomes are pool-wide observability, newest last, capped.
 const controlHeld = new Map(); // botId -> true
 const helpRequests = new Map(); // botId -> { reason, since_ms }
+// Takeover D3 — perception generation (hand-back freshness).
+// Snapshot refs are plain per-snapshot indices ("e1", "e2", …)
+// into the page-side window.__boomRefs table, which every new
+// snapshot overwrites wholesale: the SAME ref string is re-issued
+// by the next snapshot, so a ref carries nothing a handler could
+// bind a generation to. The closest equivalent invalidation for
+// this mechanism is a server-side per-bot perception epoch:
+//   perceptionGen        — the bot's current epoch; bumped on
+//                          every hold SET and every hold RELEASE
+//                          (control_set transitions only).
+//   perceptionIssuedGen  — the epoch at which the bot's current
+//                          refs were issued (stamped by every
+//                          takeSnapshot: open/snapshot/click/type
+//                          all return one).
+// click/type/fill_login refuse with STALE_PERCEPTION whenever the
+// issued epoch differs from the current one (or no snapshot was
+// ever issued in it). Invariant: after a hold→release cycle, NO
+// action driven by pre-hold perception can succeed until the bot
+// takes a fresh snapshot; refs from that snapshot then work. The
+// epoch is internal bookkeeping only — it is never written into
+// status, snapshots or any other bot-visible payload (D4).
+const perceptionGen = new Map(); // botId -> integer (absent = 0)
+const perceptionIssuedGen = new Map(); // botId -> integer
+function currentPerceptionGen(botId) {
+  return perceptionGen.get(botId) || 0;
+}
+function bumpPerceptionGen(botId) {
+  perceptionGen.set(botId, currentPerceptionGen(botId) + 1);
+}
+function assertFreshPerception(botId) {
+  if (perceptionIssuedGen.get(botId) !== currentPerceptionGen(botId)) {
+    throw new RpcError(
+      -32007,
+      "STALE_PERCEPTION",
+      "STALE_PERCEPTION: control of this browser changed hands since your " +
+        "last snapshot, so refs from it are no longer valid — take a fresh " +
+        "browser_snapshot first, then act on its refs"
+    );
+  }
+}
 const downloadRecords = []; // { bot_id, filename, url, state, path? }
 const MAX_DOWNLOAD_RECORDS = 20;
 
@@ -3592,6 +3635,9 @@ async function takeSnapshot(botId, page) {
     "OP_TIMEOUT"
   );
   if (TIMING) tlog("nav.snapshot", snapStartedAt, `bot=${botId}`);
+  // D3: this snapshot's refs are issued at the bot's current
+  // perception epoch (see perceptionGen above).
+  perceptionIssuedGen.set(botId, currentPerceptionGen(botId));
   snap.element_count = snap.elements.length;
   snap.bot_id = botId;
   if (snap.url && /^https?:\/\//i.test(snap.url)) noteLastUrl(botId, snap.url);
@@ -3790,6 +3836,7 @@ const handlers = {
   async click(params) {
     const botId = botIdOf(params);
     assertNotHeld(botId);
+    assertFreshPerception(botId);
     const b = await botPageForRead(botId);
     const el = await resolveRef(b.page, params && params.ref);
     try {
@@ -3808,6 +3855,8 @@ const handlers = {
   async type(params) {
     const botId = botIdOf(params);
     assertNotHeld(botId);
+    // One freshness gate for both the single-field and batch forms.
+    assertFreshPerception(botId);
     const submit = Boolean(params && params.submit);
     // Batch form: `fields: [{ref, text}, …]` fills several fields in
     // order within ONE call. A field that fails is reported in the
@@ -3921,6 +3970,8 @@ const handlers = {
     lastUrls.delete(botId);
     controlHeld.delete(botId);
     helpRequests.delete(botId);
+    perceptionGen.delete(botId);
+    perceptionIssuedGen.delete(botId);
     for (let i = downloadRecords.length - 1; i >= 0; i--) {
       if (downloadRecords[i].bot_id === botId) downloadRecords.splice(i, 1);
     }
@@ -4092,6 +4143,7 @@ const handlers = {
   async control_set(params) {
     const botId = botIdOf(params);
     const held = Boolean(params && params.held);
+    const wasHeld = controlHeld.get(botId) === true;
     if (held) {
       controlHeld.set(botId, true);
     } else {
@@ -4100,6 +4152,11 @@ const handlers = {
       // resolved: the human came, drove, and handed the wheel back.
       helpRequests.delete(botId);
     }
+    // Takeover D3: a hold transition in EITHER direction bumps the
+    // bot's perception epoch, invalidating every ref issued before
+    // it. (A redundant set/release that changes nothing is not a
+    // transition and does not bump: nothing changed hands.)
+    if (held !== wasHeld) bumpPerceptionGen(botId);
     return { bot_id: botId, held };
   },
 
@@ -4123,6 +4180,11 @@ const handlers = {
   async fill_login(params) {
     const botId = botIdOf(params);
     assertNotHeld(botId);
+    // fill_login carries no ref, but it acts on the page the bot
+    // last perceived (and spends vault credentials there): the
+    // same freshness rule applies — after a hold cycle the bot
+    // must re-perceive the page with a fresh snapshot first.
+    assertFreshPerception(botId);
     const username = params && params.username;
     const password = params && params.password;
     if (typeof username !== "string" || typeof password !== "string") {
