@@ -1,0 +1,36 @@
+Motion-design craft in this skill was adapted from the following open sources:
+
+- claude-motion-design by Howseen AI (Raphaël Aubry) — MIT License,
+  Copyright (c) 2026 Howseen AI (Raphaël Aubry).
+  https://github.com/howseen-ai/claude-motion-design
+- motion-design-skill by LottieFiles — MIT License,
+  Copyright (c) 2025 LottieFiles.
+  https://github.com/LottieFiles/motion-design-skill
+- claude-motion by whaleyxbt — MIT License, Copyright (c) 2026 whaleyxbt.
+  https://github.com/whaleyxbt/claude-motion
+- motion-graphics-skills by Charlie Hills — MIT License,
+  Copyright (c) 2026 Charlie Hills.
+  https://github.com/charlie947/motion-graphics-skills
+- motion-design-skills by iart.ai — MIT License, Copyright (c) 2026 iart.ai.
+  https://github.com/iart-ai/motion-design-skills
+- product-launch-motion by Abubakr Chan — MIT License,
+  Copyright (c) 2026 Abubakr Chan.
+  https://github.com/AbubakrChan/product-launch-motion
+- hyperframes-motion-reel-skill by Sunwood AI Labs — MIT License,
+  Copyright (c) 2026 Sunwood AI Labs.
+  https://github.com/Sunwood-ai-labs/hyperframes-motion-reel-skill
+- awesome-motion-design-agent-skills by FrankX — CC0 1.0 Universal
+  (public domain dedication; credited voluntarily).
+  https://github.com/frankxai/awesome-motion-design-agent-skills
+- HyperFrames engine facts (data-* timing attributes, window.__timelines
+  seek contract) — Apache License 2.0, HeyGen.
+  https://github.com/heygen-com/hyperframes
+
+The full MIT licence text for each MIT source above must accompany any
+distribution that reproduces substantial portions of those works, per each
+licence's notice-retention condition.
+
+Notes: Boom's skill is a distillation/paraphrase of these sources, well
+inside MIT adaptation rights with this notice retained. Concepts from
+Sunwood AI Labs' skill (Japanese prose) were translated, not copied.
+HyperFrames itself is licensed under the Apache License 2.0.
