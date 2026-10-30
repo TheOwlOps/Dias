@@ -1,6 +1,6 @@
 ---
 name: video-creator
-description: "Create real MP4 videos locally with ffmpeg and HyperFrames."
+description: "Create MP4 videos locally with ffmpeg and HyperFrames."
 version: 1.0.0
 author: Boom Agent
 license: MIT
@@ -92,7 +92,12 @@ audio. Keep scenes ≥3s each.
 When the user wants designed, animated video (kinetic type, captions,
 charts, transitions) beyond title slides, use HyperFrames
 (Apache-2.0, renders locally, no API key). Do NOT reach for Remotion —
-its licence charges per render for automated use.
+its licence charges companies of 4+ people per render for automated
+use. NOTE: this route is heavy — scaffold, vendor docs and the lint
+contract can consume a whole turn's step budget before the render
+starts. Work briskly, skip re-reading docs you already read, and if
+you run out of steps mid-way, report exactly what remains so the
+user can say "continue".
 
 1. Check `node --version` is 22+. Scaffold INSIDE `video-projects/`:
    `npx -y hyperframes@0.8.220 init <slug>` (pin this version —
@@ -126,9 +131,10 @@ ffprobe -v error -show_entries format=duration,size \
 ffmpeg -y -v error -ss <DUR/2> -i out/<slug>.mp4 -frames:v 1 out/check.png
 ```
 
-Success = an h264 video stream at 1280x720, duration within ~1s of
-DUR, size > 20 KB, and `out/check.png` exists (open it if you can view
-images, to confirm the text rendered).
+Success = an h264 video stream at the canvas you chose (default
+1280x720), duration within ~1s of DUR, size > 20 KB, and
+`out/check.png` exists (open it if you can view images, to confirm
+the text rendered).
 
 ## 5. Report
 
