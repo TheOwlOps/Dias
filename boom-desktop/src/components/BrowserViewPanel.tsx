@@ -101,6 +101,9 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
   const reducedMotion = usePrefersReducedMotion();
   const [frame, setFrame] = useState<Frame | null>(null);
   const [streamError, setStreamError] = useState(false);
+  /** The stream died while a frame was on screen: the frame stays
+   *  visible but is STALE (dimmed + banner), never presented as live. */
+  const [streamStale, setStreamStale] = useState(false);
   const [botStatus, setBotStatus] = useState<BrowserBotStatus | null>(null);
   const [heldByMe, setHeldByMe] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
@@ -223,7 +226,9 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
   /* ---- Live frame stream ------------------------------------------- */
   useEffect(() => {
     setFrame(null);
+    frameRef.current = null;
     setStreamError(false);
+    setStreamStale(false);
     setZoom(ZOOM_FIT_PERCENT);
     prevZoomRef.current = ZOOM_FIT_PERCENT;
     const es = new EventSource(browserViewUrl(botId));
@@ -246,15 +251,42 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
           frameRef.current = next;
           setFrame(next);
           setStreamError(false);
+          setStreamStale(false);
         }
       } catch {
         // A malformed frame is dropped; the next one replaces it.
       }
     };
+    /* Stream failure (Finding 1). The server sends a named SSE
+     * `error` event when view_start fails, then closes the stream.
+     * EventSource would otherwise auto-reconnect every ~3s FOREVER
+     * (each retry re-issuing view_start server-side), and a frame
+     * already on screen would keep looking live. So: a server error
+     * event is definitive — close the EventSource (bounded: exactly
+     * this one connection), show the error when there is no frame,
+     * and mark an existing frame stale. A bare connection error
+     * with no frame yet gets the same treatment (a view that never
+     * produced a frame is not worth an infinite reconnect loop);
+     * with a frame it only marks stale — if the transport recovers,
+     * the next frame clears the mark. */
+    const onStreamError = () => {
+      es.close();
+      if (frameRef.current) setStreamStale(true);
+      setStreamError(true);
+    };
     es.addEventListener("frame", onFrame);
-    es.onerror = () => setStreamError(true);
+    es.addEventListener("error", onStreamError);
+    es.onerror = () => {
+      if (frameRef.current) {
+        setStreamStale(true);
+      } else {
+        es.close();
+        setStreamError(true);
+      }
+    };
     return () => {
       es.removeEventListener("frame", onFrame);
+      es.removeEventListener("error", onStreamError);
       es.close();
       // Leaving while driving: hand the wheel back (best effort).
       if (heldRef.current) {
@@ -605,6 +637,19 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
         </div>
       )}
 
+      {/* Stale-frame banner: the stream died with a frame on screen.
+          The frame below is dimmed/desaturated — it is the LAST
+          picture, not a live one. */}
+      {frame && streamStale && (
+        <div
+          role="alert"
+          className="mx-4 mb-3 flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]"
+        >
+          <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+          <span>{t("browserView.connectError")}</span>
+        </div>
+      )}
+
       {/* Screen: a scrollable viewport (pan when zoomed past fit) with
           the frame on a stage sized to exactly the displayed frame
           size — margin:auto centres it when smaller than the viewport
@@ -634,6 +679,11 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
               src={frame.src}
               alt={t("browserView.title")}
               draggable={false}
+              style={
+                streamStale
+                  ? { opacity: 0.55, filter: "grayscale(1)" }
+                  : undefined
+              }
               onMouseDown={onMouseDown}
               onMouseUp={onMouseUp}
               onMouseMove={onMouseMove}

@@ -39,10 +39,13 @@ import { BrowserViewPanel } from "./BrowserViewPanel";
 /* Fake EventSource: captures the panel's frame listener. */
 class FakeEventSource {
   static latest: FakeEventSource | null = null;
+  static instances: FakeEventSource[] = [];
   listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
   onerror: (() => void) | null = null;
+  closed = false;
   constructor(_url: string) {
     FakeEventSource.latest = this;
+    FakeEventSource.instances.push(this);
   }
   addEventListener(type: string, fn: (ev: MessageEvent) => void) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
@@ -51,12 +54,26 @@ class FakeEventSource {
   removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
     this.listeners.get(type)?.delete(fn);
   }
-  close() {}
+  close() {
+    this.closed = true;
+  }
   emitFrame() {
     const ev = {
       data: JSON.stringify({ jpeg_base64: "AAAA", width: 1280, height: 800 }),
     } as MessageEvent;
     for (const fn of this.listeners.get("frame") ?? []) fn(ev);
+  }
+  /** A server-sent SSE `event: error` (the view_start failure
+   *  signal): browsers dispatch it to 'error' listeners AND onerror. */
+  emitStreamError(message: string) {
+    const ev = { data: JSON.stringify({ error: message }) } as MessageEvent;
+    for (const fn of this.listeners.get("error") ?? []) fn(ev);
+    this.onerror?.();
+  }
+  /** A connection-level failure (server closed the stream with no
+   *  error event — the pre-fix behaviour): only onerror fires. */
+  emitConnectionError() {
+    this.onerror?.();
   }
 }
 
@@ -65,6 +82,8 @@ let root: Root;
 
 beforeEach(() => {
   apiMocks.postBrowserViewInput.mockClear();
+  FakeEventSource.latest = null;
+  FakeEventSource.instances = [];
   vi.stubGlobal("EventSource", FakeEventSource);
   window.matchMedia = vi.fn(() => ({
     matches: false,
@@ -89,7 +108,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mountWithFrame() {
+async function mountPanel() {
   await act(async () => {
     root.render(
       <BrowserViewPanel
@@ -101,6 +120,10 @@ async function mountWithFrame() {
       />,
     );
   });
+}
+
+async function mountWithFrame() {
+  await mountPanel();
   await act(async () => {
     FakeEventSource.latest!.emitFrame();
   });
@@ -208,5 +231,46 @@ describe("BrowserViewPanel zoom", () => {
       y: 400,
       button: "left",
     });
+  });
+});
+
+describe("BrowserViewPanel stream failure (view_start error)", () => {
+  it("closes the EventSource on a server error event with no frame yet — no reconnect loop, error shown", async () => {
+    await mountPanel();
+    const es = FakeEventSource.latest!;
+    await act(async () => {
+      es.emitStreamError("view_start failed: sidecar exploded");
+    });
+    // Bounded: the panel closed its one EventSource instead of
+    // letting it auto-reconnect forever, and created no new one.
+    expect(es.closed).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(container.textContent).toContain("browserView.connectError");
+  });
+
+  it("closes the EventSource on a bare connection error with no frame yet", async () => {
+    await mountPanel();
+    const es = FakeEventSource.latest!;
+    await act(async () => {
+      es.emitConnectionError();
+    });
+    expect(es.closed).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(container.textContent).toContain("browserView.connectError");
+  });
+
+  it("marks an existing frame stale (not live) when the stream dies", async () => {
+    await mountWithFrame();
+    const es = FakeEventSource.latest!;
+    await act(async () => {
+      es.emitStreamError("view_start failed");
+    });
+    expect(es.closed).toBe(true);
+    // The frame stays visible but is visibly marked as stale: an
+    // alert banner appears and the image is dimmed/desaturated.
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("browserView.connectError");
+    const img = container.querySelector("img")!;
+    expect(img.style.opacity).toBe("0.55");
   });
 });

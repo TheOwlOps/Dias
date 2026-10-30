@@ -135,6 +135,15 @@ pub struct ViewQuery {
     pub bot_id: Option<String>,
 }
 
+/// One failed-view_start as an SSE `error` event
+/// (`data: {"error": "<message>"}`). The desktop panel treats this
+/// event as definitive: it closes its EventSource instead of
+/// auto-reconnecting, and marks any frame on screen as stale.
+fn view_error_event(message: &str) -> Event {
+    let data = json!({ "error": message }).to_string();
+    Event::default().event("error").data(data)
+}
+
 /// `GET /api/browser/view?bot_id=` — SSE stream of `frame` events
 /// for one bot's live view.
 ///
@@ -147,8 +156,11 @@ pub struct ViewQuery {
 /// ~1 s. The frame subscription is created BEFORE the spawn so
 /// frames emitted during the cold start are buffered by the
 /// broadcast channel instead of dropped. If `view_start` fails, the
-/// stream ends (the client surfaces its connect error) rather than
-/// hanging open on keep-alives.
+/// stream emits ONE `error` event (see [`view_error_event`]) and
+/// then ends — NOT a bare 200 close, which the desktop EventSource
+/// answered with an endless ~3s reconnect loop, each retry
+/// re-issuing `view_start` (and racing `view_stop` via the viewer
+/// guard) while any frame already on screen kept looking live.
 pub async fn view_stream(
     State(_state): State<AppState>,
     Query(query): Query<ViewQuery>,
@@ -176,28 +188,41 @@ pub async fn view_stream(
             let _ = done_tx.send(res);
         });
     }
+    // State: (frames, guard, done_rx, end_after_current). The last
+    // flag is set only when the current item is the terminal
+    // `error` event for a failed view_start: the NEXT unfold call
+    // then ends the stream, so the client receives exactly one
+    // error event before the close.
     let stream = unfold(
-        (frames, guard, Some(done_rx)),
-        |(mut frames, guard, done_rx)| async move {
+        (frames, guard, Some(done_rx), false),
+        |(mut frames, guard, done_rx, end_after)| async move {
+            if end_after {
+                return None;
+            }
             let mut done_rx = done_rx;
             loop {
                 match &mut done_rx {
                     // view_start still in flight: race it against the
                     // frames — early frames win and are delivered,
-                    // a failure ends the stream.
+                    // a failure emits the error event, then ends.
                     Some(rx) => {
                         tokio::select! {
                             frame = frames.next() => {
                                 match frame {
                                     Some(frame) => {
-                                        return Some((Ok::<Event, Infallible>(frame_event(&frame)), (frames, guard, done_rx)));
+                                        return Some((Ok::<Event, Infallible>(frame_event(&frame)), (frames, guard, done_rx, false)));
                                     }
                                     None => return None,
                                 }
                             }
                             res = &mut *rx => {
                                 match res {
-                                    Ok(Err(_)) => return None,
+                                    Ok(Err(msg)) => {
+                                        return Some((
+                                            Ok::<Event, Infallible>(view_error_event(&msg)),
+                                            (frames, guard, None, true),
+                                        ));
+                                    }
                                     _ => {
                                         done_rx = None;
                                         continue;
@@ -208,7 +233,7 @@ pub async fn view_stream(
                     }
                     None => match frames.next().await {
                         Some(frame) => {
-                            return Some((Ok::<Event, Infallible>(frame_event(&frame)), (frames, guard, None)));
+                            return Some((Ok::<Event, Infallible>(frame_event(&frame)), (frames, guard, None, false)));
                         }
                         None => return None,
                     },
@@ -463,6 +488,42 @@ mod tests {
         let (status, _body) =
             call(router, "DELETE", "/api/browser/logins/example.com", "").await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A view_start failure must surface as an SSE `error` event
+    /// before the stream ends — NOT as a bare 200 close, which the
+    /// desktop EventSource answers with an endless ~3s reconnect
+    /// loop (each retry re-issuing view_start). The failure here is
+    /// deterministic: a bot_id over the sidecar's 128-char limit is
+    /// refused with INVALID_PARAMS before any Chromium work.
+    #[tokio::test]
+    async fn view_stream_reports_view_start_failure_as_sse_error_event() {
+        let router = test_router();
+        let long_bot = "x".repeat(200);
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/browser/view?bot_id={long_bot}"))
+            .header("authorization", format!("Bearer {TEST_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            to_bytes(res.into_body(), usize::MAX),
+        )
+        .await
+        .expect("the stream must END after a view_start failure, not hang")
+        .unwrap();
+        let body = String::from_utf8_lossy(&bytes).to_string();
+        assert!(
+            body.contains("event: error"),
+            "failed view_start must emit an SSE error event before closing; body: {body:?}"
+        );
+        assert!(
+            body.contains("\"error\""),
+            "the error event must carry an error payload; body: {body:?}"
+        );
     }
 
     #[tokio::test]
