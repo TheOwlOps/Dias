@@ -913,32 +913,44 @@ function assertFreshPerception(botId) {
 }
 // Phase 5 — typed-password consent records (DESIGN-SIGNAL §1b).
 // `classify_refs` records each PASSWORD verdict here, per bot, keyed
-// by ref: {gen, at} where gen is the bot's perception generation at
-// probe time. The `type` handler's dispatch re-check consults this
-// map: a live password field may only be filled when a record for
-// its ref exists, is unexpired (TTL below), and was recorded at the
+// by ref: {gen, at, url} where gen is the bot's perception
+// generation at probe time and url is the page URL captured at
+// classify time. The `type` handler's dispatch re-check consults
+// this map: a live password field may only be filled when a record
+// for its ref exists, is unexpired (TTL below), was recorded at the
 // CURRENT perception generation (a hold->release cycle bumps the
-// generation and thereby kills every earlier record). The record
-// can only ever REFUSE — allowance comes exclusively from core's
-// consent gate, which always classifies first in the legitimate
-// flow, so a fresh record is present exactly when a consented fill
-// arrives. Records carry no text and no field values, ever.
+// generation and thereby kills every earlier record), AND was
+// recorded for the page the bot is on NOW (exact URL match against
+// page.url() at dispatch). The URL binding matters because refs are
+// a per-snapshot namespace re-issued identically on every page: a
+// record for "e2 is a password field" on page A must never validate
+// a fill into a DIFFERENT field that happens to be e2 on page B
+// (Phase-5 review N2). The record can only ever REFUSE — allowance
+// comes exclusively from core's consent gate, which always
+// classifies first in the legitimate flow, so a fresh record is
+// present exactly when a consented fill arrives. Records carry no
+// text and no field values, ever.
 const PASSWORD_PROBE_TTL_MS = 300_000;
-const passwordProbeRecords = new Map(); // botId -> Map(ref -> {gen, at})
-function recordPasswordVerdict(botId, ref) {
+const passwordProbeRecords = new Map(); // botId -> Map(ref -> {gen, at, url})
+function recordPasswordVerdict(botId, ref, url) {
   let perBot = passwordProbeRecords.get(botId);
   if (!perBot) {
     perBot = new Map();
     passwordProbeRecords.set(botId, perBot);
   }
-  perBot.set(ref, { gen: currentPerceptionGen(botId), at: Date.now() });
+  perBot.set(ref, { gen: currentPerceptionGen(botId), at: Date.now(), url });
 }
-function hasValidPasswordRecord(botId, ref) {
+function hasValidPasswordRecord(botId, ref, currentUrl) {
   const perBot = passwordProbeRecords.get(botId);
   const rec = perBot && perBot.get(ref);
   if (!rec) return false;
   if (Date.now() - rec.at > PASSWORD_PROBE_TTL_MS) return false;
-  return rec.gen === currentPerceptionGen(botId);
+  if (rec.gen !== currentPerceptionGen(botId)) return false;
+  // Cross-page guard (N2): the record only speaks for the page it
+  // was classified on. A missing/non-string URL on either side is a
+  // mismatch — fail closed, exactly like having no record.
+  if (typeof rec.url !== "string" || rec.url !== currentUrl) return false;
+  return true;
 }
 const downloadRecords = []; // { bot_id, filename, url, state, path? }
 const MAX_DOWNLOAD_RECORDS = 20;
@@ -3753,9 +3765,13 @@ function fieldClassInPage(node) {
 // any input is dispatched to it. This closes the probe->fill race
 // (a page script or show-password toggle flipping a field's type
 // after core's probe classified it "other").
-async function assertTypeConsent(botId, el, ref) {
+async function assertTypeConsent(botId, el, ref, page) {
   const info = await el.evaluate(fieldClassInPage);
-  if (info && info.class === "password" && !hasValidPasswordRecord(botId, ref)) {
+  if (
+    info &&
+    info.class === "password" &&
+    !hasValidPasswordRecord(botId, ref, safeUrl(page))
+  ) {
     throw new RpcError(
       -32008,
       "PASSWORD_CONSENT_REQUIRED",
@@ -4005,7 +4021,7 @@ const handlers = {
           // Phase 5 dispatch re-check, per field, before any input:
           // a PASSWORD_CONSENT_REQUIRED refusal lands in this field's
           // per-field error entry; the other fields still proceed.
-          await assertTypeConsent(botId, el, ref);
+          await assertTypeConsent(botId, el, ref, b.page);
           await fillFieldValue(el, ref, text);
           results.push({ ref, ok: true });
         } catch (e) {
@@ -4035,7 +4051,7 @@ const handlers = {
     // Phase 5 dispatch re-check (single-field form): refuses a live
     // password field with no valid classify record, dispatching
     // zero input to it.
-    await assertTypeConsent(botId, el, params && params.ref);
+    await assertTypeConsent(botId, el, params && params.ref, b.page);
     await fillFieldValue(el, params && params.ref, text);
     if (submit) {
       await b.page.keyboard.press("Enter");
@@ -4079,6 +4095,10 @@ const handlers = {
         })),
       };
     }
+    // The page URL at classify time: every PASSWORD record written
+    // below is bound to it, and the `type` dispatch re-check only
+    // honors a record whose URL still matches the live page (N2).
+    const pageUrl = safeUrl(b.page);
     const fields = [];
     for (const ref of refs) {
       let el;
@@ -4102,10 +4122,10 @@ const handlers = {
         continue;
       }
       const cls = info && info.class === "password" ? "password" : "other";
-      if (cls === "password") recordPasswordVerdict(botId, ref);
+      if (cls === "password") recordPasswordVerdict(botId, ref, pageUrl);
       fields.push({ ref, class: cls, form_has_password: Boolean(info && info.form_has_password) });
     }
-    return { live_page: true, url: safeUrl(b.page), bot_id: botId, fields };
+    return { live_page: true, url: pageUrl, bot_id: botId, fields };
   },
 
   async close(params) {

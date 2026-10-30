@@ -27,6 +27,11 @@
 //      snapshot omission uses the live type property, lowercased —
 //      not the case-sensitive attribute); a plain text field on the
 //      same page keeps surfacing its value.
+//   j. N2 regression: a classify record is bound to the page URL it
+//      was made on. Classify ref e2=password on page A, navigate to
+//      page B where e2 is a DIFFERENT password field, then a direct
+//      type with no fresh classify is refused (field empty, 0 input
+//      events); classify on page B makes the same type land.
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
@@ -60,6 +65,30 @@ function ok(msg) {
 // prove exactly what was dispatched to each field.
 const pageServer = http.createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
+  if (req.url === "/pageA" || req.url === "/pageB") {
+    // N2 fixtures: two pages whose ref namespaces collide — on both,
+    // e1 is a text field and e2 is a password field, but they are
+    // DIFFERENT fields on different URLs. Each page mirrors its
+    // password field's input-event count + value into #readout.
+    const p = req.url === "/pageA" ? "A" : "B";
+    res.end(`<!doctype html><title>page ${p}</title><body>
+<form>
+  <p><input id="${p}-text" type="text" aria-label="${p} text"></p>
+  <p><input id="${p}-pass" type="password" aria-label="${p} password" autocomplete="current-password"></p>
+</form>
+<div id="readout">pending</div>
+<script>
+  let n = 0;
+  const el = document.getElementById("${p}-pass");
+  function sync() {
+    document.getElementById("readout").textContent =
+      "EVENTS=" + n + " VALUE=[" + el.value + "]";
+  }
+  el.addEventListener("input", () => { n += 1; sync(); });
+  sync();
+</script></body>`);
+    return;
+  }
   if (req.url.startsWith("/upper")) {
     // N1 fixture: the password field's type ATTRIBUTE is authored
     // uppercase. The live DOM property normalizes to "password",
@@ -378,6 +407,44 @@ try {
     fail(`(i) N1 LEAK on explicit snapshot: ${JSON.stringify(passEntry2)}`);
   }
   ok('(i) N1: type="PASSWORD" value omitted from snapshots; text value still surfaces');
+
+  // (j) N2 regression — the reviewer's exact sequence. Classify the
+  // password ref on page A; navigate to page B, where the SAME ref
+  // string denotes a different password field; a direct type with
+  // no fresh classify must be refused with zero input dispatched.
+  // A classify on page B then makes the same type land.
+  const BOT_X = "consentbot-xpage";
+  const CROSS_SECRET = "CrossPageSecret!9";
+  const xReadout = (s) => {
+    const m = /EVENTS=(\d+) VALUE=\[([^\]]*)\]/.exec(s.text);
+    if (!m) fail(`(j) page readout missing from snapshot text: ${s.text.slice(0, 300)}`);
+    return { events: +m[1], value: m[2] };
+  };
+  snap = await rpc("open", { bot_id: BOT_X, url: `${base}/pageA` });
+  const aPassRef = refFor(snap, "A password");
+  const clsX = await rpc("classify_refs", { bot_id: BOT_X, refs: [aPassRef] });
+  if (!clsX.fields[0] || clsX.fields[0].class !== "password") {
+    fail(`(j) page A password should classify password, got ${JSON.stringify(clsX.fields)}`);
+  }
+  snap = await rpc("open", { bot_id: BOT_X, url: `${base}/pageB` });
+  const bPassRef = refFor(snap, "B password");
+  if (bPassRef !== aPassRef) {
+    fail(`(j) fixture invariant broken: page B password ref ${bPassRef} should equal page A ref ${aPassRef}`);
+  }
+  err = await rpcErr("type", { bot_id: BOT_X, ref: bPassRef, text: CROSS_SECRET });
+  expectCode(err, "PASSWORD_CONSENT_REQUIRED", "(j) cross-page type with a page-A classify record");
+  snap = await rpc("snapshot", { bot_id: BOT_X });
+  let xr = xReadout(snap);
+  if (xr.value !== "" || xr.events !== 0) {
+    fail(`(j) page B field must stay empty with 0 input events, readout: ${JSON.stringify(xr)}`);
+  }
+  await rpc("classify_refs", { bot_id: BOT_X, refs: [bPassRef] });
+  snap = await rpc("type", { bot_id: BOT_X, ref: bPassRef, text: CROSS_SECRET });
+  xr = xReadout(snap);
+  if (xr.value !== CROSS_SECRET || xr.events === 0) {
+    fail(`(j) type after classify on page B should land, readout: ${JSON.stringify(xr)}`);
+  }
+  ok("(j) N2: page-A classify record does not authorize page B; classify on B restores the fill");
 
   console.log("\nCONSENT-TYPE TESTS PASSED");
   await shutdown();
