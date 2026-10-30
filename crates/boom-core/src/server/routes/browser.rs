@@ -73,6 +73,16 @@ fn viewer_set_held(bot_id: &str, held: bool) {
     }
 }
 
+/// Whether a live viewer of this bot currently holds control,
+/// per this route's own bookkeeping. Programmatic holds taken via
+/// `/api/browser/control` are deliberately NOT visible here (that
+/// caller manages its own hold); the sidecar's `controlHeld` map
+/// remains the authoritative gate for those.
+fn viewer_is_held(bot_id: &str) -> bool {
+    let map = viewers().lock().unwrap();
+    map.get(bot_id).map(|e| e.viewer_held).unwrap_or(false)
+}
+
 /// RAII: leaving decrements the bot's viewer count; the last
 /// viewer out releases viewer-held control and stops the frame
 /// stream (`view_stop`).
@@ -271,6 +281,21 @@ pub async fn view_input(
     let mgr = bb::manager();
     match ty {
         "input" => {
+            // Defense-in-depth (takeover D1): viewer input is only
+            // legitimate while a viewer of THIS bot holds control.
+            // The sidecar enforces the same rule against its own
+            // `controlHeld` map (INPUT_NOT_HELD); this route refuses
+            // earlier, from its viewer bookkeeping, so an unheld
+            // input never even reaches the sidecar. The desktop's
+            // real flow is take → held → input, so nothing
+            // legitimate is refused here.
+            if !viewer_is_held(&bot_id) {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "INPUT_NOT_HELD: viewer input is refused unless the viewer \
+                     is holding control of this bot's browser — take control first",
+                ));
+            }
             let mut params = body.as_object().cloned().unwrap_or_default();
             params.remove("type");
             params.remove("bot_id");
@@ -524,6 +549,65 @@ mod tests {
             body.contains("\"error\""),
             "the error event must carry an error payload; body: {body:?}"
         );
+    }
+
+    /// Takeover D1, defense-in-depth: `type: "input"` must be
+    /// refused by the ROUTE (403 INPUT_NOT_HELD) when its viewer
+    /// bookkeeping does not show the bot viewer-held — before the
+    /// sidecar is ever consulted. Once the bot IS viewer-held, the
+    /// gate opens: the request proceeds upstream and fails there
+    /// instead (502 — this bot has no page / no live sidecar in the
+    /// test env), which proves the refusal above came from the
+    /// route's held check and not from downstream.
+    #[tokio::test]
+    async fn view_input_refused_unless_viewer_holds_control() {
+        let bot = "d1-held-bot";
+        // No viewer at all → refused by the route.
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/browser/view/input",
+            r#"{"bot_id": "d1-held-bot", "type": "input", "kind": "mouse", "action": "down", "x": 1, "y": 2}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+        assert!(body.contains("INPUT_NOT_HELD"), "body: {body}");
+
+        // A viewer that joined but never took control → still refused.
+        viewer_join(bot);
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/browser/view/input",
+            r#"{"bot_id": "d1-held-bot", "type": "input", "kind": "mouse", "action": "down", "x": 1, "y": 2}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+        assert!(body.contains("INPUT_NOT_HELD"), "body: {body}");
+
+        // Viewer-held → the route's gate opens; the failure now
+        // comes from upstream (no page/sidecar), NOT from the gate.
+        viewer_set_held(bot, true);
+        assert!(viewer_is_held(bot));
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/browser/view/input",
+            r#"{"bot_id": "d1-held-bot", "type": "input", "kind": "mouse", "action": "down", "x": 1, "y": 2}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "body: {body}");
+
+        // Another bot's hold does not leak across bots.
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/browser/view/input",
+            r#"{"bot_id": "d1-other-bot", "type": "input", "kind": "key", "key": "a", "text": "a"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+        assert!(body.contains("INPUT_NOT_HELD"), "body: {body}");
     }
 
     #[tokio::test]
