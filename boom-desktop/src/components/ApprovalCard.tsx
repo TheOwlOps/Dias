@@ -18,7 +18,11 @@
  *   locale string instead — nothing is ever presented as a
  *   hostname that isn't one. Buttons: Allow once / Deny ONLY —
  *   no remember affordance exists here at all (consent can never
- *   create a grant, DESIGN §6).
+ *   create a grant, DESIGN §6). The wording branches on the
+ *   pending's tool: `browser_fill_saved_login` gets the saved-login
+ *   strings; `browser_type` (Phase 5 — the bot typing a password
+ *   into a password field) gets the typed strings, because the
+ *   vault wording ("saved credentials") would be a lie for it.
  *
  * A pending seen for the first time fires the existing completion
  * notification helper (`notifyTaskComplete`, preference-gated in
@@ -140,16 +144,28 @@ export function ApprovalCard() {
           >
             <KeyRound size={16} className="approval-prompt-icon" />
             <div className="approval-prompt-body">
-              <div className="approval-prompt-title">{t("approvals.consentTitle")}</div>
-              {/* App-authored wording; {host} is the ONLY variable and
-                  is the server summary (a bare hostname token),
-                  rendered as plain text. No summary = the fill named
-                  no host: render the no-host wording, which
-                  interpolates nothing. */}
+              {/* Consent wording branches on the pending's tool
+                  (Phase 5): a saved-login fill gets the vault
+                  wording; a browser_type that targets a password
+                  field gets the TYPED wording — the vault strings
+                  say "saved credentials", which would be a lie for
+                  a typed fill. Both are app-authored locale strings
+                  whose ONLY interpolated variable is the bare
+                  hostname summary; the no-host variants interpolate
+                  nothing. */}
+              <div className="approval-prompt-title">
+                {p.tool === "browser_type"
+                  ? t("approvals.consentTypedTitle")
+                  : t("approvals.consentTitle")}
+              </div>
               <div className="approval-prompt-hint">
-                {p.summary
-                  ? t("approvals.consentBody", { host: p.summary })
-                  : t("approvals.consentBodyNoHost")}
+                {p.tool === "browser_type"
+                  ? p.summary
+                    ? t("approvals.consentTypedBody", { host: p.summary })
+                    : t("approvals.consentTypedBodyNoHost")
+                  : p.summary
+                    ? t("approvals.consentBody", { host: p.summary })
+                    : t("approvals.consentBodyNoHost")}
               </div>
               {p.bot_id && (
                 <div className="approval-prompt-exp">

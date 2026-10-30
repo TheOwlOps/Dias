@@ -18,6 +18,9 @@ const APPROVAL_KEYS = [
   "consentTitle",
   "consentBody",
   "consentBodyNoHost",
+  "consentTypedTitle",
+  "consentTypedBody",
+  "consentTypedBodyNoHost",
   "promptHint",
   "botLabel",
   "expiresIn",
@@ -74,6 +77,24 @@ describe("approvals locale guard", () => {
       const body = approvals.consentBodyNoHost as string;
       const vars = [...body.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]);
       expect(vars, `${loc} approvals.consentBodyNoHost vars`).toEqual([]);
+    }
+  });
+
+  it("consentTypedBody in every locale interpolates exactly one variable: {host}", () => {
+    for (const loc of LOCALES) {
+      const approvals = load(loc).approvals as Record<string, unknown>;
+      const body = approvals.consentTypedBody as string;
+      const vars = [...body.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]);
+      expect(vars, `${loc} approvals.consentTypedBody vars`).toEqual(["host"]);
+    }
+  });
+
+  it("consentTypedBodyNoHost in every locale interpolates no variables at all", () => {
+    for (const loc of LOCALES) {
+      const approvals = load(loc).approvals as Record<string, unknown>;
+      const body = approvals.consentTypedBodyNoHost as string;
+      const vars = [...body.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]);
+      expect(vars, `${loc} approvals.consentTypedBodyNoHost vars`).toEqual([]);
     }
   });
 

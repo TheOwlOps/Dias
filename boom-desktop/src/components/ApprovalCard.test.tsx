@@ -90,6 +90,21 @@ function consentPending(): ApprovalPending {
   };
 }
 
+function typedConsentPending(): ApprovalPending {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "brok_3",
+    tool: "browser_type",
+    bot_id: "bot-7",
+    session_id: "s1",
+    class: "credential_fill",
+    kind: "consent",
+    summary: "example.com",
+    created_at: now,
+    expires_at: now + 900,
+  };
+}
+
 function grant(): ApprovalGrant {
   const now = Math.floor(Date.now() / 1000);
   return {
@@ -247,6 +262,51 @@ describe("ApprovalCard consent pending", () => {
       buttonByText("approvals.allowOnce").click();
     });
     expect(mocks.decideApproval).toHaveBeenCalledWith("brok_2", "allow_once");
+  });
+});
+
+describe("ApprovalCard typed-password consent pending (Phase 5)", () => {
+  it("renders the TYPED strings with ONLY the hostname interpolated, and no remember button", async () => {
+    snapshot = { pending: [typedConsentPending()], grants: [] };
+    await mount();
+    const card = container.querySelector('[data-kind="consent"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.consentTypedTitle");
+    // The typed body, with the bare hostname as its sole variable.
+    expect(card!.textContent).toContain("approvals.consentTypedBody|example.com");
+    // The vault wording must NOT appear for a typed fill (it claims
+    // "saved credentials" — a lie here).
+    expect(card!.textContent).not.toContain("approvals.consentTitle");
+    expect(card!.textContent).not.toContain("approvals.consentBody");
+    expect(buttonByText("approvals.allowOnce")).toBeDefined();
+    expect(buttonByText("approvals.deny")).toBeDefined();
+    expect(
+      buttons().find((b) => b.textContent === "approvals.allowRemember"),
+    ).toBeUndefined();
+    expect(card!.textContent).not.toContain("approvals.allowRemember");
+  });
+
+  it("a typed consent pending with no hostname renders the typed no-host string, interpolating nothing", async () => {
+    snapshot = { pending: [{ ...typedConsentPending(), summary: null }], grants: [] };
+    await mount();
+    const card = container.querySelector('[data-kind="consent"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.consentTypedTitle");
+    expect(card!.textContent).toContain("approvals.consentTypedBodyNoHost");
+    expect(card!.textContent).not.toContain("approvals.consentTypedBody|");
+    expect(card!.textContent).not.toContain("approvals.consentBodyNoHost");
+    expect(
+      buttons().find((b) => b.textContent === "approvals.allowRemember"),
+    ).toBeUndefined();
+  });
+
+  it("typed consent allow-once decides with allow_once for its own id", async () => {
+    snapshot = { pending: [typedConsentPending()], grants: [] };
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_3", "allow_once");
   });
 });
 
