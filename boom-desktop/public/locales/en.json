@@ -1342,7 +1342,12 @@
     "savedProfile": "Sign-in state saved — restores on next use",
     "neverUsed": "Nothing saved yet — it starts on the bot's first browsing",
     "lastActive": "Last active {time}",
-    "controlHeldNote": "A user holds control — the bot's browser actions are paused"
+    "controlHeldNote": "A user holds control — the bot's browser actions are paused",
+    "zoomLabel": "Zoom",
+    "zoomFit": "Fit",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "zoomReset": "Reset zoom to 100%"
   },
   "marketplace": {
     "title": "Marketplace",

@@ -1342,7 +1342,12 @@
     "savedProfile": "登录状态已保存 — 下次使用时恢复",
     "neverUsed": "尚未保存任何内容 — 将在机器人首次浏览时启动",
     "lastActive": "最近活动 {time}",
-    "controlHeldNote": "用户正在控制 — 机器人的浏览器操作已暂停"
+    "controlHeldNote": "用户正在控制 — 机器人的浏览器操作已暂停",
+    "zoomLabel": "缩放",
+    "zoomFit": "适应",
+    "zoomIn": "放大",
+    "zoomOut": "缩小",
+    "zoomReset": "将缩放重置为 100%"
   },
   "marketplace": {
     "title": "Marketplace",

@@ -1342,7 +1342,12 @@
     "savedProfile": "로그인 상태가 저장됨 — 다음 사용 시 복원됩니다",
     "neverUsed": "아직 저장된 것이 없습니다 — 봇의 첫 브라우징 때 시작됩니다",
     "lastActive": "마지막 활동 {time}",
-    "controlHeldNote": "사용자가 제어 중입니다 — 봇의 브라우저 동작이 일시 중지되었습니다"
+    "controlHeldNote": "사용자가 제어 중입니다 — 봇의 브라우저 동작이 일시 중지되었습니다",
+    "zoomLabel": "확대/축소",
+    "zoomFit": "맞춤",
+    "zoomIn": "확대",
+    "zoomOut": "축소",
+    "zoomReset": "확대/축소를 100%로 초기화"
   },
   "marketplace": {
     "title": "Marketplace",

@@ -1342,7 +1342,12 @@
     "savedProfile": "Anmeldestatus gespeichert — wird bei der nächsten Nutzung wiederhergestellt",
     "neverUsed": "Noch nichts gespeichert — startet beim ersten Browsen des Bots",
     "lastActive": "Zuletzt aktiv {time}",
-    "controlHeldNote": "Ein Nutzer hat die Steuerung — Browseraktionen des Bots sind pausiert"
+    "controlHeldNote": "Ein Nutzer hat die Steuerung — Browseraktionen des Bots sind pausiert",
+    "zoomLabel": "Zoom",
+    "zoomFit": "Anpassen",
+    "zoomIn": "Vergrößern",
+    "zoomOut": "Verkleinern",
+    "zoomReset": "Zoom auf 100 % zurücksetzen"
   },
   "marketplace": {
     "title": "Marketplace",

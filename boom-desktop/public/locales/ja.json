@@ -1342,7 +1342,12 @@
     "savedProfile": "ログイン状態が保存されています — 次回使用時に復元されます",
     "neverUsed": "まだ何も保存されていません — ボットの初回ブラウジングで起動します",
     "lastActive": "最終アクティブ {time}",
-    "controlHeldNote": "ユーザーが操作中です — ボットのブラウザ操作は一時停止しています"
+    "controlHeldNote": "ユーザーが操作中です — ボットのブラウザ操作は一時停止しています",
+    "zoomLabel": "ズーム",
+    "zoomFit": "全体表示",
+    "zoomIn": "拡大",
+    "zoomOut": "縮小",
+    "zoomReset": "ズームを100%にリセット"
   },
   "marketplace": {
     "title": "Marketplace",

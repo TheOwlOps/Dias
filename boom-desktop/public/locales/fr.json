@@ -1342,7 +1342,12 @@
     "savedProfile": "État de connexion enregistré — restauré à la prochaine utilisation",
     "neverUsed": "Rien d'enregistré pour l'instant — démarre à la première navigation du bot",
     "lastActive": "Dernière activité {time}",
-    "controlHeldNote": "Un utilisateur a le contrôle — les actions du navigateur du bot sont en pause"
+    "controlHeldNote": "Un utilisateur a le contrôle — les actions du navigateur du bot sont en pause",
+    "zoomLabel": "Zoom",
+    "zoomFit": "Ajuster",
+    "zoomIn": "Zoomer",
+    "zoomOut": "Dézoomer",
+    "zoomReset": "Réinitialiser le zoom à 100 %"
   },
   "marketplace": {
     "title": "Marketplace",

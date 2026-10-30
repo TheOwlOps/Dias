@@ -36,7 +36,7 @@ describe("browserView locale parity", () => {
 
   it("has the same browserView leaf keys in all 8 locales", () => {
     const en = trees.get("en")!;
-    expect(en.size).toBe(20);
+    expect(en.size).toBe(25);
     for (const loc of LOCALES) {
       const keys = [...trees.get(loc)!.keys()].sort();
       expect(keys, `${loc} browserView keys`).toEqual([...en.keys()].sort());
@@ -64,6 +64,11 @@ describe("browserView locale parity", () => {
       "browserView.lastActive",
       "browserView.controlHeldNote",
       "browserView.helpTitle",
+      "browserView.zoomLabel",
+      "browserView.zoomFit",
+      "browserView.zoomIn",
+      "browserView.zoomOut",
+      "browserView.zoomReset",
     ]) {
       expect(en.has(key), key).toBe(true);
     }
