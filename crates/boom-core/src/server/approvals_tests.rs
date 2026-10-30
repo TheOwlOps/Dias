@@ -1067,3 +1067,280 @@ fn broker_global_snapshot_carries_grants_field() {
     assert!(snap.get("grants").is_some(), "snapshot: {snap}");
     assert!(snap.get("broker_timeout_secs").is_some());
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5 — typed-password consent (DESIGN-SIGNAL §1a): the pure
+// probe -> gate mapping, evaluate-level consent parity for
+// browser_type, the undetermined floor deny, and value hygiene.
+// ---------------------------------------------------------------------------
+
+use crate::tools::browser::{TypeTargetField, TypeTargetProbe};
+
+fn tf(ref_id: &str, class: &str, reason: Option<&str>, form_has_password: bool) -> TypeTargetField {
+    TypeTargetField {
+        ref_id: ref_id.to_string(),
+        class: class.to_string(),
+        reason: reason.map(str::to_string),
+        form_has_password,
+    }
+}
+
+fn probe_of(fields: Vec<TypeTargetField>, url: Option<&str>) -> TypeTargetProbe {
+    TypeTargetProbe {
+        live_page: url.is_some(),
+        url: url.map(str::to_string),
+        fields,
+    }
+}
+
+#[test]
+fn type_gate_password_maps_to_consent_with_normalized_host_summary() {
+    let probe = probe_of(
+        vec![
+            tf("e1", "other", None, true),
+            tf("e2", "password", None, true),
+        ],
+        Some("HTTPS://user@Example.COM:8443/login?next=/x"),
+    );
+    assert_eq!(
+        type_gate_decision(&probe),
+        TypeGateDecision::Consent {
+            summary: "example.com".to_string()
+        }
+    );
+}
+
+#[test]
+fn type_gate_unknown_in_a_password_form_maps_to_consent() {
+    // The undeterminable target sits in a form that DOES contain a
+    // password field: fail-closed toward the card (DESIGN-SIGNAL
+    // §1a bullet 2).
+    let probe = probe_of(
+        vec![tf("e4", "unknown", Some("unreadable"), true)],
+        Some("http://127.0.0.1:8901/login"),
+    );
+    assert_eq!(
+        type_gate_decision(&probe),
+        TypeGateDecision::Consent {
+            summary: "127.0.0.1".to_string()
+        }
+    );
+}
+
+#[test]
+fn type_gate_unknown_bad_ref_or_no_live_page_only_is_not_gated() {
+    // The fill cannot execute for these refs (resolveRef fails; a
+    // cold bot has no refs), so no keystroke can occur ungated.
+    let probe = probe_of(
+        vec![
+            tf("e9", "unknown", Some("bad_ref"), false),
+            tf("e1", "other", None, false),
+        ],
+        Some("http://example.com/form"),
+    );
+    assert_eq!(type_gate_decision(&probe), TypeGateDecision::NotGated);
+    let probe = probe_of(
+        vec![tf("e1", "unknown", Some("no_live_page"), false)],
+        None,
+    );
+    assert_eq!(type_gate_decision(&probe), TypeGateDecision::NotGated);
+}
+
+#[test]
+fn type_gate_all_other_is_not_gated_including_otp_shaped_fields() {
+    // An OTP / one-time-code field classifies "other" in the
+    // sidecar (type text + autocomplete=one-time-code) and must
+    // NEVER be gated; neither are ordinary text fields.
+    let probe = probe_of(
+        vec![
+            tf("e1", "other", None, true),  // username in a login form
+            tf("e3", "other", None, false), // OTP field
+        ],
+        Some("https://example.com/login"),
+    );
+    assert_eq!(type_gate_decision(&probe), TypeGateDecision::NotGated);
+    // Zero refs: the empty probe is not gated.
+    assert_eq!(
+        type_gate_decision(&TypeTargetProbe::empty()),
+        TypeGateDecision::NotGated
+    );
+}
+
+#[test]
+fn type_gate_unknown_unreadable_is_undetermined_never_waved_through() {
+    let probe = probe_of(
+        vec![tf("e2", "unknown", Some("unreadable"), false)],
+        Some("https://example.com/login"),
+    );
+    assert_eq!(type_gate_decision(&probe), TypeGateDecision::Undetermined);
+    // A reason-less unknown is undetermined too, and so is an
+    // unrecognized class token (fail-closed on shapes the mapping
+    // does not know).
+    let probe = probe_of(vec![tf("e2", "unknown", None, false)], None);
+    assert_eq!(type_gate_decision(&probe), TypeGateDecision::Undetermined);
+    let probe = probe_of(vec![tf("e2", "mystery", None, false)], None);
+    assert_eq!(type_gate_decision(&probe), TypeGateDecision::Undetermined);
+    // Consent still wins when a password and an undetermined
+    // unknown ride in the same call.
+    let probe = probe_of(
+        vec![
+            tf("e2", "unknown", Some("unreadable"), false),
+            tf("e5", "password", None, false),
+        ],
+        Some("https://example.com/login"),
+    );
+    assert!(matches!(
+        type_gate_decision(&probe),
+        TypeGateDecision::Consent { .. }
+    ));
+    // Consent with no page URL: summary is "" (no fabricated host).
+    let probe = probe_of(vec![tf("e5", "password", None, false)], None);
+    assert_eq!(
+        type_gate_decision(&probe),
+        TypeGateDecision::Consent {
+            summary: String::new()
+        }
+    );
+}
+
+#[tokio::test]
+async fn broker_typed_consent_parks_then_same_turn_proceeds_per_bot() {
+    // Consent parity at evaluate level for tool "browser_type":
+    // the Classified the probe path builds must behave EXACTLY
+    // like a saved-login fill's — park as kind consent, remember
+    // rejected, allow -> proceed, same (bot,turn) -> no re-park,
+    // another bot -> parks again.
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let args = json!({"ref": "e2", "text": "typed-by-the-bot"});
+    let classified = Classified {
+        class: BrokerClass::CredentialFill,
+        summary: "example.com".to_string(),
+    };
+    let me = ident("bot_typed", "s", "turn_t1");
+    let b2 = broker.clone();
+    let (args2, cl2, me2) = (args.clone(), classified.clone(), me.clone());
+    let handle = tokio::spawn(async move {
+        b2.evaluate(&me2, "browser_type", &args2, &cl2, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["kind"], "consent");
+    assert_eq!(pending["tool"], "browser_type");
+    assert_eq!(pending["class"], "credential_fill");
+    assert_eq!(pending["summary"], "example.com");
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "allow_remember"),
+        DecideOutcome::RememberNotAllowed
+    ));
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "allow_once"),
+        DecideOutcome::GrantedOnce
+    ));
+    handle.await.unwrap().unwrap();
+    assert!(broker.grants_snapshot().is_empty(), "consent mints no grant");
+    // Second call, same (bot, turn): proceeds with no park.
+    broker
+        .evaluate(&me, "browser_type", &args, &classified, None)
+        .await
+        .unwrap();
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+    // Another bot, same turn key: the consented set is
+    // (bot,turn)-scoped, so it parks.
+    let b3 = broker.clone();
+    let (args3, cl3) = (args.clone(), classified.clone());
+    let handle = tokio::spawn(async move {
+        b3.evaluate(
+            &ident("bot_typed_other", "s", "turn_t1"),
+            "browser_type",
+            &args3,
+            &cl3,
+            None,
+        )
+        .await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["bot_id"], "bot_typed_other");
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    assert!(handle.await.unwrap().is_err(), "deny must error the call");
+    let audit = read_audit(dir.path());
+    assert!(audit
+        .iter()
+        .any(|l| l["event"] == "consent_requested" && l["tool"] == "browser_type"));
+    assert!(audit
+        .iter()
+        .any(|l| l["event"] == "consent_allowed" && l["tool"] == "browser_type"));
+    assert!(audit.iter().any(|l| l["event"] == "consent_denied"));
+}
+
+#[tokio::test]
+async fn broker_typed_consent_payloads_never_carry_the_typed_value() {
+    // Value hygiene (DESIGN-SIGNAL §4): the typed password exists
+    // only in the tool-call args inside the harness. The broker
+    // snapshot payload and every audit line for a typed-consent
+    // park must contain NO trace of it — hostname summary only.
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let secret = "DistinctiveTypedSecret!987";
+    let args = json!({"fields": [{"ref": "e1", "text": "alice"}, {"ref": "e2", "text": secret}]});
+    let classified = Classified {
+        class: BrokerClass::CredentialFill,
+        summary: "example.com".to_string(),
+    };
+    let b2 = broker.clone();
+    let (args2, cl2) = (args.clone(), classified.clone());
+    let handle = tokio::spawn(async move {
+        b2.evaluate(
+            &ident("bot_leak", "s", "t"),
+            "browser_type",
+            &args2,
+            &cl2,
+            None,
+        )
+        .await
+    });
+    let pending = wait_pending(&broker).await;
+    let snap_text = broker.snapshot().to_string();
+    assert!(
+        !snap_text.contains(secret),
+        "broker snapshot leaked the typed value: {snap_text}"
+    );
+    assert!(
+        pending.get("args_digest").is_none(),
+        "typed-consent pendings must not carry the legacy args_digest: {pending}"
+    );
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    let _ = handle.await.unwrap();
+    let audit_text = std::fs::read_to_string(dir.path().join("approval-decisions.jsonl")).unwrap();
+    assert!(
+        !audit_text.contains(secret),
+        "audit leaked the typed value: {audit_text}"
+    );
+    assert!(
+        audit_text.contains("\"browser_type\"") && audit_text.contains("example.com"),
+        "audit should carry tool + hostname summary only: {audit_text}"
+    );
+}
+
+#[test]
+fn broker_floor_deny_type_probe_audits_field_class_undetermined() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = broker_in(dir.path());
+    broker.floor_deny_type_probe(&ident("bot_und", "s", "t"), "browser_type");
+    let audit = read_audit(dir.path());
+    let line = audit
+        .iter()
+        .find(|l| l["event"] == "floor_denied")
+        .expect("floor_denied audit line");
+    assert_eq!(line["tool"], "browser_type");
+    assert_eq!(line["class"], "credential_fill");
+    assert_eq!(line["summary"], "");
+    assert_eq!(line["source"], "floor");
+    assert_eq!(line["decision"], "deny");
+    assert_eq!(line["floor_rule"], "floor.field_class_undetermined");
+}

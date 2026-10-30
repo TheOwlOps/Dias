@@ -364,6 +364,58 @@ impl Default for ApprovalGatePolicy {
 #[async_trait]
 impl ToolPolicy for ApprovalGatePolicy {
     async fn check(&self, call: &ToolCall) -> Result<(), String> {
+        // Phase 5 (DESIGN-SIGNAL §1a): `browser_type` is probed
+        // FIRST. classify_call returns None for it (typing is not a
+        // brokered class in general), so without this probe a
+        // password typed into a password field would sail through
+        // the legacy gate ungated. The probe reads the targets'
+        // LIVE field classes from the sidecar; the pure mapping
+        // (type_gate_decision) decides: a password target (or an
+        // undeterminable target in a form that has one) takes the
+        // exact CredentialFill consent path every saved-login fill
+        // takes; an undeterminable probe DENIES fail-closed; an
+        // all-`other` probe falls through to the existing path
+        // byte-identical (ordinary typing is untouched).
+        if call.name == "browser_type" {
+            let identity = self.identity();
+            let deny_undetermined = |broker: &Broker| {
+                broker.floor_deny_type_probe(&identity, &call.name);
+                Err(
+                    "approval broker: browser_type was not executed — the target \
+                     field could not be verified (its field class could not be \
+                     determined), so the fill cannot be shown to be safe without \
+                     consent. Take a fresh browser_snapshot and retry."
+                        .to_string(),
+                )
+            };
+            match crate::tools::browser::probe_type_targets(&call.arguments).await {
+                Ok(probe) => match type_gate_decision(&probe) {
+                    TypeGateDecision::Consent { summary } => {
+                        let classified = Classified {
+                            class: BrokerClass::CredentialFill,
+                            summary,
+                        };
+                        let cancel = crate::harness::cancel::current();
+                        return self
+                            .broker
+                            .evaluate(
+                                &identity,
+                                &call.name,
+                                &call.arguments,
+                                &classified,
+                                cancel,
+                            )
+                            .await;
+                    }
+                    TypeGateDecision::Undetermined => return deny_undetermined(&self.broker),
+                    TypeGateDecision::NotGated => {}
+                },
+                // Probe transport error / timeout: NEVER a
+                // wave-through (DESIGN-SIGNAL §1a) — same audited
+                // floor deny as an undeterminable verdict.
+                Err(_) => return deny_undetermined(&self.broker),
+            }
+        }
         if let Some(classified) = self.broker.classify_call(&call.name, &call.arguments) {
             let identity = self.identity();
             let cancel = crate::harness::cancel::current();
@@ -1332,6 +1384,81 @@ enum ParkOutcome {
     TurnEnded,
 }
 
+// ---------------------------------------------------------------------------
+// Phase 5 — typed-password consent gate mapping (DESIGN-SIGNAL §1a
+// step 2). Pure: a probe result in, a gate decision out; unit-tested
+// without a sidecar.
+// ---------------------------------------------------------------------------
+
+/// What the approval gate does with one `browser_type` call after
+/// probing its targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeGateDecision {
+    /// No target needs consent: the call continues into the
+    /// existing classify_call path unchanged (which does not broker
+    /// browser_type, so ordinary typing keeps the legacy gate's
+    /// byte-identical behavior — no pending, no audit line).
+    NotGated,
+    /// At least one target is a password field (or undeterminable
+    /// inside a form that has one): route through the EXISTING
+    /// CredentialFill consent evaluation with this hostname summary
+    /// (normalize_host of the page URL, or "" — the exact
+    /// vault-path treatment).
+    Consent { summary: String },
+    /// A target's class could not be determined and cannot be
+    /// excused: the check denies fail-closed (audited floor_denied,
+    /// floor.field_class_undetermined). Never a wave-through, never
+    /// a spurious card.
+    Undetermined,
+}
+
+/// Map one [`crate::tools::browser::TypeTargetProbe`] to a gate
+/// decision, exactly per DESIGN-SIGNAL §1a step 2:
+/// * any ref classified `password` → Consent;
+/// * any ref `unknown` whose form contains a password field →
+///   Consent (fail-closed for the undeterminable case);
+/// * refs `unknown` ONLY because `bad_ref` / no live page are
+///   ignored — the fill cannot execute (resolveRef fails BAD_REF; a
+///   cold bot has no refs at all), so no keystroke can occur
+///   ungated;
+/// * all refs `other` → NotGated (OTP / one-time-code fields are
+///   `other` by the sidecar's class rules — never gated);
+/// * any other `unknown` (or an unrecognized class token) with no
+///   consent trigger → Undetermined. Consent wins over Undetermined
+///   when both appear: the card is the stricter, user-visible path,
+///   and the sidecar's dispatch re-check still refuses any
+///   password field the consent did not cover.
+pub fn type_gate_decision(probe: &crate::tools::browser::TypeTargetProbe) -> TypeGateDecision {
+    let mut consent = false;
+    let mut undetermined = false;
+    for f in &probe.fields {
+        match f.class.as_str() {
+            "password" => consent = true,
+            "other" => {}
+            "unknown" => {
+                if f.form_has_password {
+                    consent = true;
+                } else if !matches!(f.reason.as_deref(), Some("bad_ref") | Some("no_live_page")) {
+                    undetermined = true;
+                }
+            }
+            _ => undetermined = true,
+        }
+    }
+    if consent {
+        let summary = probe
+            .url
+            .as_deref()
+            .and_then(crate::tools::browser::normalize_host)
+            .unwrap_or_default();
+        return TypeGateDecision::Consent { summary };
+    }
+    if undetermined {
+        return TypeGateDecision::Undetermined;
+    }
+    TypeGateDecision::NotGated
+}
+
 impl Broker {
     /// Classify one call (DESIGN §2). `None` = not brokered; the
     /// caller falls back to the legacy gate, byte-identical.
@@ -1355,6 +1482,33 @@ impl Broker {
             });
         }
         None
+    }
+
+    /// Audit the Phase 5 fail-closed deny for a `browser_type`
+    /// call whose target field class could not be determined
+    /// (probe transport failure, or an `unknown` verdict that is
+    /// neither bad-ref/no-page nor resolvable to a form verdict —
+    /// DESIGN-SIGNAL §1a). Class credential_fill, summary "" (no
+    /// hostname is asserted for a fill that never verified its
+    /// target), floor_rule `floor.field_class_undetermined`.
+    pub fn floor_deny_type_probe(&self, ident: &TurnIdentity, tool: &str) {
+        let request_id = {
+            let mut inner = self.lock();
+            inner.seq += 1;
+            format!("brok_{}_{}", now_secs(), inner.seq)
+        };
+        self.audit(
+            "floor_denied",
+            &request_id,
+            &ident.bot_id,
+            &ident.session_id,
+            tool,
+            BrokerClass::CredentialFill,
+            "",
+            "floor",
+            "deny",
+            Some(json!({ "floor_rule": "floor.field_class_undetermined" })),
+        );
     }
 
     /// Evaluate one brokered call in the HARD order of DESIGN §2:

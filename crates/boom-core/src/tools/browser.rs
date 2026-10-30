@@ -1572,6 +1572,122 @@ async fn current_page_host(bot_id: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Typed-password consent probe (Phase 5, DESIGN-SIGNAL §1a)
+// ---------------------------------------------------------------------------
+
+/// One ref's classification from the sidecar's `classify_refs` RPC:
+/// `class` is `"password"`, `"other"` or `"unknown"` (with a
+/// `reason` — `"bad_ref"`, `"no_live_page"`, or another token for a
+/// genuinely undeterminable target); `form_has_password` is the
+/// unknown-case tiebreaker (the ref's owning form contains a live
+/// password field). Class facts only — never any field value or
+/// typed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeTargetField {
+    pub ref_id: String,
+    pub class: String,
+    pub reason: Option<String>,
+    pub form_has_password: bool,
+}
+
+/// The result of probing every ref a `browser_type` call targets.
+/// `url` is the page URL as the sidecar reported it; the approval
+/// gate reduces it to the normalized hostname summary immediately
+/// and the raw URL enters no audit line, pending or snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeTargetProbe {
+    pub live_page: bool,
+    pub url: Option<String>,
+    pub fields: Vec<TypeTargetField>,
+}
+
+impl TypeTargetProbe {
+    /// The not-gated probe: a call carrying no refs at all.
+    pub fn empty() -> Self {
+        Self {
+            live_page: false,
+            url: None,
+            fields: Vec::new(),
+        }
+    }
+}
+
+/// Probe the targets of a `browser_type` call for the approval
+/// gate's typed-password consent (DESIGN-SIGNAL §1a). Resolves the
+/// bot via [`resolve_bot_id`] — the same function `execute` uses,
+/// so a `bot_id` mismatch errors the check exactly as it would
+/// error the fill — collects the call's refs (top-level `ref` plus
+/// each `fields[].ref`, deduped, order preserved) and issues ONE
+/// internal sidecar RPC `classify_refs`. The RPC is internal
+/// plumbing via [`manager`]; it is NOT a registered Tool and never
+/// enters the model's tool list. Its params carry `{bot_id, refs}`
+/// — never the text to be typed. A call with zero refs returns an
+/// empty probe (not gated) without touching the sidecar.
+pub async fn probe_type_targets(args: &Value) -> Result<TypeTargetProbe, String> {
+    let bot_id = resolve_bot_id(args).map_err(|e| e.to_string())?;
+    let mut refs: Vec<String> = Vec::new();
+    let mut push_ref = |r: &str| {
+        if !refs.iter().any(|x| x == r) {
+            refs.push(r.to_string());
+        }
+    };
+    if let Some(r) = args.get("ref").and_then(Value::as_str) {
+        push_ref(r);
+    }
+    if let Some(fields) = args.get("fields").and_then(Value::as_array) {
+        for f in fields {
+            if let Some(r) = f.get("ref").and_then(Value::as_str) {
+                push_ref(r);
+            }
+        }
+    }
+    if refs.is_empty() {
+        return Ok(TypeTargetProbe::empty());
+    }
+    let result = manager()
+        .call("classify_refs", json!({ "bot_id": bot_id, "refs": refs }))
+        .await
+        .map_err(|e| e.to_string())?;
+    let live_page = result
+        .get("live_page")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let url = result
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let raw_fields = result.get("fields").and_then(Value::as_array);
+    let Some(raw_fields) = raw_fields else {
+        return Err("classify_refs returned no fields array".to_string());
+    };
+    let fields = raw_fields
+        .iter()
+        .map(|f| TypeTargetField {
+            ref_id: f
+                .get("ref")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            class: f
+                .get("class")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+            reason: f.get("reason").and_then(Value::as_str).map(str::to_string),
+            form_has_password: f
+                .get("form_has_password")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+        .collect();
+    Ok(TypeTargetProbe {
+        live_page,
+        url,
+        fields,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
 
@@ -1718,7 +1834,8 @@ impl Tool for BrowserType {
          or value (each select in the snapshot lists its `options` and `selected_label`). \
          With submit=true, Enter is pressed once after the (last) fill (e.g. to submit a \
          search box). Returns a fresh snapshot. Refs must point at an input, textarea, \
-         select or contenteditable element."
+         select or contenteditable element. Typing into a password field asks the user \
+         for consent first (once per turn), like filling a saved login."
     }
     fn schema(&self) -> Value {
         let mut s = schema_of(
