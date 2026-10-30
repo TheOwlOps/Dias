@@ -493,8 +493,19 @@ pub(crate) async fn ssrf_check_url(url: &str) -> Result<(String, u16), ToolError
         .host_str()
         .ok_or_else(|| ToolError::InvalidArgs("URL has no host".to_string()))?
         .to_string();
-    // Fast path: literal IP in the URL.
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    // Fast path: literal IP in the URL. `host_str()` keeps the
+    // brackets on an IPv6 literal ("[::1]"), so strip them before
+    // the parse — mirroring the browser sidecar's SSRF guard, which
+    // strips brackets before its BlockList check. Without this the
+    // parse fails and the URL falls into the DNS branch below,
+    // which refuses it with a misleading "DNS resolution failed"
+    // instead of the Blocked error (still fail-closed, but the
+    // wrong category — and a public IPv6 literal could never pass).
+    let literal_host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(&host);
+    if let Ok(ip) = literal_host.parse::<IpAddr>() {
         if ip_is_blocked(&ip) {
             return Err(ToolError::Blocked(format!(
                 "refusing to contact blocked IP address {ip}"
@@ -608,6 +619,12 @@ mod tests {
         assert!(ssrf_check_url("http://10.1.2.3/x").await.is_err());
         assert!(ssrf_check_url("http://192.168.1.1/x").await.is_err());
         assert!(ssrf_check_url("http://[::1]/x").await.is_err());
+        // Bracketed IPv6 literals are judged as literals, not DNS
+        // names: loopback is refused as Blocked (not "DNS failed")…
+        let err = ssrf_check_url("http://[::1]/x").await.unwrap_err().to_string();
+        assert!(err.contains("blocked"), "err={err}");
+        // …and a public IPv6 literal passes without any DNS lookup.
+        assert!(ssrf_check_url("http://[2606:4700:4700::1111]/x").await.is_ok());
         assert!(ssrf_check_url("ftp://example.com/x").await.is_err());
         assert!(ssrf_check_url("file:///etc/passwd").await.is_err());
     }
