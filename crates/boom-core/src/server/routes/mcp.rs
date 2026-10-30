@@ -393,9 +393,15 @@ fn tools_payload(
 /// from [`boom_mcp::McpManager::server_tool_defs`]: per-tool
 /// disabled tools appear with `disabled: true` so the toggle list
 /// can re-enable them, and a paused server still lists the tools
-/// under review. 404 when the server is not in the config; a
-/// configured server that has never connected returns an empty
-/// list with 200 — the approval endpoint carries the detail.
+/// under review. 404 when the server is not in the config.
+///
+/// Retry kick: when an enabled server has NO defs at all (it has
+/// never connected this session — e.g. its install-time background
+/// refresh timed out), this read makes ONE synchronous connect
+/// attempt instead of serving the sticky empty result forever.
+/// The attempt's error is swallowed on purpose: the response stays
+/// a 200 tool list (possibly still empty), with the failure
+/// recorded on the server's status — the pre-existing contract.
 pub async fn get_mcp_server_tools(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -407,7 +413,11 @@ pub async fn get_mcp_server_tools(
     let srv = cfg.mcp_servers.get(&name).ok_or_else(|| {
         ApiError::not_found(format!("mcp server not found: '{name}'"))
     })?;
-    let defs: Vec<boom_mcp::McpToolDef> = state.mcp.server_tool_defs(&name).await;
+    let mut defs: Vec<boom_mcp::McpToolDef> = state.mcp.server_tool_defs(&name).await;
+    if defs.is_empty() && !srv.disabled {
+        let _ = state.mcp.refresh_server(&name).await;
+        defs = state.mcp.server_tool_defs(&name).await;
+    }
     Ok(Json(tools_payload(&defs, &srv.disabled_tools)))
 }
 
@@ -433,6 +443,10 @@ pub async fn get_mcp_server_approval(
 
 /// `POST /api/mcp/servers/{name}/approve` → `{ok: true}`:
 /// re-baselines the server from its last-seen config + tools.
+/// A server that has never connected this session is connected
+/// synchronously first (connect-for-approval in the manager), so
+/// the deterministic install → approve flow cannot deadlock on a
+/// background refresh that has not finished or has failed.
 pub async fn approve_mcp_server(
     State(state): State<AppState>,
     Path(name): Path<String>,

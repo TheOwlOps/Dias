@@ -71,8 +71,16 @@ use crate::home::boom_home_dir;
 use crate::node_runtime;
 use crate::McpError;
 
-/// How long to wait for `initialize` / `tools/list`.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for `initialize` / `tools/list`. This bounds a
+/// COLD start: an `npx` server may first have to download its package
+/// (measured ~18 s cold through the egress proxy on an idle VM, and
+/// substantially more under load), so 30 s proved too tight in the
+/// capability eval — a fresh catalog install timed out at
+/// `initialize`, never connected, and could never be approved. 90 s
+/// leaves headroom while still failing a genuinely hung server in
+/// bounded time; [`McpManager::list_server_tools`] additionally
+/// retries a failed connect once.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a single `tools/call` may run.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -652,6 +660,24 @@ const CHILD_ENV_ALLOWLIST: &[&str] = &[
     "TMP",
     "TMPDIR",
     "LANG",
+    // Proxy routing config. These are NOT provider secrets: they
+    // describe how THIS machine reaches the network, and stdio
+    // servers (above all `npx`, which must download its package on
+    // first run) cannot reach any registry without them on a
+    // proxied network. Stripping them deadlocked fresh catalog
+    // installs: the child stalled on a direct connection until the
+    // initialize timeout, while the same package initialized in
+    // seconds from a shell that inherited the proxy (verified
+    // empirically: cold-cache `npx` produced nothing in 60 s
+    // without a proxy, and started in ~18 s with one).
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
 ];
 
 fn env_key_allowed(key: &str) -> bool {
@@ -2000,9 +2026,28 @@ impl McpManager {
     /// become the served defs IMMEDIATELY — they are merged into
     /// the tool cache here, so no restart or re-fetch is needed
     /// (the connection was never torn down by a pause; only the
-    /// cache withheld the defs). `NotFound` for an unknown server,
-    /// `InvalidArgs` when the server has never connected (nothing
-    /// to approve).
+    /// cache withheld the defs). `NotFound` for an unknown server.
+    ///
+    /// Connect-for-approval: when the server has never connected
+    /// THIS session (fresh catalog install whose background refresh
+    /// has not finished — or failed — yet, or a restart with a
+    /// persisted baseline), approving first makes ONE synchronous
+    /// connect attempt via [`Self::refresh_server`] and then
+    /// approves against the state that fetch actually observed.
+    /// The previous behaviour — 400 "has never connected" — was a
+    /// deadlock: install returns before its fire-and-forget
+    /// background refresh completes, and no read path ever retried
+    /// a failed start, so a caller following the deterministic
+    /// install → approve → tools flow could never get past
+    /// approve. The security semantics are unchanged: the connect
+    /// flows through the same hash-bound evaluation as any fetch
+    /// (a server with no baseline grandfathers on first connect,
+    /// exactly as designed; a fetch that DIVERGES from an existing
+    /// baseline lands in `last_seen` as a pause, and this approve
+    /// re-baselines precisely that observed state — which is what
+    /// approve has always meant). A failed connect surfaces its
+    /// real error from `refresh_server` instead of the misleading
+    /// "nothing to approve", and stays retryable.
     pub async fn approve_server(&self, name: &str) -> Result<(), McpError> {
         let srv_cfg = {
             let cfg = self.config.read().await;
@@ -2010,6 +2055,18 @@ impl McpManager {
                 McpError::NotFound(format!("mcp: unknown server '{name}'"))
             })?
         };
+        if !self.last_seen.read().await.contains_key(name) {
+            if srv_cfg.disabled {
+                return Err(McpError::InvalidArgs(format!(
+                    "mcp: server '{name}' is disabled — nothing to approve"
+                )));
+            }
+            // Synchronous connect-for-approval (see the doc comment
+            // above). refresh_server records the outcome in
+            // last_seen / last_error; its error IS the connect
+            // error, reported verbatim.
+            self.refresh_server(name).await?;
+        }
         let seen = {
             let seen_map = self.last_seen.read().await;
             match seen_map.get(name) {
@@ -2200,7 +2257,24 @@ impl McpManager {
         srv_cfg: &McpServerConfig,
         seen: &mut HashMap<String, usize>,
     ) -> Result<Vec<McpToolDef>, McpError> {
-        let running = self.ensure_running(name, srv_cfg).await?;
+        // One automatic retry on a failed connect: a cold `npx`
+        // start can lose a single attempt to a transient stall
+        // (slow registry, loaded machine) and a failed start used
+        // to be sticky — nothing on the status/approve/tools paths
+        // ever retried it, so one timeout deadlocked the server
+        // until an unrelated full refresh happened along. The
+        // failed attempt caches no connection, so the retry is a
+        // genuinely fresh spawn. Only genuine CONNECT errors are
+        // retried: an approval pause (Blocked) or a config error
+        // is deterministic — respawning cannot change it and a
+        // paused server must stay paused.
+        let running = match self.ensure_running(name, srv_cfg).await {
+            Ok(r) => r,
+            Err(e) if matches!(e, McpError::Io(_) | McpError::Timeout(_)) => {
+                self.ensure_running(name, srv_cfg).await?
+            }
+            Err(e) => return Err(e),
+        };
         let result = {
             let mut s = running.lock().await;
             s.rpc("tools/list", json!({}), HANDSHAKE_TIMEOUT).await
@@ -2837,6 +2911,9 @@ for line in sys.stdin:
             ("BOOM_SENTINEL_SECRET", "hunter2"),
             ("OPENAI_API_KEY", "sk-nope"),
             ("SOME_RANDOM_VAR", "x"),
+            ("http_proxy", "http://proxy.invalid:8080"),
+            ("HTTPS_PROXY", "http://proxy.invalid:8080"),
+            ("no_proxy", "localhost,127.0.0.1"),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -2853,6 +2930,12 @@ for line in sys.stdin:
         assert_eq!(env_get(&env, "BOOM_SENTINEL_SECRET"), None);
         assert_eq!(env_get(&env, "OPENAI_API_KEY"), None);
         assert_eq!(env_get(&env, "SOME_RANDOM_VAR"), None);
+        // Proxy routing config passes through: without it an `npx`
+        // stdio server cannot download its package on a proxied
+        // network and deadlocks at initialize (eval case 16).
+        assert_eq!(env_get(&env, "http_proxy"), Some("http://proxy.invalid:8080"));
+        assert_eq!(env_get(&env, "HTTPS_PROXY"), Some("http://proxy.invalid:8080"));
+        assert_eq!(env_get(&env, "no_proxy"), Some("localhost,127.0.0.1"));
         // Allowlisted baseline passes through.
         assert_eq!(env_get(&env, "PATH"), Some("/usr/bin:/bin"));
         assert_eq!(env_get(&env, "HOME"), Some("/home/tester"));
@@ -4660,6 +4743,112 @@ for line in sys.stdin:
         assert_eq!(st[0].tool_count, 2);
     }
 
+    /// Deadlock regression (capability eval case 16, reproduced
+    /// twice): a fresh catalog install followed IMMEDIATELY by
+    /// approve deadlocked — install's background refresh had not
+    /// connected yet (or had failed), `last_seen` was empty, and
+    /// approve returned 400 "has never connected — nothing to
+    /// approve" with no path ever retrying. Here the config is
+    /// written straight to disk so NO background refresh exists at
+    /// all: the server deterministically starts unapproved with
+    /// nothing seen, and approve must connect on demand, baseline
+    /// via the grandfather rule, and serve the tools.
+    #[tokio::test]
+    async fn approve_before_first_connect_connects_and_baselines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers
+            .insert("s".to_string(), fake_single_tool_cfg("alpha"));
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "unapproved");
+        assert!(mgr.server_tool_defs("s").await.is_empty());
+
+        mgr.approve_server("s")
+            .await
+            .expect("approve connects on demand instead of deadlocking");
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+        assert_eq!(def_names(&mgr, "s"), vec!["mcp_s_alpha".to_string()]);
+        let v = mgr.call_tool("s", "alpha", json!({})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
+    }
+
+    /// Security regression paired with the deadlock fix: a baseline
+    /// created by connect-for-approval is a REAL baseline — a later
+    /// config change (one env var added, same tools) still pauses
+    /// the server (tools withheld, calls Blocked, defs still listed
+    /// for review) until explicitly approved. Connect-for-approval
+    /// must not become auto-approval of changes.
+    #[tokio::test]
+    async fn changed_config_still_pauses_after_connect_for_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers
+            .insert("s".to_string(), fake_single_tool_cfg("alpha"));
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        // Baseline via the connect-for-approval path.
+        mgr.approve_server("s").await.unwrap();
+        assert_eq!(mgr.approval("s").await.unwrap().state, "approved");
+        assert_eq!(def_names(&mgr, "s"), vec!["mcp_s_alpha".to_string()]);
+
+        // Change the executable config: same script, one env var.
+        let mut srv2 = fake_single_tool_cfg("alpha");
+        srv2.env.insert("NEW_KEY".to_string(), "x".to_string());
+        mgr.upsert_server("s", srv2).await.unwrap();
+        wait_for_approval(&mgr, "s", "pending_changes").await;
+        assert!(def_names(&mgr, "s").is_empty(), "paused server serves nothing");
+        let err = mgr.call_tool("s", "alpha", json!({})).await.unwrap_err();
+        assert!(matches!(err, McpError::Blocked(_)), "got {err:?}");
+        // The offered set is still listed for review while paused.
+        assert_eq!(mgr.server_tool_defs("s").await.len(), 1);
+
+        // Explicit approve of the observed change re-serves.
+        mgr.approve_server("s").await.unwrap();
+        assert_eq!(mgr.approval("s").await.unwrap().state, "approved");
+        assert_eq!(def_names(&mgr, "s"), vec!["mcp_s_alpha".to_string()]);
+    }
+
+    /// Connect retry regression: a server whose FIRST spawn dies
+    /// before answering `initialize` (a cold-start stall's failure
+    /// shape) must still connect — `list_server_tools` retries a
+    /// failed connect once instead of recording a sticky failure.
+    #[tokio::test]
+    async fn failed_first_connect_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("flaky-marker");
+        let prelude = format!(
+            "import os\nif not os.path.exists(r'{}'):\n    open(r'{}', 'w').write('x')\n    sys.exit(1)",
+            marker.display(),
+            marker.display()
+        );
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "flaky".to_string(),
+            fake_tools_cfg(&[("alpha", "flaky tool")], &prelude),
+        );
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let n = mgr.refresh().await.expect("refresh retries the connect");
+        assert_eq!(n, 1);
+        assert_eq!(def_names(&mgr, "flaky"), vec!["mcp_flaky_alpha".to_string()]);
+        assert_eq!(mgr.approval("flaky").await.unwrap().state, "approved");
+    }
+
     /// Approval, spec test (4): a config-only change (one env var
     /// added, same tools) pauses the server, and the diff names the
     /// env KEY only — the secret VALUE appears nowhere in it.
@@ -4756,8 +4945,14 @@ for line in sys.stdin:
         assert_eq!(v, json!("alpha:called"));
     }
 
-    /// A server in config that has never connected is "unapproved",
-    /// and approving it is InvalidArgs (nothing to approve).
+    /// A server in config that has never connected is "unapproved".
+    /// Approving it used to be InvalidArgs ("nothing to approve") —
+    /// the deadlock that stranded fresh catalog installs in the
+    /// capability eval, since install's background refresh races
+    /// the approve call and nothing retried a failed start. Approve
+    /// now connects on demand (connect-for-approval): the fetch
+    /// baselines via the grandfather rule and the state flips to
+    /// approved with the tools served.
     #[tokio::test]
     async fn approval_unapproved_until_first_connect() {
         let dir = tempfile::tempdir().unwrap();
@@ -4772,10 +4967,15 @@ for line in sys.stdin:
         let info = mgr.approval("s").await.expect("server known");
         assert_eq!(info.state, "unapproved");
         assert!(info.diff.is_none());
-        let err = mgr.approve_server("s").await.unwrap_err();
-        assert!(matches!(err, McpError::InvalidArgs(_)), "got {err:?}");
         let st = mgr.statuses().await;
         assert_eq!(st[0].approval_state, "unapproved");
+        mgr.approve_server("s")
+            .await
+            .expect("approve connects on demand");
+        let info = mgr.approval("s").await.expect("server known");
+        assert_eq!(info.state, "approved");
+        let st = mgr.statuses().await;
+        assert_eq!(st[0].approval_state, "approved");
     }
 
     #[test]
