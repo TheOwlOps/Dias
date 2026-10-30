@@ -1311,6 +1311,18 @@ async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) {
         Some(base) if !base.trim().is_empty() => format!("{base}\n\n{addendum}"),
         _ => addendum,
     });
+    // WS-A turn-start pre-warm: while the model thinks, launch this
+    // bot's browser context (warm tier) so a browser call later in
+    // the turn skips the Chromium launch. Fire-and-forget and
+    // self-gating (never spawns the sidecar, only bots with a saved
+    // profile, idle-reaped as usual) — see
+    // `BrowserManager::warm_up`. Runs AFTER the addendum above was
+    // composed, so the prompt's "right now" line stays truthful
+    // about the state at turn start.
+    let warm_bot_id = bot_id.to_string();
+    tokio::spawn(async move {
+        crate::tools::browser::manager().warm_up(&warm_bot_id).await;
+    });
 }
 
 /// The system prompt for a ReAct (agent) turn: the caller's prompt
