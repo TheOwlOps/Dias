@@ -14,8 +14,8 @@ metadata:
 # Video Creator
 
 Make short, real MP4 videos (intros, title cards, designed clips)
-by driving local `ffmpeg` / HyperFrames. You do the whole setup
-yourself: probe, scaffold, render, verify. Never claim a video
+by driving local `ffmpeg` / HyperFrames. You do the whole setup:
+probe, scaffold, render, verify. Never claim a video
 exists until `ffprobe` proves it.
 
 ## When to use
@@ -65,12 +65,12 @@ scene, join with `xfade` (0.5 s), scenes ≥3 s each.
 
 For designed/animated video (kinetic type, showcases, cards),
 use HyperFrames (Apache-2.0, local, no API key) — NOT Remotion
-(its licence charges per render at company scale). All craft
+(paid licence at company scale). All craft
 (easing, timing, typography, pacing) and the full seek contract
 live in the `motion-design` skill — read it; do not improvise
 design. Start from a template skill (`motion-template-kinetic`,
 `motion-template-showcase`, `motion-template-card`) whenever one
-fits: its payload is a complete composition.
+fits.
 
 Operational rules (non-negotiable):
 
@@ -108,9 +108,18 @@ ruthlessly; never spend a step re-reading a doc you already have.
 | 1 | shell: verify (ffprobe + extract 1 frame) |
 | 1 | `analyze_image` the frame (only if the sheet flagged risk) + report |
 
-Total ≤13 of 16, leaving slack for one surprise. If you run out
-mid-way, report exactly what remains so the user can say
-"continue" — never fake a finished video.
+Total ≤13 of 16. If you run out mid-way, report exactly what
+remains so the user can say "continue" — never fake a finished
+video. Live-proof traps:
+
+- Do NOT read scaffold files (`AGENTS.md`, `package.json`,
+  `hyperframes.json`, `meta.json`, scaffold `index.html`) — the
+  template payload replaces `index.html` wholesale.
+- `analyze_image` resolves paths outside your workspace: pass
+  the sheet's ABSOLUTE path, or it fails not-found.
+- Mark each plan step done as you finish it. On a "continue"
+  turn, run the pending step (usually the re-render) FIRST —
+  no re-orientation or re-critique.
 
 ## Verify (mandatory, both paths)
 
