@@ -101,6 +101,12 @@
 //                                         move|wheel, x, y, button?,
 //                                         deltaX?, deltaY?} or kind "key"
 //                                         {key, text?}, via CDP Input.*
+//                                         REFUSED with INPUT_NOT_HELD
+//                                         unless the user currently
+//                                         holds control of this bot
+//                                         (control_set held:true) —
+//                                         the gate is server-side,
+//                                         not just the desktop UI.
 //   control_set {bot_id?, held}           action barrier: while held, the
 //                                         BOT methods open/click/type are
 //                                         REFUSED with CONTROL_HELD (never
@@ -361,6 +367,10 @@
 // honest tool errors: CHROMIUM_NOT_FOUND, NO_PAGE, BAD_REF,
 // BAD_TARGET, NAV_FAILED, INVALID_PARAMS, INTERNAL, CONTROL_HELD
 // (rpc code -32001, while a human holds the bot's wheel),
+// INPUT_NOT_HELD (rpc code -32001, the mirror image: human `input`
+// refused while NO human holds the wheel), STALE_PERCEPTION
+// (rpc code -32007: the bot's snapshot refs predate a hold cycle —
+// take a fresh snapshot first),
 // NO_SUCH_OPTION (type on a <select> matched no option; the message
 // lists the real options), NO_LOGIN_FORM (fill_login found no
 // login form on the page), and SSRF_BLOCKED (rpc code -32005 —
@@ -3990,6 +4000,22 @@ const handlers = {
 
   async input(params) {
     const botId = botIdOf(params);
+    // Takeover D1: human input is only legitimate while the human
+    // actually holds this bot's wheel. Until now only the desktop
+    // UI gated this (its heldRef); any other local caller of this
+    // RPC could inject mouse/keys into the bot's page at any time.
+    // Refuse server-side, before any payload validation, so an
+    // unheld input is INPUT_NOT_HELD whatever it carries. (The Rust
+    // view route checks its own viewer bookkeeping too, as
+    // defense-in-depth; this map is the authoritative gate.)
+    if (!controlHeld.get(botId)) {
+      throw new RpcError(
+        -32001,
+        "INPUT_NOT_HELD",
+        "INPUT_NOT_HELD: human input is refused unless the user is holding " +
+          "control of this bot's browser — take control first"
+      );
+    }
     const kind = params && params.kind;
     if (kind !== "mouse" && kind !== "key") {
       throw invalidParams(
