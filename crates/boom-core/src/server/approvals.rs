@@ -704,11 +704,13 @@ pub fn broker_summary(
             // Hostname ONLY (DESIGN §6): the same normalize_host the
             // vault lookup uses. No host arg → the fill targets the
             // bot's current page, whose host the broker cannot know
-            // synchronously; the card then names no variable at all.
+            // synchronously; the summary is then EMPTY and the card
+            // renders its dedicated no-host wording — a fabricated
+            // token is never presented as if it were the hostname.
             args.get("host")
                 .and_then(Value::as_str)
                 .and_then(crate::tools::browser::normalize_host)
-                .unwrap_or_else(|| "current page".to_string())
+                .unwrap_or_default()
         }
     }
 }

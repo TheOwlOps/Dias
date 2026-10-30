@@ -306,6 +306,15 @@ fn broker_summaries_are_class_specific_without_raw_args() {
         None,
     );
     assert_eq!(s, "example.com");
+    // No host arg → EMPTY summary (the card renders its no-host
+    // wording); never a fabricated token standing in for a hostname.
+    let s = broker_summary(
+        BrokerClass::CredentialFill,
+        "browser_fill_saved_login",
+        &json!({"bot_id": "b1"}),
+        None,
+    );
+    assert_eq!(s, "");
     let s = broker_summary(
         BrokerClass::FileOutsideWorkspace,
         "file_write",
@@ -712,6 +721,43 @@ async fn broker_turn_end_denies_open_pending() {
     let audit = read_audit(dir.path());
     assert!(
         audit.iter().any(|l| l["event"] == "turn_ended" && l["source"] == "turn_end"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_dropped_parked_turn_denies_and_audits() {
+    // The Stop/teardown path: when the parked turn's future is
+    // DROPPED (task aborted), the ParkGuard must resolve the
+    // pending as a turn-end deny — the card disappears and the
+    // decision is audited. A parked card never outlives its turn
+    // (DESIGN §3).
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"cmd": "echo dropped"});
+        let classified = b2.classify_call("shell_run", &args).unwrap();
+        b2.evaluate(&ident("bot_drop", "sess_drop", "t"), "shell_run", &args, &classified, None)
+            .await
+    });
+    let _pending = wait_pending(&broker).await;
+    handle.abort();
+    // The drop resolves asynchronously; poll until the pending is gone.
+    let mut gone = false;
+    for _ in 0..500 {
+        if broker.snapshot()["pending"].as_array().is_none_or(|a| a.is_empty()) {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(gone, "pending must be resolved when the parked turn drops");
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "turn_ended"
+            && l["source"] == "turn_end"
+            && l["decision"] == "deny"),
         "audit: {audit:?}"
     );
 }
