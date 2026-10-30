@@ -1,128 +1,76 @@
-# Boom 🦉 — Documentation (English)
-
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/actions/workflows/ci.yml"><img src="https://github.com/TheOwlOps/Boom/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
-  <img src="https://img.shields.io/badge/tauri-2.12-blue.svg" alt="Tauri 2.12"/>
-  <img src="https://img.shields.io/badge/react-18-61dafb.svg" alt="React 18"/>
-  <img src="https://img.shields.io/badge/kotlin-2.0-purple.svg" alt="Kotlin"/>
-  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT"/>
+  <img src="../../assets/logo/boomi-logo.png" width="150" alt="Boom logo"/>
 </p>
 
-> 🌐 Available in: [Tiếng Việt](../vi/README.md) · **English** · [中文](../zh/README.md)
+<h1 align="center">Boom</h1>
 
-**Boom** is an open-source, multi-channel AI agent harness. Chat with it from Telegram, Discord, Slack, Messenger, WhatsApp, Zalo, LINE, or Feishu — or use the native desktop and mobile apps. It plans, codes, researches, and runs business operations autonomously, with a human in the approval loop for anything risky.
+<p align="center">
+  <strong>Your AI bots — each with its own computer — working for you across every chat channel.</strong><br/>
+  Boom is an open-source, multi-channel AI agent app. Create a bot, give it a job, and talk to it in the desktop app or your usual messaging apps — it plans, browses, and finishes real work with 163 built-in tools.
+</p>
 
-> **Harness, not a model.** Boom orchestrates frontier LLMs (OpenAI, Anthropic, Google, xAI, DeepSeek…) — think OpenClaw, rebuilt for multi-channel business operations.
+<p align="center">
+  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue.svg" alt="Latest release v0.2.0"/></a>
+  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
+  <img src="https://img.shields.io/badge/node-22-green.svg" alt="Node 22"/>
+  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT License"/>
+</p>
 
----
+<p align="center">
+  🌐 <a href="../vi/README.md">Tiếng Việt</a> · <strong>English</strong> · <a href="../zh/README.md">中文</a>
+</p>
 
-## 📚 Documentation Index
+<p align="center">
+  <img src="../boom-computer.png" width="100%" alt="Boom desktop: a bot answers in chat while you watch its own computer — a live browser — in the side panel"/>
+</p>
 
-| Document | Description |
-|----------|-------------|
-| [🏗️ Architecture](ARCHITECTURE.md) | System design, message flow, module map |
-| [🧰 Tech Stack](TECH_STACK.md) | Every technology used, per component |
-| [✨ Features](FEATURES.md) | Providers, connectors, channels, bots, groups |
-| [📦 Installation](INSTALL.md) | Build & install on every platform |
-| [🚀 Usage Guide](USAGE.md) | Daily workflows, tips & tricks |
+## What it does
 
----
+- **Bots & group chats** — Create bots with their own names, roles, and skills. Put them in group chats where they message each other and hand work off, instead of you relaying everything.
+- **A computer for every bot** — Each bot gets its own virtual computer: a private browser whose sign-ins persist from task to task. Watch it work live, zoom in on what it's doing, and take control when it needs you — a login wall, 2FA, a CAPTCHA.
+- **Your channels** — Telegram, Discord, Slack, WhatsApp (Cloud & personal), Zalo (OA & personal), Facebook & Messenger, LINE, and email, all connected through one sign-in flow.
+- **Your models** — Bring an API key or sign in with OAuth: OpenAI / ChatGPT, Anthropic / Claude, Google / Gemini & Antigravity, xAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint.
+- **MCP Marketplace** — Install MCP servers from the built-in catalog in one click, or import a config pasted from another app; every install is reviewed before it runs.
+- **Routines** — Schedule recurring jobs and the bots run them on time, reporting back in chat.
 
-## ⚡ 30-Second Overview
+## Get started
 
-```mermaid
-flowchart LR
-    U[You] -->|chat| T[Telegram / Discord / Zalo / ...]
-    U -->|chat| D[Desktop App]
-    U -->|chat| M[Mobile App]
-    T --> B[🦉 Boom Core<br/>Rust]
-    D --> B
-    M --> B
-    B -->|ReAct / DAG / MASS| LLM[OpenAI · Anthropic · Gemini · Grok · ...]
-    B -->|tools| C[18 Connectors<br/>Gmail · GitHub · Stripe · ...]
+**Desktop (Windows)** — Download the installer from [Releases](https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0), install, and open Boom like any other app. Installers are currently unsigned, so Windows SmartScreen may ask you to click *More info → Run anyway* ([why, and how to verify your download](../CODE_SIGNING.md)).
+
+**Docker (run it 24/7)** — One image runs the whole stack on a home machine or a VPS:
+
+```bash
+docker compose up -d
 ```
 
-### Why Boom?
+See the [Docker deploy guide](../docker-deploy.md).
 
-| | Boom | Typical chatbot |
-|---|---|---|
-| **Channels** | 8 messaging platforms + desktop + mobile | 1 web UI |
-| **Brain** | ReAct + DAG + MASS unified planner | Single prompt chain |
-| **Tools** | 100+ built-in tools + 18 service connectors | A few plugins |
-| **Memory** | Per-bot isolated SQLite memory | Shared / none |
-| **Privacy** | Self-hosted, keys stay on your machine | Cloud account required |
-| **Cost** | Free & open-source (MIT) | Subscription |
-
----
-
-## 🖥️ Screenshots
-
-### Desktop — chat with your AI teammates
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│ 🦉 Boom                                    [+][⌘K]  ● ● ●  │
-├──────────────┬──────────────────────────────┬───────────────┤
-│ 🔍 Search    │  ┌────────────────────────┐  │  ┌─────────┐  │
-│              │  │ 🤖 Bot        10:24 ✓✓ │  │  │    🤖   │  │
-│ 👤 Alice     │  │ Sure! Here's the...    │  │  │  Alice  │  │
-│ 👤 Bob       │  └────────────────────────┘  │  │ AI Asst │  │
-│              │        ┌──────────────────┐  │  │─────────│  │
-│ GROUPS       │        │ You       10:25 ✓✓│  │  │ Tools   │  │
-│ 👥 Support   │        │ Thanks!          │  │  │ Channels│  │
-│              │        └──────────────────┘  │  └─────────┘  │
-│ ⚙ Settings   │  [⚡ GPT-5.5 ▾][Message… ][➤] │               │
-└──────────────┴──────────────────────────────┴───────────────┘
-```
-
-- **Left:** teammates & groups sidebar (VS Code-style inline bot management)
-- **Center:** iMessage-style chat, provider/model switcher in the composer
-- **Right:** bot panel — avatar, inline editing, tools & channels chips
-
----
-
-## 🧩 Core Concepts
-
-### 🤖 Bots
-Create unlimited AI teammates. Each bot has its own **name, avatar, system prompt, and isolated memory** — Bot A can never read Bot B's conversations.
-
-### 👥 Bot Groups
-Put 2–6 bots in a group chat with a **Chief-of-Staff** bot that delegates work. Bots hand off to each other with `[HANDOFF:@name]` tags and share a workspace folder.
-
-### 🔌 Connectors (18)
-One-click OAuth or API-key login for Gmail, Google Calendar/Drive, GitHub, Spotify, Stripe, Shopify, Meta Ads, and more. Tokens are encrypted (OS keychain → AES-256-GCM fallback).
-
-### 📡 Channels (8)
-Telegram, Discord, Slack, Messenger, WhatsApp, Zalo OA, LINE, Feishu — real API implementations, no fakes. Plus **Zalo Personal** via a lazy-downloaded bridge binary.
-
-### 🧠 Brain Strategies
-| Strategy | Best for |
-|----------|----------|
-| **ReAct** (default) | Everyday chat, quick tasks |
-| **DAG** | Multi-step plans run in parallel |
-| **MASS** | Hard problems — specialist agents debate & merge |
-
----
-
-## 🚀 Quick Start
+**Build from source** — Needs Node.js 20+ and Rust:
 
 ```bash
 git clone https://github.com/TheOwlOps/Boom.git
-cd Boom/desktop
-npm install && npm run tauri dev
+cd Boom/boom-desktop
+npm install
+npm run tauri dev
 ```
 
-Then: **Settings → Providers** → paste an API key → chat. 🎉
+Full build guide: [BUILD.md](../BUILD.md).
 
-Full instructions: [📦 Installation](INSTALL.md) · [🚀 Usage](USAGE.md)
+## Architecture
 
----
+```text
+You ──▶ desktop app · chat channels ──▶ Boom core (Rust, one binary)
+                                            ├─ bots & group chats
+                                            ├─ one virtual computer per bot
+                                            └─ 163 tools + MCP servers
+```
 
-## 🤝 Contributing
+The Tauri + React desktop app runs the core in-process; the same core serves every channel and the Docker deployment. An Android app lives in `boom-mobile/`.
 
-PRs welcome! See the root [CONTRIBUTING.md](../CONTRIBUTING.md). Please follow the **no decorative code** rule: every module must be wired into a real execution path.
+## Documentation
 
-## 📄 License
+[Full documentation index](../README.md) · [Channels](../CHANNELS.md) · [Tools](../TOOLS.md) · [Contributing](../CONTRIBUTING.md)
 
-[MIT](../LICENSE) — free for personal and commercial use.
+## License
+
+MIT — see [LICENSE](../../LICENSE).

@@ -1,155 +1,76 @@
-# Boom 🦉
+<p align="center">
+  <img src="assets/logo/boomi-logo.png" width="150" alt="Boom logo"/>
+</p>
 
-> 🌐 **Documentation:** [Tiếng Việt](docs/vi/README.md) · [English](docs/en/README.md) · [中文](docs/zh/README.md)
+<h1 align="center">Boom</h1>
 
 <p align="center">
-  <strong>The multi-channel AI agent harness that powers Muse.</strong><br/>
-  Prompt in → guardrailed ReAct loops → tools dispatched across 8 channels.
+  <strong>Your AI bots — each with its own computer — working for you across every chat channel.</strong><br/>
+  Boom is an open-source, multi-channel AI agent app. Create a bot, give it a job, and talk to it in the desktop app or your usual messaging apps — it plans, browses, and finishes real work with 163 built-in tools.
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/actions/workflows/ci.yml"><img src="https://github.com/TheOwlOps/Boom/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust"/>
+  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue.svg" alt="Latest release v0.2.0"/></a>
+  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
   <img src="https://img.shields.io/badge/node-22-green.svg" alt="Node 22"/>
-  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT"/>
-  <img src="https://img.shields.io/badge/Muse-harness-orange.svg" alt="Muse harness"/>
+  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT License"/>
 </p>
 
 <p align="center">
-  <img src="docs/boom_harness.gif" width="100%" alt="Boom harness orchestrating Muse agent loops"/>
+  🌐 <a href="docs/vi/README.md">Tiếng Việt</a> · <strong>English</strong> · <a href="docs/zh/README.md">中文</a>
 </p>
 
-**Boom** is an autonomous, multi-channel AI agent harness. Chat with it through Telegram, Discord, Slack, Zalo, LINE, WhatsApp, Feishu, or Messenger — or use the desktop or mobile app. It plans, codes, researches, and runs your business operations on its own, with a human in the approval loop for anything risky.
+<p align="center">
+  <img src="docs/boom-computer.png" width="100%" alt="Boom desktop: a bot answers in chat while you watch its own computer — a live browser — in the side panel"/>
+</p>
 
-> **Harness, not a model.** Boom orchestrates frontier LLMs (OpenAI, Anthropic, and others) — think OpenClaw, rebuilt for multi-channel business operations.
+## What it does
 
-## ✨ Features
+- **Bots & group chats** — Create bots with their own names, roles, and skills. Put them in group chats where they message each other and hand work off, instead of you relaying everything.
+- **A computer for every bot** — Each bot gets its own virtual computer: a private browser whose sign-ins persist from task to task. Watch it work live, zoom in on what it's doing, and take control when it needs you — a login wall, 2FA, a CAPTCHA.
+- **Your channels** — Telegram, Discord, Slack, WhatsApp (Cloud & personal), Zalo (OA & personal), Facebook & Messenger, LINE, and email, all connected through one sign-in flow.
+- **Your models** — Bring an API key or sign in with OAuth: OpenAI / ChatGPT, Anthropic / Claude, Google / Gemini & Antigravity, xAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint.
+- **MCP Marketplace** — Install MCP servers from the built-in catalog in one click, or import a config pasted from another app; every install is reviewed before it runs.
+- **Routines** — Schedule recurring jobs and the bots run them on time, reporting back in chat.
 
-| Category | Highlights |
-|----------|------------|
-| 🧠 **Brain** | ReAct + DAG + MASS unified planning |
-| 💬 **Channels** | 8 platforms: Telegram, Discord, Slack, Zalo, LINE, WhatsApp, Feishu, Messenger |
-| 🔍 **DeepSearch** | Multi-hop research with cross-source verification |
-| 🤔 **DeepThink** | Multi-perspective analysis, no topic avoidance |
-| 🤖 **Dynamic Agents** | Auto-spawn/retire subagents by context (Coder, Researcher, Data Scientist…) |
-| 💻 **Autonomous Coding** | Plan → execute → verify → debug loop with AST refactoring |
-| 🏢 **Business** | Multi-group management, RBAC, approval flows, auto reports |
-| 🎤 **Voice** | STT + TTS voice conversations |
-| 🖼️ **Media** | Image generation, OCR (Vietnamese + English), video analysis |
-| 📊 **Documents** | Native XLSX (formulas/charts), PPTX, PDF generation |
-| 🔌 **Plugins** | Manifest-based, with lifecycle, sandboxing, and dependency resolution |
-| 🛡️ **Production** | Circuit breakers, rate limiting, structured logging, graceful shutdown |
-| 🖥️ **Clients** | Desktop (Tauri + React + Rust) · Mobile (Android, Kotlin) |
+## Get started
 
-## 🚀 Quick Start
+**Desktop (Windows)** — Download the installer from [Releases](https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0), install, and open Boom like any other app. Installers are currently unsigned, so Windows SmartScreen may ask you to click *More info → Run anyway* ([why, and how to verify your download](docs/CODE_SIGNING.md)).
 
-### Desktop (Tauri + React + Rust)
+**Docker (run it 24/7)** — One image runs the whole stack on a home machine or a VPS:
 
-Prerequisites: **Node.js >= 20 + npm** and **Rust** (via rustup).
+```bash
+docker compose up -d
+```
+
+See the [Docker deploy guide](docs/docker-deploy.md).
+
+**Build from source** — Needs Node.js 20+ and Rust:
 
 ```bash
 git clone https://github.com/TheOwlOps/Boom.git
-cd Boom
-devbox shell    # optional reproducible environment: Node 22, Rust
-cd boom-desktop
+cd Boom/boom-desktop
 npm install
-npm run tauri dev     # Tauri window with hot reload
+npm run tauri dev
 ```
 
-Production installers:
+Full build guide: [docs/BUILD.md](docs/BUILD.md).
 
-```bash
-cd boom-desktop
-npm run tauri build   # bundles land in src-tauri/target/release/bundle/
-```
-
-The desktop app runs the **boom-core** Rust backend in-process (default
-`:18080`) — no Python, no sidecar. Configure your LLM provider in
-Settings → Providers, then chat. See
-[docs/DESKTOP_BUILD.md](docs/DESKTOP_BUILD.md) for system requirements and
-auto-update.
-
-### Mobile (Android, Kotlin)
-
-Native Android app (Jetpack Compose) — UI only for now; its backend comes later.
-
-```bash
-# Build a debug APK with Android SDK installed
-cd boom-mobile/android
-./gradlew assembleDebug
-```
-
-CI also builds `boom-android-debug.apk` on every push (see
-`.github/workflows/mobile.yml`).
-
-## 🛡️ Windows SmartScreen
-
-Boom's Windows installers (`.msi`) are currently **unsigned**, so Windows SmartScreen
-may show a blue warning — *"Windows protected your PC"* — with the publisher listed as
-**Unknown publisher**.
-
-This warning appears only because the installer has no code-signing certificate; it is
-**not** a malware report. Boom is open source: every line of code is public, and anyone
-can inspect or build it themselves.
-
-**How to install anyway:**
-
-1. When the blue SmartScreen dialog appears, click **"More info"**.
-2. Click **"Run anyway"** to continue the installation.
-
-See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for why the warning appears, how to
-verify your download with SHA256 checksums, and the roadmap to signed installers.
-
-## 📖 Documentation
-
-| Doc | Description |
-|-----|-------------|
-| [docs/TOOLS.md](docs/TOOLS.md) | Tool catalog |
-| [docs/BUILD.md](docs/BUILD.md) | Build guide |
-| [docs/DESKTOP_BUILD.md](docs/DESKTOP_BUILD.md) | Desktop build details |
-
-## 🏗️ Architecture
+## Architecture
 
 ```text
-┌──────────────────────────────────────────┐
-│  desktop (Tauri + React + Rust)     │
-│  ┌────────────┐      ┌─────────────────┐  │
-│  │  React UI  │─────▶│  boom-core      │  │
-│  │            │ HTTP │  (Rust, in-     │  │
-│  │            │◀─────│  process)       │  │
-│  └────────────┘      └─────────────────┘  │
-└──────────────────────────────────────────┘
-┌──────────────────────────────────────────┐
-│  boom-mobile (Kotlin, Android)           │
-│  UI only — backend arrives later          │
-└──────────────────────────────────────────┘
+You ──▶ desktop app · chat channels ──▶ Boom core (Rust, one binary)
+                                            ├─ bots & group chats
+                                            ├─ one virtual computer per bot
+                                            └─ 163 tools + MCP servers
 ```
 
-- **Rust** (`crates/boom-core/`): backend — LLM providers, tools, chat,
-  storage (SQLite), served in-process by the desktop app
-- **TypeScript** (`boom-desktop/`): React desktop app (Tauri)
-- **Kotlin** (`boom-mobile/`): Android app (Jetpack Compose)
-- **Markdown** (`skills/`): skill definitions shared across clients
+The Tauri + React desktop app runs the core in-process; the same core serves every channel and the Docker deployment. An Android app lives in `boom-mobile/`.
 
-## 🧪 Testing
+## Documentation
 
-```bash
-# Rust backend
-cargo test -p boom-core
+[Full documentation index](docs/README.md) · [Channels](docs/CHANNELS.md) · [Tools](docs/TOOLS.md) · [Contributing](docs/CONTRIBUTING.md)
 
-# Desktop UI typecheck
-cd boom-desktop && npx tsc --noEmit
-```
-
-## 🤝 Contributing
-
-1. Fork the repo
-2. Create a feature branch (`git checkout -b feat/amazing`)
-3. Commit your changes
-4. Push and open a Pull Request
-
-See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for the full guide.
-
-## 📄 License
+## License
 
 MIT — see [LICENSE](LICENSE).

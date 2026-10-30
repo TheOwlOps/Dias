@@ -1,128 +1,76 @@
-# Boom 🦉 — 文档（简体中文）
-
 <p align="center">
-  <a href="https://github.com/TheOwlOps/Boom/actions/workflows/ci.yml"><img src="https://github.com/TheOwlOps/Boom/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
-  <img src="https://img.shields.io/badge/tauri-2.12-blue.svg" alt="Tauri 2.12"/>
-  <img src="https://img.shields.io/badge/react-18-61dafb.svg" alt="React 18"/>
-  <img src="https://img.shields.io/badge/kotlin-2.0-purple.svg" alt="Kotlin"/>
-  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT"/>
+  <img src="../../assets/logo/boomi-logo.png" width="150" alt="Boom 标志"/>
 </p>
 
-> 🌐 语言：[Tiếng Việt](../vi/README.md) · [English](../en/README.md) · **中文**
+<h1 align="center">Boom</h1>
 
-**Boom** 是一个开源的多渠道 AI Agent 框架。通过 Telegram、Discord、Slack、Messenger、WhatsApp、Zalo、LINE、飞书与它聊天——或使用桌面端和移动端 App。它能自主规划、写代码、做研究、处理业务，遇到高风险操作会先请示你。
+<p align="center">
+  <strong>你的 AI 机器人——每个都拥有自己的一台电脑——在你的每个聊天渠道里为你工作。</strong><br/>
+  Boom 是一款开源的多渠道 AI Agent 应用。创建一个机器人、给它派活，然后在桌面应用或你常用的聊天软件里和它对话——它会自己规划、浏览网页，并用 163 个内置工具把真实工作做完。
+</p>
 
-> **是框架（harness），不是模型。** Boom 负责编排前沿大模型（OpenAI、Anthropic、Google、xAI、DeepSeek……）——可以理解为面向多渠道业务重造的 OpenClaw。
+<p align="center">
+  <a href="https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue.svg" alt="最新版本 v0.2.0"/></a>
+  <img src="https://img.shields.io/badge/rust-1.85-orange.svg" alt="Rust 1.85"/>
+  <img src="https://img.shields.io/badge/node-22-green.svg" alt="Node 22"/>
+  <img src="https://img.shields.io/badge/license-MIT-yellow.svg" alt="MIT 许可证"/>
+</p>
 
----
+<p align="center">
+  🌐 <a href="../vi/README.md">Tiếng Việt</a> · <a href="../en/README.md">English</a> · <strong>中文</strong>
+</p>
 
-## 📚 文档索引
+<p align="center">
+  <img src="../boom-computer.png" width="100%" alt="Boom 桌面端：机器人在聊天中回复，你在侧栏实时观看它自己的电脑——一个真实的浏览器"/>
+</p>
 
-| 文档 | 说明 |
-|----------|-------|
-| [🏗️ 架构](ARCHITECTURE.md) | 系统设计、消息流转、模块地图 |
-| [🧰 技术栈](TECH_STACK.md) | 每个组件使用的技术明细 |
-| [✨ 功能](FEATURES.md) | Provider、连接器、渠道、Bot、群组 |
-| [📦 安装](INSTALL.md) | 全平台构建与安装指南 |
-| [🚀 使用指南](USAGE.md) | 日常工作流与技巧 |
+## 功能
 
----
+- **机器人与群聊** — 创建拥有各自名字、角色和技能的机器人。把它们拉进群聊，让它们互相发消息、交接任务，而不是由你来回转达。
+- **每个机器人一台电脑** — 每个机器人都有一台自己的虚拟电脑：一个独立的浏览器，登录状态在任务之间持久保存。你可以实时观看它工作、放大查看它的操作，并在它需要你时接管——登录墙、二次验证、验证码。
+- **你的渠道** — Telegram、Discord、Slack、WhatsApp（云端版与个人版）、Zalo（OA 与个人版）、Facebook 与 Messenger、LINE 以及电子邮件，全部通过统一的登录流程连接。
+- **你的模型** — 使用 API Key，或一键 OAuth 登录：OpenAI / ChatGPT、Anthropic / Claude、Google / Gemini 与 Antigravity、xAI、DeepSeek、Ollama，或任意兼容 OpenAI 的端点。
+- **MCP Marketplace** — 一键安装内置目录中的 MCP 服务器，或导入从其他应用粘贴来的配置；每次安装在运行前都会经过审核确认。
+- **例行任务（Routines）** — 设定周期性任务，机器人会准时执行，并直接在聊天里汇报结果。
 
-## ⚡ 30 秒总览
+## 快速开始
 
-```mermaid
-flowchart LR
-    U[你] -->|聊天| T[Telegram / Discord / Zalo / ...]
-    U -->|聊天| D[桌面端 App]
-    U -->|聊天| M[移动端 App]
-    T --> B[🦉 Boom Core<br/>Rust]
-    D --> B
-    M --> B
-    B -->|ReAct / DAG / MASS| LLM[OpenAI · Anthropic · Gemini · Grok · ...]
-    B -->|工具| C[18 个连接器<br/>Gmail · GitHub · Stripe · ...]
+**桌面端（Windows）** — 从 [Releases](https://github.com/TheOwlOps/Boom/releases/tag/v0.2.0) 下载安装包，安装后像普通应用一样打开 Boom。安装包目前尚未签名，Windows SmartScreen 可能会要求你点击 *More info → Run anyway*（[原因以及如何校验下载文件](../CODE_SIGNING.md)）。
+
+**Docker（24/7 运行）** — 一个镜像即可在家用电脑或 VPS 上运行整套系统：
+
+```bash
+docker compose up -d
 ```
 
-### 为什么选 Boom？
+参见 [Docker 部署指南](../docker-deploy.md)。
 
-| | Boom | 普通聊天机器人 |
-|---|---|---|
-| **渠道** | 8 个消息平台 + 桌面 + 移动 | 1 个网页界面 |
-| **大脑** | ReAct + DAG + MASS 统一规划器 | 单条 prompt 链 |
-| **工具** | 100+ 内置工具 + 18 个服务连接器 | 几个零散插件 |
-| **记忆** | 每个 Bot 独立 SQLite 记忆 | 共用 / 没有 |
-| **隐私** | 自托管，密钥留在本机 | 需要云账号 |
-| **费用** | 免费开源（MIT） | 订阅付费 |
-
----
-
-## 🖥️ 界面预览
-
-### 桌面端——与 AI 队友聊天
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│ 🦉 Boom                                    [+][⌘K]  ● ● ●  │
-├──────────────┬──────────────────────────────┬───────────────┤
-│ 🔍 Search    │  ┌────────────────────────┐  │  ┌─────────┐  │
-│              │  │ 🤖 Bot        10:24 ✓✓ │  │  │    🤖   │  │
-│ 👤 Alice     │  │ Sure! Here's the...    │  │  │  Alice  │  │
-│ 👤 Bob       │  └────────────────────────┘  │  │ AI Asst │  │
-│              │        ┌──────────────────┐  │  │─────────│  │
-│ GROUPS       │        │ You       10:25 ✓✓│  │  │ Tools   │  │
-│ 👥 Support   │        │ Thanks!          │  │  │ Channels│  │
-│              │        └──────────────────┘  │  └─────────┘  │
-│ ⚙ Settings   │  [⚡ GPT-5.5 ▾][Message… ][➤] │               │
-└──────────────┴──────────────────────────────┴───────────────┘
-```
-
-- **左：** 队友与群组侧栏（VS Code 风格的内联 Bot 管理）
-- **中：** iMessage 风格聊天，输入框内可切换 provider/model
-- **右：** Bot 面板——头像、内联编辑、工具与渠道标签
-
----
-
-## 🧩 核心概念
-
-### 🤖 Bot
-创建无限个 AI 队友。每个 Bot 有**名字、头像、系统提示词和独立记忆**——Bot A 永远看不到 Bot B 的聊天记录。
-
-### 👥 Bot 群组
-把 2–6 个 Bot 拉进群聊，设一个 **👑 Chief-of-Staff** 负责分派。Bot 之间用 `[HANDOFF:@name]` 标签交接任务，共享一个 workspace 文件夹。
-
-### 🔌 连接器（18 个）
-Gmail、日历、云盘、GitHub、Spotify、Stripe、Shopify、Meta Ads 等，支持一键 OAuth 或 API Key 登录。Token 加密存储（系统钥匙串 → AES-256-GCM）。
-
-### 📡 渠道（8 个）
-Telegram、Discord、Slack、Messenger、WhatsApp、Zalo OA、LINE、飞书——全部真实 API 实现，绝无造假。另有 **Zalo 个人号**桥接（自动下载二进制）。
-
-### 🧠 大脑策略
-| 策略 | 适用场景 |
-|----------|----------|
-| **ReAct**（默认） | 日常聊天、快速任务 |
-| **DAG** | 多步骤目标，并行执行 |
-| **MASS** | 难题——专家 Agent 辩论后汇总 |
-
----
-
-## 🚀 快速开始
+**从源码构建** — 需要 Node.js 20+ 和 Rust：
 
 ```bash
 git clone https://github.com/TheOwlOps/Boom.git
-cd Boom/desktop
-npm install && npm run tauri dev
+cd Boom/boom-desktop
+npm install
+npm run tauri dev
 ```
 
-然后：**Settings → Providers** → 粘贴 API Key → 开始聊天 🎉
+完整构建指南：[BUILD.md](../BUILD.md)。
 
-详细步骤：[📦 安装](INSTALL.md) · [🚀 使用指南](USAGE.md)
+## 架构
 
----
+```text
+你 ──▶ 桌面应用 · 聊天渠道 ──▶ Boom core（Rust，单个二进制）
+                                ├─ 机器人与群聊
+                                ├─ 每个机器人一台虚拟电脑
+                                └─ 163 个工具 + MCP 服务器
+```
 
-## 🤝 参与贡献
+桌面应用（Tauri + React）在进程内运行 core；同一个 core 服务所有渠道与 Docker 部署。Android 应用位于 `boom-mobile/` 目录。
 
-欢迎 PR！请看根目录 [CONTRIBUTING.md](../CONTRIBUTING.md)。请遵守 **no decorative code** 规则：每个模块都必须挂在真实执行链路上。
+## 文档
 
-## 📄 许可证
+[完整文档索引](../README.md) · [渠道](../CHANNELS.md) · [工具](../TOOLS.md) · [参与贡献](../CONTRIBUTING.md)
 
-[MIT](../LICENSE) ——个人与商业用途均免费。
+## 许可证
+
+MIT ——见 [LICENSE](../../LICENSE)。
