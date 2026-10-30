@@ -209,7 +209,7 @@
     "savedSuccess": "Erfolgreich gespeichert ✓",
     "saveFailed": "Speichern fehlgeschlagen",
     "testFailed": "Test fehlgeschlagen",
-    "testButtonHint": "Speichert zuerst die aktuellen Werte und testet dann die Verbindung",
+    "testButtonHint": "Testet die aktuellen Werte, ohne zu speichern oder den aktiven Anbieter zu wechseln",
     "loadFailed": "Anbieter konnten nicht geladen werden",
     "loading": "Anbieter werden geladen …",
     "description": "API-Schlüssel und Modelle für jeden LLM-Anbieter konfigurieren. Klicken Sie auf einen Anbieter, um seine Einstellungen zu bearbeiten.",

@@ -209,7 +209,7 @@
     "savedSuccess": "Đã lưu thành công ✓",
     "saveFailed": "Lưu thất bại",
     "testFailed": "Kiểm tra thất bại",
-    "testButtonHint": "Lưu các giá trị hiện tại trước, rồi mới kiểm tra kết nối",
+    "testButtonHint": "Kiểm tra các giá trị hiện tại mà không lưu và không đổi nhà cung cấp đang hoạt động",
     "loadFailed": "Không tải được danh sách provider",
     "loading": "Đang tải providers…",
     "description": "Cấu hình API key và model cho từng nhà cung cấp LLM. Nhấn vào một provider để chỉnh sửa.",

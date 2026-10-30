@@ -209,7 +209,7 @@
     "savedSuccess": "Enregistré avec succès ✓",
     "saveFailed": "Échec de l'enregistrement",
     "testFailed": "Échec du test",
-    "testButtonHint": "Enregistre d'abord les valeurs actuelles, puis teste la connexion",
+    "testButtonHint": "Teste les valeurs actuelles sans enregistrer ni changer de fournisseur actif",
     "loadFailed": "Échec du chargement des fournisseurs",
     "loading": "Chargement des fournisseurs…",
     "description": "Configurez les clés API et les modèles de chaque fournisseur LLM. Cliquez sur un fournisseur pour modifier ses paramètres.",

@@ -209,7 +209,7 @@
     "savedSuccess": "Guardado correctamente ✓",
     "saveFailed": "Error al guardar",
     "testFailed": "Error en la prueba",
-    "testButtonHint": "Primero guarda los valores actuales y luego prueba la conexión",
+    "testButtonHint": "Prueba los valores actuales sin guardar ni cambiar el proveedor activo",
     "loadFailed": "No se pudieron cargar los proveedores",
     "loading": "Cargando proveedores…",
     "description": "Configura las claves API y los modelos de cada proveedor de LLM. Haz clic en un proveedor para editar sus ajustes.",

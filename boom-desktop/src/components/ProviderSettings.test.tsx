@@ -123,6 +123,7 @@ function jsonRes(body: unknown, status = 200): MockRes {
 let providersResponder: () => Promise<MockRes>;
 let testResponder: () => Promise<MockRes>;
 const configCalls: Array<Record<string, unknown>> = [];
+const testConfigCalls: Array<Record<string, unknown>> = [];
 
 const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: string }) => {
   const url = String(input);
@@ -132,6 +133,10 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: 
   if (url.endsWith("/api/providers/config")) {
     configCalls.push(JSON.parse(init?.body ?? "{}") as Record<string, unknown>);
     return jsonRes({ ok: true });
+  }
+  if (url.endsWith("/api/providers/test-config")) {
+    testConfigCalls.push(JSON.parse(init?.body ?? "{}") as Record<string, unknown>);
+    return testResponder();
   }
   if (url.endsWith("/api/providers/test")) return testResponder();
   if (/\/api\/providers\/[^/]+\/models$/.test(url)) {
@@ -152,6 +157,7 @@ let root: Root;
 beforeEach(() => {
   fetchMock.mockClear();
   configCalls.length = 0;
+  testConfigCalls.length = 0;
   providersResponder = async () =>
     jsonRes({ providers: fixtureProviders(), active: "claude-oauth" });
   testResponder = async () => jsonRes({ ok: true, message: "backend says hello OK" });
@@ -375,6 +381,37 @@ describe("ProviderSettings — save and test", () => {
     await click(buttonByExactText("providers.test"));
     expect(text()).toContain("providers.failed");
     expect(text()).toContain(longMessage);
+  });
+
+  it("test is a dry run on success: probes the form values, NEVER saves", async () => {
+    await mount();
+    await click(vendorButton("OpenAI"));
+    const keyInput = container.querySelector('input[id="openai-key"]') as HTMLInputElement;
+    await typeInto(keyInput, "sk-candidate");
+    await click(buttonByExactText("providers.test"));
+    expect(text()).toContain("providers.connected");
+    // The probe hit the dry-run endpoint carrying the FORM values…
+    expect(testConfigCalls).toHaveLength(1);
+    expect(testConfigCalls[0].provider_id).toBe("openai");
+    expect(testConfigCalls[0].api_key).toBe("sk-candidate");
+    // …and Save was never called, so the active provider cannot move.
+    expect(configCalls).toHaveLength(0);
+  });
+
+  it("test is a dry run on FAILURE too: a failed probe NEVER saves", async () => {
+    // Regression for the demo-film bug: a failed test used to save
+    // first, which flipped the active provider to the broken vendor.
+    testResponder = async () =>
+      jsonRes({ ok: false, message: "authentication failed (HTTP 401): check the API key" });
+    await mount();
+    await click(vendorButton("OpenAI"));
+    const keyInput = container.querySelector('input[id="openai-key"]') as HTMLInputElement;
+    await typeInto(keyInput, "sk-bogus");
+    await click(buttonByExactText("providers.test"));
+    expect(text()).toContain("providers.failed");
+    expect(testConfigCalls).toHaveLength(1);
+    expect(testConfigCalls[0].api_key).toBe("sk-bogus");
+    expect(configCalls).toHaveLength(0);
   });
 });
 

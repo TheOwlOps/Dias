@@ -209,7 +209,7 @@
     "savedSuccess": "Saved successfully ✓",
     "saveFailed": "Save failed",
     "testFailed": "Test failed",
-    "testButtonHint": "Saves the current values first, then tests the connection",
+    "testButtonHint": "Tests the current values without saving or switching the active provider",
     "loadFailed": "Failed to load providers",
     "loading": "Loading providers…",
     "description": "Configure API keys and models for each LLM provider. Click a provider to edit its settings.",

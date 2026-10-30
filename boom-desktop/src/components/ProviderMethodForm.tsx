@@ -127,17 +127,22 @@ export function useMethodActions({
   }, [markSaved, meta.id, onSaved, row, saveConfig, set, t]);
 
   const handleTest = useCallback(async (): Promise<void> => {
-    // Test runs against the STORED config only (backend contract), so
-    // the probe must save the current form values first, then test.
-    const savedOk = await saveConfig();
-    if (!savedOk) return;
-    onSaved(meta.id, { ...row, apiKey: "", saving: false });
+    // Test is a DRY RUN: it probes the values currently in the form
+    // through /api/providers/test-config, which never persists
+    // anything — the stored config and the active provider stay
+    // untouched whether the probe passes or fails. Save (and only
+    // Save) stores the form values and switches the chat provider.
     set({ conn: "testing", connMessage: null, error: null });
     try {
-      const res = await fetch(`${API_BASE}/api/providers/test`, {
+      const res = await fetch(`${API_BASE}/api/providers/test-config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider_id: meta.id }),
+        body: JSON.stringify({
+          provider_id: meta.id,
+          api_key: row.apiKey,
+          model: row.model,
+          base_url: meta.show_base_url ? row.baseUrl : undefined,
+        }),
       });
       const body: unknown = await res.json().catch(() => null);
       if (!res.ok) {
@@ -163,7 +168,7 @@ export function useMethodActions({
         error: e instanceof Error ? e.message : t("providers.testFailed"),
       });
     }
-  }, [meta.id, onSaved, row, saveConfig, set, t]);
+  }, [meta.id, meta.show_base_url, row, set, t]);
 
   return { set, saved, handleSave, handleTest };
 }
