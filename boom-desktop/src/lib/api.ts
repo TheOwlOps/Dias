@@ -1734,3 +1734,124 @@ export function saveBrowserLogin(host: string, username: string, password: strin
 export function deleteBrowserLogin(host: string): Promise<void> {
   return sendJson('DELETE', `/api/browser/logins/${encodeURIComponent(host)}`, (v) => parseOkFlag(v, 'DELETE /api/browser/logins'));
 }
+
+/* ---------------- Approvals: permission broker + consent ---------------- */
+
+/**
+ * A pending decision from `GET /api/approvals`. Broker pendings carry
+ * the rich fields (bot_id, class, kind, summary — core-authored text,
+ * never a raw args dump); legacy gate pendings carry only
+ * id/tool/args_digest, normalized here to kind "broker" with a null
+ * summary (the card then shows the tool name alone, never the legacy
+ * args digest).
+ */
+export interface ApprovalPending {
+  id: string;
+  tool: string;
+  bot_id: string | null;
+  session_id: string | null;
+  /** Brokered class ("shell", "outbound_send", …) or null for legacy pendings. */
+  class: string | null;
+  kind: "broker" | "consent";
+  /** Server-provided summary: broker = class summary; consent = bare hostname token. */
+  summary: string | null;
+  created_at: number;
+  expires_at: number;
+}
+
+/** One persisted exact grant from the snapshot's `grants` list. */
+export interface ApprovalGrant {
+  id: string;
+  bot_id: string;
+  tool: string;
+  summary: string;
+  created_at: number;
+}
+
+export interface ApprovalsSnapshot {
+  pending: ApprovalPending[];
+  grants: ApprovalGrant[];
+  broker_timeout_secs: number | null;
+}
+
+export type ApprovalDecision = "allow_once" | "allow_remember" | "deny";
+
+export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
+  if (!isRecord(v)) throw new Error("malformed response: /api/approvals");
+  const pending: ApprovalPending[] = (Array.isArray(v.pending) ? v.pending : [])
+    .filter(isRecord)
+    .map((p) => ({
+      id: reqString(p.id, "approval.id"),
+      tool: typeof p.tool === "string" ? p.tool : "",
+      bot_id: typeof p.bot_id === "string" && p.bot_id !== "" ? p.bot_id : null,
+      session_id: typeof p.session_id === "string" ? p.session_id : null,
+      class: typeof p.class === "string" ? p.class : null,
+      kind: p.kind === "consent" ? ("consent" as const) : ("broker" as const),
+      summary: typeof p.summary === "string" && p.summary !== "" ? p.summary : null,
+      created_at: typeof p.created_at === "number" ? p.created_at : 0,
+      expires_at: typeof p.expires_at === "number" ? p.expires_at : 0,
+    }));
+  const grants: ApprovalGrant[] = (Array.isArray(v.grants) ? v.grants : [])
+    .filter(isRecord)
+    .map((g) => ({
+      id: reqString(g.id, "grant.id"),
+      bot_id: typeof g.bot_id === "string" ? g.bot_id : "",
+      tool: typeof g.tool === "string" ? g.tool : "",
+      summary: typeof g.summary === "string" ? g.summary : "",
+      created_at: typeof g.created_at === "number" ? g.created_at : 0,
+    }));
+  return {
+    pending,
+    grants,
+    broker_timeout_secs: typeof v.broker_timeout_secs === "number" ? v.broker_timeout_secs : null,
+  };
+}
+
+/** GET /api/approvals — pendings (legacy + broker) + persisted exact grants. */
+export function getApprovals(): Promise<ApprovalsSnapshot> {
+  return getJson("/api/approvals", parseApprovalsSnapshot);
+}
+
+/**
+ * A decide/revoke failure with the HTTP status kept: 404 means the
+ * request expired or was already resolved, 400 covers the server's
+ * rejection of `allow_remember` for consent requests. The card
+ * surfaces a locale-authored note for these — never a dead button.
+ */
+export class ApprovalRequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApprovalRequestError";
+    this.status = status;
+  }
+}
+
+async function postApproval(path: string, payload: unknown): Promise<void> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    throw new ApprovalRequestError(res.status, await readErrorMessage(res));
+  }
+}
+
+/**
+ * POST /api/approvals/decide `{id, decision}`. `allow_remember`
+ * persists an exact grant for broker pendings and is rejected
+ * server-side for consent pendings.
+ */
+export function decideApproval(id: string, decision: ApprovalDecision): Promise<void> {
+  return postApproval("/api/approvals/decide", { id, decision });
+}
+
+/** POST /api/approvals/revoke `{grant_id}` — remove one saved exact grant. */
+export function revokeApprovalGrant(grantId: string): Promise<void> {
+  return postApproval("/api/approvals/revoke", { grant_id: grantId });
+}
