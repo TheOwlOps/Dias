@@ -137,6 +137,18 @@ pub struct ViewQuery {
 
 /// `GET /api/browser/view?bot_id=` — SSE stream of `frame` events
 /// for one bot's live view.
+///
+/// The response is returned IMMEDIATELY and `view_start` runs in a
+/// spawned task (WS-A): awaiting it here used to hold the response
+/// — and every frame — hostage for the sidecar's whole cold-start
+/// chain (launch + rehydration navigation; measured 33.6 s to first
+/// byte for a cold bot), even though the sidecar now attaches the
+/// screencast before that navigation and frames are ready within
+/// ~1 s. The frame subscription is created BEFORE the spawn so
+/// frames emitted during the cold start are buffered by the
+/// broadcast channel instead of dropped. If `view_start` fails, the
+/// stream ends (the client surfaces its connect error) rather than
+/// hanging open on keep-alives.
 pub async fn view_stream(
     State(_state): State<AppState>,
     Query(query): Query<ViewQuery>,
@@ -147,29 +159,76 @@ pub async fn view_stream(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".to_string());
     let mgr = bb::manager();
-    mgr.view_start(&bot_id).await.map_err(upstream)?;
+    let frames = mgr.subscribe_frames(&bot_id);
     viewer_join(&bot_id);
     let guard = ViewerGuard {
         bot_id: bot_id.clone(),
     };
-    let frames = mgr.subscribe_frames(&bot_id);
-    let stream = unfold((frames, guard), |(mut frames, guard)| async move {
-        match frames.next().await {
-            Some(frame) => {
-                let data = json!({
-                    "bot_id": frame.bot_id,
-                    "jpeg_base64": frame.jpeg_base64,
-                    "width": frame.width,
-                    "height": frame.height,
-                })
-                .to_string();
-                let event = Event::default().event("frame").data(data);
-                Some((Ok::<Event, Infallible>(event), (frames, guard)))
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    {
+        let bot_id = bot_id.clone();
+        tokio::spawn(async move {
+            let res = mgr
+                .view_start(&bot_id)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let _ = done_tx.send(res);
+        });
+    }
+    let stream = unfold(
+        (frames, guard, Some(done_rx)),
+        |(mut frames, guard, done_rx)| async move {
+            let mut done_rx = done_rx;
+            loop {
+                match &mut done_rx {
+                    // view_start still in flight: race it against the
+                    // frames — early frames win and are delivered,
+                    // a failure ends the stream.
+                    Some(rx) => {
+                        tokio::select! {
+                            frame = frames.next() => {
+                                match frame {
+                                    Some(frame) => {
+                                        return Some((Ok::<Event, Infallible>(frame_event(&frame)), (frames, guard, done_rx)));
+                                    }
+                                    None => return None,
+                                }
+                            }
+                            res = &mut *rx => {
+                                match res {
+                                    Ok(Err(_)) => return None,
+                                    _ => {
+                                        done_rx = None;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    None => match frames.next().await {
+                        Some(frame) => {
+                            return Some((Ok::<Event, Infallible>(frame_event(&frame)), (frames, guard, None)));
+                        }
+                        None => return None,
+                    },
+                }
             }
-            None => None,
-        }
-    });
+        },
+    );
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+}
+
+/// One live-view frame as an SSE `frame` event.
+fn frame_event(frame: &bb::BrowserFrame) -> Event {
+    let data = json!({
+        "bot_id": frame.bot_id,
+        "jpeg_base64": frame.jpeg_base64,
+        "width": frame.width,
+        "height": frame.height,
+    })
+    .to_string();
+    Event::default().event("frame").data(data)
 }
 
 /// `POST /api/browser/view/input` `{bot_id, type, …}` — the
