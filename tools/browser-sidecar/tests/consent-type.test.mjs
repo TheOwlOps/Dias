@@ -21,6 +21,12 @@
 //   h. classify_refs for a bot with no live page answers
 //      live_page:false / unknown+no_live_page and does NOT hydrate
 //      the bot (status shows no live/cold entry for it).
+//   i. N1 regression: a field authored type="PASSWORD" (uppercase)
+//      classifies password and fills after classify, but its filled
+//      value must NOT appear in any snapshot element entry (the
+//      snapshot omission uses the live type property, lowercased —
+//      not the case-sensitive attribute); a plain text field on the
+//      same page keeps surfacing its value.
 //
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
@@ -54,6 +60,17 @@ function ok(msg) {
 // prove exactly what was dispatched to each field.
 const pageServer = http.createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
+  if (req.url.startsWith("/upper")) {
+    // N1 fixture: the password field's type ATTRIBUTE is authored
+    // uppercase. The live DOM property normalizes to "password",
+    // but a case-sensitive attribute compare does not.
+    res.end(`<!doctype html><title>upper login</title><body>
+<form id="upper-login">
+  <p><input id="upper-user" type="text" aria-label="Upper user"></p>
+  <p><input id="upper-pass" type="PASSWORD" aria-label="Upper password" autocomplete="current-password"></p>
+</form></body>`);
+    return;
+  }
   res.end(`<!doctype html><title>consent login</title><body>
 <form id="login">
   <p><input id="username" type="text" aria-label="Username" autocomplete="username"></p>
@@ -327,6 +344,40 @@ try {
     fail(`(g) password field must stay empty with 0 input events, readout: ${JSON.stringify(ro)}`);
   }
   ok("(g) batch: username filled, password refused per-field, zero password input");
+
+  // (i) N1 regression — case-variant password field: classify (the
+  // verdict must be password via the live property), fill through
+  // the consented typed path, then prove NO snapshot entry for the
+  // field carries its value — while the sibling text field's value
+  // still surfaces (the omission is password-specific, not global).
+  const BOT_U = "consentbot-upper";
+  const UPPER_SECRET = "UpperCaseSecret!7";
+  snap = await rpc("open", { bot_id: BOT_U, url: `${base}/upper` });
+  const upperPassRef = refFor(snap, "Upper password");
+  const clsU = await rpc("classify_refs", { bot_id: BOT_U, refs: [upperPassRef] });
+  if (!clsU.fields[0] || clsU.fields[0].class !== "password") {
+    fail(`(i) type="PASSWORD" field should classify password, got ${JSON.stringify(clsU.fields)}`);
+  }
+  snap = await rpc("type", { bot_id: BOT_U, ref: refFor(snap, "Upper user"), text: "carol" });
+  snap = await rpc("type", { bot_id: BOT_U, ref: refFor(snap, "Upper password"), text: UPPER_SECRET });
+  const entryOf = (s, label) => s.elements.find((e) => e.label === label);
+  const passEntry = entryOf(snap, "Upper password");
+  if (!passEntry) fail(`(i) no snapshot entry for the uppercase password field: ${JSON.stringify(snap.elements)}`);
+  if ("value" in passEntry) {
+    fail(`(i) N1 LEAK: snapshot entry for type="PASSWORD" field carries its value: ${JSON.stringify(passEntry)}`);
+  }
+  const userEntry = entryOf(snap, "Upper user");
+  if (!userEntry || userEntry.value !== "carol") {
+    fail(`(i) text field value should still surface in the snapshot, got ${JSON.stringify(userEntry)}`);
+  }
+  // A fresh, explicit snapshot must omit it too (not just the
+  // snapshot returned by `type`).
+  snap = await rpc("snapshot", { bot_id: BOT_U });
+  const passEntry2 = entryOf(snap, "Upper password");
+  if (!passEntry2 || "value" in passEntry2) {
+    fail(`(i) N1 LEAK on explicit snapshot: ${JSON.stringify(passEntry2)}`);
+  }
+  ok('(i) N1: type="PASSWORD" value omitted from snapshots; text value still surfaces');
 
   console.log("\nCONSENT-TYPE TESTS PASSED");
   await shutdown();

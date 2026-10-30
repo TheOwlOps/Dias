@@ -3630,7 +3630,15 @@ function snapshotInPage({ maxText, maxElements, maxOptions }) {
       // A password field's value is a credential (it may have been
       // filled from the vault by fill_login): it is NEVER surfaced in
       // a snapshot. Other fields keep their value — forms need it.
-      if (typeof v === "string" && v && type !== "password") {
+      // The password test is the canonical one — the same rule
+      // fieldClassInPage applies: the node's LIVE `type` property,
+      // lowercased. The attribute read above (`type`) is NOT a safe
+      // test: it preserves the author's casing, so a field authored
+      // type="PASSWORD" would compare !== "password" and leak its
+      // filled value here in cleartext (Phase-5 review N1).
+      const isPassword =
+        tag === "input" && String(el.type || "").toLowerCase() === "password";
+      if (typeof v === "string" && v && !isPassword) {
         item.value = v.slice(0, 200);
       }
       if (tag === "select") {
