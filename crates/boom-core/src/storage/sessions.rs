@@ -174,6 +174,65 @@ impl<'a> SessionStore<'a> {
         })
     }
 
+    /// Atomically claim the messages stored under `from` for the
+    /// session `to` (session-scoping migration, Amendment A — no
+    /// clean break): when `to` has no messages yet and `from` has
+    /// some, every `from` message is re-keyed to `to` in ONE
+    /// transaction, the `from` session row is removed, and `true`
+    /// is returned. When `to` already has history, or `from` has
+    /// none, nothing changes and `false` is returned — so when two
+    /// bots race to claim the same legacy (pre-scoping) session,
+    /// exactly one of them wins it and the other starts with its
+    /// own empty history instead of a copy of the legacy one.
+    /// Message ids and timestamps are preserved (a plain UPDATE of
+    /// `session_id`); the FTS sync trigger re-indexes each row
+    /// under the new session id.
+    pub fn claim_messages(&self, from: &str, to: &str) -> Result<bool> {
+        if from == to {
+            return Ok(false);
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let target: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            params![to],
+            |row| row.get(0),
+        )?;
+        if target > 0 {
+            return Ok(false);
+        }
+        let source: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            params![from],
+            |row| row.get(0),
+        )?;
+        if source == 0 {
+            return Ok(false);
+        }
+        // The target session row must exist before the UPDATE
+        // (messages.session_id is a foreign key): copy the source
+        // row's title/timestamps when it exists, else create a
+        // minimal row named after the target.
+        tx.execute(
+            "INSERT OR IGNORE INTO sessions (id, title, created_at, updated_at) \
+             SELECT ?1, title, created_at, updated_at FROM sessions WHERE id = ?2",
+            params![to, from],
+        )?;
+        let title: String = to.chars().take(100).collect();
+        tx.execute(
+            "INSERT OR IGNORE INTO sessions (id, title, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?3)",
+            params![to, title, now_unix()],
+        )?;
+        tx.execute(
+            "UPDATE messages SET session_id = ?1 WHERE session_id = ?2",
+            params![to, from],
+        )?;
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![from])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Lists a session's messages in insertion order.
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<Message>> {
         let conn = self.lock();
@@ -476,6 +535,52 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(ids, vec!["s1".to_string()]);
+    }
+
+    #[test]
+    fn claim_messages_moves_history_to_empty_target_exactly_once() {
+        let db = open_test_db();
+        let store = db.sessions();
+        store.create_session("legacy", "Legacy chat").expect("create legacy");
+        store.create_session("other", "Other").expect("create other");
+        let m1 = store.append_message("legacy", "user", "first").expect("a1");
+        let m2 = store.append_message("legacy", "assistant", "second").expect("a2");
+        store.append_message("other", "user", "untouched").expect("a3");
+
+        // First claim wins: ids, order and content are preserved,
+        // the legacy session row is gone, other sessions untouched.
+        assert!(store.claim_messages("legacy", "scoped-a").expect("claim"));
+        let moved = store.list_messages("scoped-a").expect("list scoped");
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].id, m1.id);
+        assert_eq!(moved[1].id, m2.id);
+        assert_eq!(moved[0].content, "first");
+        assert_eq!(moved[1].content, "second");
+        assert!(store.list_messages("legacy").expect("list legacy").is_empty());
+        assert!(store.get_session("legacy").expect("get legacy").is_none());
+        assert_eq!(
+            store.get_session("scoped-a").expect("get scoped").expect("exists").title,
+            "Legacy chat"
+        );
+        assert_eq!(store.list_messages("other").expect("list other").len(), 1);
+
+        // A second bot claiming the same legacy name gets nothing:
+        // the legacy history is already owned, never copied twice.
+        assert!(!store.claim_messages("legacy", "scoped-b").expect("claim b"));
+        assert!(store.list_messages("scoped-b").expect("list b").is_empty());
+        // And a claim onto a target that already has history is a no-op.
+        store.create_session("legacy2", "t").expect("create legacy2");
+        store.append_message("legacy2", "user", "x").expect("append");
+        assert!(!store.claim_messages("legacy2", "scoped-a").expect("claim onto full"));
+        assert_eq!(store.list_messages("scoped-a").expect("list scoped").len(), 2);
+        assert_eq!(store.list_messages("legacy2").expect("list legacy2").len(), 1);
+        // Self-claim and missing-source claims are no-ops.
+        assert!(!store.claim_messages("scoped-a", "scoped-a").expect("self claim"));
+        assert!(!store.claim_messages("ghost", "scoped-b").expect("ghost claim"));
+        // Search follows the moved rows to the new session id.
+        let hits = store.search_messages("first", 5).expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "scoped-a");
     }
 
     #[test]

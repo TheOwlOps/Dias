@@ -380,13 +380,29 @@ const EXTRACTED_FACT_MAX_CHARS: usize = 500;
 /// (see the routes that mint session ids): 1:1 bot chats are
 /// `botmsg_<bot_id>`, bot DMs inside a group are
 /// `botmsg_<group_id>_<bot_id>`, direct bot-to-bot DMs are
-/// `botmsg_dm_<bot_id>`, and channel-runner chats are
+/// `botmsg_dm_<bot_id>`, scoped `/api/chat` sessions are
+/// `botchat_<bot_id>_<client_id>` (see `routes::chat::scoped_session_id`),
+/// and channel-runner chats are
 /// `chan_<channel>_<chat_id>` with the bot coming from the channel's
 /// auto-reply binding. The `botmsg_` cases are matched against the
 /// REAL bot list (longest id wins) instead of string surgery, since
 /// bot ids themselves contain underscores. Anything else (plain
-/// `/api/chat` sessions) has no owning bot → extraction skips.
+/// bot-less `/api/chat` sessions) has no owning bot → extraction skips.
 fn bot_id_for_session(state: &AppState, session_id: &str) -> Option<String> {
+    if let Some(rest) = session_id.strip_prefix("botchat_") {
+        // Scoped chat session: the owning bot is the id EMBEDDED as
+        // the first segment (`botchat_<bot_id>_<client_id>`); match
+        // against the real bot list, longest id wins.
+        let mut best: Option<String> = None;
+        for bot in state.storage.list_bots() {
+            if rest.starts_with(&format!("{}_", bot.id))
+                && best.as_ref().is_none_or(|b: &String| bot.id.len() > b.len())
+            {
+                best = Some(bot.id);
+            }
+        }
+        return best;
+    }
     if let Some(rest) = session_id.strip_prefix("botmsg_") {
         let mut best: Option<String> = None;
         for bot in state.storage.list_bots() {
@@ -1457,6 +1473,12 @@ mod tests {
         assert_eq!(bot_id_for_session(&state, "botmsg_bot_nope"), None);
         assert_eq!(bot_id_for_session(&state, "chan_telegram_42"), None);
         assert_eq!(bot_id_for_session(&state, "plain-session"), None);
+        // Scoped /api/chat session: botchat_<bot_id>_<client_id>.
+        assert_eq!(
+            bot_id_for_session(&state, &format!("botchat_{id}_client-1")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(bot_id_for_session(&state, "botchat_bot_nope_client-1"), None);
     }
 
     #[tokio::test]

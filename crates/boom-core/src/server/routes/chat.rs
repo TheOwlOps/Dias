@@ -2,7 +2,10 @@
 //!
 //! Request body: `{prompt, strategy?, session_id?, bot_id?}`.
 //! Response (JSON): `{reply, session_id, strategy, errors}` — the exact shape
-//! the frontend's `parseChatReply` requires.
+//! the frontend's `parseChatReply` requires. The returned `session_id` is
+//! the conversation's canonical id: a plain client id combined with a
+//! `bot_id` is scoped per bot (`botchat_<bot_id>_<id>`, see
+//! [`scoped_session_id`]) so two bots can never share one history.
 //! Response (SSE, when `Accept` contains `text/event-stream`): events
 //! `status {phase:"thinking"}` → `message {text}` → `done {session_id, strategy, errors}`,
 //! or `error {error: "chat turn failed"}`.
@@ -283,6 +286,70 @@ pub(crate) fn resolve_bot_context(
     Ok((system_prompt, tools))
 }
 
+/// The storage session id for one `/api/chat` conversation
+/// (session scoping — cross-bot isolation): history is keyed by
+/// session id alone in the storage layer, so a PLAIN client
+/// session id shared by two bots would merge both bots' turns
+/// into one shared history — each bot would be injected the other
+/// bot's private turns (the cap 18-bot-dm harness defect). Plain
+/// ids are therefore scoped per bot as `botchat_<bot_id>_<id>`:
+///
+/// - no bot (bot-less chat) → the id is unchanged: bot-less chat
+///   keeps its own namespace and behaviour;
+/// - `botmsg_…` ids are already namespaced by their owning bot
+///   (the desktop's `botmsg_<bot_id>` sessions — validated by
+///   [`validate_chat_session`]) → unchanged;
+/// - an already-scoped id for THIS bot → unchanged, so a client
+///   echoing the `session_id` a previous response returned does
+///   not get double-scoped;
+/// - any other id with a bot → `botchat_<bot_id>_<id>`.
+pub(crate) fn scoped_session_id(session_id: &str, bot_id: Option<&str>) -> String {
+    let Some(bot_id) = bot_id.filter(|b| !b.is_empty()) else {
+        return session_id.to_string();
+    };
+    if session_id.starts_with("botmsg_")
+        || session_id.starts_with(&format!("botchat_{bot_id}_"))
+    {
+        return session_id.to_string();
+    }
+    format!("botchat_{bot_id}_{session_id}")
+}
+
+/// Legacy-history claim for a freshly scoped session (Amendment
+/// A — dual-read/migration, NO clean break): histories written
+/// before session scoping live under the plain client id. The
+/// first bot to run a turn on that id claims them — history,
+/// plan, saved images and the auto-compact watermark move to the
+/// scoped id — so the conversation continues seamlessly for its
+/// owner, while any OTHER bot asking for the same plain id from
+/// then on starts with its own empty history instead of reading
+/// (a copy of) the claimed one. The history move itself is
+/// atomic in the storage layer
+/// ([`claim_session_messages`](crate::server::state::Storage::claim_session_messages)),
+/// so two bots racing their first turns cannot both win it.
+/// Called only when `scoped != client` (a plain id with a bot).
+/// Best-effort throughout: a failed move leaves the legacy
+/// history readable under the plain id for a later retry.
+fn claim_legacy_session(state: &AppState, client_session_id: &str, scoped_session_id: &str) {
+    if !state
+        .storage
+        .claim_session_messages(client_session_id, scoped_session_id)
+    {
+        return;
+    }
+    // The history moved — the session's other per-session state
+    // follows it, under the same claim semantics.
+    crate::tools::plan::move_plan(client_session_id, scoped_session_id);
+    let images = crate::server::attachments::load_session_images(client_session_id);
+    if !images.is_empty() {
+        crate::server::attachments::save_session_images(scoped_session_id, &images);
+        crate::server::attachments::delete_session_images(client_session_id);
+    }
+    if let Some(watermark) = state.storage.compact_watermark(client_session_id) {
+        let _ = state.storage.set_compact_watermark(scoped_session_id, watermark);
+    }
+}
+
 /// Validate a client-supplied `session_id` for `/api/chat` (A2-W3-02).
 ///
 /// Server-owned session namespaces must not be addressable through this
@@ -295,6 +362,11 @@ pub(crate) fn resolve_bot_context(
 ///   sessions (`botmsg_<other>`), group-DM sessions
 ///   (`botmsg_<group_id>_<bot_id>`) and global-DM sessions
 ///   (`botmsg_dm_<bot_id>`), none of which belong to `/api/chat`.
+/// - `botchat_…` sessions are the scoped form this route itself
+///   mints for plain ids (see [`scoped_session_id`]). They are
+///   only accepted when `bot_id` names the exact bot embedded in
+///   the id (`botchat_<bot_id>_…`); a bot-less turn, or another
+///   bot, may not address one directly.
 /// - `cron_…` sessions are server-owned cron sessions, `chan_…`
 ///   and `chan:…` (BBP routing-string) sessions belong to channel
 ///   conversations (channel_runner), and
@@ -308,6 +380,15 @@ fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), A
         let own = bot_id.filter(|b| !b.is_empty()).is_some_and(|b| {
             session_id == format!("botmsg_{b}")
                 || session_id.starts_with(&format!("botmsg_{b}_"))
+        });
+        if !own {
+            return Err(ApiError::bad_request(
+                "session_id must belong to this bot",
+            ));
+        }
+    } else if session_id.starts_with("botchat_") {
+        let own = bot_id.filter(|b| !b.is_empty()).is_some_and(|b| {
+            session_id.starts_with(&format!("botchat_{b}_"))
         });
         if !own {
             return Err(ApiError::bad_request(
@@ -349,7 +430,7 @@ pub async fn chat(
         )));
     }
     let strategy = strategy.to_string();
-    let session_id = match body.get("session_id").and_then(|v| v.as_str()) {
+    let client_session_id = match body.get("session_id").and_then(|v| v.as_str()) {
         Some(s) if !s.is_empty() => s.to_string(),
         _ => format!("session_{}", now_epoch()),
     };
@@ -366,7 +447,9 @@ pub async fn chat(
     // that do not belong to this bot BEFORE the session is used for
     // anything (image save/load, history/plan injection, persistence)
     // and before the provider-configured 503 check.
-    validate_chat_session(&session_id, bot_id.as_deref())?;
+    validate_chat_session(&client_session_id, bot_id.as_deref())?;
+    let (bot_system_prompt, bot_tools) =
+        resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
     // Vision input: images attached to this turn. New images are
     // persisted for the session; a turn without images re-attaches
     // the session's latest batch so follow-ups still see the picture.
@@ -378,14 +461,23 @@ pub async fn chat(
     if prompt.trim().is_empty() && images.is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }
+    // Session scoping (cross-bot isolation): from here on the turn
+    // uses ONLY the bot-scoped session id — history load/store,
+    // images, plan, auto-compact, turn lock and cancellation are
+    // all keyed by it, so two bots sharing one plain client id can
+    // never see each other's turns. The response returns this
+    // scoped id as `session_id` (the conversation's canonical id);
+    // echoing it back resolves to itself (see `scoped_session_id`).
+    let session_id = scoped_session_id(&client_session_id, bot_id.as_deref());
+    if session_id != client_session_id {
+        claim_legacy_session(&state, &client_session_id, &session_id);
+    }
     let had_new_images = !images.is_empty();
     if had_new_images {
         crate::server::attachments::save_session_images(&session_id, &images);
     } else {
         images = crate::server::attachments::load_session_images(&session_id);
     }
-    let (bot_system_prompt, bot_tools) =
-        resolve_bot_context(&state, bot_id.as_deref(), Some(&prompt))?;
 
     // Identity scope for the turn: when a bot is selected, its
     // identity-sensitive tools (browser_*, remember_fact, goal_*,
@@ -1524,6 +1616,190 @@ mod tests {
         assert!(validate_chat_session("session_123", Some("bot-a")).is_ok());
         assert!(validate_chat_session("session_123", None).is_ok());
         assert!(validate_chat_session("client-generated-id", None).is_ok());
+    }
+
+    // -- session scoping (cross-bot isolation) --------------------
+
+    #[test]
+    fn scoped_session_id_scopes_plain_ids_per_bot_only() {
+        // Bot-less chat keeps its own namespace, unchanged.
+        assert_eq!(scoped_session_id("dm", None), "dm");
+        assert_eq!(scoped_session_id("dm", Some("")), "dm");
+        // A plain id with a bot is scoped to that bot.
+        assert_eq!(scoped_session_id("dm", Some("bot-a")), "botchat_bot-a_dm");
+        assert_eq!(scoped_session_id("dm", Some("bot-b")), "botchat_bot-b_dm");
+        // Already bot-namespaced (desktop) ids are unchanged.
+        assert_eq!(
+            scoped_session_id("botmsg_bot-a", Some("bot-a")),
+            "botmsg_bot-a"
+        );
+        assert_eq!(
+            scoped_session_id("botmsg_bot-a_new", Some("bot-a")),
+            "botmsg_bot-a_new"
+        );
+        // Echoing a returned scoped id back does not double-scope.
+        assert_eq!(
+            scoped_session_id("botchat_bot-a_dm", Some("bot-a")),
+            "botchat_bot-a_dm"
+        );
+    }
+
+    #[test]
+    fn validate_chat_session_guards_scoped_botchat_ids() {
+        assert!(validate_chat_session("botchat_bot-a_dm", Some("bot-a")).is_ok());
+        assert_session_rejected("botchat_bot-b_dm", Some("bot-a"));
+        assert_session_rejected("botchat_bot-a_dm", None);
+        assert_session_rejected("botchat_bot-a_dm", Some(""));
+    }
+
+    async fn run_chat_turn_as(
+        state: &AppState,
+        session_id: &str,
+        bot_id: Option<&str>,
+        prompt: &str,
+    ) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("prompt".to_string(), json!(prompt));
+        map.insert("session_id".to_string(), json!(session_id));
+        if let Some(bot_id) = bot_id {
+            map.insert("bot_id".to_string(), json!(bot_id));
+        }
+        let resp = chat(State(state.clone()), HeaderMap::new(), JsonBody(map))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// Regression for the cap 18-bot-dm harness defect: two bots
+    /// driven through /api/chat with the SAME plain session name
+    /// must never see each other's turns. On the pre-fix tree B's
+    /// plant turn was injected into A's history (and vice versa)
+    /// because history was keyed by the plain session id alone.
+    #[tokio::test]
+    async fn chat_same_plain_session_name_is_isolated_per_bot() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+        }));
+        let bot_a = new_computer_test_bot(&state, "Alpha", None);
+        let bot_b = new_computer_test_bot(&state, "Bravo", None);
+
+        // Interleaved plant turns under one shared session name.
+        let resp_a = run_chat_turn_as(
+            &state,
+            "dm-shared",
+            Some(&bot_a.id),
+            "ALPHA-PLANT-4412",
+        )
+        .await;
+        run_chat_turn_as(&state, "dm-shared", Some(&bot_b.id), "BRAVO-PLANT-9077").await;
+        // The response carries the canonical scoped id for the bot.
+        let scoped_a = format!("botchat_{}_dm-shared", bot_a.id);
+        let scoped_b = format!("botchat_{}_dm-shared", bot_b.id);
+        assert_eq!(resp_a["session_id"], json!(scoped_a), "resp: {resp_a}");
+        // Follow-up turns for each bot.
+        run_chat_turn_as(&state, "dm-shared", Some(&bot_a.id), "recall now").await;
+        run_chat_turn_as(&state, "dm-shared", Some(&bot_b.id), "recall now").await;
+
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 4);
+        // B's first turn saw NO history at all (pre-fix it was
+        // injected A's plant as shared history).
+        assert_eq!(prompts[1], "BRAVO-PLANT-9077", "prompt: {}", prompts[1]);
+        // A's follow-up sees only A's own plant.
+        assert!(prompts[2].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[2]);
+        assert!(!prompts[2].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[2]);
+        // B's follow-up sees only B's own plant.
+        assert!(prompts[3].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[3]);
+        assert!(!prompts[3].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[3]);
+        drop(prompts);
+
+        // Storage agrees: two scoped histories, nothing under the
+        // shared plain name.
+        assert_eq!(state.storage.list_session_messages(&scoped_a).len(), 4);
+        assert_eq!(state.storage.list_session_messages(&scoped_b).len(), 4);
+        assert!(state.storage.list_session_messages("dm-shared").is_empty());
+
+        // Echoing the canonical scoped id back (what a client that
+        // stores the returned id does) lands in the SAME history —
+        // no double-scoping.
+        run_chat_turn_as(&state, &scoped_a, Some(&bot_a.id), "echo turn").await;
+        let prompts = prompts.lock().unwrap();
+        assert!(prompts[4].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[4]);
+        assert!(!prompts[4].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[4]);
+        drop(prompts);
+        assert_eq!(state.storage.list_session_messages(&scoped_a).len(), 6);
+        assert!(state
+            .storage
+            .list_session_messages(&format!("botchat_{}_{scoped_a}", bot_a.id))
+            .is_empty());
+
+        // Bot-less chat on the same name is its own namespace: it
+        // sees neither bot's turns, and its own turns accumulate
+        // under the plain id as before.
+        run_chat_turn_as(&state, "dm-shared", None, "botless hello").await;
+        run_chat_turn_as(&state, "dm-shared", None, "botless again").await;
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts[5], "botless hello", "prompt: {}", prompts[5]);
+        assert!(prompts[6].contains("botless hello"), "prompt: {}", prompts[6]);
+        assert!(!prompts[6].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[6]);
+        assert!(!prompts[6].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[6]);
+    }
+
+    /// Amendment A: a history stored under a plain id BEFORE
+    /// scoping existed is claimed by the first bot that returns to
+    /// that session name — it stays readable for that bot (plan
+    /// included) — and is NOT readable by any other bot after.
+    #[tokio::test]
+    async fn chat_legacy_plain_history_is_claimed_by_first_bot_only() {
+        let _home = TempHome::set().await;
+        let prompts = Arc::new(StdMutex::new(Vec::new()));
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: prompts.clone(),
+        }));
+        let bot_a = new_computer_test_bot(&state, "Heir", None);
+        let bot_b = new_computer_test_bot(&state, "Stranger", None);
+        // Pre-scoping history + plan under the plain session name.
+        state
+            .storage
+            .append_session_message("legacy-dm", "user", "LEGACY-FACT-1234");
+        state
+            .storage
+            .append_session_message("legacy-dm", "assistant", "noted");
+        save_session_plan("legacy-dm", &[("LEGACY-PLAN-STEP", "in_progress")]);
+
+        run_chat_turn_as(&state, "legacy-dm", Some(&bot_a.id), "continue please").await;
+        run_chat_turn_as(&state, "legacy-dm", Some(&bot_b.id), "continue please").await;
+
+        let prompts = prompts.lock().unwrap();
+        // The claiming bot continues the legacy conversation,
+        // history AND open plan included.
+        assert!(prompts[0].contains("LEGACY-FACT-1234"), "prompt: {}", prompts[0]);
+        assert!(prompts[0].contains("LEGACY-PLAN-STEP"), "prompt: {}", prompts[0]);
+        // The second bot gets neither.
+        assert!(!prompts[1].contains("LEGACY-FACT-1234"), "prompt: {}", prompts[1]);
+        assert!(!prompts[1].contains("LEGACY-PLAN-STEP"), "prompt: {}", prompts[1]);
+        drop(prompts);
+
+        // The legacy rows moved (not copied): plain name is empty,
+        // the claimer's scoped session holds them.
+        assert!(state.storage.list_session_messages("legacy-dm").is_empty());
+        let scoped_a = format!("botchat_{}_legacy-dm", bot_a.id);
+        let msgs_a = state.storage.list_session_messages(&scoped_a);
+        assert!(
+            msgs_a.iter().any(|m| m.content.contains("LEGACY-FACT-1234")),
+            "scoped history: {msgs_a:?}"
+        );
+        let scoped_b = format!("botchat_{}_legacy-dm", bot_b.id);
+        assert!(state
+            .storage
+            .list_session_messages(&scoped_b)
+            .iter()
+            .all(|m| !m.content.contains("LEGACY-FACT-1234")));
     }
 
     /// Harness double with NO provider configured: if the session

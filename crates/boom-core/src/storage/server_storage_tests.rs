@@ -31,6 +31,22 @@ fn session_messages_roundtrip() {
     store.clear_session_messages(sid);
     assert!(store.list_session_messages(sid).is_empty());
 }
+
+#[test]
+fn claim_session_messages_moves_legacy_history_once() {
+    let store = test_store();
+    store.append_session_message("dm", "user", "legacy plant");
+    store.append_session_message("dm", "assistant", "noted");
+    // First claim (bot A's scoped session) wins the legacy history.
+    assert!(store.claim_session_messages("dm", "botchat_bot-a_dm"));
+    let moved = store.list_session_messages("botchat_bot-a_dm");
+    assert_eq!(moved.len(), 2);
+    assert_eq!(moved[0].content, "legacy plant");
+    assert!(store.list_session_messages("dm").is_empty());
+    // A second bot claiming the same plain name gets nothing.
+    assert!(!store.claim_session_messages("dm", "botchat_bot-b_dm"));
+    assert!(store.list_session_messages("botchat_bot-b_dm").is_empty());
+}
 use super::super::open_test_db;
 use super::*;
 use crate::server::state::NewBot as ApiNewBot;

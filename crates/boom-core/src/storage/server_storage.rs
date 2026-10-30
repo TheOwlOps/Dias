@@ -1113,6 +1113,19 @@ impl ApiStorage for SqliteStorage {
             .collect()
     }
 
+    fn claim_session_messages(&self, from_session_id: &str, to_session_id: &str) -> bool {
+        // One transaction in the session store (see
+        // `SessionStore::claim_messages`): the move is atomic, so
+        // two bots racing to claim the same legacy session cannot
+        // both end up with a copy of it. Best-effort like every
+        // session write here — a failure just leaves the legacy
+        // history where it was.
+        self.db
+            .sessions()
+            .claim_messages(from_session_id, to_session_id)
+            .unwrap_or(false)
+    }
+
     fn clear_session_messages(&self, session_id: &str) {
         let _ = self.db.sessions().clear_messages(session_id);
     }

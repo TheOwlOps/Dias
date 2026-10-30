@@ -466,3 +466,21 @@ fn settle_flips_noted_in_progress_step_to_failed() {
     assert!(!settle_plan_at(&path, "sess-fail"));
     let _ = std::fs::remove_file(&path);
 }
+#[test]
+fn move_plan_claims_source_for_empty_target_exactly_once() {
+    let path = tmp_plan_path("move-claim");
+    let steps = normalize_steps(&json!([{"text": "One", "status": "pending"}])).unwrap();
+    save_plan_at(&path, "legacy", steps).unwrap();
+    // First claim wins and removes the source entry.
+    assert!(move_plan_at(&path, "legacy", "scoped-a"));
+    assert!(load_plan_at(&path, "legacy").is_none());
+    assert_eq!(load_plan_at(&path, "scoped-a").unwrap().steps[0].text, "One");
+    // A second claim of the same source, a claim onto an occupied
+    // target, and a self-move are all no-ops.
+    assert!(!move_plan_at(&path, "legacy", "scoped-b"));
+    assert!(load_plan_at(&path, "scoped-b").is_none());
+    save_plan_at(&path, "legacy2", normalize_steps(&json!([{"text": "Two", "status": "pending"}])).unwrap()).unwrap();
+    assert!(!move_plan_at(&path, "legacy2", "scoped-a"));
+    assert!(!move_plan_at(&path, "scoped-a", "scoped-a"));
+    let _ = std::fs::remove_file(&path);
+}

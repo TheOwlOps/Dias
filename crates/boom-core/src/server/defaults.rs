@@ -1155,6 +1155,41 @@ impl Storage for MemoryStorage {
             .unwrap_or_default()
     }
 
+    fn claim_session_messages(&self, from_session_id: &str, to_session_id: &str) -> bool {
+        // Same claim semantics as the SQLite store, under the one
+        // inner lock: the move happens only when the target has no
+        // messages and the source has some, so exactly one claim
+        // wins a legacy session.
+        let from = from_session_id.trim();
+        let to = to_session_id.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            return false;
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            let target_has = inner
+                .session_messages
+                .get(to)
+                .is_some_and(|msgs| !msgs.is_empty());
+            if target_has {
+                return false;
+            }
+            let Some(msgs) = inner.session_messages.remove(from) else {
+                return false;
+            };
+            if msgs.is_empty() {
+                inner.session_messages.insert(from.to_string(), msgs);
+                return false;
+            }
+            inner.session_messages.insert(to.to_string(), msgs);
+            if let Some(mut summary) = inner.sessions.remove(from) {
+                summary.id = to.to_string();
+                inner.sessions.entry(to.to_string()).or_insert(summary);
+            }
+            return true;
+        }
+        false
+    }
+
     fn clear_session_messages(&self, session_id: &str) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.session_messages.remove(session_id.trim());

@@ -881,9 +881,19 @@ pub trait Storage: Send + Sync {
     fn append_session_message(&self, session_id: &str, role: &str, content: &str);
     /// List a session's messages in insertion order. Returns empty on any
     /// storage failure. Session IDs are namespaced per bot
-    /// (`botmsg_<bot_id>`, `botmsg_<group>_<bot>`), so a bot can never read
-    /// another bot's history through this method.
+    /// (`botmsg_<bot_id>`, `botmsg_<group>_<bot>`, `botchat_<bot_id>_…`),
+    /// so a bot can never read another bot's history through this method.
     fn list_session_messages(&self, session_id: &str) -> Vec<SessionMessage>;
+    /// Atomically claim the history stored under `from_session_id`
+    /// for `to_session_id` (session-scoping migration): moves it
+    /// only when the target has no messages and the source has
+    /// some; returns whether the move happened. Exactly one claim
+    /// can win a given source — racing claims by other bots leave
+    /// them with empty histories rather than copies. Default:
+    /// no move (backends that do not persist sessions).
+    fn claim_session_messages(&self, _from_session_id: &str, _to_session_id: &str) -> bool {
+        false
+    }
     /// Delete all messages in a session (used by `/clear` with persistence).
     /// Best-effort.
     fn clear_session_messages(&self, session_id: &str);

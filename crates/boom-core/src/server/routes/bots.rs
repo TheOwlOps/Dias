@@ -1059,6 +1059,17 @@ pub async fn turn_status(
     let mut running = false;
     if let Some(sid) = q.session_id.as_deref().filter(|s| !s.is_empty()) {
         running |= state.turn.is_running(&crate::server::state::chat_turn_key(sid));
+        // A plain session id queried WITH its bot also resolves to
+        // the bot-scoped chat session the /api/chat route actually
+        // runs under (see `routes::chat::scoped_session_id`).
+        if let Some(bid) = q.bot_id.as_deref().filter(|s| !s.is_empty()) {
+            let scoped = super::chat::scoped_session_id(sid, Some(bid));
+            if scoped != sid {
+                running |= state
+                    .turn
+                    .is_running(&crate::server::state::chat_turn_key(&scoped));
+            }
+        }
     }
     if let Some(gid) = q.group_id.as_deref().filter(|s| !s.is_empty()) {
         running |= state
@@ -1111,6 +1122,14 @@ pub async fn cancel_turn(
     }
     if let Some(sid) = body.get("session_id").and_then(Value::as_str) {
         cancelled |= cancel_key(&state, &crate::server::state::chat_turn_key(sid));
+        // With a bot_id alongside, a plain session id also resolves
+        // to the bot-scoped chat session (see turn_status above).
+        if let Some(bid) = body.get("bot_id").and_then(Value::as_str) {
+            let scoped = super::chat::scoped_session_id(sid, Some(bid));
+            if scoped != sid {
+                cancelled |= cancel_key(&state, &crate::server::state::chat_turn_key(&scoped));
+            }
+        }
     }
     Json(json!({ "cancelled": cancelled }))
 }

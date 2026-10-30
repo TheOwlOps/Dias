@@ -161,6 +161,31 @@ pub fn normalize_steps(raw: &Value) -> Result<Vec<PlanStep>, ToolError> {
     Ok(steps)
 }
 
+/// Move the plan stored under `from` to `to` (session-scoping
+/// migration): only when `to` has no plan and `from` has one —
+/// the same claim semantics as the session-history claim, so a
+/// legacy plan is adopted by exactly one scoped session and
+/// never copied to two. Returns whether the move happened.
+pub fn move_plan_at(path: &Path, from: &str, to: &str) -> bool {
+    if from == to {
+        return false;
+    }
+    let mut all = load_all_at(path);
+    if all.contains_key(to) {
+        return false;
+    }
+    let Some(plan) = all.remove(from) else {
+        return false;
+    };
+    all.insert(to.to_string(), plan);
+    save_all_at(path, &all).is_ok()
+}
+
+/// Route-facing wrapper over [`move_plan_at`] on the real store.
+pub fn move_plan(from: &str, to: &str) -> bool {
+    move_plan_at(&plans_path(), from, to)
+}
+
 pub fn save_plan_at(path: &Path, session_id: &str, steps: Vec<PlanStep>) -> Result<SessionPlan, ToolError> {
     let mut all = load_all_at(path);
     let plan = SessionPlan {
