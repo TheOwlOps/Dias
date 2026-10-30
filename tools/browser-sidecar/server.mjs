@@ -375,6 +375,12 @@ const MAX_TRACKED_URLS = 512;
 // gives up.
 const CALL_TIMEOUT_MS = envInt("BOOM_BROWSER_CALL_TIMEOUT_MS", 75_000);
 const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
+// Deadline for the Page.startScreencast CDP send inside
+// attachScreencast (N2): same 3s scale as the SSRF guard's bounded
+// sends (SSRF_SEND_DEADLINE_MS). A send Chromium never answers
+// must fail the attach — and release the shared attach promise —
+// instead of holding it until some unrelated stop path clears it.
+const SCREENCAST_START_DEADLINE_MS = envInt("BOOM_BROWSER_SCREENCAST_DEADLINE_MS", 3_000);
 const SHUTDOWN_TIMEOUT_MS = envInt("BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS", 5_000);
 // Download quotas: 25MB aligns with the project's other attachment caps.
 const DOWNLOAD_MAX_FILE_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB", 25) * 2 ** 20;
@@ -1564,6 +1570,40 @@ async function createCdpSession(botId, b, page) {
   return session;
 }
 
+// The Page.startScreencast send, bounded by
+// SCREENCAST_START_DEADLINE_MS via withDeadline (N2): on timeout
+// the send rejects, attachScreencast's catch resets `viewing`, and
+// the shared attach promise settles for every waiter instead of
+// hanging until a stop/close path happens to clear it.
+//
+// Test-only fault injection (default OFF; read once at process
+// start): BOOM_BROWSER_TEST_SCREENCAST=fail rejects every send,
+// =fail-once rejects only the first send of the process, and
+// =hang-once makes the first send never settle (the deadline must
+// fire). It exists so tests/fastlane-attach-reject.test.mjs can
+// drive the shared-rejection and deadline paths deterministically
+// against a real Chromium; production runs never set it.
+const TEST_SCREENCAST_MODE = process.env.BOOM_BROWSER_TEST_SCREENCAST || "";
+let testScreencastSendSeen = false;
+function startScreencastSend(session) {
+  if (TEST_SCREENCAST_MODE === "fail" ||
+      ((TEST_SCREENCAST_MODE === "fail-once" || TEST_SCREENCAST_MODE === "hang-once") &&
+        !testScreencastSendSeen)) {
+    testScreencastSendSeen = true;
+    if (TEST_SCREENCAST_MODE === "hang-once") {
+      return new Promise(() => {}); // never settles — the deadline's job
+    }
+    return Promise.reject(new Error("test-injected screencast failure"));
+  }
+  return session.send("Page.startScreencast", {
+    format: "jpeg",
+    quality: 55,
+    maxWidth: 1280,
+    maxHeight: 800,
+    everyNthFrame: 1,
+  });
+}
+
 // Attach the screencast to a bot entry's open page (idempotent:
 // a bot already viewing keeps its existing stream). Shared by the
 // queued view_start handler and the view fast lane in handleLine.
@@ -1588,13 +1628,12 @@ async function attachScreencast(botId, b) {
     b.viewStartedAt = TIMING ? performance.now() : 0;
     const castStartedAt = TIMING ? performance.now() : 0;
     try {
-      await session.send("Page.startScreencast", {
-        format: "jpeg",
-        quality: 55,
-        maxWidth: 1280,
-        maxHeight: 800,
-        everyNthFrame: 1,
-      });
+      await withDeadline(
+        startScreencastSend(session),
+        SCREENCAST_START_DEADLINE_MS,
+        "Page.startScreencast",
+        "OP_TIMEOUT"
+      );
     } catch (e) {
       b.viewing = false;
       throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
