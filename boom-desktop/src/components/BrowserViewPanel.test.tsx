@@ -63,17 +63,29 @@ class FakeEventSource {
     } as MessageEvent;
     for (const fn of this.listeners.get("frame") ?? []) fn(ev);
   }
-  /** A server-sent SSE `event: error` (the view_start failure
-   *  signal): browsers dispatch it to 'error' listeners AND onerror. */
-  emitStreamError(message: string) {
-    const ev = { data: JSON.stringify({ error: message }) } as MessageEvent;
-    for (const fn of this.listeners.get("error") ?? []) fn(ev);
+  /** Deliver an `error` event the way a real browser does: the
+   *  SAME event object goes to every 'error' listener AND to the
+   *  onerror property handler — for server-sent error events and
+   *  connection-level failures alike. (The previous fake invoked
+   *  only onerror for connection errors, which hid the panel's
+   *  dual-handler conflation — review finding N1.) */
+  dispatchError(ev: unknown) {
+    for (const fn of this.listeners.get("error") ?? []) {
+      fn(ev as MessageEvent);
+    }
     this.onerror?.();
   }
-  /** A connection-level failure (server closed the stream with no
-   *  error event — the pre-fix behaviour): only onerror fires. */
+  /** A server-sent SSE `event: error` (the view_start failure
+   *  signal): a MessageEvent carrying data. */
+  emitStreamError(message: string) {
+    this.dispatchError({
+      data: JSON.stringify({ error: message }),
+    });
+  }
+  /** A connection-level failure (transport dropped; no server
+   *  verdict): a plain Event with NO data property. */
   emitConnectionError() {
-    this.onerror?.();
+    this.dispatchError({});
   }
 }
 
@@ -248,15 +260,62 @@ describe("BrowserViewPanel stream failure (view_start error)", () => {
     expect(container.textContent).toContain("browserView.connectError");
   });
 
-  it("closes the EventSource on a bare connection error with no frame yet", async () => {
+  it("keeps the EventSource open on a bare connection error with no frame yet — native retry is the recovery path", async () => {
     await mountPanel();
     const es = FakeEventSource.latest!;
     await act(async () => {
       es.emitConnectionError();
     });
+    // A bare error carries no server verdict: the panel must NOT
+    // close (the EventSource retries natively), must NOT create a
+    // replacement source itself (no manual retry loop), and stays
+    // in the connecting presentation.
+    expect(es.closed).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(container.textContent).toContain("browserView.waiting");
+    expect(container.textContent).not.toContain("browserView.connectError");
+  });
+
+  it("a bare error does not settle the view: the retried stream's server error still closes it", async () => {
+    await mountPanel();
+    const es = FakeEventSource.latest!;
+    await act(async () => {
+      es.emitConnectionError();
+    });
+    expect(es.closed).toBe(false);
+    // The native retry reconnects; if view_start genuinely failed,
+    // the server answers with its data-bearing error event — THAT
+    // is what closes the stream (this invariant is why leaving
+    // bare errors to the native retry cannot spin forever).
+    await act(async () => {
+      es.emitStreamError("view_start failed: sidecar exploded");
+    });
     expect(es.closed).toBe(true);
     expect(FakeEventSource.instances).toHaveLength(1);
     expect(container.textContent).toContain("browserView.connectError");
+  });
+
+  it("marks an existing frame stale on a bare connection error WITHOUT closing — and the next frame clears it", async () => {
+    await mountWithFrame();
+    const es = FakeEventSource.latest!;
+    await act(async () => {
+      es.emitConnectionError();
+    });
+    // Transient transport drop: the stream stays open so it can
+    // self-recover; the on-screen frame is marked stale meanwhile.
+    expect(es.closed).toBe(false);
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("browserView.connectError");
+    const img = container.querySelector("img")!;
+    expect(img.style.opacity).toBe("0.55");
+    // Transport recovers (native retry): the next frame clears the
+    // stale mark and the view is live again.
+    await act(async () => {
+      es.emitFrame();
+    });
+    expect(es.closed).toBe(false);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector("img")!.style.opacity).toBe("");
   });
 
   it("marks an existing frame stale (not live) when the stream dies", async () => {

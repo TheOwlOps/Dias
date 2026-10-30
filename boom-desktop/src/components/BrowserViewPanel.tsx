@@ -257,33 +257,42 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
         // A malformed frame is dropped; the next one replaces it.
       }
     };
-    /* Stream failure (Finding 1). The server sends a named SSE
-     * `error` event when view_start fails, then closes the stream.
-     * EventSource would otherwise auto-reconnect every ~3s FOREVER
-     * (each retry re-issuing view_start server-side), and a frame
-     * already on screen would keep looking live. So: a server error
-     * event is definitive — close the EventSource (bounded: exactly
-     * this one connection), show the error when there is no frame,
-     * and mark an existing frame stale. A bare connection error
-     * with no frame yet gets the same treatment (a view that never
-     * produced a frame is not worth an infinite reconnect loop);
-     * with a frame it only marks stale — if the transport recovers,
-     * the next frame clears the mark. */
-    const onStreamError = () => {
-      es.close();
-      if (frameRef.current) setStreamStale(true);
-      setStreamError(true);
+    /* Stream failure (Finding 1 + N1). Two different failures share
+     * the EventSource `error` event type, and this ONE handler tells
+     * them apart by PAYLOAD. (Registering both
+     * addEventListener("error") and `onerror` conflates them: in a
+     * real browser both fire for both kinds, so the bare-error
+     * branch below would never run — N1.)
+     *
+     * - An error event WITH data is the server's named SSE `error`
+     *   event: view_start failed terminally and the server is
+     *   closing the stream. Definitive — close the EventSource
+     *   (otherwise it auto-reconnects every ~3s FOREVER, each retry
+     *   re-issuing view_start server-side), show the error when
+     *   there is no frame, and mark an existing frame stale.
+     * - A BARE error event (no data) is connection-level: the
+     *   transport dropped but the server sent no verdict. Do NOT
+     *   close. With a frame, mark it stale — the EventSource
+     *   retries natively, and if the transport recovers the next
+     *   frame clears the mark (onFrame). With no frame yet, stay
+     *   in the connecting state and let the native retry run: that
+     *   is acceptable ONLY because a genuine view_start failure
+     *   always arrives as the data-bearing event above on the
+     *   retried connection, which then closes the stream — so the
+     *   retry cannot spin forever on a dead view_start, only on a
+     *   dead transport, where retrying is the point. */
+    const onStreamError = (ev: Event) => {
+      const data = (ev as MessageEvent).data;
+      if (typeof data === "string" && data.length > 0) {
+        es.close();
+        if (frameRef.current) setStreamStale(true);
+        setStreamError(true);
+      } else if (frameRef.current) {
+        setStreamStale(true);
+      }
     };
     es.addEventListener("frame", onFrame);
     es.addEventListener("error", onStreamError);
-    es.onerror = () => {
-      if (frameRef.current) {
-        setStreamStale(true);
-      } else {
-        es.close();
-        setStreamError(true);
-      }
-    };
     return () => {
       es.removeEventListener("frame", onFrame);
       es.removeEventListener("error", onStreamError);
