@@ -1322,7 +1322,20 @@
     "askList": "Preguntar siempre primero, incluso herramientas seguras (separado por comas)",
     "saved": "Guardado ✓",
     "promptHint": "El bot está esperando tu aprobación para continuar",
-    "grantedHint": "Aprobado: dile al bot que continúe"
+    "grantedHint": "Aprobado: dile al bot que continúe",
+    "brokerTitle": "Se necesita aprobación",
+    "consentTitle": "¿Rellenar un inicio de sesión guardado?",
+    "consentBody": "El bot quiere rellenar un inicio de sesión guardado en {host} con tus credenciales guardadas. Esto se aplica solo a este turno: volverá a preguntar en el siguiente y esta elección nunca se recuerda.",
+    "consentBodyNoHost": "El bot quiere rellenar un inicio de sesión guardado en la página que está viendo ahora, con tus credenciales guardadas. Esto se aplica solo a este turno: volverá a preguntar en el siguiente y esta elección nunca se recuerda.",
+    "allowRemember": "Permitir + recordar esta acción exacta",
+    "botLabel": "Bot: {bot}",
+    "waitingNotification": "Un bot está esperando tu decisión",
+    "savedTitle": "Aprobaciones guardadas",
+    "revoke": "Revocar",
+    "grantSavedOn": "guardado el {date}",
+    "expired": "caducado",
+    "decideFailed": "No se pudo registrar esa decisión: la solicitud puede haber caducado. La lista se ha actualizado.",
+    "revokeFailed": "No se pudo revocar esa aprobación guardada. La lista se ha actualizado."
   },
   "browserView": {
     "title": "Navegador del bot",

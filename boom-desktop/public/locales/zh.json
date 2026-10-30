@@ -1322,7 +1322,20 @@
     "askList": "始终先询问，包括安全工具（逗号分隔）",
     "saved": "已保存 ✓",
     "promptHint": "机器人正在等待您的批准以继续",
-    "grantedHint": "已批准 — 告诉机器人继续即可"
+    "grantedHint": "已批准 — 告诉机器人继续即可",
+    "brokerTitle": "需要批准",
+    "consentTitle": "填写已保存的登录信息？",
+    "consentBody": "机器人想在 {host} 上使用您保存的凭据填写已保存的登录信息。这仅适用于本轮 — 下一轮会再次询问，且此选择永远不会被记住。",
+    "consentBodyNoHost": "机器人想在它当前查看的页面上使用您保存的凭据填写已保存的登录信息。这仅适用于本轮 — 下一轮会再次询问，且此选择永远不会被记住。",
+    "allowRemember": "允许 + 记住此确切操作",
+    "botLabel": "机器人：{bot}",
+    "waitingNotification": "一个机器人正在等待您的决定",
+    "savedTitle": "已保存的批准",
+    "revoke": "撤销",
+    "grantSavedOn": "保存于 {date}",
+    "expired": "已过期",
+    "decideFailed": "无法记录该决定 — 请求可能已过期。列表已刷新。",
+    "revokeFailed": "无法撤销该已保存的批准。列表已刷新。"
   },
   "browserView": {
     "title": "机器人浏览器",

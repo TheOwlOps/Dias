@@ -1322,7 +1322,20 @@
     "askList": "Toujours demander d'abord, même pour les outils sûrs (séparé par des virgules)",
     "saved": "Enregistré ✓",
     "promptHint": "Le bot attend votre approbation pour continuer",
-    "grantedHint": "Approuvé — dites au bot de continuer"
+    "grantedHint": "Approuvé — dites au bot de continuer",
+    "brokerTitle": "Approbation requise",
+    "consentTitle": "Remplir un identifiant enregistré ?",
+    "consentBody": "Le bot veut remplir un identifiant enregistré sur {host} avec vos identifiants enregistrés. Cela vaut pour ce tour uniquement — il redemandera au tour suivant, et ce choix n'est jamais mémorisé.",
+    "consentBodyNoHost": "Le bot veut remplir un identifiant enregistré sur la page qu'il consulte actuellement, avec vos identifiants enregistrés. Cela vaut pour ce tour uniquement — il redemandera au tour suivant, et ce choix n'est jamais mémorisé.",
+    "allowRemember": "Autoriser + mémoriser exactement cette action",
+    "botLabel": "Bot : {bot}",
+    "waitingNotification": "Un bot attend votre décision",
+    "savedTitle": "Approbations enregistrées",
+    "revoke": "Révoquer",
+    "grantSavedOn": "enregistré le {date}",
+    "expired": "expiré",
+    "decideFailed": "Impossible d'enregistrer cette décision — la demande a peut-être expiré. La liste a été actualisée.",
+    "revokeFailed": "Impossible de révoquer cette approbation enregistrée. La liste a été actualisée."
   },
   "browserView": {
     "title": "Navigateur du bot",

@@ -1322,7 +1322,20 @@
     "askList": "Always ask first, even for safe tools (comma-separated)",
     "saved": "Saved ✓",
     "promptHint": "The bot is waiting for your approval to continue",
-    "grantedHint": "Approved — tell the bot to continue and it will proceed"
+    "grantedHint": "Approved — tell the bot to continue and it will proceed",
+    "brokerTitle": "Approval needed",
+    "consentTitle": "Fill a saved login?",
+    "consentBody": "The bot wants to fill a saved login on {host} using your saved credentials. This applies to this turn only — it will ask again next turn, and this choice is never remembered.",
+    "consentBodyNoHost": "The bot wants to fill a saved login on the page it is currently viewing, using your saved credentials. This applies to this turn only — it will ask again next turn, and this choice is never remembered.",
+    "allowRemember": "Allow + remember this exact action",
+    "botLabel": "Bot: {bot}",
+    "waitingNotification": "A bot is waiting for your decision",
+    "savedTitle": "Saved approvals",
+    "revoke": "Revoke",
+    "grantSavedOn": "saved {date}",
+    "expired": "expired",
+    "decideFailed": "Couldn't record that decision — the request may have expired. The list has been refreshed.",
+    "revokeFailed": "Couldn't revoke that saved approval. The list has been refreshed."
   },
   "browserView": {
     "title": "Bot browser",

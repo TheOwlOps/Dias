@@ -1322,7 +1322,20 @@
     "askList": "Luôn hỏi trước, kể cả tool an toàn (phân cách bằng dấu phẩy)",
     "saved": "Đã lưu ✓",
     "promptHint": "Bot đang chờ anh duyệt để chạy tiếp",
-    "grantedHint": "Đã duyệt — nhắn bot tiếp tục là nó chạy tiếp"
+    "grantedHint": "Đã duyệt — nhắn bot tiếp tục là nó chạy tiếp",
+    "brokerTitle": "Cần anh duyệt",
+    "consentTitle": "Điền thông tin đăng nhập đã lưu?",
+    "consentBody": "Bot muốn điền thông tin đăng nhập đã lưu trên {host} bằng thông tin anh đã lưu. Chỉ áp dụng cho lượt này — lượt sau bot sẽ hỏi lại, và lựa chọn này không bao giờ được ghi nhớ.",
+    "consentBodyNoHost": "Bot muốn điền thông tin đăng nhập đã lưu trên trang nó đang xem, bằng thông tin anh đã lưu. Chỉ áp dụng cho lượt này — lượt sau bot sẽ hỏi lại, và lựa chọn này không bao giờ được ghi nhớ.",
+    "allowRemember": "Cho phép + nhớ đúng hành động này",
+    "botLabel": "Bot: {bot}",
+    "waitingNotification": "Một bot đang chờ anh quyết định",
+    "savedTitle": "Các duyệt đã lưu",
+    "revoke": "Thu hồi",
+    "grantSavedOn": "đã lưu {date}",
+    "expired": "đã hết hạn",
+    "decideFailed": "Không ghi được quyết định đó — yêu cầu có thể đã hết hạn. Danh sách đã được làm mới.",
+    "revokeFailed": "Không thu hồi được duyệt đã lưu đó. Danh sách đã được làm mới."
   },
   "browserView": {
     "title": "Trình duyệt của bot",
