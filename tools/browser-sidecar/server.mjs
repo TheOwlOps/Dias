@@ -75,6 +75,18 @@
 //                                         (idempotent; downloads and
 //                                         other bots/<id>/ files kept)
 //   status   {}                           pool observability payload
+//   warmup   {bot_id?}                    launch the bot's persistent
+//                                         context only (warm tier, no
+//                                         page/navigation): turn-start
+//                                         pre-warm so a later open/view
+//                                         skips the Chromium launch;
+//                                         idle-reaped like any warm bot
+//
+// Fast lane (WS-A): `status` (read-only) and `view_start` for an
+// already-hot bot (screencast attach only) are answered OUTSIDE the
+// request queue when the running queue step cannot tear a page
+// down — see tryFastLane. Everything else, and every fast-lane
+// decline, takes the serialized queue exactly as before.
 //
 // v2 (live view + takeover) methods:
 //   view_start  {bot_id?}                 start a CDP screencast of the
@@ -373,6 +385,21 @@ const DOWNLOAD_SAVE_TIMEOUT_MS = envInt("BOOM_BROWSER_DOWNLOAD_SAVE_TIMEOUT_MS",
 function envInt(name, fallback) {
   const n = Number.parseInt(process.env[name] ?? "", 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in stage timing (BOOM_BROWSER_TIMING=1): one stderr line per
+// measured stage of the open/view chain (`[timing] <stage> <ms>ms
+// <detail>`), plus one line per RPC with its queue wait and run
+// time. Default OFF and stderr-only — stdout is the RPC channel and
+// timings must never land on it. Used to attribute cold-start
+// latency to a stage before optimizing it (WS-A, 2026-10-30).
+// ---------------------------------------------------------------------------
+const TIMING = process.env.BOOM_BROWSER_TIMING === "1";
+function tlog(stage, startedAt, detail = "") {
+  if (!TIMING) return;
+  const ms = performance.now() - startedAt;
+  console.error(`[timing] ${stage} ${ms.toFixed(1)}ms${detail ? ` ${detail}` : ""}`);
 }
 
 // Pool caps: how many bots may be hot (page open) / warm (context
@@ -1136,6 +1163,7 @@ async function launchBotContext(botId) {
     opts.proxy = { server: proxyOpt.server };
   }
   let context;
+  const launchStartedAt = TIMING ? performance.now() : 0;
   try {
     context = await chromium.launchPersistentContext(userDataDir, opts);
   } catch (e) {
@@ -1145,6 +1173,7 @@ async function launchBotContext(botId) {
       `could not launch a Chromium/Chrome executable (${executablePath}): ${String(e).slice(0, 300)}`
     );
   }
+  if (TIMING) tlog("launch.persistent_context", launchStartedAt, `bot=${botId} profile_existed=${profileExisted}`);
   const shard = {
     botId,
     browser: context.browser(),
@@ -1414,7 +1443,7 @@ function scheduleSave(botId) {
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     saveTimers.delete(botId);
-    enqueue(() => saveBotState(botId));
+    enqueue(() => saveBotState(botId), "save");
   }, SAVE_DEBOUNCE_MS);
   if (timer.unref) timer.unref();
   saveTimers.set(botId, timer);
@@ -1447,10 +1476,18 @@ async function stopViewQuiet(b) {
     b.cdp = null;
     b.cdpPage = null;
   }
+  b.cdpPromise = null;
+  b.cdpPromisePage = null;
 }
 
 async function cdpSessionFor(botId, b) {
   if (b.cdp && b.cdpPage === b.page && pageOpen(b)) return b.cdp;
+  // Single-flight: concurrent callers (the queued handlers and the
+  // view fast lane) must share ONE session creation — a
+  // check-then-await race would create two sessions, cache one and
+  // leak the other (its screencast listener is suppressed by the
+  // `b.cdp !== session` guard, so its frames would stall unacked).
+  if (b.cdpPromise && b.cdpPromisePage === b.page && pageOpen(b)) return b.cdpPromise;
   if (b.cdp) {
     try {
       await b.cdp.detach();
@@ -1459,9 +1496,29 @@ async function cdpSessionFor(botId, b) {
     b.cdpPage = null;
   }
   const page = b.page;
+  const creating = createCdpSession(botId, b, page);
+  b.cdpPromise = creating;
+  b.cdpPromisePage = page;
+  try {
+    return await creating;
+  } finally {
+    if (b.cdpPromise === creating) {
+      b.cdpPromise = null;
+      b.cdpPromisePage = null;
+    }
+  }
+}
+
+async function createCdpSession(botId, b, page) {
+  const cdpStartedAt = TIMING ? performance.now() : 0;
   const session = await withDeadline(b.context.newCDPSession(page), OP_TIMEOUT_MS, "newCDPSession()", "OP_TIMEOUT");
+  if (TIMING) tlog("view.cdp_session", cdpStartedAt, `bot=${botId}`);
   session.on("Page.screencastFrame", (ev) => {
     if (!b.viewing || b.cdp !== session) return;
+    if (TIMING && b.viewStartedAt) {
+      tlog("view.first_frame", b.viewStartedAt, `bot=${botId}`);
+      b.viewStartedAt = 0;
+    }
     const meta = ev.metadata || {};
     send({
       jsonrpc: "2.0",
@@ -1487,6 +1544,30 @@ async function cdpSessionFor(botId, b) {
   b.cdp = session;
   b.cdpPage = page;
   return session;
+}
+
+// Attach the screencast to a bot entry's open page (idempotent:
+// a bot already viewing keeps its existing stream). Shared by the
+// queued view_start handler and the view fast lane in handleLine.
+async function attachScreencast(botId, b) {
+  if (b.viewing) return;
+  const session = await cdpSessionFor(botId, b);
+  b.viewing = true;
+  b.viewStartedAt = TIMING ? performance.now() : 0;
+  const castStartedAt = TIMING ? performance.now() : 0;
+  try {
+    await session.send("Page.startScreencast", {
+      format: "jpeg",
+      quality: 55,
+      maxWidth: 1280,
+      maxHeight: 800,
+      everyNthFrame: 1,
+    });
+  } catch (e) {
+    b.viewing = false;
+    throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
+  }
+  if (TIMING) tlog("view.start_screencast", castStartedAt, `bot=${botId}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2614,11 +2695,13 @@ async function gotoWithSsrfGuard(entry, url, gotoOptions) {
     : 0;
   let result = null;
   let gotoError = null;
+  const gotoStartedAt = TIMING ? performance.now() : 0;
   try {
     result = await entry.page.goto(url, gotoOptions);
   } catch (e) {
     gotoError = e;
   }
+  if (TIMING) tlog("nav.goto", gotoStartedAt, `url=${url} error=${gotoError ? "yes" : "no"}`);
   if (entry.ssrfExemption === url) entry.ssrfExemption = null;
   const blocks = Array.isArray(entry.ssrfBlocks) ? entry.ssrfBlocks : [];
   // The dedicated main-frame slot is consulted alongside the list
@@ -2792,10 +2875,12 @@ async function ensureBot(botId) {
   // is what decides a popup's first navigation before Chromium
   // connects. Fail closed: a context the gatekeeper cannot be
   // registered on is closed and the bot is not served from it.
+  const routeStartedAt = TIMING ? performance.now() : 0;
   try {
     await context.route("**/*", (route, request) =>
       handleSsrfRoute(entry, route, request)
     );
+    if (TIMING) tlog("ensure.route_register", routeStartedAt, `bot=${botId}`);
   } catch (e) {
     bots.delete(botId);
     shard.botIds.delete(botId);
@@ -2830,8 +2915,10 @@ async function ensureBot(botId) {
   //     the snapshot and stamped, so it never re-seeds;
   //   * every other launch re-adds the snapshot's SESSION cookies,
   //     which Chromium dropped when the previous process closed.
+  const seedStartedAt = TIMING ? performance.now() : 0;
   if (!profileExisted && fs.existsSync(stateFile(botId))) {
     await migrateLegacyState(botId, entry);
+    if (TIMING) tlog("ensure.seed_migrate", seedStartedAt, `bot=${botId}`);
     try {
       writeProfileJson(botId, { bot_id: botId, persistent_migrated_ms: Date.now() });
     } catch {}
@@ -2841,6 +2928,7 @@ async function ensureBot(botId) {
     await saveBotState(botId);
   } else {
     await restoreSessionCookies(botId, entry);
+    if (TIMING) tlog("ensure.seed_restore_cookies", seedStartedAt, `bot=${botId}`);
   }
   return entry;
 }
@@ -2883,8 +2971,10 @@ async function ensureBotPage(botId) {
   // ensureBot started the same install for popup coverage; this
   // await is what orders it ahead of the first goto). Fail closed:
   // a page the guard cannot be installed on is dropped, not used.
+  const ssrfStartedAt = TIMING ? performance.now() : 0;
   try {
     await installSsrfGuard(b, b.page);
+    if (TIMING) tlog("page.ssrf_guard_install", ssrfStartedAt, `bot=${botId}`);
   } catch (e) {
     const dead = b.page;
     b.page = null;
@@ -3211,6 +3301,11 @@ async function closeAll() {
 async function runSweep() {
   const now = Date.now();
   for (const [botId, b] of [...bots]) {
+    // A bot being watched is in use, however old its last bot-side
+    // action is: never cool it out from under a viewer. (This also
+    // keeps the view fast lane safe during a sweep — see
+    // FAST_LANE_SAFE_LABELS.)
+    if (b.viewing) continue;
     const idle = now - b.usedAt;
     if (idle >= WARM_IDLE_MS) {
       await coolToCold(botId);
@@ -3309,6 +3404,7 @@ function snapshotInPage({ maxText, maxElements, maxOptions }) {
 }
 
 async function takeSnapshot(botId, page) {
+  const snapStartedAt = TIMING ? performance.now() : 0;
   const snap = await withDeadline(
     page.evaluate(snapshotInPage, {
       maxText: MAX_TEXT_CHARS,
@@ -3319,6 +3415,7 @@ async function takeSnapshot(botId, page) {
     "snapshot evaluate()",
     "OP_TIMEOUT"
   );
+  if (TIMING) tlog("nav.snapshot", snapStartedAt, `bot=${botId}`);
   snap.element_count = snap.elements.length;
   snap.bot_id = botId;
   if (snap.url && /^https?:\/\//i.test(snap.url)) noteLastUrl(botId, snap.url);
@@ -3328,10 +3425,12 @@ async function takeSnapshot(botId, page) {
 async function settle(p) {
   // Give navigations / client-side renders a moment to land after an
   // action before the snapshot is taken.
+  const settleStartedAt = TIMING ? performance.now() : 0;
   try {
     await p.waitForLoadState("domcontentloaded", { timeout: 3000 });
   } catch {}
   await p.waitForTimeout(250);
+  if (TIMING) tlog("nav.settle", settleStartedAt, "");
 }
 
 async function resolveRef(p, ref) {
@@ -3662,34 +3761,54 @@ const handlers = {
 
   async view_start(params) {
     const botId = botIdOf(params);
-    let b;
-    try {
-      // Rehydrates a cold/warm bot and reopens its last URL, exactly
-      // like snapshot does.
-      b = await botPageForRead(botId);
-    } catch (e) {
-      if (!(e instanceof RpcError && e.dataCode === "NO_PAGE")) throw e;
+    // Resolve the page WITHOUT navigating first: a cold/warm bot's
+    // rehydration navigation used to run BEFORE the screencast
+    // started, so the viewer stared at a spinner for the whole
+    // re-navigation (measured: goto 0.7–5 s of the cold-view chain).
+    // Now the screencast attaches to the fresh page first — the
+    // first frame (blank / loading) lands in ~100 ms — and the
+    // restore navigation streams live underneath it. The restore
+    // itself is unchanged (SSRF-guarded goto, errors swallowed
+    // exactly like botPageForRead's rehydration).
+    let b = liveBot(botId);
+    let restoreUrl = null;
+    if (b && pageOpen(b)) {
+      // Hot: nothing to restore.
+    } else if (!botHasHistory(botId)) {
       // Nothing to reopen: viewing a fresh blank page is still a view.
       b = await ensureBotPage(botId);
+    } else {
+      b = await ensureBotPage(botId);
+      restoreUrl = lastUrls.get(botId) || null;
     }
-    if (!b.viewing) {
-      const session = await cdpSessionFor(botId, b);
-      b.viewing = true;
+    await attachScreencast(botId, b);
+    if (restoreUrl) {
       try {
-        await session.send("Page.startScreencast", {
-          format: "jpeg",
-          quality: 55,
-          maxWidth: 1280,
-          maxHeight: 800,
-          everyNthFrame: 1,
-        });
+        await gotoWithSsrfGuard(b, restoreUrl, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+        await settle(b.page);
       } catch (e) {
-        b.viewing = false;
-        throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
+        console.error(
+          `browser: restore navigation for bot "${botId}" to ${restoreUrl} failed (${String(e).slice(0, 200)}); continuing with the fresh page`
+        );
       }
     }
     b.usedAt = Date.now();
     return { viewing: true, bot_id: botId };
+  },
+
+  // Turn-start pre-warm (WS-A): launch the bot's persistent context
+  // (warm tier — no page, no navigation) so a later browser_open /
+  // view_start skips the Chromium launch. Fire-and-forget from
+  // core's perspective; the context is a normal pool entry, reaped
+  // by the usual idle sweep (warm -> cold after WARM_IDLE_MS) and
+  // bounded by the warm cap. Deliberately does NOT refresh usedAt
+  // for an already-live bot: a warmup must not keep a browser alive
+  // indefinitely for a bot that never actually browses.
+  async warmup(params) {
+    const botId = botIdOf(params);
+    const wasLive = Boolean(liveBot(botId));
+    const b = await ensureBot(botId);
+    return { warmed: true, bot_id: botId, tier: tierOf(b), already_live: wasLive };
   },
 
   async view_stop(params) {
@@ -3921,22 +4040,110 @@ const handlers = {
 // ---------------------------------------------------------------------------
 // Main loop: line-delimited JSON-RPC on stdin/stdout. Everything —
 // requests, the idle sweep, debounced state saves — is serialized on
-// one promise queue: pool state is never mutated concurrently.
+// one promise queue: pool state is never mutated concurrently. The
+// single exception is the fast lane above (status reads, and
+// screencast attach for an already-hot bot), which only touches
+// per-entry view state under the guards documented in tryFastLane.
 // ---------------------------------------------------------------------------
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
 let queue = Promise.resolve();
-function enqueue(fn) {
+// What the queue is executing right now (an RPC method name, or a
+// background label: "sweep" / "save" / "teardown"). The view/status
+// fast lane below consults it: a fast-lane attach is only safe
+// while the running step cannot tear a page down.
+let activeQueueLabel = null;
+function enqueue(fn, label = "background") {
   queue = queue.then(async () => {
+    const prev = activeQueueLabel;
+    activeQueueLabel = label;
     try {
       await fn();
     } catch (e) {
       console.error(`browser: background step failed: ${String(e).slice(0, 300)}`);
+    } finally {
+      activeQueueLabel = prev;
     }
   });
   return queue;
+}
+
+// Queue labels under which a concurrent view attach is safe: page
+// operations use the page but never close it or its context (the
+// one destructive step inside them — LRU eviction of OTHER bots in
+// ensureBot/ensureBotPage — runs before the caller's own page work
+// and stops any view it kills via stopViewQuiet, and a failed
+// attach falls back to the queued path). Everything else (close,
+// purge, warmup's context creation, sweep/save/teardown) blocks
+// the fast lane: the call simply takes the normal queued path.
+const FAST_LANE_SAFE_LABELS = new Set([
+  "open", "snapshot", "click", "type", "fill_login", "input",
+  "view_start", "view_stop", "status", "control_set", "help_set",
+  // "save" only snapshots storage state (no page/context teardown);
+  // "sweep" never cools a bot that is being viewed (see runSweep),
+  // and an attach racing another bot's cooling fails cleanly into
+  // the queued fallback.
+  "save", "sweep",
+]);
+function fastLaneClear() {
+  return activeQueueLabel === null || FAST_LANE_SAFE_LABELS.has(activeQueueLabel);
+}
+
+// Fast lane for the two calls on the user's wait path:
+//   * status — read-only (page titles + disk scans); safe to run
+//     concurrently with any queued step.
+//   * view_start for a bot that is ALREADY hot (live entry, page
+//     open): only attaches a CDP screencast — the exact work that
+//     used to wait behind in-flight bot navigations (measured
+//     queue_wait up to 71.9 s behind a 60 s-timeout open). Any
+//     doubt (bot not hot, a lifecycle step running, attach error,
+//     entry changed mid-attach) declines the lane and the caller
+//     falls back to the queued handler, which owns the full
+//     semantics (rehydration, NO_PAGE, lifecycle).
+// Returns true when the request was answered here.
+async function tryFastLane(req, sendRaw) {
+  const method = req.method;
+  if (method !== "view_start" && method !== "status") return false;
+  const startedAt = TIMING ? performance.now() : 0;
+  try {
+    if (method === "status") {
+      const result = await withDeadline(handlers.status(req.params || {}), CALL_TIMEOUT_MS, `method "status"`, "CALL_TIMEOUT");
+      sendRaw({ jsonrpc: "2.0", id: req.id, result });
+      if (TIMING) tlog("rpc.fastlane", startedAt, "method=status");
+      return true;
+    }
+    if (!fastLaneClear()) return false;
+    const botId = botIdOf(req.params || {});
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) return false;
+    await withDeadline(attachScreencast(botId, b), OP_TIMEOUT_MS, "fast-lane screencast attach", "OP_TIMEOUT");
+    // The world may have moved during the attach (the running step
+    // finished and a queued close/purge/sweep step started): if
+    // this entry is no longer the live one, or its page is gone,
+    // the attach did not take effect — undo and let the queued
+    // handler answer truthfully instead of claiming a view that
+    // is not streaming.
+    if (liveBot(botId) !== b || !pageOpen(b) || !b.viewing) {
+      await stopViewQuiet(b).catch(() => {});
+      return false;
+    }
+    b.usedAt = Date.now();
+    sendRaw({ jsonrpc: "2.0", id: req.id, result: { viewing: true, bot_id: botId } });
+    if (TIMING) tlog("rpc.fastlane", startedAt, `method=view_start bot=${botId}`);
+    return true;
+  } catch (e) {
+    // Attach failed (e.g. the page closed mid-attach): clean up a
+    // possibly half-started view, then let the queued path answer.
+    try {
+      const botId = botIdOf(req.params || {});
+      const b = liveBot(botId);
+      if (b && method === "view_start") await stopViewQuiet(b).catch(() => {});
+    } catch {}
+    if (TIMING) tlog("rpc.fastlane_decline", startedAt, `method=${method} err=${String(e).slice(0, 120)}`);
+    return false;
+  }
 }
 
 function handleLine(line) {
@@ -3950,7 +4157,25 @@ function handleLine(line) {
   }
   const id = req.id;
   const method = req.method;
+  const enqueuedAt = TIMING ? performance.now() : 0;
+  // Fast lane (view_start on a hot bot, status): answered outside
+  // the queue when safe — see tryFastLane. A decline falls through
+  // to the normal queued path below, unchanged.
+  if (id !== undefined && (method === "view_start" || method === "status")) {
+    void tryFastLane(req, send).then((handled) => {
+      if (!handled) enqueueQueuedRequest(req, enqueuedAt);
+    });
+    return;
+  }
+  enqueueQueuedRequest(req, enqueuedAt);
+}
+
+function enqueueQueuedRequest(req, enqueuedAt) {
+  const id = req.id;
+  const method = req.method;
   enqueue(async () => {
+    const runStartedAt = TIMING ? performance.now() : 0;
+    if (TIMING) tlog("rpc.queue_wait", enqueuedAt, `method=${method}`);
     let answered = false;
     const sendOnce = (obj) => {
       if (answered) return;
@@ -3974,7 +4199,9 @@ function handleLine(line) {
         "CALL_TIMEOUT"
       );
       sendOnce({ jsonrpc: "2.0", id, result });
+      if (TIMING) tlog("rpc.run", runStartedAt, `method=${method}`);
     } catch (e) {
+      if (TIMING) tlog("rpc.run_error", runStartedAt, `method=${method}`);
       const isCallTimeout = e instanceof RpcError && e.dataCode === "CALL_TIMEOUT";
       if (id !== undefined) {
         const err =
@@ -4000,11 +4227,11 @@ function handleLine(line) {
           resolved = botIdOf(req.params || {});
         } catch {}
         if (resolved && bots.has(resolved)) {
-          enqueue(() => teardownWedgedBot(resolved));
+          enqueue(() => teardownWedgedBot(resolved), "teardown");
         }
       }
     }
-  });
+  }, typeof method === "string" ? method : "background");
 }
 
 // Legacy pool scratch cleanup: pre-persistent-context sidecars ran
@@ -4040,7 +4267,7 @@ process.on("exit", () => {
   }
 });
 
-const sweepTimer = setInterval(() => enqueue(runSweep), SWEEP_MS);
+const sweepTimer = setInterval(() => enqueue(runSweep, "sweep"), SWEEP_MS);
 if (sweepTimer.unref) sweepTimer.unref();
 
 const rl = readline.createInterface({ input: process.stdin });
