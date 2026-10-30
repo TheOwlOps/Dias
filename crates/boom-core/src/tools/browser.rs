@@ -152,7 +152,10 @@ enum CallError {
 type PendingMap = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 struct Sidecar {
-    child: tokio::process::Child,
+    /// Behind a std Mutex so liveness can be probed through a shared
+    /// `Arc<Sidecar>` while RPCs are in flight (the manager no longer
+    /// holds its slot lock across a call — see [`BrowserManager`]).
+    child: std::sync::Mutex<tokio::process::Child>,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
     pending: PendingMap,
     next_id: AtomicU64,
@@ -160,7 +163,8 @@ struct Sidecar {
     /// `frame` notifications to the manager's broadcast channel — so
     /// frames keep draining even while no RPC is in flight (a user
     /// may watch a bot for minutes between two tool calls). Aborted
-    /// when the sidecar struct is dropped (i.e. on respawn).
+    /// when the sidecar struct is dropped (i.e. on respawn, once the
+    /// last in-flight call on it has finished).
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -230,8 +234,8 @@ impl Sidecar {
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    fn is_alive(&self) -> bool {
+        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
 }
 
@@ -447,7 +451,7 @@ async fn spawn_sidecar(
     let pending: PendingMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let reader = tokio::spawn(run_stdout_reader(stdout, pending.clone(), frames));
     Ok(Sidecar {
-        child,
+        child: std::sync::Mutex::new(child),
         stdin: Arc::new(Mutex::new(stdin)),
         pending,
         next_id: AtomicU64::new(1),
@@ -460,7 +464,22 @@ async fn spawn_sidecar(
 // ---------------------------------------------------------------------------
 
 pub struct BrowserManager {
-    slot: Mutex<Option<Sidecar>>,
+    /// The current sidecar generation, shared: callers clone the
+    /// `Arc` out and run their RPC WITHOUT holding this lock, so a
+    /// long bot navigation (up to the 90 s call timeout) no longer
+    /// blocks unrelated calls — the live view's `view_start`, the
+    /// 3 s status polls — behind it (measured: a view click waited
+    /// 71.9 s behind one in-flight `open`). The sidecar's stdio
+    /// protocol is id-keyed and its reader already dispatches
+    /// responses and frames concurrently; pool-state serialization
+    /// for state-changing calls still happens inside the sidecar's
+    /// own queue, and its view/status fast lane is what actually
+    /// answers those two calls early.
+    slot: Mutex<Option<Arc<Sidecar>>>,
+    /// Serializes check-and-spawn so two concurrent first calls
+    /// cannot spawn two sidecars. Held only while spawning, never
+    /// across an RPC.
+    spawn_lock: Mutex<()>,
     script_override: Option<PathBuf>,
     /// Live-view frames from every sidecar generation. The channel
     /// lives on the manager (not on a sidecar) so subscriptions
@@ -473,6 +492,7 @@ impl BrowserManager {
     pub fn new() -> Self {
         Self {
             slot: Mutex::new(None),
+            spawn_lock: Mutex::new(()),
             script_override: None,
             frames: broadcast::channel(64).0,
         }
@@ -483,6 +503,7 @@ impl BrowserManager {
     pub fn with_script(script: PathBuf) -> Self {
         Self {
             slot: Mutex::new(None),
+            spawn_lock: Mutex::new(()),
             script_override: Some(script),
             frames: broadcast::channel(64).0,
         }
@@ -586,11 +607,65 @@ impl BrowserManager {
     /// awareness uses it so a bot that has never browsed never pays
     /// for (or keeps alive) a sidecar it does not need.
     pub async fn is_running(&self) -> bool {
-        let mut slot = self.slot.lock().await;
-        match slot.as_mut() {
+        let slot = self.slot.lock().await;
+        match slot.as_ref() {
             Some(s) => s.is_alive(),
             None => false,
         }
+    }
+
+    /// The live sidecar, spawning it first when the slot is empty or
+    /// holds a dead process. Concurrent callers share one spawn (the
+    /// spawn lock), then each holds its own `Arc` for the RPC — the
+    /// slot lock itself is never held across a call.
+    async fn current_or_spawn(&self) -> Result<Arc<Sidecar>, ToolError> {
+        {
+            let slot = self.slot.lock().await;
+            if let Some(s) = slot.as_ref() {
+                if s.is_alive() {
+                    return Ok(s.clone());
+                }
+            }
+        }
+        let _spawn_guard = self.spawn_lock.lock().await;
+        let mut slot = self.slot.lock().await;
+        if let Some(s) = slot.as_ref() {
+            if s.is_alive() {
+                return Ok(s.clone());
+            }
+        }
+        *slot = None; // drop the dead generation before replacing it
+        let sidecar = Arc::new(spawn_sidecar(&self.script_override, self.frames.clone()).await?);
+        *slot = Some(sidecar.clone());
+        Ok(sidecar)
+    }
+
+    /// Turn-start pre-warm (WS-A): ask the sidecar to launch this
+    /// bot's persistent context (warm tier — no page, no navigation)
+    /// so a browser call later in the turn skips the Chromium
+    /// launch. Strictly opportunistic, mirroring
+    /// [`Self::live_computer_addendum`]'s honesty rules:
+    /// * never spawns the sidecar — a bot whose session has not
+    ///   started any browser work pays nothing;
+    /// * only for a bot with a saved profile on disk — a bot that
+    ///   has never browsed is not speculatively given a Chromium;
+    /// * failures are silent (warmup is an optimization, never a
+    ///   turn error).
+    /// The warmed context is an ordinary pool entry: the sidecar's
+    /// idle sweep cools it warm → cold after its warm-idle window,
+    /// and the pool's warm cap bounds how many can exist.
+    pub async fn warm_up(&self, bot_id: &str) {
+        if !self.is_running().await {
+            return;
+        }
+        if !bot_has_computer_profile(bot_id) {
+            return;
+        }
+        let _ = tokio::time::timeout(
+            Duration::from_secs(30),
+            self.call("warmup", json!({ "bot_id": bot_id })),
+        )
+        .await;
     }
 
     /// The "right now" computer addendum for one bot's turn (see
@@ -626,25 +701,26 @@ impl BrowserManager {
 
     /// Run one sidecar method. Transport failures (process died, pipe
     /// broke) get exactly one respawn + retry; JSON-RPC errors and
-    /// spawn/configuration errors are returned as-is.
+    /// spawn/configuration errors are returned as-is. Calls run
+    /// concurrently on the shared sidecar (see the slot doc): only a
+    /// transport failure invalidates the slot, and only when it
+    /// still holds the generation that failed — a newer generation
+    /// spawned by another caller is never dropped by a stale retry.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, ToolError> {
         let mut last_transport: Option<String> = None;
         for _attempt in 0..2 {
-            let mut slot = self.slot.lock().await;
-            let needs_spawn = match slot.as_mut() {
-                None => true,
-                Some(s) => !s.is_alive(),
-            };
-            if needs_spawn {
-                *slot = None;
-                *slot = Some(spawn_sidecar(&self.script_override, self.frames.clone()).await?);
-            }
-            let sidecar = slot.as_mut().expect("sidecar present after spawn");
+            let sidecar = self.current_or_spawn().await?;
             match sidecar.rpc(method, params.clone()).await {
                 Ok(v) => return Ok(v),
                 Err(CallError::Remote(e)) => return Err(e),
                 Err(CallError::Transport(msg)) => {
-                    *slot = None; // drop the dead child before respawn
+                    let mut slot = self.slot.lock().await;
+                    if slot
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &sidecar))
+                    {
+                        *slot = None; // drop the dead generation before respawn
+                    }
                     last_transport = Some(msg);
                 }
             }
@@ -1855,6 +1931,10 @@ rl.on("line", (line) => {
       bots: [{ bot_id: "fake-bot", tier: "hot", has_page: true, last_url: "fake://page" }],
       cold_bots: ["old-bot"], shards: 1, caps: { hot: 2, warm: 6 },
       counts: { hot: 1, warm: 0, cold: 1, live: 1 } } });
+  } else if (method === "slow") {
+    // Answers after 3s: used to prove other calls are NOT queued
+    // behind an in-flight one at the manager level.
+    setTimeout(() => send({ jsonrpc: "2.0", id, result: { ok: true, slow: true } }), 3000);
   } else if (method === "flaky") {
     const marker = params && params.marker;
     if (!fs.existsSync(marker)) {
@@ -1894,6 +1974,32 @@ rl.on("line", (line) => {
         // Second call reuses the same live process.
         let out2 = mgr.call("snapshot", json!({})).await.unwrap();
         assert_eq!(out2["url"], "fake://page");
+    }
+
+    #[tokio::test]
+    async fn calls_run_concurrently_not_behind_the_slot_lock() {
+        // WS-A regression: the manager used to hold the sidecar slot
+        // Mutex for the whole RPC, so the live view's view_start and
+        // the status polls waited behind any in-flight bot call
+        // (measured live: 71.9 s behind one slow navigation). A fast
+        // call issued while a 3 s call is in flight must complete
+        // long before the slow one.
+        let (_dir, mgr) = fake_manager();
+        let mgr = Arc::new(mgr);
+        let slow_mgr = mgr.clone();
+        let slow = tokio::spawn(async move { slow_mgr.call("slow", json!({})).await });
+        // Give the slow call time to reach the sidecar.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let out = mgr.call("status", json!({})).await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(out["shards"], 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "status waited {elapsed:?} behind the in-flight slow call"
+        );
+        let slow_out = slow.await.unwrap().unwrap();
+        assert_eq!(slow_out["slow"], true);
     }
 
     #[tokio::test]
