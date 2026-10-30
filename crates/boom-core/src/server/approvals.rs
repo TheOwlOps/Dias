@@ -260,15 +260,122 @@ fn blocked_message(tool: &str, id: &str) -> String {
     )
 }
 
+/// Who is asking: the turn's bot + session + a per-turn key (the
+/// consent set is keyed by `(bot_id, turn_key)`, DESIGN §6). The
+/// wiring layer threads `bot_id`/`session_id` from the
+/// `TurnRequest` it already holds (wiring.rs `run_react_turn`) into
+/// [`ApprovalGatePolicy::for_turn`]; each policy instance is built
+/// per turn, so its generated `turn_key` is unique per turn. When a
+/// policy is built without identity (tests, default), the bot falls
+/// back to the `BOT_FACTORY_CONTEXT` task-local — the same source
+/// `tools/fs.rs` uses — and then to `"main"` (the user's own chat).
+#[derive(Debug, Clone)]
+pub struct TurnIdentity {
+    pub bot_id: String,
+    pub session_id: String,
+    pub turn_key: String,
+}
+
+fn next_turn_key() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CTR: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "turn_{}_{}",
+        std::process::id(),
+        CTR.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// `ToolPolicy` implementation installed on every live ReAct turn.
-pub struct ApprovalGatePolicy;
+/// Brokered classes (DESIGN §2) go through the broker (floor →
+/// exact grant → park); everything else keeps the legacy gate
+/// behavior byte-identical.
+pub struct ApprovalGatePolicy {
+    broker: Arc<Broker>,
+    bot_id: Option<String>,
+    session_id: Option<String>,
+    turn_key: String,
+}
+
+impl ApprovalGatePolicy {
+    pub fn new() -> Self {
+        Self {
+            broker: global_broker(),
+            bot_id: None,
+            session_id: None,
+            turn_key: next_turn_key(),
+        }
+    }
+
+    /// The production constructor: one policy per turn, identity
+    /// threaded from the turn request the wiring layer holds.
+    pub fn for_turn(bot_id: Option<String>, session_id: String) -> Self {
+        Self {
+            broker: global_broker(),
+            bot_id,
+            session_id: Some(session_id),
+            turn_key: next_turn_key(),
+        }
+    }
+
+    /// Test constructor: a policy over an injected broker.
+    pub fn with_broker(
+        broker: Arc<Broker>,
+        bot_id: Option<String>,
+        session_id: Option<String>,
+    ) -> Self {
+        Self {
+            broker,
+            bot_id,
+            session_id,
+            turn_key: next_turn_key(),
+        }
+    }
+
+    fn identity(&self) -> TurnIdentity {
+        let bot_id = self
+            .bot_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+                    .try_with(|c| c.requester_bot_id.clone())
+                    .ok()
+            })
+            .filter(|s| !s.trim().is_empty() && s != "default")
+            .unwrap_or_else(|| "main".to_string());
+        TurnIdentity {
+            bot_id,
+            session_id: self
+                .session_id
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
+            turn_key: self.turn_key.clone(),
+        }
+    }
+}
+
+impl Default for ApprovalGatePolicy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[async_trait]
 impl ToolPolicy for ApprovalGatePolicy {
     async fn check(&self, call: &ToolCall) -> Result<(), String> {
+        if let Some(classified) = self.broker.classify_call(&call.name, &call.arguments) {
+            let identity = self.identity();
+            let cancel = crate::harness::cancel::current();
+            return self
+                .broker
+                .evaluate(&identity, &call.name, &call.arguments, &classified, cancel)
+                .await;
+        }
         gate_check(&call.name, &call.arguments)
     }
 }
+
 
 
 // ---------------------------------------------------------------------------
@@ -304,8 +411,19 @@ pub fn snapshot() -> Value {
 
 pub enum DecideOutcome {
     GrantedOnce,
+    GrantedRemembered,
     Denied,
     NotFound,
+    /// `allow_remember` was requested for a consent-kind pending,
+    /// which can never create a grant (DESIGN §6). The pending is
+    /// left untouched.
+    RememberNotAllowed,
+}
+
+/// Revoke one persisted exact grant by id
+/// (`POST /api/approvals/revoke`). `false` when absent.
+pub fn revoke_grant(grant_id: &str) -> bool {
+    global_broker().revoke_grant(grant_id)
 }
 
 pub fn decide(id: &str, decision: &str) -> DecideOutcome {
@@ -1113,6 +1231,555 @@ pub fn global_broker() -> Arc<Broker> {
     BROKER
         .get_or_init(|| Arc::new(Broker::new(BrokerEnv::production())))
         .clone()
+}
+
+
+/// Resolve every parked pending of one turn to Deny (turn end /
+/// Stop / teardown — DESIGN §3). Called by the wiring layer after
+/// each turn; parked calls inside the loop also self-resolve on
+/// cancel/drop, so this is the belt-and-braces path for detached
+/// work (background subagents) that outlives its parent turn.
+pub fn deny_turn_pendings(bot_id: &str, session_id: &str) -> usize {
+    global_broker().deny_turn_pendings(bot_id, session_id)
+}
+
+/// The browser-permissions floor for credential fills (DESIGN §2
+/// step 1): the same file and semantics `tools/browser.rs`
+/// enforces — missing file/key allows, `"deny"` for `fill_login`
+/// denies, invalid JSON denies.
+fn browser_fill_floor(env: &BrokerEnv) -> Option<&'static str> {
+    let text = match std::fs::read_to_string(&env.browser_permissions_path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("floor.browser_permissions_unreadable"),
+    };
+    let rules: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return Some("floor.browser_permissions_invalid"),
+    };
+    let denied = rules
+        .get("fill_login")
+        .and_then(Value::as_str)
+        .map(|v| v.trim().eq_ignore_ascii_case("deny"))
+        .unwrap_or(false);
+    if denied {
+        Some("floor.browser_permission_fill_login_deny")
+    } else {
+        None
+    }
+}
+
+/// RAII guard for a parked call: if the parked future is DROPPED
+/// (turn task aborted, client disconnect, runtime teardown) while
+/// its pending is still registered, the pending is resolved as a
+/// turn-end deny and audited — a parked card never outlives its
+/// turn (DESIGN §3).
+struct ParkGuard<'a> {
+    broker: &'a Broker,
+    id: String,
+    bot_id: String,
+    session_id: String,
+    tool: String,
+    class: BrokerClass,
+    summary: String,
+    armed: bool,
+}
+
+impl Drop for ParkGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed && self.broker.remove_pending(&self.id) {
+            self.broker.audit(
+                "turn_ended",
+                &self.id,
+                &self.bot_id,
+                &self.session_id,
+                &self.tool,
+                self.class,
+                &self.summary,
+                "turn_end",
+                "deny",
+                None,
+            );
+        }
+    }
+}
+
+enum ParkOutcome {
+    Decided(Decision),
+    Timeout,
+    TurnEnded,
+}
+
+impl Broker {
+    /// Classify one call (DESIGN §2). `None` = not brokered; the
+    /// caller falls back to the legacy gate, byte-identical.
+    pub fn classify_call(&self, tool: &str, args: &Value) -> Option<Classified> {
+        if let Some(class) = classify_by_name(tool) {
+            return Some(Classified {
+                class,
+                summary: broker_summary(class, tool, args, None),
+            });
+        }
+        if FILE_WRITE_TOOLS.contains(&tool) {
+            let outside = classify_file_target(tool, args)?;
+            return Some(Classified {
+                class: BrokerClass::FileOutsideWorkspace,
+                summary: broker_summary(
+                    BrokerClass::FileOutsideWorkspace,
+                    tool,
+                    args,
+                    Some(&outside),
+                ),
+            });
+        }
+        None
+    }
+
+    /// Evaluate one brokered call in the HARD order of DESIGN §2:
+    /// floor → exact grant → park. `Ok(())` = the call may proceed.
+    pub async fn evaluate(
+        &self,
+        ident: &TurnIdentity,
+        tool: &str,
+        args: &Value,
+        classified: &Classified,
+        cancel: Option<Arc<crate::harness::cancel::CancelSignal>>,
+    ) -> Result<(), String> {
+        let class = classified.class;
+        let summary = classified.summary.clone();
+        let sha = args_sha256(args);
+        let request_id = {
+            let mut inner = self.lock();
+            inner.seq += 1;
+            format!("brok_{}_{}", now_secs(), inner.seq)
+        };
+        // Floor step 1a: broker state must be readable (fail-closed).
+        {
+            let mut inner = self.lock();
+            if let Err(e) = self.ensure_grants(&mut inner) {
+                self.audit(
+                    "broker_error",
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    class,
+                    &summary,
+                    "floor",
+                    "deny",
+                    Some(json!({ "error": e })),
+                );
+                return Err(
+                    "approval broker: this call is denied because the broker's saved-grant \
+                     store is unreadable (fail-closed). Fix or remove the approvals file, \
+                     then retry."
+                        .to_string(),
+                );
+            }
+        }
+        // Floor step 1b: class floors (shell catastrophic list;
+        // browser-permissions deny for fills).
+        let floor = match class {
+            BrokerClass::Shell => shell_floor_rule(tool, args),
+            BrokerClass::CredentialFill => browser_fill_floor(&self.env),
+            _ => None,
+        };
+        if let Some(rule) = floor {
+            self.audit(
+                "floor_denied",
+                &request_id,
+                &ident.bot_id,
+                &ident.session_id,
+                tool,
+                class,
+                &summary,
+                "floor",
+                "deny",
+                Some(json!({ "floor_rule": rule })),
+            );
+            return Err(format!(
+                "approval broker: this call is denied by the safety floor ({rule}); \
+                 no approval can override it."
+            ));
+        }
+        // Consent (credential_fill): grant lookup/creation does not
+        // exist for this class (DESIGN §6). A turn that already
+        // consented lets later fills proceed.
+        if class == BrokerClass::CredentialFill {
+            let consented = self
+                .lock()
+                .consented
+                .contains(&(ident.bot_id.clone(), ident.turn_key.clone()));
+            if consented {
+                self.audit(
+                    "consent_allowed",
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    class,
+                    &summary,
+                    "system",
+                    "allow",
+                    Some(json!({ "detail": "same-turn consent already granted" })),
+                );
+                return Ok(());
+            }
+            return self
+                .park(ident, tool, args, classified, "consent", request_id, cancel)
+                .await;
+        }
+        // Step 2: an exact saved grant auto-allows.
+        {
+            let inner = self.lock();
+            if let Some(grant) = Self::find_grant(&inner, &ident.bot_id, tool, &sha) {
+                self.audit(
+                    "auto_allowed",
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    class,
+                    &summary,
+                    "grant",
+                    "allow",
+                    Some(json!({ "grant_id": grant.id })),
+                );
+                return Ok(());
+            }
+        }
+        // Step 3: park for the card.
+        self.park(ident, tool, args, classified, "broker", request_id, cancel)
+            .await
+    }
+
+    /// Register a pending and park the turn until a decision, the
+    /// timeout, the turn's cancel signal, or a turn-end resolution.
+    /// Every non-allow resolution returns `Err` (Deny).
+    async fn park(
+        &self,
+        ident: &TurnIdentity,
+        tool: &str,
+        args: &Value,
+        classified: &Classified,
+        kind: &'static str,
+        request_id: String,
+        cancel: Option<Arc<crate::harness::cancel::CancelSignal>>,
+    ) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Decision>();
+        let now = now_secs();
+        {
+            let mut inner = self.lock();
+            inner.pending.push(PendingBroker {
+                id: request_id.clone(),
+                bot_id: ident.bot_id.clone(),
+                session_id: ident.session_id.clone(),
+                tool: tool.to_string(),
+                class: classified.class,
+                kind,
+                summary: classified.summary.clone(),
+                args_sha256: args_sha256(args),
+                created_at: now,
+                expires_at: now + self.env.timeout.as_secs(),
+                sender: Some(tx),
+            });
+        }
+        self.audit(
+            if kind == "consent" {
+                "consent_requested"
+            } else {
+                "requested"
+            },
+            &request_id,
+            &ident.bot_id,
+            &ident.session_id,
+            tool,
+            classified.class,
+            &classified.summary,
+            "system",
+            "pending",
+            None,
+        );
+        let mut guard = ParkGuard {
+            broker: self,
+            id: request_id.clone(),
+            bot_id: ident.bot_id.clone(),
+            session_id: ident.session_id.clone(),
+            tool: tool.to_string(),
+            class: classified.class,
+            summary: classified.summary.clone(),
+            armed: true,
+        };
+        let cancel_wait = async {
+            match &cancel {
+                Some(sig) => sig.cancelled().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel_wait => ParkOutcome::TurnEnded,
+            r = rx => match r {
+                Ok(d) => ParkOutcome::Decided(d),
+                Err(_) => ParkOutcome::TurnEnded,
+            },
+            _ = tokio::time::sleep(self.env.timeout) => ParkOutcome::Timeout,
+        };
+        // From here the resolution is ours to record: disarm the
+        // drop guard and clear the pending entry (decide() may have
+        // removed it already — removal is idempotent).
+        guard.armed = false;
+        self.remove_pending(&request_id);
+        let consent = kind == "consent";
+        match outcome {
+            ParkOutcome::Decided(Decision::AllowOnce) => {
+                if consent {
+                    self.lock()
+                        .consented
+                        .insert((ident.bot_id.clone(), ident.turn_key.clone()));
+                    self.audit(
+                        "consent_allowed",
+                        &request_id,
+                        &ident.bot_id,
+                        &ident.session_id,
+                        tool,
+                        classified.class,
+                        &classified.summary,
+                        "user",
+                        "allow",
+                        None,
+                    );
+                } else {
+                    self.audit(
+                        "allowed_once",
+                        &request_id,
+                        &ident.bot_id,
+                        &ident.session_id,
+                        tool,
+                        classified.class,
+                        &classified.summary,
+                        "user",
+                        "allow",
+                        None,
+                    );
+                }
+                Ok(())
+            }
+            ParkOutcome::Decided(Decision::AllowRemember) => {
+                // The grant was persisted by decide() before it
+                // resolved this pending.
+                self.audit(
+                    "allowed_remembered",
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    classified.class,
+                    &classified.summary,
+                    "user",
+                    "allow",
+                    None,
+                );
+                Ok(())
+            }
+            ParkOutcome::Decided(Decision::Deny) => {
+                self.audit(
+                    if consent { "consent_denied" } else { "denied" },
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    classified.class,
+                    &classified.summary,
+                    "user",
+                    "deny",
+                    None,
+                );
+                Err(format!(
+                    "approval denied by the user: tool '{tool}' was not executed. \
+                     Do not retry it; continue with anything else, or ask the user \
+                     how they would like to proceed."
+                ))
+            }
+            ParkOutcome::Decided(Decision::DenyTurnEnd) | ParkOutcome::TurnEnded => {
+                self.audit(
+                    "turn_ended",
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    classified.class,
+                    &classified.summary,
+                    "turn_end",
+                    "deny",
+                    None,
+                );
+                Err(format!(
+                    "approval request for tool '{tool}' was dismissed because the \
+                     turn ended before a decision was made; the call was not executed."
+                ))
+            }
+            ParkOutcome::Timeout => {
+                self.audit(
+                    if consent {
+                        "consent_timeout"
+                    } else {
+                        "timeout"
+                    },
+                    &request_id,
+                    &ident.bot_id,
+                    &ident.session_id,
+                    tool,
+                    classified.class,
+                    &classified.summary,
+                    "timeout",
+                    "deny",
+                    None,
+                );
+                Err(format!(
+                    "approval timed out after {} minutes with no decision: tool \
+                     '{tool}' was not executed.",
+                    self.env.timeout.as_secs() / 60
+                ))
+            }
+        }
+    }
+
+    /// Remove a pending entry; `true` when one was present.
+    fn remove_pending(&self, id: &str) -> bool {
+        let mut inner = self.lock();
+        let before = inner.pending.len();
+        inner.pending.retain(|p| p.id != id);
+        inner.pending.len() != before
+    }
+
+    /// Decide one parked broker request. `allow_remember` persists
+    /// the exact grant BEFORE the parked call is released; a
+    /// persistence failure resolves the call as Deny (broker error
+    /// → deny) instead of letting it run unremembered. Consent
+    /// requests reject `allow_remember` outright and stay parked.
+    pub fn decide(&self, id: &str, decision: &str) -> DecideOutcome {
+        let mut inner = self.lock();
+        let now = now_secs();
+        let Some(pos) = inner
+            .pending
+            .iter()
+            .position(|p| p.id == id && p.expires_at > now)
+        else {
+            return DecideOutcome::NotFound;
+        };
+        if inner.pending[pos].kind == "consent" && decision == "allow_remember" {
+            return DecideOutcome::RememberNotAllowed;
+        }
+        let mut pending = inner.pending.remove(pos);
+        let Some(sender) = pending.sender.take() else {
+            return DecideOutcome::NotFound;
+        };
+        match decision {
+            "allow_once" | "always" => {
+                let _ = sender.send(Decision::AllowOnce);
+                DecideOutcome::GrantedOnce
+            }
+            "allow_remember" => {
+                let grant = BrokerGrant {
+                    id: {
+                        inner.seq += 1;
+                        format!("grant_{}_{}", now, inner.seq)
+                    },
+                    bot_id: pending.bot_id.clone(),
+                    tool: pending.tool.clone(),
+                    args_sha256: pending.args_sha256.clone(),
+                    summary: pending.summary.clone(),
+                    created_at: now,
+                };
+                let persisted = (|| -> Result<(), String> {
+                    self.ensure_grants(&mut inner)?;
+                    let GrantStore::Ready(grants) = &mut inner.grants else {
+                        return Err("grant store unavailable".to_string());
+                    };
+                    let mut next = grants.clone();
+                    next.push(grant);
+                    self.persist_grants(&next)?;
+                    *grants = next;
+                    Ok(())
+                })();
+                match persisted {
+                    Ok(()) => {
+                        let _ = sender.send(Decision::AllowRemember);
+                        DecideOutcome::GrantedRemembered
+                    }
+                    Err(_) => {
+                        let _ = sender.send(Decision::Deny);
+                        DecideOutcome::Denied
+                    }
+                }
+            }
+            _ => {
+                let _ = sender.send(Decision::Deny);
+                DecideOutcome::Denied
+            }
+        }
+    }
+
+    /// Resolve every parked pending of one `(bot_id, session_id)`
+    /// turn to Deny. Returns how many were resolved.
+    pub fn deny_turn_pendings(&self, bot_id: &str, session_id: &str) -> usize {
+        self.deny_pendings_matching(|p| p.bot_id == bot_id && p.session_id == session_id)
+    }
+
+    /// Resolve every parked pending to Deny (broker teardown).
+    pub fn deny_all_pendings(&self) -> usize {
+        self.deny_pendings_matching(|_| true)
+    }
+
+    fn deny_pendings_matching(&self, pred: impl Fn(&PendingBroker) -> bool) -> usize {
+        let mut inner = self.lock();
+        let mut resolved = 0;
+        let mut i = 0;
+        while i < inner.pending.len() {
+            if pred(&inner.pending[i]) {
+                let mut p = inner.pending.remove(i);
+                if let Some(tx) = p.sender.take() {
+                    let _ = tx.send(Decision::DenyTurnEnd);
+                }
+                resolved += 1;
+            } else {
+                i += 1;
+            }
+        }
+        resolved
+    }
+
+    /// The broker side of the approvals snapshot: live pendings
+    /// (rich entries — bot, class, kind, summary; NO args digest)
+    /// plus the persisted grant list.
+    pub fn snapshot(&self) -> Value {
+        let now = now_secs();
+        let grants = self.grants_snapshot();
+        let inner = self.lock();
+        let pending: Vec<Value> = inner
+            .pending
+            .iter()
+            .filter(|p| p.expires_at > now)
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "tool": p.tool,
+                    "created_at": p.created_at,
+                    "expires_at": p.expires_at,
+                    "bot_id": p.bot_id,
+                    "session_id": p.session_id,
+                    "class": p.class.as_str(),
+                    "kind": p.kind,
+                    "summary": p.summary,
+                })
+            })
+            .collect();
+        json!({
+            "pending": pending,
+            "grants": grants,
+        })
+    }
 }
 
 

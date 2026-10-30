@@ -898,11 +898,26 @@ impl WiredHarness {
 
         let effective_tools = gate_research_tools(&req.tools, depth);
         let schemas = schemas_for_registry(&self.registry, &effective_tools);
-        // Approval gate: consequential tools need the user's sanction
-        // (Ask-first rules / allow-once grants) — see server::approvals.
-        let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
-            .with_policy(Arc::new(crate::server::approvals::ApprovalGatePolicy));
+        // Permission broker: brokered tool classes need the user's
+        // sanction (floor / exact grants / parked card) — see
+        // server::approvals. The policy is built per turn with the
+        // identity this layer already holds (bot + session), which
+        // is how the broker keys grants, pendings and consent.
+        let mut react_loop = ReActLoop::new(llm, executor, config, schemas).with_policy(
+            Arc::new(crate::server::approvals::ApprovalGatePolicy::for_turn(
+                req.bot_id.clone(),
+                req.session_id.clone(),
+            )),
+        );
         let outcome = react_loop.run_turn(&req.prompt).await;
+        // Turn end: any broker request still parked for this turn
+        // (e.g. inside a detached background subagent that outlived
+        // the turn) resolves to Deny — a card never outlives its
+        // turn (DESIGN §3).
+        crate::server::approvals::deny_turn_pendings(
+            req.bot_id.as_deref().unwrap_or("main"),
+            &req.session_id,
+        );
         // Persistent usage/cost ledger: one record per turn, even on
         // failure (partial turns still spent tokens). Best-effort — a
         // failed write never fails the turn.

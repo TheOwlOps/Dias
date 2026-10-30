@@ -524,3 +524,492 @@ fn broker_audit_append_writes_jsonl() {
     assert_eq!(lines[1]["event"], "denied");
 }
 
+// ---------------------------------------------------------------------------
+// Broker Phase 1 — parking, grants behavior, consent, audit, payloads
+// ---------------------------------------------------------------------------
+
+fn ident(bot: &str, session: &str, turn: &str) -> TurnIdentity {
+    TurnIdentity {
+        bot_id: bot.to_string(),
+        session_id: session.to_string(),
+        turn_key: turn.to_string(),
+    }
+}
+
+async fn wait_pending(broker: &Broker) -> Value {
+    for _ in 0..500 {
+        let snap = broker.snapshot();
+        if let Some(p) = snap["pending"].as_array().and_then(|a| a.first()) {
+            return p.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("broker pending never appeared");
+}
+
+fn read_audit(dir: &std::path::Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(dir.join("approval-decisions.jsonl")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn seed_grant(dir: &std::path::Path, bot: &str, tool: &str, args: &Value) -> BrokerGrant {
+    let grant = BrokerGrant {
+        id: format!("grant_seed_{bot}_{tool}"),
+        bot_id: bot.to_string(),
+        tool: tool.to_string(),
+        args_sha256: args_sha256(args),
+        summary: "seeded".to_string(),
+        created_at: 1,
+    };
+    save_approvals_file(&dir.join("approvals.json"), &[grant.clone()]).unwrap();
+    grant
+}
+
+#[tokio::test]
+async fn broker_floor_beats_a_matching_exact_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"cmd": "rm -rf /"});
+    seed_grant(dir.path(), "bot_floor", "shell_run", &args);
+    let broker = broker_in(dir.path());
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_floor", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("safety floor"), "{err}");
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "floor_denied" && l["source"] == "floor"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_exact_grant_auto_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"cmd": "echo hi"});
+    seed_grant(dir.path(), "bot_grant", "shell_run", &args);
+    let broker = broker_in(dir.path());
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    broker
+        .evaluate(&ident("bot_grant", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap();
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "auto_allowed" && l["source"] == "grant"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_near_miss_grants_do_not_auto_allow() {
+    // Three near misses: different bot, one-char-different command,
+    // different recipient. Each must park (not auto-allow); deny
+    // resolves it.
+    let cases: Vec<(BrokerGrant, &str, Value, &str)> = vec![
+        (
+            BrokerGrant {
+                id: "g1".into(),
+                bot_id: "other_bot".into(),
+                tool: "shell_run".into(),
+                args_sha256: args_sha256(&json!({"cmd": "echo hi"})),
+                summary: "x".into(),
+                created_at: 1,
+            },
+            "shell_run",
+            json!({"cmd": "echo hi"}),
+            "bot_miss",
+        ),
+        (
+            BrokerGrant {
+                id: "g2".into(),
+                bot_id: "bot_miss".into(),
+                tool: "shell_run".into(),
+                args_sha256: args_sha256(&json!({"cmd": "echo hj"})),
+                summary: "x".into(),
+                created_at: 1,
+            },
+            "shell_run",
+            json!({"cmd": "echo hi"}),
+            "bot_miss",
+        ),
+        (
+            BrokerGrant {
+                id: "g3".into(),
+                bot_id: "bot_miss".into(),
+                tool: "gmail_send".into(),
+                args_sha256: args_sha256(&json!({"to": "a@b.c", "body": "hi"})),
+                summary: "x".into(),
+                created_at: 1,
+            },
+            "gmail_send",
+            json!({"to": "a@b.d", "body": "hi"}),
+            "bot_miss",
+        ),
+    ];
+    for (grant, tool, args, bot) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        save_approvals_file(&dir.path().join("approvals.json"), &[grant]).unwrap();
+        let broker = std::sync::Arc::new(broker_in(dir.path()));
+        let b2 = broker.clone();
+        let args2 = args.clone();
+        let tool2 = tool.to_string();
+        let handle = tokio::spawn(async move {
+            let classified = b2.classify_call(&tool2, &args2).unwrap();
+            b2.evaluate(&ident(bot, "s", "t"), &tool2, &args2, &classified, None)
+                .await
+        });
+        let pending = wait_pending(&broker).await;
+        // Parked ⇒ not auto-allowed. Resolve with deny.
+        assert!(matches!(
+            broker.decide(pending["id"].as_str().unwrap(), "deny"),
+            DecideOutcome::Denied
+        ));
+        assert!(handle.await.unwrap().is_err());
+    }
+}
+
+#[tokio::test]
+async fn broker_timeout_denies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = broker_env(dir.path(), 900);
+    env.timeout = std::time::Duration::from_millis(60);
+    let broker = Broker::new(env);
+    let args = json!({"cmd": "echo slow"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_to", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "timeout" && l["source"] == "timeout"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_turn_end_denies_open_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"cmd": "echo parked"});
+        let classified = b2.classify_call("shell_run", &args).unwrap();
+        b2.evaluate(&ident("bot_te", "sess_te", "t"), "shell_run", &args, &classified, None)
+            .await
+    });
+    let _pending = wait_pending(&broker).await;
+    assert_eq!(broker.deny_turn_pendings("bot_te", "sess_te"), 1);
+    let err = handle.await.unwrap().unwrap_err();
+    assert!(err.contains("turn ended"), "{err}");
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "turn_ended" && l["source"] == "turn_end"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_unreadable_state_denies() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("approvals.json"), "{corrupt").unwrap();
+    let broker = broker_in(dir.path());
+    let args = json!({"cmd": "echo benign"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_err", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("unreadable"), "{err}");
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "broker_error" && l["source"] == "floor"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_allow_remember_persists_exact_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let args = json!({"cmd": "echo remember-me"});
+    let b2 = broker.clone();
+    let args2 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b2.classify_call("shell_run", &args2).unwrap();
+        b2.evaluate(&ident("bot_rem", "s", "t"), "shell_run", &args2, &classified, None)
+            .await
+    });
+    let pending = wait_pending(&broker).await;
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "allow_remember"),
+        DecideOutcome::GrantedRemembered
+    ));
+    handle.await.unwrap().unwrap();
+    // Persisted grant: exact key material.
+    let grants = broker.grants_snapshot();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].bot_id, "bot_rem");
+    assert_eq!(grants[0].tool, "shell_run");
+    assert_eq!(grants[0].args_sha256, args_sha256(&args));
+    // A fresh broker over the same dir auto-allows the same call…
+    let broker2 = broker_in(dir.path());
+    let classified = broker2.classify_call("shell_run", &args).unwrap();
+    broker2
+        .evaluate(&ident("bot_rem", "s2", "t2"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap();
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "allowed_remembered" && l["source"] == "user"),
+        "audit: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn broker_policy_seam_executes_only_after_allow() {
+    use crate::harness::react::ToolPolicy;
+    use crate::harness::types::ToolCall;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let executed = std::sync::Arc::new(AtomicUsize::new(0));
+
+    // Allow path: the parked check resolves Ok and ONLY then does
+    // the fake tool run (the react seam's contract).
+    let policy = std::sync::Arc::new(ApprovalGatePolicy::with_broker(
+        broker.clone(),
+        Some("bot_seam".to_string()),
+        Some("sess_seam".to_string()),
+    ));
+    let call = ToolCall {
+        id: "c1".to_string(),
+        name: "shell_run".to_string(),
+        arguments: json!({"cmd": "echo seam-allow"}),
+        thought_signature: None,
+    };
+    let p2 = policy.clone();
+    let e2 = executed.clone();
+    let call2 = call.clone();
+    let handle = tokio::spawn(async move {
+        if p2.check(&call2).await.is_ok() {
+            e2.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(executed.load(Ordering::SeqCst), 0, "must not run while parked");
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "allow_once"),
+        DecideOutcome::GrantedOnce
+    ));
+    handle.await.unwrap();
+    assert_eq!(executed.load(Ordering::SeqCst), 1, "runs after allow");
+
+    // Deny path: the check resolves Err and the tool never runs.
+    let call3 = ToolCall {
+        id: "c2".to_string(),
+        name: "shell_run".to_string(),
+        arguments: json!({"cmd": "echo seam-deny"}),
+        thought_signature: None,
+    };
+    let p3 = policy.clone();
+    let e3 = executed.clone();
+    let handle = tokio::spawn(async move {
+        if p3.check(&call3).await.is_ok() {
+            e3.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let pending = wait_pending(&broker).await;
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    handle.await.unwrap();
+    assert_eq!(executed.load(Ordering::SeqCst), 1, "deny must not execute");
+}
+
+#[tokio::test]
+async fn broker_consent_first_fill_parks_then_same_turn_proceeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let args = json!({"host": "Example.COM"});
+    let b2 = broker.clone();
+    let args2 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b2.classify_call("browser_fill_saved_login", &args2).unwrap();
+        b2.evaluate(
+            &ident("bot_consent", "s", "turn_c1"),
+            "browser_fill_saved_login",
+            &args2,
+            &classified,
+            None,
+        )
+        .await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["kind"], "consent");
+    assert_eq!(pending["class"], "credential_fill");
+    // Hostname ONLY in the summary.
+    assert_eq!(pending["summary"], "example.com");
+    // Remember is rejected for consent — and the request stays parked.
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "allow_remember"),
+        DecideOutcome::RememberNotAllowed
+    ));
+    assert_eq!(broker.snapshot()["pending"].as_array().unwrap().len(), 1);
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "allow_once"),
+        DecideOutcome::GrantedOnce
+    ));
+    handle.await.unwrap().unwrap();
+    // No grant was created…
+    assert!(broker.grants_snapshot().is_empty());
+    // …and a second fill in the SAME turn proceeds without asking.
+    let classified = broker.classify_call("browser_fill_saved_login", &args).unwrap();
+    broker
+        .evaluate(
+            &ident("bot_consent", "s", "turn_c1"),
+            "browser_fill_saved_login",
+            &args,
+            &classified,
+            None,
+        )
+        .await
+        .unwrap();
+    // A NEW turn asks again.
+    let b3 = broker.clone();
+    let args3 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b3.classify_call("browser_fill_saved_login", &args3).unwrap();
+        b3.evaluate(
+            &ident("bot_consent", "s", "turn_c2"),
+            "browser_fill_saved_login",
+            &args3,
+            &classified,
+            None,
+        )
+        .await
+    });
+    let pending = wait_pending(&broker).await;
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    assert!(handle.await.unwrap().is_err());
+    let audit = read_audit(dir.path());
+    assert!(audit.iter().any(|l| l["event"] == "consent_requested"));
+    assert!(audit
+        .iter()
+        .any(|l| l["event"] == "consent_allowed" && l["source"] == "user"));
+    assert!(audit.iter().any(|l| l["event"] == "consent_denied"));
+}
+
+#[tokio::test]
+async fn broker_consent_never_consumes_a_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"host": "vault.example.com"});
+    // Even a perfectly-matching persisted grant must be ignored
+    // for credential fills (grant lookup does not exist for them).
+    seed_grant(dir.path(), "bot_cg", "browser_fill_saved_login", &args);
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let b2 = broker.clone();
+    let args2 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b2.classify_call("browser_fill_saved_login", &args2).unwrap();
+        b2.evaluate(
+            &ident("bot_cg", "s", "t"),
+            "browser_fill_saved_login",
+            &args2,
+            &classified,
+            None,
+        )
+        .await
+    });
+    // It parks (a grant would have auto-allowed silently).
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["kind"], "consent");
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn broker_consent_floor_browser_permissions_deny() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("browser-permissions.json"),
+        r#"{"fill_login": "deny"}"#,
+    )
+    .unwrap();
+    let broker = broker_in(dir.path());
+    let args = json!({"host": "example.com"});
+    let classified = broker.classify_call("browser_fill_saved_login", &args).unwrap();
+    let err = broker
+        .evaluate(
+            &ident("bot_cf", "s", "t"),
+            "browser_fill_saved_login",
+            &args,
+            &classified,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("safety floor"), "{err}");
+}
+
+#[tokio::test]
+async fn broker_payloads_never_carry_password_or_raw_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let secret = "hunter2-super-secret-value";
+    // A fill request whose args (hypothetically) carry credential
+    // material: broker payloads must show the hostname only.
+    let args = json!({"host": "vault.example.com", "password": secret, "username": "someone"});
+    let b2 = broker.clone();
+    let args2 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b2.classify_call("browser_fill_saved_login", &args2).unwrap();
+        b2.evaluate(
+            &ident("bot_sweep", "s", "t"),
+            "browser_fill_saved_login",
+            &args2,
+            &classified,
+            None,
+        )
+        .await
+    });
+    let pending = wait_pending(&broker).await;
+    let snap_text = broker.snapshot().to_string();
+    assert!(!snap_text.contains(secret), "snapshot leaked a secret: {snap_text}");
+    assert!(!snap_text.contains("password"), "snapshot leaked arg keys: {snap_text}");
+    assert!(
+        pending.get("args_digest").is_none(),
+        "broker pendings must not carry the legacy args_digest: {pending}"
+    );
+    assert!(matches!(
+        broker.decide(pending["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    let _ = handle.await.unwrap();
+    let audit_text = std::fs::read_to_string(dir.path().join("approval-decisions.jsonl")).unwrap();
+    assert!(!audit_text.contains(secret), "audit leaked a secret: {audit_text}");
+    // Shell args beyond the command (e.g. an env secret) never
+    // reach the summary either.
+    let s = broker_summary(
+        BrokerClass::Shell,
+        "shell_run",
+        &json!({"cmd": "echo ok", "env": {"API_KEY": secret}}),
+        None,
+    );
+    assert!(!s.contains(secret));
+}
