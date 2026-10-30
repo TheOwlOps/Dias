@@ -1443,7 +1443,7 @@ function scheduleSave(botId) {
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     saveTimers.delete(botId);
-    enqueue(() => saveBotState(botId), "save");
+    enqueue(() => saveBotState(botId), "save", botId);
   }, SAVE_DEBOUNCE_MS);
   if (timer.unref) timer.unref();
   saveTimers.set(botId, timer);
@@ -4055,8 +4055,21 @@ let queue = Promise.resolve();
 // fast lane below consults it: a fast-lane attach is only safe
 // while the running step cannot tear a page down.
 let activeQueueLabel = null;
-function enqueue(fn, label = "background") {
+// Steps that are ENQUEUED but not yet running ({label, botId}), in
+// queue order. The fast lane consults this too (Finding 2): a
+// lifecycle step already queued behind the running step — a purge
+// about to delete the bot, a close about to cool it — must veto
+// optimistic answers for that bot, or view_start/status would
+// report a live view the queued step is about to tear down (and a
+// queued-path view_start after a purge would then "revive" the bot
+// with a fresh empty profile).
+const queuedSteps = [];
+function enqueue(fn, label = "background", botId = null) {
+  const step = { label, botId };
+  queuedSteps.push(step);
   queue = queue.then(async () => {
+    const idx = queuedSteps.indexOf(step);
+    if (idx !== -1) queuedSteps.splice(idx, 1);
     const prev = activeQueueLabel;
     activeQueueLabel = label;
     try {
@@ -4068,6 +4081,27 @@ function enqueue(fn, label = "background") {
     }
   });
   return queue;
+}
+
+// Labels whose QUEUED presence vetoes fast-lane optimism: lifecycle
+// steps that tear a bot's page/context/profile down. view_start is
+// vetoed per-bot (a queued view_stop for the same bot also vetoes:
+// it would stop the view the fast lane just claimed to start);
+// status is pool-wide, so any queued lifecycle step vetoes it.
+const QUEUED_LIFECYCLE_LABELS = new Set(["close", "purge", "teardown"]);
+function queuedLifecyclePending(botId) {
+  return queuedSteps.some(
+    (s) =>
+      QUEUED_LIFECYCLE_LABELS.has(s.label) &&
+      (botId == null || s.botId === botId || s.botId == null)
+  );
+}
+function queuedViewVeto(botId) {
+  return queuedSteps.some(
+    (s) =>
+      s.botId === botId &&
+      (QUEUED_LIFECYCLE_LABELS.has(s.label) || s.label === "view_stop")
+  );
 }
 
 // Queue labels under which a concurrent view attach is safe: page
@@ -4109,6 +4143,10 @@ async function tryFastLane(req, sendRaw) {
   const startedAt = TIMING ? performance.now() : 0;
   try {
     if (method === "status") {
+      // Pool-wide payload: a lifecycle step queued for ANY bot
+      // would make the optimistic answer stale on arrival (the bot
+      // it reports live is about to be closed/purged/torn down).
+      if (queuedLifecyclePending(null)) return false;
       const result = await withDeadline(handlers.status(req.params || {}), CALL_TIMEOUT_MS, `method "status"`, "CALL_TIMEOUT");
       sendRaw({ jsonrpc: "2.0", id: req.id, result });
       if (TIMING) tlog("rpc.fastlane", startedAt, "method=status");
@@ -4116,6 +4154,11 @@ async function tryFastLane(req, sendRaw) {
     }
     if (!fastLaneClear()) return false;
     const botId = botIdOf(req.params || {});
+    // A lifecycle step (or view_stop) for THIS bot is already
+    // queued behind the running step: do not claim a view that step
+    // is about to tear down — take the queued path, which runs
+    // after it and answers with the post-lifecycle truth.
+    if (queuedViewVeto(botId)) return false;
     const b = liveBot(botId);
     if (!b || !pageOpen(b)) return false;
     await withDeadline(attachScreencast(botId, b), OP_TIMEOUT_MS, "fast-lane screencast attach", "OP_TIMEOUT");
@@ -4173,6 +4216,14 @@ function handleLine(line) {
 function enqueueQueuedRequest(req, enqueuedAt) {
   const id = req.id;
   const method = req.method;
+  // The step's bot (for the fast lane's queued-step vetoes). Methods
+  // without a bot_id resolve to "default" exactly like the handlers
+  // do; an unresolvable id keeps null (the vetoes treat it as
+  // unknown and stay conservative for status).
+  let reqBotId = null;
+  try {
+    reqBotId = botIdOf(req.params || {});
+  } catch {}
   enqueue(async () => {
     const runStartedAt = TIMING ? performance.now() : 0;
     if (TIMING) tlog("rpc.queue_wait", enqueuedAt, `method=${method}`);
@@ -4227,11 +4278,11 @@ function enqueueQueuedRequest(req, enqueuedAt) {
           resolved = botIdOf(req.params || {});
         } catch {}
         if (resolved && bots.has(resolved)) {
-          enqueue(() => teardownWedgedBot(resolved), "teardown");
+          enqueue(() => teardownWedgedBot(resolved), "teardown", resolved);
         }
       }
     }
-  }, typeof method === "string" ? method : "background");
+  }, typeof method === "string" ? method : "background", reqBotId);
 }
 
 // Legacy pool scratch cleanup: pre-persistent-context sidecars ran
