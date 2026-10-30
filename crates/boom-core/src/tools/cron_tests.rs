@@ -743,6 +743,33 @@ fn busy_and_skipped_outcomes_are_neutral_for_the_streak() {
 }
 
 #[test]
+fn cron_add_surface_makes_weekly_at_discoverable() {
+    use crate::tools::Tool as _;
+    // The weekly schedule kind must be visible on the tool surface
+    // itself (description + schema enum + weekdays property) —
+    // regression pin for the defect where cron_add advertised only
+    // every_minutes/daily_at and models encoded weekday constraints
+    // in the job's prompt prose instead.
+    let tool = CronAdd;
+    let desc = tool.description();
+    assert!(desc.contains("weekly_at"), "description: {desc}");
+    assert!(desc.contains("weekdays"), "description: {desc}");
+    let schema = tool.schema();
+    let schedule = &schema["properties"]["schedule"];
+    let kinds = schedule["properties"]["kind"]["enum"]
+        .as_array()
+        .expect("kind enum");
+    assert!(
+        kinds.iter().any(|k| k == "weekly_at"),
+        "kind enum must include weekly_at: {kinds:?}"
+    );
+    assert!(
+        schedule["properties"].get("weekdays").is_some(),
+        "schema must expose the weekdays property: {schedule}"
+    );
+}
+
+#[test]
 fn reply_excerpt_truncates_long_replies() {
     let long = "x".repeat(REPLY_EXCERPT_CHARS + 50);
     let excerpt = reply_excerpt(&long);

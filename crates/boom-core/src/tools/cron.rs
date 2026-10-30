@@ -630,9 +630,12 @@ impl Tool for CronAdd {
     fn description(&self) -> &str {
         "Schedule a recurring job for a bot: at each scheduled time the bot runs the given \
          prompt as a turn in its own `cron_<job_id>` session, with no human message needed. \
-         Two schedule kinds: {\"kind\":\"every_minutes\",\"minutes\":N} (N >= 5 — shorter \
-         intervals are rejected) and {\"kind\":\"daily_at\",\"time\":\"HH:MM\"} (server-local \
-         time). A bot may have at most 10 active jobs. Optional `deliver_to` \
+         Three schedule kinds: {\"kind\":\"every_minutes\",\"minutes\":N} (N >= 5 — shorter \
+         intervals are rejected), {\"kind\":\"daily_at\",\"time\":\"HH:MM\"} (server-local \
+         time), and {\"kind\":\"weekly_at\",\"weekdays\":[1..7],\"time\":\"HH:MM\"} \
+         (weekdays are 1 = Monday … 7 = Sunday). When a job should run only on specific \
+         weekdays, use weekly_at with those weekdays — do NOT use daily_at and encode \
+         the weekday restriction in the prompt text. A bot may have at most 10 active jobs. Optional `deliver_to` \
          (\"<channel>:<chat_id>\", e.g. \"telegram:12345\") also sends each run's reply to \
          that channel chat. Use for reminders, periodic checks and digests a bot should do \
          on its own. The bot must already exist. Missed runs collapse: if the server was \
@@ -657,16 +660,21 @@ impl Tool for CronAdd {
                     "properties": {
                         "kind": {
                             "type": "string",
-                            "enum": ["every_minutes", "daily_at"],
-                            "description": "every_minutes | daily_at"
+                            "enum": ["every_minutes", "daily_at", "weekly_at"],
+                            "description": "every_minutes | daily_at | weekly_at"
                         },
                         "minutes": {
                             "type": "integer",
                             "description": "Interval in minutes (>= 5), for kind=every_minutes"
                         },
+                        "weekdays": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1, "maximum": 7 },
+                            "description": "Weekdays to fire on, 1 = Monday … 7 = Sunday, for kind=weekly_at"
+                        },
                         "time": {
                             "type": "string",
-                            "description": "Local wall-clock time HH:MM, for kind=daily_at"
+                            "description": "Local wall-clock time HH:MM, for kind=daily_at and kind=weekly_at"
                         }
                     },
                     "required": ["kind"]

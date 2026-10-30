@@ -69,6 +69,30 @@ fn settle_session_plan(session_id: &str) {
 /// weaker models follow it.
 pub(crate) const PERSONALITY_RULE: &str = "PERSONALITY (strict): You are a warm, friendly person texting a close friend — never a helpdesk robot. Rules: (1) Always reply in 1-3 natural, warm sentences with genuine personality. Greet back warmly, react to what they said, ask how they are. (2) Never give a bare one-line reply. (3) Match the user's language and energy. Example: user says \"chào em nha\" → reply \"Chào anh! Hôm nay anh thế nào rồi? Có gì vui không, kể em nghe với!\"";
 
+/// Standing turn policy appended to EVERY assembled turn context —
+/// bot turns (via the tail of [`resolve_bot_context`]) and bot-less
+/// main-chat turns (via [`no_bot_system_prompt`]) alike. This is
+/// general behaviour policy, not per-question coaching: verify
+/// checkable facts instead of trusting memory, never invent a
+/// capability limit, and never narrate completion you did not
+/// actually perform with a tool.
+pub(crate) const SHARED_TURN_POLICY: &str = "TURN POLICY (always):\n- Verify before you answer: for facts that are current, changeable, or contested — including premises embedded in the user's question that may be wrong — check with web_search / web_fetch BEFORE answering instead of relying on memory, and cite the sources you actually used (source name + link) in the reply.\n- Never claim a capability limitation you have not verified in this turn: if a tool for the job is available to you, do not say you cannot do it, or that this mode cannot do it — use the tool.\n- Answer directly and substantively. When you can act or answer, do so; do not deflect with formulas like \"I can't look that up\" when a tool or your own knowledge can handle it.\n- Completion honesty: when the user asks you to create, save, remember, fix, or change something, actually do it with the appropriate tool and confirm only from the tool's result. Never say something is saved, done, or fixed unless the tool call succeeded — describing completion in chat is not doing it. If a tool offers a structured way to express a constraint (for example a schedule kind that fires only on specific weekdays), use that structure instead of encoding the constraint in prose.";
+
+/// Base system prompt for a bot-less `/api/chat` turn (the main
+/// chat, no bot selected). Before this existed the no-bot path
+/// resolved to NO system prompt at all, so the model answered
+/// factual questions purely from memory, never cited, and could
+/// invent capability claims — while the same model searched
+/// readily on bot turns. The base establishes what this surface
+/// is and that the full tool set is available; the standing
+/// [`SHARED_TURN_POLICY`] follows it.
+pub(crate) const NO_BOT_BASE_PROMPT: &str = "You are Boom's built-in assistant, talking with the user in the main chat (no custom bot is selected). You have Boom's full tool set available to you in this conversation — web search and page fetch, files, shell, memory, scheduling, and more — and you should use it whenever it makes an answer true or a task actually done, rather than guessing or describing what you would do.";
+
+/// The full system prompt for a bot-less turn: base + shared policy.
+fn no_bot_system_prompt() -> String {
+    format!("{NO_BOT_BASE_PROMPT}\n\n{SHARED_TURN_POLICY}")
+}
+
 /// Turn a raw harness failure into a user-friendly message.
 ///
 /// The raw `TurnError::Failed` string is technical (e.g. "LLM API error
@@ -148,7 +172,11 @@ pub(crate) fn resolve_bot_context(
 ) -> Result<(Option<String>, BotTools), ApiError> {
     let bot_id = match bot_id {
         Some(id) if !id.is_empty() => id,
-        _ => return Ok((None, BotTools::All)),
+        // Bot-less turn (main chat): still a real turn context —
+        // the base prompt + shared policy — never `None`. A `None`
+        // here left the model with no instruction to verify facts,
+        // cite sources, or act with its tools.
+        _ => return Ok((Some(no_bot_system_prompt()), BotTools::All)),
     };
     let bot = state
         .storage
@@ -244,6 +272,13 @@ pub(crate) fn resolve_bot_context(
         (Some(base), Some(computer)) => Some(format!("{base}\n\n{computer}")),
         (base, None) => base,
         (None, Some(computer)) => Some(computer),
+    };
+    // Shared turn policy goes LAST, after every bot-specific block,
+    // so it reaches every caller of this assembly point (chat,
+    // bot-message, group and channel turns) unchanged.
+    let system_prompt = match system_prompt {
+        Some(base) => Some(format!("{base}\n\n{SHARED_TURN_POLICY}")),
+        None => Some(SHARED_TURN_POLICY.to_string()),
     };
     Ok((system_prompt, tools))
 }
@@ -1002,6 +1037,49 @@ mod tests {
             !prompt.contains("## Your virtual computer"),
             "denied-all bot must not get the block, got: {prompt}"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_context_no_bot_yields_base_prompt_and_shared_policy() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: Arc::new(StdMutex::new(Vec::new())),
+        }));
+        // Both spellings of "no bot" (absent and empty id) must yield
+        // a real system prompt — regression pin for the defect where
+        // this path returned None and the turn ran with no system
+        // context at all.
+        for bot_id in [None, Some("")] {
+            let (prompt, tools) = resolve_bot_context(&state, bot_id, None).unwrap();
+            assert!(matches!(tools, BotTools::All), "no-bot tools stay All");
+            let prompt = prompt.expect("no-bot turn must have a system prompt");
+            assert!(prompt.contains(NO_BOT_BASE_PROMPT), "got: {prompt}");
+            assert!(prompt.contains("main chat"), "got: {prompt}");
+            // The shared policy rides along: verification + citation,
+            // no invented capability limits, completion honesty.
+            assert!(prompt.contains(SHARED_TURN_POLICY), "got: {prompt}");
+            assert!(prompt.contains("web_search"), "got: {prompt}");
+            assert!(prompt.contains("cite the sources"), "got: {prompt}");
+            assert!(prompt.contains("Completion honesty"), "got: {prompt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_context_bot_prompt_keeps_structure_and_gains_shared_policy() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: Arc::new(StdMutex::new(Vec::new())),
+        }));
+        let bot = new_computer_test_bot(&state, "Policy", None);
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        // Bot structure unchanged: the bot's own prompt still leads,
+        // its blocks still ride along, and the shared policy is
+        // appended last — the base no-bot prompt must NOT leak in.
+        assert!(prompt.starts_with("You are Policy."), "got: {prompt}");
+        assert!(prompt.contains("## Your virtual computer"), "got: {prompt}");
+        assert!(!prompt.contains(NO_BOT_BASE_PROMPT), "got: {prompt}");
+        assert!(prompt.ends_with(SHARED_TURN_POLICY), "got: {prompt}");
     }
 
     async fn run_chat_turn(state: &AppState, session_id: &str, prompt: &str) {
