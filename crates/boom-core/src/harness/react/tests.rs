@@ -1447,6 +1447,93 @@ async fn plan_gate_silent_when_plan_all_done() {
     assert_eq!(h.messages().len(), 2);
 }
 
+/// Tool executor for the failure-note test: the REAL `update_plan`
+/// tool, a `web_search` that always errors, canned success for
+/// everything else.
+struct FailingSearchTools;
+
+#[async_trait]
+impl ToolExecutor for FailingSearchTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        use crate::tools::Tool as _;
+        let (output, is_error) = if call.name == "update_plan" {
+            match crate::tools::plan::UpdatePlan
+                .execute(call.arguments.clone())
+                .await
+            {
+                Ok(v) => (v.to_string(), false),
+                Err(e) => (format!("Error: {e}"), true),
+            }
+        } else if call.name == "web_search" {
+            ("Error: search backend unreachable".to_string(), true)
+        } else {
+            (format!("ran {}", call.name), false)
+        };
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output,
+            is_error,
+        })
+    }
+}
+
+#[tokio::test]
+async fn tool_failure_is_noted_on_the_in_progress_step_and_settles_failed() {
+    let _home = plan_gate_home().await;
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp(
+                "",
+                vec![tc(
+                    "c1",
+                    "update_plan",
+                    json!({"steps": [
+                        {"text": "SEARCH_STEP", "status": "in_progress"},
+                        {"text": "WRITE_STEP", "status": "pending"},
+                    ]}),
+                )],
+            ),
+            resp(
+                "",
+                vec![tc("c2", "web_search", json!({"query": "tmall"}))],
+            ),
+            resp("xong rồi", vec![]),
+            resp("Chưa xong: SEARCH_STEP lỗi mạng, WRITE_STEP chưa làm", vec![]),
+        ]),
+        Arc::new(FailingSearchTools),
+        HarnessConfig::default(),
+        vec![schema("update_plan"), schema("web_search")],
+    );
+    let r = run_turn_in_plan_context(&mut h, "fail-note-sess", "tìm sản phẩm đi").await;
+    assert!(r.success);
+    // The failure landed on the step that was in progress when the
+    // tool errored — and only there. The step's status is untouched:
+    // the note records a fact, the outcome is settled later.
+    let plan = crate::tools::plan::load_plan("fail-note-sess").unwrap();
+    let search = plan.steps.iter().find(|s| s.text == "SEARCH_STEP").unwrap();
+    assert_eq!(search.status, "in_progress");
+    let err = search.error.clone().expect("failure note recorded");
+    assert!(err.contains("web_search"), "note: {err}");
+    assert!(err.contains("unreachable"), "note: {err}");
+    let write = plan.steps.iter().find(|s| s.text == "WRITE_STEP").unwrap();
+    assert_eq!(write.error, None);
+    // The route's end-of-turn settle turns the noted step into a
+    // FAILED step carrying the real reason; the untouched step
+    // blocks with the generic settle reason.
+    assert!(crate::tools::plan::settle_plan("fail-note-sess"));
+    let plan = crate::tools::plan::load_plan("fail-note-sess").unwrap();
+    let search = plan.steps.iter().find(|s| s.text == "SEARCH_STEP").unwrap();
+    assert_eq!(search.status, "failed");
+    assert!(search.error.as_deref().unwrap().contains("unreachable"));
+    let write = plan.steps.iter().find(|s| s.text == "WRITE_STEP").unwrap();
+    assert_eq!(write.status, "blocked");
+    assert_eq!(
+        write.error.as_deref(),
+        Some(crate::tools::plan::SETTLE_ERROR)
+    );
+}
+
 #[tokio::test]
 async fn plan_gate_silent_without_plan_context() {
     let _home = plan_gate_home().await;

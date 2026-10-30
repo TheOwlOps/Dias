@@ -741,7 +741,7 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
         thought_signature: parsed.thought_signature.clone(),
     };
     let name = parsed.name.clone();
-    match std::panic::AssertUnwindSafe(execute_one_inner(shared, parsed))
+    let outcome = match std::panic::AssertUnwindSafe(execute_one_inner(shared, parsed))
         .catch_unwind()
         .await
     {
@@ -754,7 +754,26 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
             ),
             true,
         ),
+    };
+    // Outcome recording for the plan card: a top-level tool failure
+    // is noted on the plan step that was in progress when it happened
+    // (see `tools::plan::note_step_failure`), so a step whose search
+    // or fetch failed carries that fact — live, and as its settled
+    // outcome if the turn ends without the model resolving it —
+    // instead of looking indistinguishable from a success.
+    // Subagent-internal calls are exempt (only the sub-turn's own
+    // verdict, this level's spawn call, speaks for the parent's
+    // step), update_plan itself is exempt (its failure concerns the
+    // plan record, not the step's work), and a cancellation is not a
+    // failure.
+    if outcome.2
+        && shared.subagent_depth == 0
+        && parsed.name != "update_plan"
+        && !outcome.1.contains("turn was cancelled")
+    {
+        crate::tools::plan::note_step_failure(&parsed.name, &outcome.1);
     }
+    outcome
 }
 
 /// Execute one parsed call: malformed-args and unknown-tool cases never reach

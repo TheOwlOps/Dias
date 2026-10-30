@@ -366,3 +366,103 @@ fn settle_noops_without_plan_or_open_steps() {
     assert_eq!(loaded.steps[0].status, "done");
     let _ = std::fs::remove_file(&path);
 }
+
+// -- harness failure notes ------------------------------------------------
+
+#[test]
+fn note_step_failure_records_on_in_progress_step_only() {
+    let path = tmp_plan_path("note");
+    let steps = normalize_steps(&json!([
+        {"text": "DONE", "status": "done"},
+        {"text": "DOING", "status": "in_progress"},
+        {"text": "TODO", "status": "pending"},
+    ]))
+    .unwrap();
+    save_plan_at(&path, "sess-note", steps).unwrap();
+
+    assert!(note_step_failure_at(
+        &path,
+        "sess-note",
+        "web_search",
+        "Error: search backend unreachable\nretry later"
+    ));
+    let loaded = load_plan_at(&path, "sess-note").expect("plan still there");
+    let doing = loaded.steps.iter().find(|s| s.text == "DOING").unwrap();
+    let err = doing.error.clone().expect("note recorded");
+    assert!(err.contains("web_search"), "note: {err}");
+    assert!(err.contains("unreachable"), "note: {err}");
+    assert!(!err.contains('\n'), "note is one line: {err}");
+    // The note never touches the status — the model may still
+    // recover and publish the step done.
+    assert_eq!(doing.status, "in_progress");
+    assert_eq!(
+        loaded.steps.iter().find(|s| s.text == "DONE").unwrap().error,
+        None
+    );
+    assert_eq!(
+        loaded.steps.iter().find(|s| s.text == "TODO").unwrap().error,
+        None
+    );
+    // First failure wins: a later failure must not bury the root
+    // cause.
+    assert!(!note_step_failure_at(
+        &path,
+        "sess-note",
+        "web_fetch",
+        "Error: HTTP 403"
+    ));
+    let loaded = load_plan_at(&path, "sess-note").unwrap();
+    assert!(loaded
+        .steps
+        .iter()
+        .find(|s| s.text == "DOING")
+        .unwrap()
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("unreachable"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn note_step_failure_noops_without_plan_or_open_step() {
+    let path = tmp_plan_path("note-noop");
+    assert!(!note_step_failure_at(&path, "ghost", "web_search", "Error: x"));
+    let steps = normalize_steps(&json!([{"text": "DONE", "status": "done"}])).unwrap();
+    save_plan_at(&path, "sess-done", steps).unwrap();
+    assert!(!note_step_failure_at(&path, "sess-done", "web_search", "Error: x"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn settle_flips_noted_in_progress_step_to_failed() {
+    let path = tmp_plan_path("settle-fail");
+    let mut steps = normalize_steps(&json!([
+        {"text": "SEARCH", "status": "in_progress"},
+        {"text": "LATER", "status": "pending", "error": "needs user input first"},
+    ]))
+    .unwrap();
+    // Simulate the harness note landing mid-turn.
+    steps[0].error = Some("web_search: Error: backend unreachable".to_string());
+    save_plan_at(&path, "sess-fail", steps).unwrap();
+
+    assert!(settle_plan_at(&path, "sess-fail"));
+    let loaded = load_plan_at(&path, "sess-fail").unwrap();
+    // The step that was being worked on, with a recorded failure,
+    // settles as FAILED with its real reason.
+    assert_eq!(loaded.steps[0].status, "failed");
+    assert_eq!(
+        loaded.steps[0].error.as_deref(),
+        Some("web_search: Error: backend unreachable")
+    );
+    // A step that never started settles as blocked and keeps its own
+    // reason (not the generic settle text, not "failed").
+    assert_eq!(loaded.steps[1].status, "blocked");
+    assert_eq!(
+        loaded.steps[1].error.as_deref(),
+        Some("needs user input first")
+    );
+    // Settling again is a no-op: failed is terminal.
+    assert!(!settle_plan_at(&path, "sess-fail"));
+    let _ = std::fs::remove_file(&path);
+}

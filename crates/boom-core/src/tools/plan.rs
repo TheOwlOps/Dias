@@ -38,16 +38,23 @@ const MAX_STEP_CHARS: usize = 200;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PlanStep {
     pub text: String,
-    /// One of `pending` | `in_progress` | `blocked` | `done`.
-    /// `blocked` = cannot be completed (missing input, external
-    /// dependency); the step stays visible in the plan but is no
-    /// longer actionable work for the turn-end gate.
+    /// One of `pending` | `in_progress` | `blocked` | `done` as
+    /// published by the model — plus `failed`, which only the
+    /// harness records: the end-of-turn settle flips an
+    /// `in_progress` step carrying a recorded failure reason to
+    /// `failed` (see [`settle_steps`]). `blocked` = cannot be
+    /// completed (missing input, external dependency); the step
+    /// stays visible in the plan but is no longer actionable work
+    /// for the turn-end gate. `failed` is terminal in the same way:
+    /// it is neither open work for the gate nor re-injected.
     pub status: String,
-    /// Why the step is blocked / could not be completed, when the
-    /// model (or the end-of-turn settle) recorded a reason. Absent
-    /// from the serialized shape when `None`, so plans written
-    /// before this field existed — and steps that never carry a
-    /// reason — serialize byte-identically to the old shape.
+    /// Why the step failed / is blocked, when a reason was recorded
+    /// — by the model, by the harness when a tool call fails on the
+    /// in-progress step ([`note_step_failure`]), or by the
+    /// end-of-turn settle. Absent from the serialized shape when
+    /// `None`, so plans written before this field existed — and
+    /// steps that never carry a reason — serialize byte-identically
+    /// to the old shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -284,21 +291,32 @@ pub fn plan_gate_note(session_id: &str) -> Option<String> {
 /// turn ended before the step completed.
 pub const SETTLE_ERROR: &str = "Lượt trả lời kết thúc trước khi bước này hoàn thành";
 
-/// End-of-turn settle, in place: every step still `pending` or
-/// `in_progress` becomes `blocked` with [`SETTLE_ERROR`] as its
-/// reason — the turn is over, so the step is by definition not
-/// being worked on any more, and leaving it "open" would make the
-/// next turn's gate and re-injection treat a dead plan as live
-/// work. `done` and already-`blocked` steps are untouched (a
-/// blocked step's existing `error` is preserved verbatim), and a
-/// transitioned step that already carries a model-supplied `error`
-/// keeps it — the model's own reason is more specific than the
-/// generic settle reason, which is only filled in when absent.
-/// Returns whether any step changed.
+/// End-of-turn settle, in place. The turn is over, so a step still
+/// open is by definition not being worked on any more, and leaving
+/// it "open" would make the next turn's gate and re-injection treat
+/// a dead plan as live work. Open steps settle by what the record
+/// says about them:
+///
+/// - An `in_progress` step carrying a recorded failure reason
+///   (model-supplied, or the harness's tool-failure note) becomes
+///   `failed`, keeping that reason verbatim — the step WAS being
+///   worked on and something on it demonstrably went wrong, so
+///   calling it merely "blocked" would hide the outcome.
+/// - Any other `pending`/`in_progress` step becomes `blocked` with
+///   [`SETTLE_ERROR`] as its reason — unless it already carries a
+///   model-supplied `error`, which is preserved verbatim (the
+///   model's own reason is more specific than the generic settle
+///   reason, which is only filled in when absent).
+///
+/// `done`, already-`blocked` and already-`failed` steps are
+/// untouched. Returns whether any step changed.
 pub fn settle_steps(steps: &mut [PlanStep]) -> bool {
     let mut changed = false;
     for step in steps.iter_mut() {
-        if step.status == "pending" || step.status == "in_progress" {
+        if step.status == "in_progress" && step.error.is_some() {
+            step.status = "failed".to_string();
+            changed = true;
+        } else if step.status == "pending" || step.status == "in_progress" {
             step.status = "blocked".to_string();
             if step.error.is_none() {
                 step.error = Some(SETTLE_ERROR.to_string());
@@ -328,6 +346,87 @@ pub fn settle_plan_at(path: &Path, session_id: &str) -> bool {
 /// on both the JSON and SSE completion paths.
 pub fn settle_plan(session_id: &str) -> bool {
     settle_plan_at(&plans_path(), session_id)
+}
+
+/// Collapse a raw tool observation into the one-line reason recorded
+/// on a step: observations are raw tool output (multi-line, possibly
+/// long), so whitespace is collapsed and the result capped at the
+/// step-text budget. The tool name prefixes the reason unless the
+/// observation already names the tool (the common `Error: tool
+/// '<name>' …` shape) — a bare output like "HTTP 403" must still
+/// say WHICH call failed.
+fn failure_reason(tool_name: &str, observation: &str) -> String {
+    let one_line = observation.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reason = if one_line.is_empty() {
+        format!("{tool_name}: tool call failed")
+    } else if one_line.contains(tool_name) {
+        one_line
+    } else {
+        format!("{tool_name}: {one_line}")
+    };
+    reason.chars().take(MAX_STEP_CHARS).collect()
+}
+
+/// Record a harness-observed tool failure on the session's current
+/// in-progress step at `path`: the step's `error` becomes the
+/// failure reason, and the updated plan is persisted. This is what
+/// lets the plan card tell the truth about a step whose tool failed
+/// (e.g. a search) instead of leaving its outcome to whatever status
+/// the model happens to publish next.
+///
+/// Deliberately conservative:
+/// - No plan, or no step in progress → nothing is recorded (a
+///   failure outside any step has no honest home on the plan).
+/// - Only the FIRST failure on the step is kept — it is usually the
+///   root cause; later noise (retries of the same call) must not
+///   bury it.
+/// - The step's STATUS is not touched: the model may still recover
+///   (retry, another approach) and publish the step done — its next
+///   `update_plan` replaces the whole plan, note included, which is
+///   exactly right when the step ultimately succeeded. The failure
+///   becomes the step's settled outcome only if the turn ends with
+///   the step still in progress (see [`settle_steps`]).
+///
+/// Returns whether a failure was recorded.
+pub fn note_step_failure_at(
+    path: &Path,
+    session_id: &str,
+    tool_name: &str,
+    observation: &str,
+) -> bool {
+    let Some(mut plan) = load_plan_at(path, session_id) else {
+        return false;
+    };
+    let Some(step) = plan.steps.iter_mut().find(|s| s.status == "in_progress") else {
+        return false;
+    };
+    if step.error.is_some() {
+        return false;
+    }
+    step.error = Some(failure_reason(tool_name, observation));
+    save_plan_at(path, session_id, plan.steps).is_ok()
+}
+
+/// [`note_step_failure_at`] on the real store, for the ReAct loop:
+/// resolves the per-turn [`PLAN_CONTEXT`] itself (a no-op outside a
+/// plan context) and streams the updated plan to the UI, so the
+/// failure note appears on the live card as soon as it is known —
+/// not only after the turn settles. Returns whether a failure was
+/// recorded.
+pub fn note_step_failure(tool_name: &str, observation: &str) -> bool {
+    let Ok(ctx) = PLAN_CONTEXT.try_with(|c| c.clone()) else {
+        return false;
+    };
+    if !note_step_failure_at(&plans_path(), &ctx.session_id, tool_name, observation) {
+        return false;
+    }
+    if let Some(tx) = &ctx.progress {
+        if let Some(plan) = load_plan(&ctx.session_id) {
+            let detail = serde_json::to_string(&plan.steps).unwrap_or_default();
+            let _ = tx.send(TurnPhase::with_detail("plan", &detail));
+        }
+    }
+    true
 }
 
 fn current_context() -> Result<PlanContext, ToolError> {
