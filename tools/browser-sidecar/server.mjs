@@ -127,6 +127,18 @@
 //                                         echoed into results, snapshots
 //                                         or status (snapshots omit
 //                                         password-field values entirely).
+//   classify_refs {bot_id?, refs}         Phase 5 typed-password consent
+//                                         probe (internal plumbing for
+//                                         core's approval gate — NOT a
+//                                         bot tool): classify each ref's
+//                                         LIVE field class (password /
+//                                         other / unknown) without ever
+//                                         hydrating a cold bot. Password
+//                                         verdicts are recorded per bot
+//                                         so the `type` handler's
+//                                         dispatch re-check can tell a
+//                                         consented fill from an ungated
+//                                         one (see passwordProbeRecords).
 //
 // Downloads are intercepted per context: each event re-reads
 // $BOOM_HOME/browser-permissions.json. Policy mirrors boom-core's
@@ -898,6 +910,35 @@ function assertFreshPerception(botId) {
         "browser_snapshot first, then act on its refs"
     );
   }
+}
+// Phase 5 — typed-password consent records (DESIGN-SIGNAL §1b).
+// `classify_refs` records each PASSWORD verdict here, per bot, keyed
+// by ref: {gen, at} where gen is the bot's perception generation at
+// probe time. The `type` handler's dispatch re-check consults this
+// map: a live password field may only be filled when a record for
+// its ref exists, is unexpired (TTL below), and was recorded at the
+// CURRENT perception generation (a hold->release cycle bumps the
+// generation and thereby kills every earlier record). The record
+// can only ever REFUSE — allowance comes exclusively from core's
+// consent gate, which always classifies first in the legitimate
+// flow, so a fresh record is present exactly when a consented fill
+// arrives. Records carry no text and no field values, ever.
+const PASSWORD_PROBE_TTL_MS = 300_000;
+const passwordProbeRecords = new Map(); // botId -> Map(ref -> {gen, at})
+function recordPasswordVerdict(botId, ref) {
+  let perBot = passwordProbeRecords.get(botId);
+  if (!perBot) {
+    perBot = new Map();
+    passwordProbeRecords.set(botId, perBot);
+  }
+  perBot.set(ref, { gen: currentPerceptionGen(botId), at: Date.now() });
+}
+function hasValidPasswordRecord(botId, ref) {
+  const perBot = passwordProbeRecords.get(botId);
+  const rec = perBot && perBot.get(ref);
+  if (!rec) return false;
+  if (Date.now() - rec.at > PASSWORD_PROBE_TTL_MS) return false;
+  return rec.gen === currentPerceptionGen(botId);
 }
 const downloadRecords = []; // { bot_id, filename, url, state, path? }
 const MAX_DOWNLOAD_RECORDS = 20;
@@ -3655,6 +3696,68 @@ async function settle(p) {
   if (TIMING) tlog("nav.settle", settleStartedAt, "");
 }
 
+// Phase 5 — the field-class rules (DESIGN-SIGNAL §3), single source
+// of truth. Runs INSIDE the page against the LIVE node a ref resolved
+// to (passed by ElementHandle.evaluate, so it must stay
+// self-contained — no closure over sidecar state):
+//   class "password" <=> the node is an <input> whose LIVE `type`
+//     property, lowercased, is "password" (this covers
+//     autocomplete=current-password / new-password — both are
+//     type=password in the DOM). Everything else — text/tel/number
+//     (including autocomplete=one-time-code OTP fields), <select>,
+//     <textarea>, contenteditable — is "other". A field toggled to
+//     type="text" by a show-password control is "other" at fill
+//     time: classification follows the live DOM type.
+//   form_has_password <=> the node's owning <form> contains any
+//     input whose live type is "password" (the unknown-case
+//     tiebreaker for core's gate).
+function fieldClassInPage(node) {
+  let formHasPassword = false;
+  try {
+    const form = node && node.form ? node.form : null;
+    if (form) {
+      const inputs = form.querySelectorAll("input");
+      for (const inp of inputs) {
+        if (String(inp.type || "").toLowerCase() === "password") {
+          formHasPassword = true;
+          break;
+        }
+      }
+    }
+  } catch {}
+  let cls = "other";
+  try {
+    if (
+      node &&
+      node.tagName &&
+      node.tagName.toLowerCase() === "input" &&
+      String(node.type || "").toLowerCase() === "password"
+    ) {
+      cls = "password";
+    }
+  } catch {}
+  return { class: cls, form_has_password: formHasPassword };
+}
+
+// Phase 5 — the `type` handler's dispatch re-check (DESIGN-SIGNAL
+// §1b): re-read the target's LIVE class after resolveRef and refuse
+// a password field that carries no valid classify record, BEFORE
+// any input is dispatched to it. This closes the probe->fill race
+// (a page script or show-password toggle flipping a field's type
+// after core's probe classified it "other").
+async function assertTypeConsent(botId, el, ref) {
+  const info = await el.evaluate(fieldClassInPage);
+  if (info && info.class === "password" && !hasValidPasswordRecord(botId, ref)) {
+    throw new RpcError(
+      -32008,
+      "PASSWORD_CONSENT_REQUIRED",
+      `PASSWORD_CONSENT_REQUIRED: ref "${ref}" is a password field, and no ` +
+        "consent probe has authorized typing into it — the fill was refused " +
+        "and no input was dispatched to the field"
+    );
+  }
+}
+
 async function resolveRef(p, ref) {
   if (typeof ref !== "string" || !/^e\d+$/.test(ref)) {
     throw invalidParams(`ref must be a snapshot ref like "e3", got ${JSON.stringify(ref)}`);
@@ -3891,6 +3994,10 @@ const handlers = {
         }
         try {
           const el = await resolveRef(b.page, ref);
+          // Phase 5 dispatch re-check, per field, before any input:
+          // a PASSWORD_CONSENT_REQUIRED refusal lands in this field's
+          // per-field error entry; the other fields still proceed.
+          await assertTypeConsent(botId, el, ref);
           await fillFieldValue(el, ref, text);
           results.push({ ref, ok: true });
         } catch (e) {
@@ -3917,6 +4024,10 @@ const handlers = {
     }
     const b = await botPageForRead(botId);
     const el = await resolveRef(b.page, params && params.ref);
+    // Phase 5 dispatch re-check (single-field form): refuses a live
+    // password field with no valid classify record, dispatching
+    // zero input to it.
+    await assertTypeConsent(botId, el, params && params.ref);
     await fillFieldValue(el, params && params.ref, text);
     if (submit) {
       await b.page.keyboard.press("Enter");
@@ -3926,6 +4037,67 @@ const handlers = {
     const snap = await takeSnapshot(botId, b.page);
     scheduleSave(botId);
     return snap;
+  },
+
+  // Phase 5 — typed-password consent probe (DESIGN-SIGNAL §1a).
+  // Internal plumbing for core's approval gate (manager().call from
+  // ApprovalGatePolicy::check) — NOT a registered bot tool. Takes
+  // the normal QUEUED path (never the fast lane) so it serializes
+  // with the bot's other page operations, and starts with
+  // assertNotHeld like every bot page action. NEVER hydrates: with
+  // no live page it answers from liveBot() state only — every ref
+  // unknown/no_live_page (a cold bot has no refs at all, so no
+  // keystroke can occur ungated). Password verdicts are recorded
+  // for the `type` handler's dispatch re-check. Params carry refs
+  // only — never text; results carry class facts + the page URL.
+  async classify_refs(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const refs = params && params.refs;
+    if (!Array.isArray(refs) || refs.some((r) => typeof r !== "string")) {
+      throw invalidParams("classify_refs needs `refs`: an array of snapshot ref strings");
+    }
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      return {
+        live_page: false,
+        url: null,
+        bot_id: botId,
+        fields: refs.map((ref) => ({
+          ref,
+          class: "unknown",
+          reason: "no_live_page",
+          form_has_password: false,
+        })),
+      };
+    }
+    const fields = [];
+    for (const ref of refs) {
+      let el;
+      try {
+        el = await resolveRef(b.page, ref);
+      } catch (e) {
+        if (e instanceof RpcError && (e.dataCode === "BAD_REF" || e.dataCode === "INVALID_PARAMS")) {
+          fields.push({ ref, class: "unknown", reason: "bad_ref", form_has_password: false });
+          continue;
+        }
+        throw e;
+      }
+      let info;
+      try {
+        info = await el.evaluate(fieldClassInPage);
+      } catch {
+        // The node died between resolution and the class read: the
+        // class is genuinely undeterminable (NOT a bad ref) — core
+        // treats this reason as fail-closed Undetermined.
+        fields.push({ ref, class: "unknown", reason: "unreadable", form_has_password: false });
+        continue;
+      }
+      const cls = info && info.class === "password" ? "password" : "other";
+      if (cls === "password") recordPasswordVerdict(botId, ref);
+      fields.push({ ref, class: cls, form_has_password: Boolean(info && info.form_has_password) });
+    }
+    return { live_page: true, url: safeUrl(b.page), bot_id: botId, fields };
   },
 
   async close(params) {
@@ -3972,6 +4144,7 @@ const handlers = {
     helpRequests.delete(botId);
     perceptionGen.delete(botId);
     perceptionIssuedGen.delete(botId);
+    passwordProbeRecords.delete(botId);
     for (let i = downloadRecords.length - 1; i >= 0; i--) {
       if (downloadRecords[i].bot_id === botId) downloadRecords.splice(i, 1);
     }
