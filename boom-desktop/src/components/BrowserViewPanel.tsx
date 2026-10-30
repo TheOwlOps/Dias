@@ -8,6 +8,16 @@
  * must never fight the bot for its own browser. On unmount the panel
  * releases control (best effort) and closes the stream, which stops the
  * screencast server-side once the last viewer disconnects.
+ *
+ * Zoom (WS-B) is a pure view concern: 100% = fit-to-panel, steppers go
+ * 25–400%, the zoomed stage can be panned (wheel / drag), and the
+ * transition is a short ease-out transform on the <img> — the frame
+ * stream is never re-requested at a different size. Input mapping goes
+ * through lib/browserZoom.framePointFromClient, which reads the
+ * element's visual rect, so clicks stay exact at every zoom/pan.
+ * No bot-action indicator is drawn: the frame payload carries only
+ * { jpeg_base64, width, height } — no cursor/action coordinates exist
+ * to draw from (see wsb-grokbot-findings.md).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -20,6 +30,8 @@ import {
   Monitor,
   MousePointerClick,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   browserViewUrl,
@@ -27,7 +39,17 @@ import {
   postBrowserViewInput,
   type BrowserBotStatus,
 } from "../lib/api";
+import {
+  clampZoomPercent,
+  displayedFrameSize,
+  framePointFromClient,
+  stepZoomPercent,
+  ZOOM_FIT_PERCENT,
+  ZOOM_MAX_PERCENT,
+  ZOOM_MIN_PERCENT,
+} from "../lib/browserZoom";
 import { useLanguage } from "../lib/language";
+import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
 
 interface Frame {
   src: string;
@@ -76,30 +98,134 @@ const MOUSE_BUTTONS = ["left", "middle", "right"] as const;
 
 export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }: BrowserViewPanelProps) {
   const { t } = useLanguage();
+  const reducedMotion = usePrefersReducedMotion();
   const [frame, setFrame] = useState<Frame | null>(null);
   const [streamError, setStreamError] = useState(false);
   const [botStatus, setBotStatus] = useState<BrowserBotStatus | null>(null);
   const [heldByMe, setHeldByMe] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
+  /** View zoom in percent; 100% == fit-to-panel (see lib/browserZoom). */
+  const [zoom, setZoom] = useState(ZOOM_FIT_PERCENT);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
 
   const heldRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const imgRef = useRef<HTMLImageElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<Frame | null>(null);
   const lastMoveSentRef = useRef(0);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const prevZoomRef = useRef(zoom);
+  /** Scroll fractions captured just before a zoom change, restored
+   *  proportionally once the new layout exists (keeps the same part of
+   *  the page in view instead of jumping to a corner). */
+  const pendingScrollRef = useRef<{ fx: number; fy: number } | null>(null);
+  /** Active drag-pan gesture (only while NOT holding control). */
+  const panRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
 
   const setHeld = useCallback((next: boolean) => {
     heldRef.current = next;
     setHeldByMe(next);
   }, []);
 
+  /* ---- Zoom (view-only: the frame stream is never re-requested) ----- */
+  const changeZoom = useCallback((next: number) => {
+    const clamped = clampZoomPercent(next);
+    if (clamped === zoomRef.current) return;
+    // Remember which part of the page is in view, as fractions of the
+    // scrollable range, so the zoom keeps the user's place.
+    const el = viewportRef.current;
+    if (el) {
+      const maxX = el.scrollWidth - el.clientWidth;
+      const maxY = el.scrollHeight - el.clientHeight;
+      pendingScrollRef.current = {
+        fx: maxX > 0 ? el.scrollLeft / maxX : 0.5,
+        fy: maxY > 0 ? el.scrollTop / maxY : 0.5,
+      };
+    }
+    setZoom(clamped);
+  }, []);
+
+  const zoomIn = useCallback(
+    () => changeZoom(stepZoomPercent(zoomRef.current, 1)),
+    [changeZoom],
+  );
+  const zoomOut = useCallback(
+    () => changeZoom(stepZoomPercent(zoomRef.current, -1)),
+    [changeZoom],
+  );
+  const zoomFit = useCallback(
+    () => changeZoom(ZOOM_FIT_PERCENT),
+    [changeZoom],
+  );
+
+  /* Track the viewport size so the fit size can be computed. The
+   * viewport's padding (p-3 / p-6 by mode) is subtracted: the fit is
+   * against the content box the stage actually gets. */
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const update = () => {
+      const pad = (mode === "takeover" ? 24 : 12) * 2;
+      setViewportSize({
+        width: Math.max(0, el.clientWidth - pad),
+        height: Math.max(0, el.clientHeight - pad),
+      });
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode]);
+
+  /* After a zoom change: restore the scroll fractions against the new
+   * layout, and animate the frame from the old visual size to the new
+   * one with a short ease-out transform. The transform is visual only —
+   * framePointFromClient reads the visual rect, so input mapping stays
+   * exact even mid-animation. NO bounce/spring (owner rule); under
+   * reduced motion the change is instant. */
+  useEffect(() => {
+    const prev = prevZoomRef.current;
+    prevZoomRef.current = zoom;
+    const el = viewportRef.current;
+    if (el && pendingScrollRef.current) {
+      const { fx, fy } = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      requestAnimationFrame(() => {
+        el.scrollLeft = fx * Math.max(0, el.scrollWidth - el.clientWidth);
+        el.scrollTop = fy * Math.max(0, el.scrollHeight - el.clientHeight);
+      });
+    }
+    const img = imgRef.current;
+    if (!img || reducedMotion || prev === zoom) return;
+    const ratio = prev / zoom;
+    if (!Number.isFinite(ratio) || ratio <= 0 || ratio === 1) return;
+    img.style.transition = "none";
+    img.style.transform = `scale(${ratio})`;
+    const raf = requestAnimationFrame(() => {
+      img.style.transition = "transform 180ms cubic-bezier(0.2, 0, 0, 1)";
+      img.style.transform = "scale(1)";
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [zoom, reducedMotion]);
+
   /* ---- Live frame stream ------------------------------------------- */
   useEffect(() => {
     setFrame(null);
     setStreamError(false);
+    setZoom(ZOOM_FIT_PERCENT);
+    prevZoomRef.current = ZOOM_FIT_PERCENT;
     const es = new EventSource(browserViewUrl(botId));
     const onFrame = (ev: MessageEvent) => {
       try {
@@ -208,26 +334,19 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
   /* ---- Input forwarding (only while this panel holds control) ------- */
   /**
    * Map a pointer position over the <img> to frame pixel coordinates.
-   * The image is rendered with object-contain, so the visible picture is
-   * letterboxed inside the element box: scale by the fitted size and
-   * subtract the letterbox offset before scaling to frame pixels.
+   * The image box is sized to exactly the displayed frame size (same
+   * aspect, no letterboxing) at the current zoom, and
+   * `getBoundingClientRect()` reports the *visual* box — already
+   * accounting for the pan/scroll offset and the animated zoom
+   * transform — so the pure mapping in lib/browserZoom stays exact at
+   * every zoom level and pan offset (proven in browserZoom.test.ts).
    */
   const toFrameCoords = useCallback(
     (clientX: number, clientY: number): { x: number; y: number } | null => {
       const img = imgRef.current;
       const f = frameRef.current;
-      if (!img || !f || f.width <= 0 || f.height <= 0) return null;
-      const rect = img.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      const scale = Math.min(rect.width / f.width, rect.height / f.height);
-      const shownW = f.width * scale;
-      const shownH = f.height * scale;
-      const px = (clientX - rect.left - (rect.width - shownW) / 2) / scale;
-      const py = (clientY - rect.top - (rect.height - shownH) / 2) / scale;
-      return {
-        x: Math.max(0, Math.min(f.width - 1, Math.round(px))),
-        y: Math.max(0, Math.min(f.height - 1, Math.round(py))),
-      };
+      if (!img || !f) return null;
+      return framePointFromClient(clientX, clientY, img.getBoundingClientRect(), f);
     },
     [],
   );
@@ -281,11 +400,18 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     const el = rootRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      // The mini screen must not trap page scroll; the full drawer
-      // (and any held-control session) owns the wheel.
-      if (modeRef.current === "side" && !heldRef.current) return;
+      if (!heldRef.current) {
+        // Zoomed past fit and not driving: let the wheel pan the
+        // zoomed view natively (the viewport has overflow + overscroll
+        // containment) instead of forwarding or trapping it.
+        if (zoomRef.current > ZOOM_FIT_PERCENT) return;
+        // The mini screen must not trap page scroll; the full drawer
+        // (and any held-control session) owns the wheel.
+        if (modeRef.current === "side") return;
+        e.preventDefault();
+        return;
+      }
       e.preventDefault();
-      if (!heldRef.current) return;
       const pos = toFrameCoords(e.clientX, e.clientY);
       if (pos) sendMouse("wheel", pos, { deltaX: e.deltaX, deltaY: e.deltaY });
     };
@@ -293,7 +419,63 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     return () => el.removeEventListener("wheel", onWheel);
   }, [sendMouse, toFrameCoords]);
 
+  /* ---- Drag-pan (spectator only; while driving, drags are the page's) */
+  const onViewportPointerDown = (e: React.PointerEvent) => {
+    if (heldRef.current || zoomRef.current <= ZOOM_FIT_PERCENT || e.button !== 0) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    panRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: el.scrollLeft,
+      scrollTop: el.scrollTop,
+    };
+    el.setPointerCapture?.(e.pointerId);
+  };
+
+  const onViewportPointerMove = (e: React.PointerEvent) => {
+    const pan = panRef.current;
+    const el = viewportRef.current;
+    if (!pan || !el || pan.pointerId !== e.pointerId) return;
+    el.scrollLeft = pan.scrollLeft - (e.clientX - pan.startX);
+    el.scrollTop = pan.scrollTop - (e.clientY - pan.startY);
+  };
+
+  const endViewportPan = (e: React.PointerEvent) => {
+    if (panRef.current?.pointerId === e.pointerId) panRef.current = null;
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // Zoom shortcuts win over page forwarding: Ctrl/Cmd + +/-/0 always;
+    // plain +/- only while spectating (while driving, plain keys are
+    // text for the bot's page and must reach it untouched).
+    const withModifier = e.ctrlKey || e.metaKey;
+    if (withModifier && (e.key === "+" || e.key === "=")) {
+      e.preventDefault();
+      zoomIn();
+      return;
+    }
+    if (withModifier && (e.key === "-" || e.key === "_")) {
+      e.preventDefault();
+      zoomOut();
+      return;
+    }
+    if (withModifier && e.key === "0") {
+      e.preventDefault();
+      zoomFit();
+      return;
+    }
+    if (!heldRef.current && (e.key === "+" || e.key === "=")) {
+      e.preventDefault();
+      zoomIn();
+      return;
+    }
+    if (!heldRef.current && (e.key === "-" || e.key === "_")) {
+      e.preventDefault();
+      zoomOut();
+      return;
+    }
     if (!heldRef.current) return;
     // Leave OS/app shortcuts (Ctrl/Cmd combos) to the shell.
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -328,6 +510,10 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
         : botStatus?.tier === "cold"
           ? t("browserView.tierCold")
           : (botStatus?.tier ?? "—");
+  /** On-screen size of the frame at the current zoom (100% = fit). */
+  const displaySize =
+    frame && viewportSize ? displayedFrameSize(frame, viewportSize, zoom) : null;
+  const pannable = zoom > ZOOM_FIT_PERCENT && !heldByMe;
 
   return (
     <aside
@@ -419,28 +605,46 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
         </div>
       )}
 
-      {/* Screen */}
+      {/* Screen: a scrollable viewport (pan when zoomed past fit) with
+          the frame on a stage sized to exactly the displayed frame
+          size — margin:auto centres it when smaller than the viewport
+          and lets it scroll when larger. Zoom is layout + a visual
+          transform transition only; the SSE frame stream is untouched. */}
       <div
-        className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black ${
+        ref={viewportRef}
+        onPointerDown={onViewportPointerDown}
+        onPointerMove={onViewportPointerMove}
+        onPointerUp={endViewportPan}
+        onPointerCancel={endViewportPan}
+        className={`flex min-h-0 flex-1 overflow-auto overscroll-contain bg-black ${
           mode === "takeover" ? "p-6" : "p-3"
-        }`}
+        } ${pannable ? "cursor-grab active:cursor-grabbing" : ""}`}
       >
         {frame ? (
-          <img
-            ref={imgRef}
-            src={frame.src}
-            alt={t("browserView.title")}
-            draggable={false}
-            onMouseDown={onMouseDown}
-            onMouseUp={onMouseUp}
-            onMouseMove={onMouseMove}
-            onContextMenu={(e) => e.preventDefault()}
-            className={`max-h-full max-w-full select-none object-contain ${
-              heldByMe ? "cursor-pointer" : "cursor-default"
-            }`}
-          />
+          <div
+            className="m-auto shrink-0"
+            style={
+              displaySize
+                ? { width: displaySize.width, height: displaySize.height }
+                : undefined
+            }
+          >
+            <img
+              ref={imgRef}
+              src={frame.src}
+              alt={t("browserView.title")}
+              draggable={false}
+              onMouseDown={onMouseDown}
+              onMouseUp={onMouseUp}
+              onMouseMove={onMouseMove}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`block h-full w-full select-none object-contain ${
+                heldByMe ? "cursor-pointer" : "cursor-default"
+              }`}
+            />
+          </div>
         ) : (
-          <div className="flex flex-col items-center gap-2 text-center">
+          <div className="m-auto flex flex-col items-center gap-2 text-center">
             {streamError ? (
               <AlertTriangle size={20} className="text-[var(--muted)]" aria-hidden="true" />
             ) : (
@@ -452,6 +656,60 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
           </div>
         )}
       </div>
+
+      {/* Zoom controls: Fit (=100%, the default) / steppers / level.
+          Clicking the level resets to 100%. Shortcuts: Ctrl/Cmd +/-/0,
+          plain +/- while spectating. */}
+      {frame && (
+        <div
+          className="flex items-center justify-center gap-1 px-4 py-2"
+          role="group"
+          aria-label={t("browserView.zoomLabel")}
+        >
+          <button
+            type="button"
+            onClick={zoomFit}
+            aria-pressed={zoom === ZOOM_FIT_PERCENT}
+            className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] ${
+              zoom === ZOOM_FIT_PERCENT
+                ? "bg-[var(--surface-2)] text-[var(--text)]"
+                : "text-[var(--muted)]"
+            }`}
+          >
+            {t("browserView.zoomFit")}
+          </button>
+          <button
+            type="button"
+            onClick={zoomOut}
+            disabled={zoom <= ZOOM_MIN_PERCENT}
+            aria-label={t("browserView.zoomOut")}
+            title={t("browserView.zoomOut")}
+            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ZoomOut className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={zoomFit}
+            disabled={zoom === ZOOM_FIT_PERCENT}
+            aria-label={t("browserView.zoomReset")}
+            title={t("browserView.zoomReset")}
+            className="min-w-14 rounded-lg px-2 py-1.5 text-center text-xs font-medium tabular-nums text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:cursor-default disabled:opacity-60"
+          >
+            {zoom}%
+          </button>
+          <button
+            type="button"
+            onClick={zoomIn}
+            disabled={zoom >= ZOOM_MAX_PERCENT}
+            aria-label={t("browserView.zoomIn")}
+            title={t("browserView.zoomIn")}
+            className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ZoomIn className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Controls: the side preview only offers the jump to takeover
           (watching must not fight the bot); driving lives full-screen. */}
