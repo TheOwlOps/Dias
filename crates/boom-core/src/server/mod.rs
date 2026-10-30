@@ -568,6 +568,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/providers", get(providers::list_providers))
         .route("/api/providers/config", post(providers::save_config))
         .route("/api/providers/test", post(providers::test_connection))
+        .route("/api/providers/test-config", post(providers::test_config))
         .route("/api/providers/{provider}/models", get(providers::discover_provider_models))
         .route("/api/usage/summary", get(routes::usage::get_summary))
         .route("/api/usage/plan", get(routes::usage::get_plan))

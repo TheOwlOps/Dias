@@ -413,40 +413,98 @@ impl ProviderRegistry for FileProviderRegistry {
                     ))
                 }
             };
-            let api_key = stored.api_key.trim().to_string();
-            if defn.needs_key && api_key.is_empty() {
-                return Ok((false, "API key is required but not set".to_string()));
+            probe_resolved(&id, &defn, &stored).await
+        })
+    }
+
+    fn test_candidate(
+        &self,
+        cfg: ProviderConfig,
+    ) -> BoxFuture<'_, Result<(bool, String), String>> {
+        Box::pin(async move {
+            let id = cfg.provider_id.clone();
+            let defn = provider_defs()
+                .into_iter()
+                .find(|d| d.id == id)
+                .ok_or_else(|| format!("unknown provider: {id}"))?;
+            // OAuth providers keep their credential in the auth store,
+            // not in providers.json — probe them exactly like
+            // test_connection does (form values do not apply).
+            if matches!(
+                id.as_str(),
+                "antigravity" | "claude-oauth" | "codex-oauth" | "gemini-oauth"
+            ) {
+                return Ok(probe_oauth(&id).await);
             }
-            let base = stored.base_url.trim();
-            let base = if base.is_empty() {
-                defn.default_base_url.clone()
-            } else {
-                base.to_string()
+            // Resolve the candidate against the stored config with the
+            // same "empty means keep existing" sentinels save_config
+            // uses (the form never echoes the saved key back, so an
+            // untouched key field means "the stored key"). NOTHING is
+            // persisted here: no insert, no activation, no file write.
+            let stored = self.get_stored(&id);
+            let pick = |candidate: &str, stored_value: Option<&str>| -> String {
+                let c = candidate.trim();
+                if c.is_empty() {
+                    stored_value.unwrap_or("").to_string()
+                } else {
+                    c.to_string()
+                }
             };
-            let base = base.trim_end_matches('/').to_string();
-            let model = if stored.model.trim().is_empty() {
-                defn.models.first().cloned().unwrap_or_default()
-            } else {
-                stored.model.trim().to_string()
+            let resolved = StoredConfig {
+                api_key: pick(&cfg.api_key, stored.as_ref().map(|c| c.api_key.as_str())),
+                model: pick(&cfg.model, stored.as_ref().map(|c| c.model.as_str())),
+                base_url: pick(
+                    cfg.base_url.as_deref().unwrap_or(""),
+                    stored.as_ref().map(|c| c.base_url.as_str()),
+                ),
+                effort: stored.as_ref().and_then(|c| c.effort.clone()),
             };
-            let client = reqwest::Client::builder()
-                .timeout(TEST_TIMEOUT)
-                .build()
-                .map_err(|e| format!("failed to build HTTP client: {e}"))?;
-            // Probe kind per provider, mirroring Python's PROVIDER_DEFS
-            // "probe" field: anthropic → messages ping, google → Gemini
-            // models list, everything else → OpenAI-compatible /models.
-            Ok(match id.as_str() {
-                "anthropic" => probe_anthropic(&client, &base, &api_key, &model).await,
-                "google" => probe_gemini(&client, &base, &api_key).await,
-                _ => probe_openai_models(&client, &base, &api_key).await,
-            })
+            probe_resolved(&id, &defn, &resolved).await
         })
     }
 
     fn ollama_status(&self) -> BoxFuture<'_, OllamaStatus> {
         Box::pin(async move { probe_ollama().await })
     }
+}
+
+/// Probe one fully-resolved config — the shared tail of
+/// `test_connection` (stored config) and `test_candidate` (form
+/// values). Pure with respect to storage: reads nothing, writes
+/// nothing, never touches the active provider.
+async fn probe_resolved(
+    id: &str,
+    defn: &ProviderMeta,
+    cfg: &StoredConfig,
+) -> Result<(bool, String), String> {
+    let api_key = cfg.api_key.trim().to_string();
+    if defn.needs_key && api_key.is_empty() {
+        return Ok((false, "API key is required but not set".to_string()));
+    }
+    let base = cfg.base_url.trim();
+    let base = if base.is_empty() {
+        defn.default_base_url.clone()
+    } else {
+        base.to_string()
+    };
+    let base = base.trim_end_matches('/').to_string();
+    let model = if cfg.model.trim().is_empty() {
+        defn.models.first().cloned().unwrap_or_default()
+    } else {
+        cfg.model.trim().to_string()
+    };
+    let client = reqwest::Client::builder()
+        .timeout(TEST_TIMEOUT)
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))?;
+    // Probe kind per provider, mirroring Python's PROVIDER_DEFS
+    // "probe" field: anthropic → messages ping, google → Gemini
+    // models list, everything else → OpenAI-compatible /models.
+    Ok(match id {
+        "anthropic" => probe_anthropic(&client, &base, &api_key, &model).await,
+        "google" => probe_gemini(&client, &base, &api_key).await,
+        _ => probe_openai_models(&client, &base, &api_key).await,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -756,6 +814,164 @@ mod tests {
         let (ok, msg) = reg.test_connection("openai").await.unwrap();
         assert!(!ok);
         assert_eq!(msg, "API key is required but not set");
+    }
+
+    // -- test_candidate: the dry-run probe behind POST /api/providers/test-config
+
+    fn providers_json_bytes(dir: &tempfile::TempDir) -> Vec<u8> {
+        fs::read(dir.path().join("providers.json")).expect("providers.json exists")
+    }
+
+    #[tokio::test]
+    async fn test_candidate_probes_form_values_and_never_persists() {
+        let closed = closed_port_url().await;
+        let (dir, reg) = test_registry();
+        // Stored openai config points at a dead port with the stored key;
+        // a second save makes anthropic the active provider.
+        save_openai(&reg, Some(&closed));
+        reg.save_config(ProviderConfig {
+            provider_id: "anthropic".to_string(),
+            api_key: "sk-ant-test".to_string(),
+            model: "claude-haiku-4-5".to_string(),
+            base_url: None,
+            effort: None,
+        })
+        .expect("save anthropic");
+        assert_eq!(reg.active_provider().as_deref(), Some("anthropic"));
+        let before = providers_json_bytes(&dir);
+
+        // The candidate carries its OWN key + base URL (the mock) — the
+        // probe must use those, not the stored dead-port config.
+        let (mock_base, handle) = mock_server(200, r#"{"data":[]}"#).await;
+        let (ok, msg) = reg
+            .test_candidate(ProviderConfig {
+                provider_id: "openai".to_string(),
+                api_key: "sk-candidate-key".to_string(),
+                model: "gpt-4o".to_string(),
+                base_url: Some(mock_base),
+                effort: None,
+            })
+            .await
+            .unwrap();
+        assert!(ok, "msg: {msg}");
+        let req = handle.await.expect("server task");
+        assert!(
+            req.to_lowercase()
+                .contains("authorization: bearer sk-candidate-key"),
+            "probe must use the candidate key, request: {req}"
+        );
+        // Nothing persisted: file byte-identical, active unchanged,
+        // stored openai config unchanged.
+        assert_eq!(providers_json_bytes(&dir), before);
+        assert_eq!(reg.active_provider().as_deref(), Some("anthropic"));
+        let stored = reg.get_stored("openai").expect("stored openai");
+        assert_eq!(stored.api_key, "sk-test-key");
+        assert_eq!(stored.base_url, closed);
+    }
+
+    #[tokio::test]
+    async fn test_candidate_failed_probe_also_never_persists() {
+        // The demo-film scenario: a FAILED test must not flip `active`.
+        let (dir, reg) = test_registry();
+        save_openai(&reg, None);
+        reg.save_config(ProviderConfig {
+            provider_id: "anthropic".to_string(),
+            api_key: "sk-ant-test".to_string(),
+            model: "claude-haiku-4-5".to_string(),
+            base_url: None,
+            effort: None,
+        })
+        .expect("save anthropic");
+        let before = providers_json_bytes(&dir);
+
+        let (mock_base, _handle) = mock_server(401, r#"{"error":"bad key"}"#).await;
+        let (ok, msg) = reg
+            .test_candidate(ProviderConfig {
+                provider_id: "openai".to_string(),
+                api_key: "sk-bogus".to_string(),
+                model: "gpt-4o".to_string(),
+                base_url: Some(mock_base),
+                effort: None,
+            })
+            .await
+            .unwrap();
+        assert!(!ok);
+        assert!(msg.contains("authentication failed (HTTP 401)"), "msg: {msg}");
+        assert_eq!(providers_json_bytes(&dir), before);
+        assert_eq!(reg.active_provider().as_deref(), Some("anthropic"));
+    }
+
+    #[tokio::test]
+    async fn test_candidate_empty_fields_fall_back_to_stored() {
+        let (mock_base, handle) = mock_server(200, r#"{"data":[]}"#).await;
+        let (dir, reg) = test_registry();
+        save_openai(&reg, Some(&mock_base));
+        let before = providers_json_bytes(&dir);
+        // Untouched form: empty key, empty model, no base URL — the
+        // probe must run against the stored config (save's sentinels).
+        let (ok, msg) = reg
+            .test_candidate(ProviderConfig {
+                provider_id: "openai".to_string(),
+                api_key: String::new(),
+                model: String::new(),
+                base_url: None,
+                effort: None,
+            })
+            .await
+            .unwrap();
+        assert!(ok, "msg: {msg}");
+        let req = handle.await.expect("server task");
+        assert!(
+            req.to_lowercase().contains("authorization: bearer sk-test-key"),
+            "probe must fall back to the stored key, request: {req}"
+        );
+        assert_eq!(providers_json_bytes(&dir), before);
+    }
+
+    #[tokio::test]
+    async fn test_candidate_without_any_saved_config() {
+        // Testing a provider that was never saved must work (previously
+        // the UI had to save — and thereby activate — first).
+        let (mock_base, handle) = mock_server(200, r#"{"data":[]}"#).await;
+        let (dir, reg) = test_registry();
+        let (ok, msg) = reg
+            .test_candidate(ProviderConfig {
+                provider_id: "openai".to_string(),
+                api_key: "sk-fresh".to_string(),
+                model: "gpt-4o".to_string(),
+                base_url: Some(mock_base),
+                effort: None,
+            })
+            .await
+            .unwrap();
+        assert!(ok, "msg: {msg}");
+        let req = handle.await.expect("server task");
+        assert!(
+            req.to_lowercase().contains("authorization: bearer sk-fresh"),
+            "request: {req}"
+        );
+        assert!(reg.get_stored("openai").is_none());
+        assert_eq!(reg.active_provider(), None);
+        assert!(
+            !dir.path().join("providers.json").exists(),
+            "test_candidate must not create providers.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_candidate_rejects_unknown_provider() {
+        let (_dir, reg) = test_registry();
+        let err = reg
+            .test_candidate(ProviderConfig {
+                provider_id: "nope".to_string(),
+                api_key: String::new(),
+                model: String::new(),
+                base_url: None,
+                effort: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown provider"));
     }
 
     // -- mock HTTP server for probe tests --------------------------------

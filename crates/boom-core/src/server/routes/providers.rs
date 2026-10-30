@@ -1,5 +1,6 @@
 //! Provider routes: `GET /api/providers`, `POST /api/providers/config`,
-//! `POST /api/providers/test`, `GET /api/providers/ollama/status`.
+//! `POST /api/providers/test`, `POST /api/providers/test-config`,
+//! `GET /api/providers/ollama/status`.
 //!
 //! Responses never contain API keys (mirrors Python's contract).
 
@@ -154,6 +155,65 @@ pub async fn test_connection(
                 Err(ApiError::bad_request(e))
             } else {
                 state.api_log(format!("/api/providers/test error: {e}"));
+                Err(ApiError::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to test provider connection",
+                ))
+            }
+        }
+    }
+}
+
+/// `POST /api/providers/test-config` — body `{provider_id, api_key?,
+/// model?, base_url?}` → `{ok, message}`. Dry-run sibling of
+/// `POST /api/providers/test`: probes the CANDIDATE values from the
+/// request body (empty fields fall back to the stored config) and
+/// NEVER persists anything — the stored config and the active
+/// provider are untouched whether the probe passes or fails. Only the
+/// explicit `POST /api/providers/config` (Save) stores and activates.
+/// Field validation mirrors `save_config`.
+pub async fn test_config(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let provider_id = match body.get("provider_id").and_then(|v| v.as_str()) {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => return Err(ApiError::bad_request("provider_id is required")),
+    };
+    let api_key = match body.get("api_key") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err(ApiError::bad_request("api_key must be a string")),
+    };
+    let model = match body.get("model") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err(ApiError::bad_request("model must be a string")),
+    };
+    let base_url = match body.get("base_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err(ApiError::bad_request("base_url must be a string")),
+    };
+    // The candidate key is never logged.
+    state.api_log(format!("providers/test-config: {provider_id}"));
+    match state
+        .providers
+        .test_candidate(ProviderConfig {
+            provider_id,
+            api_key,
+            model,
+            base_url,
+            effort: None,
+        })
+        .await
+    {
+        Ok((ok, message)) => Ok(Json(json!({ "ok": ok, "message": message }))),
+        Err(e) => {
+            if e.starts_with("unknown provider:") {
+                Err(ApiError::bad_request(e))
+            } else {
+                state.api_log(format!("/api/providers/test-config error: {e}"));
                 Err(ApiError::new(
                     axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                     "failed to test provider connection",

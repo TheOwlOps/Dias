@@ -278,6 +278,21 @@ pub trait ProviderRegistry: Send + Sync {
     }
     /// Returns `(ok, message)`; `Err` → 500 `"failed to test provider connection"`.
     fn test_connection(&self, id: &str) -> BoxFuture<'_, Result<(bool, String), String>>;
+    /// Probe a CANDIDATE config (values currently in a form, not yet
+    /// saved) WITHOUT persisting anything: storage is never written and
+    /// the active provider never changes, whether the probe passes or
+    /// fails. Empty candidate fields fall back to the stored values
+    /// (the same "keep existing" sentinels as `save_config`), so a form
+    /// can test an untouched key field against the saved key.
+    /// Default: probe the stored config (registries with no candidate
+    /// support).
+    fn test_candidate(
+        &self,
+        cfg: ProviderConfig,
+    ) -> BoxFuture<'_, Result<(bool, String), String>> {
+        let id = cfg.provider_id.clone();
+        Box::pin(async move { self.test_connection(&id).await })
+    }
     /// Probes the local Ollama daemon; never fails — answers
     /// `{running: false, models: []}` when Ollama is down.
     fn ollama_status(&self) -> BoxFuture<'_, OllamaStatus>;
