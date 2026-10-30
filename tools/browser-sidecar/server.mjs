@@ -85,8 +85,11 @@
 // Fast lane (WS-A): `status` (read-only) and `view_start` for an
 // already-hot bot (screencast attach only) are answered OUTSIDE the
 // request queue when the running queue step cannot tear a page
-// down — see tryFastLane. Everything else, and every fast-lane
-// decline, takes the serialized queue exactly as before.
+// down — see tryFastLane. Takeover D2 adds `control_set` and
+// `help_set`: they only mutate their own per-bot maps, so a take
+// lands immediately instead of waiting behind an in-flight bot
+// call. Everything else, and every fast-lane decline, takes the
+// serialized queue exactly as before.
 //
 // v2 (live view + takeover) methods:
 //   view_start  {bot_id?}                 start a CDP screencast of the
@@ -3770,6 +3773,16 @@ const handlers = {
     assertNotHeld(botId);
     const b = await botPageForRead(botId);
     const snap = await takeSnapshot(botId, b.page);
+    // Takeover D2b: re-check the barrier immediately before
+    // returning. The snapshot may have been in flight for seconds
+    // (rehydration navigation, page evaluate) while the user took
+    // control — control_set lands on the fast lane now, so the hold
+    // can arrive mid-snapshot. A snapshot that started before the
+    // take must not deliver page content after it: drop the result
+    // and answer CONTROL_HELD, exactly as if the call had arrived
+    // after the take. (Snapshot is the bot's only perception;
+    // password-field values are already omitted as a second layer.)
+    assertNotHeld(botId);
     b.usedAt = Date.now();
     return snap;
   },
@@ -4230,9 +4243,10 @@ const handlers = {
 // Main loop: line-delimited JSON-RPC on stdin/stdout. Everything —
 // requests, the idle sweep, debounced state saves — is serialized on
 // one promise queue: pool state is never mutated concurrently. The
-// single exception is the fast lane above (status reads, and
-// screencast attach for an already-hot bot), which only touches
-// per-entry view state under the guards documented in tryFastLane.
+// single exception is the fast lane above (status reads, screencast
+// attach for an already-hot bot, and the map-only control_set /
+// help_set mutations), which only touches per-entry view state and
+// the hold/help maps under the guards documented in tryFastLane.
 // ---------------------------------------------------------------------------
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
@@ -4314,9 +4328,11 @@ function fastLaneClear() {
   return activeQueueLabel === null || FAST_LANE_SAFE_LABELS.has(activeQueueLabel);
 }
 
-// Fast lane for the two calls on the user's wait path:
+// Fast lane for the calls on the user's wait path:
 //   * status — read-only (page titles + disk scans); safe to run
 //     concurrently with any queued step.
+//   * control_set / help_set — map-only mutations (see the D2 note
+//     in the body); a take must land the moment the user asks.
 //   * view_start for a bot that is ALREADY hot (live entry, page
 //     open): only attaches a CDP screencast — the exact work that
 //     used to wait behind in-flight bot navigations (measured
@@ -4328,8 +4344,41 @@ function fastLaneClear() {
 // Returns true when the request was answered here.
 async function tryFastLane(req, sendRaw) {
   const method = req.method;
-  if (method !== "view_start" && method !== "status") return false;
   const startedAt = TIMING ? performance.now() : 0;
+  // Takeover D2: control_set / help_set are fast-lane too. A take
+  // that had to wait in the serialized queue behind a long
+  // in-flight bot call (a 60 s navigation) was a take that landed
+  // far too late — the user asked for the wheel NOW. These two
+  // handlers only touch their own per-bot maps (controlHeld /
+  // helpRequests, plus the perception-generation counters), and
+  // their bodies contain no awaits, so invoking one here mutates
+  // that state atomically (JS run-to-completion) before any queued
+  // step can interleave. An action already executing still
+  // completes (physical limit); the barrier applies from the
+  // moment the flag lands, so the NEXT action sees it. Errors from
+  // these handlers are deterministic validation failures — final
+  // answers, sent here in the queued path's exact shape.
+  if (method === "control_set" || method === "help_set") {
+    try {
+      const result = await withDeadline(
+        handlers[method](req.params || {}),
+        CALL_TIMEOUT_MS,
+        `method "${method}"`,
+        "CALL_TIMEOUT"
+      );
+      sendRaw({ jsonrpc: "2.0", id: req.id, result });
+      if (TIMING) tlog("rpc.fastlane", startedAt, `method=${method}`);
+    } catch (e) {
+      const err =
+        e instanceof RpcError
+          ? { code: e.rpcCode, message: e.message, data: { code: e.dataCode } }
+          : { code: -32000, message: String(e).slice(0, 400), data: { code: "INTERNAL" } };
+      sendRaw({ jsonrpc: "2.0", id: req.id, error: err });
+      if (TIMING) tlog("rpc.fastlane_error", startedAt, `method=${method}`);
+    }
+    return true;
+  }
+  if (method !== "view_start" && method !== "status") return false;
   try {
     if (method === "status") {
       // Pool-wide payload: a lifecycle step queued for ANY bot
@@ -4396,10 +4445,17 @@ function handleLine(line) {
   const id = req.id;
   const method = req.method;
   const enqueuedAt = TIMING ? performance.now() : 0;
-  // Fast lane (view_start on a hot bot, status): answered outside
-  // the queue when safe — see tryFastLane. A decline falls through
-  // to the normal queued path below, unchanged.
-  if (id !== undefined && (method === "view_start" || method === "status")) {
+  // Fast lane (view_start on a hot bot, status, control_set,
+  // help_set): answered outside the queue when safe — see
+  // tryFastLane. A decline falls through to the normal queued path
+  // below, unchanged.
+  if (
+    id !== undefined &&
+    (method === "view_start" ||
+      method === "status" ||
+      method === "control_set" ||
+      method === "help_set")
+  ) {
     void tryFastLane(req, send).then((handled) => {
       if (!handled) enqueueQueuedRequest(req, enqueuedAt);
     });
