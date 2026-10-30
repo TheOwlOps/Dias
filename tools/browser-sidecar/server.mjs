@@ -553,6 +553,25 @@ async function startAuthRelay(proxyUrl) {
 // ---------------------------------------------------------------------------
 let proxyOptPromise = null;
 let sharedRelay = null;
+// Loopback destinations must NEVER go through the egress proxy: the
+// proxy cannot reach the user's own loopback services and answers
+// with an empty response (net::ERR_EMPTY_RESPONSE), which silently
+// breaks the bot-instructed loopback navigation boom-core allows.
+// Bypassing the proxy for loopback literals does not widen the SSRF
+// surface — the CDP guard still classifies every request; LAN,
+// link-local and metadata addresses are NOT bypassed. NEVER add
+// "<-loopback>" here: in Chromium's bypass grammar that token REMOVES
+// the loopback bypass and forces loopback through the proxy (the
+// exact failure this list exists to prevent).
+function loopbackProxyBypass() {
+  const parts = ["127.0.0.1", "localhost", "::1"];
+  const noProxy = process.env.NO_PROXY || process.env.no_proxy || "";
+  for (const p of noProxy.split(",")) {
+    const t = p.trim();
+    if (t && !parts.includes(t)) parts.push(t);
+  }
+  return parts.join(",");
+}
 function getProxyOption() {
   if (!proxyOptPromise) {
     proxyOptPromise = (async () => {
@@ -567,7 +586,7 @@ function getProxyOption() {
       if (boomEgress) {
         try {
           const u = new URL(boomEgress);
-          return { server: `${u.protocol}//${u.host}` };
+          return { server: `${u.protocol}//${u.host}`, bypass: loopbackProxyBypass() };
         } catch {
           // fall through to the env path below
         }
@@ -588,9 +607,9 @@ function getProxyOption() {
       if (u.username || u.password) {
         const relay = await startAuthRelay(raw);
         sharedRelay = relay;
-        return { server: `http://127.0.0.1:${relay.port}` };
+        return { server: `http://127.0.0.1:${relay.port}`, bypass: loopbackProxyBypass() };
       }
-      return { server: `${u.protocol}//${u.host}` };
+      return { server: `${u.protocol}//${u.host}`, bypass: loopbackProxyBypass() };
     })();
   }
   return proxyOptPromise;
@@ -1184,7 +1203,7 @@ async function launchBotContext(botId) {
     // The egress-proxy case: the auth relay (or the plain proxy)
     // serves the context; cert acceptance rides ignoreHTTPSErrors
     // above, as it did for pool contexts.
-    opts.proxy = { server: proxyOpt.server };
+    opts.proxy = { server: proxyOpt.server, bypass: proxyOpt.bypass };
   }
   let context;
   const launchStartedAt = TIMING ? performance.now() : 0;
