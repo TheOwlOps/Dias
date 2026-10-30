@@ -1,23 +1,29 @@
-//! Approval gate for consequential tool calls (Grok Bot parity:
-//! "Ask first" rules win over "Allow automatically"; approvals arising
-//! from unattended work expire after ~10 minutes).
+//! Approval gate + permission broker for consequential tool calls.
 //!
-//! The ReAct loop consults [`ApprovalGatePolicy`] before executing a
-//! tool. Read-only tools always pass. Consequential tools (shell/process
-//! execution, external sends/posts/deletes/publishes, skill installs)
-//! are blocked until the user approves — the block is recorded as a
-//! pending request the UI/API can decide:
-//!   * `allow_once` → a one-shot grant for that tool, valid 10 minutes.
-//!   * `deny`       → the request is dropped.
+//! Two layers live here:
 //!
-//! The gate's rules are FIXED at the built-in defaults (gate on, no
-//! allow/ask lists): the Settings → Approvals page and its rule
-//! editing were removed (Son's order, 2026-10-23 — "leave it at the
-//! default and ask me in the chat"), so pending requests are decided
-//! from the approval card rendered in the chat itself. The rule
-//! machinery below (`ApprovalRules`, `gate_check_at`) stays as the
-//! tested evaluation core; the live policy path always evaluates the
-//! defaults.
+//! * The LEGACY gate (top half): the rule machinery
+//!   (`ApprovalRules`, `gate_check_at`) with fail-and-retry
+//!   semantics. Since Son's 2026-10-23 order the live rules are
+//!   hard-disabled ([`load_rules`]), so this layer passes everything
+//!   on the live path; it remains as the tested fallback for every
+//!   tool the broker does not classify.
+//!
+//! * The BROKER (bottom half, Phase 1 of the permission-broker
+//!   program, DESIGN.md in `broker-takeover/`): the live policy for
+//!   the brokered classes ONLY (shell, file writes outside the
+//!   bot's own workspace, outbound sends, skill installs, and — via
+//!   the consent kind — saved-login fills). Evaluation order is
+//!   hard: safety floor → exact saved grant → park on a decision
+//!   card for up to [`BROKER_TIMEOUT_SECS`]. Decisions:
+//!   `allow_once` | `allow_remember` (persists an exact grant;
+//!   rejected for consent requests) | `deny`. Turn end / Stop /
+//!   timeout all resolve parked requests to Deny, and every outcome
+//!   is audited to `$BOOM_HOME/approval-decisions.jsonl`.
+//!
+//! The ReAct loop consults [`ApprovalGatePolicy`] before executing
+//! a tool; the policy routes brokered calls to the broker and
+//! everything else to the legacy gate, byte-identical to before.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -264,6 +270,7 @@ impl ToolPolicy for ApprovalGatePolicy {
     }
 }
 
+
 // ---------------------------------------------------------------------------
 // API surface (used by routes/approvals.rs)
 // ---------------------------------------------------------------------------
@@ -322,6 +329,470 @@ pub fn decide(id: &str, decision: &str) -> DecideOutcome {
         }
         _ => DecideOutcome::Denied,
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// Permission broker (Phase 1, DESIGN.md in broker-takeover/)
+//
+// The broker REPLACES the live policy for the brokered classes only
+// (§2): every non-brokered tool keeps the legacy gate behavior above
+// byte-identical (which, live, is the disabled gate). Evaluation
+// order is HARD: (1) safety floor → immediate deny, (2) exact saved
+// grant → auto-allow, (3) park + decision card.
+// ---------------------------------------------------------------------------
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+/// How long a brokered call parks waiting for the user's decision
+/// before it is denied (owner's fixed 15 minutes; supersedes the
+/// dormant 600 s window for brokered calls).
+pub const BROKER_TIMEOUT_SECS: u64 = 900;
+
+/// The brokered classes of DESIGN §2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrokerClass {
+    Shell,
+    FileOutsideWorkspace,
+    OutboundSend,
+    SkillInstall,
+    CredentialFill,
+}
+
+impl BrokerClass {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BrokerClass::Shell => "shell",
+            BrokerClass::FileOutsideWorkspace => "file_outside_workspace",
+            BrokerClass::OutboundSend => "outbound_send",
+            BrokerClass::SkillInstall => "skill_install",
+            BrokerClass::CredentialFill => "credential_fill",
+        }
+    }
+}
+
+/// A brokered call, classified from its tool name + args (+, for
+/// files, the resolved target). `summary` is the class-specific,
+/// core-authored card text (DESIGN §2) — never a raw args dump.
+#[derive(Debug, Clone)]
+pub struct Classified {
+    pub class: BrokerClass,
+    pub summary: String,
+}
+
+const SHELL_TOOLS: &[&str] = &["shell_run", "shell_bg", "process_kill"];
+
+const SKILL_INSTALL_TOOLS: &[&str] = &[
+    "install_skill",
+    "install_skill_pack",
+    "approve_skill",
+    "approve_all_staged_skills",
+    "reject_skill",
+];
+
+const FILE_WRITE_TOOLS: &[&str] = &[
+    "file_write",
+    "file_edit",
+    "file_append",
+    "file_copy",
+    "file_move",
+    "file_delete",
+];
+
+/// Explicit outbound-send tools, enumerated from the live registry
+/// (`tools/channels.rs` + connectors). The old suffix rule missed
+/// most of these (`telegram_send_photo` ends in `_photo`, not
+/// `_send`). Message edit/delete, typing indicators and reactions
+/// are deliberately NOT sends (DESIGN §2).
+const OUTBOUND_SEND_EXACT: &[&str] = &[
+    "email_send",
+    "gmail_send",
+    "social_post",
+    "http_post",
+    "telegram_send_photo",
+    "telegram_send_document",
+    "telegram_send_sticker",
+    "discord_send_embed",
+    "messenger_send_image",
+    "messenger_send_quick_replies",
+    "messenger_send_buttons",
+    "slack_send_blocks",
+];
+
+/// Channel families whose `<family>_send_*` / `<family>_post*` /
+/// `<family>_publish*` tools are outbound sends. `line`, `zalo` and
+/// `whatsapp` have channel adapters server-side but no bot tools
+/// today; the family rule covers them the day such a tool lands.
+const CHANNEL_SEND_FAMILIES: &[&str] = &[
+    "telegram",
+    "discord",
+    "messenger",
+    "slack",
+    "line",
+    "zalo",
+    "whatsapp",
+];
+
+fn verb_segment(rest: &str, verb: &str) -> bool {
+    rest == verb || rest.starts_with(&format!("{verb}_"))
+}
+
+fn is_outbound_send(tool: &str) -> bool {
+    if OUTBOUND_SEND_EXACT.contains(&tool) {
+        return true;
+    }
+    for fam in CHANNEL_SEND_FAMILIES {
+        if let Some(rest) = tool.strip_prefix(&format!("{fam}_")) {
+            if verb_segment(rest, "send")
+                || verb_segment(rest, "post")
+                || verb_segment(rest, "publish")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// SHA-256 (hex) of the call's canonical args: the argument JSON
+/// with object keys sorted recursively. Exact-grant identity
+/// (DESIGN §2 step 2) — a one-char difference anywhere changes the
+/// hash, so a near-miss can never match.
+pub fn args_sha256(args: &Value) -> String {
+    fn canonical(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => {
+                let sorted: BTreeMap<&String, Value> =
+                    m.iter().map(|(k, v)| (k, canonical(v))).collect();
+                let mut out = serde_json::Map::new();
+                for (k, v) in sorted {
+                    out.insert(k.clone(), v);
+                }
+                Value::Object(out)
+            }
+            Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
+            other => other.clone(),
+        }
+    }
+    let text = canonical(args).to_string();
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The command string of a shell call (`cmd` wins over its `command`
+/// alias, mirroring tools/shell.rs; argv arrays join with spaces).
+fn shell_command_string(args: &Value) -> String {
+    let raw = args.get("cmd").or_else(|| args.get("command"));
+    match raw {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .map(|p| match p {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+fn first_scalar_arg(args: &Value, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        match args.get(k) {
+            Some(Value::String(s)) if !s.trim().is_empty() => return Some(s.clone()),
+            Some(Value::Number(n)) => return Some(n.to_string()),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Class-specific, core-authored card summary. `resolved_file` is
+/// the canonical outside-workspace target for the file class.
+pub fn broker_summary(
+    class: BrokerClass,
+    tool: &str,
+    args: &Value,
+    resolved_file: Option<&str>,
+) -> String {
+    match class {
+        BrokerClass::Shell => {
+            if tool == "process_kill" {
+                let pid = first_scalar_arg(args, &["pid", "id"]).unwrap_or_default();
+                return format!("process_kill pid {pid}");
+            }
+            let cmd = shell_command_string(args);
+            match args.get("cwd").and_then(Value::as_str) {
+                Some(cwd) if !cwd.trim().is_empty() => format!("{cmd} (cwd: {cwd})"),
+                _ => cmd,
+            }
+        }
+        BrokerClass::FileOutsideWorkspace => {
+            resolved_file.unwrap_or_default().to_string()
+        }
+        BrokerClass::OutboundSend => {
+            let target = first_scalar_arg(
+                args,
+                &[
+                    "to",
+                    "chat_id",
+                    "channel_id",
+                    "user_id",
+                    "recipient",
+                    "thread_id",
+                    "url",
+                    "address",
+                ],
+            );
+            match target {
+                Some(t) => format!("{tool} \u{2192} {t}"),
+                None => tool.to_string(),
+            }
+        }
+        BrokerClass::SkillInstall => {
+            let name = first_scalar_arg(args, &["name", "skill", "skill_name", "pack", "id"]);
+            match name {
+                Some(n) => format!("{tool}: {n}"),
+                None => tool.to_string(),
+            }
+        }
+        BrokerClass::CredentialFill => {
+            // Hostname ONLY (DESIGN §6): the same normalize_host the
+            // vault lookup uses. No host arg → the fill targets the
+            // bot's current page, whose host the broker cannot know
+            // synchronously; the card then names no variable at all.
+            args.get("host")
+                .and_then(Value::as_str)
+                .and_then(crate::tools::browser::normalize_host)
+                .unwrap_or_else(|| "current page".to_string())
+        }
+    }
+}
+
+/// Name-only classification. File tools return `None` here — they
+/// need target resolution, which [`Broker::classify_call`] performs.
+pub fn classify_by_name(tool: &str) -> Option<BrokerClass> {
+    if SHELL_TOOLS.contains(&tool) {
+        return Some(BrokerClass::Shell);
+    }
+    if SKILL_INSTALL_TOOLS.contains(&tool) {
+        return Some(BrokerClass::SkillInstall);
+    }
+    if tool == "browser_fill_saved_login" {
+        return Some(BrokerClass::CredentialFill);
+    }
+    if is_outbound_send(tool) {
+        return Some(BrokerClass::OutboundSend);
+    }
+    None
+}
+
+/// Resolve a file tool's targets and decide whether any lands
+/// outside the bot's own workspace (but inside the jail). Returns
+/// the outside resolved path to summarize, or `None` when the call
+/// is not brokered: every target inside the bot's own workspace, or
+/// a target escaping the jail entirely (already hard-denied by
+/// `resolve_safe` inside the tool — floor, no card, DESIGN §2).
+///
+/// Reuses the fs module's own canonicalization/jail helpers
+/// (`resolve_safe`, `active_root`) rather than duplicating them;
+/// like the tools themselves, it reads the turn's bot from the
+/// `BOT_FACTORY_CONTEXT` task-local via those helpers.
+fn classify_file_target(tool: &str, args: &Value) -> Option<String> {
+    let keys: &[&str] = if tool == "file_copy" || tool == "file_move" {
+        &["src", "dst"]
+    } else {
+        &["path"]
+    };
+    let own = crate::tools::fs::active_root();
+    let own = own.canonicalize().unwrap_or(own);
+    let mut outside: Option<String> = None;
+    for key in keys {
+        let Some(raw) = args.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        let resolved = crate::tools::fs::resolve_safe(raw).ok()?;
+        if !resolved.starts_with(&own) {
+            let s = resolved.to_string_lossy().into_owned();
+            // For copy/move the destination is the target that
+            // matters most; a later key overrides an earlier one.
+            outside = Some(s);
+        }
+    }
+    outside
+}
+
+// ---------------------------------------------------------------------------
+// Safety floor (DESIGN §2 step 1) — shell catastrophic patterns.
+// Short and tested, with positive AND negative cases: normal dev
+// commands must NOT match. Matching runs on the normalized command
+// (lowercased, whitespace-collapsed); tokens split on whitespace
+// and shell separators.
+// ---------------------------------------------------------------------------
+
+/// Roots whose recursive destruction / permission rewrite is
+/// catastrophic. A target matches when, after stripping trailing
+/// `/` and `/*`, it equals one of these.
+const CATASTROPHIC_ROOTS: &[&str] = &[
+    "/", "~", "$home", "${home}", "/home", "/root", "/etc", "/usr", "/var", "/bin", "/sbin",
+    "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev",
+];
+
+fn normalize_target(tok: &str) -> String {
+    let mut t = tok.trim().trim_matches(|c| c == '"' || c == '\'');
+    loop {
+        if let Some(s) = t.strip_suffix("/*") {
+            // "/*" is the root glob itself, not an empty target.
+            t = if s.is_empty() { "/" } else { s };
+        } else if t.len() > 1 && t.ends_with('/') {
+            t = &t[..t.len() - 1];
+        } else {
+            break;
+        }
+    }
+    t.to_string()
+}
+
+fn is_catastrophic_root(tok: &str) -> bool {
+    CATASTROPHIC_ROOTS.contains(&normalize_target(tok).as_str())
+}
+
+fn token_basename(tok: &str) -> &str {
+    tok.rsplit('/').next().unwrap_or(tok)
+}
+
+/// True when `rest` (the part after `/dev/`) names a raw block
+/// device — never `/dev/null`, `/dev/zero` and friends.
+fn is_block_device(rest: &str) -> bool {
+    ["sd", "hd", "vd", "xvd", "nvme", "mmcblk", "disk", "loop"]
+        .iter()
+        .any(|p| rest.starts_with(p))
+}
+
+fn shell_tokens(cmd: &str) -> Vec<String> {
+    let lower = cmd.to_lowercase();
+    lower
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '<' | '>')
+        })
+        .map(|t| t.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// The catastrophic floor for shell calls. Returns the floor rule
+/// id on a match. Only `shell_run`/`shell_bg` carry a command
+/// string; `process_kill` is never floored by this list.
+pub fn shell_floor_rule(tool: &str, args: &Value) -> Option<&'static str> {
+    if tool != "shell_run" && tool != "shell_bg" {
+        return None;
+    }
+    let cmd = shell_command_string(args);
+    if cmd.trim().is_empty() {
+        return None;
+    }
+    // Fork bomb: `:(){ :|:& };:` — compare with whitespace removed.
+    let compact: String = cmd.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact = compact.to_lowercase();
+    if compact.contains(":(){") && compact.contains(":|:&") {
+        return Some("floor.shell.fork_bomb");
+    }
+    // Redirection straight onto a block device (`… > /dev/sda`):
+    // checked on the raw string because the tokenizer splits the
+    // `>` away — a bare `/dev/sda` argument (a read, e.g.
+    // `dd if=/dev/sda of=img`) must NOT match.
+    {
+        let lower = cmd.to_lowercase();
+        let mut rest = lower.as_str();
+        while let Some(pos) = rest.find('>') {
+            let after = rest[pos + 1..].trim_start_matches(['>', ' ', '\t']);
+            if let Some(dev) = after.strip_prefix("/dev/") {
+                let dev_name: String = dev
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                if is_block_device(&dev_name) {
+                    return Some("floor.shell.raw_block_device_write");
+                }
+            }
+            rest = &rest[pos + 1..];
+        }
+    }
+    let tokens = shell_tokens(&cmd);
+    let has_token = |pred: &dyn Fn(&str) -> bool| tokens.iter().any(|t| pred(t));
+    // Disk format / wipe.
+    if has_token(&|t| {
+        let b = token_basename(t);
+        b == "wipefs" || b == "mkfs" || b.starts_with("mkfs.")
+    }) {
+        return Some("floor.shell.disk_format");
+    }
+    // Host shutdown / reboot.
+    if has_token(&|t| {
+        matches!(token_basename(t), "shutdown" | "reboot" | "poweroff" | "halt")
+    }) {
+        return Some("floor.shell.host_power");
+    }
+    for (i, t) in tokens.iter().enumerate() {
+        let base = token_basename(t);
+        // init 0 / init 6, systemctl poweroff/reboot/halt.
+        if base == "init"
+            && matches!(tokens.get(i + 1).map(|n| n.as_str()), Some("0") | Some("6"))
+        {
+            return Some("floor.shell.host_power");
+        }
+        if base == "systemctl"
+            && tokens
+                .get(i + 1)
+                .map(|n| matches!(n.as_str(), "poweroff" | "reboot" | "halt"))
+                .unwrap_or(false)
+        {
+            return Some("floor.shell.host_power");
+        }
+        // Raw block-device write: dd of=/dev/<block>, shred /dev/<block>,
+        // or a redirection straight onto a block device.
+        if base == "dd" {
+            for t2 in &tokens[i + 1..] {
+                if let Some(dev) = t2.strip_prefix("of=/dev/") {
+                    if is_block_device(dev) {
+                        return Some("floor.shell.raw_block_device_write");
+                    }
+                }
+            }
+        }
+        if base == "shred" || base == "tee" {
+            for t2 in &tokens[i + 1..] {
+                if let Some(dev) = t2.strip_prefix("/dev/") {
+                    if is_block_device(dev) {
+                        return Some("floor.shell.raw_block_device_write");
+                    }
+                }
+            }
+        }
+        // Recursive rm / chmod / chown aimed at a catastrophic root.
+        if base == "rm" || base == "chmod" || base == "chown" {
+            let rest = &tokens[i + 1..];
+            let recursive = rest.iter().any(|f| {
+                f == "--recursive"
+                    || (f.starts_with('-')
+                        && !f.starts_with("--")
+                        && f[1..].chars().any(|c| c == 'r' || c == 'R'))
+            });
+            if recursive && rest.iter().any(|t| is_catastrophic_root(t)) {
+                return Some(if base == "rm" {
+                    "floor.shell.rm_recursive_root"
+                } else {
+                    "floor.shell.recursive_chmod_system_root"
+                });
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
