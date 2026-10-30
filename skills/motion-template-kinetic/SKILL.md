@@ -16,7 +16,8 @@ metadata:
 Copy-exact HyperFrames composition (1280x720, 10 s, 3 scenes):
 scene 1 hook line with per-word masked stagger reveal on dark;
 scene 2 hero word scale-and-settle on deep blue; scene 3 tagline
-+ CTA pill on light. Craft rules: `motion-design`.
++ CTA pill on deep green (one dark palette throughout — a light
+scene reads as a flashbang). Craft rules: `motion-design`.
 
 ## Placeholders — replace EVERY token before writing
 
@@ -40,7 +41,7 @@ body{font-family:Arial,Helvetica,sans-serif;background:#000;overflow:hidden}
 .scene{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:80px}
 .s1{background:#0b0b10}
 .s2{background:#101d42}
-.s3{background:#f5f5f5;color:#111}
+.s3{background:#0d2818}
 .topbar{width:72px;height:6px;border-radius:3px;background:#ffd166;margin-bottom:38px}
 .glow{position:absolute;width:760px;height:760px;border-radius:50%;background:radial-gradient(circle,rgba(255,209,102,.28),rgba(255,209,102,0) 65%);animation:pulse 3.4s ease-in-out both}
 @keyframes pulse{0%{opacity:.35;transform:scale(.85)}50%{opacity:.9;transform:scale(1.05)}100%{opacity:.5;transform:scale(.95)}}
@@ -52,7 +53,7 @@ body{font-family:Arial,Helvetica,sans-serif;background:#000;overflow:hidden}
 @keyframes settle{0%{opacity:0;transform:scale(1.5)}70%{opacity:1;transform:scale(.97)}100%{opacity:1;transform:scale(1)}}
 .sub{font-size:30px;color:#b9c4de;margin-top:26px;animation:fadeup .7s cubic-bezier(.16,1,.3,1) .9s both}
 .tag{font-size:46px;font-weight:700;animation:fadeup .7s cubic-bezier(.16,1,.3,1) .3s both}
-.cta{margin-top:34px;font-size:28px;font-weight:700;background:#111;color:#ffd166;padding:16px 34px;border-radius:999px;animation:fadeup .7s cubic-bezier(.34,1.56,.64,1) .9s both}
+.cta{margin-top:34px;font-size:28px;font-weight:700;background:#ffd166;color:#111;padding:16px 34px;border-radius:999px;animation:fadeup .7s cubic-bezier(.34,1.56,.64,1) .9s both}
 @keyframes fadeup{from{opacity:0;transform:translateY(34px)}to{opacity:1;transform:translateY(0)}}
 </style></head><body>
 <div id="root" data-composition-id="main" data-width="1280" data-height="720" data-duration="10">

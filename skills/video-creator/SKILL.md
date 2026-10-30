@@ -13,9 +13,9 @@ metadata:
 
 # Video Creator
 
-Make short, real MP4 videos (intros, title cards, designed clips)
-by driving local `ffmpeg` / HyperFrames. You do the whole setup:
-probe, scaffold, render, verify. Never claim a video
+Make short, real MP4 videos (intros, title cards, designed
+clips) with local `ffmpeg` / HyperFrames. You do the whole
+setup: probe, scaffold, render, verify. Never claim a video
 exists until `ffprobe` proves it.
 
 ## When to use
@@ -27,8 +27,8 @@ for editing footage the user shot, not for summarizing videos.
 
 - One project folder `video-projects/<slug>/` with `out/` inside;
   keep every asset and intermediate inside it.
-- On-screen text for ffmpeg goes in `.txt` files via `textfile=`
-  — never inline in drawtext (escaping breaks the command).
+- ffmpeg on-screen text goes in `.txt` files via `textfile=` —
+  never inline in drawtext (escaping breaks it).
 - If a step fails, read the error, fix the cause, re-run. Never
   retry the identical failing command.
 
@@ -65,12 +65,10 @@ scene, join with `xfade` (0.5 s), scenes ≥3 s each.
 
 For designed/animated video (kinetic type, showcases, cards),
 use HyperFrames (Apache-2.0, local, no API key) — NOT Remotion
-(paid licence at company scale). All craft
-(easing, timing, typography, pacing) and the full seek contract
-live in the `motion-design` skill — read it; do not improvise
-design. Start from a template skill (`motion-template-kinetic`,
-`motion-template-showcase`, `motion-template-card`) whenever one
-fits.
+(paid at scale). All craft (easing, timing, typography, pacing)
+and the full seek contract live in the `motion-design` skill —
+read it; never improvise design. Start from a template skill
+(`motion-template-*`) whenever one fits.
 
 Operational rules (non-negotiable):
 
@@ -101,7 +99,7 @@ ruthlessly; never spend a step re-reading a doc you already have.
 | 1 | `file_write` its payload, tokens replaced |
 | 1 | shell: `check` |
 | 1 | shell: `render` (timeout 1200, TMPDIR rule) |
-| 1 | shell: extract scene-boundary frames AND tile them into ONE contact-sheet PNG (single ffmpeg call) |
+| 1 | shell: extract scene-boundary frames tiled into ONE contact-sheet PNG (one ffmpeg call) |
 | 1 | ONE `analyze_image` of the sheet, scored against the `motion-design` critique checklist |
 | 1 | ONE consolidated fix pass: rewrite the payload once with ALL fixes |
 | 1 | shell: re-render |
@@ -130,11 +128,10 @@ ffprobe -v error -show_entries format=duration,size \
 ffmpeg -y -v error -ss <DUR/2> -i <file>.mp4 -frames:v 1 out/check.png
 ```
 
-Success = h264 stream at the chosen canvas (default 1280x720),
-duration within ~1 s of target, size >20 KB, check frame exists
-and shows the design.
+Success = h264 at the chosen canvas (default 1280x720), duration
+within ~1 s of target, size >20 KB, frame shows the design.
 
 ## Report
 
-Mp4 path, duration, resolution, size, one line on what it shows,
-plus what the critique pass found and fixed. Offer variants.
+Mp4 path, duration, resolution, size; one line on content; what
+the critique found and fixed. Offer variants.
