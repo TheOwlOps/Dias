@@ -1013,3 +1013,11 @@ async fn broker_payloads_never_carry_password_or_raw_args() {
     );
     assert!(!s.contains(secret));
 }
+
+#[test]
+fn broker_global_snapshot_carries_grants_field() {
+    // The shape the pre-change probe demanded (fail-before → pass).
+    let snap = snapshot();
+    assert!(snap.get("grants").is_some(), "snapshot: {snap}");
+    assert!(snap.get("broker_timeout_secs").is_some());
+}

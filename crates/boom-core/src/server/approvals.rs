@@ -376,8 +376,6 @@ impl ToolPolicy for ApprovalGatePolicy {
     }
 }
 
-
-
 // ---------------------------------------------------------------------------
 // API surface (used by routes/approvals.rs)
 // ---------------------------------------------------------------------------
@@ -400,13 +398,28 @@ pub fn snapshot() -> Value {
             })
         })
         .collect();
-    json!({
+    let mut out = json!({
         "enabled": rules.enabled,
         "allow_always": rules.allow_always,
         "ask_first": rules.ask_first,
         "pending": pending,
         "window_secs": APPROVAL_WINDOW_SECS,
-    })
+    });
+    // Broker additions (additive, DESIGN §4): broker pendings join
+    // the same `pending` list with their rich fields (bot_id,
+    // class, kind, summary — and NO args_digest: the legacy 160-char
+    // raw-args digest is not carried into broker payloads), plus
+    // the persisted exact-grant list.
+    let broker = global_broker().snapshot();
+    if let (Some(list), Some(extra)) = (
+        out["pending"].as_array_mut(),
+        broker["pending"].as_array(),
+    ) {
+        list.extend(extra.iter().cloned());
+    }
+    out["grants"] = broker["grants"].clone();
+    out["broker_timeout_secs"] = json!(BROKER_TIMEOUT_SECS);
+    out
 }
 
 pub enum DecideOutcome {
@@ -426,7 +439,16 @@ pub fn revoke_grant(grant_id: &str) -> bool {
     global_broker().revoke_grant(grant_id)
 }
 
+/// Decide a pending request by id: broker pendings first (their
+/// ids live in the broker), then the legacy gate's pendings.
 pub fn decide(id: &str, decision: &str) -> DecideOutcome {
+    match global_broker().decide(id, decision) {
+        DecideOutcome::NotFound => legacy_decide(id, decision),
+        other => other,
+    }
+}
+
+fn legacy_decide(id: &str, decision: &str) -> DecideOutcome {
     let now = now_secs();
     let mut st = state().write().unwrap();
     let pos = st.pending.iter().position(|p| p.id == id && p.expires_at > now);
@@ -448,7 +470,6 @@ pub fn decide(id: &str, decision: &str) -> DecideOutcome {
         _ => DecideOutcome::Denied,
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Permission broker (Phase 1, DESIGN.md in broker-takeover/)
@@ -1233,7 +1254,6 @@ pub fn global_broker() -> Arc<Broker> {
         .clone()
 }
 
-
 /// Resolve every parked pending of one turn to Deny (turn end /
 /// Stop / teardown — DESIGN §3). Called by the wiring layer after
 /// each turn; parked calls inside the loop also self-resolve on
@@ -1781,7 +1801,6 @@ impl Broker {
         })
     }
 }
-
 
 #[cfg(test)]
 #[path = "approvals_tests.rs"]
