@@ -2239,11 +2239,35 @@ impl McpManager {
             }
         }
         // Slow path: connect — spawn a subprocess or run the HTTP
-        // handshake, per the configured transport.
-        let started = if cfg.is_http() {
-            connect_http(cfg).await.map(ServerConnection::Http)
-        } else {
-            spawn_server(cfg).await.map(ServerConnection::Stdio)
+        // handshake, per the configured transport. One automatic
+        // retry on a failed CONNECT: a cold `npx` start can lose a
+        // single attempt to a transient stall (slow registry, loaded
+        // machine) or a server that crashes on first start, and a
+        // failed start used to be sticky — nothing on the
+        // status/approve/tools paths ever retried it, so one failure
+        // deadlocked the server until an unrelated full refresh. The
+        // retry lives HERE, where every error is by construction a
+        // connect error: the classification cannot be done by the
+        // caller because the connect paths wrap their failures in
+        // `McpError::Other` ("initialize failed: …", "failed to
+        // spawn …"), so an `Io`/`Timeout` predicate outside never
+        // matches a stdio start failure. Only `InvalidArgs` (a
+        // deterministic config error) is not retried — respawning
+        // cannot change it. A failed attempt caches no connection,
+        // so the retry is a genuinely fresh spawn.
+        async fn connect_once(
+            cfg: &McpServerConfig,
+        ) -> Result<ServerConnection, McpError> {
+            if cfg.is_http() {
+                connect_http(cfg).await.map(ServerConnection::Http)
+            } else {
+                spawn_server(cfg).await.map(ServerConnection::Stdio)
+            }
+        }
+        let started = match connect_once(cfg).await {
+            Ok(s) => Ok(s),
+            Err(McpError::InvalidArgs(e)) => Err(McpError::InvalidArgs(e)),
+            Err(_) => connect_once(cfg).await,
         };
         let running = started.map_err(|e| {
             McpError::Other(format!("mcp: server '{name}' failed to start: {e}"))
@@ -2276,24 +2300,9 @@ impl McpManager {
         srv_cfg: &McpServerConfig,
         seen: &mut HashMap<String, usize>,
     ) -> Result<Vec<McpToolDef>, McpError> {
-        // One automatic retry on a failed connect: a cold `npx`
-        // start can lose a single attempt to a transient stall
-        // (slow registry, loaded machine) and a failed start used
-        // to be sticky — nothing on the status/approve/tools paths
-        // ever retried it, so one timeout deadlocked the server
-        // until an unrelated full refresh happened along. The
-        // failed attempt caches no connection, so the retry is a
-        // genuinely fresh spawn. Only genuine CONNECT errors are
-        // retried: an approval pause (Blocked) or a config error
-        // is deterministic — respawning cannot change it and a
-        // paused server must stay paused.
-        let running = match self.ensure_running(name, srv_cfg).await {
-            Ok(r) => r,
-            Err(e) if matches!(e, McpError::Io(_) | McpError::Timeout(_)) => {
-                self.ensure_running(name, srv_cfg).await?
-            }
-            Err(e) => return Err(e),
-        };
+        // A failed connect is retried once inside `ensure_running`
+        // (see there for why the retry lives at that layer).
+        let running = self.ensure_running(name, srv_cfg).await?;
         let result = {
             let mut s = running.lock().await;
             s.rpc("tools/list", json!({}), HANDSHAKE_TIMEOUT).await
