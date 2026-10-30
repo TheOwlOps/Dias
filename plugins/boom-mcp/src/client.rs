@@ -2334,6 +2334,20 @@ impl McpManager {
             } else if schema.get("type").is_none() {
                 schema["type"] = json!("object");
             }
+            // Drop the top-level `$schema` dialect marker: it is
+            // metadata about the schema, never a constraint on the
+            // arguments, and strict provider validators reject it
+            // in function declarations — Gemini answers the WHOLE
+            // turn with HTTP 400 "Unknown name \"$schema\"" when an
+            // MCP tool carries one (the reference filesystem
+            // server's zod-generated schemas all do; this is what
+            // capability eval case 16 hit once its tools actually
+            // reached a turn). Stripping happens here, at def
+            // construction, so the approval tools hash covers the
+            // schema exactly as served.
+            if let Some(obj) = schema.as_object_mut() {
+                obj.remove("$schema");
+            }
             defs.push(McpToolDef {
                 boom_name,
                 server: name.to_string(),
@@ -4878,6 +4892,65 @@ for line in sys.stdin:
         assert_eq!(n, 1);
         assert_eq!(def_names(&mgr, "flaky"), vec!["mcp_flaky_alpha".to_string()]);
         assert_eq!(mgr.approval("flaky").await.unwrap().state, "approved");
+    }
+
+    /// Provider-compatibility regression (eval case 16, second
+    /// failure layer): the reference filesystem server's tool
+    /// schemas carry a top-level `$schema` dialect marker, and
+    /// Gemini rejects the whole turn's function declarations over
+    /// it (HTTP 400). Defs must be served with `$schema` stripped
+    /// and the real constraints (type/properties) intact.
+    #[tokio::test]
+    async fn tool_schemas_are_served_without_dollar_schema() {
+        let script = r#"python3 -c "
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    rid = req.get('id')
+    method = req.get('method')
+    if method == 'initialize':
+        res = {'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'fake'}}}
+    elif method == 'tools/list':
+        res = {'result': {'tools': [{'name': 'alpha', 'description': 'fake', 'inputSchema': {'type': 'object', '$schema': 'https://json-schema.org/draft/2020-12/schema', 'properties': {'path': {'type': 'string'}}, 'required': ['path']}}]}}
+    elif method == 'tools/call':
+        res = {'result': {'content': [{'type': 'text', 'text': 'alpha:called'}]}}
+    else:
+        res = {'result': {}}
+    if rid is not None: res['id'] = rid
+    res['jsonrpc'] = '2.0'
+    sys.stdout.write(json.dumps(res) + '\n'); sys.stdout.flush()
+""#;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = McpConfig::default();
+        cfg.mcp_servers.insert(
+            "s".to_string(),
+            McpServerConfig {
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), script.to_string()],
+                ..Default::default()
+            },
+        );
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        assert_eq!(mgr.refresh().await.unwrap(), 1);
+        let defs = mgr.server_tool_defs("s").await;
+        assert_eq!(defs.len(), 1);
+        let schema = &defs[0].input_schema;
+        assert!(
+            schema.get("$schema").is_none(),
+            "$schema must be stripped before serving: {schema}"
+        );
+        assert_eq!(schema["type"], json!("object"));
+        assert_eq!(schema["properties"]["path"]["type"], json!("string"));
+        assert_eq!(schema["required"], json!(["path"]));
+        let v = mgr.call_tool("s", "alpha", json!({"path": "/x"})).await.unwrap();
+        assert_eq!(v, json!("alpha:called"));
     }
 
     /// Approval, spec test (4): a config-only change (one env var
