@@ -392,7 +392,15 @@ export interface ComboDef {
 /** One step of an agent plan (see the update_plan tool). */
 export interface PlanStep {
   text: string;
-  status: "pending" | "in_progress" | "blocked" | "done";
+  /** `failed` is terminal and harness-recorded (a step that was in
+   * progress, accumulated a tool failure, and never completed by
+   * turn end) — the model itself only ever publishes the other four. */
+  status: "pending" | "in_progress" | "blocked" | "done" | "failed";
+  /** Why the step failed / is blocked, when a reason was recorded —
+   * by the model, by the harness's tool-failure note on the
+   * in-progress step, or by the end-of-turn settle. Absent for steps
+   * that never failed. */
+  error?: string;
 }
 
 /**

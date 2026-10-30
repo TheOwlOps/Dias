@@ -131,6 +131,8 @@
     "planCurrentStep": "第 {n} 步，共 {m} 步",
     "planSummaryLine": "✓ {done} 步 · {elapsed}",
     "planBlockedStep": "受阻",
+    "planFailedCount": "{count} 个失败",
+    "planFailedStep": "失败",
     "stallWaiting": "仍在等待 · {elapsed}",
     "codeSelectToCopy": "无法自动复制 — 代码已选中，请按 Ctrl+C / ⌘C",
     "continuePrompt": "从你刚才停下的地方继续。",

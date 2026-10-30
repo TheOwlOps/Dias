@@ -236,7 +236,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   // (set by the bot_done phase): a finished bot stops showing the
   // streaming caret even while teammates are still working.
   const [streamBots, setStreamBots] = useState<
-    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string; done: boolean }[]
+    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean }[]
   >([]);
   // Reply/quote target.
   const [replyTo, setReplyTo] = useState<{ id: string; botName: string; text: string } | null>(null);
@@ -656,7 +656,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // Live per-bot buffers for this turn, flushed to state per frame.
     const buffers = new Map<
       string,
-      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string }[]; mood: string; done: boolean }
+      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean }
     >();
     let streamRaf: number | null = null;
     const flushStreams = () => {
@@ -705,7 +705,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       const b = bufFor(st);
       if (st.phase === "plan" && st.detail) {
         try {
-          const parsed = JSON.parse(st.detail) as { text: string; status: string }[];
+          const parsed = JSON.parse(st.detail) as { text: string; status: string; error?: string }[];
           if (Array.isArray(parsed)) b.plan = parsed;
         } catch {
           // Malformed plan payload: keep the previous checklist.
@@ -763,8 +763,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       // turn and only come back on the next reload (which re-reads the
       // same fields from the persisted messages). Plan statuses are
       // narrowed to the persisted union, unknown ones become "pending"
-      // (streamfe-design §2.3, persist-design §1.2).
-      const PLAN_STATUSES = ["pending", "in_progress", "blocked", "done"] as const;
+      // (streamfe-design §2.3, persist-design §1.2). The union includes
+      // the harness-recorded "failed", and a step's recorded reason
+      // rides along in the snapshot below — narrowing either away
+      // would silently rewrite a failed step into an untouched-looking
+      // one at settle time.
+      const PLAN_STATUSES = ["pending", "in_progress", "blocked", "done", "failed"] as const;
       const streamSnapshot = (botId: string) => {
         const buf = buffers.get(botId);
         if (!buf) return {};
@@ -775,6 +779,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                 status: (PLAN_STATUSES as readonly string[]).includes(s.status)
                   ? (s.status as (typeof PLAN_STATUSES)[number])
                   : ("pending" as const),
+                ...(s.error ? { error: s.error } : {}),
               }))
             : undefined,
           thought: buf.thought || undefined,

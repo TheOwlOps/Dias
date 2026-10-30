@@ -131,6 +131,8 @@
     "planCurrentStep": "ステップ {n} / {m}",
     "planSummaryLine": "✓ {done} ステップ · {elapsed}",
     "planBlockedStep": "ブロック中",
+    "planFailedCount": "{count} 件失敗",
+    "planFailedStep": "失敗",
     "stallWaiting": "待機中 · {elapsed}",
     "codeSelectToCopy": "自動コピーできませんでした — コードが選択されています。Ctrl+C / ⌘C を押してください",
     "continuePrompt": "さっきの続きから続けて。",

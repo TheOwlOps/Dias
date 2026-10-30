@@ -572,6 +572,30 @@ describe("lib/botGroups parseGroupMessage stream fields — full meta", () => {
     expect(msg.dm_id).toBe("bdm_123");
   });
 
+  it("keeps a failed step's status and recorded reason (outcome regression)", () => {
+    // Before the outcome pass this parser's status list had no
+    // "failed" and it dropped `error` entirely, so a step the harness
+    // had settled as failed came back from a reload as a pending
+    // hollow circle with no reason — indistinguishable from a step
+    // that was never attempted.
+    const msg = parseGroupMessage(
+      baseMessage({
+        plan: [
+          { text: "Tìm sản phẩm", status: "done" },
+          { text: "Tìm shop", status: "failed", error: "web_fetch: HTTP 403" },
+          { text: "So giá", status: "blocked", error: "needs an API key" },
+          { text: "Đang chạy", status: "in_progress", error: "web_search: timeout" },
+        ],
+      }),
+    );
+    expect(msg.plan).toEqual([
+      { text: "Tìm sản phẩm", status: "done" },
+      { text: "Tìm shop", status: "failed", error: "web_fetch: HTTP 403" },
+      { text: "So giá", status: "blocked", error: "needs an API key" },
+      { text: "Đang chạy", status: "in_progress", error: "web_search: timeout" },
+    ]);
+  });
+
   it("keeps the base fields untouched alongside the new ones", () => {
     const msg = parseGroupMessage(baseMessage({ thought: "t" }));
     expect(msg.id).toBe("m1");

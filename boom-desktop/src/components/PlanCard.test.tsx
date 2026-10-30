@@ -162,6 +162,65 @@ describe("PlanCard", () => {
     expect(html).not.toContain("plan-card-steps");
   });
 
+  it("renders a failed step with its own class, a chip, its reason and a failed count", () => {
+    const html = render([
+      { text: "Research", status: "done" },
+      {
+        text: "Search shops",
+        status: "failed",
+        error: "web_fetch: HTTP 403 from tmall.com",
+      },
+      { text: "Report", status: "done" },
+    ]);
+    expect(html).toContain('class="plan-step plan-step-failed plan-step-has-reason"');
+    expect(html).toContain('class="plan-step-failed-chip"');
+    expect(html).toContain("chat.planFailedStep");
+    // The reason renders inline (and as its own tooltip), and the
+    // header counts the failure separately from the done count.
+    expect(html).toContain('class="plan-step-reason"');
+    expect(html).toContain("web_fetch: HTTP 403 from tmall.com");
+    expect(html).toContain("chat.planFailedCount");
+  });
+
+  it("renders the recorded reason under blocked and in-progress steps", () => {
+    const html = render([
+      { text: "Compare", status: "blocked", error: "needs an API key" },
+      { text: "Search", status: "in_progress", error: "web_search: timeout" },
+    ]);
+    expect(html).toContain("needs an API key");
+    // The harness's failure note on the step being worked on is
+    // visible live, not only after the turn settles.
+    expect(html).toContain("web_search: timeout");
+    expect(html).toContain('class="plan-step plan-step-in_progress plan-step-has-reason"');
+  });
+
+  it("never shows a leftover reason on a done step", () => {
+    const html = render([
+      { text: "Search", status: "done", error: "web_search: timeout" },
+    ]);
+    expect(html).not.toContain("plan-step-reason");
+    expect(html).not.toContain("web_search: timeout");
+  });
+
+  it("step titles carry the full text as a tooltip (CSS clamps the visible lines)", () => {
+    const long = "A very long step title that the layout will clamp";
+    const html = render([{ text: long, status: "pending" }]);
+    expect(html).toContain(`title="${long}"`);
+  });
+
+  it("summary line names the failed count when a resolved plan has failed steps", () => {
+    const html = render(
+      [
+        { text: "Research", status: "done" },
+        { text: "Search shops", status: "failed", error: "web_fetch: HTTP 403" },
+      ],
+      { collapsibleSummary: true, turnMs: 20_000 },
+    );
+    expect(html).toContain("chat.planSummaryLine");
+    expect(html).toContain("chat.planFailedCount");
+    expect(html).not.toContain("plan-card-steps");
+  });
+
   it("renders the full card when the summary conditions do not hold", () => {
     const done: PlanStep[] = [{ text: "Research", status: "done" }];
     // Turn too short (<=10s).

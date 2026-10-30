@@ -160,6 +160,7 @@ const PLAN_STEP_STATUSES: readonly PlanStep["status"][] = [
   "in_progress",
   "blocked",
   "done",
+  "failed",
 ];
 
 /**
@@ -176,7 +177,13 @@ function parsePlanSteps(v: unknown): PlanStep[] | undefined {
     const status = PLAN_STEP_STATUSES.includes(entry.status as PlanStep["status"])
       ? (entry.status as PlanStep["status"])
       : "pending";
-    steps.push({ text: entry.text, status });
+    const step: PlanStep = { text: entry.text, status };
+    // The recorded failure/block reason survives the round trip too —
+    // dropping it (and coercing "failed" away) is what made a failed
+    // step indistinguishable from an untouched one after a reload.
+    const error = optNonEmptyString(entry.error);
+    if (error !== undefined) step.error = error;
+    steps.push(step);
   }
   return steps.length > 0 ? steps : undefined;
 }

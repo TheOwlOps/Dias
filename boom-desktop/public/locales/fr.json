@@ -131,6 +131,8 @@
     "planCurrentStep": "Étape {n} sur {m}",
     "planSummaryLine": "✓ {done} étapes · {elapsed}",
     "planBlockedStep": "Bloqué",
+    "planFailedCount": "{count} en échec",
+    "planFailedStep": "Échoué",
     "stallWaiting": "Toujours en attente · {elapsed}",
     "codeSelectToCopy": "Copie automatique impossible — le code est sélectionné ; appuyez sur Ctrl+C / ⌘C",
     "continuePrompt": "Continue là où tu t'étais arrêté.",

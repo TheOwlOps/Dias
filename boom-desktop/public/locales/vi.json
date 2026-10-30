@@ -131,6 +131,8 @@
     "planCurrentStep": "Bước {n} / {m}",
     "planSummaryLine": "✓ {done} bước · {elapsed}",
     "planBlockedStep": "Bị chặn",
+    "planFailedCount": "{count} lỗi",
+    "planFailedStep": "Thất bại",
     "stallWaiting": "Vẫn đang chờ · {elapsed}",
     "codeSelectToCopy": "Không tự sao chép được — code đã được chọn sẵn, hãy nhấn Ctrl+C / ⌘C",
     "continuePrompt": "Tiếp tục từ chỗ bạn vừa dừng.",

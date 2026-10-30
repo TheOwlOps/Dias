@@ -23,12 +23,15 @@
  */
 import type { PlanStep } from "./types";
 
-/** Every status a plan step may carry (mirrors the backend plan tool). */
+/** Every status a plan step may carry (mirrors the backend plan tool;
+ * `failed` is harness-recorded at the end-of-turn settle, never
+ * published by the model). */
 export const PLAN_STEP_STATUSES: readonly PlanStep["status"][] = [
   "pending",
   "in_progress",
   "blocked",
   "done",
+  "failed",
 ];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -59,7 +62,17 @@ export function parsePlanSteps(raw: unknown): PlanStep[] | null {
   for (const entry of raw) {
     if (!isRecord(entry)) continue;
     if (typeof entry.text !== "string" || entry.text.length === 0) continue;
-    steps.push({ text: entry.text, status: normalizePlanStatus(entry.status) });
+    const step: PlanStep = {
+      text: entry.text,
+      status: normalizePlanStatus(entry.status),
+    };
+    // The recorded failure/block reason rides along — dropping it
+    // here is what made a failed step indistinguishable from a
+    // passed one in the card.
+    if (typeof entry.error === "string" && entry.error.trim().length > 0) {
+      step.error = entry.error;
+    }
+    steps.push(step);
   }
   return steps.length > 0 ? steps : null;
 }
@@ -78,19 +91,23 @@ export function parseSessionPlanResponse(raw: unknown): PlanStep[] | null {
 export interface PlanProgress {
   done: number;
   blocked: number;
+  failed: number;
   total: number;
 }
 
-/** Count done/blocked steps from their statuses — the only source of
- * truth for the plan card's "done/total" counter. */
+/** Count done/blocked/failed steps from their statuses — the only
+ * source of truth for the plan card's counters. `done` counts
+ * SUCCEEDED steps only: a failed step is never folded into it. */
 export function planProgress(steps: readonly PlanStep[]): PlanProgress {
   let done = 0;
   let blocked = 0;
+  let failed = 0;
   for (const s of steps) {
     if (s.status === "done") done += 1;
     else if (s.status === "blocked") blocked += 1;
+    else if (s.status === "failed") failed += 1;
   }
-  return { done, blocked, total: steps.length };
+  return { done, blocked, failed, total: steps.length };
 }
 
 /**
@@ -123,9 +140,9 @@ export function currentStepNumber(steps: readonly PlanStep[]): number {
 
 /**
  * Whether the plan has settled: no step is still pending or
- * in_progress. Blocked counts as resolved here (it is a terminal
- * state for the plan) — callers that summarize a resolved plan name
- * the blocked count separately (see `planProgress`).
+ * in_progress. Blocked and failed count as resolved here (both are
+ * terminal states for the plan) — callers that summarize a resolved
+ * plan name those counts separately (see `planProgress`).
  */
 export function planAllResolved(steps: readonly PlanStep[]): boolean {
   return steps.every(

@@ -33,11 +33,12 @@ const step = (text: string, status: PlanStep["status"]): PlanStep => ({
 });
 
 describe("normalizePlanStatus", () => {
-  it("keeps every status of the union, blocked included", () => {
+  it("keeps every status of the union, blocked and failed included", () => {
     expect(normalizePlanStatus("pending")).toBe("pending");
     expect(normalizePlanStatus("in_progress")).toBe("in_progress");
     expect(normalizePlanStatus("blocked")).toBe("blocked");
     expect(normalizePlanStatus("done")).toBe("done");
+    expect(normalizePlanStatus("failed")).toBe("failed");
   });
 
   it("coerces unknown or missing statuses to pending", () => {
@@ -59,6 +60,24 @@ describe("parsePlanSteps", () => {
       { text: "Research", status: "done" },
       { text: "Wait for API key", status: "blocked" },
       { text: "Ship", status: "in_progress" },
+    ]);
+  });
+
+  it("preserves the failed status and the recorded error (outcome regression)", () => {
+    // Before the outcome pass the parser kept only text+status, so a
+    // step the harness had settled as failed rendered as a pending
+    // hollow circle and its reason never reached the card at all.
+    const parsed = parsePlanSteps([
+      { text: "Search shops", status: "failed", error: "web_fetch: HTTP 403" },
+      { text: "Compare", status: "blocked", error: "needs an API key" },
+      { text: "Draft", status: "in_progress", error: "web_search: timeout" },
+      { text: "Ship", status: "done", error: "" },
+    ]);
+    expect(parsed).toEqual([
+      { text: "Search shops", status: "failed", error: "web_fetch: HTTP 403" },
+      { text: "Compare", status: "blocked", error: "needs an API key" },
+      { text: "Draft", status: "in_progress", error: "web_search: timeout" },
+      { text: "Ship", status: "done" },
     ]);
   });
 
@@ -118,16 +137,21 @@ describe("planProgress", () => {
       step("c", "in_progress"),
       step("d", "pending"),
     ];
-    expect(planProgress(steps)).toEqual({ done: 2, blocked: 0, total: 4 });
+    expect(planProgress(steps)).toEqual({ done: 2, blocked: 0, failed: 0, total: 4 });
   });
 
   it("counts blocked separately from done", () => {
     const steps = [step("a", "done"), step("b", "blocked"), step("c", "blocked")];
-    expect(planProgress(steps)).toEqual({ done: 1, blocked: 2, total: 3 });
+    expect(planProgress(steps)).toEqual({ done: 1, blocked: 2, failed: 0, total: 3 });
+  });
+
+  it("counts failed separately — done means SUCCEEDED only", () => {
+    const steps = [step("a", "done"), step("b", "failed"), step("c", "failed")];
+    expect(planProgress(steps)).toEqual({ done: 1, blocked: 0, failed: 2, total: 3 });
   });
 
   it("is 0/0 for an empty plan", () => {
-    expect(planProgress([])).toEqual({ done: 0, blocked: 0, total: 0 });
+    expect(planProgress([])).toEqual({ done: 0, blocked: 0, failed: 0, total: 0 });
   });
 });
 

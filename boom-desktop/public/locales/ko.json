@@ -131,6 +131,8 @@
     "planCurrentStep": "{m}단계 중 {n}단계",
     "planSummaryLine": "✓ {done}단계 · {elapsed}",
     "planBlockedStep": "차단됨",
+    "planFailedCount": "{count}개 실패",
+    "planFailedStep": "실패",
     "stallWaiting": "아직 대기 중 · {elapsed}",
     "codeSelectToCopy": "자동 복사 실패 — 코드가 선택되었습니다. Ctrl+C / ⌘C를 누르세요",
     "continuePrompt": "아까 멈춘 부분부터 계속해 줘.",

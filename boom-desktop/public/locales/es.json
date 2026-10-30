@@ -131,6 +131,8 @@
     "planCurrentStep": "Paso {n} de {m}",
     "planSummaryLine": "✓ {done} pasos · {elapsed}",
     "planBlockedStep": "Bloqueado",
+    "planFailedCount": "{count} fallidos",
+    "planFailedStep": "Fallido",
     "stallWaiting": "Aún esperando · {elapsed}",
     "codeSelectToCopy": "No se pudo copiar automáticamente — el código está seleccionado; pulsa Ctrl+C / ⌘C",
     "continuePrompt": "Continúa desde donde lo dejaste.",

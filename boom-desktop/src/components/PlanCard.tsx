@@ -21,6 +21,7 @@ import {
   CircleDot,
   ListChecks,
   Loader2,
+  XCircle,
 } from "lucide-react";
 import type { PlanStep } from "../lib/types";
 import {
@@ -32,16 +33,20 @@ import {
 import { useLanguage } from "../lib/language";
 
 /**
- * Status -> icon (internal labels: done / in_progress / blocked / pending).
+ * Status -> icon (internal labels: done / in_progress / blocked /
+ * failed / pending). Outcome is carried by icon + color together,
+ * never by text styling alone: done is a green check, failed a red
+ * cross, blocked an amber ban — distinguishable at a glance.
  *
  * `blocked` comes from the backend plan tool — see
- * crates/boom-core/src/tools/plan.rs, where the step status enum is
- * `pending | in_progress | blocked | done`. The frontend `PlanStep`
- * union in lib/types.ts includes "blocked", and every plan payload is
- * normalized against that full union by `parsePlanSteps` in
- * lib/planState.ts, so a blocked step renders here with its Ban icon
- * and counts toward the header's blocked label — the raw status
- * string itself is never shown to the user.
+ * crates/boom-core/src/tools/plan.rs, where the model-published
+ * status enum is `pending | in_progress | blocked | done`. `failed`
+ * is recorded by the harness itself (the end-of-turn settle flips an
+ * in-progress step that accumulated a tool failure and never
+ * completed); the model never publishes it. Every plan payload is
+ * normalized against the full union by `parsePlanSteps` in
+ * lib/planState.ts — the raw status string itself is never shown to
+ * the user.
  *
  * An in_progress step spins ONLY while the card is live. On a settled
  * card (plan attached to a finished/interrupted reply) it renders a
@@ -50,6 +55,7 @@ import { useLanguage } from "../lib/language";
  */
 function stepIcon(status: PlanStep["status"], live: boolean) {
   if (status === "done") return <CheckCircle2 size={13} />;
+  if (status === "failed") return <XCircle size={13} />;
   if (status === "in_progress")
     return live ? (
       <Loader2 size={13} className="thoughts-spin" />
@@ -95,7 +101,7 @@ export function PlanCard({
   if (steps.length === 0) return null;
   // The counter is derived from the step statuses themselves (never a
   // stored counter), so it always matches the checklist being shown.
-  const { done, blocked, total } = planProgress(steps);
+  const { done, blocked, failed, total } = planProgress(steps);
 
   // Completion summary collapse: a finished plan from a long turn is
   // history, not a working surface — show one line ("✓ N steps ·
@@ -110,10 +116,11 @@ export function PlanCard({
       done,
       elapsed: formatElapsedClock(turnMs ?? 0),
     });
-    const line =
-      blocked > 0
-        ? `${summary} · ${t("chat.planBlockedCount", { count: blocked })}`
-        : summary;
+    let line = summary;
+    if (blocked > 0)
+      line = `${line} · ${t("chat.planBlockedCount", { count: blocked })}`;
+    if (failed > 0)
+      line = `${line} · ${t("chat.planFailedCount", { count: failed })}`;
     return (
       <button
         type="button"
@@ -141,10 +148,11 @@ export function PlanCard({
   } else {
     baseProgress = t("chat.planProgress", { done, total });
   }
-  const progress =
-    blocked > 0
-      ? `${baseProgress} · ${t("chat.planBlockedCount", { count: blocked })}`
-      : baseProgress;
+  let progress = baseProgress;
+  if (blocked > 0)
+    progress = `${progress} · ${t("chat.planBlockedCount", { count: blocked })}`;
+  if (failed > 0)
+    progress = `${progress} · ${t("chat.planFailedCount", { count: failed })}`;
   const headInner = (
     <>
       <ListChecks size={13} aria-hidden="true" />
@@ -178,18 +186,37 @@ export function PlanCard({
       <ol className="plan-card-steps">
         {steps.map((s, i) => {
           const isStalled = stalled && s.status === "in_progress";
+          // The recorded reason (failure or block) renders under the
+          // step text — except on done steps, where a leftover reason
+          // would contradict the outcome the check icon states.
+          const reason =
+            s.status !== "done" && s.error && s.error.trim().length > 0
+              ? s.error
+              : null;
           return (
             <li
               key={`${i}-${s.text}`}
-              className={`plan-step plan-step-${s.status}${isStalled ? " plan-step-stalled" : ""}`}
+              className={`plan-step plan-step-${s.status}${isStalled ? " plan-step-stalled" : ""}${reason ? " plan-step-has-reason" : ""}`}
             >
               <span className="plan-step-icon" aria-hidden="true">
                 {stepIcon(s.status, live)}
               </span>
-              <span className="plan-step-text">{s.text}</span>
+              <span className="plan-step-text" title={s.text}>
+                {s.text}
+              </span>
               {s.status === "blocked" && (
                 <span className="plan-step-blocked-chip">
                   {t("chat.planBlockedStep")}
+                </span>
+              )}
+              {s.status === "failed" && (
+                <span className="plan-step-failed-chip">
+                  {t("chat.planFailedStep")}
+                </span>
+              )}
+              {reason && (
+                <span className="plan-step-reason" title={reason}>
+                  {reason}
                 </span>
               )}
               {isStalled && (
