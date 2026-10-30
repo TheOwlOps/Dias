@@ -1705,18 +1705,18 @@ mod tests {
         run_chat_turn_as(&state, "dm-shared", Some(&bot_a.id), "recall now").await;
         run_chat_turn_as(&state, "dm-shared", Some(&bot_b.id), "recall now").await;
 
-        let prompts = prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 4);
+        let guard = prompts.lock().unwrap();
+        assert_eq!(guard.len(), 4);
         // B's first turn saw NO history at all (pre-fix it was
         // injected A's plant as shared history).
-        assert_eq!(prompts[1], "BRAVO-PLANT-9077", "prompt: {}", prompts[1]);
+        assert_eq!(guard[1], "BRAVO-PLANT-9077", "prompt: {}", guard[1]);
         // A's follow-up sees only A's own plant.
-        assert!(prompts[2].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[2]);
-        assert!(!prompts[2].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[2]);
+        assert!(guard[2].contains("ALPHA-PLANT-4412"), "prompt: {}", guard[2]);
+        assert!(!guard[2].contains("BRAVO-PLANT-9077"), "prompt: {}", guard[2]);
         // B's follow-up sees only B's own plant.
-        assert!(prompts[3].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[3]);
-        assert!(!prompts[3].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[3]);
-        drop(prompts);
+        assert!(guard[3].contains("BRAVO-PLANT-9077"), "prompt: {}", guard[3]);
+        assert!(!guard[3].contains("ALPHA-PLANT-4412"), "prompt: {}", guard[3]);
+        drop(guard);
 
         // Storage agrees: two scoped histories, nothing under the
         // shared plain name.
@@ -1728,10 +1728,10 @@ mod tests {
         // stores the returned id does) lands in the SAME history —
         // no double-scoping.
         run_chat_turn_as(&state, &scoped_a, Some(&bot_a.id), "echo turn").await;
-        let prompts = prompts.lock().unwrap();
-        assert!(prompts[4].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[4]);
-        assert!(!prompts[4].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[4]);
-        drop(prompts);
+        let guard = prompts.lock().unwrap();
+        assert!(guard[4].contains("ALPHA-PLANT-4412"), "prompt: {}", guard[4]);
+        assert!(!guard[4].contains("BRAVO-PLANT-9077"), "prompt: {}", guard[4]);
+        drop(guard);
         assert_eq!(state.storage.list_session_messages(&scoped_a).len(), 6);
         assert!(state
             .storage
@@ -1743,11 +1743,11 @@ mod tests {
         // under the plain id as before.
         run_chat_turn_as(&state, "dm-shared", None, "botless hello").await;
         run_chat_turn_as(&state, "dm-shared", None, "botless again").await;
-        let prompts = prompts.lock().unwrap();
-        assert_eq!(prompts[5], "botless hello", "prompt: {}", prompts[5]);
-        assert!(prompts[6].contains("botless hello"), "prompt: {}", prompts[6]);
-        assert!(!prompts[6].contains("ALPHA-PLANT-4412"), "prompt: {}", prompts[6]);
-        assert!(!prompts[6].contains("BRAVO-PLANT-9077"), "prompt: {}", prompts[6]);
+        let guard = prompts.lock().unwrap();
+        assert_eq!(guard[5], "botless hello", "prompt: {}", guard[5]);
+        assert!(guard[6].contains("botless hello"), "prompt: {}", guard[6]);
+        assert!(!guard[6].contains("ALPHA-PLANT-4412"), "prompt: {}", guard[6]);
+        assert!(!guard[6].contains("BRAVO-PLANT-9077"), "prompt: {}", guard[6]);
     }
 
     /// Amendment A: a history stored under a plain id BEFORE
