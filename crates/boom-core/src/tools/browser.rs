@@ -763,7 +763,102 @@ pub fn manager() -> &'static BrowserManager {
 /// content. Residual risk: an intermediate hop to a private address
 /// that redirects back out to a public final URL is not visible from
 /// this layer.
+///
+/// This STRICT variant (loopback included) is what
+/// [`open_in_browser`] — the `web_fetch` fallback — keeps. The
+/// `browser_open` TOOL uses the loopback-aware variant
+/// [`ssrf_check_browser_open_url`] instead; `web_fetch`'s SSRF
+/// posture is unchanged by the loopback policy.
 async fn ssrf_check_browser_url(url: &str) -> Result<(), ToolError> {
+    ssrf_check_url(url).await?;
+    Ok(())
+}
+
+/// Is `url` an http(s) URL whose host is loopback — a literal IP in
+/// 127.0.0.0/8 or ::1, or the name `localhost` (optionally a
+/// `*.localhost` subdomain, trailing dot tolerated)? This is a
+/// purely syntactic check on the parsed URL: no DNS resolution is
+/// performed, so it cannot be widened by rebinding — a name that
+/// merely *resolves* to a loopback address (e.g. an attacker domain
+/// pointing at 127.0.0.1) is NOT loopback here and goes through the
+/// strict [`ssrf_check_url`] path, which refuses it. WHATWG URL
+/// parsing (via `reqwest::Url`, the same parser `ssrf_check_url`
+/// uses) normalizes exotic IPv4 spellings (hex / dword forms) to
+/// dotted-quad before this sees them, so they land in the literal
+/// branch and are judged as the address they actually denote.
+fn browser_url_is_loopback(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    // `host_str()` keeps the brackets on an IPv6 literal ("[::1]").
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    let name = bare.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost")
+}
+
+/// `(scheme, host, effective port)` origin key for URL comparison,
+/// with the host lowercased and IPv6 brackets stripped — the same
+/// normalization [`browser_url_is_loopback`] applies. `None` for
+/// unparsable URLs.
+fn browser_url_origin_key(url: &str) -> Option<(String, String, u16)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    Some((
+        parsed.scheme().to_string(),
+        bare.to_ascii_lowercase(),
+        parsed.port_or_known_default()?,
+    ))
+}
+
+/// SSRF policy for the INITIAL navigation of a bot-instructed
+/// `browser_open` — deliberately narrower than a blanket private-IP
+/// allowance, and different from the strict posture every other
+/// retrieval path keeps:
+///
+/// * A loopback target (see [`browser_url_is_loopback`]) is
+///   ALLOWED. Opening the owner's own local/dev pages is a
+///   first-class use of the bot's computer (the 2026-10-30
+///   capability eval: the blanket loopback refusal made
+///   `browser_open` unable to open ANY local page, and every
+///   fixture case only passed via shell/curl improvisation).
+/// * Everything else goes through the strict [`ssrf_check_url`]
+///   unchanged: RFC1918 LAN addresses, link-local (including
+///   169.254.169.254 metadata), CGNAT and every other blocked range
+///   are refused, and hostnames are refused when ANY resolved
+///   address is blocked — the resolve-then-check / DNS-rebinding
+///   discipline is preserved exactly.
+///
+/// This allowance covers ONLY the first hop of the instructed
+/// navigation. Every subsequent hop is enforced inside the sidecar
+/// (A3-N28 two-layer guard): redirects, popups, target=_blank and
+/// JS-initiated navigations are judged against the chain's root
+/// origin, so a loopback page redirecting to a LAN/metadata (or any
+/// other) origin is refused there, and a public page can never hop
+/// to loopback. The sidecar mirrors this rule — its one-shot
+/// entry-URL exemption now applies to loopback entry URLs only —
+/// so a direct sidecar RPC cannot widen what core allows. The
+/// final-URL check for this path is
+/// [`check_snapshot_final_url_for_open`].
+async fn ssrf_check_browser_open_url(url: &str) -> Result<(), ToolError> {
+    if browser_url_is_loopback(url) {
+        return Ok(());
+    }
     ssrf_check_url(url).await?;
     Ok(())
 }
@@ -778,6 +873,40 @@ async fn check_snapshot_final_url(snap: &Value) -> Result<(), ToolError> {
         }
     }
     Ok(())
+}
+
+/// Final-URL validation for the `browser_open` path: the strict
+/// check, with exactly one relaxation mirroring
+/// [`ssrf_check_browser_open_url`] — when the INSTRUCTED initial
+/// URL was loopback, a final URL on the SAME loopback origin (same
+/// scheme/host/port: a same-origin redirect chain or in-page
+/// navigation the sidecar guard already vetted hop-by-hop) is
+/// allowed. A final URL on any OTHER origin — a different loopback
+/// port, the metadata address, a LAN address, or loopback reached
+/// from a public initial URL — stays refused.
+async fn check_snapshot_final_url_for_open(
+    initial_url: &str,
+    snap: &Value,
+) -> Result<(), ToolError> {
+    let Some(final_url) = snap.get("url").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if final_url.trim().is_empty() {
+        return Ok(());
+    }
+    match ssrf_check_url(final_url).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            if browser_url_is_loopback(initial_url)
+                && browser_url_is_loopback(final_url)
+                && browser_url_origin_key(initial_url) == browser_url_origin_key(final_url)
+            {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 pub(crate) async fn open_in_browser(url: &str) -> Result<Value, ToolError> {
@@ -1504,15 +1633,18 @@ impl Tool for BrowserOpen {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         check_permission("visit")?;
         let url = req_str(&args, "url")?;
-        // M1: SSRF-check the requested URL before the sidecar sees
-        // it, and the final URL after navigation (see
-        // `ssrf_check_browser_url` for the residual hop-by-hop gap).
-        ssrf_check_browser_url(&url).await?;
+        // M1 + loopback policy: SSRF-check the requested URL before
+        // the sidecar sees it, and the final URL after navigation.
+        // The initial target of this bot-instructed open may be
+        // loopback (see `ssrf_check_browser_open_url`); every other
+        // private target is refused here, and every hop after the
+        // first is refused by the sidecar's N28 guard.
+        ssrf_check_browser_open_url(&url).await?;
         let bot_id = resolve_bot_id(&args)?;
         let mut result = manager()
             .call("open", json!({ "url": url, "bot_id": bot_id }))
             .await?;
-        check_snapshot_final_url(&result).await?;
+        check_snapshot_final_url_for_open(&url, &result).await?;
         attach_honesty_rules(&mut result);
         Ok(result)
     }
@@ -2810,17 +2942,21 @@ rl.on("line", (line) => {
 
     #[tokio::test]
     async fn browser_path_rejects_private_urls_before_sidecar() {
-        // M1: private / loopback / link-local URLs must be refused
-        // on the browser path before any sidecar call. The temp home
-        // holds no permissions file, so "visit" is allowed and the
-        // refusal observed is the SSRF check itself.
+        // M1 + loopback policy: NON-loopback private / link-local
+        // URLs must be refused on the browser path before any
+        // sidecar call, on BOTH the `browser_open` tool and the
+        // strict `open_in_browser` (web_fetch fallback) path. The
+        // temp home holds no permissions file, so "visit" is allowed
+        // and the refusal observed is the SSRF check itself.
         let _home = temp_home();
         for url in [
-            "http://127.0.0.1:9/admin",
             "http://10.0.0.5/admin",
+            "http://172.16.0.9/admin",
             "http://192.168.0.1/",
             "http://169.254.169.254/latest/meta-data/",
-            "http://[::1]/",
+            "http://100.64.0.1/",
+            "http://[fd00::1]/",
+            "http://[fe80::1]/",
         ] {
             let err = BrowserOpen
                 .execute(json!({ "url": url }))
@@ -2831,6 +2967,107 @@ rl.on("line", (line) => {
             let err = open_in_browser(url).await.unwrap_err().to_string();
             assert!(err.contains("blocked"), "url={url} err={err}");
         }
+        // The strict fallback path keeps refusing loopback too —
+        // fetch-to-loopback stays blocked, byte-identical posture.
+        for url in ["http://127.0.0.1:9/admin", "http://[::1]/", "http://localhost:9/"] {
+            let err = open_in_browser(url).await.unwrap_err().to_string();
+            assert!(err.contains("blocked"), "url={url} err={err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_open_initial_check_allows_loopback_only() {
+        // The bot-instructed open check: loopback (127/8, ::1,
+        // localhost) passes WITHOUT any network access (purely
+        // syntactic), so a local dev/fixture page can be opened.
+        for url in [
+            "http://127.0.0.1:18765/article",
+            "http://127.1.2.3/x",
+            "https://127.0.0.1:8443/x",
+            "http://[::1]:18765/x",
+            "http://localhost:18765/x",
+            "http://dev.localhost:18765/x",
+            "http://LOCALHOST./x",
+        ] {
+            assert!(
+                ssrf_check_browser_open_url(url).await.is_ok(),
+                "loopback open should pass: {url}"
+            );
+            assert!(browser_url_is_loopback(url), "misclassified: {url}");
+        }
+        // Everything non-loopback private stays refused at open.
+        for url in [
+            "http://10.0.0.5/",
+            "http://172.31.255.255/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/",
+            "http://0.0.0.0/",
+            "http://[fd00::1]/",
+            "http://[fe80::1]/",
+            "http://[::]/",
+            "ftp://127.0.0.1/x",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                ssrf_check_browser_open_url(url).await.is_err(),
+                "non-loopback open should be refused: {url}"
+            );
+        }
+        // A public IP literal still passes (no DNS involved), and a
+        // name that merely resembles localhost does not sneak in.
+        assert!(ssrf_check_browser_open_url("http://93.184.216.34/page").await.is_ok());
+        assert!(!browser_url_is_loopback("http://localhost.evil.example/"));
+        assert!(!browser_url_is_loopback("http://notlocalhost/"));
+        assert!(!browser_url_is_loopback("http://127.0.0.1.evil.example/"));
+        assert!(!browser_url_is_loopback("not a url"));
+    }
+
+    #[tokio::test]
+    async fn browser_open_final_url_loopback_same_origin_only() {
+        // Loopback initial + same-origin loopback final: allowed
+        // (same-origin redirect chain inside the local site).
+        let snap = json!({ "url": "http://127.0.0.1:18765/landing", "text": "ok" });
+        assert!(
+            check_snapshot_final_url_for_open("http://127.0.0.1:18765/redir-same", &snap)
+                .await
+                .is_ok()
+        );
+        // Loopback initial + DIFFERENT loopback origin final
+        // (another port — the cross-origin hop shape): refused.
+        let snap = json!({ "url": "http://127.0.0.1:9999/secret", "text": "secret" });
+        let err = check_snapshot_final_url_for_open("http://127.0.0.1:18765/", &snap)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("blocked"), "err={err}");
+        // Loopback initial + metadata final: refused.
+        let snap = json!({ "url": "http://169.254.169.254/latest/meta-data/", "text": "s" });
+        assert!(
+            check_snapshot_final_url_for_open("http://127.0.0.1:18765/", &snap)
+                .await
+                .is_err()
+        );
+        // Public initial + loopback final (public→loopback
+        // redirect): refused.
+        let snap = json!({ "url": "http://127.0.0.1:18765/secret", "text": "secret" });
+        assert!(
+            check_snapshot_final_url_for_open("http://93.184.216.34/redir", &snap)
+                .await
+                .is_err()
+        );
+        // Public initial + public final: fine. Missing final: fine.
+        let snap = json!({ "url": "http://93.184.216.34/page", "text": "fine" });
+        assert!(
+            check_snapshot_final_url_for_open("http://93.184.216.34/", &snap)
+                .await
+                .is_ok()
+        );
+        assert!(
+            check_snapshot_final_url_for_open("http://127.0.0.1:18765/", &json!({ "text": "x" }))
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -2974,6 +3211,102 @@ rl.on("line", (line) => {
         println!("AFTER CLICK URL: {}", clicked["url"]);
         let closed = reg
             .dispatch("browser_close", json!({ "bot_id": "smoke-bot" }))
+            .await;
+        assert_eq!(closed["was_open"], true);
+    }
+
+    /// Real end-to-end for the loopback policy, through the REAL
+    /// core tool path (`browser_open` → core SSRF policy → real
+    /// sidecar + Chromium): a bot-instructed open of a loopback
+    /// fixture succeeds, while the same fixture redirecting to the
+    /// link-local metadata address is refused. This is the
+    /// regression test for the 2026-10-30 eval finding (blanket
+    /// loopback refusal made every local fixture case fail).
+    /// `cargo test -p boom-core --lib browser -- --ignored`.
+    /// Needs the sidecar's npm deps installed and a Chromium in the
+    /// Playwright cache (or BOOM_CHROMIUM_PATH).
+    #[tokio::test]
+    #[ignore]
+    async fn real_browser_open_loopback_fixture() {
+        use std::io::{Read, Write};
+        // Minimal one-shot-per-connection HTTP fixture on an
+        // ephemeral loopback port.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (status, headers, body) = if req.contains("/redir-metadata") {
+                    (
+                        "302 Found",
+                        "Location: http://169.254.169.254/latest/meta-data/\r\n",
+                        String::new(),
+                    )
+                } else if req.contains("/redir-lan") {
+                    (
+                        "302 Found",
+                        "Location: http://192.168.0.1/\r\n",
+                        String::new(),
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "",
+                        "<!doctype html><title>fixture</title><body>CORE LOOPBACK FIXTURE MARKER</body>".to_string(),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n{headers}\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        std::mem::forget(server); // serve for the life of the test process
+        let base = format!("http://127.0.0.1:{port}");
+        let reg = crate::tools::ToolRegistry::with_builtins();
+
+        // (a) Bot-instructed loopback open succeeds end-to-end.
+        let out = reg
+            .dispatch(
+                "browser_open",
+                json!({ "url": format!("{base}/"), "bot_id": "loopback-smoke" }),
+            )
+            .await;
+        assert!(out.get("error").is_none(), "loopback browser_open failed: {out}");
+        let text = out["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("CORE LOOPBACK FIXTURE MARKER"),
+            "snapshot should contain the fixture marker: {out}"
+        );
+
+        // (b) The same fixture redirecting to metadata / LAN is
+        // refused (sidecar N28 guard surfaces SSRF_BLOCKED; core
+        // never returns the target's content).
+        for path in ["/redir-metadata", "/redir-lan"] {
+            let out = reg
+                .dispatch(
+                    "browser_open",
+                    json!({ "url": format!("{base}{path}"), "bot_id": "loopback-smoke" }),
+                )
+                .await;
+            assert!(
+                out.get("error").is_some(),
+                "redirect via {path} must be refused, got: {out}"
+            );
+            let err = out["error"].to_string();
+            assert!(
+                err.contains("SSRF") || err.contains("blocked"),
+                "redirect via {path} should fail as SSRF-blocked, got: {err}"
+            );
+        }
+
+        let closed = reg
+            .dispatch("browser_close", json!({ "bot_id": "loopback-smoke" }))
             .await;
         assert_eq!(closed["was_open"], true);
     }

@@ -254,22 +254,26 @@
 // was created WITH a proxy, the hostname DNS check is skipped (the
 // proxy resolves names — a Node-side lookup would measure the wrong
 // resolver), but the literal-IP check still applies. Entry-URL
-// exemption (one-shot): boom-core has ALREADY vetted the exact URL
-// passed to an RPC `open` (and the rehydration URL in
-// botPageForRead) with the full policy including DNS, so those two
-// goto sites record that exact URL as a one-shot exemption on the
-// bot entry immediately before their own goto — the first
-// navigation request whose URL exactly equals it consumes the
-// exemption and passes unchecked; it is exact-match, single-use,
-// only ever set by those RPC handlers, and cleared when the goto
-// settles if unconsumed. The exemption is scoped to the bot
-// ENTRY, not to the tracked page: a page-initiated navigation to
-// the exact vetted URL racing the same set→goto window could in
-// principle consume it — the impact is negligible (the URL is the
-// core-vetted entry URL itself, and only its first hop passes;
-// every hop after it is guarded normally), but the scoping is
-// stated plainly rather than claiming a page can never consume
-// it. All
+// exemption (one-shot, LOOPBACK ONLY): boom-core's browser_open
+// policy allows a loopback initial target and refuses every other
+// private target, so the goto sites record a LOOPBACK entry URL
+// (RPC `open`, and the rehydration URL in botPageForRead when it
+// is loopback) as a one-shot exemption on the bot entry
+// immediately before their own goto — the first navigation
+// request whose URL exactly equals it consumes the exemption and
+// passes unchecked; it is exact-match, single-use, only ever set
+// for a loopback URL by those goto sites, and cleared when the
+// goto settles if unconsumed. A non-loopback entry URL receives
+// NO exemption: its first hop is decided normally, so this layer
+// independently refuses a direct RPC open to a LAN/metadata
+// address even when core is bypassed. The exemption is scoped to
+// the bot ENTRY, not to the tracked page: a page-initiated
+// navigation to the exact exempted URL racing the same set→goto
+// window could in principle consume it — the impact is negligible
+// (the URL is a loopback entry URL core itself allowed, and only
+// its first hop passes; every hop after it is guarded normally),
+// but the scoping is stated plainly rather than claiming a page
+// can never consume it. All
 // hops of that navigation after the first, and every later
 // navigation, are guarded normally (with the exempted URL's origin
 // as their chain's reference origin). Without the exemption, the
@@ -320,6 +324,20 @@
 // excluded; what IS guaranteed is that every literal-IP navigation
 // target is checked exactly, hop by hop, and names are checked
 // against the same system-resolver answers Node receives.
+// LOOPBACK POLICY (core `ssrf_check_browser_open_url`): the
+// INITIAL, bot-instructed navigation of a `browser_open` may target
+// loopback (127.0.0.0/8, ::1, localhost) — the owner's own dev pages
+// are a first-class use of the bot's computer. That allowance is
+// implemented here as the loopback-only entry exemption (see
+// ssrfIsLoopbackUrl): ONLY a loopback entry URL is exempted, for
+// its first hop only; every later hop of that navigation, and
+// every page-initiated navigation (redirect, popup, target=_blank,
+// JS), is decided normally against its chain root / reference
+// origin — so a loopback page hopping to a LAN, metadata or other
+// cross-origin loopback address is refused, exactly like a public
+// page hopping to loopback. Non-loopback private entry URLs get
+// NO exemption at this layer either: a direct RPC open to one is
+// refused here, not only in core.
 // SECOND RESIDUAL (round-3 review): the popup first-chain walk
 // (handleSsrfRoute) releases a chain based on responses to its
 // route.fetch probes, but Chromium's real navigation afterwards
@@ -1400,7 +1418,11 @@ async function migrateLegacyState(botId, entry) {
           // test fixtures would otherwise be unseedable, exactly
           // like RPC opens).
           const seedUrl = o.origin.endsWith("/") ? o.origin : `${o.origin}/`;
-          entry.ssrfExemption = seedUrl;
+          // Loopback-only, like every entry exemption (see
+          // ssrfIsLoopbackUrl): a saved origin on a LAN/metadata
+          // address is NOT exempted and its seed navigation goes
+          // through the normal guard decision.
+          entry.ssrfExemption = ssrfIsLoopbackUrl(seedUrl) ? seedUrl : null;
           try {
             await seedPage.goto(seedUrl, {
               waitUntil: "domcontentloaded",
@@ -1897,6 +1919,37 @@ function ssrfIpIsBlocked(ip) {
   const version = net.isIP(ip);
   if (!version) return false;
   return SSRF_BLOCK_LIST.check(ip, version === 6 ? "ipv6" : "ipv4");
+}
+
+// Is `urlStr` an http(s) URL whose host is loopback — a literal IP
+// in 127.0.0.0/8 or ::1, or the name `localhost` (optionally a
+// `*.localhost` subdomain, trailing dot tolerated)? Purely
+// syntactic (WHATWG URL parsing normalizes exotic IPv4 spellings
+// and IPv6 forms first): NO DNS resolution, so a name that merely
+// resolves to a loopback address is NOT loopback here. This mirrors
+// boom-core's `browser_url_is_loopback` and is the ONLY class of
+// entry URL the one-shot entry exemption below may cover — the
+// loopback policy for bot-instructed `browser_open` (core:
+// `ssrf_check_browser_open_url`). Every non-loopback private
+// target (RFC1918, link-local incl. 169.254.169.254, CGNAT, IPv6
+// unique-local, …) must go through the normal guard decision at
+// EVERY layer, including a direct RPC open that bypasses core.
+function ssrfIsLoopbackUrl(urlStr) {
+  let parsed = null;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  // WHATWG URL keeps the brackets on an IPv6 hostname.
+  const host = (parsed.hostname || "").replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  if (!host) return false;
+  const version = net.isIP(host);
+  if (version === 4) return host.split(".")[0] === "127";
+  if (version === 6) return host === "::1";
+  const name = host.replace(/\.$/, "");
+  return name === "localhost" || name.endsWith(".localhost");
 }
 
 // URL.origin for http(s) URLs; null for anything else / unparsable.
@@ -2733,15 +2786,24 @@ async function handleSsrfRoute(entry, route, request) {
 }
 
 // Guarded goto, used by BOTH navigation call sites (`open` and the
-// botPageForRead rehydration). Records the exact target URL as the
-// one-shot entry exemption, clears any stale block records, runs the
+// botPageForRead rehydration). Records the target URL as the
+// one-shot entry exemption when it is loopback (and only then),
+// clears any stale block records, runs the
 // goto, and — when the goto throws OR settles — surfaces a
 // main-frame block recorded during the attempt as SSRF_BLOCKED.
 // Subframe blocks recorded during the attempt are consumed silently
 // (they aborted only their own frame). The exemption is always
 // cleared when the goto settles, consumed or not.
 async function gotoWithSsrfGuard(entry, url, gotoOptions) {
-  entry.ssrfExemption = url;
+  // The one-shot exemption covers LOOPBACK entry URLs only (see
+  // ssrfIsLoopbackUrl): a non-loopback entry URL gets no exemption
+  // and its first hop goes through the normal guard decision, so a
+  // direct RPC open to a private/LAN/metadata address is refused
+  // by this layer too — not just by boom-core. Public entry URLs
+  // need no exemption (the decision passes them); loopback is the
+  // one class core deliberately allows at open that the guard
+  // decision would otherwise refuse.
+  entry.ssrfExemption = ssrfIsLoopbackUrl(url) ? url : null;
   entry.ssrfBlock = null;
   entry.ssrfBlocks = [];
   entry.ssrfMainBlock = null;

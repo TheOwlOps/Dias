@@ -4,8 +4,9 @@
 // fixture pages whose redirect chains / iframes try to hop to
 // addresses boom-core's ssrf_check_url would block.
 //   0. baseline: RPC-open of a 127.0.0.1 fixture directly succeeds
-//      (the one-shot entry-URL exemption: core vetted the entry URL
-//      in production; the sidecar's fixtures bypass core by design);
+//      (the one-shot entry-URL exemption, loopback-only: core's
+//      browser_open policy allows loopback initial targets in
+//      production; the sidecar's fixtures bypass core by design);
 //   1. a 302 hop to a DIFFERENT loopback origin (127.0.0.1:<other
 //      port>/secret) is blocked with SSRF_BLOCKED and the target
 //      fixture is never contacted (hit count stays 0);
@@ -33,6 +34,20 @@
 //      undecided — target hit count still 0;
 //   8. after all the popup blocks, a normal same-origin open still
 //      succeeds — the pool and the guard are not wedged.
+//   9. loopback -> metadata: the fixture 302s to
+//      http://169.254.169.254/latest/meta-data/ — blocked with
+//      SSRF_BLOCKED (a loopback entry never widens to link-local).
+//  10. direct RPC open to a NON-loopback private address
+//      (192.168.0.1, 169.254.169.254) is blocked with SSRF_BLOCKED:
+//      the entry-URL exemption is loopback-only, so this layer
+//      refuses private entry URLs itself, not just via core.
+//  11. an RPC open addressed by the NAME `localhost` succeeds
+//      (loopback by name, like 127.0.0.1 by literal).
+//  12. 2nd-generation popup: a popup (same-origin, allowed) whose
+//      own script window.open()s the cross-origin loopback target —
+//      blocked; fixture B hit count still 0.
+//  13. final sanity: a normal same-origin open still succeeds
+//      after the direct-private blocks too.
 // Run with `npm test` in tools/browser-sidecar. Needs a Chromium in
 // the Playwright cache (or BOOM_CHROMIUM_PATH). If none can launch,
 // the test SKIPS loudly (banner + exit 0) instead of passing vacuously.
@@ -82,6 +97,31 @@ const serverA = http.createServer((req, res) => {
   if (u.pathname === "/redir-private") {
     res.writeHead(302, { location: "http://192.168.0.1/" });
     res.end();
+    return;
+  }
+  if (u.pathname === "/redir-metadata") {
+    res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+    res.end();
+    return;
+  }
+  if (u.pathname === "/popup2-child") {
+    // The allowed first-generation popup's page: IT opens the
+    // cross-origin loopback target (2nd generation).
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(
+      `<!doctype html><title>popup child</title><body>POPUP CHILD MARKER` +
+        `<script>setTimeout(() => { window.open("${baseB}/pop2"); }, 400);</script></body>`
+    );
+    return;
+  }
+  if (u.pathname === "/popup2-page") {
+    // Opens a SAME-origin popup (allowed — it lands on
+    // /popup2-child above); that popup then tries the blocked hop.
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(
+      `<!doctype html><title>popup2 host</title><body>POPUP2 HOST PAGE MARKER` +
+        `<script>setTimeout(() => { window.open("${baseA}/popup2-child"); }, 400);</script></body>`
+    );
     return;
   }
   if (u.pathname === "/redir-same") {
@@ -376,6 +416,69 @@ try {
     fail(`post-popup open should land on the marker page, got: ${JSON.stringify(r8.result).slice(0, 300)}`);
   }
   ok("post-popup same-origin open succeeded (guard and pool not wedged)");
+
+  // 9. Loopback -> metadata redirect: blocked like any other
+  // cross-origin hop to a blocked address.
+  const r9 = await rpcRaw("open", { bot_id: bot, url: `${baseA}/redir-metadata` });
+  if (!r9.error) {
+    fail(`redirect to metadata should have errored, got result: ${JSON.stringify(r9.result).slice(0, 300)}`);
+  }
+  if (!r9.error.data || r9.error.data.code !== "SSRF_BLOCKED") {
+    fail(`redirect to metadata should fail with SSRF_BLOCKED, got error: ${JSON.stringify(r9.error)}`);
+  }
+  ok("302 hop from loopback fixture to http://169.254.169.254/ blocked with SSRF_BLOCKED");
+
+  // 10. Direct RPC open to non-loopback private addresses: the
+  // entry exemption is loopback-only, so the sidecar itself
+  // refuses these before any connect (no fixture is involved —
+  // there is nothing listening at these addresses; a release
+  // would surface as NAV_FAILED/timeout, never SSRF_BLOCKED).
+  for (const target of ["http://192.168.0.1/", "http://169.254.169.254/latest/meta-data/"]) {
+    const r10 = await rpcRaw("open", { bot_id: bot, url: target });
+    if (!r10.error) {
+      fail(`direct open of ${target} should have errored, got result: ${JSON.stringify(r10.result).slice(0, 300)}`);
+    }
+    if (!r10.error.data || r10.error.data.code !== "SSRF_BLOCKED") {
+      fail(`direct open of ${target} should fail with SSRF_BLOCKED, got error: ${JSON.stringify(r10.error)}`);
+    }
+  }
+  ok("direct RPC opens to 192.168.0.1 and 169.254.169.254 blocked with SSRF_BLOCKED (loopback-only exemption)");
+
+  // 11. Loopback by name: `localhost` opens the fixture fine.
+  const portA = new URL(baseA).port;
+  const r11 = await rpcRaw("open", { bot_id: bot, url: `http://localhost:${portA}/` });
+  if (r11.error) {
+    fail(`localhost open should succeed, got error: ${JSON.stringify(r11.error)}`);
+  }
+  if (!r11.result || !String(r11.result.text || "").includes("FIXTURE A HOME MARKER")) {
+    fail(`localhost open should show fixture A marker, got: ${JSON.stringify(r11.result).slice(0, 300)}`);
+  }
+  ok("direct open via http://localhost:<port>/ succeeded (loopback by name)");
+
+  // 12. 2nd-generation popup: the first popup is same-origin and
+  // allowed; ITS script's window.open to fixture B must be blocked.
+  const r12 = await rpcRaw("open", { bot_id: bot, url: `${baseA}/popup2-page` });
+  if (r12.error) {
+    fail(`popup2 host page should load, got error: ${JSON.stringify(r12.error)}`);
+  }
+  if (!r12.result || !String(r12.result.text || "").includes("POPUP2 HOST PAGE MARKER")) {
+    fail(`popup2 host page should show its marker, got: ${JSON.stringify(r12.result).slice(0, 300)}`);
+  }
+  await sleepMs(5_000);
+  if (hitsB !== 0) {
+    fail(`fixture B must never be contacted via a 2nd-generation popup either, but it recorded ${hitsB} hit(s)`);
+  }
+  ok("2nd-generation popup to cross-origin 127.0.0.1 blocked; fixture B hit count = 0");
+
+  // 13. Final sanity after the direct-private blocks.
+  const r13 = await rpcRaw("open", { bot_id: bot, url: `${baseA}/redir-same` });
+  if (r13.error) {
+    fail(`final same-origin open should succeed, got error: ${JSON.stringify(r13.error)}`);
+  }
+  if (!r13.result || !String(r13.result.text || "").includes("SAME ORIGIN LANDING MARKER")) {
+    fail(`final open should land on the marker page, got: ${JSON.stringify(r13.result).slice(0, 300)}`);
+  }
+  ok("final same-origin open succeeded after direct-private blocks");
 
   // Shutdown: closing stdin exits 0 within 10s.
   try {
