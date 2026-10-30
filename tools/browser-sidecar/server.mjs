@@ -1478,6 +1478,8 @@ async function stopViewQuiet(b) {
   }
   b.cdpPromise = null;
   b.cdpPromisePage = null;
+  b.attachPromise = null;
+  b.attachPromisePage = null;
 }
 
 async function cdpSessionFor(botId, b) {
@@ -1489,11 +1491,16 @@ async function cdpSessionFor(botId, b) {
   // `b.cdp !== session` guard, so its frames would stall unacked).
   if (b.cdpPromise && b.cdpPromisePage === b.page && pageOpen(b)) return b.cdpPromise;
   if (b.cdp) {
-    try {
-      await b.cdp.detach();
-    } catch {}
+    // The cached session belongs to a page this entry no longer
+    // shows (re-navigation replaced it): that session's screencast
+    // is dead with its page, so the view is down before the detach.
+    const stale = b.cdp;
     b.cdp = null;
     b.cdpPage = null;
+    b.viewing = false;
+    try {
+      await stale.detach();
+    } catch {}
   }
   const page = b.page;
   const creating = createCdpSession(botId, b, page);
@@ -1513,6 +1520,17 @@ async function createCdpSession(botId, b, page) {
   const cdpStartedAt = TIMING ? performance.now() : 0;
   const session = await withDeadline(b.context.newCDPSession(page), OP_TIMEOUT_MS, "newCDPSession()", "OP_TIMEOUT");
   if (TIMING) tlog("view.cdp_session", cdpStartedAt, `bot=${botId}`);
+  // The page moved on while this session was being created (the
+  // entry navigated / the page closed): caching the session would
+  // overwrite a NEWER page's session when this stale creation
+  // finishes late. Detach it and fail — the caller's queued path
+  // re-resolves the current page.
+  if (b.page !== page || page.isClosed()) {
+    try {
+      await session.detach();
+    } catch {}
+    throw internal("page changed during CDP session attach");
+  }
   session.on("Page.screencastFrame", (ev) => {
     if (!b.viewing || b.cdp !== session) return;
     if (TIMING && b.viewStartedAt) {
@@ -1549,25 +1567,50 @@ async function createCdpSession(botId, b, page) {
 // Attach the screencast to a bot entry's open page (idempotent:
 // a bot already viewing keeps its existing stream). Shared by the
 // queued view_start handler and the view fast lane in handleLine.
+//
+// Single-flight at the ATTACH level (Finding 3): session creation
+// was already single-flight (cdpPromise), but two concurrent
+// attachers both passed the `viewing` check before either set it
+// and both sent Page.startScreencast on the shared session.
+// Concurrent callers now share ONE attach promise; a shared failure
+// rejects for all of them (viewing stays false and the session
+// stays cached for the next attempt — nobody detaches it out from
+// under another consumer; see the tryFastLane catch guard).
 async function attachScreencast(botId, b) {
   if (b.viewing) return;
-  const session = await cdpSessionFor(botId, b);
-  b.viewing = true;
-  b.viewStartedAt = TIMING ? performance.now() : 0;
-  const castStartedAt = TIMING ? performance.now() : 0;
-  try {
-    await session.send("Page.startScreencast", {
-      format: "jpeg",
-      quality: 55,
-      maxWidth: 1280,
-      maxHeight: 800,
-      everyNthFrame: 1,
-    });
-  } catch (e) {
-    b.viewing = false;
-    throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
+  if (b.attachPromise && b.attachPromisePage === b.page && pageOpen(b)) {
+    return b.attachPromise;
   }
-  if (TIMING) tlog("view.start_screencast", castStartedAt, `bot=${botId}`);
+  const page = b.page;
+  const attaching = (async () => {
+    const session = await cdpSessionFor(botId, b);
+    b.viewing = true;
+    b.viewStartedAt = TIMING ? performance.now() : 0;
+    const castStartedAt = TIMING ? performance.now() : 0;
+    try {
+      await session.send("Page.startScreencast", {
+        format: "jpeg",
+        quality: 55,
+        maxWidth: 1280,
+        maxHeight: 800,
+        everyNthFrame: 1,
+      });
+    } catch (e) {
+      b.viewing = false;
+      throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
+    }
+    if (TIMING) tlog("view.start_screencast", castStartedAt, `bot=${botId}`);
+  })();
+  b.attachPromise = attaching;
+  b.attachPromisePage = page;
+  try {
+    return await attaching;
+  } finally {
+    if (b.attachPromise === attaching) {
+      b.attachPromise = null;
+      b.attachPromisePage = null;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -4179,10 +4222,16 @@ async function tryFastLane(req, sendRaw) {
   } catch (e) {
     // Attach failed (e.g. the page closed mid-attach): clean up a
     // possibly half-started view, then let the queued path answer.
+    // Guard (Finding 3): if a CONCURRENT consumer's attach is live
+    // (viewing) or still in flight (attachPromise) on the shared
+    // session, this consumer's failure must NOT detach it — the
+    // shared stream is not ours to tear down.
     try {
       const botId = botIdOf(req.params || {});
       const b = liveBot(botId);
-      if (b && method === "view_start") await stopViewQuiet(b).catch(() => {});
+      if (b && method === "view_start" && !b.viewing && !b.attachPromise) {
+        await stopViewQuiet(b).catch(() => {});
+      }
     } catch {}
     if (TIMING) tlog("rpc.fastlane_decline", startedAt, `method=${method} err=${String(e).slice(0, 120)}`);
     return false;
