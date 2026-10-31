@@ -10,6 +10,10 @@
  * badges (15 of them against the real catalog). The badge may only
  * render when a version exists.
  *
+ * WS2: community entries with a non-empty served config_template
+ * (derived from an install hint) get an Install button wired to the
+ * same review flow; hint-less rows keep the C9 rendering.
+ *
  * C9: community entries carry no installable config_template (the
  * catalog ships it empty) but DO carry a source_url — which the UI
  * parsed and then rendered nowhere, leaving the section a dead end
@@ -86,6 +90,14 @@ const CATALOG = {
       source_url: "https://github.com/example/community-one",
     }),
     catalogEntry({
+      id: "community-installable",
+      name: "Community Installable",
+      featured: false,
+      version: "2.0.1",
+      config_template: { command: "npx", args: ["-y", "@modelcontextprotocol/server-memory@2.0.1"] },
+      source_url: "https://github.com/example/community-installable",
+    }),
+    catalogEntry({
       id: "community-two",
       name: "Community Two",
       featured: false,
@@ -160,6 +172,16 @@ describe("Marketplace MCP catalog (C8, C9)", () => {
     await mountMcpTab();
     expect(dialogText()).toContain("v1.2.3");
     expect(dialogText()).toContain("v2.0.0");
+  });
+
+  it("renders an Install button only for community entries with a served template (WS2)", async () => {
+    await mountMcpTab();
+    const buttons = [...container.querySelectorAll("button")].filter(
+      (b) => b.textContent?.includes("mcp.catalog.install"),
+    );
+    // 2 featured + 1 installable community; hint-less community rows have none.
+    expect(buttons.length).toBe(3);
+    expect(dialogText()).toContain("Community Installable");
   });
 
   it("exposes each community entry's source_url as a real link (C9)", async () => {

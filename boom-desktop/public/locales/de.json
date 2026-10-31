@@ -1188,7 +1188,7 @@
       "featuredTitle": "Empfohlen",
       "communityTitle": "Community — ungeprüft",
       "communityWarning": "Community-Einträge werden von Boom nicht geprüft. Prüfen Sie jede Konfiguration vor der Installation sorgfältig.",
-      "communityHint": "Community-Server können von hier nicht installiert werden — öffnen Sie den Quell-Link eines Eintrags, um seine Konfiguration zu erhalten, und nutzen Sie dann den Einfüge-Import unten, wo sie dieselbe verpflichtende Prüfung durchläuft.",
+      "communityHint": "Einträge mit einer Installieren-Schaltfläche werden über dieselbe verpflichtende Prüfung wie Featured installiert. Einträge ohne Schaltfläche dienen nur zur Entdeckung — öffnen Sie ihren Quell-Link für eine Konfiguration und nutzen Sie dann den Einfüge-Import unten.",
       "empty": "Keine Katalogeinträge.",
       "loading": "Katalog wird geladen…",
       "install": "Installieren"

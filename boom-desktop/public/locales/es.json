@@ -1188,7 +1188,7 @@
       "featuredTitle": "Destacados",
       "communityTitle": "Comunidad — sin verificar",
       "communityWarning": "Las entradas de la comunidad no están verificadas por Boom. Revisa cualquier configuración con cuidado antes de instalarla.",
-      "communityHint": "Los servidores de la comunidad no se pueden instalar desde aquí — abre el enlace de origen de una entrada para obtener su configuración y luego usa la importación por pegado de abajo, donde pasa por la misma revisión obligatoria.",
+      "communityHint": "Las entradas con botón Instalar se instalan mediante la misma revisión obligatoria que Destacados. Las que no lo tienen son solo de descubrimiento: abre su enlace de origen para obtener una configuración y luego usa la importación por pegado de abajo.",
       "empty": "No hay entradas en el catálogo.",
       "loading": "Cargando catálogo…",
       "install": "Instalar"

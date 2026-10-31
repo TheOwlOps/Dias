@@ -1188,7 +1188,7 @@
       "featuredTitle": "À la une",
       "communityTitle": "Communauté — non vérifié",
       "communityWarning": "Les entrées de la communauté ne sont pas vérifiées par Boom. Examinez attentivement toute configuration avant de l'installer.",
-      "communityHint": "Les serveurs de la communauté ne peuvent pas être installés d'ici — ouvrez le lien source d'une entrée pour obtenir sa configuration, puis utilisez l'import par collage ci-dessous, où elle passe par la même vérification obligatoire.",
+      "communityHint": "Les entrées avec un bouton Installer s'installent via la même vérification obligatoire que la sélection. Celles sans bouton sont uniquement à découvrir — ouvrez leur lien source pour obtenir une configuration, puis utilisez l'import par collage ci-dessous.",
       "empty": "Aucune entrée dans le catalogue.",
       "loading": "Chargement du catalogue…",
       "install": "Installer"

@@ -11,8 +11,15 @@ Rules (see ../CATALOG.md):
     with cursor pagination and ``updated_since`` set to the current
     catalog's ``registry_synced_at``.
   * Maps feed results into Community metadata (name / publisher /
-    description / source_url) only — Community entries never carry
-    a runnable ``config_template``.
+    description / source_url) plus an ``install`` hint derived from
+    the registry ``packages[]`` / ``remotes[]`` — Community entries
+    never carry a runnable ``config_template`` in the file; Boom
+    derives the runnable config from the hint at serve time.
+    Hint rules: first npm/pypi package with an EXACT version wins;
+    else the first streamable-http remote with an https URL wins;
+    ``sse`` remotes get NO hint (catalog data stays honest — Boom
+    only rewrites sse->http in the importer for user-pasted
+    configs, not for catalog data).
   * NEVER overwrites Featured entries or their version pins. If a
     feed entry collides with a Featured id/name, the drift is only
     REPORTED (printed), never applied.
@@ -79,6 +86,32 @@ def feed_metadata(srv):
     }
 
 
+def _is_exact_version(v):
+    return bool(v) and v != "latest" and not any(c in v for c in "^~><*|") and not any(c.isspace() for c in v)
+
+
+def feed_install_hint(server):
+    """Derive an install hint from a registry server object.
+
+    Returns a dict like {"kind": "npm", "package": ..., "version": ...},
+    {"kind": "pypi", ...} or {"kind": "remote", "url": ...}, or None.
+    SSE remotes deliberately yield None (see module docstring).
+    """
+    for pkg in server.get("packages", []) or []:
+        kind = pkg.get("registryType") or pkg.get("registry_type") or pkg.get("type") or ""
+        ident = pkg.get("identifier") or ""
+        ver = pkg.get("version") or ""
+        if kind in ("npm", "pypi") and ident and _is_exact_version(ver):
+            return {"kind": kind, "package": ident, "version": ver}
+    for rem in server.get("remotes", []) or []:
+        rtype = rem.get("type") or ""
+        url = rem.get("url") or ""
+        if rtype in ("streamable-http", "http") and url.startswith("https://"):
+            return {"kind": "remote", "url": url}
+        # sse (and any other type): no hint — documented above.
+    return None
+
+
 def main(argv=None):
     global REGISTRY_URL
     ap = argparse.ArgumentParser(
@@ -132,6 +165,17 @@ def main(argv=None):
             drift.append(meta)
             continue
         existing = new_community.get(meta["id"])
+        hint = feed_install_hint(server)
+        if hint is None and existing is not None:
+            hint = existing.get("install")  # preserve a curated hint the feed window lacks
+        transport = (existing or {}).get("transport", "stdio")
+        version = ""
+        if hint is not None:
+            if hint.get("kind") == "remote":
+                transport = "http"
+            elif hint.get("kind") in ("npm", "pypi"):
+                transport = "stdio"
+                version = hint.get("version", "")
         entry = {
             "id": meta["id"],
             "name": meta["name"],
@@ -142,18 +186,21 @@ def main(argv=None):
             "description": meta["description"],
             "license": (existing or {}).get("license", ""),
             "key_badge": (existing or {}).get("key_badge", "keyless"),
-            "transport": (existing or {}).get("transport", "stdio"),
-            "version": "",
+            "transport": transport,
+            "version": version,
             "config_template": {},
             "required_secrets": [],
             "risk_notes": [],
         }
+        if hint is not None:
+            entry["install"] = hint
         if meta["source_url"]:
             entry["source_url"] = meta["source_url"]
         if existing is None:
             added += 1
         elif existing.get("description") != entry["description"] or \
-                existing.get("publisher") != entry["publisher"]:
+                existing.get("publisher") != entry["publisher"] or \
+                existing.get("install") != entry.get("install"):
             updated += 1
         new_community[meta["id"]] = entry
 

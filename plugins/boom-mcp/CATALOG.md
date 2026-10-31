@@ -2,7 +2,9 @@
 
 `catalog.json` (next to this file) is Boom's MCP catalog **as data**:
 a versioned JSON snapshot shipped with the app, parsed once by
-`src/catalog.rs` and served verbatim by `GET /api/mcp/catalog`.
+`src/catalog.rs` and served by `GET /api/mcp/catalog` through
+`catalog::served_catalog` (file templates verbatim; empty Community
+templates filled from their `install` hint — see below).
 
 ## The model
 
@@ -19,11 +21,47 @@ a versioned JSON snapshot shipped with the app, parsed once by
   backends, token budgets, license traps — e.g. Firecrawl's AGPL
   core). Featured entries are edited by hand, in review, only.
 - **Community section** (`verified: false, featured: false`):
-  metadata-only snapshot of well-known registry entries — name,
-  publisher, description, source URL, and **no runnable
-  `config_template`** (`{}`). The UI labels this section
-  "Community — unvetted"; installing from it means pasting your own
-  config through the importer like anywhere else.
+  snapshot of well-known registry entries — name, publisher,
+  description, source URL, and **no runnable `config_template` in
+  the file** (`{}`). Installability comes from an optional
+  **`install` hint** (see below): at serve time
+  `catalog::served_catalog` replaces an empty file template with
+  the config derived from the hint, so a hinted Community entry
+  installs through the exact same single install path as Featured
+  (review modal → `POST /api/mcp/install` → install gate → hash
+  approval). Hint-less entries stay metadata-only; the UI labels
+  this section "Community — unvetted".
+
+## Install hints (`install`)
+
+```json
+{"kind": "npm",    "package": "@scope/name", "version": "1.2.3"}
+{"kind": "pypi",   "package": "mcp-server-x", "version": "1.2.3"}
+{"kind": "remote", "url": "https://example.com/mcp"}
+```
+
+Derivation (`CatalogEntry::derived_config`, pure):
+
+- `npm` → `{command: "npx", args: ["-y", "<package>@<version>"]}`
+- `pypi` → `{command: "uvx", args: ["<package>@<version>"]}`
+- `remote` → `{transport: "http", url: "<url>"}` (same shape as a
+  Featured http template)
+
+A hint derives **nothing** (entry stays non-installable) when:
+npm/pypi lacks a package or an **exact** version (`latest`, empty,
+or any string containing `^ ~ > < * |` or whitespace is rejected),
+or a remote hint lacks an https URL.
+
+**Invariant (enforced by contract tests in `src/catalog.rs`):**
+Community file templates stay empty; a Community entry is
+installable ⇔ it carries a valid hint; every derived config passes
+`evaluate_hygiene` with zero blocked hits and no unpinned warning;
+for npm/pypi the entry's top-level `version` equals the hint
+version, and for remote entries `version` stays empty (hosted —
+nothing to pin). An entry whose package/endpoint cannot be
+verified from a primary source gets **no hint** — never a guessed
+identifier (e.g. Cloudflare, which publishes several distinct MCP
+servers with no single canonical endpoint).
 - **Blocklist** (same file, `blocklist` section): package names
   (optionally version-scoped) and URL patterns the importer and the
   install route refuse outright — archived
@@ -49,8 +87,13 @@ What it does:
    with cursor pagination and
    `updated_since=<catalog.registry_synced_at>`.
 2. Maps results into Community metadata (name / publisher /
-   description / source URL). Community entries never gain a
-   `config_template` from the feed.
+   description / source URL) plus an `install` hint: the first
+   npm/pypi package with an exact version wins, else the first
+   streamable-http remote (https) wins. `sse` remotes get **no**
+   hint — catalog data stays honest; Boom only rewrites sse→http
+   in the importer for user-pasted configs. Community entries
+   never gain a `config_template` from the feed (the file template
+   stays `{}`; the runnable config is derived at serve time).
 3. **Never overwrites Featured entries or their pins.** Feed entries
    colliding with a Featured entry are printed as a *featured drift*
    report — re-pin by hand after checking the upstream release.

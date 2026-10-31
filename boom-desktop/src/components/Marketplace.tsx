@@ -551,10 +551,26 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
                         <span className="mt-1 block text-[13px] leading-snug text-[var(--muted)]">
                           {entry.description}
                         </span>
-                        {/* C9: community entries ship no config_template
-                            (it is empty in the catalog) — the one thing
-                            a row can hand the user is its source_url,
-                            which was parsed but rendered nowhere. */}
+                        {/* WS2: a Community entry whose served
+                            config_template is non-empty (derived from
+                            its install hint by the backend) is
+                            installable through the SAME review flow
+                            as Featured; hint-less entries keep the
+                            C9 source_url-only rendering. */}
+                        {(entry.config_template.command || entry.config_template.url) ? (
+                          <span className="mt-2 block">
+                            <button
+                              type="button"
+                              onClick={() => reviewFromCatalog(entry)}
+                              className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
+                            >
+                              <Plus className="h-4 w-4" />
+                              {t("mcp.catalog.install")}
+                            </button>
+                          </span>
+                        ) : null}
+                        {/* C9: community entries also carry a
+                            source_url — expose it as a real link. */}
                         {entry.source_url && (
                           <span className="mt-1 block">
                             <a

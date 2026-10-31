@@ -27,6 +27,29 @@ pub struct RequiredSecret {
     pub location: String,
 }
 
+/// Install hint for a Community entry whose file `config_template`
+/// stays empty. The runnable config is DERIVED at serve time by
+/// [`CatalogEntry::derived_config`] — never stored as a template in
+/// the file — so a hint can only ever produce the single canonical
+/// shape for its kind, with an exact pin or an https URL.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct InstallHint {
+    /// `"npm"` | `"pypi"` | `"remote"`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub package: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+fn is_exact_version(v: &str) -> bool {
+    !v.is_empty()
+        && v != "latest"
+        && !v.contains(|c: char| "^~><*| ".contains(c) || c.is_whitespace())
+}
+
 /// One catalog entry — exactly the `GET /api/mcp/catalog` contract
 /// shape the desktop parses.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,10 +79,16 @@ pub struct CatalogEntry {
     #[serde(default)]
     pub version: String,
     /// Install template: an [`McpServerConfig`]-shaped object.
-    /// Community entries ship `{}` (metadata only) — a default
-    /// config by design, never a runnable template.
+    /// Community entries ship `{}` in the FILE (metadata only);
+    /// installability for Community comes from `install` below,
+    /// whose derived config is filled in by [`served_catalog`]
+    /// at serve time.
     #[serde(default)]
     pub config_template: McpServerConfig,
+    /// Optional install hint (Community entries). Absent = not
+    /// installable from the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallHint>,
     #[serde(default)]
     pub required_secrets: Vec<RequiredSecret>,
     #[serde(default)]
@@ -68,6 +97,72 @@ pub struct CatalogEntry {
     pub tool_count_estimate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
+}
+
+impl CatalogEntry {
+    /// Derive the runnable config from this entry's install hint.
+    /// Returns `None` when there is no hint, or the hint is invalid:
+    /// npm/pypi hints need a package and an EXACT version (rejecting
+    /// `latest`, empty, and any range operators / spaces); remote
+    /// hints need an https URL.
+    pub fn derived_config(&self) -> Option<McpServerConfig> {
+        let hint = self.install.as_ref()?;
+        match hint.kind.as_str() {
+            "npm" => {
+                if hint.package.is_empty() || !is_exact_version(&hint.version) {
+                    return None;
+                }
+                Some(McpServerConfig {
+                    command: "npx".to_string(),
+                    args: vec!["-y".to_string(), format!("{}@{}", hint.package, hint.version)],
+                    ..Default::default()
+                })
+            }
+            "pypi" => {
+                if hint.package.is_empty() || !is_exact_version(&hint.version) {
+                    return None;
+                }
+                Some(McpServerConfig {
+                    command: "uvx".to_string(),
+                    args: vec![format!("{}@{}", hint.package, hint.version)],
+                    ..Default::default()
+                })
+            }
+            "remote" => {
+                if !hint.url.starts_with("https://") || hint.url.len() <= "https://".len() {
+                    return None;
+                }
+                Some(McpServerConfig {
+                    transport: Some("http".to_string()),
+                    url: hint.url.clone(),
+                    ..Default::default()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Effective template: file template if non-empty, else derived.
+    pub fn effective_template(&self) -> McpServerConfig {
+        if !self.config_template.command.is_empty() || !self.config_template.url.is_empty() {
+            return self.config_template.clone();
+        }
+        self.derived_config().unwrap_or_default()
+    }
+}
+
+/// Clone of `cat` where every entry's `config_template` is replaced
+/// by its effective template (file template if non-empty, else the
+/// config derived from its install hint, else empty). This is what
+/// `GET /api/mcp/catalog` should serve so Community entries with a
+/// valid hint become installable through the existing single
+/// install path, while hint-less entries stay metadata-only.
+pub fn served_catalog(cat: &Catalog) -> Catalog {
+    let mut out = cat.clone();
+    for e in &mut out.entries {
+        e.config_template = e.effective_template();
+    }
+    out
 }
 
 /// One blocklist package rule. `versions: None` blocks every
@@ -213,6 +308,87 @@ mod tests {
         );
         assert_eq!(blocked_url_patterns().len(), 1);
         assert_eq!(blocked_url_patterns()[0].pattern, "server.smithery.ai");
+    }
+
+    #[test]
+    fn community_installable_iff_valid_hint() {
+        // New invariant: Community FILE templates stay empty (asserted
+        // in catalog_parses_and_featured_shelf_is_complete), and a
+        // Community entry is installable iff it carries a valid hint.
+        for e in catalog().entries.iter().filter(|e| !e.featured) {
+            let derived = e.derived_config();
+            match &e.install {
+                Some(h) => {
+                    assert!(derived.is_some(), "entry {} has hint {h:?} but derives None", e.id);
+                    let cfg = derived.unwrap();
+                    match h.kind.as_str() {
+                        "npm" | "pypi" => {
+                            assert!(is_exact_version(&h.version), "entry {} hint version not exact", e.id);
+                            assert_eq!(e.version, h.version, "entry {} version must equal hint version", e.id);
+                        }
+                        "remote" => {
+                            assert!(h.url.starts_with("https://"), "entry {} remote hint must be https", e.id);
+                            assert!(e.version.is_empty(), "remote entry {} must leave version empty", e.id);
+                            assert_eq!(cfg.url, h.url);
+                            assert_eq!(cfg.transport.as_deref(), Some("http"));
+                        }
+                        other => panic!("entry {} unknown hint kind {other}", e.id),
+                    }
+                    // Every derived config must pass hygiene cleanly.
+                    let (warnings, blocked) = crate::import::evaluate_hygiene(&e.id, &cfg);
+                    assert!(blocked.is_empty(), "entry {} derived config blocked: {blocked:?}", e.id);
+                    assert!(warnings.is_empty(), "entry {} derived config warnings (incl unpinned): {warnings:?}", e.id);
+                }
+                None => {
+                    assert!(derived.is_none(), "hint-less entry {} must derive None", e.id);
+                }
+            }
+        }
+        // Cloudflare publishes several distinct MCP servers and has no
+        // single canonical endpoint — it is the living proof of a
+        // non-installable Community entry.
+        let cf = catalog().entries.iter().find(|e| e.id == "cloudflare").expect("cloudflare");
+        assert!(cf.install.is_none());
+        assert!(cf.derived_config().is_none());
+    }
+
+    #[test]
+    fn derivation_rejects_unpinned_and_bad_hints() {
+        let base = catalog().entries.iter().find(|e| e.id == "memory").expect("memory").clone();
+        for bad in ["latest", "", "^1.0.0", "~1.0.0", ">=1.0.0", "1.0.*", "1.0.0 || 2.0.0", "1.0 .0"] {
+            let mut e = base.clone();
+            e.install = Some(InstallHint { kind: "npm".into(), package: "@modelcontextprotocol/server-memory".into(), version: bad.into(), url: String::new() });
+            assert!(e.derived_config().is_none(), "bad version {bad:?} must derive None");
+        }
+        let mut e = base.clone();
+        e.install = Some(InstallHint { kind: "remote".into(), package: String::new(), version: String::new(), url: "http://example.com/mcp".into() });
+        assert!(e.derived_config().is_none(), "http (not https) remote must derive None");
+        let mut e = base.clone();
+        e.install = None;
+        assert!(e.derived_config().is_none());
+    }
+
+    #[test]
+    fn served_catalog_fills_only_hinted_entries() {
+        let served = served_catalog(catalog());
+        for (orig, s) in catalog().entries.iter().zip(served.entries.iter()) {
+            if !orig.config_template.command.is_empty() || !orig.config_template.url.is_empty() {
+                // Featured / file-templated entries unchanged.
+                assert_eq!(s.config_template.command, orig.config_template.command);
+                assert_eq!(s.config_template.url, orig.config_template.url);
+                assert_eq!(s.config_template.args, orig.config_template.args);
+            } else if let Some(cfg) = orig.derived_config() {
+                assert_eq!(s.config_template.command, cfg.command);
+                assert_eq!(s.config_template.url, cfg.url);
+                assert_eq!(s.config_template.args, cfg.args);
+                assert_eq!(s.config_template.transport, cfg.transport);
+            } else {
+                assert!(s.config_template.command.is_empty() && s.config_template.url.is_empty(), "hint-less {} must stay empty in served catalog", orig.id);
+            }
+        }
+        let mem = served.entries.iter().find(|e| e.id == "memory").expect("memory");
+        assert_eq!(mem.config_template.command, "npx");
+        assert!(mem.config_template.args.iter().any(|a| a.contains('@') && a.starts_with("@modelcontextprotocol/server-memory@")));
     }
 
     #[test]
