@@ -14,6 +14,7 @@
 //! `impl From<McpError> for ToolError`.
 
 pub mod catalog;
+pub mod catalog_remote;
 pub mod client;
 pub mod import;
 pub mod node_runtime;
@@ -30,6 +31,9 @@ pub use client::{
     ApprovalDiff, ApprovalInfo, ApprovalRecord, ConfigChange, McpConfig, McpManager,
     McpServerConfig, McpServerStatus, McpToolDef,
 };
-pub use catalog::{BlockedPackage, BlockedUrlPattern, Catalog, CatalogEntry, RequiredSecret};
+pub use catalog::{
+    BlockedPackage, BlockedUrlPattern, Catalog, CatalogEntry, CatalogSource, RequiredSecret,
+};
+pub use catalog_remote::RefreshReport;
 pub use error::McpError;
 pub use import::{BlockedHit, ImportPreview, ImportWarning, ImportedServer};

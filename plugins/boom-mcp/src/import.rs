@@ -17,7 +17,10 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::catalog::{blocked_packages, blocked_url_patterns};
+use crate::catalog::{
+    effective_blocked_packages, effective_blocked_url_patterns, BlockedPackage,
+    BlockedUrlPattern,
+};
 use crate::client::McpServerConfig;
 use crate::McpError;
 
@@ -116,6 +119,17 @@ const KNOWN_RUNTIMES: &[&str] = &[
 /// that itself names a (blocklisted or versioned) package. Plain
 /// binary / runtime commands yield nothing.
 pub fn package_specs(config: &McpServerConfig) -> Vec<String> {
+    package_specs_with_blocklist(config, &effective_blocked_packages())
+}
+
+/// [`package_specs`] against an explicit package blocklist —
+/// used by remote-catalog validation, which must judge entries
+/// against a candidate (union) blocklist before it is installed
+/// as the effective one.
+pub fn package_specs_with_blocklist(
+    config: &McpServerConfig,
+    packages: &[BlockedPackage],
+) -> Vec<String> {
     let base = command_basename(&config.command);
     if base == "npx" || base == "uvx" {
         for tok in &config.args {
@@ -135,8 +149,7 @@ pub fn package_specs(config: &McpServerConfig) -> Vec<String> {
     if !cmd.is_empty()
         && !KNOWN_RUNTIMES.contains(&base.as_str())
         && !cmd.contains(['/', '\\'])
-        && (cmd.contains('@')
-            || blocked_packages().iter().any(|p| p.name == cmd))
+        && (cmd.contains('@') || packages.iter().any(|p| p.name == cmd))
     {
         return vec![cmd.to_string()];
     }
@@ -151,12 +164,29 @@ pub fn evaluate_hygiene(
     server_name: &str,
     config: &McpServerConfig,
 ) -> (Vec<ImportWarning>, Vec<BlockedHit>) {
+    evaluate_hygiene_with_blocklist(
+        server_name,
+        config,
+        &effective_blocked_packages(),
+        &effective_blocked_url_patterns(),
+    )
+}
+
+/// [`evaluate_hygiene`] against an explicit blocklist — used by
+/// remote-catalog validation (see
+/// [`package_specs_with_blocklist`]).
+pub fn evaluate_hygiene_with_blocklist(
+    server_name: &str,
+    config: &McpServerConfig,
+    packages: &[BlockedPackage],
+    url_patterns: &[BlockedUrlPattern],
+) -> (Vec<ImportWarning>, Vec<BlockedHit>) {
     let mut warnings = Vec::new();
     let mut blocked = Vec::new();
 
     // URL patterns (hosted endpoints that are going away).
     if !config.url.is_empty() {
-        for pat in blocked_url_patterns() {
+        for pat in url_patterns {
             if config.url.contains(&pat.pattern) {
                 blocked.push(BlockedHit {
                     server: Some(server_name.to_string()),
@@ -167,10 +197,10 @@ pub fn evaluate_hygiene(
         }
     }
 
-    for spec in package_specs(config) {
+    for spec in package_specs_with_blocklist(config, packages) {
         let (name, version) = parse_package_spec(&spec);
         let mut is_blocked = false;
-        for rule in blocked_packages() {
+        for rule in packages {
             if rule.name != name {
                 continue;
             }

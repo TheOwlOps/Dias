@@ -2,14 +2,20 @@
 //! snapshot, and the install blocklist, all shipped as
 //! `catalog.json` next to this crate and parsed ONCE at first use.
 //!
-//! Boom NEVER queries the Official MCP Registry (or any other
-//! directory) at runtime — the shipped snapshot is the whole
-//! catalog. Maintainers refresh it with
+//! The embedded snapshot is the offline fallback and the safety
+//! floor. At runtime the *effective* catalog (see
+//! [`effective_catalog`]) starts as the embedded snapshot, may be
+//! replaced by a validated last-good cache, and may then be
+//! refreshed from the first-party `BoomMarketplace` repo (see
+//! [`crate::catalog_remote`]). Boom still NEVER queries the
+//! Official MCP Registry (or any other directory) at runtime.
+//! Maintainers refresh the embedded snapshot with
 //! `scripts/sync_catalog.py` (see `CATALOG.md`); featured entries
 //! and their version pins are hand-vetted and are never overwritten
 //! by that script.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -217,16 +223,187 @@ pub fn catalog() -> &'static Catalog {
     })
 }
 
-/// Install-blocked package rules (archived reference servers and
-/// known supply-chain incidents) from the catalog's blocklist
-/// section.
-pub fn blocked_packages() -> &'static [BlockedPackage] {
-    &catalog().blocklist.packages
+// ---------------------------------------------------------------------
+// Effective catalog (embedded → cache → remote)
+// ---------------------------------------------------------------------
+
+/// Where the currently-effective catalog data came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogSource {
+    Embedded,
+    Cache,
+    Remote,
 }
 
-/// Install-blocked URL patterns (dead hosted endpoints).
-pub fn blocked_url_patterns() -> &'static [BlockedUrlPattern] {
-    &catalog().blocklist.url_patterns
+impl CatalogSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CatalogSource::Embedded => "embedded",
+            CatalogSource::Cache => "cache",
+            CatalogSource::Remote => "remote",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct EffectiveState {
+    version: u32,
+    registry_synced_at: String,
+    entries: Vec<CatalogEntry>,
+    blocklist: Blocklist,
+    source: CatalogSource,
+}
+
+impl EffectiveState {
+    fn from_embedded() -> Self {
+        let cat = catalog();
+        Self {
+            version: cat.version,
+            registry_synced_at: cat.registry_synced_at.clone(),
+            entries: cat.entries.clone(),
+            blocklist: cat.blocklist.clone(),
+            source: CatalogSource::Embedded,
+        }
+    }
+
+    fn to_catalog(&self) -> Catalog {
+        Catalog {
+            version: self.version,
+            registry_synced_at: self.registry_synced_at.clone(),
+            entries: self.entries.clone(),
+            blocklist: self.blocklist.clone(),
+        }
+    }
+}
+
+static EFFECTIVE: OnceLock<RwLock<EffectiveState>> = OnceLock::new();
+
+fn effective_state() -> &'static RwLock<EffectiveState> {
+    EFFECTIVE.get_or_init(|| RwLock::new(EffectiveState::from_embedded()))
+}
+
+/// The catalog to serve and enforce right now: the embedded
+/// snapshot until a validated cache or remote payload replaces it.
+pub fn effective_catalog() -> Catalog {
+    effective_state()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .to_catalog()
+}
+
+/// Provenance of the effective catalog: `"embedded"`, `"cache"`
+/// or `"remote"`.
+pub fn catalog_source() -> &'static str {
+    effective_state()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .source
+        .as_str()
+}
+
+/// Install-blocked package rules from the EFFECTIVE blocklist
+/// (embedded ∪ any validated remote blocklist — remote data can
+/// only add rules, never remove an embedded one).
+pub fn effective_blocked_packages() -> Vec<BlockedPackage> {
+    effective_state()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .blocklist
+        .packages
+        .clone()
+}
+
+/// Install-blocked URL patterns from the EFFECTIVE blocklist.
+pub fn effective_blocked_url_patterns() -> Vec<BlockedUrlPattern> {
+    effective_state()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .blocklist
+        .url_patterns
+        .clone()
+}
+
+/// The embedded blocklist, cloned (the safety floor every
+/// effective blocklist is a union over).
+pub fn embedded_blocklist() -> Blocklist {
+    catalog().blocklist.clone()
+}
+
+/// Replace the effective catalog wholesale. Callers
+/// ([`crate::catalog_remote`]) must have validated `entries`
+/// and built `blocklist` as a union over the embedded blocklist
+/// before calling this.
+pub fn install_effective_catalog(
+    version: u32,
+    registry_synced_at: String,
+    entries: Vec<CatalogEntry>,
+    blocklist: Blocklist,
+    source: CatalogSource,
+) {
+    let mut state = effective_state()
+        .write()
+        .unwrap_or_else(|p| p.into_inner());
+    state.version = version;
+    state.registry_synced_at = registry_synced_at;
+    state.entries = entries;
+    state.blocklist = blocklist;
+    state.source = source;
+}
+
+/// Restore the effective catalog to the embedded snapshot
+/// (used by tests and as a safe reset).
+pub fn reset_effective_to_embedded() {
+    let fresh = EffectiveState::from_embedded();
+    let mut state = effective_state()
+        .write()
+        .unwrap_or_else(|p| p.into_inner());
+    *state = fresh;
+}
+
+/// Union two blocklists: `extra` can only ADD rules to `base`,
+/// never remove or weaken one.
+///
+/// Packages are keyed by name: if either side blocks all versions
+/// (`versions: None`) the merged rule blocks all versions;
+/// otherwise the merged rule blocks the union of the listed
+/// versions. URL patterns are unioned by pattern string. Rule
+/// order is stable: base rules first (in base order), then
+/// extra-only rules (in extra order).
+pub fn union_blocklist(base: &Blocklist, extra: &Blocklist) -> Blocklist {
+    let mut packages: Vec<BlockedPackage> = Vec::new();
+    let mut pkg_index: HashMap<String, usize> = HashMap::new();
+    for rule in base.packages.iter().chain(extra.packages.iter()) {
+        match pkg_index.get(&rule.name) {
+            Some(&i) => {
+                let merged = &mut packages[i];
+                merged.versions = match (merged.versions.take(), &rule.versions) {
+                    (None, _) | (_, None) => None,
+                    (Some(mut a), Some(b)) => {
+                        for v in b {
+                            if !a.contains(v) {
+                                a.push(v.clone());
+                            }
+                        }
+                        Some(a)
+                    }
+                };
+            }
+            None => {
+                pkg_index.insert(rule.name.clone(), packages.len());
+                packages.push(rule.clone());
+            }
+        }
+    }
+    let mut url_patterns: Vec<BlockedUrlPattern> = Vec::new();
+    for pat in base.url_patterns.iter().chain(extra.url_patterns.iter()) {
+        if !url_patterns.iter().any(|p| p.pattern == pat.pattern) {
+            url_patterns.push(pat.clone());
+        }
+    }
+    Blocklist {
+        packages,
+        url_patterns,
+    }
 }
 
 #[cfg(test)]
@@ -282,8 +459,9 @@ mod tests {
 
     #[test]
     fn blocklist_seed_is_present() {
+        let packages = effective_blocked_packages();
         let names: Vec<&str> =
-            blocked_packages().iter().map(|p| p.name.as_str()).collect();
+            packages.iter().map(|p| p.name.as_str()).collect();
         for want in [
             "@modelcontextprotocol/server-postgres",
             "@modelcontextprotocol/server-sqlite",
@@ -298,7 +476,7 @@ mod tests {
         }
         // server-everything is a CURRENT reference server: not blocked.
         assert!(!names.contains(&"@modelcontextprotocol/server-everything"));
-        let postmark = blocked_packages()
+        let postmark = packages
             .iter()
             .find(|p| p.name == "postmark-mcp")
             .expect("postmark-mcp rule");
@@ -306,8 +484,20 @@ mod tests {
             postmark.versions.as_deref(),
             Some(&["1.0.16".to_string()][..])
         );
-        assert_eq!(blocked_url_patterns().len(), 1);
-        assert_eq!(blocked_url_patterns()[0].pattern, "server.smithery.ai");
+        let patterns = effective_blocked_url_patterns();
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns[0].pattern, "server.smithery.ai");
+    }
+
+    #[test]
+    fn effective_defaults_to_embedded() {
+        // Pre-fetch invariant: the effective catalog IS the
+        // embedded snapshot (entries + source).
+        let eff = effective_catalog();
+        let emb = catalog();
+        assert_eq!(eff.version, emb.version);
+        assert_eq!(eff.entries.len(), emb.entries.len());
+        assert_eq!(catalog_source(), "embedded");
     }
 
     #[test]

@@ -511,6 +511,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         )
         // MCP Phase 1: catalog / import / install / tools / approval
         .route("/api/mcp/catalog", get(mcp::get_mcp_catalog))
+        .route("/api/mcp/catalog/refresh", post(mcp::refresh_mcp_catalog))
         .route("/api/mcp/import/preview", post(mcp::preview_mcp_import))
         .route("/api/mcp/install", post(mcp::install_mcp_server))
         .route(
@@ -688,6 +689,33 @@ pub async fn serve(port: u16, state: AppState) {
     serve_on_port(port, state).await
 }
 
+/// MCP catalog startup: install the last-good remote catalog
+/// cache (if any) as the effective catalog, then kick off a
+/// background refresh from the first-party BoomMarketplace repo.
+/// Only called from the real serve paths — never from AppState
+/// construction (tests build states freely) — and the network
+/// refresh is detached, so startup never blocks on it. A failed
+/// refresh leaves the cache/embedded catalog serving.
+fn init_mcp_catalog() {
+    let home = state::boom_home_dir();
+    boom_mcp::catalog_remote::load_catalog_cache(&home);
+    tokio::spawn(async move {
+        let report = boom_mcp::catalog_remote::refresh(&home).await;
+        if report.ok {
+            eprintln!(
+                "[boom-core] mcp catalog refreshed: source={} entries={}",
+                report.source, report.entries
+            );
+        } else {
+            eprintln!(
+                "[boom-core] mcp catalog refresh failed, keeping {} catalog: {}",
+                report.source,
+                report.errors.join("; ")
+            );
+        }
+    });
+}
+
 /// Serve on an explicit port.
 pub async fn serve_on_port(port: u16, state: AppState) {
     // The real bound port, so routes building OAuth redirect URIs use the
@@ -695,6 +723,9 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     let mut state = state;
     state.api_port = port;
     crate::connectors::set_bound_api_port(port);
+    // MCP catalog: last-good cache + background remote refresh —
+    // same real-serve-path gating.
+    init_mcp_catalog();
     // Cron scheduler for bot jobs — only from the real serve paths,
     // never from AppState construction (tests build states freely).
     crate::server::cron::start_scheduler(state.clone());
@@ -809,6 +840,9 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // Best-effort: a failed write only weakens adoption checks, it must not
     // stop the server.
     let instance_id = state.instance_id.clone();
+    // MCP catalog: last-good cache + background remote refresh —
+    // same real-serve-path gating as `serve_on_port`.
+    init_mcp_catalog();
     // Cron scheduler for bot jobs — same real-serve-path gating as
     // `serve_on_port`.
     crate::server::cron::start_scheduler(state.clone());

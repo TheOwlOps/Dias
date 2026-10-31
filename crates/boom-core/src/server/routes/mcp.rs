@@ -232,13 +232,46 @@ pub async fn get_mcp_server_log(
 
 /* ---------------- MCP Phase 1: catalog / import / install ------- */
 
-/// `GET /api/mcp/catalog` → the shipped catalog snapshot
-/// (`{version, entries}` — runtime never queries a registry).
+/// `GET /api/mcp/catalog` → the EFFECTIVE catalog snapshot
+/// (`{version, entries, catalog_source}` — embedded at boot,
+/// replaced by a validated last-good cache and then by the
+/// first-party remote catalog when a refresh lands; the
+/// Official MCP Registry is never queried), served through
+/// `served_catalog` so Community entries with a valid install
+/// hint get their derived template filled in. The desktop parser
+/// reads `version`/`entries` by name and ignores extra keys, so
+/// `catalog_source` is additive.
 pub async fn get_mcp_catalog() -> Json<Value> {
-    Json(
-        serde_json::to_value(boom_mcp::catalog::catalog())
-            .unwrap_or_else(|_| json!({ "version": 0, "entries": [] })),
-    )
+    let effective = boom_mcp::catalog::effective_catalog();
+    let served = boom_mcp::catalog::served_catalog(&effective);
+    let mut value = serde_json::to_value(&served)
+        .unwrap_or_else(|_| json!({ "version": 0, "entries": [] }));
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "catalog_source".to_string(),
+            Value::String(boom_mcp::catalog::catalog_source().to_string()),
+        );
+    }
+    Json(value)
+}
+
+/// `POST /api/mcp/catalog/refresh` → run a remote catalog
+/// refresh now and report the outcome
+/// (`{ok, source, entries, marketplace_ok, blocklist_ok,
+/// dropped, errors}`). A failed refresh never breaks the
+/// marketplace: the previous effective catalog keeps serving.
+pub async fn refresh_mcp_catalog() -> Json<Value> {
+    let home = super::super::state::boom_home_dir();
+    let report = boom_mcp::catalog_remote::refresh(&home).await;
+    Json(json!({
+        "ok": report.ok,
+        "source": report.source,
+        "entries": report.entries,
+        "marketplace_ok": report.marketplace_ok,
+        "blocklist_ok": report.blocklist_ok,
+        "dropped": report.dropped,
+        "errors": report.errors,
+    }))
 }
 
 /// `POST /api/mcp/import/preview` — body `{text}` → the importer's
