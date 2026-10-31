@@ -4,9 +4,11 @@
  * permission broker + the saved-login consent flow.
  *
  * Pins the DESIGN invariants reachable from the desktop:
- * - a broker pending renders bot identity, the server summary and all
- *   three decisions (allow once / allow + remember exact / deny),
- *   and decide() is called with the exact decision strings;
+ * - a broker pending renders the server summary and all three
+ *   decisions (allow once / allow + remember exact / deny), and
+ *   decide() is called with the exact decision strings; the raw
+ *   bot id is NEVER rendered — a bot line appears only when the
+ *   host view supplies a resolvable display name;
  * - a consent pending renders NO remember affordance at all, and its
  *   body is the app-authored consent string whose only interpolated
  *   variable is the server summary (the bare hostname);
@@ -148,9 +150,9 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function mount() {
+async function mount(botNames?: ReadonlyMap<string, string>) {
   await act(async () => {
-    root.render(<ApprovalCard />);
+    root.render(<ApprovalCard botNames={botNames} />);
   });
 }
 
@@ -171,20 +173,32 @@ function buttonByText(text: string): HTMLButtonElement {
 }
 
 describe("ApprovalCard broker pending", () => {
-  it("renders bot identity, the server summary and all three decision buttons", async () => {
+  it("renders the server summary and all three decision buttons — and never the raw bot id", async () => {
     snapshot = { pending: [brokerPending()], grants: [] };
     await mount();
     const card = container.querySelector('[data-kind="broker"]');
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain("approvals.brokerTitle");
     expect(card!.textContent).toContain("shell_run");
-    expect(card!.textContent).toContain("approvals.botLabel|bot-7");
+    // No bot line without a resolvable display name: the raw id is
+    // an opaque identifier and must not reach the user.
+    expect(card!.textContent).not.toContain("bot-7");
+    expect(card!.textContent).not.toContain("approvals.botLabel");
     // The server-provided summary, verbatim plain text.
     expect(card!.textContent).toContain("npm test (cwd: /tmp/x)");
     expect(card!.textContent).toContain("approvals.expiresIn|15");
     expect(buttonByText("approvals.allowOnce")).toBeDefined();
     expect(buttonByText("approvals.allowRemember")).toBeDefined();
     expect(buttonByText("approvals.deny")).toBeDefined();
+  });
+
+  it("labels the card with the bot's display NAME when the host view resolves it — still never the id", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount(new Map([["bot-7", "RigBot Seven"]]));
+    const card = container.querySelector('[data-kind="broker"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.botLabel|RigBot Seven");
+    expect(card!.textContent).not.toContain("bot-7");
   });
 
   it("calls decideApproval with the exact decision strings", async () => {
@@ -230,6 +244,9 @@ describe("ApprovalCard consent pending", () => {
     const card = container.querySelector('[data-kind="consent"]');
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain("approvals.consentTitle");
+    // No raw bot id on the consent card either.
+    expect(card!.textContent).not.toContain("bot-7");
+    expect(card!.textContent).not.toContain("approvals.botLabel");
     // Body = the app-authored consent string; the one interpolated
     // value is the server summary (the bare hostname token).
     expect(card!.textContent).toContain("approvals.consentBody|example.com");
@@ -344,11 +361,25 @@ describe("ApprovalCard saved grants", () => {
       toggle.click();
     });
     expect(container.textContent).toContain("npm test (cwd: /tmp/x)");
-    expect(container.textContent).toContain("approvals.botLabel|bot-7");
+    // Grant rows follow the same rule as the cards: no raw bot id
+    // without a resolvable display name.
+    expect(container.textContent).not.toContain("bot-7");
+    expect(container.textContent).not.toContain("approvals.botLabel");
     await act(async () => {
       buttonByText("approvals.revoke").click();
     });
     expect(mocks.revokeApprovalGrant).toHaveBeenCalledWith("grant_1");
+  });
+
+  it("labels a grant row with the resolved bot NAME when the host view supplies one", async () => {
+    snapshot = { pending: [], grants: [grant()] };
+    await mount(new Map([["bot-7", "RigBot Seven"]]));
+    const toggle = buttonByText("approvals.savedTitle (1)");
+    await act(async () => {
+      toggle.click();
+    });
+    expect(container.textContent).toContain("approvals.botLabel|RigBot Seven");
+    expect(container.textContent).not.toContain("bot-7");
   });
 });
 

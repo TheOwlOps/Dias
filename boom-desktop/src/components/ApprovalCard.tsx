@@ -5,10 +5,16 @@
  * Polls `GET /api/approvals` while mounted and renders one card per
  * parked pending:
  *
- * - kind "broker": bot identity + the server-provided, core-authored
- *   `summary` (plain text only — rendered as a React text node, never
- *   markup) + time remaining. Buttons: Allow once / Allow + remember
- *   this exact action / Deny.
+ * - kind "broker": the server-provided, core-authored `summary`
+ *   (plain text only — rendered as a React text node, never markup)
+ *   + time remaining. Buttons: Allow once / Allow + remember this
+ *   exact action / Deny.
+ *
+ * Bot attribution: the raw `bot_id` is NEVER rendered — it is an
+ * opaque id, not a name. A host view that already knows its bots
+ * (the group view) may pass `botNames` (id -> display name); only a
+ * resolved NAME is shown, inline in the card head. Without a
+ * resolvable name the card shows no bot line at all.
  * - kind "consent" (credential fill): VISIBLY DISTINCT card. Every
  *   visible string is an app-authored locale string; the ONLY
  *   interpolated variable is the pending's summary — the bare
@@ -48,7 +54,14 @@ import { notifyTaskComplete } from "../lib/notifications";
 
 const POLL_MS = 2000;
 
-export function ApprovalCard() {
+export function ApprovalCard({
+  botNames,
+}: {
+  /** Optional id -> display-name map from a host view that already
+   *  loaded its bots (the group view). Used ONLY to label a card
+   *  with a human name; unresolved ids render no bot line. */
+  botNames?: ReadonlyMap<string, string>;
+} = {}) {
   const { t } = useLanguage();
   const [pending, setPending] = useState<ApprovalPending[]>([]);
   const [grants, setGrants] = useState<ApprovalGrant[]>([]);
@@ -127,6 +140,14 @@ export function ApprovalCard() {
 
   const nowSecs = Math.floor(Date.now() / 1000);
 
+  /** "Bot: <name>" for a pending/grant, or null when the bot's
+   *  display name is not resolvable from the host view's data.
+   *  The raw id is never used as a fallback label. */
+  const botLabel = (botId: string | null | undefined): string | null => {
+    const name = botId ? botNames?.get(botId) : undefined;
+    return name ? t("approvals.botLabel", { bot: name }) : null;
+  };
+
   return (
     <div className="approval-prompt">
       {notice !== null && (
@@ -142,7 +163,7 @@ export function ApprovalCard() {
             role="alert"
             data-kind="consent"
           >
-            <KeyRound size={16} className="approval-prompt-icon" />
+            <KeyRound size={15} className="approval-prompt-icon" />
             <div className="approval-prompt-body">
               {/* Consent wording branches on the pending's tool
                   (Phase 5): a saved-login fill gets the vault
@@ -153,10 +174,18 @@ export function ApprovalCard() {
                   whose ONLY interpolated variable is the bare
                   hostname summary; the no-host variants interpolate
                   nothing. */}
-              <div className="approval-prompt-title">
-                {p.tool === "browser_type"
-                  ? t("approvals.consentTypedTitle")
-                  : t("approvals.consentTitle")}
+              <div className="approval-prompt-head">
+                <span className="approval-prompt-title">
+                  {p.tool === "browser_type"
+                    ? t("approvals.consentTypedTitle")
+                    : t("approvals.consentTitle")}
+                </span>
+                {botLabel(p.bot_id) !== null && (
+                  <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
+                )}
+                <span className="approval-prompt-exp">
+                  <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+                </span>
               </div>
               <div className="approval-prompt-hint">
                 {p.tool === "browser_type"
@@ -166,14 +195,6 @@ export function ApprovalCard() {
                   : p.summary
                     ? t("approvals.consentBody", { host: p.summary })
                     : t("approvals.consentBodyNoHost")}
-              </div>
-              {p.bot_id && (
-                <div className="approval-prompt-exp">
-                  {t("approvals.botLabel", { bot: p.bot_id })}
-                </div>
-              )}
-              <div className="approval-prompt-exp">
-                <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
               </div>
             </div>
             <div className="approval-prompt-actions">
@@ -202,23 +223,30 @@ export function ApprovalCard() {
             role="alert"
             data-kind="broker"
           >
-            <ShieldAlert size={16} className="approval-prompt-icon" />
+            <ShieldAlert size={15} className="approval-prompt-icon" />
             <div className="approval-prompt-body">
-              <div className="approval-prompt-title">
-                {t("approvals.brokerTitle")} ·{" "}
-                <span className="approval-prompt-tool">{p.tool}</span>
+              <div className="approval-prompt-head">
+                <span
+                  className="approval-prompt-title"
+                  title={`${t("approvals.brokerTitle")} · ${p.tool}`}
+                >
+                  {t("approvals.brokerTitle")} ·{" "}
+                  <span className="approval-prompt-tool">{p.tool}</span>
+                </span>
+                {botLabel(p.bot_id) !== null && (
+                  <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
+                )}
+                <span className="approval-prompt-exp">
+                  <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+                </span>
               </div>
               <div className="approval-prompt-hint">{t("approvals.promptHint")}</div>
-              {p.bot_id && (
-                <div className="approval-prompt-exp">
-                  {t("approvals.botLabel", { bot: p.bot_id })}
+              {/* Server-provided summary, plain text only. */}
+              {p.summary && (
+                <div className="approval-prompt-args" title={p.summary}>
+                  {p.summary}
                 </div>
               )}
-              {/* Server-provided summary, plain text only. */}
-              {p.summary && <div className="approval-prompt-args">{p.summary}</div>}
-              <div className="approval-prompt-exp">
-                <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
-              </div>
             </div>
             <div className="approval-prompt-actions">
               <button
@@ -265,10 +293,8 @@ export function ApprovalCard() {
               {grants.map((g) => (
                 <li key={g.id} className="approval-grants-item">
                   <span className="approval-grants-text">
-                    {g.bot_id && (
-                      <span className="approval-grants-bot">
-                        {t("approvals.botLabel", { bot: g.bot_id })} ·{" "}
-                      </span>
+                    {botLabel(g.bot_id) !== null && (
+                      <span className="approval-grants-bot">{botLabel(g.bot_id)} · </span>
                     )}
                     <span className="approval-prompt-tool">{g.tool}</span>{" "}
                     <span className="approval-grants-summary">{g.summary}</span>{" "}

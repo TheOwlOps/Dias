@@ -407,6 +407,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const groupGenRef = useRef(0);
 
   const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  // Display names for the approval cards: the card labels a pending
+  // with the bot's NAME resolved from this list — never the raw id.
+  const botNames = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
 
   const load = useCallback(async () => {
     // A4-H2: capture the generation — if the user switches groups
@@ -1722,7 +1725,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
       {/* Broker/consent decision cards: a bot parked in this group is
           decidable here (renders nothing when no pendings/grants). */}
-      <ApprovalCard />
+      <ApprovalCard botNames={botNames} />
 
       {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
 
