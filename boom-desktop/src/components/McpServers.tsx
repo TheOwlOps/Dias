@@ -22,8 +22,13 @@
  *     (install/review flows) headers round-trip explicitly via
  *     api.ts's serializer.
  *   - disabled tools render struck-through and dimmed.
+ *   - after an install (`settleName` prop), the list polls until the
+ *     new server's row settles — the install call returns before the
+ *     backend's async connect/baseline lands, and a single fetch
+ *     would strand the transient "stopped · 0 tools · unapproved"
+ *     row on screen (see lib/mcpSettle for what "settled" means).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Eye } from "lucide-react";
 import {
   approveMcpServer,
@@ -38,9 +43,29 @@ import type {
   McpServerTool,
 } from "../lib/types";
 import { configFromStatus, nextDisabledTools } from "../lib/mcpToggle";
+import {
+  isMcpServerSettled,
+  MCP_SETTLE_POLL_MS,
+  MCP_SETTLE_TIMEOUT_MS,
+} from "../lib/mcpSettle";
 import { useLanguage } from "../lib/language";
 
-export function McpServers({ refreshTick = 0 }: { refreshTick?: number }) {
+export function McpServers({
+  refreshTick = 0,
+  settleName = null,
+}: {
+  refreshTick?: number;
+  /**
+   * Name of the server that was JUST installed (set together with a
+   * `refreshTick` bump by the install flow). The install call returns
+   * before the backend's background connect/baseline settles, so the
+   * first reload can render the transient "stopped · 0 tools ·
+   * unapproved" row; while `settleName` is set this list keeps
+   * re-fetching until that server's row settles (see lib/mcpSettle)
+   * or the settle timeout elapses.
+   */
+  settleName?: string | null;
+}) {
   const { t } = useLanguage();
   const [servers, setServers] = useState<McpServerStatus[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -51,18 +76,75 @@ export function McpServers({ refreshTick = 0 }: { refreshTick?: number }) {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [rowError, setRowError] = useState<Record<string, string>>({});
 
-  const reload = useCallback(async () => {
+  /** Latest rendered rows, mirrored for the settle poll's
+   *  check-before-fetch (avoids a redundant fetch when the initial
+   *  reload already shows the settled state). */
+  const serversRef = useRef<McpServerStatus[] | null>(null);
+
+  /** Reload the list; resolves to the fresh rows (null on failure)
+   *  so the settle poll can judge the state it just rendered. */
+  const reload = useCallback(async (): Promise<McpServerStatus[] | null> => {
     try {
-      setServers(await listMcpServers());
+      const list = await listMcpServers();
+      serversRef.current = list;
+      setServers(list);
       setLoadFailed(false);
+      return list;
     } catch {
       setLoadFailed(true);
+      return null;
     }
   }, []);
 
   useEffect(() => {
     void reload();
   }, [reload, refreshTick]);
+
+  // Post-install settle polling (install-dialog fix): after an
+  // install, re-fetch on the approvals-poll cadence until the
+  // just-installed server's row reaches a settled state — running
+  // with its real tool count, paused-for-review on hash drift
+  // ("pending_changes" is a real state and stops the poll), or a
+  // recorded connect error — or the settle timeout elapses. A failed
+  // fetch keeps the current rows; the next tick retries.
+  useEffect(() => {
+    if (settleName === null) return;
+    let cancelled = false;
+    const deadline = Date.now() + MCP_SETTLE_TIMEOUT_MS;
+    const iv = window.setInterval(() => {
+      if (Date.now() >= deadline) {
+        window.clearInterval(iv);
+        return;
+      }
+      // Pause while the tab is hidden (the ApprovalCard pattern);
+      // the deadline above still applies on the next visible tick.
+      if (typeof document !== "undefined" && document.hidden) return;
+      // Already settled in the latest rendered rows (e.g. the
+      // initial reload landed in the drift pause): stop without
+      // spending a fetch. An ABSENT row proves nothing here — the
+      // mirrored list may predate the install — so absence falls
+      // through to a fresh fetch, whose result decides.
+      const current = serversRef.current?.find((s) => s.name === settleName);
+      if (current !== undefined && isMcpServerSettled(current)) {
+        window.clearInterval(iv);
+        return;
+      }
+      void (async () => {
+        const list = await reload();
+        if (cancelled || list === null) return;
+        const srv = list.find((s) => s.name === settleName);
+        // Gone from the list (uninstalled meanwhile) or settled:
+        // either way there is no stale row left to converge.
+        if (srv === undefined || isMcpServerSettled(srv)) {
+          window.clearInterval(iv);
+        }
+      })();
+    }, MCP_SETTLE_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(iv);
+    };
+  }, [settleName, refreshTick, reload]);
 
   const setBusyFor = (name: string, on: boolean) =>
     setBusy((prev) => {

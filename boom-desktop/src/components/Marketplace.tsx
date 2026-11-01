@@ -96,6 +96,11 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
   const [importBlocked, setImportBlocked] = useState<McpImportBlocked[]>([]);
   const [reviewQueue, setReviewQueue] = useState<PendingReview[]>([]);
   const [installedTick, setInstalledTick] = useState(0);
+  /** Name of the most recently installed server: handed to
+   *  McpServers so its list polls until that server's row settles
+   *  (the install call returns before the async connect/baseline
+   *  does — see lib/mcpSettle). */
+  const [justInstalled, setJustInstalled] = useState<string | null>(null);
 
   /** Turn a finished import preview into queued mandatory reviews. */
   const enqueuePreview = useCallback((preview: McpImportPreview) => {
@@ -513,7 +518,7 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
                 {t("mcp.installed.title")}
               </h2>
               <div className="mt-3">
-                <McpServers refreshTick={installedTick} />
+                <McpServers refreshTick={installedTick} settleName={justInstalled} />
               </div>
 
               <div className="relative mt-8">
@@ -799,8 +804,9 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
             key={`${reviewQueue[0].name}-${reviewQueue.length}`}
             {...reviewQueue[0]}
             onCancel={() => setReviewQueue((prev) => prev.slice(1))}
-            onDone={() => {
+            onDone={(name) => {
               setReviewQueue((prev) => prev.slice(1));
+              setJustInstalled(name);
               setInstalledTick((n) => n + 1);
             }}
           />
