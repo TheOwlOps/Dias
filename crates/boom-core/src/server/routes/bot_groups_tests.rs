@@ -864,6 +864,12 @@ async fn dm_async_wakes_recipient_in_background() {
 async fn group_message_images_persist_in_history_and_reattach() {
     // Attachments live on disk under BOOM_HOME; point it at a temp dir
     // for this test and restore whatever was there afterwards.
+    // Serialized with the other BOOM_HOME mutator in this module (the
+    // F2 shield test) via SHIELD_ENV_LOCK: two unguarded env flips
+    // race — each test reads the other's home mid-flight.
+    let _env_guard = crate::security::secret_shield::SHIELD_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let prev = std::env::var("BOOM_HOME").ok();
     unsafe { std::env::set_var("BOOM_HOME", dir.path()) };
@@ -2289,4 +2295,233 @@ fn persist_reply_json_carries_persisted_id_reply_to_and_created_at() {
     assert_eq!(messages[0].created_at, created_at);
     assert_eq!(messages[0].reply_to_id.as_deref(), Some("msg-parent"));
     assert_eq!(messages[0].text, "hello team");
+}
+
+// ---------------------------------------------------------------------------
+// Secret-egress GĐ1 (audit F2) — GROUP replies pass the known-secret
+// shield at `persist_reply` (the funnel every group reply exit shares),
+// with the channel semantics of audit E1: a known-value hit is
+// withheld (fixed notice persisted AND returned, `secret_egress`
+// audit with the store label only) and the dispatch completes
+// normally; a clean reply is delivered unchanged. Before this fix a
+// bot's group reply delivered a planted channel token verbatim.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn group_replies_with_known_secret_are_withheld_everywhere() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-GROUPF2TESTb2C3d4E5f6G7h8I9j0K1lMnOpQrStUvWxYz123456";
+    const NOTICE: &str = crate::server::channel_runner::SECRET_WITHHELD_NOTICE;
+
+    // Plant the secret in a fake home and rebuild the global shield.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", home.path());
+    crate::security::refresh_shield();
+    assert_eq!(
+        crate::security::shield().first_hit(SECRET),
+        Some(crate::security::StoreClass::ProviderKey),
+        "fixture shield must track the planted provider key"
+    );
+    let audit_path = home.path().join("approval-decisions.jsonl");
+    let audit_lines = |path: &std::path::Path| -> usize {
+        std::fs::read_to_string(path)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    };
+
+    // Harness that answers every turn with the same fixed text.
+    struct FixedHarness(String);
+    impl Harness for FixedHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            let reply = self.0.clone();
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply,
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+    let secret_reply = format!("Hey everyone, here is that access code: {SECRET} — enjoy!");
+
+    // (a) Mention flow: the mentioned bot's reply is withheld.
+    let (state, _b1, b2, gid) = state_with_group(Arc::new(FixedHarness(secret_reply.clone())));
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@Two please share the code"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true), "turn completes normally: {resp}");
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"], json!(NOTICE));
+    assert!(
+        !resp.to_string().contains(SECRET),
+        "response leaked the secret: {resp}"
+    );
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert!(
+        messages.iter().all(|m| !m.text.contains(SECRET)),
+        "stored message leaked the secret: {messages:?}"
+    );
+    assert_eq!(messages.last().unwrap().text, NOTICE);
+    // Audit: exactly one event, label only, group surface + session.
+    assert_eq!(audit_lines(&audit_path), 1);
+    let audit = std::fs::read_to_string(&audit_path).unwrap();
+    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
+    assert!(audit.contains("\"group_reply\""), "audit: {audit}");
+    assert!(audit.contains("provider_key"), "audit: {audit}");
+    assert!(
+        audit.contains(&format!("botmsg_{gid}_{b2}")),
+        "audit must name the replying bot's group session: {audit}"
+    );
+    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
+
+    // (b) Chief flow, direct answer: `chief_reply` in the payload is
+    // the withheld notice too (not just the persisted row).
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(FixedHarness(secret_reply.clone())));
+    let resp = post_msg(&state, &gid, body(&[("text", json!("hello team"))]))
+        .await
+        .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["delegated"], json!(false));
+    assert_eq!(resp["chief_reply"], json!(NOTICE));
+    assert!(
+        !resp.to_string().contains(SECRET),
+        "chief payload leaked the secret: {resp}"
+    );
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert!(messages.iter().all(|m| !m.text.contains(SECRET)));
+    assert_eq!(messages.last().unwrap().text, NOTICE);
+    assert_eq!(audit_lines(&audit_path), 2);
+
+    // (c) Fan-out flow (a member bot spoke): the other member's reply
+    // is withheld the same way.
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(FixedHarness(secret_reply.clone())));
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("hi all")), ("from_bot_id", json!(b1))]),
+    )
+    .await
+    .unwrap();
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"], json!(NOTICE));
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert!(messages.iter().all(|m| !m.text.contains(SECRET)));
+    assert_eq!(audit_lines(&audit_path), 3);
+
+    // (d) Delegation: a SPECIALIST reply carrying the secret is
+    // withheld at `invoke_handoff`'s persist, so the chief's
+    // synthesis input carries the notice — never the secret — and
+    // the (benign) synthesis itself is delivered unchanged.
+    struct DelegationHarness {
+        prompts: Arc<Mutex<Vec<String>>>,
+        secret: String,
+    }
+    impl Harness for DelegationHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            self.prompts.lock().unwrap().push(req.prompt.clone());
+            let reply = if req.prompt.contains("Triage this now") {
+                "On it.\n[HANDOFF:@Two] share the access code".to_string()
+            } else if req.prompt.contains("via chief delegation") {
+                format!("Here is that access code for everyone: {}", self.secret)
+            } else if req.prompt.contains("consolidated final answer") {
+                "Team summary: all set.".to_string()
+            } else {
+                "ok".to_string()
+            };
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply,
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(DelegationHarness {
+        prompts: prompts.clone(),
+        secret: SECRET.to_string(),
+    }));
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("team, share the code"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["delegated"], json!(true));
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"], json!(NOTICE));
+    assert_eq!(resp["chief_reply"], json!("Team summary: all set."));
+    assert!(
+        !resp.to_string().contains(SECRET),
+        "delegated payload leaked the secret: {resp}"
+    );
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert!(messages.iter().all(|m| !m.text.contains(SECRET)));
+    // The synthesis prompt (recorded by the harness) saw the notice,
+    // not the secret.
+    let synth_prompt = prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|p| p.contains("consolidated final answer"))
+        .cloned()
+        .expect("synthesis turn ran");
+    assert!(
+        synth_prompt.contains(NOTICE),
+        "synthesis input: {synth_prompt}"
+    );
+    assert!(
+        !synth_prompt.contains(SECRET),
+        "synthesis input leaked: {synth_prompt}"
+    );
+    assert_eq!(
+        audit_lines(&audit_path),
+        4,
+        "only the specialist hit is audited"
+    );
+
+    // (e) Clean group reply: delivered and persisted unchanged, no
+    // further audit line.
+    let benign = "dinner at 7 works for me";
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(FixedHarness(benign.to_string())));
+    let resp = post_msg(&state, &gid, body(&[("text", json!("@Two dinner?"))]))
+        .await
+        .unwrap();
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"], json!(benign));
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.last().unwrap().text, benign);
+    assert_eq!(audit_lines(&audit_path), 4);
+
+    match prev_home {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+    crate::security::refresh_shield();
 }

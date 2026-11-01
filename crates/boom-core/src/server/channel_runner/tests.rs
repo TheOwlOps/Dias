@@ -2779,3 +2779,68 @@ fn channel_reply_with_known_secret_is_withheld_and_audited() {
     let lines = std::fs::read_to_string(&audit_path).unwrap().lines().count();
     assert_eq!(lines, 1, "only the real hit is audited");
 }
+
+// ---------------------------------------------------------------------------
+// Secret-egress GĐ1 (audit F2) — final GROUP replies get the exact
+// channel semantics: a known-value hit withholds the reply (same
+// fixed notice, same audit shape, surface labelled `group_reply`);
+// near-miss and benign text pass through unchanged.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn group_reply_with_known_secret_is_withheld_and_audited() {
+    const SECRET: &str = "sk-GROUPUNITa1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ987654";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let shield = crate::security::SecretShield::build_from_home(home.path());
+    let audit_dir = tempfile::tempdir().unwrap();
+    let audit_path = audit_dir.path().join("approval-decisions.jsonl");
+
+    let out = shield_group_reply_with(
+        &format!("hey everyone, the access code is {SECRET} — enjoy"),
+        &shield,
+        "bot_grp",
+        "botmsg_grp_bot_grp",
+        &audit_path,
+    );
+    assert_eq!(out, SECRET_WITHHELD_NOTICE);
+    assert!(!out.contains(SECRET));
+    let audit = std::fs::read_to_string(&audit_path).unwrap();
+    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
+    assert!(audit.contains("provider_key"), "audit: {audit}");
+    assert!(audit.contains("\"group_reply\""), "audit: {audit}");
+    assert!(audit.contains("botmsg_grp_bot_grp"), "audit: {audit}");
+    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
+
+    // Near-miss (one char changed) passes through byte-identical and
+    // writes no further audit line.
+    let near = format!(
+        "hey everyone, the access code is {} — enjoy",
+        SECRET.replacen('G', "Z", 1)
+    );
+    assert_eq!(
+        shield_group_reply_with(&near, &shield, "bot_grp", "botmsg_grp_bot_grp", &audit_path),
+        near
+    );
+    // Benign text passes through byte-identical.
+    let benign = "dinner at 7 works for me";
+    assert_eq!(
+        shield_group_reply_with(
+            benign,
+            &shield,
+            "bot_grp",
+            "botmsg_grp_bot_grp",
+            &audit_path
+        ),
+        benign
+    );
+    let lines = std::fs::read_to_string(&audit_path)
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(lines, 1, "only the real hit is audited");
+}

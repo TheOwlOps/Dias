@@ -1076,11 +1076,52 @@ pub(crate) fn shield_channel_reply_with(
     session_id: &str,
     audit_path: &std::path::Path,
 ) -> String {
+    shield_reply_with(text, shield, bot_id, session_id, audit_path, "channel_reply")
+}
+
+/// Production entry for group replies: same shield, same notice,
+/// same audit shape as channel replies (audit E1), with the audit
+/// event's surface labelled `group_reply`.
+pub(crate) fn shield_group_reply(text: &str, bot_id: &str, session_id: &str) -> String {
+    shield_group_reply_with(
+        text,
+        &crate::security::shield(),
+        bot_id,
+        session_id,
+        &crate::server::state::boom_home_dir().join("approval-decisions.jsonl"),
+    )
+}
+
+/// Shield one final group reply (audit F2): group replies egress to
+/// every member of the room, so a known-secret hit is withheld
+/// exactly like a channel reply — notice substituted, interception
+/// audited with the store label only.
+pub(crate) fn shield_group_reply_with(
+    text: &str,
+    shield: &crate::security::SecretShield,
+    bot_id: &str,
+    session_id: &str,
+    audit_path: &std::path::Path,
+) -> String {
+    shield_reply_with(text, shield, bot_id, session_id, audit_path, "group_reply")
+}
+
+/// Shared reply shield for the channel (`channel_reply`) and group
+/// (`group_reply`) surfaces: `surface` is the audit event's tool
+/// label; every other field of the event is identical.
+pub(crate) fn shield_reply_with(
+    text: &str,
+    shield: &crate::security::SecretShield,
+    bot_id: &str,
+    session_id: &str,
+    audit_path: &std::path::Path,
+    surface: &str,
+) -> String {
     match shield.first_hit(text) {
         Some(store) => {
             crate::security::secret_shield::audit_secret_egress_at(
                 audit_path,
-                "channel_reply",
+                surface,
                 bot_id,
                 session_id,
                 store,

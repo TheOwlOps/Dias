@@ -540,7 +540,23 @@ fn persist_reply(
     // JSON dump the turn pasted before it reaches the thread (and the
     // chief's synthesis input, which reads this same reply).
     let cleaned = sanitize_group_text(text);
-    let text = cleaned.as_str();
+    // Secret-egress GĐ1 (audit F2): EVERY bot reply to the group
+    // funnels through this persist step — fan-out, mention and chief
+    // replies directly, specialist replies via `invoke_handoff` — so
+    // the shield scan sits here, with the exact channel-reply
+    // semantics (audit E1): a known-value hit is neither persisted
+    // nor returned; the fixed withheld notice takes its place (and
+    // is what the chief's synthesis reads for a specialist reply),
+    // the interception is audited with the store label only, and
+    // the dispatch completes normally. The session id matches the
+    // replying bot's per-group session (`run_group_bot_turn`).
+    let session_id = format!("botmsg_{group_id}_{}", bot.id);
+    let shielded = crate::server::channel_runner::shield_group_reply(
+        &cleaned,
+        &bot.id,
+        &session_id,
+    );
+    let text = shielded.as_str();
     // Keep the persisted row: its id / reply_to_id / created_at ride
     // the reply JSON so clients can address the message (reactions,
     // threading) without refetching the group log (A4-H3 root cause —
@@ -1763,13 +1779,23 @@ async fn chief_triage_flow(
             }
         }
     };
-    let _chief_json = persist_reply(state, &group.id, &chief, &final_answer, chief_meta)?;
+    // The payload's `chief_reply` must be the PERSISTED (sanitized +
+    // shielded) text, not the raw `final_answer`: `persist_reply`
+    // withholds a known secret, and echoing the raw answer here
+    // would leak it to the client even though the group log is clean
+    // (audit F2).
+    let chief_json = persist_reply(state, &group.id, &chief, &final_answer, chief_meta)?;
+    let chief_reply = chief_json
+        .get("reply")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
 
     Ok(json!({
         "ok": true,
         "chief_id": chief.id,
         "chief_name": chief.name,
-        "chief_reply": final_answer,
+        "chief_reply": chief_reply,
         "replies": replies,
         "delegated": !specialist_results.is_empty(),
     }))
