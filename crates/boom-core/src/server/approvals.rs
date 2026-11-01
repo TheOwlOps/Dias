@@ -1083,11 +1083,24 @@ fn append_audit_at(path: &std::path::Path, line: &Value) {
         let _ = std::fs::create_dir_all(parent);
     }
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // Secret-egress Phase 0 (audit S17): the audit log can embed shell
+    // command strings, so the file is owner-only — 0600 from creation,
+    // and tightened on every append when a pre-existing file has
+    // looser permissions (one chmod per append is cheap next to the
+    // write itself). No-op on non-unix.
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut f) = options.open(path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
         let _ = writeln!(f, "{text}");
     }
 }

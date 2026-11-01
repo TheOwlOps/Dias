@@ -533,6 +533,27 @@ fn broker_audit_append_writes_jsonl() {
     assert_eq!(lines[1]["event"], "denied");
 }
 
+/// Phase 0 (audit S17): the audit file must be owner-only (0600) —
+/// both when created by the append helper and when a pre-existing
+/// file with looser permissions is appended to.
+#[cfg(unix)]
+#[test]
+fn broker_audit_file_is_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode_of = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approval-decisions.jsonl");
+    append_audit_at(&path, &json!({"event": "requested", "request_id": "brok_mode"}));
+    assert_eq!(mode_of(&path), 0o600, "fresh audit file must be 0600");
+
+    // Loosen it, append again — the helper must tighten it back.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(mode_of(&path), 0o644);
+    append_audit_at(&path, &json!({"event": "denied", "request_id": "brok_mode"}));
+    assert_eq!(mode_of(&path), 0o600, "append must tighten a loose audit file to 0600");
+}
+
 // ---------------------------------------------------------------------------
 // Broker Phase 1 — parking, grants behavior, consent, audit, payloads
 // ---------------------------------------------------------------------------
