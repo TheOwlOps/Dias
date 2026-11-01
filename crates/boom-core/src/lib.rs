@@ -21,6 +21,7 @@ pub mod harness;
 pub mod providers;
 pub mod egress;
 pub mod proxy;
+pub mod security;
 pub mod server;
 pub mod storage;
 pub mod tools;

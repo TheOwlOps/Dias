@@ -726,6 +726,12 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // MCP catalog: last-good cache + background remote refresh —
     // same real-serve-path gating.
     init_mcp_catalog();
+    // Secret-egress shield (GĐ1, known-value SecretSet): build the
+    // global set from the on-disk stores once at startup — same
+    // real-serve-path gating. Sync + best-effort (a corrupt store is
+    // skipped, never fatal). Refresh triggers at store-mutation points
+    // land with the shield's integration into the broker/react paths.
+    crate::security::secret_shield::refresh_shield();
     // Cron scheduler for bot jobs — only from the real serve paths,
     // never from AppState construction (tests build states freely).
     crate::server::cron::start_scheduler(state.clone());

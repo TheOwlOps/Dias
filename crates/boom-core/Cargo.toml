@@ -67,6 +67,10 @@ rustls = "0.23"
 rustls-native-certs = "0.8"
 lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"] }
 regex = "1"
+# Known-value secret shield (security::secret_shield): one Aho-Corasick
+# automaton over all stored secret values + encodings. Already in the
+# tree as a transitive dep (via regex); promoted to direct.
+aho-corasick = "1"
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "http", "model", "builder", "cache", "rustls_backend"] }
 slack-morphism = { version = "2.31.1", default-features = false, features = ["hyper"] }
 ipnet = "2"
