@@ -171,6 +171,7 @@ pub async fn callback(
                 oauth::fill_email_from_userinfo(&mut tokens).await;
             }
             let _ = tokens.save(&provider_id);
+            crate::security::refresh_shield();
             Ok(callback_success_page())
         }
         Err(e) => Ok(callback_failure_page(&e.to_string())),
@@ -258,6 +259,7 @@ pub async fn disconnect(Path(provider_id): Path<String>) -> Json<Value> {
     if let Some(cfg) = oauth_config(&provider_id) {
         oauth::OAuthTokens::clear(cfg.provider_id);
     }
+    crate::security::refresh_shield();
     Json(json!({ "ok": true }))
 }
 

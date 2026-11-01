@@ -154,6 +154,7 @@ pub async fn put_mcp_servers(
         cfg.mcp_servers.insert(name.clone(), parse_server_config(v)?);
     }
     state.mcp.save_config(cfg).await.map_err(tool_error)?;
+    crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -170,6 +171,7 @@ pub async fn put_mcp_server(
     }
     let srv = parse_server_config(&Value::Object(body))?;
     state.mcp.upsert_server(&name, srv).await.map_err(tool_error)?;
+    crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -185,6 +187,7 @@ pub async fn delete_mcp_server(
     if !removed {
         return Err(ApiError::not_found(format!("mcp server not found: '{name}'")));
     }
+    crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -397,6 +400,7 @@ pub async fn install_mcp_server(
         .cloned();
     let replaced = prepare_reinstall(&name, existing.as_ref(), &mut cfg, &mut warnings);
     state.mcp.upsert_server(&name, cfg).await.map_err(tool_error)?;
+    crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true, "warnings": warnings, "replaced": replaced })))
 }
 

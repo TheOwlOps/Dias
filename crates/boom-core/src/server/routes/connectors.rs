@@ -123,6 +123,7 @@ pub async fn token(
                 .exchange_code(code)
                 .await
                 .map_err(ApiError::bad_request)?;
+            crate::security::refresh_shield();
             Ok(Json(json!({ "ok": true })))
         }
         (None, Some(access_token)) => {
@@ -145,6 +146,7 @@ pub async fn token(
             };
             save_token(&id, &tok)
                 .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            crate::security::refresh_shield();
             Ok(Json(json!({ "ok": true })))
         }
         (None, None) => Err(ApiError::bad_request(
@@ -166,6 +168,7 @@ pub async fn disconnect(Path(id): Path<String>) -> Result<Json<Value>, ApiError>
     connector
         .disconnect()
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -197,6 +200,7 @@ pub async fn email_connect(JsonBody(body): JsonBody) -> Result<Json<Value>, ApiE
     if let Value::Object(ref mut map) = summary {
         map.insert("ok".to_string(), Value::Bool(true));
     }
+    crate::security::refresh_shield();
     Ok(Json(summary))
 }
 
@@ -304,6 +308,7 @@ pub async fn save_oauth_config(
             "failed to persist OAuth client config",
         ));
     }
+    crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -428,14 +433,17 @@ pub async fn oauth_callback(
     };
     // The code is never logged. The connector persists the token itself.
     match connector.exchange_code_with_redirect(code, &redirect_uri).await {
-        Ok(()) => (
-            StatusCode::OK,
-            Html(oauth_landing_html(
-                true,
-                "Kết nối thành công!",
-                "Tài khoản Google của bạn đã được liên kết với Boom.",
-            )),
-        ),
+        Ok(()) => {
+            crate::security::refresh_shield();
+            (
+                StatusCode::OK,
+                Html(oauth_landing_html(
+                    true,
+                    "Kết nối thành công!",
+                    "Tài khoản Google của bạn đã được liên kết với Boom.",
+                )),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Html(oauth_landing_html(

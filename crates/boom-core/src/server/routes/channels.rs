@@ -440,6 +440,7 @@ pub async fn connect_channel(
     drop(token);
     match result {
         Ok(info) => {
+            crate::security::refresh_shield();
             // Persist the app token AFTER the successful connect
             // (connect verified + wrote the credential file
             // first, preserving any previously stored secrets);
@@ -473,7 +474,10 @@ pub async fn disconnect_channel(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     match state.channels.disconnect(&id) {
-        Ok(()) => Ok(Json(json!({ "ok": true, "id": id }))),
+        Ok(()) => {
+            crate::security::refresh_shield();
+            Ok(Json(json!({ "ok": true, "id": id })))
+        }
         Err(e) => Err(channel_error(e)),
     }
 }
@@ -605,7 +609,10 @@ pub async fn save_messenger_oauth_config(
         .channels
         .save_messenger_oauth_config(req.app_id.trim(), req.app_secret.trim())
     {
-        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Ok(()) => {
+            crate::security::refresh_shield();
+            Ok(Json(json!({ "ok": true })))
+        }
         Err(e) => Err(channel_error(e)),
     }
 }
@@ -682,14 +689,17 @@ pub async fn messenger_oauth_callback(
         .messenger_oauth_callback(code, cb_state, &redirect_uri)
         .await
     {
-        Ok(page_name) => (
-            StatusCode::OK,
-            Html(oauth_landing_html(
-                true,
-                "Đã kết nối Messenger",
-                &format!("Page “{page_name}” đã được liên kết với Boom."),
-            )),
-        ),
+        Ok(page_name) => {
+            crate::security::refresh_shield();
+            (
+                StatusCode::OK,
+                Html(oauth_landing_html(
+                    true,
+                    "Đã kết nối Messenger",
+                    &format!("Page “{page_name}” đã được liên kết với Boom."),
+                )),
+            )
+        }
         Err(e) => {
             let status =
                 StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);

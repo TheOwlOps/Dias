@@ -1501,6 +1501,8 @@ pub fn save_saved_login(
     index.push((host.clone(), username.to_string()));
     index.sort();
     write_logins_index(&index)?;
+    // Vault store mutated: the new password must enter the shield set.
+    crate::security::refresh_shield();
     Ok((host, username.to_string()))
 }
 

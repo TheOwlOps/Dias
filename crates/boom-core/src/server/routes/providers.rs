@@ -123,7 +123,11 @@ pub async fn save_config(
         base_url,
         effort,
     }) {
-        Ok(()) => Ok(Json(json!({ "ok": true, "provider_id": provider_id }))),
+        Ok(()) => {
+            // Store mutated (save = activate): refresh the secret shield.
+            crate::security::refresh_shield();
+            Ok(Json(json!({ "ok": true, "provider_id": provider_id })))
+        }
         Err(ProviderConfigError::UnknownProvider(id)) => {
             Err(ApiError::bad_request(format!("unknown provider: {id}")))
         }
@@ -327,7 +331,10 @@ pub async fn antigravity_callback(
     match crate::providers::antigravity::exchange_code(&code, app_state.api_port, Some(&pkce))
         .await
     {
-        Ok(_) => Ok(super::oauth::callback_success_page()),
+        Ok(_) => {
+            crate::security::refresh_shield();
+            Ok(super::oauth::callback_success_page())
+        }
         Err(e) => Ok(super::oauth::callback_failure_page(&e.to_string())),
     }
 }
@@ -354,6 +361,7 @@ pub async fn antigravity_status() -> Json<Value> {
 /// `POST /api/providers/antigravity/disconnect` → `{ok}`.
 pub async fn antigravity_disconnect() -> Json<Value> {
     crate::providers::antigravity::AntigravityTokens::clear();
+    crate::security::refresh_shield();
     Json(json!({ "ok": true }))
 }
 
