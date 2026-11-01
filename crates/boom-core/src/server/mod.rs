@@ -972,6 +972,84 @@ mod tests {
         assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
+    // --- Secret-egress GĐ0 (audit E13): /api/tools/run loopback chain ---
+
+    #[tokio::test]
+    async fn tools_run_without_origin_or_token_gets_401() {
+        // The bot-shell loopback shape: `curl` sends no Origin and no
+        // token. The no-Origin bypass must NOT cover this route.
+        let (status, _) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[("content-type", "application/json")],
+            r#"{"tool": "uuid_new"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Scope discipline: the bypass still covers the rest of the
+        // API — a no-Origin health check stays open.
+        let (status, _) = call(test_router(), "GET", "/api/health", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn tools_run_with_valid_token_executes_harmless_tool() {
+        // (g2) The token-authenticated path still executes — the
+        // desktop/scripts contract for legitimate callers with the
+        // per-install token is preserved.
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[("content-type", "application/json"), ("authorization", &bearer)],
+            r#"{"tool": "uuid_new"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["ok"], true, "harmless tool must run: {v}");
+    }
+
+    #[tokio::test]
+    async fn tools_run_trusted_origin_still_passes_auth() {
+        // The desktop ToolManager sends NO token — it passes via its
+        // trusted Tauri Origin. Auth must let it through (the request
+        // then fails validation for a missing tool name, not 401).
+        let (status, _) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[("origin", "tauri://localhost"), ("content-type", "application/json")],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn tools_run_broker_floor_denies_shell() {
+        // (g3) A broker-classified call through the route is
+        // EVALUATED, not executed blind: the shell catastrophic floor
+        // denies `rm -rf /` immediately (no park, no execution).
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[("content-type", "application/json"), ("authorization", &bearer)],
+            r#"{"tool": "shell_run", "args": {"cmd": "rm -rf /"}}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("approval broker"),
+            "floor denial must surface the broker verdict: {text}"
+        );
+    }
+
     #[tokio::test]
     async fn x_boom_token_header_is_accepted() {
         let (status, _) = call(

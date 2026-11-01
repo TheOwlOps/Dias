@@ -26,6 +26,21 @@
 //!    `Origin: https://evil.com` and hits the token check. Anyone able to
 //!    send a request with no `Origin` is already running code on this machine
 //!    as the same user — and can read the token file anyway.
+//!
+//!    **Exception — `POST /api/tools/run` (secret-egress GĐ0, audit E13).**
+//!    The no-`Origin` bypass does NOT cover this route. Evidence: the one
+//!    legitimate caller, the desktop ToolManager trial-run, is a Tauri
+//!    webview `fetch` that sends *no token at all* (verified: no
+//!    `Authorization`/`X-Boom-Token` anywhere in the desktop app) and passes
+//!    purely via its trusted `Origin` (`tauri://…`); a bot-spawned
+//!    `curl http://127.0.0.1:…/api/tools/run` sends *neither* a token *nor*
+//!    an `Origin`. So for this route a request must present a valid token
+//!    OR a trusted `Origin` — the exact signal that separates the desktop
+//!    shell from a shell-spawned loopback call. Every other route keeps
+//!    the general bypass above. As defense in depth the handler itself
+//!    also runs broker-classified tools through the approval broker
+//!    (see `routes::tools::run_tool`), so even a request that passes
+//!    auth cannot execute a gated tool blind.
 //! 3. **CORS allowlist** ([`is_trusted_origin`]) + **Content-Type enforcement**
 //!    in [`super::JsonBody`]: `fetch(mode: "no-cors")` from a hostile page
 //!    cannot set `Content-Type: application/json` (the browser downgrades it
@@ -272,10 +287,17 @@ pub(crate) async fn api_auth_middleware(
     // hostile page always arrives with its own (untrusted) Origin, or none
     // at all when it is not a browser — the latter means code already runs
     // on this machine as this user.
+    //
+    // `/api/tools/run` is carved out of the no-Origin arm (audit E13):
+    // it executes arbitrary tools, and a bot-spawned loopback `curl`
+    // arrives with no Origin and no token, while the legitimate desktop
+    // caller always carries a trusted Origin (see the module doc). For
+    // this route, no-Origin therefore falls through to the token check.
+    let is_tools_run = path == "/api/tools/run";
     match req.headers().get(header::ORIGIN) {
-        None => return Ok(next.run(req).await),
+        None if !is_tools_run => return Ok(next.run(req).await),
         Some(origin) if is_trusted_origin(origin) => return Ok(next.run(req).await),
-        Some(_) => {}
+        _ => {}
     }
 
     let authorized = bearer_token(&req)

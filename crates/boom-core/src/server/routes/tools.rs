@@ -1,9 +1,20 @@
 //! `GET /api/tools` and `POST /api/tools/run`.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use axum::{extract::State, http::StatusCode, Json};
 use serde_json::{json, Value};
 
-use super::super::{state::AppState, ApiError, JsonBody};
+use super::super::{
+    approvals::{global_broker, TurnIdentity},
+    state::AppState,
+    ApiError, JsonBody,
+};
+
+/// Per-request key for the synthetic broker identity below (the
+/// consent set and audit rows key on it; uniqueness keeps concurrent
+/// trial-runs from sharing consent state).
+static API_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// `GET /api/tools` → `{tools: [{name, description, group}], count}`.
 pub async fn list_tools(State(state): State<AppState>) -> Json<Value> {
@@ -67,6 +78,45 @@ pub async fn run_tool(
             StatusCode::FORBIDDEN,
             format!("tool is disabled: {tool_name}"),
         ));
+    }
+
+    // Secret-egress GĐ0 (audit E13): this route used to execute ANY
+    // tool with no broker evaluation and no turn context — reachable
+    // from a bot's own shell via a loopback `curl` (the auth layer now
+    // requires a token or a trusted Origin for this route; see
+    // `server::auth`). Broker-classified calls (shell, file writes
+    // outside the workspace, outbound sends, skill installs,
+    // credential fills) additionally go through the SAME broker
+    // evaluation a bot turn gets — floor → exact grant → park on an
+    // approval card — under a synthetic non-turn identity
+    // (`bot_id = "api_tools_run"`): the desktop user decides parked
+    // calls from the Approvals UI exactly like turn-originated ones.
+    // Unclassified tools keep the route's historic direct execution.
+    //
+    // Context the executed tool runs under (stated precisely, audit
+    // E13): there is NO bot-turn context on this route — no
+    // `BOT_FACTORY_CONTEXT` is installed — so the fs/shell jail falls
+    // back to the tools' default root (`tools::fs::tools_root()`:
+    // `$BOOM_TOOL_ROOT` when set, else the legacy process root), NOT
+    // any bot's per-bot workspace. File classification inside the
+    // broker uses that same default root as "own workspace".
+    let args_value = Value::Object(args.clone());
+    if let Some(classified) = global_broker().classify_call(&tool_name, &args_value) {
+        let identity = TurnIdentity {
+            bot_id: "api_tools_run".to_string(),
+            session_id: "api_tools_run".to_string(),
+            turn_key: format!(
+                "api_tools_run_{}_{}",
+                std::process::id(),
+                API_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
+            ),
+        };
+        if let Err(reason) = global_broker()
+            .evaluate(&identity, &tool_name, &args_value, &classified, None)
+            .await
+        {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, reason));
+        }
     }
 
     state.api_log(format!("tool_run: {tool_name} requested"));
