@@ -11,6 +11,9 @@
 //! `PUT /api/mcp/servers/{name}` — body is a single server config
 //! object (same fields as one entry of the whole-config PUT) →
 //! `{ok: true}`; touches only that server.
+//! Both PUT routes run the same hygiene gate as install
+//! (`install_gate`: blocklist → 403, `@latest` → 400) before
+//! writing, so a manual edit cannot bypass it.
 //! `DELETE /api/mcp/servers/{name}` → `{ok: true}`.
 //! `POST /api/mcp/servers/{name}/refresh` — restart the server and relist
 //! its tools → `{ok: true, tool_count}`.
@@ -143,7 +146,14 @@ fn mcp_servers_map(
         })
 }
 
-/// `PUT /api/mcp/servers` — replace the whole MCP config.
+/// `PUT /api/mcp/servers` — replace the whole MCP config. Every
+/// entry runs through the same install hygiene gate as
+/// `POST /api/mcp/install` (see [`install_gate`]) BEFORE anything
+/// is written: a blocklist hit is a 403 and an `@latest` spec is a
+/// 400, and a rejected PUT leaves the stored config untouched.
+/// The gate rejects exactly what install rejects and nothing
+/// more — unpinned specs and every other legitimate edit keep
+/// working, with the PUT's exact-replacement semantics unchanged.
 pub async fn put_mcp_servers(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
@@ -151,7 +161,9 @@ pub async fn put_mcp_servers(
     let servers = mcp_servers_map(&body)?;
     let mut cfg = McpConfig::default();
     for (name, v) in servers {
-        cfg.mcp_servers.insert(name.clone(), parse_server_config(v)?);
+        let srv = parse_server_config(v)?;
+        install_gate(name, &srv)?;
+        cfg.mcp_servers.insert(name.clone(), srv);
     }
     state.mcp.save_config(cfg).await.map_err(tool_error)?;
     crate::security::refresh_shield();
@@ -170,6 +182,12 @@ pub async fn put_mcp_server(
         return Err(ApiError::bad_request("server name is required"));
     }
     let srv = parse_server_config(&Value::Object(body))?;
+    // Same hygiene gate as install (see `put_mcp_servers`): a
+    // blocked package or `@latest` spec is rejected before the
+    // upsert, so a manual config edit cannot smuggle in what
+    // install would refuse. Exact-replacement semantics —
+    // including shrinking `disabled_tools` — are unchanged.
+    install_gate(&name, &srv)?;
     state.mcp.upsert_server(&name, srv).await.map_err(tool_error)?;
     crate::security::refresh_shield();
     Ok(Json(json!({ "ok": true })))
@@ -303,6 +321,10 @@ pub async fn preview_mcp_import(
 /// importer's blocklist/pin evaluation server-side (the preview is
 /// never trusted). Blocked → 403, an `@latest` pin → 400, otherwise
 /// the warning message strings to return with the install.
+/// Shared by `POST /api/mcp/install` and BOTH PUT routes
+/// (`put_mcp_servers`, `put_mcp_server`), which call it before any
+/// write so the gate cannot be bypassed by editing config through
+/// PUT instead of installing.
 fn install_gate(
     name: &str,
     cfg: &McpServerConfig,
@@ -643,6 +665,179 @@ mod tests {
         )
         .unwrap();
         assert!(install_gate("u", &cfg).unwrap().is_empty());
+    }
+
+    // --- PUT routes run the install gate (regression) -----------
+    //
+    // Before the fix, both PUT routes wrote config without
+    // `install_gate`, so a manual edit could smuggle in a blocked
+    // package or an `@latest` spec that install would refuse.
+    // These tests drive the real handlers against an MCP manager
+    // pointed at a temp `mcp.json`.
+
+    /// AppState whose MCP manager points at `dir/mcp.json`, so PUT
+    /// handler tests write to a temp file, never the real config.
+    fn put_test_state(dir: &FsPath) -> AppState {
+        use crate::server::channels::adapter::AdapterRegistry;
+        use crate::server::channels::FileChannelRegistry;
+        use crate::server::defaults::{
+            EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, StaticProviderRegistry,
+        };
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        AppState {
+            harness: Arc::new(NoHarness),
+            tools: Arc::new(EmptyToolRegistry),
+            providers: Arc::new(StaticProviderRegistry::default()),
+            storage: Arc::new(MemoryStorage::new()),
+            updater: Arc::new(GithubUpdater::new("test")),
+            channels: Arc::new(FileChannelRegistry::new()),
+            channel_adapters: Arc::new(AdapterRegistry::default()),
+            version: "test".to_string(),
+            start: Instant::now(),
+            skills_dir: None,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            turn: Arc::new(crate::server::state::TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance-id".to_string(),
+            mcp: boom_mcp::McpManager::with_config_path(dir.join("mcp.json")),
+        }
+    }
+
+    /// Seed `dir/mcp.json` with one disabled, pinned server and
+    /// return the state plus the exact seeded file text.
+    fn seeded_put_state(dir: &FsPath) -> (AppState, String) {
+        let seed = r#"{"mcp_servers":{"keep":{"command":"npx","args":["-y","keep-pkg@1.0.0"],"disabled":true}}}"#;
+        std::fs::write(dir.join("mcp.json"), seed).unwrap();
+        (put_test_state(dir), seed.to_string())
+    }
+
+    fn json_body(v: Value) -> JsonBody {
+        JsonBody(v.as_object().unwrap().clone())
+    }
+
+    #[tokio::test]
+    async fn put_single_blocked_package_403_and_config_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, seed) = seeded_put_state(dir.path());
+        let err = put_mcp_server(
+            State(state.clone()),
+            Path("pg".to_string()),
+            json_body(json!({"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres@2025.3.28"]})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+        // Nothing was written: file and in-memory config are the seed.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mcp.json")).unwrap(),
+            seed
+        );
+        let cfg = state.mcp.config().await;
+        assert_eq!(cfg.mcp_servers.len(), 1);
+        assert!(cfg.mcp_servers.contains_key("keep"));
+    }
+
+    #[tokio::test]
+    async fn put_single_latest_spec_400_and_config_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, seed) = seeded_put_state(dir.path());
+        let err = put_mcp_server(
+            State(state.clone()),
+            Path("u".to_string()),
+            json_body(json!({"command": "npx", "args": ["-y", "some-pkg@latest"]})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mcp.json")).unwrap(),
+            seed
+        );
+        assert!(!state.mcp.config().await.mcp_servers.contains_key("u"));
+    }
+
+    #[tokio::test]
+    async fn put_whole_blocked_or_latest_rejected_and_config_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, seed) = seeded_put_state(dir.path());
+        // Whole-config PUT carrying one blocked entry among valid ones.
+        let err = put_mcp_servers(
+            State(state.clone()),
+            json_body(json!({"mcp_servers": {
+                "keep": {"command": "npx", "args": ["-y", "keep-pkg@1.0.0"], "disabled": true},
+                "pg": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres@2025.3.28"]}
+            }})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+        // Whole-config PUT carrying an `@latest` entry.
+        let err = put_mcp_servers(
+            State(state.clone()),
+            json_body(json!({"mcp_servers": {
+                "u": {"command": "npx", "args": ["-y", "some-pkg@latest"]}
+            }})),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mcp.json")).unwrap(),
+            seed
+        );
+        let cfg = state.mcp.config().await;
+        assert_eq!(cfg.mcp_servers.len(), 1);
+        assert!(cfg.mcp_servers.contains_key("keep"));
+    }
+
+    #[tokio::test]
+    async fn put_pinned_config_succeeds_with_exact_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _seed) = seeded_put_state(dir.path());
+        // Single PUT: a normal pinned config succeeds, other
+        // servers are untouched.
+        put_mcp_server(
+            State(state.clone()),
+            Path("new".to_string()),
+            json_body(json!({"command": "npx", "args": ["-y", "some-pkg@1.2.3"], "disabled": true, "disabled_tools": ["alpha", "beta"]})),
+        )
+        .await
+        .unwrap();
+        let cfg = state.mcp.config().await;
+        assert!(cfg.mcp_servers.contains_key("keep"));
+        assert_eq!(
+            cfg.mcp_servers["new"].disabled_tools,
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+        // PUT keeps exact-replacement semantics: a follow-up PUT can
+        // SHRINK disabled_tools (the per-tool toggle path).
+        put_mcp_server(
+            State(state.clone()),
+            Path("new".to_string()),
+            json_body(json!({"command": "npx", "args": ["-y", "some-pkg@1.2.3"], "disabled": true, "disabled_tools": ["alpha"]})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            state.mcp.config().await.mcp_servers["new"].disabled_tools,
+            vec!["alpha".to_string()]
+        );
+        // Whole-config PUT: exact replacement of the entire config.
+        put_mcp_servers(
+            State(state.clone()),
+            json_body(json!({"mcp_servers": {
+                "only": {"command": "npx", "args": ["-y", "only-pkg@2.0.0"], "disabled": true}
+            }})),
+        )
+        .await
+        .unwrap();
+        let cfg = state.mcp.config().await;
+        assert_eq!(cfg.mcp_servers.len(), 1);
+        assert!(cfg.mcp_servers.contains_key("only"));
     }
 
     #[test]
