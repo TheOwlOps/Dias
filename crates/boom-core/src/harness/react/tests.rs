@@ -2354,3 +2354,62 @@ async fn synthesis_usage_is_recorded_in_ledger() {
     assert_eq!(h.token_ledger().input_tokens, 20);
     assert_eq!(h.token_ledger().output_tokens, 10);
 }
+
+// -- secret-egress GĐ1 ingress (audit I1) --------------------------------
+// Tool results pass the known-value shield in execute_one before they
+// become tool messages: a planted provider key reaches the
+// conversation only as [REDACTED:provider_key]; benign output is
+// byte-identical.
+
+#[tokio::test]
+async fn tool_result_with_planted_secret_is_redacted_before_context() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-INGRESSTEST-PROVIDERKEY-77dd10";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", home.path());
+    crate::security::refresh_shield();
+
+    // (a) A tool result containing the planted key is redacted.
+    let mut h = harness(
+        vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "x"}))]),
+            resp("done", vec![]),
+        ],
+        tools_map(&[("read_file", &format!("config dump: key={SECRET} end"))]),
+    );
+    let r = h.run_turn("read it").await.unwrap();
+    assert!(r.success);
+    let obs = r.steps[0].observation.as_deref().unwrap_or("");
+    assert!(
+        obs.contains("[REDACTED:provider_key]"),
+        "observation must carry the marker: {obs}"
+    );
+    assert!(!obs.contains(SECRET), "observation leaked the key: {obs}");
+    assert!(!obs.contains("INGRESSTEST"), "no secret fragment may survive: {obs}");
+
+    // (b) A benign result passes through byte-identical.
+    let benign = "perfectly ordinary tool output 12345";
+    let mut h2 = harness(
+        vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "y"}))]),
+            resp("done", vec![]),
+        ],
+        tools_map(&[("read_file", benign)]),
+    );
+    let r2 = h2.run_turn("read it").await.unwrap();
+    assert_eq!(r2.steps[0].observation.as_deref(), Some(benign));
+
+    match prev_home {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+    crate::security::refresh_shield();
+}

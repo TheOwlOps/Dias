@@ -755,6 +755,24 @@ async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, Str
             true,
         ),
     };
+    // Secret-egress GĐ1 ingress (audit I1): EVERY result that flows
+    // to the conversation passes the known-value shield here, before
+    // the caller inserts it as the tool message. This wrapper is the
+    // single choke point for the sequential path, the parallel path
+    // and `run_single_tool`, and `execute_one_inner` is the only
+    // producer — so shell output, file reads, browser snapshots,
+    // http/web results, MCP results and the intercepted
+    // subagent/council reports are all covered, and the subagent
+    // sub-loop (which reuses this same function via `execute_calls`)
+    // inherits the redaction for its own tool results. The marker
+    // (`[REDACTED:<store>]`) is itself the note to the model that a
+    // secret was withheld. Benign output passes through
+    // byte-identical (redact is a no-op without a hit).
+    let outcome = (
+        outcome.0,
+        crate::security::shield().redact(&outcome.1).0,
+        outcome.2,
+    );
     // Outcome recording for the plan card: a top-level tool failure
     // is noted on the plan step that was in progress when it happened
     // (see `tools::plan::note_step_failure`), so a step whose search
