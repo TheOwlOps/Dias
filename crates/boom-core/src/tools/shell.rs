@@ -297,6 +297,107 @@ fn spill_stream(data: &[u8], stream_name: &str) -> (String, Option<String>, usiz
 }
 
 // ---------------------------------------------------------------------------
+// Child-process environment isolation (secret-egress Phase 0, audit I5/E7)
+// ---------------------------------------------------------------------------
+
+/// Baseline environment keys a shell child may inherit from Boom's own
+/// process. Everything else — provider API keys, channel tokens,
+/// `BOOM_*` secrets (client secrets, the egress proxy URL with its
+/// password), and arbitrary operator env — is scrubbed: children get
+/// ONLY this allowlist. This mirrors the MCP stdio precedent in
+/// `plugins/boom-mcp/src/client.rs` (`CHILD_ENV_ALLOWLIST`, which lives
+/// in a crate boom-core cannot import, so the list is replicated here —
+/// keep the two in step). Matching is case-insensitive (harmless on
+/// Unix, correct for Windows' `Path`), and any `LC_*` locale key also
+/// passes.
+///
+/// Deliberately NO `BOOM_*` key is allowlisted: every `BOOM_*` read in
+/// this codebase is in-process core code (connectors, egress, state);
+/// no shell-spawned helper reads one (the browser sidecar is spawned by
+/// `tools/browser.rs` with its own env handling, and `processes_dir`
+/// reads `BOOM_HOME` in the parent only). Shell children therefore
+/// need none of them.
+const SHELL_CHILD_ENV_ALLOWLIST: &[&str] = &[
+    // Executable lookup + home/identity basics a normal shell needs.
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    // Windows counterparts / shell plumbing.
+    "USERNAME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SystemRoot",
+    "SystemDrive",
+    "WINDIR",
+    "ComSpec",
+    "PATHEXT",
+    // Temp dirs.
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    // Locale (plus every `LC_*`, handled in `shell_env_key_allowed`).
+    "LANG",
+    // Proxy routing config — NOT provider secrets: they describe how
+    // THIS machine reaches the network, and child tools (`npm`, `pip`,
+    // `curl`, `git`) cannot reach any registry without them on a
+    // proxied network. Same reasoning (and same deadlock evidence) as
+    // the MCP precedent. `BOOM_PROXY_URL` is NOT in this family — it
+    // is Boom's own credential-bearing URL and stays out.
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+    // TLS trust + proxy-operation config: filesystem paths and boolean
+    // flags, never secrets (see the MCP precedent for the live
+    // evidence). Deliberately NOT passed: `NODE_OPTIONS` (injects code
+    // into every Node child).
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_USE_ENV_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+];
+
+fn shell_env_key_allowed(key: &str) -> bool {
+    SHELL_CHILD_ENV_ALLOWLIST
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(key))
+        || key.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("LC_"))
+}
+
+/// The environment a shell child gets: the allowlisted subset of
+/// `parent` (pure — unit-testable without spawning). Case-insensitive
+/// duplicates collapse to the first occurrence.
+fn shell_child_env(parent: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    for (k, v) in parent {
+        if shell_env_key_allowed(k) && !env.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
+            env.push((k.clone(), v.clone()));
+        }
+    }
+    env
+}
+
+/// Scrub a command's environment down to [`shell_child_env`] of the
+/// current process env. Used by BOTH spawn sites (`shell_run` and
+/// `shell_bg`) so no shell child ever inherits Boom's process secrets.
+fn apply_shell_child_env(cmd: &mut tokio::process::Command) {
+    let parent: Vec<(String, String)> = std::env::vars().collect();
+    cmd.env_clear();
+    cmd.envs(shell_child_env(&parent));
+}
+
+// ---------------------------------------------------------------------------
 // shell_run
 // ---------------------------------------------------------------------------
 
@@ -341,6 +442,7 @@ impl Tool for ShellRun {
 
         let mut command = tokio::process::Command::new(&argv[0]);
         super::hide_console_window(&mut command);
+        apply_shell_child_env(&mut command);
         command
             .args(&argv[1..])
             .current_dir(&cwd)
@@ -528,6 +630,7 @@ impl Tool for ShellBg {
 
         let mut command = tokio::process::Command::new(&argv[0]);
         super::hide_console_window(&mut command);
+        apply_shell_child_env(&mut command);
         command
             .args(&argv[1..])
             .current_dir(&cwd)
@@ -1017,6 +1120,88 @@ mod tests {
         let sibling = format!("{}/secret.txt", grant_root.parent().unwrap().display());
         let v2: Vec<String> = vec!["cat".to_string(), sibling];
         assert!(guard_argv_paths(&v2, &cwd, &roots2).is_err());
+    }
+
+    // --- Child env isolation (Phase 0, audit I5/E7) ---
+
+    #[test]
+    fn shell_child_env_keeps_baseline_drops_secrets() {
+        let parent: Vec<(String, String)> = [
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/home/tester"),
+            ("LC_ALL", "C.UTF-8"),
+            ("LANG", "en_US.UTF-8"),
+            ("BOOM_TEST_SECRET_PLANT", "plant-value"),
+            ("BOOM_HOME", "/secret/home"),
+            ("BOOM_PROXY_URL", "http://user:pass@proxy:8080"),
+            ("BOOM_GOOGLE_CLIENT_SECRET", "client-secret"),
+            ("OPENAI_API_KEY", "sk-plant"),
+            ("SOME_RANDOM_OPERATOR_VAR", "nope"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let env = shell_child_env(&parent);
+        let get = |k: &str| {
+            env.iter()
+                .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("PATH"), Some("/usr/bin:/bin"));
+        assert_eq!(get("HOME"), Some("/home/tester"));
+        assert_eq!(get("LC_ALL"), Some("C.UTF-8"));
+        assert_eq!(get("LANG"), Some("en_US.UTF-8"));
+        for blocked in [
+            "BOOM_TEST_SECRET_PLANT",
+            "BOOM_HOME",
+            "BOOM_PROXY_URL",
+            "BOOM_GOOGLE_CLIENT_SECRET",
+            "OPENAI_API_KEY",
+            "SOME_RANDOM_OPERATOR_VAR",
+        ] {
+            assert_eq!(get(blocked), None, "{blocked} must not reach shell children");
+        }
+    }
+
+    /// Real spawn path (foreground): a planted parent-env secret must
+    /// NOT appear in the child's `env` output; baseline PATH must.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_child_env_has_no_parent_secrets() {
+        let _root = TestRoot::new();
+        std::env::set_var("BOOM_TEST_SECRET_PLANT", "FG-PLANT-VALUE-4d1a-distinctive");
+        let out = run(ShellRun, serde_json::json!({"cmd": ["env"]}))
+            .await
+            .unwrap();
+        std::env::remove_var("BOOM_TEST_SECRET_PLANT");
+        assert_eq!(out["exit_code"], 0);
+        let stdout = out["stdout"].as_str().unwrap();
+        assert!(
+            !stdout.contains("BOOM_TEST_SECRET_PLANT") && !stdout.contains("FG-PLANT-VALUE-4d1a-distinctive"),
+            "child inherited a parent secret:\n{stdout}"
+        );
+        assert!(stdout.contains("PATH="), "baseline PATH missing:\n{stdout}");
+    }
+
+    /// Real spawn path (background): same guarantee via `shell_bg`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bg_child_env_has_no_parent_secrets() {
+        let _root = TestRoot::new();
+        std::env::set_var("BOOM_TEST_SECRET_PLANT", "BG-PLANT-VALUE-7e03-distinctive");
+        let out = run(ShellBg, serde_json::json!({"cmd": ["env"]}))
+            .await
+            .unwrap();
+        std::env::remove_var("BOOM_TEST_SECRET_PLANT");
+        let job_id = out["job_id"].as_str().unwrap().to_string();
+        let final_out = wait_for_output(&job_id).await;
+        assert_eq!(final_out["exit_code"], 0);
+        let output = final_out["output"].as_str().unwrap();
+        assert!(
+            !output.contains("BOOM_TEST_SECRET_PLANT") && !output.contains("BG-PLANT-VALUE-7e03-distinctive"),
+            "bg child inherited a parent secret:\n{output}"
+        );
+        assert!(output.contains("PATH="), "baseline PATH missing:\n{output}");
     }
 
 }
