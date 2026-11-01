@@ -16,6 +16,50 @@ import type {
 import { parseSessionPlanResponse } from './planState';
 
 export const API_BASE: string = import.meta.env.VITE_API_BASE ?? 'http://localhost:18080';
+
+/**
+ * The per-install API token, for the one route that demands it:
+ * `POST /api/tools/run` requires a valid token — a trusted Origin no
+ * longer suffices there (secret-shield F1: any local process can forge
+ * an Origin header, and the route executes tools). Every other route
+ * keeps passing via the desktop shell's trusted Origin, so this helper
+ * is only used for tools/run calls.
+ *
+ * Where the token comes from, in order:
+ * 1. Desktop (Tauri): the `api_token` command reads
+ *    `$BOOM_HOME/.api_token` — the file boom-core wrote at startup for
+ *    the backend this very app spawned. Same hand-off as
+ *    `zalo_bridge_token`.
+ * 2. Vite dev rig (plain browser, no Tauri): the developer copies the
+ *    token out of `$BOOM_HOME/.api_token` once and either sets
+ *    `VITE_BOOM_API_TOKEN` in `.env.local` or stores it in
+ *    localStorage under `boom.apiToken`. Without one, tools/run
+ *    honestly answers 401 in dev too.
+ *
+ * The result is cached for the page session (the token only changes
+ * when boom-core regenerates a corrupt token file, i.e. across
+ * restarts — and the page restarts with the app).
+ */
+let apiTokenPromise: Promise<string> | null = null;
+export function getApiToken(): Promise<string> {
+  apiTokenPromise ??= (async () => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const token = await invoke<string>('api_token');
+      if (token && token.trim()) return token.trim();
+    } catch {
+      // Not running inside Tauri (vite dev rig) — fall through.
+    }
+    const envToken = import.meta.env.VITE_BOOM_API_TOKEN as string | undefined;
+    if (envToken && envToken.trim()) return envToken.trim();
+    try {
+      return window.localStorage.getItem('boom.apiToken')?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  })();
+  return apiTokenPromise;
+}
 /** Default per-request timeout: fail fast when the backend is not reachable. */
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** Chat (SSE) needs a longer budget — the model streams for a while. */

@@ -1013,19 +1013,182 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_run_trusted_origin_still_passes_auth() {
-        // The desktop ToolManager sends NO token — it passes via its
-        // trusted Tauri Origin. Auth must let it through (the request
-        // then fails validation for a missing tool name, not 401).
+    async fn tools_run_trusted_origin_without_token_gets_401() {
+        // Secret-shield F1 (converts the GĐ0-era test that pinned
+        // "Origin alone suffices" for this route): a trusted Origin
+        // NO LONGER passes auth for /api/tools/run — any local process
+        // can forge that header (the reviewer read .api_token,
+        // providers.json and channels/telegram.json raw that way).
+        // The desktop ToolManager now sends the per-install token
+        // (Tauri `api_token` command / vite dev token — see
+        // `server::auth` module doc). Token-mandatory is scoped to
+        // THIS route only.
+        for origin in [
+            "tauri://localhost",
+            "https://tauri.localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:18080",
+        ] {
+            let (status, body) = call(
+                test_router(),
+                "POST",
+                "/api/tools/run",
+                &[("origin", origin), ("content-type", "application/json")],
+                "{}",
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "origin {origin} without a token must be 401 on /api/tools/run"
+            );
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v, serde_json::json!({"error": "unauthorized"}));
+        }
+        // Scope discipline: other routes keep the trusted-Origin
+        // bypass exactly as before — the tool LIST still answers a
+        // token-less Tauri-Origin request.
         let (status, _) = call(
+            test_router(),
+            "GET",
+            "/api/tools",
+            &[("origin", "tauri://localhost")],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "GET /api/tools keeps the Origin bypass");
+    }
+
+    #[tokio::test]
+    async fn tools_run_forged_origin_file_read_store_gets_401() {
+        // The F1 exploit shape, verbatim: a forged trusted Origin, NO
+        // token, file_read aimed at a store file ($BOOM_HOME shape).
+        // Pre-fix this returned the RAW secret; now auth refuses it
+        // before any tool runs.
+        let (status, body) = call(
             test_router(),
             "POST",
             "/api/tools/run",
-            &[("origin", "tauri://localhost"), ("content-type", "application/json")],
-            "{}",
+            &[
+                ("origin", "http://localhost:5173"),
+                ("content-type", "application/json"),
+            ],
+            r#"{"tool": "file_read", "args": {"path": "/home/user/.boom/providers.json"}}"#,
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, serde_json::json!({"error": "unauthorized"}));
+    }
+
+    /// Plant a fake `$BOOM_HOME` with a known provider secret, point
+    /// `BOOM_HOME` at it and rebuild the global shield from it. The
+    /// caller holds `SHIELD_ENV_LOCK` and restores via
+    /// [`restore_shield_home`] — the same plant/restore pattern as
+    /// the approvals shield tests.
+    fn plant_shield_home(secret: &str) -> (tempfile::TempDir, Option<String>) {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("providers.json"),
+            format!(r#"{{"providers":{{"openai":{{"api_key":"{secret}"}}}}}}"#),
+        )
+        .unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", home.path());
+        crate::security::refresh_shield();
+        assert_eq!(
+            crate::security::shield().first_hit(secret),
+            Some(crate::security::StoreClass::ProviderKey),
+            "fixture shield must track the planted provider key"
+        );
+        (home, prev_home)
+    }
+
+    fn restore_shield_home(prev_home: Option<String>) {
+        match prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+        crate::security::refresh_shield();
+    }
+
+    #[tokio::test]
+    async fn tools_run_token_file_read_store_path_is_jailed() {
+        // F1 layer 2: even WITH a valid token, file_read through this
+        // route cannot reach the store — execution is jailed to the
+        // route's own machine workspace
+        // ($BOOM_HOME/bots/api_tools_run/machine/workspace), so the
+        // store file at the $BOOM_HOME root is refused by the jail
+        // and the secret never appears in the response.
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        const SECRET: &str = "sk-F1JAILTEST-PROVIDERKEY-77aa10";
+        let (home, prev_home) = plant_shield_home(SECRET);
+        let store_path = home.path().join("providers.json");
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let body = serde_json::json!({
+            "tool": "file_read",
+            "args": {"path": store_path.to_string_lossy()},
+        })
+        .to_string();
+        let (status, bytes) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[("content-type", "application/json"), ("authorization", &bearer)],
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "tool failure is a 200 contract response");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(!text.contains(SECRET), "store secret must not leak: {text}");
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ok"], false, "jailed read must fail as a tool error: {v}");
+        restore_shield_home(prev_home);
+    }
+
+    #[tokio::test]
+    async fn tools_run_token_file_read_workspace_file_is_redacted() {
+        // F1 layers 2+3 composed: WITH a valid token, file_read of a
+        // file INSIDE the route's jail workspace works — but a known
+        // secret planted in that file comes back shield-redacted,
+        // never raw, while benign content passes through.
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        const SECRET: &str = "sk-F1REDACTTEST-PROVIDERKEY-88bb20";
+        let (home, prev_home) = plant_shield_home(SECRET);
+        let workspace = home
+            .path()
+            .join("bots/api_tools_run/machine/workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let note = workspace.join("notes.txt");
+        std::fs::write(&note, format!("benign hello\nkey = {SECRET}\n")).unwrap();
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let body = serde_json::json!({
+            "tool": "file_read",
+            "args": {"path": note.to_string_lossy()},
+        })
+        .to_string();
+        let (status, bytes) = call(
+            test_router(),
+            "POST",
+            "/api/tools/run",
+            &[("content-type", "application/json"), ("authorization", &bearer)],
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(!text.contains(SECRET), "planted secret must not leak raw: {text}");
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ok"], true, "in-workspace read must succeed: {v}");
+        let result = v["result"].as_str().unwrap_or_default();
+        assert!(result.contains("benign hello"), "benign content passes: {result}");
+        assert!(
+            result.contains("[REDACTED:provider_key]"),
+            "planted secret must be shield-redacted: {result}"
+        );
+        restore_shield_home(prev_home);
     }
 
     #[tokio::test]

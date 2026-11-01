@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { API_BASE } from "../lib/api";
+import { API_BASE, getApiToken } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ChannelAccordion from "./ChannelAccordion";
 import ConnectorCard from "./ConnectorCard";
@@ -94,9 +94,17 @@ function RunModal({
     setResult(null);
     try {
       const parsed: unknown = JSON.parse(args); // surface JSON errors immediately instead of sending garbage
+      // /api/tools/run is token-mandatory (secret-shield F1): a trusted
+      // Origin alone no longer passes, so attach the per-install token
+      // (Tauri `api_token` command in the app; VITE_BOOM_API_TOKEN /
+      // localStorage in the vite dev rig — see lib/api getApiToken).
+      const token = await getApiToken();
       const res = await fetch(`${API_BASE}/api/tools/run`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         // Send both field names: the backend accepts `tool` (canonical) and `name` (alias).
         body: JSON.stringify({ tool: tool.name, name: tool.name, args: parsed }),
       });

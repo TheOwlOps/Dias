@@ -27,20 +27,29 @@
 //!    send a request with no `Origin` is already running code on this machine
 //!    as the same user — and can read the token file anyway.
 //!
-//!    **Exception — `POST /api/tools/run` (secret-egress GĐ0, audit E13).**
-//!    The no-`Origin` bypass does NOT cover this route. Evidence: the one
-//!    legitimate caller, the desktop ToolManager trial-run, is a Tauri
-//!    webview `fetch` that sends *no token at all* (verified: no
-//!    `Authorization`/`X-Boom-Token` anywhere in the desktop app) and passes
-//!    purely via its trusted `Origin` (`tauri://…`); a bot-spawned
-//!    `curl http://127.0.0.1:…/api/tools/run` sends *neither* a token *nor*
-//!    an `Origin`. So for this route a request must present a valid token
-//!    OR a trusted `Origin` — the exact signal that separates the desktop
-//!    shell from a shell-spawned loopback call. Every other route keeps
-//!    the general bypass above. As defense in depth the handler itself
-//!    also runs broker-classified tools through the approval broker
-//!    (see `routes::tools::run_tool`), so even a request that passes
-//!    auth cannot execute a gated tool blind.
+//!    **Exception — `POST /api/tools/run` (secret-egress GĐ0 audit E13,
+//!    hardened by F1).** NEITHER bypass covers this route: a request must
+//!    present a **valid token**, period. The GĐ0 rule (token OR trusted
+//!    `Origin`) turned out to be forgeable by any *local* process —
+//!    `Origin` is only unforgeable for *browser* JavaScript; a bot's own
+//!    shell or any local binary can stamp `Origin: http://localhost:…`
+//!    on a raw HTTP request, and the reviewer demonstrated exactly that
+//!    reading `$BOOM_HOME/.api_token`, `providers.json` and
+//!    `channels/telegram.json` raw through this route with a forged
+//!    trusted Origin and no token (secret-shield review, F1 HIGH). So
+//!    the desktop ToolManager now sends the token like any other
+//!    authenticated client: in the Tauri app the frontend obtains it
+//!    from the `api_token` Tauri command (which reads
+//!    `$BOOM_HOME/.api_token` — the backend is in-process, spawned by
+//!    the app itself); in the vite dev rig the developer supplies it
+//!    via `VITE_BOOM_API_TOKEN` / localStorage (see
+//!    `boom-desktop/src/lib/api.ts::getApiToken`). Every other route
+//!    keeps the general bypass above — this exception is scoped to
+//!    this one route only. As defense in depth the handler itself also
+//!    runs broker-classified tools through the approval broker, jails
+//!    fs/shell tools to a dedicated machine workspace, and redacts
+//!    known secrets from results (see `routes::tools::run_tool`), so
+//!    even a token-bearing request cannot read the store blind.
 //! 3. **CORS allowlist** ([`is_trusted_origin`]) + **Content-Type enforcement**
 //!    in [`super::JsonBody`]: `fetch(mode: "no-cors")` from a hostile page
 //!    cannot set `Content-Type: application/json` (the browser downgrades it
@@ -288,16 +297,20 @@ pub(crate) async fn api_auth_middleware(
     // at all when it is not a browser — the latter means code already runs
     // on this machine as this user.
     //
-    // `/api/tools/run` is carved out of the no-Origin arm (audit E13):
-    // it executes arbitrary tools, and a bot-spawned loopback `curl`
-    // arrives with no Origin and no token, while the legitimate desktop
-    // caller always carries a trusted Origin (see the module doc). For
-    // this route, no-Origin therefore falls through to the token check.
+    // `/api/tools/run` is carved out of BOTH bypass arms (audit E13,
+    // hardened by secret-shield F1): it executes arbitrary tools, and a
+    // local process can forge a trusted `Origin` header at will —
+    // `Origin` is only unforgeable from browser JavaScript. For this
+    // route, trusted-Origin and no-Origin requests alike fall through
+    // to the token check below; only a valid token passes. Every other
+    // route keeps the bypass exactly as before.
     let is_tools_run = path == "/api/tools/run";
-    match req.headers().get(header::ORIGIN) {
-        None if !is_tools_run => return Ok(next.run(req).await),
-        Some(origin) if is_trusted_origin(origin) => return Ok(next.run(req).await),
-        _ => {}
+    if !is_tools_run {
+        match req.headers().get(header::ORIGIN) {
+            None => return Ok(next.run(req).await),
+            Some(origin) if is_trusted_origin(origin) => return Ok(next.run(req).await),
+            _ => {}
+        }
     }
 
     let authorized = bearer_token(&req)

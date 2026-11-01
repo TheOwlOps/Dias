@@ -416,6 +416,22 @@ fn get_backend_error(stderr: State<StderrBuffer>) -> String {
     stderr.tail()
 }
 
+/// Return the per-install API token from `$BOOM_HOME/.api_token`
+/// (0600, written by boom-core at startup), or `""` when the file is
+/// missing/unreadable. `POST /api/tools/run` requires this token with
+/// no trusted-Origin bypass (secret-shield F1), so the frontend fetches
+/// it through this command — the same hand-off pattern as
+/// `zalo_bridge_token` — and sends it as `Authorization: Bearer …`.
+/// The token never leaves the app: it is only attached to requests to
+/// the loopback backend the app itself spawned.
+#[tauri::command]
+fn api_token() -> String {
+    std::fs::read_to_string(boom_home_dir().join(".api_token"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // Zalo Personal bridge (standalone binary, lazy-download, best-effort)
 //
@@ -1259,6 +1275,7 @@ pub fn run() {
             get_backend_status,
             start_backend,
             get_backend_error,
+            api_token,
             zalo_bridge_status,
             start_zalo_bridge,
             stop_zalo_bridge,
