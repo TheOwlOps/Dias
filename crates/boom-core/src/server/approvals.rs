@@ -705,7 +705,28 @@ fn first_scalar_arg(args: &Value, keys: &[&str]) -> Option<String> {
 
 /// Class-specific, core-authored card summary. `resolved_file` is
 /// the canonical outside-workspace target for the file class.
+///
+/// Secret-egress GĐ0 (audit S17): the summary computed here is the
+/// SINGLE source for all three sinks that must never carry a secret
+/// value — the pending approval card, the persisted exact grant
+/// (`decide` copies the pending's summary), and the audit log
+/// (`Broker::audit` writes the classified summary). Scrubbing here,
+/// at the one choke point where the summary is computed, covers all
+/// three. The Shell arm is the historic leak (it embeds the full
+/// command line), but every arm's output passes through the shield:
+/// an outbound target URL can carry a secret in its query string
+/// just as well. Markers name only the store class, never the value.
 pub fn broker_summary(
+    class: BrokerClass,
+    tool: &str,
+    args: &Value,
+    resolved_file: Option<&str>,
+) -> String {
+    let raw = broker_summary_raw(class, tool, args, resolved_file);
+    crate::security::shield().redact(&raw).0
+}
+
+fn broker_summary_raw(
     class: BrokerClass,
     tool: &str,
     args: &Value,

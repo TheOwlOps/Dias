@@ -413,6 +413,84 @@ pub fn refresh_shield() {
 }
 
 // ---------------------------------------------------------------------------
+// Egress interception audit (design §3.2 Lớp 1/4: structured audit
+// events that NEVER carry the value — class, surface, decision only).
+// ---------------------------------------------------------------------------
+
+/// Append one `secret_egress` interception event to an audit file
+/// (the same `approval-decisions.jsonl` the broker writes, in the
+/// same field shape: ts/event/request_id/bot_id/session_id/tool/
+/// class/summary/source/decision, plus `store_class`). Best-effort:
+/// a failed write never fails the caller, and the file is kept 0600
+/// like the broker's own appends (it can sit next to shell summaries).
+pub fn audit_secret_egress_at(
+    path: &Path,
+    tool: &str,
+    bot_id: &str,
+    session_id: &str,
+    store: StoreClass,
+) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = serde_json::json!({
+        "ts": ts,
+        "event": "secret_egress",
+        "request_id": "",
+        "bot_id": bot_id,
+        "session_id": session_id,
+        "tool": tool,
+        "class": "secret_egress",
+        "summary": format!("blocked: outbound content contains a known {} secret", store.label()),
+        "source": "secret_shield",
+        "decision": "deny",
+        "store_class": store.label(),
+    });
+    let Ok(text) = serde_json::to_string(&line) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut f) = options.open(path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = writeln!(f, "{text}");
+    }
+}
+
+/// [`audit_secret_egress_at`] against the production audit path
+/// (`$BOOM_HOME/approval-decisions.jsonl`).
+pub fn record_secret_egress(tool: &str, bot_id: &str, session_id: &str, store: StoreClass) {
+    audit_secret_egress_at(
+        &crate::server::state::boom_home_dir().join("approval-decisions.jsonl"),
+        tool,
+        bot_id,
+        session_id,
+        store,
+    );
+}
+
+/// Serializes tests (across modules) that mutate the process-global
+/// shield state: `BOOM_HOME` env + [`refresh_shield`]. Any test that
+/// plants a fake home and refreshes the global MUST hold this lock
+/// for the whole plant → exercise → restore sequence.
+#[cfg(test)]
+pub(crate) static SHIELD_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// ---------------------------------------------------------------------------
 // Eligibility (FP discipline) + variants
 // ---------------------------------------------------------------------------
 
