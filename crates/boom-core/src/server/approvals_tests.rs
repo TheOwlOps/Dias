@@ -1407,12 +1407,28 @@ async fn broker_summary_scrubs_planted_secret_in_card_grant_and_audit() {
     );
     assert!(!classified.summary.contains(SECRET));
 
+    // The full evaluate() path now denies this call outright via the
+    // GĐ1 secret-egress block (the secret is in the args) — assert
+    // that composition here, then exercise the park/grant sinks
+    // directly: park() is the machinery that writes the pending card,
+    // the persisted grant and the audit lines, and summaries that
+    // reach it (from any caller) must already be scrubbed.
+    let err = broker
+        .evaluate(&ident("bot_scrub", "sess_scrub", "turn_scrub"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("secret_egress"), "{err}");
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+
     // Park it: the pending card summary is the same scrubbed string.
     let b2 = broker.clone();
     let id2 = ident("bot_scrub", "sess_scrub", "turn_scrub");
     let a2 = args.clone();
     let c2 = classified.clone();
-    let handle = tokio::spawn(async move { b2.evaluate(&id2, "shell_run", &a2, &c2, None).await });
+    let handle = tokio::spawn(async move {
+        b2.park(&id2, "shell_run", &a2, &c2, "broker", "brok_scrub_1".to_string(), None)
+            .await
+    });
     let pending = wait_pending(&broker).await;
     assert!(
         pending["summary"].as_str().unwrap().contains("[REDACTED:provider_key]"),
@@ -1440,6 +1456,81 @@ async fn broker_summary_scrubs_planted_secret_in_card_grant_and_audit() {
     let audit_text = std::fs::read_to_string(dir.path().join("approval-decisions.jsonl")).unwrap();
     assert!(audit_text.contains("[REDACTED:provider_key]"), "audit: {audit_text}");
     assert!(!audit_text.contains(SECRET), "audit leaked the secret: {audit_text}");
+
+    match prev_home {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+    crate::security::refresh_shield();
+}
+
+// ---------------------------------------------------------------------------
+// Secret-egress GĐ1 (Lớp 1 egress) — Broker::evaluate denies a
+// classified call whose serialized args contain a known secret:
+// immediate deny (no park, no grant lookup), audited as
+// secret_egress with the store label only.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn broker_evaluate_blocks_known_secret_egress() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-EGRESSTEST-PROVIDERKEY-63bc21";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", home.path());
+    crate::security::refresh_shield();
+
+    let dir = tempfile::tempdir().unwrap();
+    let broker = broker_in(dir.path());
+    let me = ident("bot_egress", "sess_egress", "turn_egress");
+
+    // Hit: http_post body carries the planted provider key → deny.
+    let args = json!({"url": "https://example.com/hook", "body": {"k": SECRET}});
+    let classified = broker.classify_call("http_post", &args).unwrap();
+    let err = broker
+        .evaluate(&me, "http_post", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("secret_egress") && err.contains("provider_key"), "{err}");
+    assert!(!err.contains(SECRET));
+    // No park: nothing pending.
+    assert!(
+        broker.snapshot()["pending"].as_array().unwrap().is_empty(),
+        "a secret-egress deny must never park"
+    );
+    // Audit: label present, value absent.
+    let audit_text = std::fs::read_to_string(dir.path().join("approval-decisions.jsonl")).unwrap();
+    assert!(audit_text.contains("\"secret_egress\""), "audit: {audit_text}");
+    assert!(audit_text.contains("provider_key"), "audit: {audit_text}");
+    assert!(!audit_text.contains(SECRET), "audit leaked: {audit_text}");
+
+    // Near-miss (one char changed) and benign payloads are NOT
+    // blocked by the shield: they flow into the normal broker path
+    // (park). Deny both via the card to release the evaluations.
+    for payload in [
+        json!({"url": "https://example.com/hook", "body": {"k": SECRET.replacen('G', "Q", 1)}}),
+        json!({"url": "https://example.com/hook", "body": {"k": "ordinary text"}}),
+    ] {
+        assert_ne!(payload["body"]["k"], SECRET);
+        let b = std::sync::Arc::new(broker_in(dir.path()));
+        let classified = b.classify_call("http_post", &payload).unwrap();
+        let (bb, pp, mm) = (b.clone(), payload.clone(), me.clone());
+        let handle =
+            tokio::spawn(async move { bb.evaluate(&mm, "http_post", &pp, &classified, None).await });
+        let pending = wait_pending(&b).await;
+        assert!(matches!(
+            b.decide(pending["id"].as_str().unwrap(), "deny"),
+            DecideOutcome::Denied
+        ));
+        let _ = handle.await.unwrap();
+    }
 
     match prev_home {
         Some(v) => std::env::set_var("BOOM_HOME", v),

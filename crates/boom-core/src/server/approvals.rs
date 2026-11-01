@@ -1545,6 +1545,33 @@ impl Broker {
         );
     }
 
+    /// Audit a secret-egress interception (GĐ1 Lớp 1): same field
+    /// shape as [`Broker::audit`], class `secret_egress`, and the
+    /// summary/store_class carry ONLY the store label — never the
+    /// value, the matched substring, or its length.
+    pub fn audit_secret_egress(
+        &self,
+        request_id: &str,
+        ident: &TurnIdentity,
+        tool: &str,
+        store: crate::security::StoreClass,
+    ) {
+        let line = json!({
+            "ts": now_secs(),
+            "event": "secret_egress",
+            "request_id": request_id,
+            "bot_id": ident.bot_id,
+            "session_id": ident.session_id,
+            "tool": tool,
+            "class": "secret_egress",
+            "summary": format!("blocked: outbound content contains a known {} secret", store.label()),
+            "source": "secret_shield",
+            "decision": "deny",
+            "store_class": store.label(),
+        });
+        append_audit_at(&self.env.audit_path, &line);
+    }
+
     /// Evaluate one brokered call in the HARD order of DESIGN §2:
     /// floor → exact grant → park. `Ok(())` = the call may proceed.
     pub async fn evaluate(
@@ -1563,6 +1590,23 @@ impl Broker {
             inner.seq += 1;
             format!("brok_{}_{}", now_secs(), inner.seq)
         };
+        // Secret-egress GĐ1 (design §3.2 Lớp 1, egress): a known-value
+        // hit anywhere in the serialized args denies IMMEDIATELY —
+        // before the floor, before grants, and never as a park: the
+        // owner must not be asked to approve sending Boom's own
+        // stored secret out, and a saved exact grant must never
+        // auto-allow it either. This is the choke point every
+        // broker-classified call passes (turn policy, browser_type
+        // consent, the /api/tools/run handler).
+        if let Some(store) = crate::security::shield().first_hit(&args.to_string()) {
+            self.audit_secret_egress(&request_id, ident, tool, store);
+            return Err(format!(
+                "blocked: outbound content contains a known {} secret (secret_egress); \
+                 tool '{tool}' was not executed. Boom never sends its own stored secrets \
+                 out — if the user wants this value somewhere, they can paste it themselves.",
+                store.label()
+            ));
+        }
         // Floor step 1a: broker state must be readable (fail-closed).
         {
             let mut inner = self.lock();
