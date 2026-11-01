@@ -105,3 +105,21 @@ What it does:
 After a sync, run `cargo test -p boom-mcp` — the catalog tests pin
 the Featured shelf's shape (12 entries, exact-version pins,
 blocklist seed) and fail if a sync broke the contract.
+
+## Growing the remote catalog (BoomMarketplace)
+
+`scripts/grow_marketplace.py` is the sibling tool for the
+first-party remote catalog (`marketplace.json` in the
+`TheOwlOps/BoomMarketplace` repo — NOT the embedded snapshot
+above). It harvests the Official MCP Registry (latest active
+version per server), applies this file's hygiene rules (exact
+pins, union blocklist of the repo's canonical `blocklist.json`
+plus the embedded one, the 64-char `mcp_<server>_<tool>` name
+budget) and a documented quality layer (Registry-verified
+publisher namespaces, public repository required, npm/PyPI pins
+existence-checked, remote endpoints probed and domain-matched,
+placeholder/brand-imitation/generic names excluded, max 3 entries
+per namespace, stratified npm/pypi/remote selection). It is
+grow-only and idempotent: existing entries are never modified,
+and re-running it on an already-grown file (bounded by
+`--max-total`) is a no-op.
