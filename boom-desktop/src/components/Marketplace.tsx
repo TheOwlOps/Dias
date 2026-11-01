@@ -85,6 +85,11 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
   /* ---------------- MCP Phase 1 state ---------------- */
   const [tab, setTab] = useState<Tab>("bots");
   const [catalog, setCatalog] = useState<McpCatalogEntry[] | null>(null);
+  /** Client-side filter for the MCP catalog list (featured +
+   *  community). At ~224 catalog entries the unfiltered list is
+   *  unusable; this filters the already-loaded catalog — no new
+   *  API calls. (The bots tab has its own separate `query`.) */
+  const [catalogQuery, setCatalogQuery] = useState("");
   const [importText, setImportText] = useState("");
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -204,6 +209,20 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
 
   const keyBadgeLabel = (badge: McpCatalogEntry["key_badge"]): string =>
     t(`mcp.badge.${badge}`);
+
+  const catalogQ = catalogQuery.trim().toLowerCase();
+  const catalogMatches = (entry: McpCatalogEntry): boolean =>
+    !catalogQ ||
+    [entry.name, entry.description, entry.publisher, entry.id]
+      .join(" ")
+      .toLowerCase()
+      .includes(catalogQ);
+  const featuredEntries = (catalog ?? []).filter(
+    (e) => e.featured && catalogMatches(e),
+  );
+  const communityEntries = (catalog ?? []).filter(
+    (e) => !e.featured && catalogMatches(e),
+  );
 
   const catalogCard = (entry: McpCatalogEntry) => (
     <div
@@ -497,16 +516,33 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
                 <McpServers refreshTick={installedTick} />
               </div>
 
-              <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+              <div className="relative mt-8">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={catalogQuery}
+                  onChange={(e) => setCatalogQuery(e.target.value)}
+                  placeholder={t("marketplace.searchPlugins")}
+                  aria-label={t("marketplace.searchPlugins")}
+                  className="w-full rounded-xl bg-[var(--surface-2)] py-2.5 pr-3 pl-9 text-sm text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+                />
+              </div>
+
+              <h2 className="mt-4 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("mcp.catalog.featuredTitle")}
               </h2>
               {catalog === null ? (
                 <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.loading")}</p>
-              ) : (catalog ?? []).filter((e) => e.featured).length === 0 ? (
-                <p className="py-8 text-sm text-[var(--muted)]">{t("mcp.catalog.empty")}</p>
+              ) : featuredEntries.length === 0 ? (
+                <p className="py-8 text-sm text-[var(--muted)]">
+                  {catalogQ ? t("marketplace.noPlugins") : t("mcp.catalog.empty")}
+                </p>
               ) : (
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {(catalog ?? []).filter((e) => e.featured).map((entry) => catalogCard(entry))}
+                  {featuredEntries.map((entry) => catalogCard(entry))}
                 </div>
               )}
 
@@ -514,12 +550,13 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
                 {t("mcp.catalog.communityTitle")}
               </h2>
               <p className="mt-1 text-[13px] text-amber-300">{t("mcp.catalog.communityWarning")}</p>
-              {(catalog ?? []).filter((e) => !e.featured).length === 0 ? (
-                <p className="py-6 text-sm text-[var(--muted)]">{t("mcp.catalog.empty")}</p>
+              {communityEntries.length === 0 ? (
+                <p className="py-6 text-sm text-[var(--muted)]">
+                  {catalogQ ? t("marketplace.noPlugins") : t("mcp.catalog.empty")}
+                </p>
               ) : (
                 <ul className="mt-3 space-y-2">
-                  {(catalog ?? [])
-                    .filter((e) => !e.featured)
+                  {communityEntries
                     .map((entry) => (
                       <li
                         key={entry.id}

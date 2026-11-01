@@ -184,6 +184,37 @@ describe("Marketplace MCP catalog (C8, C9)", () => {
     expect(dialogText()).toContain("Community Installable");
   });
 
+  it("filters the MCP catalog client-side via the catalog search box", async () => {
+    await mountMcpTab();
+    // Unfiltered: featured + community entries all render.
+    expect(dialogText()).toContain("Hosted Featured");
+    expect(dialogText()).toContain("Community One");
+    expect(dialogText()).toContain("Community Two");
+    const input = container.querySelector<HTMLInputElement>(
+      'input[placeholder="marketplace.searchPlugins"]',
+    );
+    if (!input) throw new Error("catalog search input not found");
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    await act(async () => {
+      setter?.call(input, "Community One");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {});
+    // Only the matching community entry remains; featured and the
+    // other community entry are filtered out of the loaded list.
+    expect(dialogText()).toContain("Community One");
+    expect(dialogText()).not.toContain("Hosted Featured");
+    expect(dialogText()).not.toContain("Community Two");
+    // No new API calls were made for the filtering.
+    const catalogCalls = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes("/api/mcp/catalog"),
+    );
+    expect(catalogCalls.length).toBe(1);
+  });
+
   it("exposes each community entry's source_url as a real link (C9)", async () => {
     await mountMcpTab();
     const hrefs = [...container.querySelectorAll("a")].map((a) =>
