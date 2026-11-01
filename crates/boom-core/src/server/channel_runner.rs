@@ -1033,10 +1033,62 @@ async fn dispatch_turn(
     // returned text back out over the channel — so the message the
     // user receives and the stored history agree.
     let reply = sanitize_group_text(&result.reply);
+    // Secret-egress GĐ1 (audit E1): the final channel reply is the
+    // widest egress — its recipient is a third party. A known-value
+    // hit REFUSES the send: the secret text is neither persisted nor
+    // sent; a fixed short notice takes its place (and is what gets
+    // persisted, so history and the channel agree), the interception
+    // is audited with the store label only, and the turn completes
+    // normally (the caller sees a non-empty reply and sends it).
+    let reply = shield_channel_reply(&reply, &bot.id, &session_id);
     state
         .storage
         .append_session_message(&session_id, "assistant", &reply);
     Ok(reply)
+}
+
+/// The fixed notice substituted for a withheld channel reply. It
+/// names no store class and no content — the audit log carries the
+/// class for the owner; the channel peer only learns a reply was
+/// withheld for safety.
+pub(crate) const SECRET_WITHHELD_NOTICE: &str =
+    "[A reply was withheld because it contained a known secret.]";
+
+/// Production entry: scan with the process-global shield and audit
+/// to the production audit log.
+pub(crate) fn shield_channel_reply(text: &str, bot_id: &str, session_id: &str) -> String {
+    shield_channel_reply_with(
+        text,
+        &crate::security::shield(),
+        bot_id,
+        session_id,
+        &crate::server::state::boom_home_dir().join("approval-decisions.jsonl"),
+    )
+}
+
+/// Shield one final channel reply: a known-secret hit substitutes
+/// [`SECRET_WITHHELD_NOTICE`] and records a `secret_egress` audit
+/// event (label only); anything else passes through unchanged.
+pub(crate) fn shield_channel_reply_with(
+    text: &str,
+    shield: &crate::security::SecretShield,
+    bot_id: &str,
+    session_id: &str,
+    audit_path: &std::path::Path,
+) -> String {
+    match shield.first_hit(text) {
+        Some(store) => {
+            crate::security::secret_shield::audit_secret_egress_at(
+                audit_path,
+                "channel_reply",
+                bot_id,
+                session_id,
+                store,
+            );
+            SECRET_WITHHELD_NOTICE.to_string()
+        }
+        None => text.to_string(),
+    }
 }
 
 /// The channel's declared capabilities for capability

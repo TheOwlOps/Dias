@@ -2728,3 +2728,54 @@ fn resolve_capabilities_prefers_registry_then_builtin() {
     // Neither knows the id → None.
     assert!(resolve_capabilities(&state, "no-such-channel").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Secret-egress GĐ1 (audit E1) — final channel replies: a known-value
+// hit withholds the reply (fixed notice, audited, label only);
+// near-miss and benign text pass through unchanged.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn channel_reply_with_known_secret_is_withheld_and_audited() {
+    const SECRET: &str = "sk-CHANNELTEST-PROVIDERKEY-28fe55";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let shield = crate::security::SecretShield::build_from_home(home.path());
+    let audit_dir = tempfile::tempdir().unwrap();
+    let audit_path = audit_dir.path().join("approval-decisions.jsonl");
+
+    let out = shield_channel_reply_with(
+        &format!("sure, the key is {SECRET} — yw"),
+        &shield,
+        "bot_chan",
+        "sess_chan",
+        &audit_path,
+    );
+    assert_eq!(out, SECRET_WITHHELD_NOTICE);
+    assert!(!out.contains(SECRET));
+    let audit = std::fs::read_to_string(&audit_path).unwrap();
+    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
+    assert!(audit.contains("provider_key"), "audit: {audit}");
+    assert!(audit.contains("\"channel_reply\""), "audit: {audit}");
+    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
+
+    // Near-miss (one char changed) passes through byte-identical and
+    // writes no further audit line.
+    let near = format!("sure, the key is {} — yw", SECRET.replacen('C', "Z", 1));
+    assert_eq!(
+        shield_channel_reply_with(&near, &shield, "bot_chan", "sess_chan", &audit_path),
+        near
+    );
+    // Benign text passes through byte-identical.
+    let benign = "dinner at 7 works for me";
+    assert_eq!(
+        shield_channel_reply_with(benign, &shield, "bot_chan", "sess_chan", &audit_path),
+        benign
+    );
+    let lines = std::fs::read_to_string(&audit_path).unwrap().lines().count();
+    assert_eq!(lines, 1, "only the real hit is audited");
+}
