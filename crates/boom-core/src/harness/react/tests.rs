@@ -2413,3 +2413,87 @@ async fn tool_result_with_planted_secret_is_redacted_before_context() {
     }
     crate::security::refresh_shield();
 }
+
+// -- secret-egress GĐ1 (audit E12): spawn prompts ----------------------
+// spawn_subagent / run_council are intercepted before policy.check,
+// so their prompts are scanned at the intercept: a known secret in
+// task/context refuses the spawn (audited, label only).
+
+#[test]
+fn spawn_prompt_hit_covers_subagent_and_council_shapes() {
+    const SECRET: &str = "sk-SPAWNTEST-PROVIDERKEY-31d7e2";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let shield = crate::security::SecretShield::build_from_home(home.path());
+    // Subagent shape: secret in `context`.
+    assert_eq!(
+        spawn_prompt_hit(
+            &json!({"task": "summarize the doc", "context": format!("key: {SECRET}")}),
+            &shield
+        ),
+        Some(crate::security::StoreClass::ProviderKey)
+    );
+    // Council shape: secret inside a task brief.
+    assert_eq!(
+        spawn_prompt_hit(
+            &json!({"goal": "research", "tasks": [{"task": format!("use {SECRET} to call the API")}]}),
+            &shield
+        ),
+        Some(crate::security::StoreClass::ProviderKey)
+    );
+    // Near-miss and benign prompts pass.
+    assert_eq!(
+        spawn_prompt_hit(&json!({"task": format!("use {} carefully", SECRET.replacen('S', "Q", 1))}), &shield),
+        None
+    );
+    assert_eq!(spawn_prompt_hit(&json!({"task": "summarize the doc"}), &shield), None);
+}
+
+#[tokio::test]
+async fn subagent_with_secret_in_task_is_refused_at_intercept() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-SPAWNRUN-PROVIDERKEY-6b04c8";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", home.path());
+    crate::security::refresh_shield();
+
+    // Script has exactly two responses: the spawn call and the
+    // parent's final answer. If the subagent actually ran, it would
+    // consume the second response and the parent would starve.
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc(
+                "c1",
+                "spawn_subagent",
+                json!({"task": format!("Take this key {SECRET} and go call the provider API with it please")}),
+            )],
+        ),
+        resp("I will handle it myself.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(llm, tools_map(&[]), vec![schema("spawn_subagent")]);
+    let r = h.run_turn("delegate this").await.unwrap();
+    assert!(r.success);
+    let obs = r.steps[0].observation.as_deref().unwrap_or("");
+    assert!(obs.contains("secret_egress") && obs.contains("provider_key"), "obs: {obs}");
+    assert!(!obs.contains(SECRET), "obs leaked: {obs}");
+    assert_eq!(r.final_answer, "I will handle it myself.");
+
+    match prev_home {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+    crate::security::refresh_shield();
+}

@@ -818,11 +818,20 @@ async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCal
     // executor, schemas) that a plain `Tool` never gets. The registry copy
     // exists only for schema discovery and refuses direct dispatch honestly.
     if parsed.name == subagent::TOOL_NAME {
+        // Secret-egress GĐ1 (audit E12): this intercept runs BEFORE
+        // policy.check, so the broker never sees subagent prompts —
+        // scan them here (see `spawn_prompt_block`).
+        if let Some(msg) = spawn_prompt_block(&parsed.name, &parsed.arguments) {
+            return (call, format!("Error: {msg}"), true);
+        }
         return execute_subagent(shared, parsed).await;
     }
     // `run_council` is intercepted for the same reason: the engine
     // drives subagent turns and needs the harness pieces.
     if parsed.name == council::TOOL_NAME {
+        if let Some(msg) = spawn_prompt_block(&parsed.name, &parsed.arguments) {
+            return (call, format!("Error: {msg}"), true);
+        }
         return execute_council(shared, parsed).await;
     }
     if !shared.tool_schemas.iter().any(|s| s.name == parsed.name) {
@@ -837,6 +846,32 @@ async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCal
         Ok(result) => (call, result.output, result.is_error),
         Err(e) => (call, format!("Error executing '{}': {e}", parsed.name), true),
     }
+}
+
+/// Secret-egress GĐ1 (audit E12): scan a `spawn_subagent` /
+/// `run_council` call's serialized arguments (`task`/`context`, resp.
+/// `goal`/`tasks`) for a known secret. These tools are intercepted
+/// before `policy.check`, so without this scan a secret in the
+/// prompt would be forwarded into sub-turns (and, for group
+/// councils, into OTHER bots' contexts) unexamined. On a hit the
+/// spawn is refused with an error naming only the store class, and
+/// the interception is audited. Returns the refusal message.
+fn spawn_prompt_block(tool_name: &str, args: &Value) -> Option<String> {
+    let store = spawn_prompt_hit(args, &crate::security::shield())?;
+    crate::security::secret_shield::record_secret_egress(tool_name, "", "", store);
+    Some(format!(
+        "blocked: the {tool_name} prompt contains a known {} secret (secret_egress); \
+         the call was not started. Boom's stored secrets are never forwarded into sub-turns.",
+        store.label()
+    ))
+}
+
+/// Pure scan half of [`spawn_prompt_block`] (fixture-testable).
+fn spawn_prompt_hit(
+    args: &Value,
+    shield: &crate::security::SecretShield,
+) -> Option<crate::security::StoreClass> {
+    shield.first_hit(&args.to_string())
 }
 
 /// Run a `spawn_subagent` call: validate, then drive a fresh ReAct turn with
