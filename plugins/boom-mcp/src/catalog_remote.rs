@@ -48,7 +48,21 @@ pub const CATALOG_BASE_URL_ENV: &str = "BOOM_CATALOG_BASE_URL";
 pub const CACHE_FILE_NAME: &str = "mcp-catalog-cache.json";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+/// Per-file payload cap (marketplace.json and blocklist.json are
+/// each bounded independently). Raised 2 MiB → 16 MiB for the
+/// grown catalog: the shipped 24-entry marketplace.json is
+/// 18,141 bytes (~756 bytes/entry at file level), so ~224 entries
+/// project to ≈170 KiB — 16 MiB is ~94× that projection (and
+/// still >10× headroom even if entries grow 10× richer), while
+/// remaining a hard bound on a hostile or absurd payload.
+const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Coarse bound on the on-disk cache FILE, which wraps up to two
+/// already-capped payloads as JSON strings (escaping inflates
+/// them). Checked before the file is read into memory; the exact
+/// per-payload cap is re-enforced by the parsers on every load.
+const MAX_CACHE_FILE_BYTES: u64 = 3 * MAX_PAYLOAD_BYTES as u64;
 
 /// The catalog base URL in effect: `$BOOM_CATALOG_BASE_URL` when
 /// set (and non-empty), else [`DEFAULT_CATALOG_BASE_URL`].
@@ -126,6 +140,17 @@ pub fn save_catalog_cache(
 /// (Payload validation happens separately, in
 /// [`validate_payloads`].)
 pub fn read_catalog_cache(boom_home: &Path) -> Option<CatalogCacheFile> {
+    // Bound the read itself: an absurd cache file is treated as
+    // no cache, never loaded into memory wholesale.
+    let meta = std::fs::metadata(cache_path(boom_home)).ok()?;
+    if meta.len() > MAX_CACHE_FILE_BYTES {
+        eprintln!(
+            "[boom-mcp] catalog: ignoring oversize cache file in {} ({} bytes, cap {MAX_CACHE_FILE_BYTES})",
+            boom_home.display(),
+            meta.len()
+        );
+        return None;
+    }
     let text = std::fs::read_to_string(cache_path(boom_home)).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -134,10 +159,25 @@ pub fn read_catalog_cache(boom_home: &Path) -> Option<CatalogCacheFile> {
 // Validation (pure — no global state is touched here)
 // ---------------------------------------------------------------------
 
+/// Enforce the per-payload size cap. Applied by BOTH parsers so
+/// every load path (live fetch — already bounded in `fetch_text` —
+/// and the last-good cache load) refuses an oversize payload the
+/// same way.
+fn check_payload_size(kind: &str, raw: &str) -> Result<(), String> {
+    if raw.len() > MAX_PAYLOAD_BYTES {
+        return Err(format!(
+            "{kind} payload too large: {} bytes (cap {MAX_PAYLOAD_BYTES})",
+            raw.len()
+        ));
+    }
+    Ok(())
+}
+
 /// Parse a remote `marketplace.json` payload. The whole payload
 /// is rejected unless it parses as the catalog document shape
 /// and carries `version == 1`.
 pub fn parse_marketplace_payload(raw: &str) -> Result<Catalog, String> {
+    check_payload_size("marketplace", raw)?;
     let parsed: Catalog = serde_json::from_str(raw)
         .map_err(|e| format!("marketplace payload does not parse: {e}"))?;
     if parsed.version != 1 {
@@ -152,6 +192,7 @@ pub fn parse_marketplace_payload(raw: &str) -> Result<Catalog, String> {
 /// Parse a remote `blocklist.json` payload (`{packages,
 /// url_patterns}`; unknown keys such as `version` are ignored).
 pub fn parse_blocklist_payload(raw: &str) -> Result<Blocklist, String> {
+    check_payload_size("blocklist", raw)?;
     serde_json::from_str(raw)
         .map_err(|e| format!("blocklist payload does not parse: {e}"))
 }
@@ -701,6 +742,239 @@ mod tests {
         save_catalog_cache(dir.path(), Some(r#"{"version": 2, "entries": []}"#), None)
             .unwrap();
         assert!(!load_catalog_cache(dir.path()));
+    }
+
+    // --- payload size cap (grown catalog) ------------------------
+
+    /// The pre-growth cap (WS1). Payloads above this but under
+    /// [`MAX_PAYLOAD_BYTES`] must now load.
+    const OLD_PAYLOAD_CAP: usize = 2 * 1024 * 1024;
+
+    /// A valid marketplace payload padded to exactly `target`
+    /// bytes with trailing JSON whitespace (which changes the
+    /// byte count but not the document).
+    fn padded_marketplace_payload(target: usize, id: &str) -> String {
+        let entry = entry_json(
+            id,
+            "Padded",
+            serde_json::json!({"command": "npx", "args": ["-y", "padded-pkg@1.0.0"]}),
+        );
+        let mut raw = serde_json::json!({
+            "version": 1,
+            "registry_synced_at": "2026-11-01",
+            "entries": [entry],
+        })
+        .to_string();
+        assert!(raw.len() < target, "base payload must fit under the target");
+        raw.push_str(&" ".repeat(target - raw.len()));
+        assert_eq!(raw.len(), target);
+        raw
+    }
+
+    #[test]
+    fn payload_over_old_cap_under_new_cap_validates_and_cache_round_trips() {
+        assert_eq!(MAX_PAYLOAD_BYTES, 16 * 1024 * 1024);
+        let raw = padded_marketplace_payload(3 * 1024 * 1024, "padded-big");
+        assert!(raw.len() > OLD_PAYLOAD_CAP, "payload must exceed the old cap");
+        assert!(raw.len() < MAX_PAYLOAD_BYTES, "payload must fit the new cap");
+        let validated =
+            validate_payloads(Some(&raw), None).expect("payload under the new cap validates");
+        let entries = validated.entries.expect("entries present");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "padded-big");
+        // The cache-load path accepts it too (last-good round-trip).
+        let dir = tempfile::tempdir().unwrap();
+        save_catalog_cache(dir.path(), Some(&raw), None).expect("cache writes");
+        let read = read_catalog_cache(dir.path()).expect("cache reads back");
+        let validated = validate_payloads(read.marketplace.as_deref(), None)
+            .expect("cached payload validates");
+        assert_eq!(validated.entries.expect("entries present").len(), 1);
+    }
+
+    #[test]
+    fn payload_over_new_cap_is_rejected_by_both_parsers() {
+        let raw = padded_marketplace_payload(MAX_PAYLOAD_BYTES + 1, "too-big");
+        let err = parse_marketplace_payload(&raw).unwrap_err();
+        assert!(err.contains("too large"), "error must name the size: {err}");
+        assert!(validate_payloads(Some(&raw), None).is_err());
+        // Blocklist side is capped independently, before parsing.
+        let blocklist_raw = " ".repeat(MAX_PAYLOAD_BYTES + 1);
+        let err = parse_blocklist_payload(&blocklist_raw).unwrap_err();
+        assert!(err.contains("too large"), "error must name the size: {err}");
+    }
+
+    #[test]
+    fn oversized_cache_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        // A cached payload over the per-file cap must not load.
+        let raw = padded_marketplace_payload(MAX_PAYLOAD_BYTES + 1, "too-big");
+        save_catalog_cache(dir.path(), Some(&raw), None).unwrap();
+        assert!(!load_catalog_cache(dir.path()));
+        // A cache FILE over the coarse file bound is not even read.
+        std::fs::write(
+            cache_path(dir.path()),
+            vec![b'x'; (MAX_CACHE_FILE_BYTES + 1) as usize],
+        )
+        .unwrap();
+        assert!(read_catalog_cache(dir.path()).is_none());
+    }
+
+    /// Fixture HTTP server for refresh tests. Mode 0 serves an
+    /// oversize body for both files — marketplace.json with a
+    /// declared Content-Length over the cap (pre-check path) and
+    /// blocklist.json chunked with no length (streaming path).
+    /// Mode 1 serves `big_marketplace` + an empty blocklist.
+    async fn start_fixture_catalog(
+        big_marketplace: String,
+        oversize_len: usize,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fixture catalog");
+        let addr = listener.local_addr().expect("fixture addr");
+        let mode = std::sync::Arc::new(AtomicUsize::new(0));
+        let mode2 = mode.clone();
+        let big = std::sync::Arc::new(big_marketplace);
+        let handle = tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(p) => p,
+                    Err(_) => break,
+                };
+                let mode = mode2.clone();
+                let big = big.clone();
+                tokio::spawn(async move {
+                    let mut raw: Vec<u8> = Vec::new();
+                    let mut buf = vec![0u8; 8192];
+                    loop {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                raw.extend_from_slice(&buf[..n]);
+                                if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&raw).into_owned();
+                    let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let is_marketplace = path.ends_with("/marketplace.json");
+                    if mode.load(Ordering::SeqCst) == 0 {
+                        let chunk = vec![b'x'; 64 * 1024];
+                        let mut sent = 0usize;
+                        if is_marketplace {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {oversize_len}\r\nConnection: close\r\n\r\n"
+                            );
+                            if sock.write_all(resp.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            while sent < oversize_len {
+                                let n = chunk.len().min(oversize_len - sent);
+                                if sock.write_all(&chunk[..n]).await.is_err() {
+                                    break;
+                                }
+                                sent += n;
+                            }
+                        } else {
+                            if sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            while sent < oversize_len {
+                                let n = chunk.len().min(oversize_len - sent);
+                                let hdr = format!("{n:x}\r\n");
+                                if sock.write_all(hdr.as_bytes()).await.is_err()
+                                    || sock.write_all(&chunk[..n]).await.is_err()
+                                    || sock.write_all(b"\r\n").await.is_err()
+                                {
+                                    break;
+                                }
+                                sent += n;
+                            }
+                            let _ = sock.write_all(b"0\r\n\r\n").await;
+                        }
+                    } else {
+                        let body: &str = if is_marketplace {
+                            big.as_str()
+                        } else {
+                            r#"{"packages": [], "url_patterns": []}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}"), mode, handle)
+    }
+
+    #[tokio::test]
+    async fn refresh_cap_end_to_end_oversize_keeps_previous_then_big_payload_serves() {
+        use std::sync::atomic::Ordering;
+        let big = padded_marketplace_payload(3 * 1024 * 1024, "padded-remote");
+        let (base, mode, _handle) =
+            start_fixture_catalog(big, MAX_PAYLOAD_BYTES + 1024 * 1024).await;
+        let prev_env = std::env::var(CATALOG_BASE_URL_ENV).ok();
+        std::env::set_var(CATALOG_BASE_URL_ENV, &base);
+        let dir = tempfile::tempdir().unwrap();
+        let before: Vec<String> =
+            effective_catalog().entries.iter().map(|e| e.id.clone()).collect();
+
+        // Phase 1: BOTH files oversize (declared-length and
+        // chunked paths) → refresh refuses, previous catalog kept.
+        let report = refresh(dir.path()).await;
+        assert!(!report.ok, "oversize refresh must fail: {report:?}");
+        assert!(!report.marketplace_ok && !report.blocklist_ok);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("too large") || e.contains("size cap")),
+            "errors must name the cap: {:?}",
+            report.errors
+        );
+        let after: Vec<String> =
+            effective_catalog().entries.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(after, before, "oversize refresh must keep the previous catalog");
+
+        // Phase 2: a 3 MiB marketplace (over the OLD 2 MiB cap,
+        // under the new 16 MiB) loads and is served as effective.
+        mode.store(1, Ordering::SeqCst);
+        let report = refresh(dir.path()).await;
+        assert!(report.ok && report.marketplace_ok, "big payload must load: {report:?}");
+        assert_eq!(report.entries, 1);
+        let eff = effective_catalog();
+        assert_eq!(eff.entries.len(), 1);
+        assert_eq!(eff.entries[0].id, "padded-remote");
+        assert_eq!(crate::catalog::catalog_source(), "remote");
+        // …and it persisted as last-good cache that revalidates.
+        let read = read_catalog_cache(dir.path()).expect("cache persisted");
+        assert!(
+            read.marketplace.as_deref().map(str::len).unwrap_or(0) > OLD_PAYLOAD_CAP,
+            "cached payload must be the over-old-cap one"
+        );
+        assert!(validate_payloads(read.marketplace.as_deref(), read.blocklist.as_deref()).is_ok());
+
+        // Restore global state for other tests in this binary.
+        crate::catalog::reset_effective_to_embedded();
+        match prev_env {
+            Some(v) => std::env::set_var(CATALOG_BASE_URL_ENV, v),
+            None => std::env::remove_var(CATALOG_BASE_URL_ENV),
+        }
     }
 
     #[test]
