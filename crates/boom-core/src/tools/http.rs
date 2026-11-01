@@ -116,6 +116,58 @@ impl Resolve for SsrfGuardResolver {
     }
 }
 
+/// Secret-egress GĐ1 (audit E4/E5): scan one outbound URL with the
+/// known-value shield. A hit means Boom's own stored secret is about
+/// to leave in a URL/query — block before ANY request is made and
+/// audit the interception (store label only).
+pub(crate) fn shield_check_url(url: &str) -> Result<(), ToolError> {
+    if let Some(store) = crate::security::shield().first_hit(url) {
+        crate::security::secret_shield::record_secret_egress("fetch_url", "", "", store);
+        return Err(ToolError::Blocked(format!(
+            "blocked: outbound content contains a known {} secret (secret_egress); no request was sent",
+            store.label()
+        )));
+    }
+    Ok(())
+}
+
+/// [`shield_check_url`] for a full request: URL + header values +
+/// body. `fetch_url` is the shared choke point for `http_get`,
+/// `http_post`, `web_fetch`, `web_scrape`, `web_crawl`, `web_map`
+/// and the `web_search` backends, so scanning here covers them all.
+/// (In bot turns `http_post`'s args are ALSO broker-scanned at
+/// `Broker::evaluate`; this layer covers the unbrokered callers —
+/// direct dispatch and `/api/tools/run` — and the GET tools, which
+/// are not broker-classified at all.)
+pub(crate) fn shield_check_request(
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&[u8]>,
+) -> Result<(), ToolError> {
+    shield_check_url(url)?;
+    let shield = crate::security::shield();
+    for v in headers.values() {
+        if let Some(store) = shield.first_hit(v) {
+            crate::security::secret_shield::record_secret_egress("fetch_url", "", "", store);
+            return Err(ToolError::Blocked(format!(
+                "blocked: outbound content contains a known {} secret (secret_egress); no request was sent",
+                store.label()
+            )));
+        }
+    }
+    if let Some(b) = body {
+        let text = String::from_utf8_lossy(b);
+        if let Some(store) = shield.first_hit(&text) {
+            crate::security::secret_shield::record_secret_egress("fetch_url", "", "", store);
+            return Err(ToolError::Blocked(format!(
+                "blocked: outbound content contains a known {} secret (secret_egress); no request was sent",
+                store.label()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Outcome of one fetched URL.
 pub(crate) struct Fetched {
     pub final_url: String,
@@ -135,6 +187,10 @@ pub(crate) async fn fetch_url(
     body: Option<Vec<u8>>,
     timeout_s: u64,
 ) -> Result<Fetched, ToolError> {
+    // Shield first: a known secret in the URL/headers/body blocks
+    // the call before any network activity (and before the SSRF
+    // check, so the error names the real reason).
+    shield_check_request(url, headers, body.as_deref())?;
     let deadline = Duration::from_secs(timeout_s.clamp(1, 300));
     tokio::time::timeout(deadline, fetch_inner(method, url, headers, body))
         .await
@@ -150,6 +206,9 @@ async fn fetch_inner(
     let mut current = url.to_string();
 
     for _ in 0..=MAX_REDIRECTS {
+        // Shield guard on every hop too: a redirect target embedding
+        // one of Boom's own secrets is a leak, not a navigation.
+        shield_check_url(&current)?;
         // SSRF guard on the original URL and on every redirect target.
         ssrf_check_url(&current).await?;
 
@@ -409,5 +468,60 @@ mod tests {
             }
             Err(e) => panic!("unexpected error: {e}"),
         }
+    }
+
+    // Secret-egress GĐ1 (audit E4/E5): the shared fetch_url choke
+    // point blocks a known secret in URL or body before any request.
+    #[tokio::test]
+    async fn shield_blocks_secret_in_url_and_body() {
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        const SECRET: &str = "sk-WEBTEST-PROVIDERKEY-40aa91";
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("providers.json"),
+            format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+        )
+        .unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", home.path());
+        crate::security::refresh_shield();
+
+        let err = HttpGet
+            .execute(serde_json::json!({"url": format!("https://example.com/?k={SECRET}")}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Blocked(_)), "err={err}");
+        assert!(err.to_string().contains("provider_key"), "err={err}");
+        assert!(!err.to_string().contains(SECRET));
+
+        let err = HttpPost
+            .execute(serde_json::json!({"url": "https://example.com/hook", "body": {"k": SECRET}}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("secret_egress"), "err={err}");
+
+        // Header values are scanned too.
+        let err = HttpGet
+            .execute(serde_json::json!({"url": "https://example.com/", "headers": {"Authorization": format!("Bearer {SECRET}")}}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("secret_egress"), "err={err}");
+
+        // Near-miss (one char changed) passes the shield and reaches
+        // the next layer (SSRF refuses the loopback target instead).
+        let near = SECRET.replacen('W', "Z", 1);
+        assert_ne!(near, SECRET);
+        let err = HttpGet
+            .execute(serde_json::json!({"url": format!("http://127.0.0.1/?k={near}")}))
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("secret_egress"), "err={err}");
+
+        match prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+        crate::security::refresh_shield();
     }
 }

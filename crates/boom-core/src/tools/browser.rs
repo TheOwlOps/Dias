@@ -1749,6 +1749,16 @@ impl Tool for BrowserOpen {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         check_permission("visit")?;
         let url = req_str(&args, "url")?;
+        // Secret-egress GĐ1 (audit E6): a navigation URL carrying one
+        // of Boom's own known secrets is blocked before the sidecar
+        // sees it — the browser would otherwise GET it verbatim.
+        if let Some(store) = crate::security::shield().first_hit(&url) {
+            crate::security::secret_shield::record_secret_egress("browser_open", "", "", store);
+            return Err(ToolError::Blocked(format!(
+                "blocked: outbound content contains a known {} secret (secret_egress); no request was sent",
+                store.label()
+            )));
+        }
         // M1 + loopback policy: SSRF-check the requested URL before
         // the sidecar sees it, and the final URL after navigation.
         // The initial target of this bot-instructed open may be
@@ -3426,5 +3436,37 @@ rl.on("line", (line) => {
             .dispatch("browser_close", json!({ "bot_id": "loopback-smoke" }))
             .await;
         assert_eq!(closed["was_open"], true);
+    }
+
+    // Secret-egress GĐ1 (audit E6): a navigation URL carrying a
+    // known secret is blocked before the sidecar is involved.
+    #[tokio::test]
+    async fn browser_open_blocks_secret_url() {
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        const SECRET: &str = "sk-BROWSERTEST-PROVIDERKEY-55e1a9";
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("providers.json"),
+            format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+        )
+        .unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", home.path());
+        crate::security::refresh_shield();
+
+        let err = BrowserOpen
+            .execute(json!({"url": format!("https://example.com/?k={SECRET}")}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Blocked(_)), "err={err}");
+        assert!(err.to_string().contains("provider_key"), "err={err}");
+        assert!(!err.to_string().contains(SECRET));
+
+        match prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+        crate::security::refresh_shield();
     }
 }

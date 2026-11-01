@@ -1104,6 +1104,18 @@ impl Tool for WebSearch {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let query = req_str(&args, "query")?;
+        // Secret-egress GĐ1 (audit E5): the raw query is scanned
+        // BEFORE it is URL-encoded into backend URLs (the shield's
+        // percent-encoded variants would catch many encoded forms at
+        // fetch_url too, but the raw form is the exact one). A known
+        // secret as a search query is exfiltration to every backend.
+        if let Some(store) = crate::security::shield().first_hit(&query) {
+            crate::security::secret_shield::record_secret_egress("web_search", "", "", store);
+            return Err(ToolError::Blocked(format!(
+                "blocked: outbound content contains a known {} secret (secret_egress); no request was sent",
+                store.label()
+            )));
+        }
         let max_results = opt_u64(&args, "max_results", 8).clamp(1, 20) as usize;
         let timeout = opt_u64(&args, "timeout", 12).clamp(3, 60);
         let fetch_top = args.get("fetch_top").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2393,5 +2405,37 @@ mod search_quality_tests {
         // Safety valve: all junk -> original list stands.
         let junk = vec![hits[1].clone()];
         assert_eq!(filter_relevant("giá vàng SJC", junk).len(), 1);
+    }
+
+    // Secret-egress GĐ1 (audit E5): a known secret as the search
+    // query is blocked before any backend is contacted.
+    #[tokio::test]
+    async fn web_search_blocks_secret_query() {
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        const SECRET: &str = "sk-SEARCHTEST-PROVIDERKEY-91cc07";
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("providers.json"),
+            format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+        )
+        .unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", home.path());
+        crate::security::refresh_shield();
+
+        let err = WebSearch
+            .execute(serde_json::json!({"query": format!("what is {SECRET}")}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Blocked(_)), "err={err}");
+        assert!(err.to_string().contains("provider_key"), "err={err}");
+        assert!(!err.to_string().contains(SECRET));
+
+        match prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+        crate::security::refresh_shield();
     }
 }
