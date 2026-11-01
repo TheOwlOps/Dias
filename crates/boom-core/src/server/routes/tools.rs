@@ -80,10 +80,40 @@ pub async fn run_tool(
         ));
     }
 
+    // Secret-shield F1 (on top of GĐ0, audit E13): everything below —
+    // broker classification, evaluation and execution — runs with
+    // the fs/shell jail pinned to a dedicated machine workspace for
+    // this route's synthetic identity:
+    // `$BOOM_HOME/bots/api_tools_run/machine/workspace`, the same
+    // per-identity machine-workspace semantics a bot turn gets (see
+    // `tools::fs::FS_JAIL_OVERRIDE`). Files in the store proper
+    // (`$BOOM_HOME/.api_token`, `providers.json`, `channels/…`) are
+    // therefore OUT of reach through this route even for a caller
+    // holding the token, no matter what the server's cwd or
+    // `$BOOM_TOOL_ROOT` is; a trial-run can only touch its own
+    // sandbox workspace. There is still NO bot-turn context — no
+    // `BOT_FACTORY_CONTEXT` is installed, so identity-sensitive tools
+    // keep seeing "no turn"; only the fs/shell root is pinned.
+    let jail_root = crate::tools::fs::machine_workspace("api_tools_run");
+    crate::tools::fs::with_fs_jail(
+        jail_root,
+        run_tool_jail_scoped(state, tool_name, args),
+    )
+    .await
+}
+
+/// The jail-scoped body of [`run_tool`] (secret-shield F1): broker
+/// evaluation + execution + shield-redacted results, all inside the
+/// fs jail installed by the caller.
+async fn run_tool_jail_scoped(
+    state: AppState,
+    tool_name: String,
+    args: serde_json::Map<String, Value>,
+) -> Result<Json<Value>, ApiError> {
     // Secret-egress GĐ0 (audit E13): this route used to execute ANY
     // tool with no broker evaluation and no turn context — reachable
     // from a bot's own shell via a loopback `curl` (the auth layer now
-    // requires a token or a trusted Origin for this route; see
+    // requires a valid token for this route, no Origin bypass; see
     // `server::auth`). Broker-classified calls (shell, file writes
     // outside the workspace, outbound sends, skill installs,
     // credential fills) additionally go through the SAME broker
@@ -92,14 +122,8 @@ pub async fn run_tool(
     // (`bot_id = "api_tools_run"`): the desktop user decides parked
     // calls from the Approvals UI exactly like turn-originated ones.
     // Unclassified tools keep the route's historic direct execution.
-    //
-    // Context the executed tool runs under (stated precisely, audit
-    // E13): there is NO bot-turn context on this route — no
-    // `BOT_FACTORY_CONTEXT` is installed — so the fs/shell jail falls
-    // back to the tools' default root (`tools::fs::tools_root()`:
-    // `$BOOM_TOOL_ROOT` when set, else the legacy process root), NOT
-    // any bot's per-bot workspace. File classification inside the
-    // broker uses that same default root as "own workspace".
+    // File classification inside the broker sees the pinned jail root
+    // as "own workspace" (`tools::fs::active_root`).
     let args_value = Value::Object(args.clone());
     if let Some(classified) = global_broker().classify_call(&tool_name, &args_value) {
         let identity = TurnIdentity {
@@ -122,11 +146,28 @@ pub async fn run_tool(
     state.api_log(format!("tool_run: {tool_name} requested"));
     match state.tools.run_tool(&tool_name, &args).await {
         Ok(result) => {
+            // Secret-shield F1, defense in depth: results leaving
+            // this route pass through the GĐ1 known-value shield
+            // BEFORE truncation, so a secret a jailed read (or any
+            // other tool) legitimately surfaces — e.g. planted in a
+            // workspace file — comes back as `[REDACTED:<class>]`,
+            // never raw. Only class labels are logged, never values.
+            let (result, classes) = crate::security::shield().redact(&result);
+            if !classes.is_empty() {
+                let labels: Vec<&str> = classes.iter().map(|c| c.label()).collect();
+                state.api_log(format!(
+                    "tool_run: {tool_name} redacted known secret(s) [{}] from result",
+                    labels.join(", ")
+                ));
+            }
             let result: String = result.chars().take(2000).collect();
             state.api_log(format!("tool_run: {tool_name} ok"));
             Ok(Json(json!({ "ok": true, "result": result })))
         }
         Err(e) => {
+            // Errors get the same shield pass: a tool error string
+            // can echo file content or a credential-bearing URL.
+            let (e, _) = crate::security::shield().redact(&e);
             let e: String = e.chars().take(500).collect();
             state.api_log(format!("tool_run: {tool_name} error: {e}"));
             Ok(Json(json!({ "ok": false, "error": e })))

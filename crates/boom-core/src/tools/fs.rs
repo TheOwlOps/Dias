@@ -7,8 +7,11 @@
 //! `$BOOM_HOME/bots/<bot_id>/machine/workspace`) during a bot turn —
 //! each bot works inside its own machine, never loose on the user's
 //! OS — or, outside a bot turn, `$BOOM_TOOL_ROOT` when set (mainly
-//! tests) and the process working directory otherwise. This mirrors
-//! the `_resolve_safe` guard in `fileops.py`.
+//! tests) and the process working directory otherwise. One route
+//! installs its own override ([`FS_JAIL_OVERRIDE`], secret-shield
+//! F1): `/api/tools/run` pins execution to a dedicated machine
+//! workspace so the `$BOOM_HOME` store is never reachable through it.
+//! This mirrors the `_resolve_safe` guard in `fileops.py`.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +28,36 @@ pub(crate) fn tools_root() -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
+}
+
+tokio::task_local! {
+    /// Route-scoped fs jail override (secret-shield F1). Set ONLY by
+    /// the `/api/tools/run` handler, around classify + execute: while
+    /// set, [`active_root`] / [`jail_roots`] resolve to exactly this
+    /// root — ahead of `$BOOM_TOOL_ROOT`, ahead of the bot-turn
+    /// machine workspace, ahead of the process working directory.
+    /// This route's jail is a security boundary fixed by the server
+    /// (the store under `$BOOM_HOME` must be out of reach through it
+    /// no matter what the process cwd or env happens to be), so —
+    /// unlike a bot turn, where the operator override wins — nothing
+    /// ambient may widen it. Absent everywhere else, so bot turns and
+    /// direct dispatch are completely unaffected.
+    pub(crate) static FS_JAIL_OVERRIDE: PathBuf;
+}
+
+/// Run `f` with the fs/shell jail pinned to `root` (see
+/// [`FS_JAIL_OVERRIDE`]). The root is created on demand by
+/// [`active_root`], exactly like a bot's machine workspace.
+pub(crate) async fn with_fs_jail<T, F>(root: PathBuf, f: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    FS_JAIL_OVERRIDE.scope(root, f).await
+}
+
+/// The route-scoped jail root for THIS call, if one is installed.
+fn fs_jail_override() -> Option<PathBuf> {
+    FS_JAIL_OVERRIDE.try_with(|r| r.clone()).ok()
 }
 
 /// The bot whose turn is currently running, if any. Mirrors the
@@ -139,6 +172,12 @@ pub fn save_granted_roots(bot_id: &str, paths: &[String]) -> Result<Vec<PathBuf>
 /// operator override (`$BOOM_TOOL_ROOT`) replaces the whole jail
 /// (dev/test mode) — grants do not apply there.
 pub(crate) fn jail_roots() -> Vec<PathBuf> {
+    // Route-scoped jail (secret-shield F1): the override root is the
+    // ONLY root — no grants, no operator widening (see FS_JAIL_OVERRIDE).
+    if let Some(root) = fs_jail_override() {
+        let c = root.canonicalize().unwrap_or(root);
+        return vec![c];
+    }
     if std::env::var_os("BOOM_TOOL_ROOT").is_some() {
         return vec![tools_root()];
     }
@@ -170,6 +209,13 @@ pub(crate) fn current_machine() -> (PathBuf, Vec<PathBuf>) {
 /// operator's explicit `$BOOM_TOOL_ROOT` when set, else the legacy
 /// process root.
 pub(crate) fn active_root() -> PathBuf {
+    // Route-scoped jail (secret-shield F1) wins over every ambient
+    // root — see FS_JAIL_OVERRIDE. Created on demand, like a bot's
+    // machine workspace.
+    if let Some(root) = fs_jail_override() {
+        let _ = std::fs::create_dir_all(&root);
+        return root;
+    }
     if std::env::var_os("BOOM_TOOL_ROOT").is_some() {
         return tools_root();
     }
@@ -1557,6 +1603,33 @@ mod tests {
         if let Some(v) = prev_tool_root {
             std::env::set_var("BOOM_TOOL_ROOT", v);
         }
+    }
+
+    #[tokio::test]
+    async fn fs_jail_override_pins_root_ahead_of_ambient_roots() {
+        // Secret-shield F1: while the route-scoped override is
+        // installed, it is the ONLY jail root — ahead of the
+        // $BOOM_TOOL_ROOT operator override (TestRoot sets it for
+        // this test) and ahead of any store path.
+        let _root = TestRoot::new();
+        let jail = tempfile::tempdir().unwrap();
+        let jail_path = jail.path().to_path_buf();
+        let (active, roots, inside, outside) = with_fs_jail(jail_path.clone(), async {
+            (
+                active_root(),
+                jail_roots(),
+                resolve_safe("notes.txt"),
+                resolve_safe("/etc/passwd"),
+            )
+        })
+        .await;
+        assert_eq!(active, jail_path);
+        assert_eq!(roots, vec![jail_path.canonicalize().unwrap()]);
+        assert!(inside.is_ok(), "inside path must resolve: {inside:?}");
+        assert!(outside.is_err(), "outside path must be refused");
+        // The override is task-scoped: outside the scope the ambient
+        // root is back (the TestRoot), untouched.
+        assert_eq!(active_root(), tools_root());
     }
 
     #[test]
