@@ -15,6 +15,22 @@ fn chitchat_detects_greetings() {
 }
 
 #[test]
+fn chitchat_honesty_rule_names_no_removed_mode() {
+    // The mode the rule used to point users at was removed on
+    // 2026-10-26 — the rule must not name it (or any other
+    // nonexistent mode). The removed mode's name is assembled
+    // here so this test file carries no reference to it either.
+    // The rule stays honest about the fast path: no tools here,
+    // and a full agent turn is the offer for anything needing
+    // live data or verification.
+    use super::CHITCHAT_HONESTY_RULE;
+    let removed_mode = ["Cow", "ork"].concat();
+    assert!(!CHITCHAT_HONESTY_RULE.contains(&removed_mode));
+    assert!(CHITCHAT_HONESTY_RULE.contains("WITHOUT tools"));
+    assert!(CHITCHAT_HONESTY_RULE.contains("full agent turn can check it with tools"));
+}
+
+#[test]
 fn chitchat_rejects_tasks() {
     assert!(!is_chitchat(&wrapped("sửa file main.rs giúp anh")));
     assert!(!is_chitchat(&wrapped("đọc file README đi em")));

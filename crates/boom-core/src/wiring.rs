@@ -1139,7 +1139,7 @@ fn is_chitchat(prompt: &str) -> bool {
 
 /// Second line of defense inside the fast path: never fabricate
 /// current facts when answering without tools.
-const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live internet access in this turn. NEVER invent current facts: today's news or rankings, prices, scores, weather, release dates, or who currently holds a role. If the question needs live data, say plainly — in the user's language — that you cannot check live data in Chat mode and suggest switching to Cowork mode, which can search the web. Only state facts you are confident are stable and timeless.";
+const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live internet access in this turn — a quick reply from your own knowledge only. NEVER invent current facts: today's news or rankings, prices, scores, weather, release dates, or who currently holds a role. If the question needs live data or verification, say plainly — in the user's language — that you cannot check it in this quick reply, and offer that a full agent turn can check it with tools. Only state facts you are confident are stable and timeless.";
 
 /// Evidence discipline for agent turns. Live probing (2026-10-21)
 /// showed the failure this fixes: the model searched, got snippets
