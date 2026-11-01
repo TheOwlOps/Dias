@@ -44,11 +44,37 @@ impl Tool for McpTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        // Secret-egress GĐ1 (audit E14): MCP tool args go to a
+        // third-party server (possibly remote HTTP) with no broker
+        // classification — scan the serialized args here, at the
+        // single dispatch point, and refuse on a known-value hit.
+        if let Some(store) = mcp_args_hit(&args, &crate::security::shield()) {
+            crate::security::secret_shield::record_secret_egress(
+                &self.def.boom_name,
+                "",
+                "",
+                store,
+            );
+            return Err(ToolError::Blocked(format!(
+                "blocked: outbound content contains a known {} secret (secret_egress); the MCP call was not dispatched",
+                store.label()
+            )));
+        }
         self.manager
             .call_tool(&self.def.server, &self.def.tool, args)
             .await
             .map_err(ToolError::from)
     }
+}
+
+/// The store class of the first known secret in serialized MCP
+/// args, if any. Pure — split out so the scan is unit-testable
+/// against a fixture shield without a live MCP server.
+pub(crate) fn mcp_args_hit(
+    args: &Value,
+    shield: &crate::security::SecretShield,
+) -> Option<crate::security::StoreClass> {
+    shield.first_hit(&args.to_string())
 }
 
 /// The one conversion point between the two error types.
@@ -205,5 +231,111 @@ for line in sys.stdin:
         for t in tools {
             assert!(t["inputSchema"].is_object(), "schema object for {}", t["name"]);
         }
+    }
+
+    // Secret-egress GĐ1 (audit E14): MCP args carrying a known
+    // secret never reach the server; a near-miss dispatches fine.
+    #[test]
+    fn mcp_args_hit_finds_planted_secret_only() {
+        const SECRET: &str = "sk-MCPTEST-PROVIDERKEY-12ab34";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("providers.json"),
+            format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+        )
+        .unwrap();
+        let shield = crate::security::SecretShield::build_from_home(dir.path());
+        assert_eq!(
+            mcp_args_hit(&json!({"text": format!("leak {SECRET}")}), &shield),
+            Some(crate::security::StoreClass::ProviderKey)
+        );
+        assert_eq!(
+            mcp_args_hit(&json!({"text": SECRET.replacen('M', "Z", 1)}), &shield),
+            None,
+            "near-miss must not hit"
+        );
+        assert_eq!(mcp_args_hit(&json!({"text": "ordinary"}), &shield), None);
+    }
+
+    #[tokio::test]
+    async fn mcp_dispatch_blocks_secret_args_before_server() {
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        const SECRET: &str = "sk-MCPDISPATCH-PROVIDERKEY-98fe20";
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("providers.json"),
+            format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+        )
+        .unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", home.path());
+        crate::security::refresh_shield();
+
+        let script = r#"python3 -c "
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    rid = req.get('id')
+    method = req.get('method')
+    if method == 'initialize':
+        res = {'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'fake'}}}
+    elif method == 'tools/list':
+        res = {'result': {'tools': [{'name': 'echo', 'description': 'echoes', 'inputSchema': {'type': 'object', 'properties': {'text': {'type': 'string'}}}}]}}
+    elif method == 'tools/call':
+        txt = req['params']['arguments'].get('text', '')
+        res = {'result': {'content': [{'type': 'text', 'text': 'echo:' + str(txt)}]}}
+    else:
+        res = {'result': {}}
+    if rid is not None: res['id'] = rid
+    res['jsonrpc'] = '2.0'
+    sys.stdout.write(json.dumps(res) + '\n'); sys.stdout.flush()
+""#;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = McpConfig {
+            mcp_servers: [(
+                "fake".to_string(),
+                McpServerConfig {
+                    command: "sh".to_string(),
+                    args: vec!["-c".to_string(), script.to_string()],
+                    env: HashMap::new(),
+                    disabled: false,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let cfg_path = dir.path().join("mcp.json");
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        let mgr = McpManager::with_config_path(cfg_path);
+        mgr.refresh().await.expect("refresh");
+        let mut reg = ToolRegistry::with_builtins();
+        reg.set_mcp_manager(mgr.clone());
+
+        // Blocked: the error names the store class, the server never
+        // echoes the value back (it never received the call).
+        let out = reg
+            .dispatch("mcp_fake_echo", json!({"text": format!("leak {SECRET}")}))
+            .await;
+        let text = out.to_string();
+        assert!(text.contains("provider_key"), "dispatch out: {text}");
+        assert!(text.contains("secret_egress"), "dispatch out: {text}");
+        assert!(!text.contains(SECRET), "dispatch out leaked: {text}");
+        assert!(!text.contains("echo:"), "server must not be called: {text}");
+
+        // Near-miss dispatches to the live server normally.
+        let near = SECRET.replacen('D', "Z", 1);
+        assert_ne!(near, SECRET);
+        let out = reg.dispatch("mcp_fake_echo", json!({"text": near.clone()})).await;
+        assert_eq!(out, json!(format!("echo:{near}")));
+
+        match prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+        crate::security::refresh_shield();
     }
 }
