@@ -16,19 +16,24 @@ impl Tool for EnvGet {
         "env_get"
     }
     fn description(&self) -> &str {
-        "Read one environment variable by name. Returns `present: false` when unset (never throws). \
-         Use to check configuration or feature flags. Do NOT echo secret values into chat -- read and use programmatically. \
-         `name` is required."
+        "Check whether one environment variable is set, by name. Returns ONLY whether it is \
+         present (`present: true/false`) — the value is intentionally NEVER returned, because \
+         environment values routinely carry secrets (API keys, tokens, proxy credentials) that \
+         must not enter the conversation. Use it to answer \"is X configured?\" — never to read \
+         a value; there is no way to read a value. Returns `present: false` when unset (never \
+         throws). `name` is required."
     }
     fn schema(&self) -> Value {
         schema_of(&[("name", "string", "Variable name")], &["name"])
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let name = req_str(&args, "name")?;
-        match std::env::var(&name) {
-            Ok(v) => Ok(serde_json::json!({"present": true, "name": name, "value": v})),
-            Err(_) => Ok(serde_json::json!({"present": false, "name": name})),
-        }
+        // Presence ONLY (secret-egress Phase 0, audit I2): the value is
+        // never read into the result — not even its length, which would
+        // be a side channel. `var_os` distinguishes "set" from "unset"
+        // without inspecting the value.
+        let present = std::env::var_os(&name).is_some();
+        Ok(serde_json::json!({"present": present, "name": name}))
     }
 }
 
@@ -43,48 +48,36 @@ impl Tool for EnvList {
         "env_list"
     }
     fn description(&self) -> &str {
-        "List environment variable names (values are NOT returned), optionally filtered by a name prefix. \
-         Use to discover what configuration exists. Do NOT use to read values -- use `env_get` per variable. \
+        "List environment variable NAMES only, optionally filtered by a name prefix. Values are \
+         intentionally NEVER returned by this tool (or by `env_get`) — environment values \
+         routinely carry secrets that must not enter the conversation. A legacy `include_values` \
+         argument is accepted for compatibility but always ignored. Use this to discover what \
+         configuration exists, and `env_get` to check whether a specific variable is set. \
          `prefix` is optional."
     }
     fn schema(&self) -> Value {
         schema_of(
-            &[
-                ("prefix", "string", "Only list variables starting with this prefix"),
-                (
-                    "include_values",
-                    "boolean",
-                    "Include values too (default false — names only)",
-                ),
-            ],
+            &[("prefix", "string", "Only list variables starting with this prefix")],
             &[],
         )
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let prefix = opt_str(&args, "prefix", "");
-        let include_values = args
-            .get("include_values")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        // `include_values` is deliberately NOT honoured (secret-egress
+        // Phase 0, audit I2): values never leave the process through
+        // this tool, whatever the caller asks for. The argument is
+        // accepted-and-ignored so older callers don't error.
+        let _ = args.get("include_values");
         let mut names: Vec<String> = std::env::vars()
             .map(|(k, _)| k)
             .filter(|k| k.starts_with(prefix))
             .collect();
         names.sort();
-        let mut out = serde_json::json!({
+        names.dedup();
+        Ok(serde_json::json!({
             "names": names,
             "count": names.len(),
-        });
-        if include_values {
-            let mut map = serde_json::Map::new();
-            for n in &names {
-                if let Ok(v) = std::env::var(n) {
-                    map.insert(n.clone(), Value::String(v));
-                }
-            }
-            out["values"] = Value::Object(map);
-        }
-        Ok(out)
+        }))
     }
 }
 
@@ -161,7 +154,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out["present"], true);
-        assert_eq!(out["value"], "123");
+        // Presence only: no value field (and no length side channel).
+        assert!(out.get("value").is_none(), "env_get must not return a value: {out}");
 
         let out = run(EnvGet, serde_json::json!({"name": "BOOM_DEFINITELY_MISSING_XYZ"}))
             .await
@@ -177,6 +171,48 @@ mod tests {
             .iter()
             .any(|n| n == "BOOM_TEST_VAR_XYZ"));
         std::env::remove_var("BOOM_TEST_VAR_XYZ");
+    }
+
+    /// Phase 0 (audit I2): a planted secret value must appear NOWHERE in
+    /// either env tool's serialized output — including via the legacy
+    /// `include_values: true` request, which is now ignored.
+    #[tokio::test]
+    async fn env_tools_never_return_values() {
+        const PLANT: &str = "PLANTED-SECRET-VALUE-9f2c7d-distinctive";
+        std::env::set_var("BOOM_TEST_SECRET_PLANT_GD0", PLANT);
+
+        let out = run(EnvGet, serde_json::json!({"name": "BOOM_TEST_SECRET_PLANT_GD0"}))
+            .await
+            .unwrap();
+        assert_eq!(out["present"], true, "presence checks must keep working");
+        assert!(
+            !serde_json::to_string(&out).unwrap().contains(PLANT),
+            "env_get leaked the value: {out}"
+        );
+
+        let out = run(
+            EnvList,
+            serde_json::json!({"prefix": "BOOM_TEST_SECRET_PLANT_", "include_values": true}),
+        )
+        .await
+        .unwrap();
+        assert!(out["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "BOOM_TEST_SECRET_PLANT_GD0"));
+        assert!(out.get("values").is_none(), "env_list must not return values: {out}");
+        assert!(
+            !serde_json::to_string(&out).unwrap().contains(PLANT),
+            "env_list leaked the value: {out}"
+        );
+
+        // Unset var still reports absent through both shapes.
+        let out = run(EnvGet, serde_json::json!({"name": "BOOM_TEST_SECRET_PLANT_GD0_UNSET"}))
+            .await
+            .unwrap();
+        assert_eq!(out["present"], false);
+        std::env::remove_var("BOOM_TEST_SECRET_PLANT_GD0");
     }
 
     #[tokio::test]
