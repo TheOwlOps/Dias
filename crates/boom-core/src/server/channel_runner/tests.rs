@@ -2844,3 +2844,165 @@ fn group_reply_with_known_secret_is_withheld_and_audited() {
         .count();
     assert_eq!(lines, 1, "only the real hit is audited");
 }
+
+// ---------------------------------------------------------------------------
+// Integration: Feishu webhook queue → dispatch → reply to mock Feishu
+// ---------------------------------------------------------------------------
+
+/// A tiny stand-in for the Feishu Open Platform: the tenant-token
+/// endpoint answers the combined body, `im/v1/messages` sends are
+/// recorded verbatim.
+struct MockFeishu {
+    url: String,
+    sends: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn mock_feishu() -> MockFeishu {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock feishu");
+    let addr = listener.local_addr().expect("mock addr");
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let s = sends.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let s = s.clone();
+            tokio::spawn(async move {
+                let mut req: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&req[..header_end]).into_owned();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while req.len() < header_end + content_len {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let is_send = text.contains("/open-apis/im/v1/messages");
+                if is_send {
+                    s.lock().unwrap().push(text);
+                }
+                let body = if is_send {
+                    r#"{"code":0,"msg":"success","data":{"message_id":"om_reply1"}}"#
+                } else {
+                    r#"{"code":0,"msg":"success","tenant_access_token":"t-mock-token","expire":7200,"bot":{"app_name":"Boomi","open_id":"ou_bot123"}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    MockFeishu {
+        url: format!("http://{addr}"),
+        sends,
+        task,
+    }
+}
+
+#[tokio::test]
+async fn feishu_webhook_message_auto_reply_end_to_end() {
+    let mock = mock_feishu().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+
+    // Channel config: connected (credential pair in the feishu
+    // storage shape) + the owner opt-in binding.
+    let channels_dir = dir.path().join("channels");
+    std::fs::create_dir_all(&channels_dir).unwrap();
+    std::fs::write(
+        channels_dir.join("feishu.json"),
+        serde_json::json!({
+            "token": "app-secret-1",
+            "bot_username": "Boomi",
+            "connected_at": "2026-11-02T00:00:00",
+            "bot_id": bot.id,
+            "auto_reply": true,
+            "secrets": { "app_id": "cli_test_app", "verification_token": "vt-1" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let registry = Arc::new(
+        FileChannelRegistry::with_base_dir(dir.path().to_path_buf())
+            .with_feishu_api(mock.url.clone()),
+    );
+    // A webhook-delivered message lands in the registry queue (the
+    // route's job — covered by the route tests); the runner drains
+    // it through poll_updates like every webhook channel.
+    registry.push_webhook_messages(
+        "feishu",
+        vec![msg("om_in1", "oc_chat42", Some("ou_user1"), "hello feishu bot")],
+    );
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(FixedHarness {
+        reply: "pong from feishu bot".to_string(),
+        prompts: prompts.clone(),
+    });
+    let state = make_state(registry.clone(), storage, harness);
+
+    let binding = state
+        .channels
+        .auto_reply_binding("feishu")
+        .expect("binding present");
+    assert_eq!(binding.bot_id, bot.id);
+
+    let book = RunnerBook::default();
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TURNS));
+    process_channel(&state, &book, &sem, "feishu", &binding)
+        .await
+        .expect("feishu cycle");
+
+    // The turn saw the user's text…
+    {
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("hello feishu bot"), "prompt: {}", prompts[0]);
+    }
+    // …and exactly one reply was posted to the mock Feishu base,
+    // addressed to the inbound conversation's chat_id.
+    {
+        let sends = mock.sends.lock().unwrap();
+        assert_eq!(sends.len(), 1, "sends: {sends:?}");
+        assert!(
+            sends[0].starts_with("POST /open-apis/im/v1/messages?receive_id_type=chat_id "),
+            "send: {}",
+            sends[0]
+        );
+        assert!(sends[0].contains(r#""receive_id":"oc_chat42""#), "send: {}", sends[0]);
+        assert!(sends[0].contains("pong from feishu bot"), "send: {}", sends[0]);
+    }
+
+    mock.task.abort();
+}

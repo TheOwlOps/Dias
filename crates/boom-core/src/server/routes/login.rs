@@ -55,6 +55,7 @@ const LOGIN_CHANNEL_IDS: &[&str] = &[
     "telegram",
     "discord",
     "slack",
+    "feishu",
     "zalo-personal",
     "whatsapp-personal",
     "facebook-personal",
@@ -76,6 +77,7 @@ fn manifest_for(state: &AppState, id: &str) -> Option<ChannelManifest> {
         "zalo-personal" => Some(ChannelManifest::builtin_zalo_personal()),
         "whatsapp-personal" => Some(ChannelManifest::builtin_whatsapp_personal()),
         "facebook-personal" => Some(ChannelManifest::builtin_facebook_personal()),
+        "feishu" => Some(super::super::channels::feishu::feishu_manifest()),
         "slack" => Some(slack_manifest()),
         "telegram" => Some(
             TelegramAdapter::new(boom_home_dir(), telegram::API_BASE.to_string())
@@ -124,6 +126,27 @@ fn user_input_field(field: &str) -> (&'static str, String, String) {
             "secret",
             "loginFlow.field.appTokenLabel".to_string(),
             "loginFlow.field.appTokenHelp".to_string(),
+        ),
+        // Feishu fields (the credential pair + the webhook secrets).
+        "app_id" => (
+            "text",
+            "loginFlow.field.appIdLabel".to_string(),
+            "loginFlow.field.appIdHelp".to_string(),
+        ),
+        "app_secret" => (
+            "secret",
+            "loginFlow.field.appSecretLabel".to_string(),
+            "loginFlow.field.appSecretHelp".to_string(),
+        ),
+        "verification_token" => (
+            "secret",
+            "loginFlow.field.verificationTokenLabel".to_string(),
+            "loginFlow.field.verificationTokenHelp".to_string(),
+        ),
+        "encrypt_key" => (
+            "secret",
+            "loginFlow.field.encryptKeyLabel".to_string(),
+            "loginFlow.field.encryptKeyHelp".to_string(),
         ),
         "phone" => (
             "text",
@@ -174,6 +197,15 @@ fn external_instructions_step(topic: &str) -> Value {
             ],
             Vec::new(),
         ),
+        "feishu-create-app" => (
+            (1..=6)
+                .map(|n| format!("loginFlow.instructions.feishu.createApp.s{n}"))
+                .collect(),
+            vec![json!({
+                "label_i18n": "loginFlow.instructions.feishu.createApp.link1",
+                "url": "https://open.feishu.cn",
+            })],
+        ),
         other => (vec![format!("loginFlow.instructions.{other}")], Vec::new()),
     };
     json!({
@@ -216,7 +248,12 @@ fn translate_step(raw: &str, fb_import_available: bool) -> Value {
                 "input": input,
                 "label_i18n": label,
                 "help_i18n": help,
-                "required": true,
+                // Feishu's encrypt_key is the one optional input in
+                // the flow model: encryption is opt-in on the app,
+                // so the step must be skippable (the renderer honors
+                // `required: false` by allowing an empty submit, and
+                // `login_submit` treats it as an explicit skip).
+                "required": arg != "encrypt_key",
             })
         }
         "external_instructions" => external_instructions_step(arg),
@@ -278,9 +315,9 @@ fn login_flow_channel_json(manifest: &ChannelManifest, fb_import_available: bool
 /// [{"id", "label_i18n", "steps": [Step]}]}]}`.
 ///
 /// Includes every channel whose manifest declares ≥1 login flow:
-/// telegram, discord, slack, zalo-personal, whatsapp-personal,
-/// facebook-personal. Messenger declares no login flow (its connect
-/// is the bespoke OAuth/token path) and is absent.
+/// telegram, discord, slack, feishu, zalo-personal,
+/// whatsapp-personal, facebook-personal. Messenger declares no login
+/// flow (its connect is the bespoke OAuth/token path) and is absent.
 pub async fn login_flows(State(state): State<AppState>) -> Json<Value> {
     let fb_import_available = fb_import_invocation().is_some();
     let channels: Vec<Value> = LOGIN_CHANNEL_IDS
@@ -317,6 +354,18 @@ fn submit_result(ok: bool, state: &str, detail: Option<String>) -> Json<Value> {
 /// - slack `app_token` → `set_channel_secret("slack", "app_token")`
 ///   (honest error when no stored config exists yet — the flow
 ///   order guarantees `bot_token` was submitted first);
+/// - feishu (the renderer submits ONE field per request — see
+///   `LoginFlowRenderer`, `values: { [step.field]: value }` — so a
+///   two-field credential cannot arrive in a single submit):
+///   `app_id` is STAGED as a stored secret via `feishu_stage_app_id`
+///   (partial state only — no token, never reported connected);
+///   `app_secret` then verifies + persists the pair via
+///   `connect_feishu`, taking the app_id from the same payload when
+///   present, else from the staged secret (honest error when
+///   neither exists); `verification_token` / `encrypt_key` →
+///   `set_channel_secret` on the now-existing config (honest error
+///   before connect, like slack's `app_token`); an empty
+///   `encrypt_key` submit is the flow's explicit skip;
 /// - whatsapp-personal `phone` (pairing flow) → the bridge's BBP
 ///   surface declares NO pairing action (its `account.login.start`
 ///   starts QR login and takes no phone; pairing exists only on
@@ -371,6 +420,22 @@ pub async fn login_submit(
                     )
                 }
             };
+            // Feishu's encrypt_key step is optional: an empty submit
+            // is the explicit skip (nothing stored, nothing cleared).
+            if id == "feishu" && field == "encrypt_key" {
+                let blank = values
+                    .get("encrypt_key")
+                    .and_then(Value::as_str)
+                    .map(|v| v.trim().is_empty())
+                    .unwrap_or(true);
+                if blank {
+                    return submit_result(
+                        true,
+                        "stored",
+                        Some("encrypt key skipped — webhook events stay unencrypted".to_string()),
+                    );
+                }
+            }
             let value = match values.get(&field).and_then(Value::as_str) {
                 Some(v) if !v.trim().is_empty() => v.trim().to_string(),
                 _ => {
@@ -399,6 +464,70 @@ pub async fn login_submit(
                     let result = state
                         .channels
                         .set_channel_secret("slack", "app_token", &value);
+                    drop(value);
+                    match result {
+                        Ok(()) => submit_result(true, "stored", None),
+                        Err(e) => submit_result(false, "error", Some(e.message)),
+                    }
+                }
+                ("feishu", "app_id") => {
+                    // Stage only: the pair is verified when the
+                    // app_secret step lands. Staging never connects.
+                    let result = state.channels.feishu_stage_app_id(&value);
+                    drop(value);
+                    match result {
+                        Ok(()) => submit_result(true, "stored", None),
+                        Err(e) => submit_result(false, "error", Some(e.message)),
+                    }
+                }
+                ("feishu", "app_secret") => {
+                    // The credential pair: app_id from this payload
+                    // when the caller sent both fields at once, else
+                    // the staged secret from the app_id step.
+                    let app_id = values
+                        .get("app_id")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| state.channels.channel_secret("feishu", "app_id"));
+                    let Some(app_id) = app_id else {
+                        drop(value);
+                        return submit_result(
+                            false,
+                            "error",
+                            Some(
+                                "Feishu App ID is missing — submit the app_id step first (or include values.app_id)"
+                                    .to_string(),
+                            ),
+                        );
+                    };
+                    let result = state
+                        .channels
+                        .connect_feishu(&app_id, &value, None, None)
+                        .await;
+                    drop(value);
+                    match result {
+                        Ok(info) => submit_result(true, "connected", Some(info.message)),
+                        Err(e) => submit_result(false, "error", Some(e.message)),
+                    }
+                }
+                ("feishu", "verification_token") => {
+                    let result = state.channels.set_channel_secret(
+                        "feishu",
+                        "verification_token",
+                        &value,
+                    );
+                    drop(value);
+                    match result {
+                        Ok(()) => submit_result(true, "stored", None),
+                        Err(e) => submit_result(false, "error", Some(e.message)),
+                    }
+                }
+                ("feishu", "encrypt_key") => {
+                    let result =
+                        state
+                            .channels
+                            .set_channel_secret("feishu", "encrypt_key", &value);
                     drop(value);
                     match result {
                         Ok(()) => submit_result(true, "stored", None),
@@ -553,7 +682,7 @@ pub async fn login_status(
 ) -> Json<Value> {
     let risk_acknowledged = state.channels.risk_ack(&id).acknowledged;
     match id.as_str() {
-        "telegram" | "discord" | "slack" => {
+        "telegram" | "discord" | "slack" | "feishu" => {
             let info = state.channels.info(&id);
             let mapped = match info.status.as_str() {
                 "connected" => "connected",
@@ -1046,7 +1175,7 @@ mod login_route_tests {
     }
 
     #[tokio::test]
-    async fn login_flows_shape_covers_all_six_channels() {
+    async fn login_flows_shape_covers_all_seven_channels() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = make_state(dir.path());
         let resp = login_flows(State(state)).await;
@@ -1063,11 +1192,63 @@ mod login_route_tests {
                 "telegram",
                 "discord",
                 "slack",
+                "feishu",
                 "zalo-personal",
                 "whatsapp-personal",
                 "facebook-personal"
             ]
         );
+
+        // Feishu: [external_instructions, app_id, app_secret,
+        // verification_token, encrypt_key] with the pinned setup
+        // content; only encrypt_key is optional.
+        let fs = channel_entry(&v, "feishu");
+        assert_eq!(fs["unofficial"], false);
+        let fflow = &fs["flows"][0];
+        assert_eq!(fflow["id"], "app");
+        assert_eq!(fflow["label_i18n"], "loginFlow.feishuTitle");
+        assert_eq!(
+            step_kinds(fflow),
+            [
+                "external_instructions",
+                "user_input",
+                "user_input",
+                "user_input",
+                "user_input"
+            ]
+        );
+        assert_eq!(fflow["steps"][0]["topic"], "feishu-create-app");
+        assert_eq!(
+            fflow["steps"][0]["steps_i18n"],
+            json!([
+                "loginFlow.instructions.feishu.createApp.s1",
+                "loginFlow.instructions.feishu.createApp.s2",
+                "loginFlow.instructions.feishu.createApp.s3",
+                "loginFlow.instructions.feishu.createApp.s4",
+                "loginFlow.instructions.feishu.createApp.s5",
+                "loginFlow.instructions.feishu.createApp.s6",
+            ])
+        );
+        assert_eq!(
+            fflow["steps"][0]["links"][0]["url"],
+            "https://open.feishu.cn"
+        );
+        let fields: Vec<&str> = fflow["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .filter_map(|s| s["field"].as_str())
+            .collect();
+        assert_eq!(
+            fields,
+            ["app_id", "app_secret", "verification_token", "encrypt_key"]
+        );
+        assert_eq!(fflow["steps"][1]["input"], "text");
+        assert_eq!(fflow["steps"][1]["required"], true);
+        assert_eq!(fflow["steps"][2]["input"], "secret");
+        assert_eq!(fflow["steps"][3]["input"], "secret");
+        assert_eq!(fflow["steps"][4]["input"], "secret");
+        assert_eq!(fflow["steps"][4]["required"], false);
 
         // Telegram: a single secret user_input (token).
         let tg = channel_entry(&v, "telegram");
@@ -1328,6 +1509,171 @@ mod login_route_tests {
                 .0["state"],
             "connected"
         );
+    }
+
+    /// A mock Feishu base serving `count` identical combined
+    /// responses (tenant token + bot info in one payload).
+    async fn feishu_mock_server_n(
+        count: usize,
+    ) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().expect("mock addr");
+        tokio::spawn(async move {
+            const BODY: &str = r#"{"code":0,"msg":"success","tenant_access_token":"t-mock-token","expire":7200,"bot":{"app_name":"Boomi","open_id":"ou_bot123"},"data":{"message_id":"om_1"}}"#;
+            for _ in 0..count {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut req: Vec<u8> = Vec::new();
+                let mut buf = vec![0u8; 8192];
+                let header_end = loop {
+                    let n = sock.read(&mut buf).await.expect("read");
+                    if n == 0 {
+                        break None;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                };
+                if let Some(end) = header_end {
+                    let headers = String::from_utf8_lossy(&req[..end]).into_owned();
+                    let content_len = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            (k.trim().eq_ignore_ascii_case("content-length"))
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while req.len() < end + content_len {
+                        let n = sock.read(&mut buf).await.expect("read body");
+                        if n == 0 {
+                            break;
+                        }
+                        req.extend_from_slice(&buf[..n]);
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{BODY}",
+                    BODY.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn make_state_feishu(boom_home: &Path, api_base: &str) -> AppState {
+        make_state_with_registry(
+            FileChannelRegistry::with_base_dir(boom_home.to_path_buf())
+                .with_feishu_api(api_base.to_string()),
+        )
+    }
+
+    #[tokio::test]
+    async fn submit_feishu_flow_stages_then_connects_and_stores_secrets() {
+        let base = feishu_mock_server_n(2).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = make_state_feishu(dir.path(), &base);
+        const APP_SECRET: &str = "feishu-test-app-secret";
+
+        let submit = |state: AppState, field: &str, values: Value| {
+            login_submit(
+                State(state),
+                AxumPath("feishu".to_string()),
+                body(json!({
+                    "flow_id": "app",
+                    "step_kind": "user_input",
+                    "field": field,
+                    "values": values,
+                })),
+            )
+        };
+
+        // app_secret with NO staged app_id and none in the payload:
+        // honest error — the pair cannot be verified.
+        let resp = submit(
+            state.clone(),
+            "app_secret",
+            json!({ "app_secret": APP_SECRET }),
+        )
+        .await;
+        assert_eq!(resp.0["ok"], false);
+        assert_eq!(resp.0["state"], "error");
+        assert!(
+            resp.0["detail"].as_str().expect("detail").contains("app_id"),
+            "detail: {}",
+            resp.0
+        );
+
+        // verification_token before any config exists: honest error
+        // (like slack's app_token before bot_token).
+        let resp = submit(
+            state.clone(),
+            "verification_token",
+            json!({ "verification_token": "vt-early" }),
+        )
+        .await;
+        assert_eq!(resp.0["ok"], false);
+        assert_eq!(resp.0["state"], "error");
+
+        // app_id stages partial state only — NOT a connection.
+        let resp = submit(state.clone(), "app_id", json!({ "app_id": "cli_test_app" })).await;
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["state"], "stored");
+        assert_eq!(state.channels.info("feishu").status, "not-configured");
+
+        // app_secret verifies the pair live (2 mock requests) and
+        // persists through connect_feishu.
+        let resp = submit(
+            state.clone(),
+            "app_secret",
+            json!({ "app_secret": APP_SECRET }),
+        )
+        .await;
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["state"], "connected");
+        assert_eq!(state.channels.info("feishu").status, "connected");
+        assert!(!resp.0.to_string().contains(APP_SECRET));
+
+        // verification_token + encrypt_key land as stored secrets.
+        let resp = submit(
+            state.clone(),
+            "verification_token",
+            json!({ "verification_token": "vt-1" }),
+        )
+        .await;
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["state"], "stored");
+        let resp = submit(
+            state.clone(),
+            "encrypt_key",
+            json!({ "encrypt_key": "ek-1" }),
+        )
+        .await;
+        assert_eq!(resp.0["ok"], true);
+        let raw = std::fs::read_to_string(dir.path().join("channels").join("feishu.json"))
+            .expect("feishu stored file");
+        let stored: Value = serde_json::from_str(&raw).expect("stored JSON");
+        assert_eq!(stored["token"], APP_SECRET);
+        assert_eq!(stored["secrets"]["app_id"], "cli_test_app");
+        assert_eq!(stored["secrets"]["verification_token"], "vt-1");
+        assert_eq!(stored["secrets"]["encrypt_key"], "ek-1");
+
+        // An empty encrypt_key submit elsewhere is an explicit skip.
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        let state2 = make_state_feishu(dir2.path(), &base);
+        let resp = submit(state2, "encrypt_key", json!({ "encrypt_key": "" })).await;
+        assert_eq!(resp.0["ok"], true);
+        assert_eq!(resp.0["state"], "stored");
+
+        // login/status maps the registry info for feishu.
+        let status = login_status(State(state), AxumPath("feishu".to_string())).await;
+        assert_eq!(status.0["state"], "connected");
     }
 
     #[tokio::test]
