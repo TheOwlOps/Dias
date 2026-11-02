@@ -397,7 +397,7 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
             {t("tools.servicesConnected")} ({connectedCount}/{allConnectorIds.length} {t("tools.connectedSuffix")})
           </h3>
-          <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {allConnectorIds.map((cid) => {
               const toolsForConnector =
                 connectorGroups.find(([g]) => g === cid)?.[1] ?? [];
@@ -433,7 +433,7 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
                 />
               );
             })}
-          </ul>
+          </div>
         </section>
       )}
       </>
