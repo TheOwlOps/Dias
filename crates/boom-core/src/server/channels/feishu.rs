@@ -345,7 +345,7 @@ fn aes256_cbc_decrypt(encrypt_key: &str, data: &[u8]) -> Result<Vec<u8>, String>
 /// ONLY by tests to build protocol-faithful encrypted fixtures with
 /// the official algorithm.
 #[cfg(test)]
-fn aes256_cbc_encrypt(encrypt_key: &str, iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn aes256_cbc_encrypt(encrypt_key: &str, iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
     use aes_gcm::aes::cipher::{BlockEncrypt, KeyInit};
     use aes_gcm::aes::{Aes256, Block};
 

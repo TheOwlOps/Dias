@@ -1070,6 +1070,133 @@ pub async fn zalo_webhook_receive(
     Ok(Json(json!({ "ok": true, "received": count })))
 }
 
+/// Bounded in-memory seen-set of Feishu `message_id`s already
+/// queued by the webhook route: Feishu redelivers events on any
+/// non-200 or timeout, and a redelivery must not queue a second
+/// copy. Bounded at 1000 ids (oldest evicted) — the runner's
+/// persisted seen-set is the cross-restart dedupe; this one only
+/// covers redelivery within one process lifetime.
+fn feishu_message_already_seen(message_id: &str) -> bool {
+    use std::collections::{HashSet, VecDeque};
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<(HashSet<String>, VecDeque<String>)>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new((HashSet::new(), VecDeque::new())));
+    let Ok(mut guard) = seen.lock() else {
+        return false;
+    };
+    let (set, order) = &mut *guard;
+    if !set.insert(message_id.to_string()) {
+        return true;
+    }
+    order.push_back(message_id.to_string());
+    const MAX_SEEN: usize = 1000;
+    while order.len() > MAX_SEEN {
+        if let Some(old) = order.pop_front() {
+            set.remove(&old);
+        }
+    }
+    false
+}
+
+/// `POST /api/channels/feishu/webhook` — receive Feishu events.
+///
+/// FAIL-CLOSED (Amendment A §3): this endpoint is NEW, so unlike the
+/// legacy fail-open webhook routes above it rejects everything it
+/// cannot verify, and queues nothing on any failure:
+/// 1. When the payload is encrypted (`{encrypt: ...}`), a stored
+///    Encrypt Key is required, the `x-lark-signature` header must
+///    verify over the raw body, and decryption must succeed — any
+///    failure is a 400/401 with nothing queued.
+/// 2. The payload's verification token (top-level `token` for
+///    URL-verification / schema 1.0, `header.token` for schema 2.0)
+///    must equal the stored Verification Token — a missing stored
+///    token or a mismatch is rejected, nothing queued.
+/// 3. URL-verification challenges are answered only after the token
+///    check. Events additionally require the channel to be connected
+///    (mirroring the sibling routes), are deduplicated by
+///    `message_id`, parsed, and queued for
+///    `GET /api/channels/feishu/updates`.
+pub async fn feishu_webhook_receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    use super::super::channels::feishu;
+    let raw = String::from_utf8(body.to_vec())
+        .map_err(|_| ApiError::bad_request("feishu webhook body must be UTF-8"))?;
+    let mut payload: Value = serde_json::from_str(&raw)
+        .map_err(|_| ApiError::bad_request("feishu webhook body must be a JSON object"))?;
+    if !payload.is_object() {
+        return Err(ApiError::bad_request(
+            "feishu webhook body must be a JSON object",
+        ));
+    }
+    // 1. Encrypted payload: signature + decryption, fail-closed.
+    if let Some(encrypt) = payload
+        .get("encrypt")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string())
+    {
+        let encrypt_key = state
+            .channels
+            .channel_secret("feishu", "encrypt_key")
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    "feishu encrypted webhook received but no encrypt key is stored",
+                )
+            })?;
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string()
+        };
+        if !feishu::verify_signature(
+            &encrypt_key,
+            &header("x-lark-request-timestamp"),
+            &header("x-lark-request-nonce"),
+            &raw,
+            &header("x-lark-signature"),
+        ) {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "feishu webhook signature rejected",
+            ));
+        }
+        payload = feishu::decrypt_payload(&encrypt_key, &encrypt)
+            .map_err(ApiError::bad_request)?;
+    }
+    // 2. Verification-token check, fail-closed.
+    let expected = state
+        .channels
+        .channel_secret("feishu", "verification_token")
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "feishu verification token chưa được cấu hình — webhook đóng (fail-closed)",
+            )
+        })?;
+    if feishu::webhook_token(&payload).as_deref() != Some(expected.as_str()) {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "feishu webhook verification token mismatch",
+        ));
+    }
+    // 3. URL verification handshake.
+    if let Some(challenge) = feishu::url_verification_challenge(&payload) {
+        return Ok(Json(json!({ "challenge": challenge })));
+    }
+    // 4. Events: connected channel only, dedupe, parse, queue.
+    if state.channels.info("feishu").status != "connected" {
+        return Err(ApiError::bad_request("feishu chưa được kết nối"));
+    }
+    let mut msgs = feishu::parse_webhook(&payload);
+    msgs.retain(|m| m.id.is_empty() || !feishu_message_already_seen(&m.id));
+    state.channels.push_webhook_messages("feishu", msgs);
+    Ok(Json(json!({})))
+}
+
 /// `POST /api/channels/{id}/webhook/verify-token` — body `{token}` →
 /// `{ok: true}`. Stores the verify token used to validate the Meta
 /// webhook handshake (in-memory only, never persisted).
@@ -1988,5 +2115,286 @@ mod bridge_personal_row_tests {
         .await
         .expect_err("non-boolean auto_reply must fail");
         assert_eq!(err.status.as_u16(), 400);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Feishu webhook route tests (fail-closed ingress)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod feishu_webhook_route_tests {
+    use super::*;
+    use crate::server::{
+        channels::{adapter::AdapterRegistry, feishu as feishu_mod, FileChannelRegistry},
+        defaults::{
+            EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness, StaticProviderRegistry,
+        },
+        state::{ChannelRegistry as _, TurnLocks},
+    };
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+        time::Instant,
+    };
+
+    fn make_state(boom_home: &std::path::Path) -> AppState {
+        AppState {
+            harness: Arc::new(NoHarness),
+            tools: Arc::new(EmptyToolRegistry),
+            providers: Arc::new(StaticProviderRegistry::default()),
+            storage: Arc::new(MemoryStorage::new()),
+            updater: Arc::new(GithubUpdater::new("test")),
+            channels: Arc::new(FileChannelRegistry::with_base_dir(boom_home.to_path_buf())),
+            channel_adapters: Arc::new(AdapterRegistry::new()),
+            version: "test".to_string(),
+            start: Instant::now(),
+            skills_dir: None,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            turn: Arc::new(TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance".to_string(),
+            mcp: boom_mcp::McpManager::new(),
+        }
+    }
+
+    /// Write a connected feishu channel file with the given secrets.
+    fn write_feishu_config(dir: &std::path::Path, secrets: Value) {
+        let channels_dir = dir.join("channels");
+        std::fs::create_dir_all(&channels_dir).expect("channels dir");
+        std::fs::write(
+            channels_dir.join("feishu.json"),
+            serde_json::json!({
+                "token": "app-secret-1",
+                "bot_username": "Boomi",
+                "connected_at": "2026-11-02T00:00:00",
+                "secrets": secrets,
+            })
+            .to_string(),
+        )
+        .expect("write feishu config");
+    }
+
+    fn text_event(message_id: &str, token: &str) -> String {
+        serde_json::json!({
+            "schema": "2.0",
+            "header": {
+                "event_id": format!("ev-{message_id}"),
+                "event_type": "im.message.receive_v1",
+                "create_time": "1729000000000",
+                "token": token,
+                "app_id": "cli_test_app",
+                "tenant_key": "t1"
+            },
+            "event": {
+                "sender": {
+                    "sender_id": {"open_id": "ou_user1"},
+                    "sender_type": "user",
+                    "tenant_key": "t1"
+                },
+                "message": {
+                    "message_id": message_id,
+                    "chat_id": "oc_group1",
+                    "chat_type": "group",
+                    "message_type": "text",
+                    "content": "{\"text\":\"hello feishu\"}",
+                    "mentions": []
+                }
+            }
+        })
+        .to_string()
+    }
+
+    async fn receive(
+        state: &AppState,
+        headers: HeaderMap,
+        raw: String,
+    ) -> Result<Json<Value>, ApiError> {
+        feishu_webhook_receive(
+            State(state.clone()),
+            headers,
+            Bytes::from(raw),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn feishu_challenge_echoes_with_correct_token_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_feishu_config(
+            dir.path(),
+            json!({ "app_id": "cli_test_app", "verification_token": "verify-token-1" }),
+        );
+        let state = make_state(dir.path());
+        let challenge = r#"{"challenge":"abc-123","token":"verify-token-1","type":"url_verification"}"#;
+
+        let resp = receive(&state, HeaderMap::new(), challenge.to_string())
+            .await
+            .expect("challenge accepted");
+        assert_eq!(resp.0, json!({ "challenge": "abc-123" }));
+
+        // Wrong token → rejected, no challenge leaked.
+        let bad = r#"{"challenge":"abc-123","token":"WRONG","type":"url_verification"}"#;
+        let err = receive(&state, HeaderMap::new(), bad.to_string())
+            .await
+            .expect_err("wrong token must be rejected");
+        assert_eq!(err.status.as_u16(), 401);
+    }
+
+    #[tokio::test]
+    async fn feishu_webhook_without_stored_token_is_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Connected, but NO verification token stored (the legacy
+        // composite connect state): the webhook must stay closed.
+        write_feishu_config(dir.path(), json!({ "app_id": "cli_test_app" }));
+        let state = make_state(dir.path());
+        let err = receive(
+            &state,
+            HeaderMap::new(),
+            text_event("om_notoken", "verify-token-1"),
+        )
+        .await
+        .expect_err("missing stored token must reject");
+        assert_eq!(err.status.as_u16(), 401);
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll");
+        assert!(msgs.is_empty(), "nothing may be queued");
+    }
+
+    #[tokio::test]
+    async fn feishu_event_wrong_token_rejected_and_valid_event_queued() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_feishu_config(
+            dir.path(),
+            json!({ "app_id": "cli_test_app", "verification_token": "verify-token-1" }),
+        );
+        let state = make_state(dir.path());
+
+        let err = receive(
+            &state,
+            HeaderMap::new(),
+            text_event("om_wrongtok", "WRONG"),
+        )
+        .await
+        .expect_err("wrong token must be rejected");
+        assert_eq!(err.status.as_u16(), 401);
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll");
+        assert!(msgs.is_empty(), "rejected event must not be queued");
+
+        let resp = receive(
+            &state,
+            HeaderMap::new(),
+            text_event("om_good1", "verify-token-1"),
+        )
+        .await
+        .expect("valid event accepted");
+        assert_eq!(resp.0, json!({}));
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll drains the queue");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, "om_good1");
+        assert_eq!(msgs[0].chat_id, "oc_group1");
+        assert_eq!(msgs[0].text, "hello feishu");
+
+        // Redelivery of the same message_id is deduplicated.
+        receive(
+            &state,
+            HeaderMap::new(),
+            text_event("om_good1", "verify-token-1"),
+        )
+        .await
+        .expect("redelivery accepted");
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll");
+        assert!(msgs.is_empty(), "redelivery must not queue twice");
+    }
+
+    #[tokio::test]
+    async fn feishu_encrypted_event_is_decrypted_and_queued() {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_feishu_config(
+            dir.path(),
+            json!({
+                "app_id": "cli_test_app",
+                "verification_token": "verify-token-1",
+                "encrypt_key": "route-encrypt-key",
+            }),
+        );
+        let state = make_state(dir.path());
+
+        let sealed = feishu_mod::aes256_cbc_encrypt(
+            "route-encrypt-key",
+            &[3u8; 16],
+            text_event("om_enc1", "verify-token-1").as_bytes(),
+        );
+        let raw = json!({
+            "encrypt": base64::engine::general_purpose::STANDARD.encode(&sealed),
+        })
+        .to_string();
+        let timestamp = "1729000000";
+        let nonce = "route-nonce";
+        let mut hasher = Sha256::new();
+        hasher.update(timestamp.as_bytes());
+        hasher.update(nonce.as_bytes());
+        hasher.update(b"route-encrypt-key");
+        hasher.update(raw.as_bytes());
+        let signature = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-lark-request-timestamp", timestamp.parse().unwrap());
+        headers.insert("x-lark-request-nonce", nonce.parse().unwrap());
+        headers.insert("x-lark-signature", signature.parse().unwrap());
+
+        let resp = receive(&state, headers, raw.clone())
+            .await
+            .expect("encrypted event accepted");
+        assert_eq!(resp.0, json!({}));
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, "om_enc1");
+
+        // A bad signature → 401 and nothing queued.
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert("x-lark-request-timestamp", timestamp.parse().unwrap());
+        bad_headers.insert("x-lark-request-nonce", nonce.parse().unwrap());
+        bad_headers.insert(
+            "x-lark-signature",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+                .parse()
+                .unwrap(),
+        );
+        let err = receive(&state, bad_headers, raw)
+            .await
+            .expect_err("bad signature must be rejected");
+        assert_eq!(err.status.as_u16(), 401);
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll");
+        assert!(msgs.is_empty(), "rejected payload must not be queued");
     }
 }

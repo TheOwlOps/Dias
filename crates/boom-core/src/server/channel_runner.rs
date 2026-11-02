@@ -108,7 +108,7 @@ use crate::groups::sanitize_group_text;
 use super::{
     channels::{
         adapter::{ChannelHandle, EventSink},
-        discord, line, messenger, slack, telegram, whatsapp, zalo,
+        discord, feishu, line, messenger, slack, telegram, whatsapp, zalo,
         model::{
             builtin_capabilities, chunk_text, degrade_content, ActionResponse, ActionStatus,
             ChannelAction, ChannelAddress, ChannelCapabilities, ConversationKind, EventEnvelope,
@@ -1302,6 +1302,21 @@ async fn send_one_chunk(
         "zalo" => zalo::send_text(&api, &token, chat_id, text)
             .await
             .map(Some),
+        "feishu" => {
+            // Feishu send needs the credential PAIR (unlike the
+            // single-token siblings): `token` here is the App Secret,
+            // the App ID comes from the stored channel's secrets —
+            // the same place the registry keeps it.
+            let app_id = state
+                .channels
+                .channel_secret("feishu", "app_id")
+                .ok_or_else(|| {
+                    "Feishu App ID chưa được lưu — hãy connect lại".to_string()
+                })?;
+            feishu::send_text(&api, &app_id, &token, chat_id, text)
+                .await
+                .map(Some)
+        }
         other => Err(format!("no send function for channel {other}")),
     }
 }

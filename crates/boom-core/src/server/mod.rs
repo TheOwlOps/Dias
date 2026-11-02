@@ -409,6 +409,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             post(routes::channels::zalo_webhook_receive),
         )
         .route(
+            "/api/channels/feishu/webhook",
+            post(routes::channels::feishu_webhook_receive),
+        )
+        .route(
             "/api/channels/{id}/webhook/verify-token",
             post(routes::channels::set_webhook_verify_token),
         )
