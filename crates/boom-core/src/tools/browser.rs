@@ -1732,6 +1732,38 @@ fn attach_honesty_rules(result: &mut Value) {
     }
 }
 
+/// Note attached to a `browser_open` / `browser_snapshot` result
+/// whose page rendered completely empty. Without it the model
+/// cannot tell "blank page" from "page still loading" and retries
+/// the same open/snapshot cycle until the anti-loop guard kills
+/// the turn (food-order rig, Phase 1A turn A2: ShopeeFood
+/// snapshots were all empty — 0 elements, no text, no title).
+const EMPTY_PAGE_NOTE: &str = "This page rendered EMPTY (0 elements, no text) — likely a JavaScript app shell that did not render here, or a bot wall. Do not keep re-opening or re-snapshotting the same page hoping it will fill in. Try a different URL or approach at most once; if it stays empty, tell the user plainly that the platform is not rendering for the automated browser and hand over what you have prepared so far.";
+
+/// Attach [`EMPTY_PAGE_NOTE`] when the snapshot is provably
+/// empty: element count 0 (from `element_count`, or the
+/// `elements` array when the count is absent) AND empty/blank
+/// `text`. Anything else — a page with elements, a page with
+/// text, a non-snapshot result — passes through untouched, so
+/// the note never cries wolf on a real page.
+fn attach_empty_page_note(result: &mut Value) {
+    let Some(obj) = result.as_object_mut() else {
+        return;
+    };
+    let count = obj
+        .get("element_count")
+        .and_then(Value::as_u64)
+        .or_else(|| obj.get("elements").and_then(Value::as_array).map(|a| a.len() as u64));
+    let text_empty = obj
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| t.trim().is_empty())
+        .unwrap_or(true);
+    if count == Some(0) && text_empty {
+        obj.insert("empty_page_note".to_string(), json!(EMPTY_PAGE_NOTE));
+    }
+}
+
 pub struct BrowserOpen;
 #[async_trait]
 impl Tool for BrowserOpen {
@@ -1784,6 +1816,7 @@ impl Tool for BrowserOpen {
             .await?;
         check_snapshot_final_url_for_open(&url, &result).await?;
         attach_honesty_rules(&mut result);
+        attach_empty_page_note(&mut result);
         Ok(result)
     }
 }
@@ -1805,9 +1838,11 @@ impl Tool for BrowserSnapshot {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let bot_id = resolve_bot_id(&args)?;
-        manager()
+        let mut result = manager()
             .call("snapshot", json!({ "bot_id": bot_id }))
-            .await
+            .await?;
+        attach_empty_page_note(&mut result);
+        Ok(result)
     }
 }
 
@@ -3337,6 +3372,47 @@ rl.on("line", (line) => {
         // Non-object results pass through unchanged.
         let mut other = json!("plain string result");
         attach_honesty_rules(&mut other);
+        assert_eq!(other, json!("plain string result"));
+    }
+
+    #[test]
+    fn empty_snapshot_carries_the_empty_page_note() {
+        // The exact rig probe shape: ShopeeFood rendered nothing.
+        let mut result = json!({
+            "title": "", "url": "https://shopeefood.vn/ho-chi-minh",
+            "text": "", "elements": [], "element_count": 0,
+        });
+        attach_empty_page_note(&mut result);
+        let note = result["empty_page_note"].as_str().expect("note attached");
+        assert_eq!(note, EMPTY_PAGE_NOTE);
+        assert!(note.contains("rendered EMPTY"), "note: {note}");
+        assert!(note.contains("Do not keep re-opening"), "note: {note}");
+        // The elements-array fallback: no element_count field.
+        let mut result = json!({ "text": "  ", "elements": [] });
+        attach_empty_page_note(&mut result);
+        assert!(result.get("empty_page_note").is_some());
+    }
+
+    #[test]
+    fn non_empty_snapshot_gets_no_empty_page_note() {
+        // Elements present → real page, no note.
+        let mut result = json!({
+            "title": "Shop", "text": "", "element_count": 3,
+            "elements": [{ "ref": "e1" }],
+        });
+        attach_empty_page_note(&mut result);
+        assert!(result.get("empty_page_note").is_none());
+        // Text present (e.g. a 403 error page) → the model can read
+        // the wall itself; no note.
+        let mut result = json!({
+            "title": "403", "text": "403 ERROR: Request blocked",
+            "elements": [], "element_count": 0,
+        });
+        attach_empty_page_note(&mut result);
+        assert!(result.get("empty_page_note").is_none());
+        // Non-object results pass through unchanged.
+        let mut other = json!("plain string result");
+        attach_empty_page_note(&mut other);
         assert_eq!(other, json!("plain string result"));
     }
 
