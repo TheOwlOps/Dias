@@ -731,6 +731,110 @@ pub async fn list_skills(State(_state): State<AppState>) -> Json<Value> {
 }
 
 // ---------------------------------------------------------------------------
+// Skill marketplace (the BoomMarketplace repo's skills.json)
+// ---------------------------------------------------------------------------
+
+/// One validated skill-marketplace entry, as served to the desktop.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct SkillMarketEntry {
+    pub name: String,
+    pub publisher: String,
+    pub description: String,
+    pub license: String,
+    pub category: String,
+    /// Git URL the existing skill pipeline clones.
+    pub source: String,
+    /// `"skill"` (single SKILL.md repo) or `"pack"` (repo of skills).
+    pub kind: String,
+}
+
+/// Parse + validate a raw `skills.json` payload. Strict per entry:
+/// a usable name (the pipeline's own sanitizer), an https git
+/// source, and a known kind — anything else is dropped, never
+/// served. Pure function: route tests pin the rules here.
+pub fn parse_skill_marketplace(raw: &str) -> Vec<SkillMarketEntry> {
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("skills").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        if crate::tools::skills::sanitize_skill_name(name).is_err() {
+            continue;
+        }
+        let source = item.get("source").and_then(Value::as_str).unwrap_or("");
+        if !source.starts_with("https://") {
+            continue;
+        }
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("skill");
+        if kind != "skill" && kind != "pack" {
+            continue;
+        }
+        out.push(SkillMarketEntry {
+            name: name.to_string(),
+            publisher: item
+                .get("publisher")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            description: item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            license: item
+                .get("license")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            category: item
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            source: source.to_string(),
+            kind: kind.to_string(),
+        });
+    }
+    out
+}
+
+/// `GET /api/skills/marketplace` → `{skills: [...], error?: string}`.
+/// Fetches `skills.json` from the same first-party catalog base as
+/// the MCP catalog (env-overridable for tests). A fetch/parse
+/// failure NEVER breaks the Marketplace modal: it serves an empty
+/// list plus the error string.
+pub async fn skill_marketplace(State(_state): State<AppState>) -> Json<Value> {
+    let base = boom_mcp::catalog_remote::catalog_base_url();
+    let url = format!("{base}/skills.json");
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(json!({"skills": [], "error": format!("http client: {e}")}));
+        }
+    };
+    match client.get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.text().await {
+            Ok(text) => {
+                let skills = parse_skill_marketplace(&text);
+                Json(json!({"skills": skills}))
+            }
+            Err(e) => Json(json!({"skills": [], "error": format!("read failed: {e}")})),
+        },
+        Ok(resp) => {
+            Json(json!({"skills": [], "error": format!("catalog returned HTTP {}", resp.status())}))
+        }
+        Err(e) => Json(json!({"skills": [], "error": format!("fetch failed: {e}")})),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Skill registry ("open like X": local-first index, social signals)
 // ---------------------------------------------------------------------------
 
@@ -1217,6 +1321,63 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
+
+    /// Live end-to-end (network; ignored by default): fetch the REAL
+    /// BoomMarketplace skills.json, take its first pack entry, run it
+    /// through the existing pipeline (stage+scan → approve), and
+    /// confirm the skills land in the installed list.
+    #[tokio::test]
+    #[ignore = "live network test"]
+    async fn skill_marketplace_live_install_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("BOOM_HOME", dir.path());
+        let raw = reqwest::Client::new()
+            .get("https://raw.githubusercontent.com/TheOwlOps/BoomMarketplace/main/skills.json")
+            .send()
+            .await
+            .expect("fetch skills.json")
+            .text()
+            .await
+            .expect("read skills.json");
+        let entries = parse_skill_marketplace(&raw);
+        assert!(!entries.is_empty(), "real skills.json must yield entries");
+        let pack = entries
+            .iter()
+            .find(|e| e.kind == "pack")
+            .expect("a pack entry exists");
+        let report = crate::tools::skills::stage_skill_pack(&pack.source)
+            .expect("stage the pack through the existing pipeline");
+        assert!(!report.staged.is_empty(), "pack staged zero skills");
+        for meta in &report.staged {
+            assert_ne!(meta.scan_verdict, "dangerous");
+            crate::tools::skills::approve_staged_skill(&meta.name)
+                .unwrap_or_else(|e| panic!("approve {}: {e:?}", meta.name));
+        }
+        let installed = crate::tools::skills::list_installed_skills();
+        for meta in &report.staged {
+            assert!(
+                installed.iter().any(|s| s.name == meta.name),
+                "staged skill {} not installed after approve",
+                meta.name
+            );
+        }
+    }
+
+    #[test]
+    fn skill_marketplace_parser_keeps_only_valid_entries() {
+        let raw = r#"{"skills":[
+            {"name":"good-one","publisher":"P","description":"d","license":"MIT","category":"docs","source":"https://github.com/x/y","kind":"pack"},
+            {"name":"bad name!","source":"https://github.com/x/y","kind":"skill"},
+            {"name":"no-https","source":"git@github.com:x/y.git","kind":"skill"},
+            {"name":"bad-kind","source":"https://github.com/x/y","kind":"widget"}
+        ]}"#;
+        let out = parse_skill_marketplace(raw);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "good-one");
+        assert_eq!(out[0].kind, "pack");
+        assert!(parse_skill_marketplace("not json").is_empty());
+        assert!(parse_skill_marketplace("{}").is_empty());
+    }
 
     fn state_with_channels_at(dir: &std::path::Path) -> AppState {
         let mut state = AppState::with_defaults_at_skills_dir(None);

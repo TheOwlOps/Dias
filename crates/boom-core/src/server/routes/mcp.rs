@@ -316,7 +316,46 @@ pub async fn preview_mcp_import(
     ))
 }
 
-/// The install hygiene gate, split out as a pure function so route
+/// `POST /api/mcp/validate` — body `{name, config}` → a live
+/// validation report `{ok, transport, tools, tool_count, warnings,
+/// error?}`. Runs the SAME install gate as install FIRST: a blocked
+/// or `@latest` config is reported `ok:false` and NO connection is
+/// attempted. Otherwise performs a real connect + initialize +
+/// tools/list + schema sanity via
+/// [`boom_mcp::validate_config`], which touches no manager state —
+/// no config write, no approval baseline, no tool cache. The install
+/// review calls this so a dead server is caught BEFORE install, and
+/// it stays re-runnable later against any config.
+pub async fn validate_mcp_server(JsonBody(body): JsonBody) -> Result<Json<Value>, ApiError> {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("validate")
+        .to_string();
+    let cfg_value = body
+        .get("config")
+        .ok_or_else(|| ApiError::bad_request("body must contain {name, config}"))?;
+    let cfg = parse_server_config(cfg_value)?;
+    if let Err(e) = install_gate(&name, &cfg) {
+        return Ok(Json(json!({
+            "ok": false,
+            "transport": if cfg.is_sse() { "sse" } else if cfg.is_http() { "http" } else { "stdio" },
+            "tools": [],
+            "tool_count": 0,
+            "warnings": [],
+            "error": e.message(),
+        })));
+    }
+    let report = boom_mcp::validate_config(&cfg).await;
+    Ok(Json(serde_json::to_value(&report).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("mcp: failed to serialize validation report: {e}"),
+        )
+    })?))
+}
+
+/// The install hygiene gate, split out as a pure function/// The install hygiene gate, split out as a pure function so route
 /// tests can drive it without AppState machinery: re-runs the
 /// importer's blocklist/pin evaluation server-side (the preview is
 /// never trusted). Blocked → 403, an `@latest` pin → 400, otherwise

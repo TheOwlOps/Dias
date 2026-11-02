@@ -301,6 +301,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             get(misc::sidebar_order).put(misc::set_sidebar_order),
         )
         .route("/api/skills", get(misc::list_skills))
+        .route("/api/skills/marketplace", get(misc::skill_marketplace))
         .route("/api/skills/install", post(misc::skill_install))
         .route("/api/skills/install-pack", post(misc::skill_install_pack))
         .route(
@@ -513,6 +514,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/mcp/catalog", get(mcp::get_mcp_catalog))
         .route("/api/mcp/catalog/refresh", post(mcp::refresh_mcp_catalog))
         .route("/api/mcp/import/preview", post(mcp::preview_mcp_import))
+        .route("/api/mcp/validate", post(mcp::validate_mcp_server))
         .route("/api/mcp/install", post(mcp::install_mcp_server))
         .route(
             "/api/mcp/servers/{name}/tools",
