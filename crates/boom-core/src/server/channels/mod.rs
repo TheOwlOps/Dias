@@ -797,10 +797,35 @@ impl ChannelRegistry for FileChannelRegistry {
                 name: display_name(id).to_string(),
                 status: "connected".to_string(),
                 supported: true,
-                detail: stored
-                    .bot_username
-                    .as_deref()
-                    .map(|u| format!("@{u}")),
+                detail: {
+                    let base = stored
+                        .bot_username
+                        .as_deref()
+                        .map(|u| format!("@{u}"));
+                    // Feishu disclosure: a channel can be connected
+                    // (credentials verified) with NO Verification
+                    // Token stored — legacy composite connect, or the
+                    // unified flow before its token step. Its webhook
+                    // is fail-closed, so inbound is silently dead
+                    // while the row says "connected"; the detail must
+                    // say so instead of implying all is well.
+                    if id == "feishu"
+                        && !stored
+                            .secret("verification_token")
+                            .is_some_and(|t| !t.trim().is_empty())
+                    {
+                        Some(match base {
+                            Some(b) => {
+                                format!("{b} — add the Verification Token to receive messages")
+                            }
+                            None => {
+                                "add the Verification Token to receive messages".to_string()
+                            }
+                        })
+                    } else {
+                        base
+                    }
+                },
             },
             None => ChannelInfo {
                 id: id.to_string(),

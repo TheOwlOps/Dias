@@ -1370,3 +1370,45 @@ async fn feishu_stage_app_id_is_partial_state_not_a_connection() {
     );
     assert!(reg.channel_token("feishu").is_err());
 }
+
+#[test]
+fn feishu_connected_detail_discloses_missing_verification_token() {
+    // Connected WITHOUT a verification token (legacy composite
+    // connect shape): status stays "connected" (disclosure only —
+    // connecting is not blocked), but the detail must disclose that
+    // inbound is not armed, because the fail-closed webhook 401s
+    // every event in this state.
+    let (dir, reg) = feishu_registry("http://127.0.0.1:1");
+    write_channel_file(
+        &dir,
+        "feishu",
+        r#"{"token":"app-secret-1","bot_username":"Boomi","connected_at":"2026-11-02T00:00:00","secrets":{"app_id":"cli_test_app"}}"#,
+    );
+    let status = reg.info("feishu");
+    assert_eq!(status.status, "connected");
+    assert_eq!(
+        status.detail.as_deref(),
+        Some("@Boomi — add the Verification Token to receive messages")
+    );
+
+    // An empty / whitespace-only token counts as missing too.
+    write_channel_file(
+        &dir,
+        "feishu",
+        r#"{"token":"app-secret-1","bot_username":"Boomi","connected_at":"2026-11-02T00:00:00","secrets":{"app_id":"cli_test_app","verification_token":"  "}}"#,
+    );
+    assert_eq!(
+        reg.info("feishu").detail.as_deref(),
+        Some("@Boomi — add the Verification Token to receive messages")
+    );
+
+    // With a token stored, the detail is exactly as before.
+    write_channel_file(
+        &dir,
+        "feishu",
+        r#"{"token":"app-secret-1","bot_username":"Boomi","connected_at":"2026-11-02T00:00:00","secrets":{"app_id":"cli_test_app","verification_token":"verify-token-1"}}"#,
+    );
+    let status = reg.info("feishu");
+    assert_eq!(status.status, "connected");
+    assert_eq!(status.detail.as_deref(), Some("@Boomi"));
+}
