@@ -81,6 +81,7 @@ const REAL_CHANNELS: &[&str] = &[
     "whatsapp",
     "line",
     "zalo",
+    "feishu",
 ];
 
 /// One channel's stored credential. `pub(crate)` (widened from
@@ -299,6 +300,7 @@ pub struct FileChannelRegistry {
     whatsapp_api: String,
     line_api: String,
     zalo_api: String,
+    feishu_api: String,
     /// In-memory lock so concurrent connect/disconnect calls serialize
     /// their read-modify-write cycles.
     write_lock: Mutex<()>,
@@ -397,6 +399,12 @@ impl FileChannelRegistry {
             whatsapp_api,
             line_api,
             zalo_api,
+            // Feishu defaults to the real platform base here; the
+            // pre-existing constructor signatures stay untouched
+            // (Amendment A) — tests override via `with_feishu_api`,
+            // and pointing the base at open.larksuite.com switches
+            // the channel to Lark (international).
+            feishu_api: feishu::API_BASE.to_string(),
             write_lock: Mutex::new(()),
             oauth_states: Mutex::new(HashMap::new()),
             webhook_queue: Mutex::new(HashMap::new()),
@@ -407,6 +415,15 @@ impl FileChannelRegistry {
     /// The legacy config file path (useful for tests / diagnostics).
     pub fn path(&self) -> &PathBuf {
         &self.legacy_path
+    }
+
+    /// Override the Feishu API base (tests drive a mock server
+    /// through this; production can point it at
+    /// `https://open.larksuite.com` for Lark). Builder-style so the
+    /// existing constructor signatures stay unchanged.
+    pub fn with_feishu_api(mut self, feishu_api: String) -> Self {
+        self.feishu_api = feishu_api;
+        self
     }
 
     /// Per-channel config file path.
@@ -621,6 +638,134 @@ impl FileChannelRegistry {
         Ok(page_name)
     }
 
+    // ------------------------------------------------------------------
+    // Feishu connect (multi-value credential)
+    // ------------------------------------------------------------------
+
+    /// Verify the Feishu credential pair LIVE (tenant token + bot
+    /// info) and only then persist it: `token` := the App Secret,
+    /// `bot_username` := the bot's app name, and the App ID /
+    /// Verification Token / Encrypt Key in `secrets` under
+    /// `app_id` / `verification_token` / `encrypt_key`. A rejected
+    /// credential is never saved. `None` webhook secrets preserve
+    /// whatever is already stored (a reconnect must not silently
+    /// drop them); `Some("")` clears the encrypt key.
+    pub(crate) async fn verify_and_persist_feishu(
+        &self,
+        app_id: &str,
+        app_secret: &str,
+        verification_token: Option<&str>,
+        encrypt_key: Option<&str>,
+    ) -> Result<ChannelConnectInfo, ChannelError> {
+        let app_id = app_id.trim();
+        if app_id.is_empty() {
+            return Err(ChannelError::bad_request("Feishu App ID is required"));
+        }
+        if app_secret.is_empty() {
+            return Err(ChannelError::bad_request(
+                "Feishu App Secret is required",
+            ));
+        }
+        // Live verification BEFORE persisting — a bad secret is
+        // never saved. Error messages never contain the secret.
+        let identity = feishu::verify_credentials(&self.feishu_api, app_id, app_secret)
+            .await
+            .map_err(ChannelError::upstream)?;
+        let username = if identity.app_name.is_empty() {
+            identity.open_id.clone()
+        } else {
+            identity.app_name.clone()
+        };
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| ChannelError::new(500, "failed to save channel config"))?;
+        // Raw load: a staged unified-login config (App ID secret,
+        // no token yet) must carry its binding/secrets over too.
+        let existing = load_stored_channel_raw_from(&self.base_dir, "feishu");
+        let mut secrets = existing
+            .as_ref()
+            .map(|s| s.secrets.clone())
+            .unwrap_or_default();
+        secrets.insert("app_id".to_string(), app_id.to_string());
+        if let Some(vt) = verification_token {
+            let vt = vt.trim();
+            if !vt.is_empty() {
+                secrets.insert("verification_token".to_string(), vt.to_string());
+            }
+        }
+        match encrypt_key {
+            Some(ek) if !ek.trim().is_empty() => {
+                secrets.insert("encrypt_key".to_string(), ek.trim().to_string());
+            }
+            Some(_) => {
+                secrets.remove("encrypt_key");
+            }
+            None => {}
+        }
+        self.save_channel(
+            "feishu",
+            &StoredChannel {
+                token: app_secret.to_string(),
+                bot_username: Some(username.clone()),
+                connected_at: now_iso(),
+                bot_id: existing.as_ref().and_then(|s| s.bot_id.clone()),
+                auto_reply: existing.as_ref().map(|s| s.auto_reply).unwrap_or(false),
+                poll_channel_ids: existing
+                    .as_ref()
+                    .map(|s| s.poll_channel_ids.clone())
+                    .unwrap_or_default(),
+                account_id: existing.as_ref().and_then(|s| s.account_id.clone()),
+                secrets,
+                risk_acknowledged: existing
+                    .as_ref()
+                    .map(|s| s.risk_acknowledged)
+                    .unwrap_or(false),
+                risk_acknowledged_at: existing
+                    .as_ref()
+                    .and_then(|s| s.risk_acknowledged_at.clone()),
+            },
+        )
+        .map_err(|e| ChannelError::new(500, e))?;
+        Ok(ChannelConnectInfo {
+            message: format!("Đã kết nối Feishu bot \"{username}\""),
+            bot_username: Some(username),
+        })
+    }
+
+    /// Stage a Feishu App ID into the stored config's secrets
+    /// WITHOUT connecting (unified-login partial state — the
+    /// renderer submits one field at a time). The staged config
+    /// carries no token, so `info` keeps reporting `not-configured`
+    /// and nothing can send until the App Secret step verifies the
+    /// pair via [`Self::verify_and_persist_feishu`]. A config file
+    /// we cannot parse is refused, never overwritten.
+    pub(crate) fn stage_feishu_app_id(&self, app_id: &str) -> Result<(), ChannelError> {
+        let app_id = app_id.trim();
+        if app_id.is_empty() {
+            return Err(ChannelError::bad_request("Feishu App ID is required"));
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| ChannelError::new(500, "failed to save channel config"))?;
+        if load_stored_channel_raw_from(&self.base_dir, "feishu").is_none()
+            && self.channel_path("feishu").map(|p| p.exists()).unwrap_or(false)
+        {
+            return Err(ChannelError::new(
+                500,
+                "channel config is not valid JSON — refusing to overwrite it",
+            ));
+        }
+        let mut stored =
+            load_stored_channel_raw_from(&self.base_dir, "feishu").unwrap_or_default();
+        stored
+            .secrets
+            .insert("app_id".to_string(), app_id.to_string());
+        self.save_channel("feishu", &stored)
+            .map_err(|e| ChannelError::new(500, e))
+    }
+
     /// Drain (take + clear) the webhook queue for one channel.
     /// Inherent method so both the trait impl and tests can use it.
     pub(crate) fn drain_webhook_queue(&self, id: &str) -> Vec<InboundMessage> {
@@ -674,6 +819,7 @@ impl ChannelRegistry for FileChannelRegistry {
                     }
                     "line" => "Chưa cấu hình — dán LINE Channel access token để kết nối".to_string(),
                     "zalo" => "Chưa cấu hình — dán Zalo OA access token để kết nối".to_string(),
+                    "feishu" => "Chưa cấu hình — nhập <app_id>:<app_secret> của Feishu app để kết nối (webhook cần thêm Verification Token qua luồng đăng nhập thống nhất)".to_string(),
                     _ => "Chưa cấu hình".to_string(),
                 }),
             },
@@ -708,6 +854,28 @@ impl ChannelRegistry for FileChannelRegistry {
             }
             if token.is_empty() {
                 return Err(ChannelError::bad_request("token is required"));
+            }
+            // Feishu takes a credential PAIR, not a single token:
+            // the legacy single-token grammar is the composite
+            // `<app_id>:<app_secret>` (split on the FIRST ':'), and
+            // the pair goes through the same verify-then-persist as
+            // `connect_feishu`, with no webhook secrets (the
+            // Verification Token must be added via the unified login
+            // flow — the webhook is fail-closed without it).
+            if id.as_str() == "feishu" {
+                let (app_id, app_secret) = match token.split_once(':') {
+                    Some((a, s)) if !a.trim().is_empty() && !s.trim().is_empty() => {
+                        (a.trim(), s.trim())
+                    }
+                    _ => {
+                        return Err(ChannelError::bad_request(
+                            "Feishu credential format: <app_id>:<app_secret> — nhập App ID rồi dấu : rồi App Secret",
+                        ));
+                    }
+                };
+                return self
+                    .verify_and_persist_feishu(app_id, app_secret, None, None)
+                    .await;
             }
             // Live verification BEFORE persisting: a bad credential is
             // never saved. Error messages never contain the token.
@@ -872,7 +1040,7 @@ impl ChannelRegistry for FileChannelRegistry {
         let id = id.to_string();
         let chat_id = chat_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let message = message.map(|s| s.to_string());
-        let (telegram_api, discord_api, messenger_api, slack_api, whatsapp_api, line_api, zalo_api) = (
+        let (telegram_api, discord_api, messenger_api, slack_api, whatsapp_api, line_api, zalo_api, feishu_api) = (
             self.telegram_api.clone(),
             self.discord_api.clone(),
             self.messenger_api.clone(),
@@ -880,6 +1048,7 @@ impl ChannelRegistry for FileChannelRegistry {
             self.whatsapp_api.clone(),
             self.line_api.clone(),
             self.zalo_api.clone(),
+            self.feishu_api.clone(),
         );
         Box::pin(async move {
             if !KNOWN_CHANNELS.contains(&id.as_str()) {
@@ -955,6 +1124,34 @@ impl ChannelRegistry for FileChannelRegistry {
                                 "Đã gửi tin nhắn test tới Zalo user {chat} (message {msg_id})"
                             ))
                         }
+                        "feishu" => {
+                            // Send needs the credential PAIR: the
+                            // app_id secret + the token (= app_secret).
+                            let app_id = stored
+                                .secret("app_id")
+                                .filter(|s| !s.trim().is_empty())
+                                .ok_or_else(|| {
+                                    ChannelError::bad_request(
+                                        "Feishu App ID chưa được lưu — hãy connect lại",
+                                    )
+                                })?;
+                            let msg_id = feishu::send_text(
+                                &feishu_api,
+                                app_id,
+                                &stored.token,
+                                &chat,
+                                &text,
+                            )
+                            .await
+                            .map_err(ChannelError::upstream)?;
+                            if msg_id.is_empty() {
+                                Ok(format!("Đã gửi tin nhắn test tới Feishu chat {chat}"))
+                            } else {
+                                Ok(format!(
+                                    "Đã gửi tin nhắn test tới Feishu chat {chat} (message {msg_id})"
+                                ))
+                            }
+                        }
                         _ => unreachable!("is_supported guard above"),
                     }
                 }
@@ -1018,6 +1215,28 @@ impl ChannelRegistry for FileChannelRegistry {
                                 format!("\"{}\"", identity.name)
                             }
                         }
+                        "feishu" => {
+                            let app_id = stored
+                                .secret("app_id")
+                                .filter(|s| !s.trim().is_empty())
+                                .ok_or_else(|| {
+                                    ChannelError::bad_request(
+                                        "Feishu App ID chưa được lưu — hãy connect lại",
+                                    )
+                                })?;
+                            let identity = feishu::verify_credentials(
+                                &feishu_api,
+                                app_id,
+                                &stored.token,
+                            )
+                            .await
+                            .map_err(ChannelError::upstream)?;
+                            if identity.app_name.is_empty() {
+                                identity.open_id.clone()
+                            } else {
+                                format!("\"{}\"", identity.app_name)
+                            }
+                        }
                         _ => unreachable!("is_supported guard above"),
                     };
                     Ok(format!("Token hợp lệ — {name} {detail} đang hoạt động"))
@@ -1048,7 +1267,7 @@ impl ChannelRegistry for FileChannelRegistry {
             }
             // Webhook-based channels drain the in-memory ingress queue
             // (populated by POST /api/channels/{id}/webhook).
-            if matches!(id.as_str(), "messenger" | "whatsapp" | "line" | "zalo") {
+            if matches!(id.as_str(), "messenger" | "whatsapp" | "line" | "zalo" | "feishu") {
                 let _stored = self.stored_token(&id)?;
                 let mut msgs = self.drain_webhook_queue(&id);
                 if let Some(filter) = chat_id.as_deref() {
@@ -1587,6 +1806,43 @@ impl ChannelRegistry for FileChannelRegistry {
         }
     }
 
+    /// Read one named secret from the stored config (raw loader:
+    /// a staged, not-yet-connected Feishu config's `app_id` must be
+    /// readable before any token exists). The value is a credential
+    /// and is never logged or returned by any API.
+    fn channel_secret(&self, id: &str, key: &str) -> Option<String> {
+        load_stored_channel_raw_from(&self.base_dir, id)?
+            .secret(key)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+    }
+
+    fn connect_feishu(
+        &self,
+        app_id: &str,
+        app_secret: &str,
+        verification_token: Option<&str>,
+        encrypt_key: Option<&str>,
+    ) -> BoxFuture<'_, Result<ChannelConnectInfo, ChannelError>> {
+        let app_id = app_id.to_string();
+        let app_secret = app_secret.to_string();
+        let verification_token = verification_token.map(|s| s.to_string());
+        let encrypt_key = encrypt_key.map(|s| s.to_string());
+        Box::pin(async move {
+            self.verify_and_persist_feishu(
+                &app_id,
+                &app_secret,
+                verification_token.as_deref(),
+                encrypt_key.as_deref(),
+            )
+            .await
+        })
+    }
+
+    fn feishu_stage_app_id(&self, app_id: &str) -> Result<(), ChannelError> {
+        self.stage_feishu_app_id(app_id)
+    }
+
     /// API base override for a channel (used by bot tools).
     fn channel_api_base(&self, id: &str) -> String {
         match id {
@@ -1597,6 +1853,7 @@ impl ChannelRegistry for FileChannelRegistry {
             "whatsapp" => self.whatsapp_api.clone(),
             "line" => self.line_api.clone(),
             "zalo" => self.zalo_api.clone(),
+            "feishu" => self.feishu_api.clone(),
             _ => String::new(),
         }
     }

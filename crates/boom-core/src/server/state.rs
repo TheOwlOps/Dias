@@ -1357,6 +1357,41 @@ pub trait ChannelRegistry: Send + Sync {
             "channel secrets are not supported by this registry",
         ))
     }
+    /// Read one named secret from a channel's stored config (the
+    /// `secrets` map written by [`ChannelRegistry::set_channel_secret`]
+    /// and by multi-value connects). The value is a credential:
+    /// callers must never log or return it. Default: `None`.
+    fn channel_secret(&self, _id: &str, _key: &str) -> Option<String> {
+        None
+    }
+    /// Feishu connect (additive, Feishu-only): verify the
+    /// App ID + App Secret pair LIVE against the platform, then
+    /// persist — the App Secret as the stored token, the App ID and
+    /// the webhook Verification Token / Encrypt Key as named secrets.
+    /// A rejected credential is never saved. Default: unsupported.
+    fn connect_feishu(
+        &self,
+        _app_id: &str,
+        _app_secret: &str,
+        _verification_token: Option<&str>,
+        _encrypt_key: Option<&str>,
+    ) -> BoxFuture<'_, Result<ChannelConnectInfo, ChannelError>> {
+        Box::pin(async {
+            Err(ChannelError::bad_request(
+                "feishu connect is not supported by this registry",
+            ))
+        })
+    }
+    /// Stage a Feishu App ID as a stored secret WITHOUT connecting
+    /// (unified-login partial state: the renderer submits one field
+    /// at a time, so the App ID is stored first and the App Secret
+    /// step verifies the pair). Staging never marks the channel
+    /// connected. Default: unsupported.
+    fn feishu_stage_app_id(&self, _app_id: &str) -> Result<(), ChannelError> {
+        Err(ChannelError::bad_request(
+            "feishu app_id staging is not supported by this registry",
+        ))
+    }
     /// Raw stored token for a channel (for operation dispatch by bot
     /// tools). `Err` when the channel is not connected.
     fn channel_token(&self, id: &str) -> Result<String, ChannelError> {

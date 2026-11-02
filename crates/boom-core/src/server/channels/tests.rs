@@ -202,10 +202,11 @@ fn binding_write_validates_channel_and_pair() {
         .set_binding("nope", Some("bot_1"), true)
         .expect_err("unknown channel");
     assert_eq!(err.status, 404);
-    // Known but unsupported in this build → 400.
+    // Feishu is supported now, but it has no stored config in this
+    // test dir → 400 (connect first), same status as before.
     let err = reg
         .set_binding("feishu", Some("bot_1"), true)
-        .expect_err("unsupported channel");
+        .expect_err("unconnected channel");
     assert_eq!(err.status, 400);
     // auto_reply without a bot → 400 (the runner would ignore it).
     let err = reg
@@ -295,6 +296,7 @@ fn supported_channels_are_real() {
         "whatsapp",
         "line",
         "zalo",
+        "feishu",
     ] {
         let info = reg.info(id);
         assert!(info.supported, "id: {id}");
@@ -305,14 +307,10 @@ fn supported_channels_are_real() {
 
 #[test]
 fn remaining_channels_are_honest() {
+    // Feishu used to be the last stub in this list; it is a real
+    // channel now (see `supported_channels_are_real` and the feishu
+    // registry tests below), so only unknown ids remain here.
     let (_dir, reg) = test_registry("http://127.0.0.1:1");
-    for id in ["feishu"] {
-        let info = reg.info(id);
-        assert_eq!(info.status, "unsupported", "id: {id}");
-        assert!(!info.supported, "id: {id}");
-        let detail = info.detail.expect("detail");
-        assert!(detail.contains("chưa hỗ trợ trong bản này"), "detail: {detail}");
-    }
     let unknown = reg.info("tiktok");
     assert_eq!(unknown.status, "unsupported");
     assert_eq!(unknown.detail.as_deref(), Some("unknown channel"));
@@ -336,11 +334,18 @@ async fn connect_rejects_empty_token() {
 
 #[tokio::test]
 async fn connect_rejects_unsupported_channel() {
+    // No KNOWN channel is unsupported anymore (feishu was the last
+    // stub); the legacy feishu arm now rejects a malformed composite
+    // credential before any network call.
     let (_dir, reg) = test_registry("http://127.0.0.1:1");
-    // feishu remains unimplemented.
-    let err = reg.connect("feishu", GOOD_TOKEN).await.unwrap_err();
+    // (GOOD_TOKEN would be a *valid* composite — it contains a colon.)
+    let err = reg.connect("feishu", "no-colon-here").await.unwrap_err();
     assert_eq!(err.status, 400);
-    assert!(err.message.contains("chưa hỗ trợ"), "msg: {}", err.message);
+    assert!(
+        err.message.contains("<app_id>:<app_secret>"),
+        "msg: {}",
+        err.message
+    );
 }
 
 #[tokio::test]
@@ -462,7 +467,8 @@ async fn disconnect_removes_token_and_is_idempotent() {
     reg.disconnect("telegram").expect("idempotent disconnect");
     // Disconnecting an unconnected but supported channel still succeeds.
     reg.disconnect("slack").expect("idempotent disconnect");
-    assert!(reg.disconnect("feishu").is_err());
+    // Feishu is a real channel now: disconnect is idempotent too.
+    reg.disconnect("feishu").expect("idempotent disconnect");
 }
 
 #[tokio::test]
@@ -1230,4 +1236,137 @@ fn registry_risk_ack_preserves_existing_config_fields() {
     assert_eq!(value["auto_reply"], true);
     assert_eq!(value["risk_acknowledged"], true);
     assert!(reg.risk_ack("telegram").acknowledged);
+}
+
+// -- feishu registry flow ------------------------------------------------
+
+/// One canned body satisfying both calls of a Feishu verify/send
+/// sequence (tenant token + bot info + send data in one payload).
+const FEISHU_COMBINED_BODY: &str = r#"{"code":0,"msg":"success","tenant_access_token":"t-mock-token","expire":7200,"bot":{"app_name":"Boomi","open_id":"ou_bot123"},"data":{"message_id":"om_sent1"}}"#;
+
+fn feishu_registry(base: &str) -> (tempfile::TempDir, FileChannelRegistry) {
+    let (dir, reg) = test_registry_all(base);
+    (dir, reg.with_feishu_api(base.to_string()))
+}
+
+#[tokio::test]
+async fn feishu_connect_feishu_verifies_then_persists_pair_and_secrets() {
+    // verify = tenant token + bot info → two requests.
+    let (base, _handle) = mock::mock_server_n(200, FEISHU_COMBINED_BODY, 2).await;
+    let (dir, reg) = feishu_registry(&base);
+    let info = reg
+        .connect_feishu(
+            "cli_test_app",
+            "app-secret-1",
+            Some("verify-token-1"),
+            Some("encrypt-key-1"),
+        )
+        .await
+        .expect("connect_feishu");
+    assert_eq!(info.bot_username.as_deref(), Some("Boomi"));
+    let status = reg.info("feishu");
+    assert_eq!(status.status, "connected");
+    assert_eq!(status.detail.as_deref(), Some("@Boomi"));
+    // Stored shape: token := app_secret; the rest lives in secrets.
+    let stored = read_channel_json(&dir, "feishu");
+    assert_eq!(stored["token"], "app-secret-1");
+    assert_eq!(stored["bot_username"], "Boomi");
+    assert_eq!(stored["secrets"]["app_id"], "cli_test_app");
+    assert_eq!(stored["secrets"]["verification_token"], "verify-token-1");
+    assert_eq!(stored["secrets"]["encrypt_key"], "encrypt-key-1");
+    // The webhook secret accessors read the same values back.
+    assert_eq!(
+        reg.channel_secret("feishu", "app_id").as_deref(),
+        Some("cli_test_app")
+    );
+    assert_eq!(
+        reg.channel_secret("feishu", "verification_token").as_deref(),
+        Some("verify-token-1")
+    );
+    assert_eq!(
+        reg.channel_secret("feishu", "encrypt_key").as_deref(),
+        Some("encrypt-key-1")
+    );
+    // Neither credential ever appears in the connect result.
+    assert!(!info.message.contains("app-secret-1"));
+}
+
+#[tokio::test]
+async fn feishu_connect_rejected_credentials_are_never_saved() {
+    let (base, _handle) = mock::mock_server(
+        200,
+        r#"{"code":10003,"msg":"invalid param"}"#,
+    )
+    .await;
+    let (dir, reg) = feishu_registry(&base);
+    let err = reg
+        .connect_feishu("cli_test_app", "bad-secret", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 502, "msg: {}", err.message);
+    assert!(!err.message.contains("bad-secret"), "msg: {}", err.message);
+    assert_eq!(reg.info("feishu").status, "not-configured");
+    assert!(
+        !dir.path().join("channels").join("feishu.json").exists(),
+        "rejected credential must not be saved"
+    );
+}
+
+#[tokio::test]
+async fn feishu_legacy_composite_connect_splits_on_first_colon() {
+    let (base, _handle) = mock::mock_server_n(200, FEISHU_COMBINED_BODY, 2).await;
+    let (dir, reg) = feishu_registry(&base);
+    // The app_secret itself contains a colon: split on the FIRST one.
+    let info = reg
+        .connect("feishu", "cli_test_app:sec:ret")
+        .await
+        .expect("composite connect");
+    assert_eq!(info.bot_username.as_deref(), Some("Boomi"));
+    let stored = read_channel_json(&dir, "feishu");
+    assert_eq!(stored["token"], "sec:ret");
+    assert_eq!(stored["secrets"]["app_id"], "cli_test_app");
+    // The legacy path stores no webhook secrets.
+    assert!(stored["secrets"].get("verification_token").is_none());
+}
+
+#[tokio::test]
+async fn feishu_poll_drains_webhook_queue() {
+    let (base, _handle) = mock::mock_server_n(200, FEISHU_COMBINED_BODY, 2).await;
+    let (_dir, reg) = feishu_registry(&base);
+    reg.connect_feishu("cli_test_app", "app-secret-1", Some("vt"), None)
+        .await
+        .expect("connect");
+    let msgs = reg.poll_updates("feishu", None, None).await.expect("poll");
+    assert!(msgs.is_empty());
+    reg.push_webhook_messages(
+        "feishu",
+        vec![InboundMessage {
+            id: "om_1".to_string(),
+            chat_id: "oc_chat1".to_string(),
+            sender: Some("ou_user1".to_string()),
+            text: "hello".to_string(),
+            ts: None,
+            language_code: None,
+            image_file_id: None,
+            images: Vec::new(),
+        }],
+    );
+    let msgs = reg.poll_updates("feishu", None, None).await.expect("poll");
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].text, "hello");
+    let msgs = reg.poll_updates("feishu", None, None).await.expect("poll");
+    assert!(msgs.is_empty(), "queue must be drained");
+}
+
+#[tokio::test]
+async fn feishu_stage_app_id_is_partial_state_not_a_connection() {
+    let (_dir, reg) = feishu_registry("http://127.0.0.1:1");
+    reg.feishu_stage_app_id("cli_staged").expect("stage");
+    // Staged but NOT connected: no token exists yet.
+    assert_eq!(reg.info("feishu").status, "not-configured");
+    assert_eq!(
+        reg.channel_secret("feishu", "app_id").as_deref(),
+        Some("cli_staged")
+    );
+    assert!(reg.channel_token("feishu").is_err());
 }
