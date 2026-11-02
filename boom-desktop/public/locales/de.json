@@ -170,7 +170,8 @@
     "search": "Suchen",
     "creating": "Wird erstellt …",
     "save": "Speichern",
-    "create": "Erstellen"
+    "create": "Erstellen",
+    "manage": "Verwalten"
   },
   "notifications": {
     "desc": "Wie Boom Sie benachrichtigt, wenn Arbeit erledigt ist. In diesem Browser gespeichert.",

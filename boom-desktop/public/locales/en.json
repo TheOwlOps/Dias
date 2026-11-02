@@ -170,7 +170,8 @@
     "search": "Search",
     "creating": "Creating…",
     "save": "Save",
-    "create": "Create"
+    "create": "Create",
+    "manage": "Manage"
   },
   "notifications": {
     "desc": "How Boom alerts you when work finishes. Saved in this browser.",

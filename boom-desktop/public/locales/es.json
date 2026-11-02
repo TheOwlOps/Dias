@@ -170,7 +170,8 @@
     "search": "Buscar",
     "creating": "Creando…",
     "save": "Guardar",
-    "create": "Crear"
+    "create": "Crear",
+    "manage": "Gestionar"
   },
   "notifications": {
     "desc": "Cómo te avisa Boom cuando termina un trabajo. Se guarda en este navegador.",

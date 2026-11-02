@@ -170,7 +170,8 @@
     "search": "搜索",
     "creating": "创建中…",
     "save": "保存",
-    "create": "创建"
+    "create": "创建",
+    "manage": "管理"
   },
   "notifications": {
     "desc": "任务完成时 Boom 如何提醒您。保存在此浏览器中。",

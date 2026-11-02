@@ -170,7 +170,8 @@
     "search": "検索",
     "creating": "作成中…",
     "save": "保存",
-    "create": "作成"
+    "create": "作成",
+    "manage": "管理"
   },
   "notifications": {
     "desc": "作業完了時に Boom がどのように通知するか。このブラウザに保存されます。",

@@ -170,7 +170,8 @@
     "search": "검색",
     "creating": "생성 중…",
     "save": "저장",
-    "create": "만들기"
+    "create": "만들기",
+    "manage": "관리"
   },
   "notifications": {
     "desc": "작업이 끝났을 때 Boom이 알리는 방식입니다. 이 브라우저에 저장됩니다.",
