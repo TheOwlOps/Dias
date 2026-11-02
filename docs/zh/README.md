@@ -28,7 +28,7 @@
 
 - **机器人与群聊** — 创建拥有各自名字、角色和技能的机器人。把它们拉进群聊，让它们互相发消息、交接任务，而不是由你来回转达。
 - **每个机器人一台电脑** — 每个机器人都有一台自己的虚拟电脑：一个独立的浏览器，登录状态在任务之间持久保存。你可以实时观看它工作、放大查看它的操作，并在它需要你时接管——登录墙、二次验证、验证码。
-- **你的渠道** — Telegram、Discord、Slack、WhatsApp（云端版与个人版）、Zalo（OA 与个人版）、Facebook 与 Messenger、LINE 以及电子邮件，全部通过统一的登录流程连接。
+- **你的渠道** — Telegram、Discord、Slack、WhatsApp（云端版与个人版）、Zalo（OA 与个人版）、Facebook 与 Messenger、LINE、Feishu 以及电子邮件，全部通过统一的登录流程连接。
 - **你的模型** — 使用 API Key，或一键 OAuth 登录：OpenAI / ChatGPT、Anthropic / Claude、Google / Gemini 与 Antigravity、xAI、DeepSeek、Ollama，或任意兼容 OpenAI 的端点。
 - **MCP Marketplace** — 一键安装内置目录中的 MCP 服务器，或导入从其他应用粘贴来的配置；每次安装在运行前都会经过审核确认。
 - **例行任务（Routines）** — 设定周期性任务，机器人会准时执行，并直接在聊天里汇报结果。

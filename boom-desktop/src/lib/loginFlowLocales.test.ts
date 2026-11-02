@@ -36,7 +36,7 @@ describe("loginFlow locale parity", () => {
 
   it("has the same loginFlow leaf keys in all 8 locales", () => {
     const en = trees.get("en")!;
-    expect(en.size).toBe(50);
+    expect(en.size).toBe(66);
     for (const loc of LOCALES) {
       const keys = [...trees.get(loc)!.keys()].sort();
       expect(keys, `${loc} loginFlow keys`).toEqual([...en.keys()].sort());
@@ -70,6 +70,14 @@ describe("loginFlow locale parity", () => {
       "loginFlow.instructions.discord.messageContentIntent.s1",
       "loginFlow.instructions.discord.messageContentIntent.s3",
       "loginFlow.instructions.discord.link1",
+      "loginFlow.feishuTitle",
+      "loginFlow.field.appIdLabel",
+      "loginFlow.field.appSecretLabel",
+      "loginFlow.field.verificationTokenLabel",
+      "loginFlow.field.encryptKeyLabel",
+      "loginFlow.instructions.feishu.createApp.s1",
+      "loginFlow.instructions.feishu.createApp.s6",
+      "loginFlow.instructions.feishu.createApp.link1",
       "loginFlow.cookiesHint",
       "loginFlow.cookiesUnavailable",
       "loginFlow.ui.openUnified",

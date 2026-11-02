@@ -13,7 +13,7 @@ stored, and tokens live in `$BOOM_HOME/channels/<id>.json` (mode `0600`).
 | WhatsApp | `GET /{phone-number-id}` | `POST /{pn-id}/messages` | **webhook** ✅ |
 | LINE | `GET /v2/bot/profile` | `POST /v2/bot/message/push` | **webhook** ✅ |
 | Zalo | `GET /v2.0/oa/getoa` | `POST /v3.0/oa/message/cs` | **webhook** ✅ |
-| Feishu | — | — | honest `unsupported` |
+| Feishu | `GET /open-apis/bot/v3/info` (tenant token) | `POST /open-apis/im/v1/messages` | **webhook** ✅ |
 
 ## API
 
@@ -22,6 +22,8 @@ stored, and tokens live in `$BOOM_HOME/channels/<id>.json` (mode `0600`).
 - `POST /api/channels/{id}/connect` — body `{"token": "..."}`. The token
   is verified live first; a rejected credential is never saved.
   - WhatsApp credential format: `<access_token>:<phone_number_id>`.
+  - Feishu credential format: `<app_id>:<app_secret>` (the unified login
+    flow also stores the webhook Verification Token / Encrypt Key).
 - `POST /api/channels/{id}/disconnect` — idempotent.
 - `POST /api/channels/{id}/test` — body `{"chat_id": "...", "message":
   "..."}`. With `chat_id` sends a real message; without it re-verifies.
@@ -31,7 +33,7 @@ stored, and tokens live in `$BOOM_HOME/channels/<id>.json` (mode `0600`).
     repeatedly and advance the cursor to avoid reprocessing.
   - Discord: `chat_id` is the **channel id** (required); `after` = last
     seen message id (exclusive).
-  - Messenger / WhatsApp / LINE / Zalo: drains the **webhook queue**
+  - Messenger / WhatsApp / LINE / Zalo / Feishu: drains the **webhook queue**
     (messages pushed by `POST /api/channels/{id}/webhook`).
   - Slack: returns `501` — no polling API (use Socket Mode or Events API).
 - `POST /api/channels/{id}/ops/{operation}` — extended channel operations
@@ -85,7 +87,7 @@ can use them when the channel is connected.
 | `list_channels` | `{}` | `slack_list_channels` |
 | `get_user_info` | `{user_id}` | `slack_get_user_info` |
 
-## Webhook ingress (Messenger / WhatsApp / LINE / Zalo)
+## Webhook ingress (Messenger / WhatsApp / LINE / Zalo / Feishu)
 
 Platforms without a polling API deliver inbound messages to a webhook URL
 you register on their developer console. Boom exposes one endpoint per
@@ -136,6 +138,31 @@ Same Meta webhook scheme as Messenger:
    `https://<your-host>/api/channels/zalo/webhook`.
 4. `POST /api/channels/zalo/webhook` receives `user_send_text` events →
    parsed via `zalo::parse_webhook`.
+
+### Feishu
+1. Create a **self-built app** at <https://open.feishu.cn> → enable the
+   **Bot** capability → grant the scopes `im:message` and
+   `im:message:send_as_bot`.
+2. Connect in Boom with the credential `<app_id>:<app_secret>` (or use
+   the unified login flow, which asks for each value in turn); Boom
+   verifies the pair live (`tenant_access_token` + `bot/v3/info`)
+   before saving. For Lark (international) the same API is hosted at
+   `https://open.larksuite.com`.
+3. In the app's **Event Subscription**, choose HTTP mode, set the
+   Request URL to `https://<your-host>/api/channels/feishu/webhook`
+   and subscribe to `im.message.receive_v1`. A public HTTPS endpoint
+   is required because Boom binds localhost — the same constraint as
+   the other webhook channels. Copy the **Verification Token** (and
+   the **Encrypt Key** if you enable encryption) into Boom via the
+   unified login flow, then publish the app version.
+4. `POST /api/channels/feishu/webhook` is **fail-closed** (unlike the
+   legacy webhook routes above): every payload must carry the stored
+   Verification Token, encrypted payloads must verify
+   (`x-lark-signature`) and decrypt (AES-256-CBC), and anything else
+   is rejected with nothing queued. URL-verification challenges are
+   answered after the token check. Valid text events are parsed via
+   `feishu::parse_webhook` (text only, human senders only) and queued
+   for `GET /api/channels/feishu/updates`.
 
 ### Slack ingress
 Slack has no simple polling API. Two options:

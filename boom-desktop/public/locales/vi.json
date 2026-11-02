@@ -956,6 +956,7 @@
     "tokenTitle": "Đăng nhập bằng token bot",
     "externalTitle": "Đăng nhập trong trình duyệt",
     "cookiesTitle": "Nhập cookie trình duyệt",
+    "feishuTitle": "Đăng nhập bằng app Feishu",
     "field": {
       "tokenLabel": "Token bot",
       "tokenHelp": "Dán token bot. Token chỉ được gửi tới backend Boom local và lưu tại đó.",
@@ -964,7 +965,15 @@
       "appTokenLabel": "Token cấp app (xapp-…)",
       "appTokenHelp": "Slack app-level token cho Socket Mode, bắt đầu bằng xapp-. Token phải có scope connections:write.",
       "phoneLabel": "Số điện thoại",
-      "phoneHelp": "Số WhatsApp cần liên kết, theo định dạng quốc tế (ví dụ +84…). Boom sẽ hiện mã ghép đôi để nhập trên điện thoại."
+      "phoneHelp": "Số WhatsApp cần liên kết, theo định dạng quốc tế (ví dụ +84…). Boom sẽ hiện mã ghép đôi để nhập trên điện thoại.",
+      "appIdLabel": "App ID",
+      "appIdHelp": "App ID của app Feishu tự tạo (bắt đầu bằng cli_). Xem tại Credentials & Basic Info trong console của app.",
+      "appSecretLabel": "App Secret",
+      "appSecretHelp": "App Secret của cùng app Feishu đó. Boom kiểm chứng cặp App ID + App Secret trực tiếp trước khi lưu.",
+      "verificationTokenLabel": "Verification Token",
+      "verificationTokenHelp": "Verification Token trong mục Event Subscription của console Feishu. Boom kiểm tra token này ở mọi webhook request — thiếu nó webhook sẽ đóng.",
+      "encryptKeyLabel": "Encrypt Key (tuỳ chọn)",
+      "encryptKeyHelp": "Chỉ khi bạn đã bật mã hoá trong Event Subscription. Để trống để bỏ qua — khi đó Feishu gửi sự kiện webhook không mã hoá."
     },
     "instructions": {
       "slack": {
@@ -986,6 +995,17 @@
           "link1": "Mở Discord Developer Portal"
         },
         "link1": "Mở Discord Developer Portal"
+      },
+      "feishu": {
+        "createApp": {
+          "s1": "Tạo một app tự xây dựng tại open.feishu.cn (Developer Console → Create custom app) và ghi lại App ID cùng App Secret.",
+          "s2": "Trong console của app, bật tính năng Bot (Add features → Bot) để app có thể gửi và nhận tin nhắn như bot.",
+          "s3": "Cấp hai scope im:message và im:message:send_as_bot (Permissions & Scopes).",
+          "s4": "Tại Event Subscription, chọn chế độ HTTP và đặt Request URL là https://<host-public-của-bạn>/api/channels/feishu/webhook — Boom chỉ bind localhost nên URL phải là một địa chỉ HTTPS công khai tới được Boom này (ví dụ qua tunnel hoặc reverse proxy).",
+          "s5": "Đăng ký sự kiện im.message.receive_v1 (Receive messages) và sao chép Verification Token — cộng Encrypt Key nếu bật mã hoá.",
+          "s6": "Xuất bản phiên bản app (Version Management & Release) để bot hoạt động, rồi nhập App ID và App Secret ở các bước tiếp theo.",
+          "link1": "Mở Feishu Developer Console"
+        }
       }
     },
     "cookiesHint": "Dán JSON cookie từ phiên trình duyệt đã đăng nhập vào đây, hoặc chọn file cookie đã xuất. Boom kiểm tra các cookie bắt buộc có mặt và chuyển phiên cho bridge.",

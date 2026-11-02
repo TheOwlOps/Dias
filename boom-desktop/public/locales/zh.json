@@ -956,6 +956,7 @@
     "tokenTitle": "使用机器人令牌登录",
     "externalTitle": "在浏览器中登录",
     "cookiesTitle": "导入浏览器 Cookie",
+    "feishuTitle": "使用飞书应用登录",
     "field": {
       "tokenLabel": "机器人令牌",
       "tokenHelp": "粘贴机器人令牌。令牌仅发送到本地 Boom 后端并保存在那里。",
@@ -964,7 +965,15 @@
       "appTokenLabel": "应用级令牌（xapp-…）",
       "appTokenHelp": "以 xapp- 开头的 Socket Mode 用 Slack 应用级令牌。必须具有 connections:write 权限范围。",
       "phoneLabel": "电话号码",
-      "phoneHelp": "要关联的 WhatsApp 号码，使用国际格式（例如 +86…）。Boom 会显示配对码，请在手机上输入。"
+      "phoneHelp": "要关联的 WhatsApp 号码，使用国际格式（例如 +86…）。Boom 会显示配对码，请在手机上输入。",
+      "appIdLabel": "App ID",
+      "appIdHelp": "您的飞书自建应用的 App ID（以 cli_ 开头）。可在应用控制台的 Credentials & Basic Info 中找到。",
+      "appSecretLabel": "App Secret",
+      "appSecretHelp": "同一飞书应用的 App Secret。Boom 会在保存前实时验证 App ID + App Secret 组合。",
+      "verificationTokenLabel": "Verification Token",
+      "verificationTokenHelp": "飞书应用控制台 Event Subscription 中的 Verification Token。Boom 会在每次 Webhook 请求时校验它——没有它，Webhook 将保持关闭。",
+      "encryptKeyLabel": "Encrypt Key（可选）",
+      "encryptKeyHelp": "仅当您在 Event Subscription 中启用了加密时才需要。留空即可跳过——飞书将以未加密方式发送 Webhook 事件。"
     },
     "instructions": {
       "slack": {
@@ -986,6 +995,17 @@
           "link1": "打开 Discord Developer Portal"
         },
         "link1": "打开 Discord Developer Portal"
+      },
+      "feishu": {
+        "createApp": {
+          "s1": "在 open.feishu.cn 创建一个自建应用（Developer Console → Create custom app），并记下它的 App ID 和 App Secret。",
+          "s2": "在应用控制台中启用 Bot 功能（Add features → Bot），使应用可以作为机器人发送和接收消息。",
+          "s3": "授予权限范围 im:message 和 im:message:send_as_bot（Permissions & Scopes）。",
+          "s4": "在 Event Subscription 中选择 HTTP 模式，并将 Request URL 设置为 https://<你的公网主机>/api/channels/feishu/webhook —— Boom 仅绑定 localhost，因此该 URL 必须是能到达此 Boom 的公网 HTTPS 地址（例如通过隧道或反向代理）。",
+          "s5": "订阅事件 im.message.receive_v1（Receive messages），并复制 Verification Token——如果启用加密，还需复制 Encrypt Key。",
+          "s6": "发布应用版本（Version Management & Release）使机器人生效，然后在后续步骤中输入 App ID 和 App Secret。",
+          "link1": "打开飞书开发者控制台"
+        }
       }
     },
     "cookiesHint": "将已登录浏览器会话的 Cookie JSON 粘贴到这里，或选择导出的 Cookie 文件。Boom 会检查必需的 Cookie 是否存在，并将把会话交给桥接程序。",

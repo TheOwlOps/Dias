@@ -956,6 +956,7 @@
     "tokenTitle": "ボットトークンでログイン",
     "externalTitle": "ブラウザでログイン",
     "cookiesTitle": "ブラウザのCookieをインポート",
+    "feishuTitle": "Feishuアプリでサインイン",
     "field": {
       "tokenLabel": "ボットトークン",
       "tokenHelp": "ボットトークンを貼り付けてください。トークンはローカルのBoomバックエンドにのみ送信され、そこに保存されます。",
@@ -964,7 +965,15 @@
       "appTokenLabel": "アプリレベルトークン（xapp-…）",
       "appTokenHelp": "xapp- で始まる、Socket Mode用のSlackアプリレベルトークンです。connections:writeスコープが必要です。",
       "phoneLabel": "電話番号",
-      "phoneHelp": "リンクするWhatsApp番号を国際形式（例：+81…）で入力します。Boomがペアリングコードを表示するので、電話で入力してください。"
+      "phoneHelp": "リンクするWhatsApp番号を国際形式（例：+81…）で入力します。Boomがペアリングコードを表示するので、電話で入力してください。",
+      "appIdLabel": "App ID",
+      "appIdHelp": "自作FeishuアプリのApp ID（cli_で始まります）。アプリコンソールのCredentials & Basic Infoで確認できます。",
+      "appSecretLabel": "App Secret",
+      "appSecretHelp": "同じFeishuアプリのApp Secretです。Boomは保存前にApp ID + App Secretのペアをライブ検証します。",
+      "verificationTokenLabel": "Verification Token",
+      "verificationTokenHelp": "FeishuアプリコンソールのEvent SubscriptionにあるVerification Tokenです。BoomはすべてのWebhookリクエストでこれを確認します — これがないとWebhookは閉じたままになります。",
+      "encryptKeyLabel": "Encrypt Key（任意）",
+      "encryptKeyHelp": "Event Subscriptionで暗号化を有効にした場合のみ。空欄のままにするとスキップされ、FeishuはWebhookイベントを暗号化せずに送信します。"
     },
     "instructions": {
       "slack": {
@@ -986,6 +995,17 @@
           "link1": "Discord Developer Portalを開く"
         },
         "link1": "Discord Developer Portalを開く"
+      },
+      "feishu": {
+        "createApp": {
+          "s1": "open.feishu.cnで自作アプリを作成し（Developer Console → Create custom app）、App IDとApp Secretを控えます。",
+          "s2": "アプリコンソールでBot機能を有効にします（Add features → Bot）。これでアプリがボットとしてメッセージを送受信できます。",
+          "s3": "権限スコープ im:message と im:message:send_as_bot を付与します（Permissions & Scopes）。",
+          "s4": "Event SubscriptionでHTTPモードを選び、Request URLを https://<あなたの公開ホスト>/api/channels/feishu/webhook に設定します — Boomはlocalhostにのみバインドするため、URLはこのBoomに到達できる公開HTTPSアドレスでなければなりません（トンネルやリバースプロキシ経由など）。",
+          "s5": "イベント im.message.receive_v1（Receive messages）を購読し、Verification Tokenをコピーします — 暗号化を有効にする場合はEncrypt Keyもコピーします。",
+          "s6": "アプリのバージョンを公開し（Version Management & Release）ボットを有効にしてから、次のステップでApp IDとApp Secretを入力します。",
+          "link1": "Feishu Developer Consoleを開く"
+        }
       }
     },
     "cookiesHint": "ログイン済みのブラウザセッションのCookie JSONをここに貼り付けるか、エクスポートしたCookieファイルを選択してください。Boomが必要なCookieの有無を確認し、セッションをブリッジに渡します。",

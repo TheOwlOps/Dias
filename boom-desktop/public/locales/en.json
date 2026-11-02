@@ -956,6 +956,7 @@
     "tokenTitle": "Sign in with bot token",
     "externalTitle": "Sign in in your browser",
     "cookiesTitle": "Import browser cookies",
+    "feishuTitle": "Sign in with a Feishu app",
     "field": {
       "tokenLabel": "Bot token",
       "tokenHelp": "Paste the bot token. It is sent only to the local Boom backend and stored there.",
@@ -964,7 +965,15 @@
       "appTokenLabel": "App-level token (xapp-…)",
       "appTokenHelp": "The Slack app-level token for Socket Mode, starting with xapp-. It must have the connections:write scope.",
       "phoneLabel": "Phone number",
-      "phoneHelp": "The WhatsApp number to link, in international format (for example +84…). Boom shows a pairing code to enter on the phone."
+      "phoneHelp": "The WhatsApp number to link, in international format (for example +84…). Boom shows a pairing code to enter on the phone.",
+      "appIdLabel": "App ID",
+      "appIdHelp": "The App ID of your Feishu self-built app (starts with cli_). Find it under Credentials & Basic Info in the app console.",
+      "appSecretLabel": "App Secret",
+      "appSecretHelp": "The App Secret of the same Feishu app. Boom verifies the App ID + App Secret pair live before saving it.",
+      "verificationTokenLabel": "Verification Token",
+      "verificationTokenHelp": "The Verification Token from Event Subscription in the Feishu app console. Boom checks it on every webhook request — without it the webhook stays closed.",
+      "encryptKeyLabel": "Encrypt Key (optional)",
+      "encryptKeyHelp": "Only if you enabled encryption in Event Subscription. Leave empty to skip — Feishu then sends webhook events unencrypted."
     },
     "instructions": {
       "slack": {
@@ -986,6 +995,17 @@
           "link1": "Open Discord Developer Portal"
         },
         "link1": "Open Discord Developer Portal"
+      },
+      "feishu": {
+        "createApp": {
+          "s1": "Create a self-built app at open.feishu.cn (Developer Console → Create custom app) and note its App ID and App Secret.",
+          "s2": "In the app console, enable the Bot capability (Add features → Bot) so the app can send and receive messages as a bot.",
+          "s3": "Grant the permission scopes im:message and im:message:send_as_bot (Permissions & Scopes).",
+          "s4": "Under Event Subscription, choose HTTP mode and set the Request URL to https://<your-public-host>/api/channels/feishu/webhook — Boom binds localhost, so the URL must be a public HTTPS address that reaches this Boom (for example via a tunnel or reverse proxy).",
+          "s5": "Subscribe to the event im.message.receive_v1 (Receive messages) and copy the Verification Token — plus the Encrypt Key if you enable encryption.",
+          "s6": "Publish the app version (Version Management & Release) so the bot becomes active, then enter the App ID and App Secret in the next steps.",
+          "link1": "Open Feishu Developer Console"
+        }
       }
     },
     "cookiesHint": "Paste the cookies JSON from your signed-in browser session here, or choose the exported cookie file. Boom checks that the required cookies are present and hands the session to the bridge.",

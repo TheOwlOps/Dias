@@ -28,7 +28,7 @@
 
 - **Bot & chat nhóm** — Tạo bot với tên, vai trò và kỹ năng riêng. Cho chúng vào nhóm chat để tự nhắn tin, bàn giao việc cho nhau, thay vì bạn phải làm người chuyển tiếp.
 - **Mỗi bot một máy tính** — Mỗi bot có một máy tính ảo riêng: một trình duyệt riêng với các phiên đăng nhập được lưu bền từ việc này sang việc khác. Bạn xem bot làm việc trực tiếp, phóng to để nhìn rõ thao tác, và cầm lái bất cứ khi nào bot cần bạn — tường đăng nhập, 2FA, CAPTCHA.
-- **Các kênh của bạn** — Telegram, Discord, Slack, WhatsApp (Cloud & cá nhân), Zalo (OA & cá nhân), Facebook & Messenger, LINE và email, tất cả kết nối qua một luồng đăng nhập thống nhất.
+- **Các kênh của bạn** — Telegram, Discord, Slack, WhatsApp (Cloud & cá nhân), Zalo (OA & cá nhân), Facebook & Messenger, LINE, Feishu và email, tất cả kết nối qua một luồng đăng nhập thống nhất.
 - **Model của bạn** — Dùng API key hoặc đăng nhập OAuth một chạm: OpenAI / ChatGPT, Anthropic / Claude, Google / Gemini & Antigravity, xAI, DeepSeek, Ollama, hoặc bất kỳ endpoint tương thích OpenAI nào.
 - **MCP Marketplace** — Cài MCP server từ catalog có sẵn bằng một cú bấm, hoặc nhập cấu hình dán từ ứng dụng khác; mọi lượt cài đều được xem xét trước khi chạy.
 - **Lịch trình (Routines)** — Hẹn việc định kỳ, bot tự chạy đúng giờ và báo lại ngay trong chat.

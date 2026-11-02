@@ -28,7 +28,7 @@
 
 - **Bots & group chats** — Create bots with their own names, roles, and skills. Put them in group chats where they message each other and hand work off, instead of you relaying everything.
 - **A computer for every bot** — Each bot gets its own virtual computer: a private browser whose sign-ins persist from task to task. Watch it work live, zoom in on what it's doing, and take control when it needs you — a login wall, 2FA, a CAPTCHA.
-- **Your channels** — Telegram, Discord, Slack, WhatsApp (Cloud & personal), Zalo (OA & personal), Facebook & Messenger, LINE, and email, all connected through one sign-in flow.
+- **Your channels** — Telegram, Discord, Slack, WhatsApp (Cloud & personal), Zalo (OA & personal), Facebook & Messenger, LINE, Feishu, and email, all connected through one sign-in flow.
 - **Your models** — Bring an API key or sign in with OAuth: OpenAI / ChatGPT, Anthropic / Claude, Google / Gemini & Antigravity, xAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint.
 - **MCP Marketplace** — Install MCP servers from the built-in catalog in one click, or import a config pasted from another app; every install is reviewed before it runs.
 - **Routines** — Schedule recurring jobs and the bots run them on time, reporting back in chat.

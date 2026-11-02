@@ -956,6 +956,7 @@
     "tokenTitle": "봇 토큰으로 로그인",
     "externalTitle": "브라우저에서 로그인",
     "cookiesTitle": "브라우저 쿠키 가져오기",
+    "feishuTitle": "Feishu 앱으로 로그인",
     "field": {
       "tokenLabel": "봇 토큰",
       "tokenHelp": "봇 토큰을 붙여넣으세요. 토큰은 로컬 Boom 백엔드로만 전송되어 그곳에 저장됩니다.",
@@ -964,7 +965,15 @@
       "appTokenLabel": "앱 수준 토큰 (xapp-…)",
       "appTokenHelp": "xapp-로 시작하는 Socket Mode용 Slack 앱 수준 토큰입니다. connections:write 범위가 있어야 합니다.",
       "phoneLabel": "전화번호",
-      "phoneHelp": "연결할 WhatsApp 번호를 국제 형식(예: +82…)으로 입력하세요. Boom이 페어링 코드를 표시하면 휴대폰에 입력하세요."
+      "phoneHelp": "연결할 WhatsApp 번호를 국제 형식(예: +82…)으로 입력하세요. Boom이 페어링 코드를 표시하면 휴대폰에 입력하세요.",
+      "appIdLabel": "App ID",
+      "appIdHelp": "직접 만든 Feishu 앱의 App ID(cli_로 시작)입니다. 앱 콘솔의 Credentials & Basic Info에서 찾을 수 있습니다.",
+      "appSecretLabel": "App Secret",
+      "appSecretHelp": "같은 Feishu 앱의 App Secret입니다. Boom은 저장하기 전에 App ID + App Secret 쌍을 실시간으로 검증합니다.",
+      "verificationTokenLabel": "Verification Token",
+      "verificationTokenHelp": "Feishu 앱 콘솔의 Event Subscription에 있는 Verification Token입니다. Boom은 모든 웹훅 요청에서 이를 확인합니다 — 없으면 웹훅이 닫힌 상태로 유지됩니다.",
+      "encryptKeyLabel": "Encrypt Key(선택 사항)",
+      "encryptKeyHelp": "Event Subscription에서 암호화를 활성화한 경우에만 필요합니다. 비워 두면 건너뛰고, Feishu는 웹훅 이벤트를 암호화하지 않고 보냅니다."
     },
     "instructions": {
       "slack": {
@@ -986,6 +995,17 @@
           "link1": "Discord Developer Portal 열기"
         },
         "link1": "Discord Developer Portal 열기"
+      },
+      "feishu": {
+        "createApp": {
+          "s1": "open.feishu.cn에서 자체 제작 앱을 만들고(Developer Console → Create custom app) App ID와 App Secret을 기록하세요.",
+          "s2": "앱 콘솔에서 Bot 기능을 활성화하세요(Add features → Bot). 그래야 앱이 봇으로 메시지를 주고받을 수 있습니다.",
+          "s3": "권한 범위 im:message와 im:message:send_as_bot를 부여하세요(Permissions & Scopes).",
+          "s4": "Event Subscription에서 HTTP 모드를 선택하고 Request URL을 https://<공개-호스트>/api/channels/feishu/webhook 로 설정하세요 — Boom은 localhost에만 바인딩되므로 URL은 이 Boom에 도달할 수 있는 공개 HTTPS 주소여야 합니다(예: 터널 또는 리버스 프록시 경유).",
+          "s5": "im.message.receive_v1(Receive messages) 이벤트를 구독하고 Verification Token을 복사하세요 — 암호화를 활성화하면 Encrypt Key도 복사하세요.",
+          "s6": "앱 버전을 게시하여(Version Management & Release) 봇을 활성화한 뒤, 다음 단계에서 App ID와 App Secret을 입력하세요.",
+          "link1": "Feishu Developer Console 열기"
+        }
       }
     },
     "cookiesHint": "로그인된 브라우저 세션의 쿠키 JSON을 여기에 붙여넣거나 내보낸 쿠키 파일을 선택하세요. Boom이 필수 쿠키가 있는지 확인하고 세션을 브리지에 전달합니다.",
