@@ -1106,7 +1106,10 @@ fn feishu_message_already_seen(message_id: &str) -> bool {
 /// 1. When the payload is encrypted (`{encrypt: ...}`), a stored
 ///    Encrypt Key is required, the `x-lark-signature` header must
 ///    verify over the raw body, and decryption must succeed — any
-///    failure is a 400/401 with nothing queued.
+///    failure is a 400/401 with nothing queued. Conversely, when a
+///    non-empty Encrypt Key IS stored, a payload WITHOUT an
+///    `encrypt` field is a downgrade and is rejected: once the user
+///    has opted into encryption, plaintext is not legitimate traffic.
 /// 2. The payload's verification token (top-level `token` for
 ///    URL-verification / schema 1.0, `header.token` for schema 2.0)
 ///    must equal the stored Verification Token — a missing stored
@@ -1166,6 +1169,18 @@ pub async fn feishu_webhook_receive(
         }
         payload = feishu::decrypt_payload(&encrypt_key, &encrypt)
             .map_err(ApiError::bad_request)?;
+    } else if state
+        .channels
+        .channel_secret("feishu", "encrypt_key")
+        .is_some_and(|k| !k.trim().is_empty())
+    {
+        // 1b. Encrypt-key downgrade guard: an Encrypt Key is stored,
+        // so the user opted into encrypted delivery — a plaintext
+        // payload (no usable `encrypt` field) must not be accepted
+        // on the strength of the verification token alone.
+        return Err(ApiError::bad_request(
+            "feishu webhook must be encrypted — an encrypt key is configured but the payload has no encrypt field",
+        ));
     }
     // 2. Verification-token check, fail-closed.
     let expected = state
@@ -2396,5 +2411,53 @@ mod feishu_webhook_route_tests {
             .await
             .expect("poll");
         assert!(msgs.is_empty(), "rejected payload must not be queued");
+    }
+
+    #[tokio::test]
+    async fn feishu_plaintext_rejected_when_encrypt_key_configured() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Encrypt Key configured: the user opted into encryption, so
+        // a plaintext body must be rejected even with a valid
+        // verification token — no downgrade to token-only checks.
+        write_feishu_config(
+            dir.path(),
+            json!({
+                "app_id": "cli_test_app",
+                "verification_token": "verify-token-1",
+                "encrypt_key": "route-encrypt-key",
+            }),
+        );
+        let state = make_state(dir.path());
+
+        let err = receive(
+            &state,
+            HeaderMap::new(),
+            text_event("om_plain_downgrade", "verify-token-1"),
+        )
+        .await
+        .expect_err("plaintext payload must be rejected when encrypt key is stored");
+        assert!(
+            (400..500).contains(&err.status.as_u16()),
+            "expected 4xx, got {}",
+            err.status.as_u16()
+        );
+        let msgs = state
+            .channels
+            .poll_updates("feishu", None, None)
+            .await
+            .expect("poll");
+        assert!(msgs.is_empty(), "downgraded payload must not be queued");
+
+        // A plaintext URL-verification challenge is downgrade traffic
+        // too: it must not be answered while encryption is configured.
+        let challenge = r#"{"challenge":"abc-123","token":"verify-token-1","type":"url_verification"}"#;
+        let err = receive(&state, HeaderMap::new(), challenge.to_string())
+            .await
+            .expect_err("plaintext challenge must be rejected when encrypt key is stored");
+        assert!(
+            (400..500).contains(&err.status.as_u16()),
+            "expected 4xx, got {}",
+            err.status.as_u16()
+        );
     }
 }
