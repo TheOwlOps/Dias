@@ -1,11 +1,20 @@
 /**
  * ChannelLogo — official brand logos for chat channels.
  *
- * SVG paths for Telegram / Discord / Messenger / Slack / WhatsApp / LINE
- * sourced from Simple Icons (CC0). Zalo / Zalo Personal / Facebook
- * Personal / Feishu use simplified originals drawn for Boom (blue
- * rounded square + wordmark / geometric mark) — no trademarked
- * artwork copied.
+ * SVG paths for Telegram / Discord / Messenger / Slack / WhatsApp /
+ * LINE / Zalo / Facebook sourced from the Simple Icons package
+ * (simple-icons v16.36.0, CC0-1.0) and rendered in the brand hexes
+ * recorded there. Feishu has no Simple Icons entry (checked v16.36.0,
+ * neither "feishu" nor "lark"): its mark is the official Feishu/Lark
+ * multi-color mark (teal #00D6B9 / blue #3370FF / dark blue #133C9A),
+ * vector-traced from the official brand asset as distributed by
+ * homarr-labs/dashboard-icons (`svg/lark.svg`,
+ * https://github.com/homarr-labs/dashboard-icons) — geometry kept
+ * verbatim except one degenerate sub-pixel trace path, dropped.
+ *
+ * Personal channels (WhatsApp / Zalo / Facebook Personal) render the
+ * parent brand's real glyph plus one shared person badge at the
+ * bottom-right (white circle backing, person glyph in brand color).
  *
  * Rendered in brand colors by default; pass `colored={false}` for a
  * monochrome currentColor fallback that adapts to light/dark theme.
@@ -51,6 +60,23 @@ const WHATSAPP_PATH =
 const LINE_PATH =
   "M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63h2.386c.346 0 .627.285.627.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63.346 0 .628.285.628.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.282.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314";
 
+const ZALO_PATH =
+  "M12.49 10.2722v-.4496h1.3467v6.3218h-.7704a.576.576 0 01-.5763-.5729l-.0006.0005a3.273 3.273 0 01-1.9372.6321c-1.8138 0-3.2844-1.4697-3.2844-3.2823 0-1.8125 1.4706-3.2822 3.2844-3.2822a3.273 3.273 0 011.9372.6321l.0006.0005zM6.9188 7.7896v.205c0 .3823-.051.6944-.2995 1.0605l-.03.0343c-.0542.0615-.1815.206-.2421.2843L2.024 14.8h4.8948v.7682a.5764.5764 0 01-.5767.5761H0v-.3622c0-.4436.1102-.6414.2495-.8476L4.8582 9.23H.1922V7.7896h6.7266zm8.5513 8.3548a.4805.4805 0 01-.4803-.4798v-7.875h1.4416v8.3548H15.47zM20.6934 9.6C22.52 9.6 24 11.0807 24 12.9044c0 1.8252-1.4801 3.306-3.3066 3.306-1.8264 0-3.3066-1.4808-3.3066-3.306 0-1.8237 1.4802-3.3044 3.3066-3.3044zm-10.1412 5.253c1.0675 0 1.9324-.8645 1.9324-1.9312 0-1.065-.865-1.9295-1.9324-1.9295s-1.9324.8644-1.9324 1.9295c0 1.0667.865 1.9312 1.9324 1.9312zm10.1412-.0033c1.0737 0 1.945-.8707 1.945-1.9453 0-1.073-.8713-1.9436-1.945-1.9436-1.0753 0-1.945.8706-1.945 1.9436 0 1.0746.8697 1.9453 1.945 1.9453z";
+
+const FACEBOOK_PATH =
+  "M9.101 23.691v-7.98H6.627v-3.667h2.474v-1.58c0-4.085 1.848-5.978 5.858-5.978.401 0 .955.042 1.468.103a8.68 8.68 0 0 1 1.141.195v3.325a8.623 8.623 0 0 0-.653-.036 26.805 26.805 0 0 0-.733-.009c-.707 0-1.259.096-1.675.309a1.686 1.686 0 0 0-.679.622c-.258.42-.374.995-.374 1.752v1.297h3.919l-.386 2.103-.287 1.564h-3.246v8.245C19.396 23.238 24 18.179 24 12.044c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.628 3.874 10.35 9.101 11.647Z";
+
+/* Feishu / Lark official mark (multi-color facets), viewBox of the
+ * source asset; rendered in its own <svg> (see component below). */
+const FEISHU_VIEWBOX = "62.16 94.5 407.87 324.19";
+const FEISHU_TEAL_PATH =
+  "M274.18 264.785q.515-.517 1.03-1.027c.685-.688 1.372-1.258 2.056-1.945l1.37-1.372 4.118-4.113 5.598-5.601 4.8-4.797 4.575-4.457 4.796-4.688 4.344-4.344 6.059-6.054c1.14-1.145 2.285-2.29 3.543-3.317 2.168-2.054 4.457-4 6.855-5.828 2.172-1.715 4.344-3.312 6.516-4.914 3.082-2.172 6.398-4.344 9.71-6.285 3.204-1.941 6.63-3.656 10.06-5.371 3.199-1.602 6.515-2.973 9.827-4.23 1.829-.684 3.774-1.372 5.602-2.055.914-.344 1.941-.688 2.856-.914-8.57-33.715-24.227-64.575-45.258-90.86-4.114-5.14-10.399-8.113-17.028-8.113H130.754c-3.203 0-4.457 4-1.945 5.941 59.543 43.66 109.144 99.887 145.03 164.801 0-.226.227-.34.34-.457m0 0";
+const FEISHU_BLUE_PATH =
+  "M204.79 418.691c90.288 0 169.03-49.828 210.058-123.543 1.488-2.628 2.859-5.257 4.23-7.882q-3.087 6-6.86 11.312l-2.741 3.77c-1.141 1.488-2.399 2.972-3.657 4.457-1.03 1.144-2.058 2.285-3.086 3.316-2.058 2.172-4.343 4.227-6.629 6.172a53 53 0 0 1-3.886 3.2c-1.598 1.144-3.086 2.284-4.684 3.429-1.031.683-2.058 1.371-3.086 1.941-1.144.684-2.172 1.258-3.316 1.942a131 131 0 0 1-6.969 3.543c-2.059.918-4.117 1.828-6.289 2.515-2.285.801-4.57 1.602-6.969 2.285-3.543.914-7.086 1.715-10.742 2.286-2.629.457-5.258.687-8 .914-2.86.23-5.601.23-8.457.23-3.086 0-6.289-.23-9.488-.57a83 83 0 0 1-7.086-1.031c-2.055-.34-4.113-.801-6.168-1.258-1.031-.227-2.176-.57-3.203-.797-2.973-.8-6.055-1.602-9.028-2.516-1.488-.457-2.972-.914-4.457-1.258-2.172-.683-4.457-1.37-6.629-2.058-1.828-.57-3.656-1.14-5.37-1.711q-2.573-.86-5.145-1.715c-1.14-.344-2.285-.8-3.543-1.144-1.371-.457-2.856-1.028-4.227-1.485-1.027-.344-2.058-.687-2.972-1.027-1.942-.688-4-1.488-5.942-2.172-1.144-.457-2.285-.914-3.43-1.258-1.484-.57-3.085-1.144-4.57-1.828-1.601-.687-3.203-1.258-4.8-1.945-1.028-.457-2.06-.797-3.087-1.258-1.257-.57-2.628-1.027-3.886-1.598-1.028-.457-1.942-.8-2.969-1.258l-3.086-1.37c-.914-.344-1.832-.801-2.746-1.145a44 44 0 0 1-2.512-1.14c-.8-.345-1.715-.802-2.515-1.145-.914-.344-1.715-.801-2.512-1.141-1.031-.457-2.172-1.031-3.203-1.484-1.14-.575-2.285-1.032-3.426-1.602-1.258-.574-2.402-1.144-3.66-1.715-1.027-.457-2.055-1.027-3.082-1.484-54.172-26.973-102.172-63.086-143.09-106.746-2.055-2.172-5.71-.684-5.71 2.289l.112 154.398v12.57c0 7.317 3.543 14.06 9.598 18.172 38.172 24.801 83.773 39.543 132.914 39.543m0 0";
+const FEISHU_DARK_PATH =
+  "M470.035 201.121c-18.285-9.031-38.86-14.059-60.687-14.059-12.914 0-25.485 1.829-37.371 5.141-1.372.344-2.743.8-4.114 1.258-.914.344-1.941.574-2.855.914-1.945.688-3.774 1.375-5.602 2.059-3.316 1.257-6.629 2.742-9.828 4.23-3.43 1.598-6.742 3.426-10.058 5.371a128 128 0 0 0-9.715 6.285c-2.285 1.602-4.457 3.2-6.512 4.914a154 154 0 0 0-6.86 5.828c-1.14 1.141-2.398 2.172-3.542 3.313l-6.055 6.059-4.344 4.343-4.8 4.684-4.57 4.46-4.802 4.798-11.086 11.086c-.687.687-1.37 1.37-2.058 1.945l-1.028 1.027c-.457.457-1.027 1.028-1.601 1.485-.57.57-1.14 1.031-1.711 1.601a244.4 244.4 0 0 1-49.828 35.313c1.027.457 2.168 1.027 3.199 1.488.8.34 1.715.797 2.512 1.14.8.344 1.715.801 2.515 1.145.801.344 1.602.684 2.516 1.14.914.345 1.828.802 2.742 1.145l3.086 1.371c1.027.457 1.942.801 2.969 1.258 1.258.57 2.629 1.028 3.887 1.598 1.03.46 2.058.8 3.086 1.258 1.601.687 3.199 1.258 4.8 1.945 1.485.57 3.086 1.14 4.57 1.828 1.145.457 2.286.914 3.43 1.258 1.946.684 4 1.484 5.946 2.172a81 81 0 0 1 2.968 1.027c1.371.457 2.856 1.028 4.23 1.485 1.141.343 2.286.8 3.544 1.14q2.567.86 5.14 1.719c1.829.57 3.657 1.14 5.372 1.71 2.171.688 4.457 1.376 6.628 2.06 1.489.457 2.973.914 4.457 1.257 2.973.914 5.942 1.715 9.032 2.512 1.027.344 2.168.574 3.199.8 2.055.458 4.113.915 6.172 1.259 2.398.457 4.683.8 7.082 1.03 3.203.34 6.402.571 9.488.571 2.856 0 5.715 0 8.457-.23 2.63-.227 5.371-.457 8-.914 3.656-.57 7.2-1.371 10.742-2.286 2.399-.683 4.688-1.37 6.973-2.285 2.172-.8 4.227-1.601 6.285-2.515 2.399-1.028 4.684-2.285 6.973-3.543 1.14-.57 2.168-1.258 3.312-1.942 1.028-.687 2.059-1.257 3.086-1.945 1.602-1.027 3.2-2.168 4.684-3.426a52 52 0 0 0 3.887-3.203c2.289-1.941 4.457-4 6.628-6.168 1.032-1.031 2.06-2.172 3.086-3.316 1.258-1.485 2.516-2.969 3.657-4.457.918-1.258 1.828-2.512 2.742-3.77 2.515-3.543 4.8-7.316 6.86-11.199l2.284-4.688 21.145-42.171v.113c6.742-14.742 16.226-28.113 27.656-39.426m0 0";
+const FEISHU_COLORS = ["#00D6B9", "#3370FF", "#133C9A"];
+
 /* ------------------------------------------------------------------ */
 /* Brand colors                                                        */
 /* ------------------------------------------------------------------ */
@@ -63,7 +89,7 @@ const BRAND: Record<string, string> = {
   line: "#06C755",
   zalo: "#0068FF",
   "zalo-personal": "#0068FF",
-  "facebook-personal": "#1877F2",
+  "facebook-personal": "#0866FF",
   feishu: "#3370FF",
 };
 
@@ -74,64 +100,26 @@ const SLACK_PATHS = [SLACK_BLUE, SLACK_RED, SLACK_GREEN, SLACK_YELLOW];
 const MESSENGER_STOPS = ["#0099FF", "#A033FF", "#FF5280"];
 
 /* ------------------------------------------------------------------ */
-/* Simplified originals (no Simple Icons entry)                        */
+/* Personal badge + Feishu mark                                        */
 /* ------------------------------------------------------------------ */
 
-/** Zalo: blue rounded square + white "Zalo" wordmark. */
-function ZaloMark({ colored }: { colored: boolean }): ReactNode {
+/**
+ * The one personal-channel badge: white circle backing at bottom-right
+ * with a person glyph (head + shoulders) in the brand color. Shared by
+ * WhatsApp Personal / Zalo Personal / Facebook Personal so all three
+ * read as "personal account of <brand>" at a glance. In monochrome
+ * mode the backing stays white and the glyph is currentColor.
+ */
+function PersonalBadge({ colored, brand }: { colored: boolean; brand: string }): ReactNode {
+  const glyph = colored ? brand : "currentColor";
   return (
     <>
-      <rect
-        x="1.5"
-        y="1.5"
-        width="21"
-        height="21"
-        rx="5"
-        fill={colored ? BRAND.zalo : "none"}
-        stroke={colored ? "none" : "currentColor"}
-        strokeWidth={colored ? 0 : 1.6}
-      />
-      <text
-        x="12"
-        y="15.6"
-        textAnchor="middle"
-        fontSize="7"
-        fontWeight={800}
-        fontFamily="system-ui, -apple-system, sans-serif"
-        fill={colored ? "#ffffff" : "currentColor"}
-        letterSpacing="-0.2"
-      >
-        Zalo
-      </text>
-    </>
-  );
-}
-
-/** Zalo Personal: Zalo mark + small person badge at bottom-right. */
-function ZaloPersonalMark({ colored }: { colored: boolean }): ReactNode {
-  const blue = colored ? BRAND["zalo-personal"] : "currentColor";
-  return (
-    <>
-      <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill={blue} />
-      <text
-        x="11"
-        y="15.4"
-        textAnchor="middle"
-        fontSize="6.4"
-        fontWeight={800}
-        fontFamily="system-ui, -apple-system, sans-serif"
-        fill="#ffffff"
-        letterSpacing="-0.2"
-      >
-        Zalo
-      </text>
-      {/* person badge */}
       <circle cx="18.6" cy="18.4" r="4.4" fill="#ffffff" />
-      <circle cx="18.6" cy="17.2" r="1.5" fill={blue} />
+      <circle cx="18.6" cy="17.2" r="1.5" fill={glyph} />
       <path
         d="M15.9 21.6c.3-1.7 1.4-2.6 2.7-2.6s2.4.9 2.7 2.6"
         fill="none"
-        stroke={blue}
+        stroke={glyph}
         strokeWidth="1.4"
         strokeLinecap="round"
       />
@@ -139,45 +127,33 @@ function ZaloPersonalMark({ colored }: { colored: boolean }): ReactNode {
   );
 }
 
-/** Facebook Personal: Facebook-blue rounded square + white "f" + person badge. */
-function FacebookPersonalMark({ colored }: { colored: boolean }): ReactNode {
-  const blue = colored ? BRAND["facebook-personal"] : "currentColor";
+/** Parent brand glyph + the shared personal badge. */
+function PersonalMark({
+  path,
+  colored,
+  brand,
+}: {
+  path: string;
+  colored: boolean;
+  brand: string;
+}): ReactNode {
   return (
     <>
-      <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill={blue} />
-      <text
-        x="11"
-        y="16.8"
-        textAnchor="middle"
-        fontSize="11"
-        fontWeight={800}
-        fontFamily="system-ui, -apple-system, sans-serif"
-        fill="#ffffff"
-      >
-        f
-      </text>
-      {/* person badge */}
-      <circle cx="18.6" cy="18.4" r="4.4" fill="#ffffff" />
-      <circle cx="18.6" cy="17.2" r="1.5" fill={blue} />
-      <path
-        d="M15.9 21.6c.3-1.7 1.4-2.6 2.7-2.6s2.4.9 2.7 2.6"
-        fill="none"
-        stroke={blue}
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
+      <path d={path} fill={colored ? brand : "currentColor"} />
+      <PersonalBadge colored={colored} brand={brand} />
     </>
   );
 }
 
-/** Feishu: simplified geometric paper-plane mark in Feishu blue. */
-function FeishuMark({ colored }: { colored: boolean }): ReactNode {
-  const fill = colored ? BRAND.feishu : "currentColor";
+/** Feishu/Lark official multi-color facets (own viewBox — see below). */
+function FeishuFacets({ colored }: { colored: boolean }): ReactNode {
+  const paths = [FEISHU_TEAL_PATH, FEISHU_BLUE_PATH, FEISHU_DARK_PATH];
   return (
-    <path
-      d="M3.2 11.8 20.8 3.6l-6.9 17.2-3.1-7.3-7.6-1.7zm7.9 1.6l2 4.7 4.4-11-9.4 4.5 3 1.8z"
-      fill={fill}
-    />
+    <>
+      {paths.map((d, i) => (
+        <path key={i} d={d} fill={colored ? FEISHU_COLORS[i] : "currentColor"} />
+      ))}
+    </>
   );
 }
 
@@ -233,23 +209,37 @@ export default function ChannelLogo({
       body = <path d={WHATSAPP_PATH} fill={mono ? "currentColor" : BRAND.whatsapp} />;
       break;
     case "whatsapp-personal":
-      body = <path d={WHATSAPP_PATH} fill={mono ? "currentColor" : BRAND["whatsapp-personal"]} />;
+      body = (
+        <PersonalMark path={WHATSAPP_PATH} colored={colored} brand={BRAND["whatsapp-personal"]} />
+      );
       break;
     case "line":
       body = <path d={LINE_PATH} fill={mono ? "currentColor" : BRAND.line} />;
       break;
     case "zalo":
-      body = <ZaloMark colored={colored} />;
+      body = <path d={ZALO_PATH} fill={mono ? "currentColor" : BRAND.zalo} />;
       break;
     case "zalo-personal":
-      body = <ZaloPersonalMark colored={colored} />;
+      body = <PersonalMark path={ZALO_PATH} colored={colored} brand={BRAND["zalo-personal"]} />;
       break;
     case "facebook-personal":
-      body = <FacebookPersonalMark colored={colored} />;
+      body = (
+        <PersonalMark path={FACEBOOK_PATH} colored={colored} brand={BRAND["facebook-personal"]} />
+      );
       break;
     case "feishu":
-      body = <FeishuMark colored={colored} />;
-      break;
+      // The official mark's source asset uses a non-24 viewBox, so it
+      // renders in its own <svg> rather than the shared 24x24 one.
+      return (
+        <svg
+          viewBox={FEISHU_VIEWBOX}
+          aria-hidden="true"
+          className={className}
+          style={{ width: size, height: size, flexShrink: 0 }}
+        >
+          <FeishuFacets colored={colored} />
+        </svg>
+      );
     default:
       return null;
   }

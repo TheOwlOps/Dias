@@ -16,7 +16,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ChannelCapabilities } from "../lib/types";
-import { CapabilityStrip } from "./ChannelMonitor";
+import { CapabilityStrip, ChannelIcon } from "./ChannelMonitor";
 
 function makeCaps(overrides: Partial<ChannelCapabilities> = {}): ChannelCapabilities {
   return {
@@ -132,5 +132,29 @@ describe("CapabilityStrip", () => {
   it("renders nothing when capabilities are absent", () => {
     expect(renderToStaticMarkup(<CapabilityStrip caps={undefined} />)).toBe("");
     expect(renderToStaticMarkup(<CapabilityStrip caps={null} />)).toBe("");
+  });
+});
+
+describe("ChannelIcon (brand marks via ChannelLogo)", () => {
+  it("renders the ChannelLogo brand mark for every known channel, personal variants included", () => {
+    for (const name of [
+      "telegram", "discord", "messenger", "slack", "whatsapp", "line",
+      "feishu", "zalo", "whatsapp-personal", "zalo-personal", "facebook-personal",
+    ]) {
+      const html = renderToStaticMarkup(<ChannelIcon name={name} />);
+      expect(html, name).toContain("<svg");
+      expect(html, name).toContain("<path");
+    }
+  });
+
+  it("personal channels show the person badge (not a bare letter)", () => {
+    const html = renderToStaticMarkup(<ChannelIcon name="whatsapp-personal" />);
+    expect(html).toContain('<circle cx="18.6" cy="18.4" r="4.4" fill="#ffffff"');
+  });
+
+  it("unknown channels keep the letter fallback", () => {
+    const html = renderToStaticMarkup(<ChannelIcon name="mystery" />);
+    expect(html).not.toContain("<path");
+    expect(html).toContain(">M</span>");
   });
 });

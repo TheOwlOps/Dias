@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { API_BASE } from "../lib/api";
 import { useLanguage } from "../lib/language";
+import ChannelLogo, { CHANNEL_LABELS } from "./ChannelLogo";
 import { EmptyState } from "./EmptyState";
 
 const REFRESH_MS = 30_000;
@@ -194,6 +195,23 @@ const CHANNEL_EMOJI: Record<string, string> = {
 
 function channelEmoji(channel: string): string {
   return CHANNEL_EMOJI[channel.toLowerCase()] ?? "🏷️";
+}
+
+/**
+ * Row icon for a group: the channel's official brand mark (same
+ * ChannelLogo as the Channels cards) for known channels, the emoji
+ * fallback for unknown ones. The emoji map above is still used where
+ * only text can go (dialog heading prefix, <option> labels).
+ */
+function ChannelMark({ channel }: { channel: string }) {
+  if (channel.toLowerCase() in CHANNEL_LABELS) {
+    return <ChannelLogo channelId={channel.toLowerCase()} size={26} />;
+  }
+  return (
+    <span className="text-2xl" aria-hidden>
+      {channelEmoji(channel)}
+    </span>
+  );
 }
 
 /* --------------------------------------------------------------- sub views */
@@ -605,8 +623,8 @@ export default function GroupManager() {
                 role="listitem"
                 className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
               >
-                <span className="text-2xl" aria-hidden title={g.channel}>
-                  {channelEmoji(g.channel)}
+                <span aria-hidden title={g.channel} className="flex shrink-0 items-center">
+                  <ChannelMark channel={g.channel} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">

@@ -2,21 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import {
   File,
   FlaskConical,
-  Hash,
   History,
   Image,
   Keyboard,
   Loader2,
   MessageCircle,
-  MessageSquare,
-  MessagesSquare,
   Mic,
   Pencil,
-  Phone,
   Plug,
   RefreshCw,
-  Send,
-  Smartphone,
   Smile,
   Sticker,
   Unplug,
@@ -25,6 +19,7 @@ import {
 } from "lucide-react";
 import { EmptyState } from "./EmptyState";
 import ChannelConnectDialog from "./ChannelConnectDialog";
+import ChannelLogo, { CHANNEL_LABELS } from "./ChannelLogo";
 import { disconnectChannel, getChannels, testChannel } from "../lib/api";
 import {
   AFFORDANCE_KEYS,
@@ -36,19 +31,9 @@ import type { ChannelCapabilities, ChannelState, ChannelStatus } from "../lib/ty
 
 const REFRESH_MS = 30_000;
 
-// Map channel name -> a recognizable lucide icon. Unknown names fall back to
-// an initial letter in a grayscale dot.
-const CHANNEL_ICONS: Record<string, LucideIcon> = {
-  telegram: Send,
-  discord: Hash,
-  slack: Hash,
-  whatsapp: Phone,
-  messenger: MessageCircle,
-  line: MessageSquare,
-  zalo: Smartphone,
-  feishu: MessagesSquare,
-};
-
+// Channel rows show the same official brand marks as the Channels
+// cards (ChannelLogo). Unknown names fall back to an initial letter
+// in a grayscale dot.
 const FALLBACK_COLORS = [
   "#fafafa",
   "#e4e4e7",
@@ -80,12 +65,12 @@ const iconBox: React.CSSProperties = {
   flexShrink: 0,
 };
 
-function ChannelIcon({ name }: { name: string }) {
-  const Icon = CHANNEL_ICONS[name.toLowerCase()];
-  if (Icon) {
+export function ChannelIcon({ name }: { name: string }) {
+  const id = name.toLowerCase();
+  if (id in CHANNEL_LABELS) {
     return (
       <span style={iconBox} aria-hidden>
-        <Icon size={16} />
+        <ChannelLogo channelId={id} size={20} />
       </span>
     );
   }
