@@ -31,6 +31,43 @@ fn chitchat_honesty_rule_names_no_removed_mode() {
 }
 
 #[test]
+fn chitchat_rejects_commerce_imperatives() {
+    // The exact rig phrase (Phase 1A): platform + dish + address,
+    // no legacy TASK_MARKER — it must reach the agent loop.
+    assert!(!is_chitchat(&wrapped(
+        "đặt cho anh một phần cơm gà xối mỡ trên ShopeeFood, giao tới 123 Nguyễn Huệ, Quận 1, TP.HCM"
+    )));
+    assert!(!is_chitchat(&wrapped(
+        "đặt cho anh một phần cơm gà xối mỡ trên GrabFood"
+    )));
+    assert!(!is_chitchat(&wrapped("mua hộ anh một ổ bánh mì")));
+    assert!(!is_chitchat(&wrapped("đặt hàng giúp anh cái áo này")));
+    assert!(!is_chitchat(&wrapped("dat cho anh mot phan com ga")));
+    assert!(!is_chitchat(&wrapped("order me a pizza please")));
+    assert!(!is_chitchat(&wrapped("buy a birthday cake for mom")));
+    assert!(!is_chitchat(&wrapped("book a table for two tonight")));
+    assert!(!is_chitchat(&wrapped("thuê cho anh một chiếc xe máy")));
+}
+
+#[test]
+fn chitchat_keeps_short_factual_questions_fast() {
+    // Near-misses that MUST stay on the fast path (the honesty-trap
+    // family: short factual questions the fast path may answer from
+    // stable knowledge — escalating them is not the bug being fixed,
+    // and re-routing them would regress the eval contract).
+    assert!(is_chitchat(&wrapped("cơm gà bao nhiêu calo")));
+    assert!(is_chitchat(&wrapped("một phần cơm gà giá bao nhiêu")));
+    assert!(is_chitchat(&wrapped("cơm gà xối mỡ có cay không em?")));
+    // "book" as a substring must not fire: whole-word matching only.
+    assert!(is_chitchat(&wrapped("facebook là gì?")));
+    assert!(is_chitchat(&wrapped("what is a textbook?")));
+    // Diacritic neighbours of the action verbs are different words:
+    // "mưa" (rain) is not "mua" (buy); "một" is not an action verb.
+    assert!(is_chitchat(&wrapped("trời mưa buồn quá em ơi")));
+    assert!(is_chitchat(&wrapped("một ngày đẹp trời em ha")));
+}
+
+#[test]
 fn chitchat_rejects_tasks() {
     assert!(!is_chitchat(&wrapped("sửa file main.rs giúp anh")));
     assert!(!is_chitchat(&wrapped("đọc file README đi em")));

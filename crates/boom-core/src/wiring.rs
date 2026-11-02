@@ -1129,12 +1129,50 @@ fn is_chitchat(prompt: &str) -> bool {
             return false;
         }
     }
+    // Imperative action / purchase requests ("đặt cho anh một phần
+    // cơm gà… trên ShopeeFood") are work for the agent loop, never
+    // chitchat: the fast path has no tools, so it could only decline
+    // a request the product can actually attempt with the browser.
+    if has_action_request(&lower) {
+        return false;
+    }
     // Slash commands are handled by the frontend; if one slips through,
     // don't fast-path it.
     if t.starts_with('/') {
         return false;
     }
     true
+}
+
+/// Does this (already lowercased) message ask the bot to DO a
+/// purchase / booking-style action, as opposed to asking a question
+/// ABOUT one? Matched on whole words and fixed phrases, NOT raw
+/// substrings — substring matching misfires on exactly the words
+/// around this domain: "facebook" contains "book", "một" is not
+/// "mua", "mưa" (rain) is not "mua" (buy). Whole-word matching on
+/// the precomposed forms users actually type (plus the unaccented
+/// twins, for users typing without diacritics) keeps short factual
+/// questions ("cơm gà bao nhiêu calo", "một phần cơm gà giá bao
+/// nhiêu") on the fast path while imperatives ("đặt…", "mua hộ…",
+/// "order me…", "book…") escalate to the agent loop.
+fn has_action_request(lower: &str) -> bool {
+    // Fixed multi-word imperatives first (they contain the single
+    // verbs too, but listing them documents the intended shapes).
+    const ACTION_PHRASES: &[&str] = &[
+        "đặt hộ", "dat ho", "mua hộ", "mua ho", "đặt hàng", "dat hang",
+        "đặt món", "dat mon", "mua sắm", "mua sam", "order me",
+        "buy me", "book me",
+    ];
+    if ACTION_PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    const ACTION_WORDS: &[&str] = &[
+        "đặt", "dat", "mua", "order", "orders", "buy", "buys", "book",
+        "books", "booking", "thuê", "thue",
+    ];
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| ACTION_WORDS.contains(&word))
 }
 
 /// Second line of defense inside the fast path: never fabricate
