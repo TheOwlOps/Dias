@@ -865,6 +865,19 @@ pub trait Storage: Send + Sync {
     fn set_sidebar_order(&self, _order: Vec<String>) -> Result<(), StorageError> {
         Ok(())
     }
+    /// The USER's own stated location/address (kv key
+    /// `settings.user_location`), or `None` when they have never
+    /// stated one. User-level: the same value for every bot — it is
+    /// about the user, not about a bot. Injected into every turn by
+    /// `resolve_bot_context` so "nearest …" requests have an anchor.
+    fn user_location(&self) -> Option<String> {
+        None
+    }
+    /// Persist (or, with `None`, clear) the user's location. Default
+    /// no-op for backends that don't persist settings.
+    fn set_user_location(&self, _location: Option<&str>) -> Result<(), StorageError> {
+        Ok(())
+    }
 
     // -- sessions --
     /// List chat sessions, most recently active first. Rows are created

@@ -178,8 +178,20 @@ pub(crate) fn resolve_bot_context(
         // Bot-less turn (main chat): still a real turn context —
         // the base prompt + shared policy — never `None`. A `None`
         // here left the model with no instruction to verify facts,
-        // cite sources, or act with its tools.
-        _ => return Ok((Some(no_bot_system_prompt()), BotTools::All)),
+        // cite sources, or act with its tools. The user-location
+        // block rides here too: it is about the user, so the main
+        // chat knows it exactly like every bot does.
+        _ => {
+            let location_block = crate::tools::memory::user_location_prompt_block(
+                state.storage.user_location().as_deref(),
+            );
+            return Ok((
+                Some(format!(
+                    "{NO_BOT_BASE_PROMPT}\n\n{location_block}\n\n{SHARED_TURN_POLICY}"
+                )),
+                BotTools::All,
+            ));
+        }
     };
     let bot = state
         .storage
@@ -227,6 +239,19 @@ pub(crate) fn resolve_bot_context(
     let system_prompt = match system_prompt {
         Some(base) => Some(format!("{base}\n\n{memory_block}")),
         None => Some(memory_block),
+    };
+    // User location: ONE user-level value (kv `settings.user_location`),
+    // shared by every bot because it describes the user, not the bot.
+    // Injected every turn right next to the memory block: set → every
+    // bot silently has the anchor for "nearest …" requests; unset →
+    // the block instructs the bot to ask once, save the answer with
+    // set_user_location, and proceed in the same turn.
+    let location_block = crate::tools::memory::user_location_prompt_block(
+        state.storage.user_location().as_deref(),
+    );
+    let system_prompt = match system_prompt {
+        Some(base) => Some(format!("{base}\n\n{location_block}")),
+        None => Some(location_block),
     };
     // Standing brief: the bot's own BRIEF.md (per-bot standing
     // instructions, AGENTS.md-style) rides along when it exists —
@@ -1154,6 +1179,41 @@ mod tests {
             assert!(prompt.contains("cite the sources"), "got: {prompt}");
             assert!(prompt.contains("Completion honesty"), "got: {prompt}");
         }
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_context_carries_user_location_block() {
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: Arc::new(StdMutex::new(Vec::new())),
+        }));
+        let bot = new_computer_test_bot(&state, "Locator", None);
+        // Unset: the block instructs ask-once + save + proceed.
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(prompt.contains("NOT set yet"), "got: {prompt}");
+        assert!(prompt.contains("set_user_location"), "got: {prompt}");
+        // Set: the stored address rides every turn, for this bot AND
+        // for a bot-less main-chat turn (user-level, not per-bot).
+        state
+            .storage
+            .set_user_location(Some("123 Nguyễn Huệ, Quận 1, TP.HCM"))
+            .unwrap();
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(prompt.contains("123 Nguyễn Huệ, Quận 1, TP.HCM"), "got: {prompt}");
+        assert!(
+            prompt.contains("do NOT ask for their location again"),
+            "got: {prompt}"
+        );
+        let (prompt, _tools) = resolve_bot_context(&state, None, None).unwrap();
+        let prompt = prompt.expect("no-bot prompt");
+        assert!(prompt.contains("123 Nguyễn Huệ, Quận 1, TP.HCM"), "got: {prompt}");
+        // Clearing returns to the ask-once instruction.
+        state.storage.set_user_location(None).unwrap();
+        assert!(state.storage.user_location().is_none());
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        assert!(prompt.unwrap().contains("NOT set yet"));
     }
 
     #[tokio::test]

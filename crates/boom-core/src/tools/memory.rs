@@ -296,10 +296,115 @@ pub const MEMORY_EMPTY_HINT: &str = "## Your long-term memory\nYou have memory t
     (remember_fact, recall_facts, forget_fact). When the user tells you durable facts \
     about themselves — name, preferences, projects, decisions, how they like things \
     done — save them with remember_fact so future conversations remember. Do not just \
-    say you will remember: call the tool.";
+    say you will remember: call the tool. One exception: when the user states their \
+    own ADDRESS / where they are or live, save it with set_user_location instead — \
+    the user's location is user-level and shared by every bot, not per-bot memory.";
 
 pub fn memory_prompt_block(bot_id: &str) -> Option<String> {
     memory_prompt_block_at(&memory_path(), bot_id)
+}
+
+// ---------------------------------------------------------------------------
+// User location — ONE user-level value, shared by every bot
+//
+// Per-bot memory (above) is the wrong scope for the user's own
+// location: the owner talks to many bots, and every one of them must
+// answer "tìm quán gần nhất" from the same anchor. The location is
+// therefore stored in the kv store (`settings.user_location`, see
+// `storage::USER_LOCATION_KEY`) — the same SQLite database the server
+// itself uses — and injected into every turn by `resolve_bot_context`
+// (see `user_location_prompt_block`). The `set_user_location` tool
+// below is the in-turn write path; it deliberately does NOT require
+// a bot identity (unlike the memory tools): the value is about the
+// user, so there is no bot to scope it to. Reads/writes open the
+// database file directly, the same pattern `session_search` and the
+// cron tools use for cross-cutting state.
+// ---------------------------------------------------------------------------
+
+/// Max length of the stored location text (it rides in every turn's
+/// prompt; a real address is far shorter).
+pub const MAX_USER_LOCATION_CHARS: usize = 500;
+
+fn boom_db_path() -> PathBuf {
+    boom_home_dir().join("boom.db")
+}
+
+/// Read the stored user location from the database at `db_path`.
+/// `None` when the file/key is absent or the value is blank.
+pub(crate) fn read_user_location_at(db_path: &Path) -> Option<String> {
+    if !db_path.exists() {
+        return None;
+    }
+    let storage = crate::storage::Storage::open(db_path).ok()?;
+    storage
+        .kv()
+        .get(crate::storage::USER_LOCATION_KEY)
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Write (or, for `None`/blank, clear) the stored user location in
+/// the database at `db_path`.
+pub(crate) fn write_user_location_at(
+    db_path: &Path,
+    location: Option<&str>,
+) -> Result<(), ToolError> {
+    let storage = crate::storage::Storage::open(db_path)
+        .map_err(|e| ToolError::Other(format!("user location store open failed: {e}")))?;
+    match location.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(value) => storage
+            .kv()
+            .set(crate::storage::USER_LOCATION_KEY, value)
+            .map_err(|e| ToolError::Other(format!("user location save failed: {e}"))),
+        None => storage
+            .kv()
+            .delete(crate::storage::USER_LOCATION_KEY)
+            .map(|_| ())
+            .map_err(|e| ToolError::Other(format!("user location clear failed: {e}"))),
+    }
+}
+
+/// The stored user location from the live database (`$BOOM_HOME/boom.db`).
+pub fn read_user_location() -> Option<String> {
+    read_user_location_at(&boom_db_path())
+}
+
+fn write_user_location(location: Option<&str>) -> Result<(), ToolError> {
+    write_user_location_at(&boom_db_path(), location)
+}
+
+/// The system-prompt block carrying the user's location into EVERY
+/// turn (assembled by `resolve_bot_context` next to the memory
+/// block). Always returns a block: when a location is stored, the
+/// block hands it to the bot silently; when none is stored, the
+/// block is the one instruction that makes a "nearest …" request
+/// ask once, save the answer, and proceed in the same turn —
+/// instead of every bot in every fresh session starting blind.
+pub fn user_location_prompt_block(location: Option<&str>) -> String {
+    match location.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(loc) => format!(
+            "## The user's location (user-level — shared by all bots)\n\
+             The user has told Boom where they are: \"{loc}\"\n\
+             Use this silently as the anchor for any nearest / near-me / gần nhất / \
+             quanh đây request — do NOT ask for their location again, and follow the \
+             local-search skill for such requests. If the user states a NEW own \
+             location (where they now are/live), update it with set_user_location. \
+             A place named only as a search anchor (\"gần chợ Bến Thành\") is NOT the \
+             user's location: search from it for that request only, never save it."
+        ),
+        None => "## The user's location — NOT set yet\n\
+             You do NOT know where the user is, and no bot does: no user location is \
+             saved. For any nearest / near-me / gần nhất / quanh đây request, ask ONCE \
+             for their address or area (street, ward/district, city). When the user \
+             answers by stating where THEY are or live (\"anh ở …\"), FIRST save it \
+             with set_user_location (user-level: every bot will know it), THEN search \
+             from that anchor in the same turn. A place named only as a search anchor \
+             (\"gần X\") is not their location — do not save it. Never guess or infer \
+             their location from IP, language, or anything else."
+            .to_string(),
+    }
 }
 
 fn current_bot_id() -> Result<String, ToolError> {
@@ -473,7 +578,9 @@ impl Tool for RememberFact {
         "Save one durable fact to YOUR long-term memory for this user (preferences, names, \
          projects, decisions, how they like things done). The fact is shown to you at the \
          start of every future conversation, across sessions. Save facts worth remembering \
-         — not transcripts or one-off details. One fact per call, short and self-contained."
+         — not transcripts or one-off details. One fact per call, short and self-contained. \
+         For the user's own address / where they are or live, use set_user_location \
+         instead — that one is user-level and shared by all bots."
     }
     fn schema(&self) -> Value {
         schema_of(&[("text", "string", "The fact to remember")], &["text"])
@@ -546,6 +653,58 @@ impl Tool for ForgetFact {
         let id = req_str(&args, "id")?;
         let removed = remove_fact(&bot_id, &id)?;
         Ok(serde_json::json!({ "removed": removed }))
+    }
+}
+
+pub struct SetUserLocation;
+
+#[async_trait]
+impl Tool for SetUserLocation {
+    fn name(&self) -> &str {
+        "set_user_location"
+    }
+    fn description(&self) -> &str {
+        "Save the USER's own location/address (the address text as they stated it, e.g. \
+         \"123 Nguyễn Huệ, Quận 1, TP.HCM\") at USER level: it is shared by ALL bots and \
+         shown at the start of every future conversation, so nearest/near-me requests \
+         have an anchor. Call this when the user states where THEY are or live — \
+         including when they answer your question about their location. Do NOT call it \
+         for a place named only as a search anchor (\"find X near Y\" / \"gần X\") — an \
+         anchor is not where the user is, and saving it would corrupt their location. \
+         Replaces any previously saved location. Other durable facts about the user \
+         still go to remember_fact (per-bot)."
+    }
+    fn schema(&self) -> Value {
+        schema_of(
+            &[(
+                "location",
+                "string",
+                "The user's own address/area, as they stated it",
+            )],
+            &["location"],
+        )
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        // No bot identity is required or used: the location is about
+        // the user, not about whichever bot happens to be told it.
+        let raw = req_str(&args, "location")?;
+        let location = raw.trim();
+        if location.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "location is empty — pass the address text the user stated".to_string(),
+            ));
+        }
+        if location.chars().count() > MAX_USER_LOCATION_CHARS {
+            return Err(ToolError::InvalidArgs(format!(
+                "location is too long (max {MAX_USER_LOCATION_CHARS} chars) — keep the address text as stated, without commentary"
+            )));
+        }
+        write_user_location(Some(location))?;
+        Ok(serde_json::json!({
+            "saved": true,
+            "location": location,
+            "scope": "user-level (shared by all bots)",
+        }))
     }
 }
 

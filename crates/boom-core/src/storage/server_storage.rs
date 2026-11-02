@@ -1054,6 +1054,35 @@ impl ApiStorage for SqliteStorage {
         self.db.kv().set("ui.sidebar_order", &raw).map_err(api_error)
     }
 
+    fn user_location(&self) -> Option<String> {
+        // kv key `settings.user_location`: the address text the user
+        // stated as their own. Blank/missing = never stated.
+        self.db
+            .kv()
+            .get(crate::storage::USER_LOCATION_KEY)
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    fn set_user_location(&self, location: Option<&str>) -> Result<(), ApiError> {
+        match location.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => self
+                .db
+                .kv()
+                .set(crate::storage::USER_LOCATION_KEY, value)
+                .map_err(api_error),
+            // Clearing removes the key entirely (absent = unset).
+            None => self
+                .db
+                .kv()
+                .delete(crate::storage::USER_LOCATION_KEY)
+                .map(|_| ())
+                .map_err(api_error),
+        }
+    }
+
     // -- sessions --
 
     fn list_sessions(&self) -> Vec<ApiSessionSummary> {

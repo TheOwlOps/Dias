@@ -208,6 +208,8 @@ struct MemoryInner {
     /// `None` = default ON. `Some(false)` = admin killed the switch.
     messaging_between_bots: Option<bool>,
     sidebar_order: Vec<String>,
+    /// The user's stated location (see `Storage::user_location`).
+    user_location: Option<String>,
     /// Per-session auto-compact watermarks (newest message id covered
     /// by the last compaction attempt).
     compact_watermarks: HashMap<String, i64>,
@@ -942,6 +944,25 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.sidebar_order = order;
+        Ok(())
+    }
+
+    fn user_location(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.user_location.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_user_location(&self, location: Option<&str>) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.user_location = location
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
         Ok(())
     }
 

@@ -25,7 +25,7 @@ mod sessions;
 pub use bot_groups::{BotGroupStore, GroupMessageMeta, GroupMessageRecord, GroupPlanStep};
 pub use bot_memories::{BotMemory, BotMemoryStore};
 pub use bots::{Bot, BotPatch, BotStore, NewBot};
-pub use kv::KvStore;
+pub use kv::{KvStore, USER_LOCATION_KEY};
 pub use providers::{ProviderConfig, ProviderStore};
 pub use server_storage::SqliteStorage;
 pub use sessions::{Message, Session, SessionSearchHit, SessionStore};

@@ -1919,6 +1919,57 @@ fn set_messaging_between_bots_kv(state: &AppState, enabled: bool) -> Result<(), 
         })
 }
 
+/// `GET /api/settings/user-location` →
+/// 200 `{ok: true, location: string | null}`. The USER's own stated
+/// location (kv `settings.user_location`), shared by all bots.
+pub async fn get_user_location(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "location": state.storage.user_location(),
+    }))
+}
+
+/// `PUT /api/settings/user-location` — body `{location: string}` →
+/// 200 `{ok: true, location}`. An empty/blank string CLEARS the stored
+/// location (back to "never stated"). The value is the address text
+/// exactly as the user states it; no geocoding happens here.
+pub async fn set_user_location(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let raw = match body.get("location") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) => String::new(),
+        _ => return Err(ApiError::bad_request("location must be a string")),
+    };
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > crate::tools::memory::MAX_USER_LOCATION_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "location is too long (max {} chars)",
+            crate::tools::memory::MAX_USER_LOCATION_CHARS
+        )));
+    }
+    let value: Option<&str> = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    };
+    state
+        .storage
+        .set_user_location(value)
+        .map_err(|e| match e {
+            StorageError::NotFound(msg) => ApiError::not_found(msg),
+            StorageError::Invalid(msg) => ApiError::bad_request(msg),
+            StorageError::Internal(_) => {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "storage failed")
+            }
+        })?;
+    Ok(Json(json!({
+        "ok": true,
+        "location": state.storage.user_location(),
+    })))
+}
+
 
 #[cfg(test)]
 #[path = "bot_groups_tests.rs"]

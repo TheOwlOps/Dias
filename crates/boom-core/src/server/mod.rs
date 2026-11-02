@@ -571,6 +571,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/settings/messaging-between-bots",
             get(bot_groups::get_messaging_between_bots).put(bot_groups::set_messaging_between_bots),
         )
+        .route(
+            "/api/settings/user-location",
+            get(bot_groups::get_user_location).put(bot_groups::set_user_location),
+        )
         // providers
         .route("/api/providers", get(providers::list_providers))
         .route("/api/providers/config", post(providers::save_config))

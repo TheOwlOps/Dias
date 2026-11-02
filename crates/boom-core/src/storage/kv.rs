@@ -6,12 +6,24 @@
 //! - `groups.policy.<group_id>` — group policy JSON
 //! - `groups.muted.<group_id>` — group mute flag (`"1"` / `"0"`)
 //! - `settings.*` — app settings
+//! - `settings.user_location` — the USER's own stated location/address
+//!   (see [`USER_LOCATION_KEY`]); user-level, shared by every bot
 //! - `provider.active` — id of the active provider
 
 use super::Result;
 use rusqlite::{params, Connection};
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Mutex;
+
+/// kv key holding the user's own location: the address text the user
+/// stated as where they are / live (e.g. "123 Nguyễn Huệ, Quận 1,
+/// TP.HCM"). ONE value for the whole install — it describes the USER,
+/// not any bot, so every bot reads the same value. Absent key = the
+/// user has never stated a location. Written by the
+/// `set_user_location` tool, by `PUT /api/settings/user-location`,
+/// and by the desktop Settings field; read on every turn by
+/// `resolve_bot_context`.
+pub const USER_LOCATION_KEY: &str = "settings.user_location";
 
 /// CRUD access to the `kv` table, plus JSON helpers.
 ///

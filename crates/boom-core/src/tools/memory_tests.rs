@@ -274,3 +274,56 @@ fn extracted_facts_dedupe_within_batch_respect_cap_and_reject_junk() {
     assert_eq!(facts_at(&path, "bot_a").len(), 6);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn user_location_kv_round_trip() {
+    // Temp SQLite DB (same Storage the server uses), NOT the memory JSON.
+    let dir = std::env::temp_dir().join(format!(
+        "boom-userloc-test-{}-roundtrip",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("boom.db");
+    // Absent DB file -> no location, and reading must not create one.
+    assert!(read_user_location_at(&db).is_none());
+    write_user_location_at(&db, Some("123 Nguyễn Huệ, Quận 1, TP.HCM")).unwrap();
+    assert_eq!(
+        read_user_location_at(&db).as_deref(),
+        Some("123 Nguyễn Huệ, Quận 1, TP.HCM")
+    );
+    // The value really lives under the documented kv key.
+    let storage = crate::storage::Storage::open(&db).unwrap();
+    assert_eq!(
+        storage
+            .kv()
+            .get(crate::storage::USER_LOCATION_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("123 Nguyễn Huệ, Quận 1, TP.HCM")
+    );
+    // Overwrite replaces; None clears back to unset.
+    write_user_location_at(&db, Some("45 Lê Lợi, Quận 1")).unwrap();
+    assert_eq!(read_user_location_at(&db).as_deref(), Some("45 Lê Lợi, Quận 1"));
+    write_user_location_at(&db, None).unwrap();
+    assert!(read_user_location_at(&db).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn user_location_prompt_block_set_and_unset() {
+    let set = user_location_prompt_block(Some("123 Nguyễn Huệ, Quận 1"));
+    assert!(set.contains("123 Nguyễn Huệ, Quận 1"), "got: {set}");
+    assert!(set.contains("do NOT ask for their location again"), "got: {set}");
+    assert!(set.contains("set_user_location"), "got: {set}");
+    // A mere search anchor must never be saved as the user's location.
+    assert!(set.contains("NOT the user's location"), "got: {set}");
+
+    let unset = user_location_prompt_block(None);
+    assert!(unset.contains("NOT set yet"), "got: {unset}");
+    assert!(unset.contains("ask ONCE"), "got: {unset}");
+    assert!(unset.contains("set_user_location"), "got: {unset}");
+    assert!(unset.contains("do not save it"), "got: {unset}");
+    // Blank counts as unset.
+    assert!(user_location_prompt_block(Some("  ")).contains("NOT set yet"));
+}
