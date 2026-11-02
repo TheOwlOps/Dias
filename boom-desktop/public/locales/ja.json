@@ -1175,7 +1175,7 @@
     "nameRequired": "サーバー名を入力してください。",
     "commandRequired": "コマンドを入力してください。",
     "boomTitle": "Boom MCP サーバー",
-    "boomDesc": "Boom に接続済みのサービス（メール、Facebook、Gmail、GitHub など）を標準 MCP ツールとして Boom のボットや他の MCP クライアントに公開します。「接続」タブで接続したアカウントを使用します。",
+    "boomDesc": "Boom に接続済みのサービス（メール、Facebook、Gmail、GitHub など）を標準 MCP ツールとして Boom のボットや他の MCP クライアントに公開します。Marketplace の「接続」タブで接続したアカウントを使用します。",
     "boomEnable": "有効化",
     "verified": "認証済みの発行者",
     "badge": {

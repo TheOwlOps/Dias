@@ -6,7 +6,7 @@ import { ChatView, type BotApi } from "./components/ChatView";
 import GroupChatView from "./components/GroupChatView";
 import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
-import { Marketplace } from "./components/Marketplace";
+import { Marketplace, type MarketplaceTab } from "./components/Marketplace";
 import {
   type BotGroup,
   type GroupPreview,
@@ -142,6 +142,9 @@ function AppContent() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  /** Tab the Marketplace should open on; set per opening by
+   *  handleOpenMarketplace / the MCP deeplink handler. */
+  const [marketplaceTab, setMarketplaceTab] = useState<MarketplaceTab>("bots");
 
   // boom://mcp/install deeplinks (Phase 1): a link never installs
   // anything by itself — it is run through the backend import preview
@@ -160,6 +163,7 @@ function AppContent() {
           const preview = await previewMcpImport(url);
           if (cancelled) return;
           queueMcpReview(preview);
+          setMarketplaceTab("mcp");
           setMarketplaceOpen(true);
         } catch {
           /* a bad link must not break startup; the same text can be
@@ -360,7 +364,10 @@ function AppContent() {
     setMobileNavOpen(false);
   }, []);
   const handleOpenMarketplace = useCallback(
-    () => setMarketplaceOpen(true),
+    (tab: MarketplaceTab = "bots") => {
+      setMarketplaceTab(tab);
+      setMarketplaceOpen(true);
+    },
     [],
   );
   // Theme setter wired exactly like SettingsPage: persist to
@@ -595,6 +602,7 @@ function AppContent() {
         <Marketplace
           onClose={() => setMarketplaceOpen(false)}
           onBotAdded={() => handleBotsChanged()}
+          initialTab={marketplaceTab}
         />
       )}
       <SettingsModal
@@ -668,7 +676,7 @@ function CommandPaletteHost(props: {
   onNewChat: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
-  onOpenMarketplace: () => void;
+  onOpenMarketplace: (tab?: MarketplaceTab) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;
   onOpenSession: (sessionId: string) => void;

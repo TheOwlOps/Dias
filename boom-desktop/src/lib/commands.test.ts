@@ -118,6 +118,7 @@ describe("Vietnamese no-diacritic palette search (C7, Hunter C probe)", () => {
     "command.setEffort": "Set effort…",
     "settings.sections.plugins": "Plugins",
     "settings.sections.providers": "Providers",
+    "settings.sections.connections": "Connections",
     "settings.sections.appearance": "Appearance",
     "settings.sections.notifications": "Notifications",
     "settings.sections.about": "About",
@@ -269,5 +270,39 @@ describe("buildCommands", () => {
     const defs = buildCommands(base);
     expect(defs.some((d) => d.id === "theme-dark")).toBe(true);
     expect(defs.some((d) => d.id === "theme-light")).toBe(true);
+  });
+
+  it("opens the Marketplace on the Connections tab via the dedicated command", () => {
+    const opened: Array<string | undefined> = [];
+    const ctx: CommandContext = {
+      t: (k) => k,
+      bots: [],
+      groups: [],
+      sessions: [],
+      onNewChat: () => {},
+      onCreateGroup: () => {},
+      onToggleSidebar: () => {},
+      onOpenMarketplace: (tab) => opened.push(tab),
+      onSwitchBot: () => {},
+      onOpenGroup: () => {},
+      onOpenSession: () => {},
+      onOpenSettingsSection: () => {},
+      onOpenBotSettings: () => {},
+    };
+    const defs = buildCommands(ctx);
+    const conn = defs.find((d) => d.id === "open-marketplace-connections");
+    expect(conn).toBeTruthy();
+    expect(conn?.title).toBe("settings.sections.connections");
+    expect(conn?.section).toBe("actions");
+    conn?.run();
+    expect(opened).toEqual(["connections"]);
+    // The plain marketplace command still opens with no tab request.
+    defs.find((d) => d.id === "open-marketplace")?.run();
+    expect(opened).toEqual(["connections", undefined]);
+    // No combos marketplace command exists — Combos stayed in Settings.
+    expect(defs.some((d) => d.id.includes("combo"))).toBe(false);
+    // Settings defs for the Plugins page are untouched.
+    expect(defs.some((d) => d.id === "settings-plugins")).toBe(true);
+    expect(defs.some((d) => d.id === "settings-providers")).toBe(true);
   });
 });

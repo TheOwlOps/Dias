@@ -1175,7 +1175,7 @@
     "nameRequired": "请输入服务器名称。",
     "commandRequired": "请输入启动命令。",
     "boomTitle": "Boom MCP 服务器",
-    "boomDesc": "将 Boom 已连接的服务（电子邮件、Facebook、Gmail、GitHub…）以标准 MCP 工具形式提供给 Boom 的机器人和其他 MCP 客户端。使用您在“连接”选项卡中连接的帐户。",
+    "boomDesc": "将 Boom 已连接的服务（电子邮件、Facebook、Gmail、GitHub…）以标准 MCP 工具形式提供给 Boom 的机器人和其他 MCP 客户端。使用您在 Marketplace 的“连接”选项卡中连接的帐户。",
     "boomEnable": "启用",
     "verified": "已验证的发布者",
     "badge": {

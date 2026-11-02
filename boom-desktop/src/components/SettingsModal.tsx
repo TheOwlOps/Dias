@@ -8,7 +8,8 @@
  *
  * Sections:
  *   - Appearance / Notifications / About: SettingsPage
- *   - Plugins (Providers / Connections / Combos)
+ *   - Plugins (Providers / Combos) — Connections moved to the
+ *     Marketplace surface (its own tab there)
  *   - Usage: UsageCost
  *   - Browser logins: BrowserLoginsSettings
  */
@@ -36,7 +37,6 @@ import { ShortcutHint } from "./ShortcutHint";
 import ComboSettings from "./ComboSettings";
 import SettingsPage from "./SettingsPage";
 import { ProviderSettings } from "./ProviderSettings";
-import ToolManager from "./ToolManager";
 import { useLanguage } from "../lib/language";
 
 export type SettingsSection =
@@ -53,7 +53,7 @@ const SECTIONS: Array<{
   icon: LucideIcon;
   keywords: string[];
 }> = [
-  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "channel", "telegram", "discord", "zalo", "combo", "fallback", "round robin"] },
+  { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "combo", "fallback", "round robin"] },
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
@@ -218,13 +218,14 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
   );
 }
 
-type PluginTab = "providers" | "connections" | "combos";
+type PluginTab = "providers" | "combos";
 
 /**
- * Plugins — one home for model providers, connections and combos,
- * under one Plugins entry with a compact segmented switch. (The
- * Tools/MCP tab was removed on Son's call, 2026-10-24: tools are
- * never displayed; the backend keeps running them.)
+ * Plugins — one home for model providers and combos, under one
+ * Plugins entry with a compact segmented switch. (The Tools/MCP
+ * tab was removed on Son's call, 2026-10-24: tools are never
+ * displayed; the backend keeps running them. Connections moved
+ * to the Marketplace surface, 2026-11-02.)
  */
 function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
   const { t } = useLanguage();
@@ -239,7 +240,6 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
         {(
           [
             { id: "providers", label: t("settings.sections.providers") },
-            { id: "connections", label: t("settings.sections.connections") },
             { id: "combos", label: t("settings.sections.combos") },
           ] as Array<{ id: PluginTab; label: string }>
         ).map(({ id, label }) => (
@@ -264,10 +264,8 @@ function PluginsPage({ initialTab }: { initialTab: PluginTab }) {
         // content at max-w-2xl for its standalone layout, which starves
         // the master–detail provider console of width.
         <ProviderSettings />
-      ) : tab === "combos" ? (
-        <ComboSettings />
       ) : (
-        <ToolManager view={tab} />
+        <ComboSettings />
       )}
     </div>
   );

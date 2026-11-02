@@ -1175,7 +1175,7 @@
     "nameRequired": "Geben Sie einen Servernamen ein.",
     "commandRequired": "Geben Sie den Befehl ein.",
     "boomTitle": "Boom MCP-Server",
-    "boomDesc": "Stellt Booms verbundene Dienste (E-Mail, Facebook, Gmail, GitHub…) als Standard-MCP-Tools für Booms Bots und andere MCP-Clients bereit. Verwendet die unter „Verbindungen“ verbundenen Konten.",
+    "boomDesc": "Stellt Booms verbundene Dienste (E-Mail, Facebook, Gmail, GitHub…) als Standard-MCP-Tools für Booms Bots und andere MCP-Clients bereit. Verwendet die im Marketplace unter „Verbindungen“ verbundenen Konten.",
     "boomEnable": "Aktivieren",
     "verified": "Verifizierter Herausgeber",
     "badge": {

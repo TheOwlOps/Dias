@@ -112,6 +112,21 @@ const fetchMock = vi.fn(async (input: unknown) => {
   if (url.includes("/api/bot-templates")) return jsonRes({ templates: [] });
   if (url.includes("/api/mcp/catalog")) return jsonRes(CATALOG);
   if (url.includes("/api/mcp/servers")) return jsonRes({ servers: [] });
+  // Connections tab (ToolManager tree) routes.
+  if (url.includes("/api/channels/login-flows")) return jsonRes({ channels: [] });
+  if (url.includes("/api/channels")) {
+    return jsonRes({
+      channels: [
+        { id: "telegram", name: "telegram", status: "not-configured", detail: null, connected: false, bot_id: null, auto_reply: false },
+      ],
+    });
+  }
+  if (url.includes("/api/tools")) return jsonRes({ tools: [] });
+  if (url.includes("/api/connectors")) return jsonRes({ connectors: [] });
+  if (url.includes("/api/bots")) return jsonRes({ bots: [] });
+  if (url.includes("/api/mcp/facebook-personal-server")) {
+    return jsonRes({ path: null, available: false, session_present: false });
+  }
   return jsonRes({}, 404);
 });
 
@@ -222,5 +237,64 @@ describe("Marketplace MCP catalog (C8, C9)", () => {
     );
     expect(hrefs).toContain("https://github.com/example/community-one");
     expect(hrefs).toContain("https://github.com/example/community-two");
+  });
+});
+
+describe("Marketplace Connections tab (moved from Settings → Plugins)", () => {
+  async function mountConnections(initial = true) {
+    await act(async () => {
+      root.render(
+        <Marketplace
+          onClose={() => {}}
+          onBotAdded={() => {}}
+          {...(initial ? { initialTab: "connections" as const } : {})}
+        />,
+      );
+    });
+    await act(async () => {});
+    await act(async () => {});
+  }
+
+  it("renders ToolManager when opened with initialTab=connections", async () => {
+    await mountConnections();
+    const tab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
+      (b) => b.textContent?.includes("settings.sections.connections"),
+    );
+    expect(tab?.getAttribute("aria-selected")).toBe("true");
+    // ToolManager's own search box is the Connections root UI.
+    expect(
+      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
+    ).toBeTruthy();
+    // The Telegram channel row from ChannelAccordion renders.
+    expect(dialogText()).toContain("Telegram");
+  });
+
+  it("Escape closes a nested channel connect dialog, not the Marketplace", async () => {
+    await mountConnections();
+    // Expand the Telegram row, then open its token connect dialog.
+    const rowBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => (b.getAttribute("aria-label") ?? "").startsWith("Telegram"),
+    );
+    if (!rowBtn) throw new Error("telegram row not found");
+    await act(async () => { rowBtn.click(); });
+    await act(async () => {});
+    const connectBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "channels.connect",
+    );
+    if (!connectBtn) throw new Error("connect button not found");
+    await act(async () => { connectBtn.click(); });
+    await act(async () => {});
+    expect(container.querySelector("#channel-token")).toBeTruthy();
+
+    // Escape must dismiss ONLY the nested dialog.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => {});
+    expect(container.querySelector("#channel-token")).toBeNull();
+    expect(container.querySelector(".marketplace-dialog")).toBeTruthy();
+    expect(
+      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
+    ).toBeTruthy();
   });
 });

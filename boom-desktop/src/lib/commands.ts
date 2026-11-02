@@ -31,6 +31,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { SettingsSection } from "../components/SettingsModal";
+import type { MarketplaceTab } from "../components/Marketplace";
 import type { Bot, Session } from "./types";
 
 export type CommandSection = "actions" | "bots" | "groups" | "chats" | "settings";
@@ -92,7 +93,8 @@ export interface CommandContext {
   onNewChat: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
-  onOpenMarketplace: () => void;
+  /** Opens the Marketplace, optionally on a specific tab. */
+  onOpenMarketplace: (tab?: MarketplaceTab) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;
   onOpenSession: (sessionId: string) => void;
@@ -444,6 +446,16 @@ export function buildCommands(ctx: CommandContext): CommandDef[] {
       aliases: ["marketplace", "thi truong", "cho", "templates", "mau bot", "store"],
       icon: Store,
       run: ctx.onOpenMarketplace,
+    },
+    {
+      // Connections moved from Settings → Plugins into the
+      // Marketplace; this command is its palette discovery path.
+      id: "open-marketplace-connections",
+      section: "actions",
+      title: t("settings.sections.connections"),
+      aliases: ["connections", "ket noi", "channels", "kenh", "channel", "telegram", "zalo"],
+      icon: Plug,
+      run: () => ctx.onOpenMarketplace("connections"),
     },
     {
       id: "switch-model",

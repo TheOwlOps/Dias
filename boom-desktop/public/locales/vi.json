@@ -1175,7 +1175,7 @@
     "nameRequired": "Nhập tên server.",
     "commandRequired": "Nhập lệnh chạy.",
     "boomTitle": "Boom MCP Server",
-    "boomDesc": "Phơi các dịch vụ đã kết nối của Boom (Email, Facebook, Gmail, GitHub…) thành công cụ MCP chuẩn cho bot của Boom và các MCP client khác. Dùng chính tài khoản bạn đã kết nối ở tab Kết nối.",
+    "boomDesc": "Phơi các dịch vụ đã kết nối của Boom (Email, Facebook, Gmail, GitHub…) thành công cụ MCP chuẩn cho bot của Boom và các MCP client khác. Dùng chính tài khoản bạn đã kết nối ở tab Kết nối trong Marketplace.",
     "boomEnable": "Bật",
     "verified": "Nhà phát hành đã xác minh",
     "badge": {

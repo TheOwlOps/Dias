@@ -6,6 +6,10 @@
  *     search input, a category chips row (All / Featured / one chip
  *     per category from the template data), and a 2–3 column card
  *     grid for bot templates.
+ *   - A third tab, "Connections", hosts the channel/connector
+ *     manager (ToolManager) that used to live under Settings →
+ *     Plugins; it is mounted as-is, with its own nested connect
+ *     dialogs (see the nested-overlay note at the Escape handler).
  *   - Phase 1 adds a second tab, "MCP Servers" (the templates-only
  *     exclusion is lifted for MCP by the Phase 1 spec): the curated
  *     MCP catalog (featured shelf + clearly-labelled community list),
@@ -29,7 +33,7 @@
  * Data: GET /api/bot-templates (built-in + user-published, merged by
  * the backend); Add = POST /api/bot-templates/{key}/use.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BadgeCheck, Check, Plus, Search, Store, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { getMcpCatalog, listBotTemplates, previewMcpImport, useBotTemplate } from "../lib/api";
@@ -45,11 +49,14 @@ import type {
 import { BotAvatar } from "./BotAvatar";
 import { McpInstallReview } from "./McpInstallReview";
 import { McpServers } from "./McpServers";
+import ToolManager from "./ToolManager";
 import { drainMcpReviews, subscribeMcpReviews } from "../lib/mcpReviewBus";
 
 type View = { kind: "home" } | { kind: "detail"; key: string };
 
-type Tab = "bots" | "mcp";
+export type MarketplaceTab = "bots" | "mcp" | "connections";
+
+type Tab = MarketplaceTab;
 
 /** One pending mandatory review, from any entry point. */
 interface PendingReview {
@@ -71,9 +78,16 @@ interface Props {
   onClose(): void;
   /** A template was added as a real bot — the parent refreshes the roster. */
   onBotAdded(bot: Bot): void;
+  /**
+   * Tab to open on. Applied per opening (SettingsModal-style): it
+   * seeds the tab state at mount and is re-applied only when the
+   * value changes to a new tab while mounted — it is not a
+   * persistent controlled tab.
+   */
+  initialTab?: MarketplaceTab;
 }
 
-export function Marketplace({ onClose, onBotAdded }: Props) {
+export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
   const { t } = useLanguage();
   const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [view, setView] = useState<View>({ kind: "home" });
@@ -83,7 +97,20 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
   const [addedKeys, setAddedKeys] = useState<ReadonlySet<string>>(new Set());
 
   /* ---------------- MCP Phase 1 state ---------------- */
-  const [tab, setTab] = useState<Tab>("bots");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "bots");
+  // Per-open initial tab: re-apply only when the opener asks for a
+  // different tab while we are already mounted (e.g. a palette
+  // command run over an open Marketplace). Tracked in a ref so the
+  // mount-time value never overrides the deeplink drain below,
+  // which may force the MCP tab right after mount.
+  const lastInitialTabRef = useRef(initialTab);
+  useEffect(() => {
+    if (initialTab && initialTab !== lastInitialTabRef.current) {
+      setTab(initialTab);
+    }
+    lastInitialTabRef.current = initialTab;
+  }, [initialTab]);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [catalog, setCatalog] = useState<McpCatalogEntry[] | null>(null);
   /** Client-side filter for the MCP catalog list (featured +
    *  community). At ~224 catalog entries the unfiltered list is
@@ -161,6 +188,43 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
     return subscribeMcpReviews(drain);
   }, [enqueuePreview]);
 
+  /**
+   * Nested-overlay discipline for the Connections tab: ToolManager's
+   * tree brings its own modal overlays (ChannelConnectDialog and the
+   * tool RunModal at z-50, LoginFlowRenderer at z-[60]) and none of
+   * them handle Escape themselves. They are rendered INSIDE this
+   * dialog element, so:
+   *  - Backdrop clicks are already contained: a sub-dialog's own
+   *    backdrop handler closes the sub-dialog, and this dialog's
+   *    onClick stopPropagation keeps the click from ever reaching
+   *    the outer overlay's onClose (same structure SettingsModal
+   *    used when it hosted them).
+   *  - Escape is handled here: when a nested overlay is present,
+   *    Escape must dismiss THAT dialog, not the Marketplace. The
+   *    topmost nested overlay (highest z-index, latest in DOM on
+   *    ties) is asked to close through its own backdrop click
+   *    handler — every one of those overlays treats a backdrop
+   *    click as "close" — so the dialog runs its exact normal
+   *    close path (state cleanup included) and the Marketplace
+   *    underneath stays open.
+   */
+  const topmostNestedOverlay = useCallback((): HTMLElement | null => {
+    const root = dialogRef.current;
+    if (!root) return null;
+    const overlays = root.querySelectorAll<HTMLElement>(".fixed.inset-0");
+    let best: HTMLElement | null = null;
+    let bestScore = -Infinity;
+    overlays.forEach((el, i) => {
+      const z = Number.parseInt(getComputedStyle(el).zIndex || "0", 10) || 0;
+      const score = z * 1000 + i;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    });
+    return best;
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -169,12 +233,20 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
         setReviewQueue((prev) => prev.slice(1));
         return;
       }
+      // A nested Connections dialog owns Escape while it is open:
+      // dismiss it (via its own backdrop handler) and keep the
+      // Marketplace alive underneath.
+      const nested = topmostNestedOverlay();
+      if (nested) {
+        nested.click();
+        return;
+      }
       if (view.kind !== "home") setView({ kind: "home" });
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, onClose, reviewQueue.length]);
+  }, [view, onClose, reviewQueue.length, topmostNestedOverlay]);
 
   const runImportPreview = async () => {
     const text = importText.trim();
@@ -426,6 +498,7 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="marketplace-dialog flex max-h-full w-full max-w-[860px] flex-col overflow-hidden rounded-[24px] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -463,6 +536,7 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
               [
                 ["bots", t("marketplace.tabBots")],
                 ["mcp", t("mcp.title")],
+                ["connections", t("settings.sections.connections")],
               ] as [Tab, string][]
             ).map(([value, label]) => (
               <button
@@ -512,6 +586,10 @@ export function Marketplace({ onClose, onBotAdded }: Props) {
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
+          {tab === "connections" && view.kind === "home" && (
+            <ToolManager view="connections" />
+          )}
+
           {tab === "mcp" && view.kind === "home" && (
             <div>
               <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
