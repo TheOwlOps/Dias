@@ -1237,7 +1237,11 @@
       "blocked": "此服务器已被拦截，无法安装",
       "cancel": "取消",
       "install": "安装",
-      "installing": "正在安装…"
+      "installing": "正在安装…",
+      "testConnection": "测试连接",
+      "testing": "正在测试…",
+      "testOk": "已连接 — 提供 {count} 个工具。",
+      "testFailed": "连接失败"
     }
   },
   "usage": {

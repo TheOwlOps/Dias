@@ -39,6 +39,19 @@ function render(props: Partial<Parameters<typeof McpInstallReview>[0]> = {}): st
 }
 
 describe("McpInstallReview", () => {
+  it("renders a Test connection button (live validation, installs nothing)", () => {
+    const html = render();
+    expect(html).toContain("mcp.review.testConnection");
+  });
+
+  it("shows the SSE transport label verbatim for legacy-SSE servers", () => {
+    const html = render({
+      config: { command: "", args: [], env: {}, disabled: false, transport: "sse", url: "https://example.com/sse" },
+    });
+    expect(html).toContain("https://example.com/sse");
+    expect(html).toContain("sse");
+  });
+
   it("renders the FULL command + args untruncated in the DOM", () => {
     const html = render();
     expect(html).toContain(FULL_COMMAND_LINE);

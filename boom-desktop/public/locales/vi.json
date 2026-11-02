@@ -1237,7 +1237,11 @@
       "blocked": "Server này bị chặn và không thể cài",
       "cancel": "Huỷ",
       "install": "Cài đặt",
-      "installing": "Đang cài…"
+      "installing": "Đang cài…",
+      "testConnection": "Kiểm tra kết nối",
+      "testing": "Đang kiểm tra…",
+      "testOk": "Đã kết nối — máy chủ cung cấp {count} công cụ.",
+      "testFailed": "Kết nối thất bại"
     }
   },
   "usage": {

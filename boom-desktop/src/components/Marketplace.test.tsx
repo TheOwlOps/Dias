@@ -110,6 +110,21 @@ const CATALOG = {
 const fetchMock = vi.fn(async (input: unknown) => {
   const url = String(input);
   if (url.includes("/api/bot-templates")) return jsonRes({ templates: [] });
+  if (url.includes("/api/skills/marketplace")) {
+    return jsonRes({
+      skills: [
+        {
+          name: "superpowers",
+          publisher: "Jesse Vincent (obra)",
+          description: "Development-workflow skills pack.",
+          license: "MIT",
+          category: "development",
+          source: "https://github.com/obra/superpowers",
+          kind: "pack",
+        },
+      ],
+    });
+  }
   if (url.includes("/api/mcp/catalog")) return jsonRes(CATALOG);
   if (url.includes("/api/mcp/servers")) return jsonRes({ servers: [] });
   // Connections tab (ToolManager tree) routes.
@@ -393,6 +408,31 @@ describe("Marketplace Connections tab (moved from Settings → Plugins)", () => 
       container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
     ).toBeNull();
     expect(dialogText()).not.toContain("Hosted Featured");
+  });
+
+  it("Skills segment lists marketplace skills with exactly one primary button per card", async () => {
+    await act(async () => {
+      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
+    });
+    await act(async () => {});
+    await act(async () => {
+      tabButton("settings.sections.connections").click();
+    });
+    await act(async () => {});
+    await act(async () => {
+      tabButton("settings.sections.skills").click();
+    });
+    await act(async () => {});
+    expect(dialogText()).toContain("superpowers");
+    expect(dialogText()).toContain("Development-workflow skills pack.");
+    // One-button card contract: the card's only action button is Install.
+    const card = [...container.querySelectorAll("div")]
+      .filter((d) => d.textContent?.includes("Development-workflow skills pack."))
+      .sort((a, b) => (a.textContent?.length ?? 0) - (b.textContent?.length ?? 0))[0];
+    expect(card).toBeTruthy();
+    const buttons = card!.querySelectorAll("button");
+    expect(buttons.length).toBe(1);
+    expect(buttons[0].textContent).toContain("skills.install");
   });
 
   it("initialTab=connections + initialFocus=mcp lands on the MCP segment directly", async () => {

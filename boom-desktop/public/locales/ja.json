@@ -1237,7 +1237,11 @@
       "blocked": "このサーバーはブロックされており、インストールできません",
       "cancel": "キャンセル",
       "install": "インストール",
-      "installing": "インストール中…"
+      "installing": "インストール中…",
+      "testConnection": "接続テスト",
+      "testing": "テスト中…",
+      "testOk": "接続しました — {count} 個のツールを提供しています。",
+      "testFailed": "接続に失敗しました"
     }
   },
   "usage": {

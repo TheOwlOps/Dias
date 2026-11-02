@@ -1115,7 +1115,7 @@ function parseMcpCatalogEntry(v: unknown): McpCatalogEntry {
     key_badge: (['keyless', 'free_key', 'freemium', 'paid'] as const).includes(badge as never)
       ? (badge as McpCatalogEntry['key_badge'])
       : 'keyless',
-    transport: v.transport === 'http' ? 'http' : 'stdio',
+    transport: v.transport === 'http' ? 'http' : v.transport === 'sse' ? 'sse' : 'stdio',
     version: typeof v.version === 'string' ? v.version : '',
     config_template: parseMcpServerConfig(v.config_template),
     required_secrets: Array.isArray(v.required_secrets)
@@ -1191,6 +1191,92 @@ export function installMcpServer(name: string, config: McpServerConfig): Promise
     if (!isRecord(v) || v.ok !== true) throw new Error('malformed response: /api/mcp/install');
     return isStringArray(v.warnings) ? v.warnings : [];
   }, { name, config: serializeMcpServerConfig(config) });
+}
+
+/** Result of POST /api/mcp/validate: a live connect + tools/list check. */
+export interface McpValidation {
+  ok: boolean;
+  transport: string;
+  tools: string[];
+  tool_count: number;
+  warnings: string[];
+  error?: string;
+}
+
+/**
+ * Live-validate one server config BEFORE install (real connect +
+ * initialize + tools/list + schema sanity server-side; installs
+ * nothing, writes no approval baseline): POST /api/mcp/validate.
+ */
+export function validateMcpServer(name: string, config: McpServerConfig): Promise<McpValidation> {
+  return sendJson('POST', '/api/mcp/validate', (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: /api/mcp/validate');
+    return {
+      ok: v.ok === true,
+      transport: typeof v.transport === 'string' ? v.transport : '',
+      tools: isStringArray(v.tools) ? v.tools : [],
+      tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,
+      warnings: isStringArray(v.warnings) ? v.warnings : [],
+      ...(typeof v.error === 'string' ? { error: v.error } : {}),
+    };
+  }, { name, config: serializeMcpServerConfig(config) });
+}
+
+/* ---------------- Skill marketplace (BoomMarketplace skills.json) ------ */
+
+export interface SkillMarketEntry {
+  name: string;
+  publisher: string;
+  description: string;
+  license: string;
+  category: string;
+  source: string;
+  kind: 'skill' | 'pack';
+}
+
+/** GET /api/skills/marketplace — the catalog repo's skills section. */
+export function getSkillMarketplace(): Promise<{ skills: SkillMarketEntry[]; error?: string }> {
+  return getJson('/api/skills/marketplace', (v) => {
+    if (!isRecord(v) || !Array.isArray(v.skills)) throw new Error('malformed response: /api/skills/marketplace');
+    return {
+      skills: v.skills.filter(isRecord).map((s) => ({
+        name: reqString(s.name, 'skills.marketplace.name'),
+        publisher: typeof s.publisher === 'string' ? s.publisher : '',
+        description: typeof s.description === 'string' ? s.description : '',
+        license: typeof s.license === 'string' ? s.license : '',
+        category: typeof s.category === 'string' ? s.category : '',
+        source: reqString(s.source, 'skills.marketplace.source'),
+        kind: (s.kind === 'pack' ? 'pack' : 'skill') as 'skill' | 'pack',
+      })),
+      ...(typeof v.error === 'string' ? { error: v.error } : {}),
+    };
+  });
+}
+
+/**
+ * Stage a marketplace skill through the EXISTING pipeline
+ * (POST /api/skills/install or /install-pack): clone → security
+ * scan → staging. Nothing is installed until approveStagedSkill.
+ * Returns the staged skill names.
+ */
+export function stageMarketplaceSkill(entry: SkillMarketEntry): Promise<string[]> {
+  const path = entry.kind === 'pack' ? '/api/skills/install-pack' : '/api/skills/install';
+  return sendJson('POST', path, (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error(`malformed response: ${path}`);
+    if (entry.kind === 'pack') {
+      return Array.isArray(v.staged_skills)
+        ? v.staged_skills.filter(isRecord).map((s) => reqString(s.name, 'skills.pack.staged.name'))
+        : [];
+    }
+    return [reqString(v.name, 'skills.install.name')];
+  }, { source: entry.source });
+}
+
+/** Approve one staged skill (the pipeline's human gate): POST /api/skills/staging/{name}/approve. */
+export function approveStagedSkill(name: string): Promise<void> {
+  return sendJson('POST', `/api/skills/staging/${encodeURIComponent(name)}/approve`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: skills staging approve');
+  }, {});
 }
 
 function parseMcpServerTools(v: unknown): McpServerTool[] {

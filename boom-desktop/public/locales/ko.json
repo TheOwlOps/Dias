@@ -1237,7 +1237,11 @@
       "blocked": "이 서버는 차단되어 설치할 수 없습니다",
       "cancel": "취소",
       "install": "설치",
-      "installing": "설치 중…"
+      "installing": "설치 중…",
+      "testConnection": "연결 테스트",
+      "testing": "테스트 중…",
+      "testOk": "연결됨 — 도구 {count}개 제공 중.",
+      "testFailed": "연결 실패"
     }
   },
   "usage": {

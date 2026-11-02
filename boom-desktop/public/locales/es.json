@@ -1237,7 +1237,11 @@
       "blocked": "Este servidor está bloqueado y no se puede instalar",
       "cancel": "Cancelar",
       "install": "Instalar",
-      "installing": "Instalando…"
+      "installing": "Instalando…",
+      "testConnection": "Probar conexión",
+      "testing": "Probando…",
+      "testOk": "Conectado: {count} herramientas disponibles.",
+      "testFailed": "La conexión falló"
     }
   },
   "usage": {

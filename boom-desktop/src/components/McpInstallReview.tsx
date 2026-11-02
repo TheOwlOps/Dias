@@ -18,7 +18,8 @@
  */
 import { useMemo, useState } from "react";
 import { AlertTriangle, ShieldAlert, X } from "lucide-react";
-import { installMcpServer } from "../lib/api";
+import { installMcpServer, validateMcpServer } from "../lib/api";
+import type { McpValidation } from "../lib/api";
 import type { McpRequiredSecret, McpServerConfig } from "../lib/types";
 import { useLanguage } from "../lib/language";
 
@@ -56,8 +57,10 @@ export function McpInstallReview({
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [validation, setValidation] = useState<McpValidation | null>(null);
 
-  const isHttp = (config.transport ?? "stdio") === "http";
+  const isHttp = (config.transport ?? "stdio") !== "stdio";
   const commandLine = useMemo(
     () => [config.command, ...config.args].join(" ").trim(),
     [config.command, config.args],
@@ -65,26 +68,52 @@ export function McpInstallReview({
   const envKeys = Object.keys(config.env ?? {});
   const headerKeys = Object.keys(config.headers ?? {});
 
+  /** Build the config exactly as Install would (secrets folded in). */
+  const finalConfig = (): McpServerConfig => {
+    const cfg: McpServerConfig = {
+      ...config,
+      env: { ...config.env },
+      ...(config.headers ? { headers: { ...config.headers } } : {}),
+    };
+    for (const secret of requiredSecrets) {
+      const value = (secretValues[secret.name] ?? "").trim();
+      if (value === "") continue;
+      if (secret.in === "header") {
+        cfg.headers = { ...(cfg.headers ?? {}), [secret.name]: value };
+      } else {
+        cfg.env[secret.name] = value;
+      }
+    }
+    return cfg;
+  };
+
+  /** Live check: real connect + tools/list, installs nothing. */
+  const testConnection = async () => {
+    if (testing || blockedReason !== undefined) return;
+    setTesting(true);
+    setValidation(null);
+    try {
+      setValidation(await validateMcpServer(name, finalConfig()));
+    } catch (e) {
+      setValidation({
+        ok: false,
+        transport: config.transport ?? "stdio",
+        tools: [],
+        tool_count: 0,
+        warnings: [],
+        error: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const install = async () => {
     if (blockedReason !== undefined || installing) return;
     setInstalling(true);
     setError(null);
     try {
-      const finalConfig: McpServerConfig = {
-        ...config,
-        env: { ...config.env },
-        ...(config.headers ? { headers: { ...config.headers } } : {}),
-      };
-      for (const secret of requiredSecrets) {
-        const value = (secretValues[secret.name] ?? "").trim();
-        if (value === "") continue; // optional — keyless installs stay keyless
-        if (secret.in === "header") {
-          finalConfig.headers = { ...(finalConfig.headers ?? {}), [secret.name]: value };
-        } else {
-          finalConfig.env[secret.name] = value;
-        }
-      }
-      const installWarnings = await installMcpServer(name, finalConfig);
+      const installWarnings = await installMcpServer(name, finalConfig());
       onDone(name, installWarnings);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -156,7 +185,7 @@ export function McpInstallReview({
             {isHttp ? (config.url ?? "") : commandLine}
           </pre>
           <p className="mt-1.5 text-xs text-[var(--muted)]">
-            {t("mcp.review.transport")}: {isHttp ? "http" : "stdio"}
+            {t("mcp.review.transport")}: {config.transport ?? "stdio"}
           </p>
 
           {(envKeys.length > 0 || headerKeys.length > 0) && (
@@ -255,6 +284,33 @@ export function McpInstallReview({
             </p>
           )}
 
+          {validation !== null && (
+            <div
+              className={`mt-5 rounded-xl px-3.5 py-2.5 text-[13px] ${
+                validation.ok
+                  ? "bg-emerald-500/10 text-emerald-300"
+                  : "bg-red-500/10 text-red-300"
+              }`}
+            >
+              <p className="font-medium">
+                {validation.ok
+                  ? t("mcp.review.testOk", { count: validation.tool_count })
+                  : t("mcp.review.testFailed")}
+              </p>
+              {validation.ok && validation.tools.length > 0 && (
+                <p className="mt-1 break-words font-mono text-xs">
+                  {validation.tools.join(", ")}
+                </p>
+              )}
+              {validation.warnings.map((w, i) => (
+                <p key={i} className="mt-1 text-amber-300">{w}</p>
+              ))}
+              {!validation.ok && validation.error && (
+                <p className="mt-1 break-words">{validation.error}</p>
+              )}
+            </div>
+          )}
+
           {error !== null && (
             <p className="mt-5 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] text-red-300">
               {error}
@@ -263,6 +319,14 @@ export function McpInstallReview({
         </div>
 
         <footer className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">
+          <button
+            type="button"
+            disabled={testing || blockedReason !== undefined}
+            onClick={() => void testConnection()}
+            className="mr-auto rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:opacity-40"
+          >
+            {testing ? t("mcp.review.testing") : t("mcp.review.testConnection")}
+          </button>
           <button
             type="button"
             onClick={onCancel}

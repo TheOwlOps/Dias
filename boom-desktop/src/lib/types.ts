@@ -156,7 +156,7 @@ export interface McpCatalogEntry {
   license: string;
   license_note?: string;
   key_badge: 'keyless' | 'free_key' | 'freemium' | 'paid';
-  transport: 'stdio' | 'http';
+  transport: 'stdio' | 'http' | 'sse';
   /** Pinned upstream version the template installs. */
   version: string;
   config_template: McpServerConfig;
