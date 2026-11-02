@@ -173,16 +173,19 @@ describe("ChannelAccordion simple cards (connections-cards)", () => {
       expect(card(id).querySelectorAll("button").length).toBe(1);
     }
     // Unsupported channels expose no button at all (status only).
+    // The exemplar is a clearly fictional channel (not a real Boom
+    // channel): ChannelIcon falls back to a letter chip for unknown
+    // ids, and the unsupported rendering is id-independent.
     vi.mocked(getChannels).mockResolvedValue([
-      { ...row("feishu", "Feishu"), state: "unsupported" as const },
+      { ...row("fictional-channel", "Fictional Channel"), state: "unsupported" as const },
     ]);
     await act(async () => { root.unmount(); });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
     await render();
-    expect(card("feishu").querySelectorAll("button").length).toBe(0);
-    expect(card("feishu").textContent).toContain("channels.status.unsupported");
+    expect(card("fictional-channel").querySelectorAll("button").length).toBe(0);
+    expect(card("fictional-channel").textContent).toContain("channels.status.unsupported");
   });
 
   it("clicking Connect on a plain generic channel opens ChannelConnectDialog with no prior expand click", async () => {
