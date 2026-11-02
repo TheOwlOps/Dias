@@ -1136,6 +1136,13 @@ fn is_chitchat(prompt: &str) -> bool {
     if has_action_request(&lower) {
         return false;
     }
+    // Local / proximity requests ("có quán phở nào gần nhất không?")
+    // are work for the agent loop too — even without a "tìm" verb:
+    // answering "nearest" needs the stored user location plus live
+    // place data, neither of which the tool-less fast path has.
+    if has_local_intent(&lower) {
+        return false;
+    }
     // Slash commands are handled by the frontend; if one slips through,
     // don't fast-path it.
     if t.starts_with('/') {
@@ -1175,6 +1182,30 @@ fn has_action_request(lower: &str) -> bool {
         .any(|word| ACTION_WORDS.contains(&word))
 }
 
+/// Does this (already lowercased) message carry LOCAL / proximity
+/// intent — the user wants something NEAR a place ("tìm quán cơm gà
+/// gần nhất", "any cafés near me?")? Same matching discipline as
+/// [`has_action_request`]: fixed multi-word phrases plus whole-word
+/// single markers, with unaccented Vietnamese twins.
+///
+/// Deliberately EXCLUDED: "gần đây" — in Vietnamese that phrase is
+/// temporal ("recently"), not spatial ("gần đây trời nóng quá" is
+/// small talk about the weather lately, not a place search). Note
+/// "ở gần đây" ("near here") still matches via "ở gần", as it should.
+fn has_local_intent(lower: &str) -> bool {
+    const LOCAL_PHRASES: &[&str] = &[
+        "gần nhất", "gan nhat", "ở gần", "o gan", "quanh đây", "quanh day",
+        "gần nhà", "gan nha", "gần tôi", "gan toi", "near me",
+    ];
+    if LOCAL_PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    const LOCAL_WORDS: &[&str] = &["nearby", "nearest", "closest"];
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| LOCAL_WORDS.contains(&word))
+}
+
 /// Second line of defense inside the fast path: never fabricate
 /// current facts when answering without tools.
 const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live internet access in this turn — a quick reply from your own knowledge only. NEVER invent current facts: today's news or rankings, prices, scores, weather, release dates, or who currently holds a role. If the question needs live data or verification, say plainly — in the user's language — that you cannot check it in this quick reply, and offer that a full agent turn can check it with tools. Only state facts you are confident are stable and timeless.";
@@ -1187,7 +1218,7 @@ const CHITCHAT_HONESTY_RULE: &str = "You are answering WITHOUT tools or live int
 /// ignoring the evidence already in hand. Nothing in the turn told
 /// it snippets are citable evidence or that current facts need a
 /// source and a date.
-const SEARCH_GROUNDING_RULE: &str = "EVIDENCE RULES for questions about current or external facts (prices, news, weather, rankings, releases, statistics):\n- Your evidence is what your tools returned in THIS turn — never fill gaps in current facts from memory.\n- A fetched page is the best evidence, but search-result snippets are evidence too. If fetching a page fails or returns nothing useful (many pages load their data with JavaScript), answer from the best snippets instead of refusing — do not end with 'go check the website yourself' when the snippets contain the answer.\n- Give the best concrete figure/fact you found, and cite where it comes from: source name + URL, plus the date the SOURCE reports when it shows one. If the newest figure you found is not from today, say so plainly.\n- When sources disagree, prefer the most recent one and mention the disagreement in one line.\n- Stop searching once the evidence answers the question: usually 1–2 searches and 1–2 page fetches are enough. Do not keep re-searching the same fact with reworded queries.";
+const SEARCH_GROUNDING_RULE: &str = "EVIDENCE RULES for questions about current or external facts (prices, news, weather, rankings, releases, statistics):\n- Your evidence is what your tools returned in THIS turn — never fill gaps in current facts from memory.\n- A fetched page is the best evidence, but search-result snippets are evidence too. If fetching a page fails or returns nothing useful (many pages load their data with JavaScript), answer from the best snippets instead of refusing — do not end with 'go check the website yourself' when the snippets contain the answer.\n- Give the best concrete figure/fact you found, and cite where it comes from: source name + URL, plus the date the SOURCE reports when it shows one. If the newest figure you found is not from today, say so plainly.\n- When sources disagree, prefer the most recent one and mention the disagreement in one line.\n- Stop searching once the evidence answers the question: usually 1–2 searches and 1–2 page fetches are enough. Do not keep re-searching the same fact with reworded queries.\n- DISTANCES: a distance or travel-time figure may be stated as fact ONLY when a tool returned it in this turn (the maps skill's distance_m, place coordinates, Google Maps page content) or when you computed it from tool-obtained coordinates of BOTH ends — and then say it is straight-line (\"đường chim bay\"). Otherwise present the address and label the figure an estimate (\"ước lượng\") or omit it. Never rank places as 'nearest' on unstated estimates without disclosing that they are estimates.";
 
 /// The two research gears. Which one applies to THIS turn is decided by
 /// the router (classify_research_depth) and stated in a ROUTING DECISION
@@ -1381,9 +1412,18 @@ async fn enrich_with_computer_state(req: &mut sstate::TurnRequest) {
 /// The system prompt for a ReAct (agent) turn: the caller's prompt
 /// plus the evidence rules, which govern any turn that may search.
 fn react_system_prompt(req: &sstate::TurnRequest) -> Option<String> {
-    let routing = match classify_research_depth(&req.prompt) {
-        ResearchDepth::Deep => "ROUTING DECISION for this turn: DEEP RESEARCH. Call deep_research FIRST with the user's full question (depth \"deep\" when they asked for depth or the topic is contested, otherwise \"standard\"), then answer from its evidence pack and cite its sources. Do not chain many web_search calls instead.",
-        ResearchDepth::Quick => "ROUTING DECISION for this turn: QUICK LOOKUP. deep_research is disabled this turn — answer with at most 1-2 web_search / web_fetch calls. If those results genuinely cannot answer, say what is missing instead of escalating on your own.",
+    // Local-search turns get their own gear, ahead of Quick/Deep: the
+    // Quick line ("say what is missing instead of escalating") would
+    // strangle a nearest-place search that legitimately needs the
+    // maps skill / browser / several lookups, and Deep's research
+    // pipeline is the wrong tool for it entirely.
+    let routing = if has_local_intent(&extract_user_text(&req.prompt).to_lowercase()) {
+        "ROUTING DECISION for this turn: LOCAL SEARCH. Follow the local-search skill (view_skill \"local-search\"): anchor on the stored user location or the anchor named in the request, use keyless sources (maps skill, your own browser on Google Maps, web_search), and state a distance only when a tool returned it — otherwise label it an estimate. Do not use deep_research for this."
+    } else {
+        match classify_research_depth(&req.prompt) {
+            ResearchDepth::Deep => "ROUTING DECISION for this turn: DEEP RESEARCH. Call deep_research FIRST with the user's full question (depth \"deep\" when they asked for depth or the topic is contested, otherwise \"standard\"), then answer from its evidence pack and cite its sources. Do not chain many web_search calls instead.",
+            ResearchDepth::Quick => "ROUTING DECISION for this turn: QUICK LOOKUP. deep_research is disabled this turn — answer with at most 1-2 web_search / web_fetch calls. If those results genuinely cannot answer, say what is missing instead of escalating on your own.",
+        }
     };
     match &req.system_prompt {
         Some(base) if !base.trim().is_empty() => {
@@ -1403,6 +1443,12 @@ fn needs_live_data(prompt: &str) -> bool {
     let text = extract_user_text(prompt);
     let lower = text.to_lowercase();
     if lower.contains("http://") || lower.contains("https://") {
+        return true;
+    }
+    // Local / proximity intent ("tìm quán … gần nhất") needs live
+    // place data by definition — it must reach the agent loop with
+    // live-data handling, never the tool-less chitchat fast path.
+    if has_local_intent(&lower) {
         return true;
     }
     const STRONG: &[&str] = &[

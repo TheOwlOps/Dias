@@ -1,5 +1,5 @@
 use super::is_chitchat;
-use super::{classify_research_depth, gate_research_tools, ResearchDepth};
+use super::{classify_research_depth, gate_research_tools, has_local_intent, ResearchDepth};
 use crate::server::state::BotTools;
 
 fn wrapped(text: &str) -> String {
@@ -65,6 +65,56 @@ fn chitchat_keeps_short_factual_questions_fast() {
     // "mưa" (rain) is not "mua" (buy); "một" is not an action verb.
     assert!(is_chitchat(&wrapped("trời mưa buồn quá em ơi")));
     assert!(is_chitchat(&wrapped("một ngày đẹp trời em ha")));
+}
+
+#[test]
+fn local_intent_markers_and_near_misses() {
+    // Spatial markers fire (phrases + whole words, accented or not).
+    assert!(has_local_intent("tìm quán cơm gà gần nhất"));
+    assert!(has_local_intent("tim quan pho gan nhat"));
+    assert!(has_local_intent("quán cà phê nào ở gần đây không?"));
+    assert!(has_local_intent("tìm nhà thuốc quanh đây"));
+    assert!(has_local_intent("quán ăn gần nhà anh có gì ngon?"));
+    assert!(has_local_intent("any good restaurants near me?"));
+    assert!(has_local_intent("what is the nearest pharmacy?"));
+    assert!(has_local_intent("cafes nearby"));
+    // "gần đây" is TEMPORAL ("recently") — never a place search.
+    assert!(!has_local_intent("gần đây trời nóng quá"));
+    assert!(!has_local_intent("gan day troi nong qua"));
+    assert!(!has_local_intent("gần đây nhất là hôm qua"));
+    // Whole-word discipline: superstrings of the markers don't fire.
+    assert!(!has_local_intent("the nearestest thing ever"));
+    assert!(!has_local_intent("i live nearbyy the park"));
+    // Plain chat has no local intent.
+    assert!(!has_local_intent("cơm gà bao nhiêu calo"));
+    assert!(!has_local_intent("bài hát này hay quá"));
+}
+
+#[test]
+fn local_search_requests_reach_the_agent_loop() {
+    // The Phase-1 rig sentences: "tìm…" already routed, but local
+    // intent must ALSO escalate on its own (live-data handling, no
+    // chitchat fast path) — including phrasings without "tìm".
+    assert!(!is_chitchat(&wrapped("tìm quán cơm gà gần nhất")));
+    assert!(needs_live_data(&wrapped("tìm quán cơm gà gần nhất")));
+    assert!(!is_chitchat(&wrapped("có quán phở nào gần nhất không?")));
+    assert!(needs_live_data(&wrapped("có quán phở nào gần nhất không?")));
+    assert!(!is_chitchat(&wrapped("tìm quán phở gần nhất")));
+    assert!(needs_live_data(&wrapped("tìm nhà thuốc quanh đây giúp anh")));
+    assert!(needs_live_data(&wrapped("any good restaurants near me?")));
+    assert!(!is_chitchat(&wrapped("what is the closest train station?")));
+}
+
+#[test]
+fn local_search_near_misses_stay_fast() {
+    // Must STAY chitchat/fast-path: short factual questions and
+    // temporal "gần đây" small talk are not place searches.
+    assert!(is_chitchat(&wrapped("cơm gà bao nhiêu calo")));
+    assert!(!needs_live_data(&wrapped("cơm gà bao nhiêu calo")));
+    assert!(is_chitchat(&wrapped("gần đây trời nóng quá")));
+    assert!(!needs_live_data(&wrapped("gần đây trời nóng quá")));
+    assert!(is_chitchat(&wrapped("bài hát này hay quá")));
+    assert!(!needs_live_data(&wrapped("bài hát này hay quá")));
 }
 
 #[test]
@@ -1297,6 +1347,21 @@ fn react_system_prompt_appends_evidence_rules() {
     req.system_prompt = None;
     let out = react_system_prompt(&req).expect("prompt");
     assert!(out.starts_with("EVIDENCE RULES"));
+    // The distance-honesty rule rides the same grounding block.
+    assert!(out.contains("DISTANCES"));
+    assert!(out.contains("đường chim bay"));
+}
+
+#[test]
+fn react_system_prompt_local_search_gets_its_own_gear() {
+    let mut req = turn_request();
+    req.prompt = wrapped("tìm quán cơm gà gần nhất");
+    req.system_prompt = Some("You are Alpha.".into());
+    let out = react_system_prompt(&req).expect("prompt");
+    assert!(out.contains("LOCAL SEARCH"), "got: {out}");
+    assert!(out.contains("local-search"), "got: {out}");
+    // The Quick cap line must NOT strangle a local search.
+    assert!(!out.contains("QUICK LOOKUP"), "got: {out}");
 }
 
 // -- search routing: quick lookup vs deep research ---------------------------
