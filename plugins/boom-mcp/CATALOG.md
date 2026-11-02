@@ -123,3 +123,31 @@ per namespace, stratified npm/pypi/remote selection). It is
 grow-only and idempotent: existing entries are never modified,
 and re-running it on an already-grown file (bounded by
 `--max-total`) is a no-op.
+
+## Transports, validation, OpenAPI import, skills (2026-11-02)
+
+- **Transports**: installed servers may use `stdio`, Streamable HTTP
+  (`transport: "http"`), or the legacy 2024-11-05 HTTP+SSE wire
+  (`transport: "sse"` — GET stream announcing an `endpoint` event,
+  POSTs to that endpoint, responses on the stream). The importer
+  preserves `sse`; it no longer rewrites it to `http`.
+- **Live validation**: `POST /api/mcp/validate {name, config}` runs
+  the install gate first (blocked/`@latest` → `ok:false`, no
+  connection attempted), then a real connect + initialize +
+  tools/list + schema sanity via `boom_mcp::validate_config`. It
+  writes nothing: no config, no approval baseline, no tool cache.
+  The install review's "Test connection" button calls it.
+- **OpenAPI import** (dialect `openapi`): pasting an OpenAPI/Swagger
+  JSON document that carries `x-boom-spec-url` generates ONE
+  installable stdio entry running the pinned generic bridge
+  `@ivotoby/openapi-mcp-server@1.16.1` (`--openapi-spec <url>`,
+  `--api-base-url <servers[0].url>`) through the same
+  preview → review → install-gate path as any other server.
+- **Skills**: the BoomMarketplace repo also carries `skills.json`;
+  `GET /api/skills/marketplace` serves validated entries and the
+  Marketplace Skills segment installs them through the existing
+  skill pipeline (stage → scan → approve) — no second installer.
+- **Verified keyless remote set**: remote entries labelled
+  `keyless` must have been proven live (initialize + tools/list +
+  one real tool call) — currently Context7 and DeepWiki
+  (`plugins/boom-mcp/tests/live_remote.rs`, `#[ignore]`d live tests).

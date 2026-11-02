@@ -28,8 +28,8 @@ mod error;
 mod home;
 
 pub use client::{
-    ApprovalDiff, ApprovalInfo, ApprovalRecord, ConfigChange, McpConfig, McpManager,
-    McpServerConfig, McpServerStatus, McpToolDef,
+    validate_config, ApprovalDiff, ApprovalInfo, ApprovalRecord, ConfigChange, McpConfig,
+    McpManager, McpServerConfig, McpServerStatus, McpToolDef, ValidationReport,
 };
 pub use catalog::{
     BlockedPackage, BlockedUrlPattern, Catalog, CatalogEntry, CatalogSource, RequiredSecret,

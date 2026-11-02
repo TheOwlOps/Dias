@@ -293,7 +293,7 @@ fn string_args(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Normalize one raw entry object into an [`McpServerConfig`],
-/// applying the dialect rewrites (serverUrl→url, sse→http,
+/// applying the dialect rewrites (serverUrl→url, sse preserved,
 /// mcp-remote shim→native remote, Zed `source` nesting) and
 /// collecting warnings. An entry with neither a command nor a URL
 /// is a hard error naming the entry — never a silent drop.
@@ -381,9 +381,9 @@ fn normalize_entry(
         if t.eq_ignore_ascii_case("sse") {
             warnings.push(warn(
                 Some(name),
-                "legacy SSE mapped to http transport",
+                "legacy SSE transport preserved — Boom speaks the 2024-11-05 HTTP+SSE wire protocol for this server",
             ));
-            transport = Some("http".to_string());
+            transport = Some("sse".to_string());
         } else if t.eq_ignore_ascii_case("stdio") {
             transport = None;
         } else if t.eq_ignore_ascii_case("http") {
@@ -685,6 +685,17 @@ fn parse_json_dialects(text: &str) -> Result<ImportPreview, McpError> {
         )));
     }
 
+    // OpenAPI / Swagger documents: an API description, not an MCP
+    // config. Converted (see parse_openapi) into ONE installable
+    // server running a pinned generic OpenAPI→MCP bridge — checked
+    // BEFORE the `servers` dialect key, which an OpenAPI 3 document
+    // also carries (as its API base list, not an MCP server map).
+    if (obj.contains_key("openapi") || obj.contains_key("swagger"))
+        && obj.get("paths").map(Value::is_object).unwrap_or(false)
+    {
+        return parse_openapi(obj);
+    }
+
     for (key, dialect) in [
         ("mcpServers", "claude-json"),
         ("mcp_servers", "boom-json"),
@@ -723,6 +734,129 @@ fn parse_json_dialects(text: &str) -> Result<ImportPreview, McpError> {
     Err(invalid(
         "no MCP servers found in JSON input: no mcpServers / mcp_servers / servers / context_servers key, no single server object, and no bare server map",
     ))
+}
+
+// ---------------------------------------------------------------------
+// OpenAPI / Swagger documents → a pinned OpenAPI→MCP bridge server
+// ---------------------------------------------------------------------
+
+/// The generic OpenAPI→MCP runtime the `openapi` dialect generates,
+/// pinned EXACTLY (the install gate rejects `@latest` and the
+/// blocklist still applies — this is an ordinary stdio entry by the
+/// time it reaches `finish_preview`).
+pub const OPENAPI_BRIDGE_SPEC: &str = "@ivotoby/openapi-mcp-server@1.16.1";
+
+/// Convert an OpenAPI 3.x / Swagger 2.0 JSON document into one
+/// installable MCP server.
+///
+/// The bridge process must be able to READ the spec at run time, so
+/// the document itself has to live at a URL: the spec carries it in
+/// the Boom extension field `x-boom-spec-url` (set by whoever pastes
+/// a spec they host, or by a future fetch-a-spec-URL flow). A pasted
+/// document without that field is a loud error, never a half-entry —
+/// Boom does not write the pasted document to disk behind the review
+/// modal's back.
+fn parse_openapi(obj: &serde_json::Map<String, Value>) -> Result<ImportPreview, McpError> {
+    let spec_url = obj
+        .get("x-boom-spec-url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !(spec_url.starts_with("https://") || spec_url.starts_with("http://")) {
+        return Err(invalid(
+            "OpenAPI document has no reachable spec URL: add \"x-boom-spec-url\": \"https://…/openapi.json\" pointing at where this spec is hosted, so the bridge server can read it at run time",
+        ));
+    }
+    // API base: OpenAPI 3 `servers[0].url`, else Swagger 2 host.
+    let mut base = obj
+        .get("servers")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if base.is_empty() {
+        if let Some(host) = obj.get("host").and_then(Value::as_str) {
+            let scheme = obj
+                .get("schemes")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("https");
+            let bp = obj.get("basePath").and_then(Value::as_str).unwrap_or("");
+            base = format!("{scheme}://{host}{bp}");
+        }
+    }
+    // Server name from info.title, reduced to a safe config key.
+    let title = obj
+        .get("info")
+        .and_then(|i| i.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("openapi-api");
+    let mut name: String = title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while name.contains("--") {
+        name = name.replace("--", "-");
+    }
+    let name = name.trim_matches('-').to_string();
+    let name = if name.is_empty() {
+        "openapi-api".to_string()
+    } else {
+        name
+    };
+    // Operation count, for an honest review-time warning.
+    let ops = obj
+        .get("paths")
+        .and_then(Value::as_object)
+        .map(|paths| {
+            paths
+                .values()
+                .filter_map(Value::as_object)
+                .map(|item| {
+                    item.keys()
+                        .filter(|m| {
+                            matches!(
+                                m.as_str(),
+                                "get" | "put" | "post" | "delete" | "patch" | "head" | "options"
+                            )
+                        })
+                        .count()
+                })
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    let mut args = vec![
+        "-y".to_string(),
+        OPENAPI_BRIDGE_SPEC.to_string(),
+        "--openapi-spec".to_string(),
+        spec_url,
+    ];
+    if !base.is_empty() {
+        args.push("--api-base-url".to_string());
+        args.push(base);
+    }
+    let config = McpServerConfig {
+        command: "npx".to_string(),
+        args,
+        ..Default::default()
+    };
+    let warnings = vec![warn(
+        Some(&name),
+        format!(
+            "generated from an OpenAPI document ({ops} operations) via the pinned bridge {OPENAPI_BRIDGE_SPEC}; the API's own auth still applies — add keys as env/headers in the review step if the API needs them"
+        ),
+    )];
+    finish_preview("openapi", vec![(name, config)], warnings)
 }
 
 // ---------------------------------------------------------------------
@@ -887,10 +1021,12 @@ fn parse_claude_command(text: &str) -> Result<ImportPreview, McpError> {
         if transport_l == "sse" {
             warnings.push(warn(
                 Some(&name),
-                "legacy SSE mapped to http transport",
+                "legacy SSE transport preserved — Boom speaks the 2024-11-05 HTTP+SSE wire protocol for this server",
             ));
+            config.transport = Some("sse".to_string());
+        } else {
+            config.transport = Some("http".to_string());
         }
-        config.transport = Some("http".to_string());
         config.url = positionals[0].clone();
         if positionals.len() > 1 {
             warnings.push(warn(
@@ -1150,10 +1286,51 @@ mod tests {
         let a = p.servers.iter().find(|s| s.name == "a").unwrap();
         assert_eq!(a.config.url, "https://example.com/mcp");
         assert_eq!(a.config.transport.as_deref(), Some("http"));
+        // Legacy SSE is a real transport now: preserved, not rewritten.
+        let b = p.servers.iter().find(|s| s.name == "b").unwrap();
+        assert_eq!(b.config.transport.as_deref(), Some("sse"));
+        assert_eq!(b.config.url, "https://example.com/sse");
         assert!(p
             .warnings
             .iter()
-            .any(|w| w.message.contains("legacy SSE mapped to http")));
+            .any(|w| w.message.contains("legacy SSE transport preserved")));
+    }
+
+    #[test]
+    fn dialect_openapi_generates_pinned_bridge_server() {
+        let p = import_config(
+            r#"{"openapi":"3.0.3","x-boom-spec-url":"https://api.example.com/openapi.json","info":{"title":"Pet Store API"},"servers":[{"url":"https://api.example.com/v1"}],"paths":{"/pets":{"get":{"operationId":"listPets"}},"/pets/{id}":{"get":{},"delete":{}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.dialect, "openapi");
+        assert_eq!(p.servers.len(), 1);
+        let s = &p.servers[0];
+        assert_eq!(s.name, "pet-store-api");
+        assert_eq!(s.config.command, "npx");
+        assert_eq!(s.config.args[1], OPENAPI_BRIDGE_SPEC);
+        assert!(s
+            .config
+            .args
+            .iter()
+            .any(|a| a == "https://api.example.com/openapi.json"));
+        assert!(s
+            .config
+            .args
+            .iter()
+            .any(|a| a == "https://api.example.com/v1"));
+        assert!(p
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("3 operations")));
+        assert!(p.blocked.is_empty());
+    }
+
+    #[test]
+    fn dialect_openapi_without_spec_url_is_a_loud_error() {
+        let err =
+            import_config(r#"{"openapi":"3.0.3","info":{"title":"X"},"paths":{"/a":{"get":{}}}}"#)
+                .unwrap_err();
+        assert!(err.to_string().contains("x-boom-spec-url"), "got {err}");
     }
 
     #[test]
