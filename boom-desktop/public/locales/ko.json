@@ -305,6 +305,7 @@
       "groups": "그룹",
       "notifications": "알림",
       "providers": "제공업체",
+      "profile": "프로필",
       "skills": "스킬",
       "tools": "도구",
       "usage": "사용량",
@@ -328,6 +329,17 @@
       "empty": "저장된 로그인이 없습니다.",
       "error": "문제가 발생했습니다. 다시 시도하세요."
     }
+  },
+  "profile": {
+    "title": "내 위치",
+    "desc": "봇이 '가장 가까운' 검색의 기준점으로 사용하는 주소입니다. 모든 봇이 공유합니다.",
+    "location": "집 / 현재 위치",
+    "locationDesc": "거주하시는 곳(자유 입력) — 예: 123 Nguyen Hue, Quan 1, TP.HCM.",
+    "placeholder": "거리, 구, 도시…",
+    "save": "저장",
+    "saved": "저장됨",
+    "clear": "지우기",
+    "error": "오류가 발생했습니다. 다시 시도해 주세요."
   },
   "sidebar": {
     "createBot": "봇 만들기",

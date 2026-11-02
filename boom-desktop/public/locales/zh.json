@@ -305,6 +305,7 @@
       "groups": "群组",
       "notifications": "通知",
       "providers": "提供商",
+      "profile": "个人资料",
       "skills": "技能",
       "tools": "工具",
       "usage": "费用",
@@ -328,6 +329,17 @@
       "empty": "尚无已保存的登录。",
       "error": "出错了,请重试。"
     }
+  },
+  "profile": {
+    "title": "您的位置",
+    "desc": "机器人用作“最近”搜索锚点的地址。所有机器人共享。",
+    "location": "家 / 当前位置",
+    "locationDesc": "您所在或居住的地方，自由文本 — 例如：123 Nguyen Hue, Quan 1, TP.HCM。",
+    "placeholder": "街道、区、市…",
+    "save": "保存",
+    "saved": "已保存",
+    "clear": "清除",
+    "error": "出错了，请重试。"
   },
   "sidebar": {
     "createBot": "创建机器人",

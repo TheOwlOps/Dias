@@ -305,6 +305,7 @@
       "groups": "Grupos",
       "notifications": "Notificaciones",
       "providers": "Proveedores",
+      "profile": "Perfil",
       "skills": "Habilidades",
       "tools": "Herramientas",
       "usage": "Uso",
@@ -328,6 +329,17 @@
       "empty": "Aún no hay inicios de sesión guardados.",
       "error": "Algo salió mal. Inténtalo de nuevo."
     }
+  },
+  "profile": {
+    "title": "Tu ubicación",
+    "desc": "La dirección que tus bots usan como referencia para las búsquedas de «más cercanos». Compartida por todos tus bots.",
+    "location": "Casa / ubicación actual",
+    "locationDesc": "Donde vives, en texto libre — por ejemplo: 123 Nguyen Hue, Quan 1, TP.HCM.",
+    "placeholder": "Calle, distrito, ciudad…",
+    "save": "Guardar",
+    "saved": "Guardado",
+    "clear": "Borrar",
+    "error": "Algo salió mal. Inténtalo de nuevo."
   },
   "sidebar": {
     "createBot": "Crear bot",

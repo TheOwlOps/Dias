@@ -305,6 +305,7 @@
       "groups": "Groupes",
       "notifications": "Notifications",
       "providers": "Fournisseurs",
+      "profile": "Profil",
       "skills": "Compétences",
       "tools": "Outils",
       "usage": "Utilisation",
@@ -328,6 +329,17 @@
       "empty": "Aucun identifiant enregistré pour le moment.",
       "error": "Un problème est survenu. Veuillez réessayer."
     }
+  },
+  "profile": {
+    "title": "Votre adresse",
+    "desc": "L'adresse que vos bots utilisent comme point de repère pour les recherches « les plus proches ». Partagée par tous vos bots.",
+    "location": "Domicile / lieu actuel",
+    "locationDesc": "L'endroit où vous vivez, en texte libre — par exemple : 123 Nguyen Hue, Quan 1, TP.HCM.",
+    "placeholder": "Rue, quartier, ville…",
+    "save": "Enregistrer",
+    "saved": "Enregistré",
+    "clear": "Effacer",
+    "error": "Une erreur s'est produite. Veuillez réessayer."
   },
   "sidebar": {
     "createBot": "Créer un bot",

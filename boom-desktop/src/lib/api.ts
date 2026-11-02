@@ -960,6 +960,22 @@ export async function setSidebarOrder(order: string[]): Promise<void> {
   });
 }
 
+function parseUserLocation(v: unknown): string | null {
+  if (!isRecord(v)) throw new Error('malformed response: /api/settings/user-location');
+  if (v.location === null || v.location === undefined) return null;
+  return reqString(v.location, 'location');
+}
+
+/** GET /api/settings/user-location — the user's stored location (null = never stated). */
+export function getUserLocation(): Promise<string | null> {
+  return getJson('/api/settings/user-location', parseUserLocation);
+}
+
+/** PUT /api/settings/user-location — save the user's location; an empty string clears it. */
+export function setUserLocation(location: string): Promise<string | null> {
+  return sendJson('PUT', '/api/settings/user-location', parseUserLocation, { location });
+}
+
 export interface BoomMcpServerInfo {
   available: boolean;
   command: string | null;

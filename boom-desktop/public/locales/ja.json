@@ -305,6 +305,7 @@
       "groups": "グループ",
       "notifications": "通知",
       "providers": "プロバイダー",
+      "profile": "プロフィール",
       "skills": "スキル",
       "tools": "ツール",
       "usage": "使用量",
@@ -328,6 +329,17 @@
       "empty": "保存されたログインはまだありません。",
       "error": "エラーが発生しました。もう一度お試しください。"
     }
+  },
+  "profile": {
+    "title": "あなたの所在地",
+    "desc": "ボットが「最も近い」検索のアンカーとして使う住所。全ボットで共有されます。",
+    "location": "自宅 / 現在地",
+    "locationDesc": "お住まいの場所（自由入力）— 例：123 Nguyen Hue, Quan 1, TP.HCM。",
+    "placeholder": "通り、区、市…",
+    "save": "保存",
+    "saved": "保存しました",
+    "clear": "クリア",
+    "error": "エラーが発生しました。もう一度お試しください。"
   },
   "sidebar": {
     "createBot": "ボットを作成",

@@ -8,6 +8,7 @@ import {
   KeyRound,
   Languages,
   Loader2,
+  MapPin,
   Moon,
   Palette,
   Plug,
@@ -32,7 +33,7 @@ import { BrowserLoginsSettings } from "./BrowserLoginsSettings";
 import { useLanguage, LOCALES, type Locale } from "../lib/language";
 import { useManualUpdateCheck } from "./UpdateChecker";
 import { getAppVersion } from "../lib/appVersion";
-import { getDataDir } from "../lib/api";
+import { getDataDir, getUserLocation, setUserLocation } from "../lib/api";
 import {
   getReduceMotionSetting,
   setReduceMotionSetting,
@@ -52,7 +53,7 @@ const LS_SOUND = "boom.sound";
 
 type Theme = "dark" | "light";
 type FontSize = "small" | "medium" | "large";
-type SettingsSection = "providers" | "appearance" | "notifications" | "about" | "browserLogins";
+type SettingsSection = "providers" | "profile" | "appearance" | "notifications" | "about" | "browserLogins";
 
 const THEME_OPTIONS: ReadonlyArray<{
   value: Theme;
@@ -82,6 +83,7 @@ const SECTION_NAV: ReadonlyArray<{
   Icon: LucideIcon;
 }> = [
   { id: "providers", label: "Providers", Icon: Plug },
+  { id: "profile", label: "Profile", Icon: MapPin },
   { id: "appearance", label: "Appearance", Icon: Palette },
   { id: "notifications", label: "Notifications", Icon: Bell },
   { id: "browserLogins", label: "Browser logins", Icon: KeyRound },
@@ -470,6 +472,121 @@ function ToggleSwitch({
   );
 }
 
+/**
+ * Profile section: the user's own location — ONE text field backed by
+ * `GET|PUT /api/settings/user-location` (kv `settings.user_location`).
+ * Every bot uses it as the anchor for "nearest …" searches; saving an
+ * empty value clears it. This is the manual counterpart of telling
+ * any bot "anh ở …" once in chat.
+ */
+function ProfileLocationCard() {
+  const { t } = useLanguage();
+  const [text, setText] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void getUserLocation()
+      .then((v) => {
+        if (!live) return;
+        setText(v ?? "");
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (!live) return;
+        setError(true);
+        setLoaded(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const save = useCallback(
+    async (value: string) => {
+      setBusy(true);
+      setError(false);
+      setSaved(false);
+      try {
+        const stored = await setUserLocation(value);
+        setText(stored ?? "");
+        setSaved(true);
+      } catch {
+        setError(true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [],
+  );
+
+  return (
+    <SectionCard title={t("profile.title")} description={t("profile.desc")}>
+      <div>
+        <label
+          htmlFor="profile-location"
+          className="block text-sm font-medium text-[var(--text)]"
+        >
+          {t("profile.location")}
+        </label>
+        <p className="mt-0.5 text-xs text-[var(--muted)]">
+          {t("profile.locationDesc")}
+        </p>
+        <input
+          id="profile-location"
+          type="text"
+          value={text}
+          disabled={!loaded || busy}
+          placeholder={t("profile.placeholder")}
+          onChange={(e) => {
+            setText(e.target.value);
+            setSaved(false);
+          }}
+          className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)] disabled:opacity-50"
+        />
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!loaded || busy}
+            onClick={() => void save(text)}
+            className="btn-hover flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] shadow-md shadow-black/50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {busy ? (
+              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <MapPin size={13} aria-hidden="true" />
+            )}
+            {t("profile.save")}
+          </button>
+          <button
+            type="button"
+            disabled={!loaded || busy || text.trim() === ""}
+            onClick={() => void save("")}
+            className="btn-hover flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t("profile.clear")}
+          </button>
+          {saved && !error && (
+            <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+              <CheckCircle2 size={14} aria-hidden="true" />
+              {t("profile.saved")}
+            </span>
+          )}
+          {error && (
+            <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+              <AlertTriangle size={14} aria-hidden="true" />
+              {t("profile.error")}
+            </span>
+          )}
+        </div>
+      </div>
+    </SectionCard>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* SettingsPage                                                        */
 /* ------------------------------------------------------------------ */
@@ -581,6 +698,8 @@ export default function SettingsPage({ section: controlledSection }: { section?:
           }
         >
           {section === "providers" && <ProviderSettings />}
+
+          {section === "profile" && <ProfileLocationCard />}
 
           {section === "browserLogins" && <BrowserLoginsSettings />}
 

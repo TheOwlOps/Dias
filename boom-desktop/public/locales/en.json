@@ -305,6 +305,7 @@
       "groups": "Groups",
       "notifications": "Notifications",
       "providers": "Providers",
+      "profile": "Profile",
       "skills": "Skills",
       "tools": "Tools",
       "usage": "Usage",
@@ -328,6 +329,17 @@
       "empty": "No saved logins yet.",
       "error": "Something went wrong. Please try again."
     }
+  },
+  "profile": {
+    "title": "Your location",
+    "desc": "The address your bots use as the anchor for “nearest” searches. Shared by all your bots.",
+    "location": "Home / current location",
+    "locationDesc": "Where you are or live, as free text — for example: 123 Nguyen Hue, Quan 1, TP.HCM.",
+    "placeholder": "Street, ward/district, city…",
+    "save": "Save",
+    "saved": "Saved",
+    "clear": "Clear",
+    "error": "Something went wrong. Please try again."
   },
   "sidebar": {
     "createBot": "Create bot",

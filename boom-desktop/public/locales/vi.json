@@ -305,6 +305,7 @@
       "groups": "Nhóm",
       "notifications": "Thông báo",
       "providers": "Providers",
+      "profile": "Hồ sơ",
       "skills": "Kỹ năng",
       "tools": "Công cụ",
       "usage": "Chi phí",
@@ -328,6 +329,17 @@
       "empty": "Chưa có đăng nhập nào được lưu.",
       "error": "Đã xảy ra lỗi. Vui lòng thử lại."
     }
+  },
+  "profile": {
+    "title": "Vị trí của anh",
+    "desc": "Địa chỉ bot dùng làm mốc cho các tìm kiếm “gần nhất”. Dùng chung cho mọi bot.",
+    "location": "Địa chỉ nhà / nơi đang ở",
+    "locationDesc": "Nơi anh đang ở, dạng văn bản tự do — ví dụ: 123 Nguyễn Huệ, Quận 1, TP.HCM.",
+    "placeholder": "Đường, phường/quận, thành phố…",
+    "save": "Lưu",
+    "saved": "Đã lưu",
+    "clear": "Xoá",
+    "error": "Đã có lỗi. Vui lòng thử lại."
   },
   "sidebar": {
     "createBot": "Tạo bot",

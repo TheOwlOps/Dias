@@ -305,6 +305,7 @@
       "groups": "Gruppen",
       "notifications": "Benachrichtigungen",
       "providers": "Providers",
+      "profile": "Profil",
       "skills": "Skills",
       "tools": "Tools",
       "usage": "Nutzung",
@@ -328,6 +329,17 @@
       "empty": "Noch keine gespeicherten Anmeldungen.",
       "error": "Etwas ist schiefgelaufen. Bitte erneut versuchen."
     }
+  },
+  "profile": {
+    "title": "Ihr Standort",
+    "desc": "Die Adresse, die Ihre Bots als Anker für „nächste“-Suchen verwenden. Für alle Bots gemeinsam.",
+    "location": "Zuhause / aktueller Standort",
+    "locationDesc": "Ihr Wohnort als Freitext — z. B.: 123 Nguyen Hue, Quan 1, TP.HCM.",
+    "placeholder": "Straße, Stadtteil, Stadt…",
+    "save": "Speichern",
+    "saved": "Gespeichert",
+    "clear": "Löschen",
+    "error": "Etwas ist schiefgelaufen. Bitte erneut versuchen."
   },
   "sidebar": {
     "createBot": "Bot erstellen",
