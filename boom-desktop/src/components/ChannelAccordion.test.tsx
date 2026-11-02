@@ -28,6 +28,10 @@ vi.mock("../lib/api", async (importOriginal) => {
     listBots: vi.fn(),
     getFacebookPersonalServer: vi.fn(),
     listMcpServers: vi.fn(),
+    disconnectChannel: vi.fn(async () => {}),
+    testChannel: vi.fn(async () => ({ ok: true, message: "ok" })),
+    setChannelBinding: vi.fn(async () => {}),
+    connectChannel: vi.fn(async () => {}),
   };
 });
 vi.mock("../lib/loginFlows", async (importOriginal) => {
@@ -41,11 +45,14 @@ vi.mock("../lib/zaloPersonal", () => ({
 }));
 
 import {
+  disconnectChannel,
   getChannels,
   getFacebookPersonalServer,
   listBots,
   listMcpServers,
+  testChannel,
 } from "../lib/api";
+import { getLoginFlows } from "../lib/loginFlows";
 import type { ChannelStatus } from "../lib/types";
 import ChannelAccordion from "./ChannelAccordion";
 
@@ -97,7 +104,7 @@ describe("ChannelAccordion search", () => {
       root.render(<ChannelAccordion query="zalo" />);
     });
     await act(async () => {});
-    const names = [...container.querySelectorAll("li button span")]
+    const names = [...container.querySelectorAll('[data-testid^="channel-card-"] span')]
       .map((s) => s.textContent?.trim())
       .filter(Boolean);
     const text = container.textContent ?? "";
@@ -139,5 +146,128 @@ describe("ChannelAccordion search", () => {
     expect((text.match(/Zalo Personal/g) ?? []).length).toBe(1);
     expect((text.match(/Facebook Personal/g) ?? []).length).toBe(1);
     expect(text).toContain("Telegram");
+  });
+});
+
+describe("ChannelAccordion simple cards (connections-cards)", () => {
+  function card(id: string): HTMLElement {
+    const el = container.querySelector(`[data-testid="channel-card-${id}"]`);
+    if (!el) throw new Error(`channel card ${id} not found`);
+    return el as HTMLElement;
+  }
+  function cardButton(id: string): HTMLButtonElement {
+    const btns = [...card(id).querySelectorAll<HTMLButtonElement>("button")];
+    if (btns.length !== 1) throw new Error(`card ${id} has ${btns.length} buttons`);
+    return btns[0];
+  }
+  async function render() {
+    await act(async () => {
+      root.render(<ChannelAccordion query="" />);
+    });
+    await act(async () => {});
+  }
+
+  it("a channel card exposes exactly one primary button", async () => {
+    await render();
+    for (const id of ["telegram", "discord", "slack"]) {
+      expect(card(id).querySelectorAll("button").length).toBe(1);
+    }
+    // Unsupported channels expose no button at all (status only).
+    vi.mocked(getChannels).mockResolvedValue([
+      { ...row("feishu", "Feishu"), state: "unsupported" as const },
+    ]);
+    await act(async () => { root.unmount(); });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await render();
+    expect(card("feishu").querySelectorAll("button").length).toBe(0);
+    expect(card("feishu").textContent).toContain("channels.status.unsupported");
+  });
+
+  it("clicking Connect on a plain generic channel opens ChannelConnectDialog with no prior expand click", async () => {
+    await render();
+    // Telegram is plain generic (no bespoke panel, no unified flows
+    // in the default mock): its single card button is Connect and a
+    // single click lands straight in the token dialog (OLD flow
+    // needed expand + Connect = 2 clicks).
+    expect(cardButton("telegram").textContent).toContain("channels.connect");
+    expect(container.querySelector("#channel-token")).toBeNull();
+    await act(async () => { cardButton("telegram").click(); });
+    await act(async () => {});
+    expect(container.querySelector("#channel-token")).toBeTruthy();
+  });
+
+  it("connected channel's Manage opens the panel containing Test/Disconnect/binding", async () => {
+    vi.mocked(getChannels).mockResolvedValue([
+      {
+        ...row("telegram", "Telegram"),
+        state: "connected" as const,
+        connected: true,
+        bot_id: "bot-1",
+        auto_reply: false,
+      },
+    ]);
+    vi.mocked(listBots).mockResolvedValue([
+      { id: "bot-1", name: "Boomi" } as never,
+    ]);
+    await render();
+    expect(cardButton("telegram").textContent).toContain("common.manage");
+    await act(async () => { cardButton("telegram").click(); });
+    await act(async () => {});
+    const dialog = container.querySelector('[role="dialog"]');
+    expect(dialog).toBeTruthy();
+    const dialogText = dialog?.textContent ?? "";
+    expect(dialogText).toContain("channels.test");
+    expect(dialogText).toContain("channels.disconnect");
+    // Binding controls (bot select + auto-reply) live in the panel.
+    expect(dialog?.querySelector("#binding-bot-telegram")).toBeTruthy();
+    expect(dialogText).toContain("channels.binding.autoReply");
+    // Test and Disconnect still fire from the panel.
+    const testBtn = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("channels.test"),
+    );
+    await act(async () => { testBtn!.click(); });
+    expect(vi.mocked(testChannel)).toHaveBeenCalledWith("telegram");
+    const discBtn = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("channels.disconnect"),
+    );
+    await act(async () => { discBtn!.click(); });
+    expect(vi.mocked(disconnectChannel)).toHaveBeenCalledWith("telegram");
+  });
+
+  it("bespoke channel's Connect opens the Panel Dialog, not the token dialog", async () => {
+    vi.mocked(getChannels).mockResolvedValue([row("messenger", "Messenger")]);
+    await render();
+    await act(async () => { cardButton("messenger").click(); });
+    await act(async () => {});
+    // Panel dialog hosts the bespoke Messenger panel; the generic
+    // token dialog is NOT what opened.
+    expect(container.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(container.querySelector("#channel-token")).toBeNull();
+  });
+
+  it("channel with unified login flows: Connect opens the panel and the panel offers unified sign-in", async () => {
+    vi.mocked(getLoginFlows).mockResolvedValue([
+      {
+        id: "telegram",
+        display_name: "Telegram",
+        unofficial: false,
+        flows: [
+          {
+            id: "token",
+            label_i18n: "loginFlow.tokenTitle",
+            steps: [],
+          },
+        ],
+      } as never,
+    ]);
+    await render();
+    await act(async () => { cardButton("telegram").click(); });
+    await act(async () => {});
+    const dialog = container.querySelector('[role="dialog"]');
+    expect(dialog).toBeTruthy();
+    expect(container.querySelector("#channel-token")).toBeNull();
+    expect(dialog?.textContent).toContain("loginFlow.ui.openUnified");
   });
 });

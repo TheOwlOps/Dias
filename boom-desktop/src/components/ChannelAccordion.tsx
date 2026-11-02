@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  ChevronDown,
   FlaskConical,
   Loader2,
   LogIn,
   Plug,
   Unplug,
+  X,
 } from "lucide-react";
 import ChannelLogo from "./ChannelLogo";
 import ChannelConnectDialog from "./ChannelConnectDialog";
@@ -63,10 +63,10 @@ function ChannelIcon({ name }: { name: string }) {
     "facebook-personal",
     "feishu",
   ].includes(id);
-  if (known) return <ChannelLogo channelId={id} size={18} className="shrink-0" />;
+  if (known) return <ChannelLogo channelId={id} size={22} className="shrink-0" />;
   return (
     <span
-      className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-[var(--surface-2)] text-[10px] font-semibold text-[var(--muted)]"
+      className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded bg-[var(--surface-2)] text-[10px] font-semibold text-[var(--muted)]"
       aria-hidden
     >
       {(name[0] ?? "?").toUpperCase()}
@@ -88,8 +88,19 @@ function stateLabel(state: ChannelState, t: (key: string) => string): string {
 const btnCls =
   "inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--text))] disabled:opacity-50";
 
+const primaryBtnCls =
+  "inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-50";
+
 const selectCls =
   "min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1.5 text-xs text-[var(--text)] disabled:opacity-50";
+
+/** Channel ids whose connect flow is a bespoke panel, not the token dialog. */
+const BESPOKE_CHANNEL_IDS = new Set([
+  "messenger",
+  "zalo-personal",
+  "whatsapp-personal",
+  "facebook-personal",
+]);
 
 /**
  * Auto-reply binding controls for one connected channel: which bot
@@ -155,11 +166,16 @@ function ChannelBindingControls({
   );
 }
 
-/** One channel accordion row — compact Providers style. */
-function ChannelRow({
+/**
+ * The content the old expanded accordion panel rendered for one
+ * channel — now hosted by the Channel Panel Dialog. Nothing here
+ * moved onto the card face: detail text, bespoke connect panels,
+ * Test/Disconnect, the unified sign-in button, binding controls and
+ * the error/note line all live behind the dialog, exactly as deep as
+ * the old expanded panel (card button → dialog).
+ */
+function ChannelPanelBody({
   channel,
-  expanded,
-  onToggle,
   busy,
   rowError,
   testNote,
@@ -176,8 +192,6 @@ function ChannelRow({
   onUnifiedLogin,
 }: {
   channel: ChannelStatus;
-  expanded: boolean;
-  onToggle(): void;
   busy: boolean;
   rowError: string | undefined;
   testNote: string | undefined;
@@ -190,142 +204,242 @@ function ChannelRow({
   onZaloPersonalConnected(): void;
   onWhatsAppPersonalChanged(): void;
   onFacebookPersonalChanged(): void;
-  /** P6: this channel declares unified login flows (additional path). */
   hasUnifiedLogin: boolean;
   onUnifiedLogin(): void;
 }) {
   const { t } = useLanguage();
   const connected = channel.state === "connected";
   const unsupported = channel.state === "unsupported";
-  const name = displayName(channel);
   const isMessenger = channel.id === "messenger";
   const isZaloPersonal = channel.id === "zalo-personal";
   const isWhatsAppPersonal = channel.id === "whatsapp-personal";
   const isFacebookPersonal = channel.id === "facebook-personal";
 
   return (
-    <li>
-      {/* Row header — click to expand (accordion). */}
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        aria-label={`${name} ${t("channels.rowSettingsLabel")}`}
-        className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--surface-2)]"
-      >
-        <ChannelIcon name={channel.name} />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text)]">
-          {name}
-        </span>
-        <span className="flex shrink-0 items-center gap-1">
-          <span
-            aria-hidden="true"
-            className={`h-1.5 w-1.5 rounded-full ${
-              connected ? "bg-emerald-500" : "bg-[var(--border)]"
-            }`}
-          />
-          <span className="whitespace-nowrap text-[11px] text-[var(--muted)]">
-            {stateLabel(channel.state, t)}
-          </span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={`h-3.5 w-3.5 shrink-0 text-[var(--muted)] transition-transform ${
-            expanded ? "rotate-180" : ""
-          }`}
+    <div className="space-y-2.5">
+      {channel.detail && (
+        <p className="text-xs text-[var(--muted)]">{channel.detail}</p>
+      )}
+      {unsupported ? (
+        <p className="text-xs text-[var(--muted)]">{t("channels.notSupportedInBuild")}</p>
+      ) : isMessenger && !connected ? (
+        /* Messenger: browser-based Facebook login instead of token paste. */
+        <MessengerOAuthConnect
+          onConnected={onMessengerConnected}
+          onManualConnect={onConnect}
         />
-      </button>
-
-      {/* Expanded detail — compact. */}
-      {expanded && (
-        <div className="space-y-2.5 border-t border-[var(--border)] bg-[var(--bg)] px-3 py-3">
-          {channel.detail && (
-            <p className="text-xs text-[var(--muted)]">{channel.detail}</p>
-          )}
-          {unsupported ? (
-            <p className="text-xs text-[var(--muted)]">{t("channels.notSupportedInBuild")}</p>
-          ) : isMessenger && !connected ? (
-            /* Messenger: browser-based Facebook login instead of token paste. */
-            <MessengerOAuthConnect
-              onConnected={onMessengerConnected}
-              onManualConnect={onConnect}
-            />
-          ) : isZaloPersonal ? (
-            /* Zalo Personal: QR login via the bridge bundled with the app. */
-            <ZaloPersonalConnect onConnected={onZaloPersonalConnected} />
-          ) : isWhatsAppPersonal ? (
-            /* WhatsApp Personal: risk acknowledgement gate, then the
-               bridge status from the backend channel row. */
-            <WhatsAppPersonalConnect
-              channel={channel}
-              onChanged={onWhatsAppPersonalChanged}
-            />
-          ) : isFacebookPersonal ? (
-            /* Facebook Personal: MCP bridge registration + session state. */
-            <FacebookPersonalConnect onChanged={onFacebookPersonalChanged} />
-          ) : (
-            <div className="flex gap-1.5 pt-0.5">
-              {connected ? (
-                <>
-                  <button type="button" onClick={onTest} disabled={busy} className={btnCls}>
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
-                    {t("channels.test")}
-                  </button>
-                  <button type="button" onClick={onDisconnect} disabled={busy} className={btnCls}>
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unplug className="h-3.5 w-3.5" />}
-                    {t("channels.disconnect")}
-                  </button>
-                </>
-              ) : (
-                <button type="button" onClick={onConnect} className={btnCls}>
-                  <Plug className="h-3.5 w-3.5" />
-                  {t("channels.connect")}
-                </button>
-              )}
-            </div>
-          )}
-          {hasUnifiedLogin && (
-            /* P6 unified login — an ADDITIONAL path; the bespoke panels
-               above stay exactly as they were. */
-            <div className="flex gap-1.5 pt-0.5">
-              <button type="button" onClick={onUnifiedLogin} className={btnCls}>
-                <LogIn className="h-3.5 w-3.5" />
-                {t("loginFlow.ui.openUnified")}
+      ) : isZaloPersonal ? (
+        /* Zalo Personal: QR login via the bridge bundled with the app. */
+        <ZaloPersonalConnect onConnected={onZaloPersonalConnected} />
+      ) : isWhatsAppPersonal ? (
+        /* WhatsApp Personal: risk acknowledgement gate, then the
+           bridge status from the backend channel row. */
+        <WhatsAppPersonalConnect
+          channel={channel}
+          onChanged={onWhatsAppPersonalChanged}
+        />
+      ) : isFacebookPersonal ? (
+        /* Facebook Personal: MCP bridge registration + session state. */
+        <FacebookPersonalConnect onChanged={onFacebookPersonalChanged} />
+      ) : (
+        <div className="flex gap-1.5 pt-0.5">
+          {connected ? (
+            <>
+              <button type="button" onClick={onTest} disabled={busy} className={btnCls}>
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
+                {t("channels.test")}
               </button>
-            </div>
-          )}
-          {connected && !isZaloPersonal && !isFacebookPersonal && (
-            <ChannelBindingControls
-              channel={channel}
-              bots={bots}
-              busy={busy}
-              onBindingChange={onBindingChange}
-            />
-          )}
-          {(rowError || testNote) && (
-            <p className="text-xs text-[var(--muted)]" role={rowError ? "alert" : undefined}>
-              {rowError ?? testNote}
-            </p>
+              <button type="button" onClick={onDisconnect} disabled={busy} className={btnCls}>
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unplug className="h-3.5 w-3.5" />}
+                {t("channels.disconnect")}
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={onConnect} className={btnCls}>
+              <Plug className="h-3.5 w-3.5" />
+              {t("channels.connect")}
+            </button>
           )}
         </div>
       )}
-    </li>
+      {hasUnifiedLogin && (
+        /* P6 unified login — an ADDITIONAL path; the bespoke panels
+           above stay exactly as they were. */
+        <div className="flex gap-1.5 pt-0.5">
+          <button type="button" onClick={onUnifiedLogin} className={btnCls}>
+            <LogIn className="h-3.5 w-3.5" />
+            {t("loginFlow.ui.openUnified")}
+          </button>
+        </div>
+      )}
+      {connected && !isZaloPersonal && !isFacebookPersonal && (
+        <ChannelBindingControls
+          channel={channel}
+          bots={bots}
+          busy={busy}
+          onBindingChange={onBindingChange}
+        />
+      )}
+      {(rowError || testNote) && (
+        <p className="text-xs text-[var(--muted)]" role={rowError ? "alert" : undefined}>
+          {rowError ?? testNote}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Channel Panel Dialog — hosts ChannelPanelBody for one channel.
+ * Follows ChannelConnectDialog's structure (`.fixed.inset-0` backdrop,
+ * click closes, inner stopPropagation) so the Marketplace
+ * nested-overlay Escape machinery dismisses this dialog first and
+ * the Marketplace survives.
+ */
+function ChannelPanelDialog({
+  channel,
+  onClose,
+  children,
+}: {
+  channel: ChannelStatus;
+  onClose(): void;
+  children: ReactNode;
+}) {
+  const { t } = useLanguage();
+  const name = displayName(channel);
+  const connected = channel.state === "connected";
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${name} ${t("channels.rowSettingsLabel")}`}
+    >
+      <div
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-4 flex items-center gap-2.5">
+          <ChannelIcon name={channel.name} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-base font-semibold text-[var(--text)]" title={name}>
+              {name}
+            </span>
+            <span className="flex items-center gap-1 text-xs text-[var(--muted)]">
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-500" : "bg-[var(--border)]"}`}
+              />
+              {stateLabel(channel.state, t)}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 text-[var(--muted)] hover:text-[var(--text)]"
+            aria-label={t("common.close")}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One channel as a simple card (catalog-card visual language):
+ * icon + name, status line, optional 2-line detail, and exactly ONE
+ * primary button. Unsupported channels have no button (status only).
+ * Plain generic channels connect in 1 click (token dialog directly);
+ * bespoke / unified-login channels and connected channels open the
+ * Channel Panel Dialog, which hosts everything else.
+ */
+function ChannelCard({
+  channel,
+  rowError,
+  testNote,
+  hasUnifiedLogin,
+  onConnect,
+  onOpenPanel,
+}: {
+  channel: ChannelStatus;
+  rowError: string | undefined;
+  testNote: string | undefined;
+  hasUnifiedLogin: boolean;
+  onConnect(): void;
+  onOpenPanel(): void;
+}) {
+  const { t } = useLanguage();
+  const connected = channel.state === "connected";
+  const unsupported = channel.state === "unsupported";
+  const name = displayName(channel);
+  const isBespoke = BESPOKE_CHANNEL_IDS.has(channel.id);
+  // The single primary action for this card face.
+  const primary: { label: string; onClick(): void } | null = unsupported
+    ? null
+    : connected
+      ? { label: t("common.manage"), onClick: onOpenPanel }
+      : isBespoke || hasUnifiedLogin
+        ? { label: t("channels.connect"), onClick: onOpenPanel }
+        : { label: t("channels.connect"), onClick: onConnect };
+
+  return (
+    <div
+      data-testid={`channel-card-${channel.id}`}
+      className="flex flex-col gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+    >
+      <span className="flex items-center gap-2.5">
+        <ChannelIcon name={channel.name} />
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--text)]" title={name}>
+          {name}
+        </span>
+      </span>
+      <span className="flex items-center gap-1.5 text-xs text-[var(--muted)]">
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-500" : "bg-[var(--border)]"}`}
+        />
+        {stateLabel(channel.state, t)}
+      </span>
+      {channel.detail && (
+        <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
+          {channel.detail}
+        </span>
+      )}
+      {primary && (
+        <span className="mt-auto pt-1">
+          <button type="button" onClick={primary.onClick} className={primaryBtnCls}>
+            {!connected && <Plug className="h-4 w-4" />}
+            {primary.label}
+          </button>
+        </span>
+      )}
+      {(rowError || testNote) && (
+        <p className="text-xs text-[var(--muted)]" role={rowError ? "alert" : undefined}>
+          {rowError ?? testNote}
+        </p>
+      )}
+    </div>
   );
 }
 
 const REFRESH_MS = 30_000;
 
 /**
- * Channels as a compact accordion (Providers style) for the Tools section.
- * Single-open: expanding one row collapses the others.
+ * Channels as simple cards (catalog-card language) for the Tools
+ * section. Each card carries exactly one primary button; everything
+ * else lives in the Channel Panel Dialog.
  */
 export default function ChannelAccordion({ query }: { query: string }) {
   const { t } = useLanguage();
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
   const [bots, setBots] = useState<Bot[]>([]);
   const [failed, setFailed] = useState(false);
-  /** Single-open expanded channel id. */
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  /** Channel id currently open in the Panel Dialog, if any. */
+  const [panelId, setPanelId] = useState<string | null>(null);
   /** Channel currently in the Connect dialog. */
   const [connecting, setConnecting] = useState<ChannelStatus | null>(null);
   /** P6: unified login flows per channel id (GET /api/channels/login-flows). */
@@ -526,10 +640,6 @@ export default function ChannelAccordion({ query }: { query: string }) {
     // Per-row match on the fields the row actually displays — its
     // pretty display name plus its id/raw name — normalized like
     // the rest of the app's search (lowercase, no diacritics).
-    // The previous predicate OR-ed in channel-independent literals
-    // ("zalo personal".includes(q), "channels".includes(q), …),
-    // which were true for EVERY row whenever the query happened to
-    // be a substring of those literals, so search never narrowed.
     return all.filter(
       (c) =>
         normalizeSearchText(displayName(c)).includes(q) ||
@@ -544,39 +654,57 @@ export default function ChannelAccordion({ query }: { query: string }) {
   }
   if (visible === null || visible.length === 0) return null;
 
+  const panelChannel = panelId ? (visible.find((c) => c.id === panelId) ?? null) : null;
+  const panelPropsFor = (c: ChannelStatus) => ({
+    channel: c,
+    busy: busyIds.has(c.id),
+    rowError: rowErrors[c.id] || undefined,
+    testNote: testNotes[c.id] || undefined,
+    bots,
+    onDisconnect: () => void handleDisconnect(c),
+    onTest: () => void handleTest(c),
+    onConnect: () => setConnecting(c),
+    onBindingChange: (botId: string | null, autoReply: boolean) =>
+      void handleBindingChange(c, botId, autoReply),
+    onMessengerConnected: () => void load(),
+    onZaloPersonalConnected: () => setZaloPersonalConnected(true),
+    onWhatsAppPersonalChanged: () => void load(),
+    onFacebookPersonalChanged: () => void probeFacebookPersonal(),
+    hasUnifiedLogin: loginFlows.some(
+      (entry) => entry.id === c.id && entry.flows.length > 0,
+    ),
+    onUnifiedLogin: () => setUnifiedLogin(c),
+  });
+
   return (
     <section className="mb-5">
       <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
         {t("channels.header")} ({visible.filter((c) => c.state === "connected").length}/{visible.length} {t("channels.headerConnected")})
       </h3>
-      <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {visible.map((c) => (
-          <ChannelRow
+          <ChannelCard
             key={c.id}
             channel={c}
-            expanded={expandedId === c.id}
-            onToggle={() => setExpandedId((prev) => (prev === c.id ? null : c.id))}
-            busy={busyIds.has(c.id)}
             rowError={rowErrors[c.id] || undefined}
             testNote={testNotes[c.id] || undefined}
-            bots={bots}
-            onDisconnect={() => void handleDisconnect(c)}
-            onTest={() => void handleTest(c)}
-            onConnect={() => setConnecting(c)}
-            onBindingChange={(botId, autoReply) =>
-              void handleBindingChange(c, botId, autoReply)
-            }
-            onMessengerConnected={() => void load()}
-            onZaloPersonalConnected={() => setZaloPersonalConnected(true)}
-            onWhatsAppPersonalChanged={() => void load()}
-            onFacebookPersonalChanged={() => void probeFacebookPersonal()}
             hasUnifiedLogin={loginFlows.some(
               (entry) => entry.id === c.id && entry.flows.length > 0,
             )}
-            onUnifiedLogin={() => setUnifiedLogin(c)}
+            onConnect={() => setConnecting(c)}
+            onOpenPanel={() => setPanelId(c.id)}
           />
         ))}
-      </ul>
+      </div>
+      {/* Panel Dialog renders BEFORE the connect / unified dialogs in
+          the tree so, at equal z-index, the later dialog scores as
+          topmost for the Marketplace nested-overlay Escape handler
+          (z-index, then DOM order) and is dismissed first. */}
+      {panelChannel && (
+        <ChannelPanelDialog channel={panelChannel} onClose={() => setPanelId(null)}>
+          <ChannelPanelBody {...panelPropsFor(panelChannel)} />
+        </ChannelPanelDialog>
+      )}
       <ChannelConnectDialog
         channelId={connecting?.id ?? null}
         channelName={connecting ? capitalize(connecting.name) : ""}
