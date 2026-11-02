@@ -239,6 +239,51 @@ describe("Marketplace MCP catalog (C8, C9)", () => {
     expect(catalogCalls.length).toBe(1);
   });
 
+  it("renders community entries in the same card grid markup as featured (connections-cards)", async () => {
+    await mountMcpTab();
+    // Locate the card element for a name: the catalogCard root is the
+    // rounded-2xl bordered div that directly wraps the name span.
+    const cardFor = (name: string): HTMLElement => {
+      const span = [...container.querySelectorAll("span")].find(
+        (s) => s.children.length === 0 && s.textContent === name,
+      );
+      if (!span) throw new Error(`name span not found: ${name}`);
+      let el: HTMLElement | null = span as HTMLElement;
+      while (el && !(el.className.includes("rounded-2xl") && el.className.includes("p-4"))) {
+        el = el.parentElement;
+      }
+      if (!el) throw new Error(`card not found for ${name}`);
+      return el;
+    };
+    const featuredCard = cardFor("Hosted Featured");
+    const communityCard = cardFor("Community One");
+    // Same card classes, and both sit directly in a grid container
+    // with the catalog grid classes.
+    expect(communityCard.className).toBe(featuredCard.className);
+    for (const cardEl of [featuredCard, communityCard]) {
+      const parent = cardEl.parentElement;
+      expect(parent?.className).toContain("grid");
+      expect(parent?.className).toContain("sm:grid-cols-2");
+      expect(parent?.className).toContain("lg:grid-cols-3");
+    }
+  });
+
+  it("clicking Install on an installable community card opens the mandatory review", async () => {
+    await mountMcpTab();
+    const card = [...container.querySelectorAll("div")].find((d) =>
+      d.className.includes("rounded-2xl") && d.textContent?.includes("Community Installable") && d.textContent?.includes("mcp.catalog.install"),
+    );
+    if (!card) throw new Error("community installable card not found");
+    const btn = [...card.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("mcp.catalog.install"),
+    );
+    if (!btn) throw new Error("community install button not found");
+    await act(async () => { btn.click(); });
+    await act(async () => {});
+    // The McpInstallReview modal is queued (its install action shows).
+    expect(dialogText() + (container.textContent ?? "")).toContain("mcp.review.install");
+  });
+
   it("exposes each community entry's source_url as a real link (C9)", async () => {
     await mountMcpTab();
     const hrefs = [...container.querySelectorAll("a")].map((a) =>
@@ -280,15 +325,14 @@ describe("Marketplace Connections tab (moved from Settings → Plugins)", () => 
 
   it("Escape closes a nested channel connect dialog, not the Marketplace", async () => {
     await mountConnections();
-    // Expand the Telegram row, then open its token connect dialog.
-    const rowBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => (b.getAttribute("aria-label") ?? "").startsWith("Telegram"),
-    );
-    if (!rowBtn) throw new Error("telegram row not found");
-    await act(async () => { rowBtn.click(); });
-    await act(async () => {});
-    const connectBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => b.textContent?.trim() === "channels.connect",
+    // NEW simple-card flow: Telegram is a plain generic channel, so
+    // its card's single Connect button opens the token connect
+    // dialog directly — no prior expand click (OLD flow: expand row,
+    // then Connect = 2 clicks; NEW: 1 click).
+    const card = container.querySelector('[data-testid="channel-card-telegram"]');
+    if (!card) throw new Error("telegram card not found");
+    const connectBtn = [...card.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("channels.connect"),
     );
     if (!connectBtn) throw new Error("connect button not found");
     await act(async () => { connectBtn.click(); });

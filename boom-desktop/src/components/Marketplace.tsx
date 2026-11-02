@@ -384,16 +384,38 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
           {entry.license_note}
         </span>
       )}
-      <span className="mt-auto pt-1">
-        <button
-          type="button"
-          onClick={() => reviewFromCatalog(entry)}
-          className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
-        >
-          <Plus className="h-4 w-4" />
-          {t("mcp.catalog.install")}
-        </button>
-      </span>
+      {/* Install only when the entry carries an install hint
+          (a served config_template with a command or a url);
+          hint-less entries (e.g. source-only Community rows) get
+          no button — as before, now shared by Featured + Community. */}
+      {(entry.config_template.command || entry.config_template.url) ? (
+        <span className="mt-auto pt-1">
+          <button
+            type="button"
+            onClick={() => reviewFromCatalog(entry)}
+            className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" />
+            {t("mcp.catalog.install")}
+          </button>
+        </span>
+      ) : (
+        <span className="mt-auto" />
+      )}
+      {/* C9: source_url as a small text link (not a second button),
+          under the chips/button area. */}
+      {entry.source_url && (
+        <span className="block">
+          <a
+            href={entry.source_url}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[13px] break-all text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:decoration-sky-400"
+          >
+            {entry.source_url}
+          </a>
+        </span>
+      )}
     </div>
   );
 
@@ -708,79 +730,9 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
                   {catalogQ ? t("marketplace.noPlugins") : t("mcp.catalog.empty")}
                 </p>
               ) : (
-                <ul className="mt-3 space-y-2">
-                  {communityEntries
-                    .map((entry) => (
-                      <li
-                        key={entry.id}
-                        className="rounded-2xl border border-[var(--border)] p-3.5"
-                      >
-                        <span className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-[var(--text)]">
-                            {entry.name}
-                          </span>
-                          <span className="text-xs text-[var(--muted)]">
-                            {t("marketplace.by")} {entry.publisher}
-                            {entry.verified && (
-                              <BadgeCheck
-                                className="ml-1 inline h-3.5 w-3.5 text-sky-400"
-                                aria-label={t("mcp.verified")}
-                              />
-                            )}
-                          </span>
-                          <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
-                            {keyBadgeLabel(entry.key_badge)}
-                          </span>
-                          <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--text)]">
-                            {entry.license}
-                          </span>
-                          {entry.version ? (
-                            <span className="text-[11px] text-[var(--muted)]">v{entry.version}</span>
-                          ) : null}
-                        </span>
-                        <span className="mt-1 block text-[13px] leading-snug text-[var(--muted)]">
-                          {entry.description}
-                        </span>
-                        {/* WS2: a Community entry whose served
-                            config_template is non-empty (derived from
-                            its install hint by the backend) is
-                            installable through the SAME review flow
-                            as Featured; hint-less entries keep the
-                            C9 source_url-only rendering. */}
-                        {(entry.config_template.command || entry.config_template.url) ? (
-                          <span className="mt-2 block">
-                            <button
-                              type="button"
-                              onClick={() => reviewFromCatalog(entry)}
-                              className="inline-flex h-[30px] items-center gap-1 rounded-full bg-[var(--accent)] px-3.5 text-[13px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90"
-                            >
-                              <Plus className="h-4 w-4" />
-                              {t("mcp.catalog.install")}
-                            </button>
-                          </span>
-                        ) : null}
-                        {/* C9: community entries also carry a
-                            source_url — expose it as a real link. */}
-                        {entry.source_url && (
-                          <span className="mt-1 block">
-                            <a
-                              href={entry.source_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[13px] break-all text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:decoration-sky-400"
-                            >
-                              {entry.source_url}
-                            </a>
-                          </span>
-                        )}
-                        {entry.license_note && (
-                          <span className="mt-1.5 block rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs font-medium leading-snug text-amber-300">
-                            {entry.license_note}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                </ul>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {communityEntries.map((entry) => catalogCard(entry))}
+                </div>
               )}
               <p className="mt-2 text-[13px] text-[var(--muted)]">
                 {t("mcp.catalog.communityHint")}
