@@ -1145,16 +1145,26 @@ fn computer_prompt_block_at(profile_dir: &Path) -> String {
     let mut block = String::from(
         "## Your virtual computer\n\
          You have your own virtual computer with a Chromium browser (browser_open, \
-         browser_snapshot, browser_click, browser_type, browser_close, browser_status). \
-         It is isolated: no other bot can see or use it, and you cannot use another \
-         bot's. It starts automatically the first time you use a browser tool.\n\
-         What persists on it across turns: your saved sign-ins/cookies and site \
-         sessions — including data a site keeps in IndexedDB or service workers, \
-         which lives in the same on-disk profile — the page you left open \
-         (usually restored when the computer next starts), and files you download.\n\
-         The user can watch your screen and can take control from your Computer tab. \
-         While the user holds control, your browser actions pause — when you hit a \
-         login wall, 2FA or CAPTCHA, call browser_request_help and wait for them.",
+         browser_snapshot, browser_click, browser_type, browser_close, browser_status, \
+         browser_request_help, browser_fill_saved_login). It is isolated: no other bot \
+         can use it. It starts automatically the first time you use a browser tool.\n\
+         What persists across turns: your saved sign-ins/cookies and site \
+         sessions — including IndexedDB or service workers data — the page you \
+         left open (usually restored), and files you download. Never claim a saved \
+         login or session exists unless a tool result in this turn proves it.\n\
+         Login ladder, in order: (1) if not already signed in, try \
+         browser_fill_saved_login (the user approves on a consent card); \
+         (2) if none exists or it fails, call browser_request_help and WAIT for the \
+         user to hand control back. Never declare a task impossible at a login wall, \
+         2FA or CAPTCHA.\n\
+         Payment stop: never click the final place-order / pay / confirm button — \
+         when the cart, address and totals are ready, present the order summary and \
+         ask the user to approve or take over for payment.\n\
+         Wall rule: an empty snapshot (0 elements, blank) or two 403 responses means \
+         stop retrying — say plainly the platform is blocking the automated browser \
+         and hand over what you prepared (items, shop, address, totals). The user can \
+         watch your screen and can take control from your Computer tab; while the user \
+         holds control, your browser actions pause.",
     );
     if has_profile {
         block.push_str(
@@ -2766,6 +2776,66 @@ rl.on("line", (line) => {
         );
         assert!(!block.contains("Saved sessions:"), "no sites line: {block}");
         assert!(block.lines().count() <= 7, "block stays concise: {block}");
+    }
+
+    #[test]
+    fn computer_block_names_every_browser_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        for tool in BROWSER_TOOL_NAMES {
+            assert!(block.contains(tool), "block must name {tool}: {block}");
+        }
+    }
+
+    #[test]
+    fn computer_block_teaches_login_ladder_payment_stop_and_wall_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let block = computer_prompt_block_at(dir.path());
+        // Login ladder ORDER: inside the ladder sentence, the
+        // vault-fill rung is named BEFORE the takeover rung, and
+        // the block forbids surrender at a login wall.
+        let ladder = block.find("Login ladder").expect("ladder sentence");
+        let fill = block[ladder..]
+            .find("browser_fill_saved_login")
+            .expect("fill rung")
+            + ladder;
+        let ladder_help = block[ladder..]
+            .find("browser_request_help")
+            .expect("help rung")
+            + ladder;
+        assert!(fill < ladder_help, "ladder order fill → help: {block}");
+        assert!(
+            block.contains("Never declare a task impossible at a login wall"),
+            "no surrender at login walls: {block}"
+        );
+        // No invented sessions: a saved login may only be claimed
+        // from a tool result in this turn.
+        assert!(
+            block.contains("Never claim a saved login or session exists unless"),
+            "session-claim truth rule: {block}"
+        );
+        // Payment stop: the final order/pay button is never the
+        // bot's to click; the user approves or takes over.
+        assert!(block.contains("Payment stop"), "payment stop: {block}");
+        assert!(
+            block.contains("never click the final place-order"),
+            "payment stop forbids the final click: {block}"
+        );
+        assert!(
+            block.contains("take over for payment"),
+            "payment hand-back: {block}"
+        );
+        // Wall rule: empty snapshot / repeated 403 → stop retrying
+        // and hand over what was prepared.
+        assert!(block.contains("Wall rule"), "wall rule: {block}");
+        assert!(
+            block.contains("stop retrying"),
+            "wall rule stops the retry loop: {block}"
+        );
+        assert!(
+            block.contains("blocking the automated browser"),
+            "wall rule names the cause plainly: {block}"
+        );
     }
 
     #[test]
