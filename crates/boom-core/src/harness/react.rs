@@ -257,6 +257,98 @@ fn plan_gate_note_for_turn(shared: &Shared) -> Option<String> {
     crate::tools::plan::plan_gate_note(&session_id)
 }
 
+/// Plain-language reason a turn stopped early, in the user's
+/// language. These strings are user-facing: no stop-reason jargon
+/// (`early_exit:…`), just what actually happened.
+fn abort_reason_plain(stop_reason: &str, vietnamese: bool) -> &'static str {
+    match (stop_reason, vietnamese) {
+        ("early_exit:repeated_tool_calls", true) => {
+            "bot lặp lại cùng một thao tác nhiều lần mà không có tiến triển mới, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:repeated_tool_calls", false) => {
+            "the turn kept repeating the same tool calls without making new progress, so it was stopped early"
+        }
+        ("early_exit:empty_observations", true) => {
+            "các công cụ liên tục trả về kết quả trống, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:empty_observations", false) => {
+            "the tools kept returning empty results, so the turn was stopped early"
+        }
+        ("early_exit:repeated_errors", true) => {
+            "cùng một công cụ liên tục báo lỗi, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:repeated_errors", false) => {
+            "the same tool kept failing, so the turn was stopped early"
+        }
+        ("budget_exhausted", true) => {
+            "lượt đã hết ngân sách token trước khi công việc hoàn thành"
+        }
+        ("budget_exhausted", false) => {
+            "the turn's token budget was exhausted before the task finished"
+        }
+        (_, true) => "lượt đã hết số bước cho phép trước khi công việc hoàn thành",
+        (_, false) => "the turn ran out of steps before the task finished",
+    }
+}
+
+/// Does this conversation read as Vietnamese? Checks the prompt
+/// for Vietnamese-specific letters (precomposed tone vowels and
+/// ă/â/đ/ê/ô/ơ/ư). Used ONLY to pick the language of the fixed
+/// abort notice below — never for routing or content decisions.
+fn prompt_looks_vietnamese(prompt: &str) -> bool {
+    prompt.chars().any(|c| {
+        ('\u{1ea0}'..='\u{1ef9}').contains(&c)
+            || matches!(
+                c,
+                'ă' | 'â' | 'đ' | 'ê' | 'ô' | 'ơ' | 'ư' | 'Ă' | 'Â' | 'Đ' | 'Ê' | 'Ô' | 'Ơ'
+                    | 'Ư' | 'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ì'
+                    | 'í' | 'ỉ' | 'ĩ' | 'ị' | 'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ù' | 'ú'
+                    | 'ủ' | 'ũ' | 'ụ' | 'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ'
+            )
+    })
+}
+
+/// The truthful user-facing reply for a turn that was aborted
+/// (smart early-exit, token budget, or step budget without a
+/// synthesized answer): the task is INCOMPLETE, here is the
+/// plain-language reason, and — when the session's plan still has
+/// open steps — those steps are named. Before this existed, an
+/// aborted turn kept its last raw tool observation as the "answer"
+/// (a JSON snapshot dump, which the reply cleaner then replaced
+/// with a generic success placeholder) and recorded
+/// `success: true` in the turn digest — a silent failure dressed
+/// as completion (food-order rig, Phase 1A turn A2).
+fn truthful_abort_reply(stop_reason: &str, prompt: &str, shared: &Shared) -> String {
+    let vi = prompt_looks_vietnamese(prompt);
+    let reason = abort_reason_plain(stop_reason, vi);
+    // Reuse the plan gate's open-step list (same source of truth,
+    // same subagent exemption) and keep only its step lines.
+    let open_steps: Vec<String> = plan_gate_note_for_turn(shared)
+        .map(|note| {
+            note.lines()
+                .filter(|l| l.starts_with("- ["))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let steps_block = if open_steps.is_empty() {
+        String::new()
+    } else if vi {
+        format!("\nCác bước chưa xong:\n{}", open_steps.join("\n"))
+    } else {
+        format!("\nUnfinished steps:\n{}", open_steps.join("\n"))
+    };
+    if vi {
+        format!(
+            "Việc này CHƯA hoàn thành: {reason}. Chưa có kết quả cuối nào được xác nhận — bạn nhắn mình làm tiếp hoặc thử cách khác nhé.{steps_block}"
+        )
+    } else {
+        format!(
+            "This task is NOT complete: {reason}. No final result was confirmed — please ask me to continue or try a different approach.{steps_block}"
+        )
+    }
+}
+
 /// True when `candidate` merely echoes the last tool observation:
 /// verbatim/contained, or a bare JSON dump sharing its head with the
 /// observation. Short replies are exempt (a tool that returns "ok"
@@ -587,8 +679,12 @@ impl ReActLoop {
                 self.controller.record_turn(&sig, &turn_observations);
                 let (keep_going, reason) = self.controller.should_continue(&sig, &turn_observations);
                 if !keep_going {
-                    // Deliberate early stop, not a failure: keep the last
-                    // observation as the answer without flagging an error.
+                    // Early stop: the guard killed a turn that was
+                    // making no progress. The last observation is
+                    // kept here only as a placeholder — the
+                    // end-of-turn truthful-abort pass below replaces
+                    // it with an explicit incomplete-task reply and
+                    // flags the turn unsuccessful.
                     final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
                     stop_reason = format!("early_exit:{reason}");
                     broke = true;
@@ -667,6 +763,29 @@ impl ReActLoop {
                 final_text =
                     trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
             }
+        }
+
+        // Truthful abort: a turn stopped by the smart-exit guard,
+        // the token budget, or the step budget WITHOUT a synthesized
+        // final answer did not finish its task — it must not read as
+        // success in the reply or in the digest (`success` below is
+        // `error.is_none()`, and the wiring digest inherits it).
+        // The model never wrote a final answer on these paths; the
+        // "answer" would otherwise be the raw last tool observation.
+        // A `max_turns` turn whose synthesis DID produce an answer
+        // (error stays `None`) keeps that answer — it was written
+        // under the plan-gate disclosure note. `cancelled` is the
+        // user's own stop and keeps its existing semantics.
+        let aborted_without_answer = stop_reason.starts_with("early_exit:")
+            || stop_reason == "budget_exhausted"
+            || (stop_reason == "max_turns" && error.is_some());
+        if aborted_without_answer {
+            if error.is_none() {
+                error = Some(format!(
+                    "Turn stopped early ({stop_reason}) before the task completed."
+                ));
+            }
+            final_text = truthful_abort_reply(&stop_reason, prompt, &self.shared);
         }
 
         // The Python loop appends a per-prompt summary to self.history; the

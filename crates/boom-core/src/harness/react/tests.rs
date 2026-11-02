@@ -440,6 +440,14 @@ async fn max_turns_exhaustion_reports_error() {
     assert!(r.error.as_deref().unwrap().contains("max_turns=6"));
     assert_eq!(r.stop_reason, "max_turns");
     assert_eq!(r.steps.len(), 6);
+    // No synthesized answer exists, so the reply is the truthful
+    // abort notice, not the raw last observation ("ok").
+    assert!(r.final_answer.contains("NOT complete"), "reply: {}", r.final_answer);
+    assert!(
+        r.final_answer.contains("ran out of steps"),
+        "reply names the plain-language reason: {}",
+        r.final_answer
+    );
 }
 
 #[tokio::test]
@@ -457,8 +465,14 @@ async fn token_budget_stops_the_turn() {
     assert!(r.error.as_deref().unwrap().contains("Token budget of 12 exhausted"));
     assert_eq!(r.stop_reason, "budget_exhausted");
     assert!(h.budget_exceeded());
-    // keeps the last observation as the answer
-    assert_eq!(r.final_answer, "out");
+    // Truthful abort: the reply states the task is incomplete and
+    // why — it is NOT the raw last observation ("out").
+    assert!(r.final_answer.contains("NOT complete"), "reply: {}", r.final_answer);
+    assert!(
+        r.final_answer.contains("token budget was exhausted"),
+        "reply names the plain-language reason: {}",
+        r.final_answer
+    );
 }
 
 #[tokio::test]
@@ -469,9 +483,19 @@ async fn smart_exit_stops_repeated_tool_calls() {
         tools_map(&[("shell_run", "ok")]),
     );
     let r = h.run_turn("x").await.unwrap();
-    assert!(r.success); // deliberate early stop, not a failure
+    // Truthful abort: a guard-killed turn did NOT finish its task —
+    // it is unsuccessful, carries an error, and its reply says the
+    // task is incomplete (never the raw last observation).
+    assert!(!r.success);
+    assert!(r.error.is_some());
     assert_eq!(r.stop_reason, "early_exit:repeated_tool_calls");
     assert_eq!(r.steps.len(), 2);
+    assert!(r.final_answer.contains("NOT complete"), "reply: {}", r.final_answer);
+    assert!(
+        r.final_answer.contains("repeating the same tool calls"),
+        "reply names the plain-language reason: {}",
+        r.final_answer
+    );
 }
 
 #[tokio::test]
@@ -487,6 +511,65 @@ async fn smart_exit_stops_on_empty_observations() {
     );
     let r = h.run_turn("x").await.unwrap();
     assert_eq!(r.stop_reason, "early_exit:empty_observations");
+    assert!(!r.success);
+    assert!(r.final_answer.contains("NOT complete"), "reply: {}", r.final_answer);
+    assert!(
+        r.final_answer.contains("empty results"),
+        "reply names the plain-language reason: {}",
+        r.final_answer
+    );
+}
+
+#[tokio::test]
+async fn early_exit_with_open_plan_reports_incomplete_and_names_steps() {
+    // The food-order rig failure (Phase 1A turn A2): the guard
+    // killed the turn at plan 1/3, yet the digest recorded
+    // success and the user was told the task was done. The reply
+    // must now say the task is incomplete, in the user's
+    // language, with the unfinished steps named.
+    let _home = plan_gate_home().await;
+    save_gate_plan(
+        "abort-plan-sess",
+        &[
+            ("Mở trang ShopeeFood", "done"),
+            ("Tìm quán cơm gà", "pending"),
+            ("Thêm món vào giỏ", "pending"),
+        ],
+    );
+    let same = || tc("c1", "shell_run", json!({"cmd": "true"}));
+    let mut h = harness(
+        vec![resp("", vec![same()]), resp("", vec![same()]), resp("never", vec![])],
+        tools_map(&[("shell_run", "{\"element_count\": 0}")]),
+    );
+    let r = run_turn_in_plan_context(&mut h, "abort-plan-sess", "đặt món giúp anh đi").await;
+    assert!(!r.success);
+    assert_eq!(r.stop_reason, "early_exit:repeated_tool_calls");
+    assert!(
+        r.final_answer.contains("CHƯA hoàn thành"),
+        "reply states incompleteness: {}",
+        r.final_answer
+    );
+    assert!(
+        r.final_answer.contains("lặp lại"),
+        "reply names the plain-language reason: {}",
+        r.final_answer
+    );
+    assert!(
+        r.final_answer.contains("Tìm quán cơm gà"),
+        "reply names the unfinished steps: {}",
+        r.final_answer
+    );
+    assert!(
+        r.final_answer.contains("Thêm món vào giỏ"),
+        "reply names the unfinished steps: {}",
+        r.final_answer
+    );
+    // The raw tool observation (a JSON dump) is never the answer.
+    assert!(
+        !r.final_answer.contains("element_count"),
+        "reply must not be the raw observation dump: {}",
+        r.final_answer
+    );
 }
 
 #[tokio::test]
