@@ -149,18 +149,27 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-/** Mount the Marketplace and switch to the MCP tab, flush fetches. */
+function tabButton(text: string): HTMLButtonElement {
+  const btn = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
+    (b) => b.textContent?.includes(text),
+  );
+  if (!btn) throw new Error(`tab "${text}" not found`);
+  return btn;
+}
+
+/** Mount the Marketplace and navigate to the MCP segment of the
+ *  Connections tab (Connections tab → MCP segment), flush fetches. */
 async function mountMcpTab() {
   await act(async () => {
     root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
   });
   await act(async () => {});
-  const tab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
-    (b) => b.textContent?.includes("mcp.title"),
-  );
-  if (!tab) throw new Error("MCP tab not found");
   await act(async () => {
-    tab.click();
+    tabButton("settings.sections.connections").click();
+  });
+  await act(async () => {});
+  await act(async () => {
+    tabButton("mcp.title").click();
   });
   await act(async () => {});
 }
@@ -296,5 +305,72 @@ describe("Marketplace Connections tab (moved from Settings → Plugins)", () => 
     expect(
       container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
     ).toBeTruthy();
+  });
+
+  it("defaults to the channels segment: ToolManager shown, MCP catalog hidden", async () => {
+    await mountConnections();
+    // Channels segment selected; ToolManager is the visible content.
+    expect(tabButton("channels.header").getAttribute("aria-selected")).toBe("true");
+    expect(tabButton("mcp.title").getAttribute("aria-selected")).toBe("false");
+    expect(
+      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
+    ).toBeTruthy();
+    // The MCP catalog (search box + entries) is NOT rendered.
+    expect(
+      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
+    ).toBeNull();
+    expect(dialogText()).not.toContain("Hosted Featured");
+  });
+
+  it("switching segments swaps ToolManager and the MCP catalog", async () => {
+    await mountConnections();
+    await act(async () => {
+      tabButton("mcp.title").click();
+    });
+    await act(async () => {});
+    expect(tabButton("mcp.title").getAttribute("aria-selected")).toBe("true");
+    expect(
+      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
+    ).toBeTruthy();
+    expect(dialogText()).toContain("Hosted Featured");
+    expect(
+      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      tabButton("channels.header").click();
+    });
+    await act(async () => {});
+    expect(tabButton("channels.header").getAttribute("aria-selected")).toBe("true");
+    expect(
+      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
+    ).toBeNull();
+    expect(dialogText()).not.toContain("Hosted Featured");
+  });
+
+  it("initialTab=connections + initialFocus=mcp lands on the MCP segment directly", async () => {
+    await act(async () => {
+      root.render(
+        <Marketplace
+          onClose={() => {}}
+          onBotAdded={() => {}}
+          initialTab="connections"
+          initialFocus="mcp"
+        />,
+      );
+    });
+    await act(async () => {});
+    await act(async () => {});
+    expect(tabButton("mcp.title").getAttribute("aria-selected")).toBe("true");
+    expect(
+      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
+    ).toBeTruthy();
+    expect(dialogText()).toContain("Hosted Featured");
+    expect(
+      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
+    ).toBeNull();
   });
 });

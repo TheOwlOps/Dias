@@ -135,12 +135,22 @@ describe("Marketplace install settle wiring", () => {
       root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
     });
     await act(async () => {});
-    const tab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
+    // MCP now lives as a segment of the Connections tab:
+    // Connections tab → MCP segment.
+    const connTab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
+      (b) => b.textContent?.includes("settings.sections.connections"),
+    );
+    if (!connTab) throw new Error("Connections tab not found");
+    await act(async () => {
+      connTab.click();
+    });
+    await act(async () => {});
+    const seg = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
       (b) => b.textContent?.includes("mcp.title"),
     );
-    if (!tab) throw new Error("MCP tab not found");
+    if (!seg) throw new Error("MCP segment not found");
     await act(async () => {
-      tab.click();
+      seg.click();
     });
     await act(async () => {});
     expect(text()).toContain("Memory");

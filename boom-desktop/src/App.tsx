@@ -6,7 +6,7 @@ import { ChatView, type BotApi } from "./components/ChatView";
 import GroupChatView from "./components/GroupChatView";
 import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
-import { Marketplace, type MarketplaceTab } from "./components/Marketplace";
+import { Marketplace, type MarketplaceFocus, type MarketplaceTab } from "./components/Marketplace";
 import {
   type BotGroup,
   type GroupPreview,
@@ -145,6 +145,10 @@ function AppContent() {
   /** Tab the Marketplace should open on; set per opening by
    *  handleOpenMarketplace / the MCP deeplink handler. */
   const [marketplaceTab, setMarketplaceTab] = useState<MarketplaceTab>("bots");
+  /** Sub-destination inside the Marketplace's Connections tab (e.g.
+   *  "mcp" from the deeplink handler / palette MCP command); plain
+   *  opens clear it. */
+  const [marketplaceFocus, setMarketplaceFocus] = useState<MarketplaceFocus | null>(null);
 
   // boom://mcp/install deeplinks (Phase 1): a link never installs
   // anything by itself — it is run through the backend import preview
@@ -163,7 +167,8 @@ function AppContent() {
           const preview = await previewMcpImport(url);
           if (cancelled) return;
           queueMcpReview(preview);
-          setMarketplaceTab("mcp");
+          setMarketplaceTab("connections");
+          setMarketplaceFocus("mcp");
           setMarketplaceOpen(true);
         } catch {
           /* a bad link must not break startup; the same text can be
@@ -364,8 +369,9 @@ function AppContent() {
     setMobileNavOpen(false);
   }, []);
   const handleOpenMarketplace = useCallback(
-    (tab: MarketplaceTab = "bots") => {
+    (tab: MarketplaceTab = "bots", focus: MarketplaceFocus | null = null) => {
       setMarketplaceTab(tab);
+      setMarketplaceFocus(focus);
       setMarketplaceOpen(true);
     },
     [],
@@ -603,6 +609,7 @@ function AppContent() {
           onClose={() => setMarketplaceOpen(false)}
           onBotAdded={() => handleBotsChanged()}
           initialTab={marketplaceTab}
+          initialFocus={marketplaceFocus}
         />
       )}
       <SettingsModal
@@ -676,7 +683,7 @@ function CommandPaletteHost(props: {
   onNewChat: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
-  onOpenMarketplace: (tab?: MarketplaceTab) => void;
+  onOpenMarketplace: (tab?: MarketplaceTab, focus?: MarketplaceFocus | null) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;
   onOpenSession: (sessionId: string) => void;

@@ -305,4 +305,30 @@ describe("buildCommands", () => {
     expect(defs.some((d) => d.id === "settings-plugins")).toBe(true);
     expect(defs.some((d) => d.id === "settings-providers")).toBe(true);
   });
+
+  it("opens the Marketplace MCP segment via the dedicated command", () => {
+    const opened: Array<unknown> = [];
+    const ctx: CommandContext = {
+      t: (k) => k,
+      bots: [],
+      groups: [],
+      sessions: [],
+      onNewChat: () => {},
+      onCreateGroup: () => {},
+      onToggleSidebar: () => {},
+      onOpenMarketplace: (tab, focus) => opened.push([tab, focus]),
+      onSwitchBot: () => {},
+      onOpenGroup: () => {},
+      onOpenSession: () => {},
+      onOpenSettingsSection: () => {},
+      onOpenBotSettings: () => {},
+    };
+    const defs = buildCommands(ctx);
+    const mcp = defs.find((d) => d.id === "open-marketplace-mcp");
+    expect(mcp).toBeTruthy();
+    expect(mcp?.title).toBe("mcp.title");
+    expect(mcp?.section).toBe("actions");
+    mcp?.run();
+    expect(opened).toEqual([["connections", "mcp"]]);
+  });
 });

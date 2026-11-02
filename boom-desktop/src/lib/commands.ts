@@ -31,7 +31,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { SettingsSection } from "../components/SettingsModal";
-import type { MarketplaceTab } from "../components/Marketplace";
+import type { MarketplaceFocus, MarketplaceTab } from "../components/Marketplace";
 import type { Bot, Session } from "./types";
 
 export type CommandSection = "actions" | "bots" | "groups" | "chats" | "settings";
@@ -93,8 +93,9 @@ export interface CommandContext {
   onNewChat: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
-  /** Opens the Marketplace, optionally on a specific tab. */
-  onOpenMarketplace: (tab?: MarketplaceTab) => void;
+  /** Opens the Marketplace, optionally on a specific tab, with an
+   *  optional sub-destination (focus) inside that tab. */
+  onOpenMarketplace: (tab?: MarketplaceTab, focus?: MarketplaceFocus | null) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;
   onOpenSession: (sessionId: string) => void;
@@ -456,6 +457,16 @@ export function buildCommands(ctx: CommandContext): CommandDef[] {
       aliases: ["connections", "ket noi", "channels", "kenh", "channel", "telegram", "zalo"],
       icon: Plug,
       run: () => ctx.onOpenMarketplace("connections"),
+    },
+    {
+      // MCP servers live inside the Marketplace's Connections tab
+      // (its MCP segment); this command is their palette path.
+      id: "open-marketplace-mcp",
+      section: "actions",
+      title: t("mcp.title"),
+      aliases: ["mcp", "mcp servers", "plugins", "may chu mcp", "plugin mcp"],
+      icon: Plug,
+      run: () => ctx.onOpenMarketplace("connections", "mcp"),
     },
     {
       id: "switch-model",

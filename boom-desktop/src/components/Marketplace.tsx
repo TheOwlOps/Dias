@@ -6,17 +6,20 @@
  *     search input, a category chips row (All / Featured / one chip
  *     per category from the template data), and a 2–3 column card
  *     grid for bot templates.
- *   - A third tab, "Connections", hosts the channel/connector
- *     manager (ToolManager) that used to live under Settings →
- *     Plugins; it is mounted as-is, with its own nested connect
- *     dialogs (see the nested-overlay note at the Escape handler).
- *   - Phase 1 adds a second tab, "MCP Servers" (the templates-only
- *     exclusion is lifted for MCP by the Phase 1 spec): the curated
- *     MCP catalog (featured shelf + clearly-labelled community list),
+ *   - Two tabs total: "Bots" (the template catalog) and
+ *     "Connections". The Connections tab carries a segmented sub-nav
+ *     with two segments: "Channels" — the channel/connector manager
+ *     (ToolManager) that used to live under Settings → Plugins,
+ *     mounted as-is, with its own nested connect dialogs (see the
+ *     nested-overlay note at the Escape handler) — and "MCP
+ *     Servers", the former standalone MCP tab: the curated MCP
+ *     catalog (featured shelf + clearly-labelled community list),
  *     a paste-import box, and the installed-server management list.
- *     EVERY install from this tab — catalog card, paste-import, or a
- *     boom:// deeplink queued by App.tsx — goes through the mandatory
- *     McpInstallReview modal first; nothing here installs directly.
+ *     Each segment renders only while selected (unmount-on-switch,
+ *     like the tabs). EVERY install from the MCP segment — catalog
+ *     card, paste-import, or a boom:// deeplink queued by App.tsx —
+ *     goes through the mandatory McpInstallReview modal first;
+ *     nothing here installs directly.
  *   - Cards stay deliberately thin: blob avatar, name, "by
  *     <author>", a 2-line description, and a footer with the
  *     category label + an Add button (black pill; after a successful
@@ -54,9 +57,19 @@ import { drainMcpReviews, subscribeMcpReviews } from "../lib/mcpReviewBus";
 
 type View = { kind: "home" } | { kind: "detail"; key: string };
 
-export type MarketplaceTab = "bots" | "mcp" | "connections";
+export type MarketplaceTab = "bots" | "connections";
+
+/**
+ * A sub-destination inside the Connections tab: opening with focus
+ * "mcp" selects the Connections tab AND its MCP segment (used by the
+ * boom://mcp/install deeplink and the palette's MCP command).
+ */
+export type MarketplaceFocus = "mcp";
 
 type Tab = MarketplaceTab;
+
+/** Segment of the Connections tab's sub-nav. */
+type ConnSegment = "channels" | "mcp";
 
 /** One pending mandatory review, from any entry point. */
 interface PendingReview {
@@ -85,9 +98,16 @@ interface Props {
    * persistent controlled tab.
    */
   initialTab?: MarketplaceTab;
+  /**
+   * Sub-destination to open on, same per-open semantics as
+   * initialTab: focus "mcp" seeds the Connections tab with its MCP
+   * segment selected, and is re-applied only when the value changes
+   * while mounted. Plain opens pass null (no focus).
+   */
+  initialFocus?: MarketplaceFocus | null;
 }
 
-export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
+export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: Props) {
   const { t } = useLanguage();
   const [templates, setTemplates] = useState<BotTemplate[] | null>(null);
   const [view, setView] = useState<View>({ kind: "home" });
@@ -97,12 +117,15 @@ export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
   const [addedKeys, setAddedKeys] = useState<ReadonlySet<string>>(new Set());
 
   /* ---------------- MCP Phase 1 state ---------------- */
-  const [tab, setTab] = useState<Tab>(initialTab ?? "bots");
+  const [tab, setTab] = useState<Tab>(
+    initialTab ?? (initialFocus === "mcp" ? "connections" : "bots"),
+  );
   // Per-open initial tab: re-apply only when the opener asks for a
   // different tab while we are already mounted (e.g. a palette
   // command run over an open Marketplace). Tracked in a ref so the
   // mount-time value never overrides the deeplink drain below,
-  // which may force the MCP tab right after mount.
+  // which may force the Connections tab's MCP segment right after
+  // mount.
   const lastInitialTabRef = useRef(initialTab);
   useEffect(() => {
     if (initialTab && initialTab !== lastInitialTabRef.current) {
@@ -110,6 +133,23 @@ export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
     }
     lastInitialTabRef.current = initialTab;
   }, [initialTab]);
+  // Connections sub-nav segment. Seeded by initialFocus at mount
+  // (deeplink / palette MCP opens land directly on the MCP segment);
+  // the channels segment is the default for plain Connections opens.
+  const [connSegment, setConnSegment] = useState<ConnSegment>(
+    initialFocus === "mcp" ? "mcp" : "channels",
+  );
+  // Per-open initial focus, same ref-tracked pattern as the tab:
+  // re-apply only when the opener asks for a new focus while mounted.
+  const lastInitialFocusRef = useRef(initialFocus ?? null);
+  useEffect(() => {
+    const focus = initialFocus ?? null;
+    if (focus && focus !== lastInitialFocusRef.current) {
+      setTab("connections");
+      setConnSegment("mcp");
+    }
+    lastInitialFocusRef.current = focus;
+  }, [initialFocus]);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [catalog, setCatalog] = useState<McpCatalogEntry[] | null>(null);
   /** Client-side filter for the MCP catalog list (featured +
@@ -135,7 +175,8 @@ export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
       setImportBlocked((prev) => [...prev, ...preview.blocked]);
     }
     if (preview.servers.length > 0) {
-      setTab("mcp");
+      setTab("connections");
+      setConnSegment("mcp");
       setReviewQueue((prev) => [
         ...prev,
         ...preview.servers.map((srv) => ({
@@ -535,7 +576,6 @@ export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
             {(
               [
                 ["bots", t("marketplace.tabBots")],
-                ["mcp", t("mcp.title")],
                 ["connections", t("settings.sections.connections")],
               ] as [Tab, string][]
             ).map(([value, label]) => (
@@ -587,10 +627,40 @@ export function Marketplace({ onClose, onBotAdded, initialTab }: Props) {
 
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
           {tab === "connections" && view.kind === "home" && (
+            <div
+              className="flex gap-2 pb-4"
+              role="tablist"
+              aria-label={t("marketplace.tabsLabel")}
+            >
+              {(
+                [
+                  ["channels", t("channels.header")],
+                  ["mcp", t("mcp.title")],
+                ] as [ConnSegment, string][]
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={connSegment === value}
+                  onClick={() => setConnSegment(value)}
+                  className={`rounded-full border px-3.5 py-1.5 text-[13px] font-medium transition ${
+                    connSegment === value
+                      ? "border-transparent bg-[var(--accent)] text-[var(--accent-fg)]"
+                      : "border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-2)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {tab === "connections" && view.kind === "home" && connSegment === "channels" && (
             <ToolManager view="connections" />
           )}
 
-          {tab === "mcp" && view.kind === "home" && (
+          {tab === "connections" && view.kind === "home" && connSegment === "mcp" && (
             <div>
               <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("mcp.installed.title")}
