@@ -24,6 +24,7 @@
 pub mod adapter;
 pub mod discord;
 pub mod discord_gateway;
+pub mod feishu;
 pub mod line;
 pub mod messenger;
 pub mod model;
