@@ -1095,9 +1095,9 @@ fn base_caps() -> ChannelCapabilities {
 }
 
 /// The §5.2 capability row for a channel id, or `None` for a channel
-/// Boom does not have. Covers all nine channels that exist today —
+/// Boom does not have. Covers all channels that exist today —
 /// telegram, discord, slack, whatsapp (Cloud), messenger, line,
-/// zalo (OA), zalo-personal, facebook-personal — plus the new
+/// zalo (OA), feishu, zalo-personal, facebook-personal — plus the
 /// whatsapp-personal row from the Tier-1 table.
 ///
 /// Reading notes where the §5.2 tables are ambiguous:
@@ -1118,6 +1118,7 @@ pub fn builtin_capabilities(channel_id: &str) -> Option<ChannelCapabilities> {
         "messenger" => Some(messenger_capabilities()),
         "line" => Some(line_capabilities()),
         "zalo" => Some(zalo_oa_capabilities()),
+        "feishu" => Some(feishu_capabilities()),
         "zalo-personal" => Some(zalo_personal_capabilities()),
         "facebook-personal" => Some(facebook_personal_capabilities()),
         "whatsapp-personal" => Some(whatsapp_personal_capabilities()),
@@ -1333,6 +1334,52 @@ fn line_capabilities() -> ChannelCapabilities {
     // No reply window: LINE constrains proactive sends by push
     // quota instead (table note) — a quota is not a ReplyWindow.
     caps.reply_window = None;
+    caps
+}
+
+fn feishu_capabilities() -> ChannelCapabilities {
+    // Feishu v1 (the in-core webhook channel): text in/out for DMs
+    // and group chats via im/v1/messages + the receive_v1 webhook.
+    // Everything else is honestly Unsupported in v1: no media
+    // send/receive paths exist in the module, the API usage here
+    // implements no reactions, no edit/delete, no typing indicator,
+    // and Feishu imposes no reply window on bot messages.
+    let mut caps = base_caps();
+    caps.direct_messages = true;
+    caps.groups = true;
+    // 4096 aligns with the Telegram / WhatsApp Cloud rows of this
+    // table: a conservative chunk size, far below Feishu's platform
+    // text limit, so long replies chunk predictably everywhere.
+    caps.max_text_len = Some(4096);
+    caps.segments = SegmentSupport {
+        text: Native,
+        // Inbound @-mentions arrive as placeholders and are resolved
+        // to display names inside the text; outbound mentions are
+        // plain text, not structured mention segments.
+        mention: Degraded,
+        reply: Unsupported,
+        image: Unsupported,
+        voice: Unsupported,
+        video: Unsupported,
+        file: Unsupported,
+        sticker: Unsupported,
+        location: Unsupported,
+        contact: Unsupported,
+        // A URL inside a text message is just text.
+        link: Native,
+        face: Unsupported,
+        poke: Unsupported,
+        forward: Unsupported,
+    };
+    caps.edit = Unsupported;
+    caps.delete_for_everyone = Unsupported;
+    caps.reactions = ReactionSupport::None;
+    caps.typing = false;
+    caps.presence = false;
+    caps.receipt_delivered = false;
+    caps.receipt_read = false;
+    caps.reply_window = None;
+    caps.history_backfill = Unsupported;
     caps
 }
 
@@ -2552,6 +2599,7 @@ mod tests {
             "messenger",
             "line",
             "zalo",
+            "feishu",
             "zalo-personal",
             "facebook-personal",
             "whatsapp-personal",
@@ -2560,7 +2608,6 @@ mod tests {
             // The tables are plain data: they must serde round-trip.
             round_trip(&builtin_capabilities(id).unwrap());
         }
-        assert!(builtin_capabilities("feishu").is_none());
         assert!(builtin_capabilities("no-such-channel").is_none());
         assert!(builtin_capabilities("").is_none());
     }
@@ -2621,6 +2668,20 @@ mod tests {
 
         let fb = builtin_capabilities("facebook-personal").unwrap();
         assert_eq!(fb.reactions, ReactionSupport::Any);
+
+        // Feishu v1: text-only DM + group, nothing else claimed.
+        let feishu = builtin_capabilities("feishu").unwrap();
+        assert!(feishu.direct_messages);
+        assert!(feishu.groups);
+        assert!(!feishu.threads);
+        assert_eq!(feishu.max_text_len, Some(4096));
+        assert_eq!(feishu.segments.text, Support::Native);
+        assert_eq!(feishu.segments.image, Support::Unsupported);
+        assert_eq!(feishu.segments.voice, Support::Unsupported);
+        assert_eq!(feishu.edit, Support::Unsupported);
+        assert_eq!(feishu.reactions, ReactionSupport::None);
+        assert!(!feishu.typing);
+        assert_eq!(feishu.reply_window, None);
     }
 
     // -- Chunking + degradation (P7, §5 consumption) ---------------------------
