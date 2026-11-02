@@ -511,11 +511,6 @@ pub fn parse_webhook(body: &Value) -> Vec<super::InboundMessage> {
         .cloned()
         .unwrap_or_default();
     for entry in entries {
-        let page_id = entry
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
         let messaging = entry
             .get("messaging")
             .and_then(Value::as_array)
@@ -563,7 +558,12 @@ pub fn parse_webhook(body: &Value) -> Vec<super::InboundMessage> {
                 .map(|n| n.to_string());
             out.push(super::InboundMessage {
                 id,
-                chat_id: if page_id.is_empty() { sender.clone() } else { format!("{page_id}:{sender}") },
+                // Reply addressing: `chat_id` IS the recipient id
+                // `send_text` passes to Graph as `recipient.id`, so it
+                // must be the bare sender PSID (the `InboundMessage`
+                // contract in state.rs) — never a `page:psid`
+                // composite, which Graph rejects.
+                chat_id: sender.clone(),
                 sender: if sender.is_empty() { None } else { Some(sender) },
                 text,
                 ts,
@@ -855,7 +855,12 @@ mod tests {
         assert_eq!(msgs.len(), 2, "msgs: {msgs:?}");
         assert_eq!(msgs[0].text, "xin chào");
         assert_eq!(msgs[0].sender.as_deref(), Some("USER1"));
+        // chat_id is the bare PSID — the value auto-replies are
+        // addressed to — not a `PAGE1:USER1` composite.
+        assert_eq!(msgs[0].chat_id, "USER1");
         assert_eq!(msgs[1].text, "START");
+        assert_eq!(msgs[1].chat_id, "USER2");
+        assert_eq!(msgs[1].sender.as_deref(), Some("USER2"));
     }
 
     #[test]

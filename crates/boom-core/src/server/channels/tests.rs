@@ -743,7 +743,7 @@ async fn messenger_poll_drains_webhook_queue() {
         "messenger",
         vec![InboundMessage {
             id: "mid.1".to_string(),
-            chat_id: "PAGE1:USER1".to_string(),
+            chat_id: "USER1".to_string(),
             sender: Some("USER1".to_string()),
             text: "hello".to_string(),
             ts: None,

@@ -165,12 +165,28 @@ pub fn parse_webhook(body: &Value) -> Vec<InboundMessage> {
             .or_else(|| msg.and_then(|m| m.get("id")).and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
-        let chat_id = e
-            .get("source")
-            .and_then(|s| s.get("userId"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        // Reply addressing per LINE's webhook schema: the push
+        // send's `to` must be the conversation the message came
+        // from — `groupId` for a group source, `roomId` for a room
+        // source, the sender's `userId` only for a 1:1 chat. Using
+        // `userId` for group/room events would push the reply
+        // privately to the sender instead of back into the group.
+        let source = e.get("source");
+        let source_str = |key: &str| {
+            source
+                .and_then(|s| s.get(key))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        let user_id = source_str("userId").unwrap_or("").to_string();
+        let chat_id = match source_str("type") {
+            Some("group") => source_str("groupId"),
+            Some("room") => source_str("roomId"),
+            _ => None,
+        }
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| user_id.clone());
         let ts = e
             .get("timestamp")
             .and_then(Value::as_i64)
@@ -178,7 +194,11 @@ pub fn parse_webhook(body: &Value) -> Vec<InboundMessage> {
         out.push(InboundMessage {
             id,
             chat_id,
-            sender: None,
+            sender: if user_id.is_empty() {
+                None
+            } else {
+                Some(user_id)
+            },
             text,
             ts,
             language_code: None,
@@ -228,8 +248,45 @@ mod tests {
         assert_eq!(msgs.len(), 1, "only text messages are kept");
         assert_eq!(msgs[0].id, "ev1");
         assert_eq!(msgs[0].chat_id, "Uuser1");
+        assert_eq!(msgs[0].sender.as_deref(), Some("Uuser1"));
         assert_eq!(msgs[0].text, "hello");
         assert_eq!(msgs[0].ts.as_deref(), Some("1729000000000"));
+    }
+
+    #[test]
+    fn parse_webhook_group_event_addresses_group_not_sender() {
+        let body: Value = serde_json::from_str(
+            r#"{"destination":"Ubot","events":[
+                {"type":"message","webhookEventId":"evG","timestamp":1729000000000,
+                 "source":{"type":"group","groupId":"Cgroup1","userId":"Uuser1"},
+                 "message":{"id":"m1","type":"text","text":"hi group"}}
+            ]}"#,
+        )
+        .unwrap();
+        let msgs = parse_webhook(&body);
+        assert_eq!(msgs.len(), 1);
+        // Reply must go back into the group, not privately to Uuser1.
+        assert_eq!(msgs[0].chat_id, "Cgroup1");
+        assert_eq!(msgs[0].sender.as_deref(), Some("Uuser1"));
+        assert_eq!(msgs[0].text, "hi group");
+    }
+
+    #[test]
+    fn parse_webhook_room_event_addresses_room_not_sender() {
+        let body: Value = serde_json::from_str(
+            r#"{"destination":"Ubot","events":[
+                {"type":"message","webhookEventId":"evR","timestamp":1729000000000,
+                 "source":{"type":"room","roomId":"Rroom1","userId":"Uuser2"},
+                 "message":{"id":"m1","type":"text","text":"hi room"}}
+            ]}"#,
+        )
+        .unwrap();
+        let msgs = parse_webhook(&body);
+        assert_eq!(msgs.len(), 1);
+        // Reply must go back into the room, not privately to Uuser2.
+        assert_eq!(msgs[0].chat_id, "Rroom1");
+        assert_eq!(msgs[0].sender.as_deref(), Some("Uuser2"));
+        assert_eq!(msgs[0].text, "hi room");
     }
 
     #[tokio::test]
