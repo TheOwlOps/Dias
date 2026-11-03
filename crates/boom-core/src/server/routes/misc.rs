@@ -1308,6 +1308,77 @@ pub async fn set_sidebar_order(
     Ok(Json(json!({ "ok": true, "order": order })))
 }
 
+// ---------------------------------------------------------------------------
+// Attention economy settings (IDEA 3) — kv `settings.attention_economy`
+// ---------------------------------------------------------------------------
+
+/// The shared GET/PUT response shape: the stored config (or the
+/// pinned defaults) PLUS the computed EFFECTIVE ceiling per known
+/// channel — the owner sees the numbers that will actually bind
+/// deliveries, not just the raw config (DESIGN §2.E).
+fn attention_payload(state: &AppState) -> Value {
+    let (config, _bad) = crate::server::attention::config_from_raw(
+        state.storage.attention_config_raw().as_deref(),
+    );
+    let effective: Vec<Value> = crate::server::attention::KNOWN_ATTENTION_CHANNELS
+        .iter()
+        .map(|channel| {
+            let capability_max = crate::server::channel_runner::resolve_capabilities(state, channel)
+                .and_then(|c| c.max_text_len);
+            json!({
+                "channel": channel,
+                "capability_max": capability_max,
+                "configured_cap": config.configured_cap(channel),
+                "effective_ceiling": crate::server::attention::effective_ceiling(
+                    &config,
+                    channel,
+                    capability_max,
+                ),
+            })
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "config": serde_json::to_value(&config).unwrap_or(Value::Null),
+        "effective": effective,
+    })
+}
+
+/// `GET /api/settings/attention` → `{ok: true, config, effective}`.
+pub async fn get_attention_settings(State(state): State<AppState>) -> Json<Value> {
+    Json(attention_payload(&state))
+}
+
+/// `PUT /api/settings/attention` — body `{enabled?, max_chars?,
+/// channels?}` REPLACES the config (absent fields take the pinned
+/// defaults). Validated per DESIGN §4: `max_chars` and each
+/// override ∈ [100, 8000]; unknown channel ids are rejected with
+/// 400 and the stored config is left untouched. Responds with
+/// the GET shape.
+pub async fn put_attention_settings(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let config: crate::server::attention::AttentionConfig =
+        serde_json::from_value(Value::Object(body))
+            .map_err(|e| ApiError::bad_request(format!("invalid attention config: {e}")))?;
+    crate::server::attention::validate_config(&config).map_err(ApiError::bad_request)?;
+    let raw = serde_json::to_string(&config)
+        .map_err(|e| ApiError::bad_request(format!("invalid attention config: {e}")))?;
+    state
+        .storage
+        .set_attention_config_raw(Some(&raw))
+        .map_err(|e| {
+            let msg = match e {
+                super::super::state::StorageError::NotFound(m)
+                | super::super::state::StorageError::Invalid(m)
+                | super::super::state::StorageError::Internal(m) => m,
+            };
+            ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, msg)
+        })?;
+    Ok(Json(attention_payload(&state)))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::server::channels::FileChannelRegistry;

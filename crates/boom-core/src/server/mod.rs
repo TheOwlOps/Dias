@@ -600,6 +600,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/settings/user-location",
             get(bot_groups::get_user_location).put(bot_groups::set_user_location),
         )
+        // Attention economy (IDEA 3): owner-visible policy config
+        // + computed effective per-channel ceilings.
+        .route(
+            "/api/settings/attention",
+            get(misc::get_attention_settings).put(misc::put_attention_settings),
+        )
         .route(
             "/api/settings/user-location-auto",
             get(bot_groups::get_user_location_auto)
