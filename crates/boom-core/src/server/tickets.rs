@@ -509,16 +509,37 @@ impl TicketStore {
             .collect()
     }
 
-    /// The (single) ticket that ran on `session_id`, if any —
-    /// the join key for digests / approvals in the trace
-    /// workstream. Newest match wins.
+    /// The ticket a turn on `session_id` belongs to — the join
+    /// key for digests / approvals in the trace workstream.
+    ///
+    /// Resolution semantics (F2): a session id is shared by every
+    /// ticket of a chat / routine job, so newest-wins is wrong —
+    /// a freshly intaked `pending` ticket for the NEXT message
+    /// would shadow the ticket whose turn is running right now.
+    /// Prefer the session's LIVE ticket: `running`/`blocked`
+    /// first, then `claimed`, then the newest remaining
+    /// non-terminal ticket (`pending`/`failed`/`needs_human`).
+    /// A terminal (`done`) ticket is returned only when no live
+    /// or non-terminal ticket exists for the session (late stamps
+    /// for a just-finished turn still resolve). Within a rank,
+    /// newest `created_at` wins (ties: later intake wins).
     pub fn by_session(&self, session_id: &str) -> Option<Ticket> {
+        fn rank(state: TicketState) -> u8 {
+            match state {
+                TicketState::Running | TicketState::Blocked => 5,
+                TicketState::Claimed => 4,
+                TicketState::Pending | TicketState::Failed => 3,
+                TicketState::NeedsHuman => 2,
+                TicketState::Done => 1,
+            }
+        }
         let file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         file.tickets
             .iter()
-            .filter(|t| t.session_id == session_id)
-            .max_by_key(|t| t.created_at)
-            .cloned()
+            .enumerate()
+            .filter(|(_, t)| t.session_id == session_id)
+            .max_by_key(|(idx, t)| (rank(t.state), t.created_at, *idx))
+            .map(|(_, t)| t.clone())
     }
 
     /// Guarded state transition: succeeds only when the ticket is

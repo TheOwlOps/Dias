@@ -325,6 +325,91 @@ fn claim_due_respects_per_chat_channel_limit() {
 }
 
 #[test]
+fn by_session_prefers_live_ticket_over_newer_pending() {
+    // F2 regression: webhook pre-intake of the NEXT message
+    // (pending, newer) must not shadow the RUNNING ticket of the
+    // turn in flight on the same session — stamps and park-block
+    // resolve to the running ticket.
+    let store = TicketStore::in_memory();
+    let running = store.intake_at(chan_new("live-1", "chat"), 1_000).ticket;
+    store.claim_one(&running.id, 1_001);
+    let _ = store.transition_at(
+        &running.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        1_002,
+    );
+    let session = store.get(&running.id).unwrap().session_id;
+    // Newer pending ticket intaked on the SAME session.
+    let mut newer = chan_new("live-2", "chat");
+    newer.session_id = session.clone();
+    let pending = store.intake_at(newer, 2_000).ticket;
+    assert_eq!(pending.state, TicketState::Pending);
+    assert_eq!(store.by_session(&session).unwrap().id, running.id);
+    // Once the running ticket finishes, the pending one (newest
+    // non-terminal) wins over the terminal one.
+    let _ = store.update_at(&running.id, 2_001, |t| {
+        t.state = TicketState::Done;
+    });
+    assert_eq!(store.by_session(&session).unwrap().id, pending.id);
+    // Terminal-only fallback: with nothing live or non-terminal,
+    // the done ticket still resolves (late stamps).
+    let _ = store.update_at(&pending.id, 2_002, |t| {
+        t.state = TicketState::Done;
+    });
+    let resolved = store.by_session(&session).unwrap();
+    assert_eq!(resolved.id, pending.id, "newest done wins the fallback");
+    // Claimed outranks pending.
+    let mut c = chan_new("live-3", "chat");
+    c.session_id = session.clone();
+    let claimed = store.intake_at(c, 3_000).ticket;
+    store.claim_one(&claimed.id, 3_001);
+    let mut p = chan_new("live-4", "chat");
+    p.session_id = session.clone();
+    let _ = store.intake_at(p, 4_000).ticket;
+    assert_eq!(store.by_session(&session).unwrap().id, claimed.id);
+}
+
+#[test]
+fn park_block_hits_running_ticket_despite_newer_pending() {
+    // F2 regression at the installed-store level: the exact
+    // shadowing scenario — block_ticket_for_park must flip the
+    // RUNNING ticket, not no-op on the newer pending one.
+    let store = std::sync::Arc::new(TicketStore::in_memory());
+    let mut first = chan_new("park-shadow-1", "chat");
+    first.session_id = "sess_park_shadow_unique".to_string();
+    let running = store.intake_at(first, 5_000).ticket;
+    store.claim_one(&running.id, 5_001);
+    let _ = store.transition_at(
+        &running.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        5_002,
+    );
+    let mut second = chan_new("park-shadow-2", "chat");
+    second.session_id = "sess_park_shadow_unique".to_string();
+    let pending = store.intake_at(second, 6_000).ticket;
+    install_ticket_store(store.clone());
+    assert_eq!(
+        block_ticket_for_park("sess_park_shadow_unique"),
+        Some(running.id.clone()),
+        "park-block must hit the running ticket"
+    );
+    assert_eq!(store.get(&running.id).unwrap().state, TicketState::Blocked);
+    assert_eq!(
+        store.get(&pending.id).unwrap().state,
+        TicketState::Pending,
+        "the shadowing pending ticket is untouched"
+    );
+    assert_eq!(
+        ticket_id_for_session("sess_park_shadow_unique"),
+        Some(running.id.clone())
+    );
+}
+
+#[test]
 fn by_session_and_list_filters() {
     let store = TicketStore::in_memory();
     let a = NewTicket::routine_schedule("bot1", "job9", 555, "do it".to_string());
