@@ -127,6 +127,17 @@
 //                                         echoed into results, snapshots
 //                                         or status (snapshots omit
 //                                         password-field values entirely).
+//   geolocation {bot_id?}                Internal plumbing for core's
+//                                         get_current_location cascade —
+//                                         NOT a bot tool: grant the
+//                                         geolocation permission on the
+//                                         bot's live page (CDP
+//                                         Browser.setPermission, context
+//                                         grantPermissions fallback) and
+//                                         read ONE navigator.geolocation
+//                                         fix. NEVER hydrates a cold
+//                                         bot: no live page →
+//                                         {ok:false, code:"NO_PAGE"}.
 //   classify_refs {bot_id?, refs}         Phase 5 typed-password consent
 //                                         probe (internal plumbing for
 //                                         core's approval gate — NOT a
@@ -4126,6 +4137,100 @@ const handlers = {
       fields.push({ ref, class: cls, form_has_password: Boolean(info && info.form_has_password) });
     }
     return { live_page: true, url: pageUrl, bot_id: botId, fields };
+  },
+
+  // Automatic user location — internal plumbing for core's
+  // get_current_location cascade (manager().call from
+  // tools/browser.rs probe_geolocation) — NOT a registered bot
+  // tool. Takes the normal QUEUED path and starts with
+  // assertNotHeld like every bot page action. NEVER hydrates: with
+  // no live page it answers {ok:false, code:"NO_PAGE"} from
+  // liveBot() state only. With a live page it grants the geolocation
+  // permission for the page's origin through the NORMAL browser
+  // permission flow (CDP Browser.setPermission on the cached page
+  // session; context.grantPermissions as fallback) and reads one
+  // navigator.geolocation fix in-page. Results carry coordinates
+  // only — labeling/storing happens in core.
+  async geolocation(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      return { ok: false, code: "NO_PAGE", bot_id: botId };
+    }
+    const page = b.page;
+    let origin = null;
+    try {
+      const parsed = new URL(page.url());
+      if (parsed.origin && parsed.origin !== "null") origin = parsed.origin;
+    } catch {}
+    // Grant the permission for this origin. Either path failing is
+    // not fatal by itself: the in-page read below reports the real
+    // outcome (PERMISSION_DENIED when no grant took effect).
+    let granted = false;
+    try {
+      const session = await cdpSessionFor(botId, b);
+      await session.send("Browser.setPermission", {
+        permission: { name: "geolocation" },
+        setting: "granted",
+        ...(origin ? { origin } : {}),
+      });
+      granted = true;
+    } catch {}
+    if (!granted) {
+      try {
+        await b.context.grantPermissions(
+          ["geolocation"],
+          origin ? { origin } : undefined,
+        );
+        granted = true;
+      } catch {}
+    }
+    const result = await page
+      .evaluate(
+        () =>
+          new Promise((resolve) => {
+            if (!navigator.geolocation) {
+              resolve({
+                ok: false,
+                code: "POSITION_UNAVAILABLE",
+                message: "geolocation API unavailable on this page",
+              });
+              return;
+            }
+            navigator.geolocation.getCurrentPosition(
+              (pos) =>
+                resolve({
+                  ok: true,
+                  lat: pos.coords.latitude,
+                  lon: pos.coords.longitude,
+                  accuracy_m:
+                    typeof pos.coords.accuracy === "number"
+                      ? pos.coords.accuracy
+                      : null,
+                }),
+              (err) => {
+                const codes = {
+                  1: "PERMISSION_DENIED",
+                  2: "POSITION_UNAVAILABLE",
+                  3: "TIMEOUT",
+                };
+                resolve({
+                  ok: false,
+                  code: codes[err.code] || "POSITION_UNAVAILABLE",
+                  message: String(err.message || "").slice(0, 200),
+                });
+              },
+              { timeout: 8000, maximumAge: 300000, enableHighAccuracy: false },
+            );
+          }),
+      )
+      .catch((e) => ({
+        ok: false,
+        code: "POSITION_UNAVAILABLE",
+        message: String(e).slice(0, 200),
+      }));
+    return { ...result, bot_id: botId };
   },
 
   async close(params) {

@@ -1083,6 +1083,60 @@ impl ApiStorage for SqliteStorage {
         }
     }
 
+    fn user_location_auto(&self) -> Option<crate::storage::UserLocationAuto> {
+        // kv key `settings.user_location_auto`: JSON UserLocationAuto.
+        // Missing or corrupt = never detected.
+        self.db
+            .kv()
+            .get_json(crate::storage::USER_LOCATION_AUTO_KEY)
+            .ok()
+            .flatten()
+    }
+
+    fn set_user_location_auto(
+        &self,
+        record: Option<&crate::storage::UserLocationAuto>,
+    ) -> Result<(), ApiError> {
+        match record {
+            Some(record) => self
+                .db
+                .kv()
+                .set_json(crate::storage::USER_LOCATION_AUTO_KEY, record)
+                .map(|_| ())
+                .map_err(api_error),
+            // Clearing removes the key entirely (absent = never detected).
+            None => self
+                .db
+                .kv()
+                .delete(crate::storage::USER_LOCATION_AUTO_KEY)
+                .map(|_| ())
+                .map_err(api_error),
+        }
+    }
+
+    fn user_location_auto_enabled(&self) -> bool {
+        // kv key `settings.user_location_auto_enabled`: "0" = OFF,
+        // anything else (or missing) = ON.
+        self.db
+            .kv()
+            .get(crate::storage::USER_LOCATION_AUTO_ENABLED_KEY)
+            .ok()
+            .flatten()
+            .map(|v| v.trim() != "0")
+            .unwrap_or(true)
+    }
+
+    fn set_user_location_auto_enabled(&self, enabled: bool) -> Result<(), ApiError> {
+        self.db
+            .kv()
+            .set(
+                crate::storage::USER_LOCATION_AUTO_ENABLED_KEY,
+                if enabled { "1" } else { "0" },
+            )
+            .map(|_| ())
+            .map_err(api_error)
+    }
+
     // -- sessions --
 
     fn list_sessions(&self) -> Vec<ApiSessionSummary> {

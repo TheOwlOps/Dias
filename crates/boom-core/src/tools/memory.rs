@@ -375,6 +375,105 @@ fn write_user_location(location: Option<&str>) -> Result<(), ToolError> {
     write_user_location_at(&boom_db_path(), location)
 }
 
+// ---------------------------------------------------------------------------
+// Auto-detected user location (kv `settings.user_location_auto` +
+// `settings.user_location_auto_enabled`) — where the user's machine
+// detected itself (OS report via the desktop shell, the bot browser's
+// geolocation, or a coarse IP lookup). Written by the
+// `get_current_location` cascade below and by the
+// `PUT /api/settings/user-location-auto` report route; read by the
+// prompt block. Never replaces the user-stated location above.
+// ---------------------------------------------------------------------------
+
+/// Read the stored auto-detected location record from the database
+/// at `db_path`. `None` when absent or corrupt.
+pub(crate) fn read_user_location_auto_at(
+    db_path: &Path,
+) -> Option<crate::storage::UserLocationAuto> {
+    if !db_path.exists() {
+        return None;
+    }
+    let storage = crate::storage::Storage::open(db_path).ok()?;
+    storage
+        .kv()
+        .get_json(crate::storage::USER_LOCATION_AUTO_KEY)
+        .ok()
+        .flatten()
+}
+
+/// Write (or, for `None`, clear) the auto-detected location record in
+/// the database at `db_path`.
+pub(crate) fn write_user_location_auto_at(
+    db_path: &Path,
+    record: Option<&crate::storage::UserLocationAuto>,
+) -> Result<(), ToolError> {
+    let storage = crate::storage::Storage::open(db_path)
+        .map_err(|e| ToolError::Other(format!("auto location store open failed: {e}")))?;
+    match record {
+        Some(record) => storage
+            .kv()
+            .set_json(crate::storage::USER_LOCATION_AUTO_KEY, record)
+            .map(|_| ())
+            .map_err(|e| ToolError::Other(format!("auto location save failed: {e}"))),
+        None => storage
+            .kv()
+            .delete(crate::storage::USER_LOCATION_AUTO_KEY)
+            .map(|_| ())
+            .map_err(|e| ToolError::Other(format!("auto location clear failed: {e}"))),
+    }
+}
+
+/// Read the auto-detection on/off flag from the database at
+/// `db_path`: ABSENT = enabled.
+pub(crate) fn read_user_location_auto_enabled_at(db_path: &Path) -> bool {
+    if !db_path.exists() {
+        return true;
+    }
+    let Ok(storage) = crate::storage::Storage::open(db_path) else {
+        return true;
+    };
+    storage
+        .kv()
+        .get(crate::storage::USER_LOCATION_AUTO_ENABLED_KEY)
+        .ok()
+        .flatten()
+        .map(|v| v.trim() != "0")
+        .unwrap_or(true)
+}
+
+/// Persist the auto-detection on/off flag in the database at `db_path`.
+pub(crate) fn write_user_location_auto_enabled_at(
+    db_path: &Path,
+    enabled: bool,
+) -> Result<(), ToolError> {
+    let storage = crate::storage::Storage::open(db_path)
+        .map_err(|e| ToolError::Other(format!("auto location store open failed: {e}")))?;
+    storage
+        .kv()
+        .set(
+            crate::storage::USER_LOCATION_AUTO_ENABLED_KEY,
+            if enabled { "1" } else { "0" },
+        )
+        .map(|_| ())
+        .map_err(|e| ToolError::Other(format!("auto location flag save failed: {e}")))
+}
+
+/// The stored auto-detected record from the live database.
+pub fn read_user_location_auto() -> Option<crate::storage::UserLocationAuto> {
+    read_user_location_auto_at(&boom_db_path())
+}
+
+fn write_user_location_auto(
+    record: Option<&crate::storage::UserLocationAuto>,
+) -> Result<(), ToolError> {
+    write_user_location_auto_at(&boom_db_path(), record)
+}
+
+/// The auto-detection on/off flag from the live database (absent = on).
+pub fn read_user_location_auto_enabled() -> bool {
+    read_user_location_auto_enabled_at(&boom_db_path())
+}
+
 /// The system-prompt block carrying the user's location into EVERY
 /// turn (assembled by `resolve_bot_context` next to the memory
 /// block). Always returns a block: when a location is stored, the
@@ -383,8 +482,45 @@ fn write_user_location(location: Option<&str>) -> Result<(), ToolError> {
 /// ask once, save the answer, and proceed in the same turn —
 /// instead of every bot in every fresh session starting blind.
 pub fn user_location_prompt_block(location: Option<&str>) -> String {
-    match location.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(loc) => format!(
+    user_location_prompt_block_with_auto(location, None)
+}
+
+/// Human age phrase for a detection timestamp ("just now",
+/// "5 minutes ago", "3 hours ago", "2 days ago").
+fn detected_age_phrase(detected_at: i64, now: i64) -> String {
+    let age = now.saturating_sub(detected_at).max(0);
+    if age < 90 {
+        "just now".to_string()
+    } else if age < 3600 {
+        format!("{} minutes ago", age / 60)
+    } else if age < 86_400 {
+        format!("{} hours ago", age / 3600)
+    } else {
+        format!("{} days ago", age / 86_400)
+    }
+}
+
+/// The location prompt block with the auto-detected record taken
+/// into account. Three cases, in precedence order:
+///
+/// 1. A user-STATED location exists → that block (unchanged): stated
+///    always wins, auto is not even mentioned.
+/// 2. No stated location but an auto-detected record exists → the
+///    block presents it WITH its source, accuracy label and age: a
+///    usable anchor, but coarse values are city-level only and must
+///    never be presented as the user's exact address.
+/// 3. Neither → the bot does not know where the user is: it must
+///    FIRST call `get_current_location` (which checks the automatic
+///    sources on the user's own machine) and only ask the user when
+///    that finds nothing. A location may reach the bot ONLY from the
+///    user stating it or from `get_current_location`'s labeled
+///    result — the bot never infers one itself.
+pub fn user_location_prompt_block_with_auto(
+    location: Option<&str>,
+    auto: Option<&crate::storage::UserLocationAuto>,
+) -> String {
+    if let Some(loc) = location.map(str::trim).filter(|v| !v.is_empty()) {
+        return format!(
             "## The user's location (user-level — shared by all bots)\n\
              The user has told Boom where they are: \"{loc}\"\n\
              Use this silently as the anchor for any nearest / near-me / gần nhất / \
@@ -393,18 +529,42 @@ pub fn user_location_prompt_block(location: Option<&str>) -> String {
              location (where they now are/live), update it with set_user_location. \
              A place named only as a search anchor (\"gần chợ Bến Thành\") is NOT the \
              user's location: search from it for that request only, never save it."
-        ),
-        None => "## The user's location — NOT set yet\n\
-             You do NOT know where the user is, and no bot does: no user location is \
-             saved. For any nearest / near-me / gần nhất / quanh đây request, ask ONCE \
-             for their address or area (street, ward/district, city). When the user \
-             answers by stating where THEY are or live (\"anh ở …\"), FIRST save it \
-             with set_user_location (user-level: every bot will know it), THEN search \
-             from that anchor in the same turn. A place named only as a search anchor \
-             (\"gần X\") is not their location — do not save it. Never guess or infer \
-             their location from IP, language, or anything else."
-            .to_string(),
+        );
     }
+    if let Some(auto) = auto.filter(|a| !a.display_label().is_empty()) {
+        let label = auto.display_label();
+        let age = detected_age_phrase(auto.detected_at, now_secs());
+        return format!(
+            "## The user's location — auto-detected (user-level — shared by all bots)\n\
+             No user-stated location is saved, but this machine auto-detected one: \
+             \"{label}\" (source: {source}, accuracy: {accuracy}, detected {age}).\n\
+             Use it as the anchor for nearest / near-me / gần nhất / quanh đây \
+             requests and follow the local-search skill. Respect the accuracy \
+             label: a coarse / city-level value is a CITY-level anchor only — \
+             never present it as the user's exact street address, and say which \
+             anchor you measured from. Call get_current_location to refresh it, \
+             and if the user states their own location, save that with \
+             set_user_location instead — a stated location always overrides \
+             auto-detection.",
+            source = auto.source,
+            accuracy = auto.accuracy_label,
+        );
+    }
+    "## The user's location — NOT set yet\n\
+     You do NOT know where the user is, and no bot does: no user location is \
+     saved and none has been auto-detected yet. For any nearest / near-me / \
+     gần nhất / quanh đây request, FIRST call get_current_location — it checks \
+     the automatic sources on the user's own machine (device/browser/IP) and \
+     returns a labeled result. Only if it returns found:false, ask ONCE for \
+     their address or area (street, ward/district, city). When the user \
+     answers by stating where THEY are or live (\"anh ở …\"), FIRST save it \
+     with set_user_location (user-level: every bot will know it), THEN search \
+     from that anchor in the same turn. A place named only as a search anchor \
+     (\"gần X\") is not their location — do not save it. A location may reach \
+     you ONLY from the user stating it or from get_current_location's labeled \
+     result — never guess or infer one yourself from language, timezone, or \
+     anything else."
+        .to_string()
 }
 
 fn current_bot_id() -> Result<String, ToolError> {
@@ -705,6 +865,276 @@ impl Tool for SetUserLocation {
             "location": location,
             "scope": "user-level (shared by all bots)",
         }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// get_current_location — the detection cascade.
+// ---------------------------------------------------------------------------
+
+/// How long a stored auto record counts as fresh: within this age
+/// the cascade serves it without touching any live source.
+pub const AUTO_LOCATION_FRESH_SECS: i64 = 24 * 3600;
+
+/// One browser-geolocation fix from the calling bot's own browser.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrowserFix {
+    pub lat: f64,
+    pub lon: f64,
+    pub accuracy_m: Option<f64>,
+}
+
+/// The sources the location cascade reads, abstracted so the cascade
+/// is unit-testable with fakes — tests must never touch the network
+/// or spawn the browser sidecar. Async sources return boxed futures
+/// so implementors (production + test fakes) need no attribute macro.
+pub trait LocationSources: Send + Sync {
+    /// The user-stated location, if any.
+    fn manual_location(&self) -> Option<String>;
+    /// The stored auto-detected record, if any.
+    fn auto_record(&self) -> Option<crate::storage::UserLocationAuto>;
+    /// Whether auto-detection is enabled (absent flag = enabled).
+    fn auto_enabled(&self) -> bool;
+    /// Persist a freshly detected auto record (best-effort).
+    fn store_auto(&self, record: &crate::storage::UserLocationAuto);
+    /// Probe the calling bot's browser for a geolocation fix.
+    fn browser_probe(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<BrowserFix>> + Send + '_>>;
+    /// Coarse location from the machine's public IP.
+    fn ip_lookup(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<super::geolocate::IpLocation>> + Send + '_>,
+    >;
+    /// Reverse-geocode coordinates to a compact label.
+    fn reverse_geocode(
+        &self,
+        lat: f64,
+        lon: f64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + '_>>;
+}
+
+/// Production sources: the live database, the calling bot's browser
+/// (via the sidecar probe), and the keyless geo helpers.
+struct DbLocationSources {
+    bot_id: Option<String>,
+}
+
+impl LocationSources for DbLocationSources {
+    fn manual_location(&self) -> Option<String> {
+        read_user_location()
+    }
+
+    fn auto_record(&self) -> Option<crate::storage::UserLocationAuto> {
+        read_user_location_auto()
+    }
+
+    fn auto_enabled(&self) -> bool {
+        read_user_location_auto_enabled()
+    }
+
+    fn store_auto(&self, record: &crate::storage::UserLocationAuto) {
+        // Best-effort: the fix is still returned to the model even if
+        // persisting it fails.
+        let _ = write_user_location_auto(Some(record));
+    }
+
+    fn browser_probe(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<BrowserFix>> + Send + '_>> {
+        Box::pin(async move {
+            // No bot turn → no bot browser to probe.
+            let bot_id = self.bot_id.as_ref()?;
+            let probe = super::browser::probe_geolocation(bot_id).await.ok()?;
+            if !probe.ok {
+                return None;
+            }
+            Some(BrowserFix {
+                lat: probe.lat?,
+                lon: probe.lon?,
+                accuracy_m: probe.accuracy_m,
+            })
+        })
+    }
+
+    fn ip_lookup(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<super::geolocate::IpLocation>> + Send + '_>,
+    > {
+        Box::pin(super::geolocate::ip_lookup())
+    }
+
+    fn reverse_geocode(
+        &self,
+        lat: f64,
+        lon: f64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(super::geolocate::reverse_geocode(lat, lon))
+    }
+}
+
+/// Build the found-result for an auto record, with provenance,
+/// accuracy and age attached (the DISTANCES rule: a location claim
+/// is only as good as its source + accuracy labels).
+fn auto_location_result(auto: &crate::storage::UserLocationAuto, now: i64, stale: bool) -> Value {
+    let mut out = serde_json::json!({
+        "found": true,
+        "location": auto.display_label(),
+        "source": auto.source,
+        "accuracy": auto.accuracy_label,
+        "age_seconds": now.saturating_sub(auto.detected_at).max(0),
+        "lat": auto.lat,
+        "lon": auto.lon,
+    });
+    if stale {
+        out["stale"] = Value::Bool(true);
+    }
+    out
+}
+
+/// Resolve the user's current location, in precedence order:
+///
+/// a. the user-stated location (always wins);
+/// b. auto-detection disabled → nothing auto is consulted or returned;
+/// c. a stored auto record ≤ 24 h old;
+/// d. a fresh fix from the calling bot's browser (stored as
+///    `auto-browser`);
+/// e. a coarse IP lookup (stored as `auto-ip`);
+/// f. a stored auto record older than 24 h, flagged `stale:true`;
+/// g. nothing → `found:false` with what was tried.
+pub async fn resolve_current_location(sources: &dyn LocationSources, now: i64) -> Value {
+    // (a) The user's own stated location always wins.
+    if let Some(manual) = sources
+        .manual_location()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        return serde_json::json!({
+            "found": true,
+            "location": manual,
+            "source": "explicit",
+            "accuracy": "user-stated",
+        });
+    }
+
+    // (b) Auto-detection OFF: never consult or serve auto sources.
+    if !sources.auto_enabled() {
+        return serde_json::json!({
+            "found": false,
+            "auto_enabled": false,
+            "note": "automatic location detection is off and no user-stated location is \
+                     saved — ask the user ONCE for their address or area, save it with \
+                     set_user_location, then continue",
+        });
+    }
+
+    let stored_auto = sources.auto_record();
+    let stored_age = stored_auto
+        .as_ref()
+        .map(|a| now.saturating_sub(a.detected_at).max(0));
+
+    // (c) Fresh stored auto record: serve without touching live sources.
+    if let (Some(auto), Some(age)) = (stored_auto.as_ref(), stored_age) {
+        if age <= AUTO_LOCATION_FRESH_SECS {
+            return auto_location_result(auto, now, false);
+        }
+    }
+
+    let mut tried: Vec<&str> = Vec::new();
+
+    // (d) Browser probe: the calling bot's own browser, on the user's
+    // own machine, with the permission granted through the normal
+    // browser permission flow.
+    match sources.browser_probe().await {
+        Some(fix) => {
+            let label = sources
+                .reverse_geocode(fix.lat, fix.lon)
+                .await
+                .unwrap_or_else(|| format!("{:.5}, {:.5}", fix.lat, fix.lon));
+            let accuracy_label = match fix.accuracy_m {
+                Some(m) => format!("browser geolocation (±{} m)", m.round() as i64),
+                None => "browser geolocation".to_string(),
+            };
+            let record = crate::storage::UserLocationAuto {
+                label: Some(label),
+                lat: Some(fix.lat),
+                lon: Some(fix.lon),
+                source: "auto-browser".to_string(),
+                accuracy_m: fix.accuracy_m,
+                accuracy_label,
+                detected_at: now,
+            };
+            sources.store_auto(&record);
+            return auto_location_result(&record, now, false);
+        }
+        None => tried.push("browser geolocation (no live page, no fix, or timed out)"),
+    }
+
+    // (e) IP fallback: coarse, city-level at best — the label says so.
+    match sources.ip_lookup().await {
+        Some(ip) => {
+            let record = crate::storage::UserLocationAuto {
+                label: Some(ip.label),
+                lat: Some(ip.lat),
+                lon: Some(ip.lon),
+                source: "auto-ip".to_string(),
+                accuracy_m: None,
+                accuracy_label: super::geolocate::IP_ACCURACY_LABEL.to_string(),
+                detected_at: now,
+            };
+            sources.store_auto(&record);
+            return auto_location_result(&record, now, false);
+        }
+        None => tried.push("IP lookup"),
+    }
+
+    // (f) A stale stored record is still better than nothing — flagged.
+    if let Some(auto) = stored_auto.as_ref() {
+        return auto_location_result(auto, now, true);
+    }
+
+    // (g) Nothing produced a location.
+    serde_json::json!({
+        "found": false,
+        "tried": tried,
+        "note": "no location source produced a fix — ask the user ONCE for their \
+                 address or area, save it with set_user_location, then continue",
+    })
+}
+
+pub struct GetCurrentLocation;
+
+#[async_trait]
+impl Tool for GetCurrentLocation {
+    fn name(&self) -> &str {
+        "get_current_location"
+    }
+    fn description(&self) -> &str {
+        "Get the USER's current location, auto-detected on THEIR OWN machine. \
+         Resolution order: (1) the location the user stated (saved with \
+         set_user_location) — always wins; (2) a recent auto-detected location; \
+         (3) a fresh fix from your own browser's geolocation; (4) a coarse \
+         city-level IP lookup. Every result carries its source and accuracy: \
+         an \"auto-ip\" result is CITY-level only — never present it as the \
+         user's street address. Fresh detections are saved (user-level, shared \
+         by all bots) so later turns start with an anchor. Call this BEFORE \
+         asking the user where they are for nearest / near-me requests. If it \
+         returns found:false, ask ONCE for their address or area and save the \
+         answer with set_user_location. Takes no arguments."
+    }
+    fn schema(&self) -> Value {
+        schema_of(&[], &[])
+    }
+    async fn execute(&self, _args: Value) -> Result<Value, ToolError> {
+        // The browser probe is scoped to the calling bot's browser;
+        // outside a bot turn there is no browser to probe and the
+        // cascade simply skips that step.
+        let sources = DbLocationSources {
+            bot_id: current_bot_id().ok(),
+        };
+        Ok(resolve_current_location(&sources, now_secs()).await)
     }
 }
 

@@ -182,8 +182,9 @@ pub(crate) fn resolve_bot_context(
         // block rides here too: it is about the user, so the main
         // chat knows it exactly like every bot does.
         _ => {
-            let location_block = crate::tools::memory::user_location_prompt_block(
+            let location_block = crate::tools::memory::user_location_prompt_block_with_auto(
                 state.storage.user_location().as_deref(),
+                state.storage.user_location_auto().as_ref(),
             );
             return Ok((
                 Some(format!(
@@ -246,8 +247,9 @@ pub(crate) fn resolve_bot_context(
     // bot silently has the anchor for "nearest …" requests; unset →
     // the block instructs the bot to ask once, save the answer with
     // set_user_location, and proceed in the same turn.
-    let location_block = crate::tools::memory::user_location_prompt_block(
+    let location_block = crate::tools::memory::user_location_prompt_block_with_auto(
         state.storage.user_location().as_deref(),
+        state.storage.user_location_auto().as_ref(),
     );
     let system_prompt = match system_prompt {
         Some(base) => Some(format!("{base}\n\n{location_block}")),
@@ -1214,6 +1216,45 @@ mod tests {
         assert!(state.storage.user_location().is_none());
         let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
         assert!(prompt.unwrap().contains("NOT set yet"));
+        // Auto-detected record (no stated location): the block carries
+        // it WITH source + accuracy labels, for bot and bot-less turns.
+        state
+            .storage
+            .set_user_location_auto(Some(&crate::storage::UserLocationAuto {
+                label: Some("Ho Chi Minh City, Vietnam".to_string()),
+                lat: Some(10.762622),
+                lon: Some(106.660172),
+                source: "auto-ip".to_string(),
+                accuracy_m: None,
+                accuracy_label: crate::tools::geolocate::IP_ACCURACY_LABEL.to_string(),
+                detected_at: crate::server::state::now_epoch(),
+            }))
+            .unwrap();
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(prompt.contains("auto-detected"), "got: {prompt}");
+        assert!(prompt.contains("Ho Chi Minh City, Vietnam"), "got: {prompt}");
+        assert!(prompt.contains("auto-ip"), "got: {prompt}");
+        assert!(
+            prompt.contains("coarse (city-level, from IP — not a street address)"),
+            "got: {prompt}"
+        );
+        let (prompt, _tools) = resolve_bot_context(&state, None, None).unwrap();
+        let prompt = prompt.expect("no-bot prompt");
+        assert!(prompt.contains("auto-detected"), "got: {prompt}");
+        assert!(prompt.contains("Ho Chi Minh City, Vietnam"), "got: {prompt}");
+        // A stated location overrides the auto block completely.
+        state
+            .storage
+            .set_user_location(Some("45 Lê Lợi, Quận 1"))
+            .unwrap();
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(prompt.contains("45 Lê Lợi, Quận 1"), "got: {prompt}");
+        assert!(!prompt.contains("auto-detected"), "got: {prompt}");
+        assert!(!prompt.contains("Ho Chi Minh City, Vietnam"), "got: {prompt}");
+        state.storage.set_user_location(None).unwrap();
+        state.storage.set_user_location_auto(None).unwrap();
     }
 
     #[tokio::test]

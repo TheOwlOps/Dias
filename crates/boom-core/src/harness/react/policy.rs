@@ -39,6 +39,7 @@ pub struct ToolGroup {
 const CORE_TOOLS: &[&str] = &[
     "remember_fact",
     "set_user_location",
+    "get_current_location",
     "session_search",
     "learn_from_conversation",
     "spawn_subagent",
@@ -123,7 +124,8 @@ const TOOL_GROUPS: &[ToolGroup] = &[
                     "note", "ghi chu", "ban be", "brief", "vai tro"],
         prefixes: &[],
         tools: &["remember_fact", "session_search", "learn_from_conversation",
-                 "recall_facts", "forget_fact", "set_user_location", "bot_brief"],
+                 "recall_facts", "forget_fact", "set_user_location", "get_current_location",
+                 "bot_brief"],
     },
     ToolGroup {
         name: "integrations",

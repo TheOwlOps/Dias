@@ -1700,6 +1700,48 @@ pub async fn probe_type_targets(args: &Value) -> Result<TypeTargetProbe, String>
 }
 
 // ---------------------------------------------------------------------------
+// Geolocation probe (automatic user location)
+// ---------------------------------------------------------------------------
+
+/// The result of the sidecar's `geolocation` RPC for one bot: a fix
+/// (`ok` + coordinates) or a labeled failure (`code` is one of
+/// `NO_PAGE`, `PERMISSION_DENIED`, `POSITION_UNAVAILABLE`,
+/// `TIMEOUT`). Coordinates only — no label, no address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeolocationProbe {
+    pub ok: bool,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub accuracy_m: Option<f64>,
+    pub code: Option<String>,
+}
+
+/// Ask the bot's own browser for its geolocation via ONE internal
+/// sidecar RPC `geolocation`. Like [`probe_type_targets`], this is
+/// internal plumbing via [`manager`] — NOT a registered Tool; the
+/// model-facing entry point is the `get_current_location` cascade,
+/// which labels and stores the fix. The sidecar never hydrates a
+/// cold bot for this: no live page → `code: "NO_PAGE"` immediately.
+pub(crate) async fn probe_geolocation(bot_id: &str) -> Result<GeolocationProbe, String> {
+    let result = manager()
+        .call("geolocation", json!({ "bot_id": bot_id }))
+        .await
+        .map_err(|e| e.to_string())?;
+    let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let num = |key: &str| result.get(key).and_then(Value::as_f64);
+    Ok(GeolocationProbe {
+        ok,
+        lat: if ok { num("lat") } else { None },
+        lon: if ok { num("lon") } else { None },
+        accuracy_m: num("accuracy_m"),
+        code: result
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
 

@@ -878,6 +878,34 @@ pub trait Storage: Send + Sync {
     fn set_user_location(&self, _location: Option<&str>) -> Result<(), StorageError> {
         Ok(())
     }
+    /// The AUTO-detected user location record (kv key
+    /// `settings.user_location_auto`, JSON — see
+    /// [`crate::storage::UserLocationAuto`]), or `None` when no
+    /// detection has ever produced one. Never replaces the
+    /// user-stated location: stated always wins.
+    fn user_location_auto(&self) -> Option<crate::storage::UserLocationAuto> {
+        None
+    }
+    /// Persist (or, with `None`, clear) the auto-detected location
+    /// record. Default no-op for backends that don't persist
+    /// settings.
+    fn set_user_location_auto(
+        &self,
+        _record: Option<&crate::storage::UserLocationAuto>,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+    /// Whether automatic location detection is enabled (kv key
+    /// `settings.user_location_auto_enabled`, `"1"`/`"0"`). ABSENT =
+    /// enabled: detection is on unless the user turned it off.
+    fn user_location_auto_enabled(&self) -> bool {
+        true
+    }
+    /// Persist the auto-detection on/off flag. Default no-op for
+    /// backends that don't persist settings.
+    fn set_user_location_auto_enabled(&self, _enabled: bool) -> Result<(), StorageError> {
+        Ok(())
+    }
 
     // -- sessions --
     /// List chat sessions, most recently active first. Rows are created

@@ -324,6 +324,338 @@ fn user_location_prompt_block_set_and_unset() {
     assert!(unset.contains("ask ONCE"), "got: {unset}");
     assert!(unset.contains("set_user_location"), "got: {unset}");
     assert!(unset.contains("do not save it"), "got: {unset}");
+    // The unset path must try auto-detection BEFORE asking.
+    assert!(unset.contains("get_current_location"), "got: {unset}");
+    assert!(unset.contains("FIRST call get_current_location"), "got: {unset}");
     // Blank counts as unset.
     assert!(user_location_prompt_block(Some("  ")).contains("NOT set yet"));
+}
+
+fn sample_auto(source: &str, detected_at: i64) -> crate::storage::UserLocationAuto {
+    crate::storage::UserLocationAuto {
+        label: Some("Ho Chi Minh City, Vietnam".to_string()),
+        lat: Some(10.762622),
+        lon: Some(106.660172),
+        source: source.to_string(),
+        accuracy_m: None,
+        accuracy_label: crate::tools::geolocate::IP_ACCURACY_LABEL.to_string(),
+        detected_at,
+    }
+}
+
+#[test]
+fn user_location_auto_kv_round_trip() {
+    let dir = std::env::temp_dir().join(format!(
+        "boom-userloc-test-{}-auto",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("boom.db");
+    // Absent DB file -> no record.
+    assert!(read_user_location_auto_at(&db).is_none());
+
+    let record = sample_auto("auto-ip", 1_760_000_000);
+    write_user_location_auto_at(&db, Some(&record)).unwrap();
+    assert_eq!(read_user_location_auto_at(&db), Some(record.clone()));
+    // The value really lives under the documented kv key, as JSON.
+    let storage = crate::storage::Storage::open(&db).unwrap();
+    let raw = storage
+        .kv()
+        .get(crate::storage::USER_LOCATION_AUTO_KEY)
+        .unwrap()
+        .expect("raw auto key present");
+    assert!(raw.contains("\"source\":\"auto-ip\""), "raw: {raw}");
+    assert!(raw.contains("\"detected_at\":1760000000"), "raw: {raw}");
+
+    // Overwrite replaces; None clears back to never-detected.
+    let newer = sample_auto("auto-browser", 1_760_000_100);
+    write_user_location_auto_at(&db, Some(&newer)).unwrap();
+    assert_eq!(read_user_location_auto_at(&db), Some(newer));
+    write_user_location_auto_at(&db, None).unwrap();
+    assert!(read_user_location_auto_at(&db).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn user_location_auto_enabled_flag_defaults_on() {
+    let dir = std::env::temp_dir().join(format!(
+        "boom-userloc-test-{}-auto-enabled",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("boom.db");
+    // Absent DB file AND absent key both mean ENABLED.
+    assert!(read_user_location_auto_enabled_at(&db));
+    write_user_location_auto_enabled_at(&db, false).unwrap();
+    assert!(!read_user_location_auto_enabled_at(&db));
+    // The raw stored form is the documented "0"/"1".
+    let storage = crate::storage::Storage::open(&db).unwrap();
+    assert_eq!(
+        storage
+            .kv()
+            .get(crate::storage::USER_LOCATION_AUTO_ENABLED_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("0")
+    );
+    write_user_location_auto_enabled_at(&db, true).unwrap();
+    assert!(read_user_location_auto_enabled_at(&db));
+    assert_eq!(
+        storage
+            .kv()
+            .get(crate::storage::USER_LOCATION_AUTO_ENABLED_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn user_location_prompt_block_auto_case_and_precedence() {
+    let auto = sample_auto("auto-ip", now_secs());
+    // Manual unset + auto present: the block states the auto location
+    // WITH source + accuracy, framed as a coarse city-level anchor.
+    let auto_block = user_location_prompt_block_with_auto(None, Some(&auto));
+    assert!(auto_block.contains("auto-detected"), "got: {auto_block}");
+    assert!(auto_block.contains("Ho Chi Minh City, Vietnam"), "got: {auto_block}");
+    assert!(auto_block.contains("auto-ip"), "got: {auto_block}");
+    assert!(
+        auto_block.contains(crate::tools::geolocate::IP_ACCURACY_LABEL),
+        "got: {auto_block}"
+    );
+    assert!(auto_block.contains("city-level"), "got: {auto_block}");
+    assert!(auto_block.contains("never present it as the user's exact street address"), "got: {auto_block}");
+    // Manual stated location beats auto entirely: the auto label
+    // must not even appear.
+    let manual_block =
+        user_location_prompt_block_with_auto(Some("123 Nguyễn Huệ, Quận 1"), Some(&auto));
+    assert!(manual_block.contains("123 Nguyễn Huệ, Quận 1"), "got: {manual_block}");
+    assert!(!manual_block.contains("Ho Chi Minh City"), "got: {manual_block}");
+    assert!(!manual_block.contains("auto-detected"), "got: {manual_block}");
+    // Neither: the detection-first unset text.
+    let neither = user_location_prompt_block_with_auto(None, None);
+    assert!(neither.contains("NOT set yet"), "got: {neither}");
+    assert!(neither.contains("get_current_location"), "got: {neither}");
+}
+
+// --- get_current_location cascade, over fake sources (no network,
+// no sidecar) -------------------------------------------------------
+
+struct FakeSources {
+    manual: Option<String>,
+    auto: Option<crate::storage::UserLocationAuto>,
+    enabled: bool,
+    browser: Option<BrowserFix>,
+    ip: Option<crate::tools::geolocate::IpLocation>,
+    reverse: Option<String>,
+    browser_calls: std::sync::atomic::AtomicUsize,
+    ip_calls: std::sync::atomic::AtomicUsize,
+    stored: std::sync::Mutex<Vec<crate::storage::UserLocationAuto>>,
+}
+
+impl FakeSources {
+    fn new() -> Self {
+        Self {
+            manual: None,
+            auto: None,
+            enabled: true,
+            browser: None,
+            ip: None,
+            reverse: None,
+            browser_calls: std::sync::atomic::AtomicUsize::new(0),
+            ip_calls: std::sync::atomic::AtomicUsize::new(0),
+            stored: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+    fn calls(counter: &std::sync::atomic::AtomicUsize) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl LocationSources for FakeSources {
+    fn manual_location(&self) -> Option<String> {
+        self.manual.clone()
+    }
+    fn auto_record(&self) -> Option<crate::storage::UserLocationAuto> {
+        self.auto.clone()
+    }
+    fn auto_enabled(&self) -> bool {
+        self.enabled
+    }
+    fn store_auto(&self, record: &crate::storage::UserLocationAuto) {
+        self.stored.lock().unwrap().push(record.clone());
+    }
+    fn browser_probe(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<BrowserFix>> + Send + '_>> {
+        Box::pin(async move {
+            self.browser_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.browser.clone()
+        })
+    }
+    fn ip_lookup(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<crate::tools::geolocate::IpLocation>>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            self.ip_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.ip.clone()
+        })
+    }
+    fn reverse_geocode(
+        &self,
+        _lat: f64,
+        _lon: f64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async move { self.reverse.clone() })
+    }
+}
+
+const CASCADE_NOW: i64 = 1_760_000_000;
+
+#[tokio::test]
+async fn cascade_manual_wins_over_everything() {
+    let mut fake = FakeSources::new();
+    fake.manual = Some("123 Nguyễn Huệ, Quận 1".to_string());
+    fake.auto = Some(sample_auto("auto-ip", CASCADE_NOW));
+    fake.browser = Some(BrowserFix {
+        lat: 10.0,
+        lon: 106.0,
+        accuracy_m: Some(20.0),
+    });
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], true);
+    assert_eq!(out["location"], "123 Nguyễn Huệ, Quận 1");
+    assert_eq!(out["source"], "explicit");
+    assert_eq!(out["accuracy"], "user-stated");
+    // No live source consulted, nothing stored.
+    assert_eq!(FakeSources::calls(&fake.browser_calls), 0);
+    assert_eq!(FakeSources::calls(&fake.ip_calls), 0);
+    assert!(fake.stored.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cascade_disabled_returns_not_found_despite_stored_auto() {
+    let mut fake = FakeSources::new();
+    fake.enabled = false;
+    fake.auto = Some(sample_auto("auto-ip", CASCADE_NOW));
+    fake.browser = Some(BrowserFix {
+        lat: 10.0,
+        lon: 106.0,
+        accuracy_m: None,
+    });
+    fake.ip = Some(crate::tools::geolocate::IpLocation {
+        label: "Somewhere".to_string(),
+        lat: 1.0,
+        lon: 2.0,
+    });
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], false);
+    assert_eq!(out["auto_enabled"], false);
+    assert_eq!(FakeSources::calls(&fake.browser_calls), 0);
+    assert_eq!(FakeSources::calls(&fake.ip_calls), 0);
+    assert!(fake.stored.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cascade_fresh_auto_served_without_live_sources() {
+    let mut fake = FakeSources::new();
+    // One hour old: fresh (<= 24h).
+    fake.auto = Some(sample_auto("auto-os", CASCADE_NOW - 3600));
+    fake.browser = Some(BrowserFix {
+        lat: 10.0,
+        lon: 106.0,
+        accuracy_m: None,
+    });
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], true);
+    assert_eq!(out["source"], "auto-os");
+    assert_eq!(out["location"], "Ho Chi Minh City, Vietnam");
+    assert_eq!(out["age_seconds"], 3600);
+    assert!(out.get("stale").is_none());
+    assert_eq!(FakeSources::calls(&fake.browser_calls), 0);
+    assert_eq!(FakeSources::calls(&fake.ip_calls), 0);
+}
+
+#[tokio::test]
+async fn cascade_browser_success_stores_auto_browser() {
+    let mut fake = FakeSources::new();
+    fake.browser = Some(BrowserFix {
+        lat: 10.776,
+        lon: 106.701,
+        accuracy_m: Some(65.0),
+    });
+    fake.reverse = Some("Phường Bến Nghé, Quận 1, TP.HCM".to_string());
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], true);
+    assert_eq!(out["source"], "auto-browser");
+    assert_eq!(out["location"], "Phường Bến Nghé, Quận 1, TP.HCM");
+    assert_eq!(out["accuracy"], "browser geolocation (±65 m)");
+    assert_eq!(out["age_seconds"], 0);
+    assert_eq!(FakeSources::calls(&fake.ip_calls), 0);
+    let stored = fake.stored.lock().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].source, "auto-browser");
+    assert_eq!(stored[0].accuracy_m, Some(65.0));
+    assert_eq!(stored[0].detected_at, CASCADE_NOW);
+}
+
+#[tokio::test]
+async fn cascade_ip_fallback_stores_auto_ip_with_exact_coarse_label() {
+    let mut fake = FakeSources::new();
+    fake.ip = Some(crate::tools::geolocate::IpLocation {
+        label: "Da Nang, Vietnam".to_string(),
+        lat: 16.047,
+        lon: 108.206,
+    });
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], true);
+    assert_eq!(out["source"], "auto-ip");
+    assert_eq!(out["location"], "Da Nang, Vietnam");
+    assert_eq!(
+        out["accuracy"],
+        "coarse (city-level, from IP — not a street address)"
+    );
+    assert_eq!(FakeSources::calls(&fake.browser_calls), 1);
+    let stored = fake.stored.lock().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].source, "auto-ip");
+    assert_eq!(
+        stored[0].accuracy_label,
+        crate::tools::geolocate::IP_ACCURACY_LABEL
+    );
+}
+
+#[tokio::test]
+async fn cascade_stale_only_record_returned_flagged_stale() {
+    let mut fake = FakeSources::new();
+    // 25 hours old: past the fresh window, and no live source answers.
+    fake.auto = Some(sample_auto("auto-browser", CASCADE_NOW - 25 * 3600));
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], true);
+    assert_eq!(out["stale"], true);
+    assert_eq!(out["age_seconds"], 25 * 3600);
+    assert_eq!(out["source"], "auto-browser");
+    assert_eq!(FakeSources::calls(&fake.browser_calls), 1);
+    assert_eq!(FakeSources::calls(&fake.ip_calls), 1);
+}
+
+#[tokio::test]
+async fn cascade_empty_returns_not_found_with_tried_list() {
+    let fake = FakeSources::new();
+    let out = resolve_current_location(&fake, CASCADE_NOW).await;
+    assert_eq!(out["found"], false);
+    let tried = out["tried"].as_array().expect("tried list present");
+    assert_eq!(tried.len(), 2);
+    assert!(fake.stored.lock().unwrap().is_empty());
 }

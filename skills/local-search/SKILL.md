@@ -30,23 +30,33 @@ with no proximity angle, answer that instead.
 Use the FIRST anchor that exists, in this order:
 
 1. **The stored user location.** Your turn context carries a
-   "user's location" block when one is saved. Use it silently —
-   never ask for the location again, never make the user repeat it.
-2. **An anchor named in this request** ("gần chợ Bến Thành",
+   "user's location" block when one is saved (stated by the user,
+   or auto-detected with its source + accuracy labeled). Use it
+   silently — never ask for the location again, never make the
+   user repeat it.
+2. **Call `get_current_location`.** No stored location in context:
+   call it BEFORE asking. It checks the automatic sources on the
+   user's own machine (device/browser/IP) and returns a labeled
+   result — source, accuracy, age. Use that as the anchor, WITH
+   its labels: a coarse / IP result is a city-level anchor only,
+   never a street address.
+3. **An anchor named in this request** ("gần chợ Bến Thành",
    "near District 7"). Use it for this search only. An anchor is
    NOT the user's location: never save it with set_user_location,
    never let it overwrite the stored location.
-3. **Ask ONCE.** No stored location and no anchor: ask one short
-   question for their address or area (street, ward/district, city)
-   and stop there — do not guess a city. When they answer by stating
-   where THEY are/live ("anh ở 123 Nguyễn Huệ, Quận 1"), FIRST call
-   `set_user_location` with that text, THEN run the search from it
-   in the same turn. Next time — for you and every other bot — the
-   location is already known.
+4. **Ask ONCE.** No stored location, no auto-detection, no anchor:
+   ask one short question for their address or area (street,
+   ward/district, city) and stop there — do not guess a city.
+   When they answer by stating where THEY are/live ("anh ở 123
+   Nguyễn Huệ, Quận 1"), FIRST call `set_user_location` with that
+   text, THEN run the search from it in the same turn. Next time —
+   for you and every other bot — the location is already known.
 
-Never infer a location from IP, language, timezone, or old chat
-guesses, and never hand the user a "open Google Maps on your phone"
-link as the answer — the search is your job.
+A location reaches you ONLY from the context block, from
+`get_current_location`'s labeled result, or from the user stating
+it — never infer one yourself from language, timezone, or old
+chat guesses, and never hand the user a "open Google Maps on your
+phone" link as the answer — the search is your job.
 
 ## Sources, in order (all keyless)
 

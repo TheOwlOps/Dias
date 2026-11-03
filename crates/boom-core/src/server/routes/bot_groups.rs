@@ -1970,6 +1970,134 @@ pub async fn set_user_location(
     })))
 }
 
+/// The shared GET/PUT response shape for the auto-location routes:
+/// `{ok: true, enabled: bool, auto: <record> | null}`.
+fn user_location_auto_payload(state: &AppState) -> Value {
+    json!({
+        "ok": true,
+        "enabled": state.storage.user_location_auto_enabled(),
+        "auto": state.storage.user_location_auto(),
+    })
+}
+
+/// `GET /api/settings/user-location-auto` → 200
+/// `{ok: true, enabled: bool, auto: <record> | null}`. The
+/// AUTO-detected location record (kv `settings.user_location_auto`)
+/// plus the detection on/off flag (absent flag = enabled).
+pub async fn get_user_location_auto(State(state): State<AppState>) -> Json<Value> {
+    Json(user_location_auto_payload(&state))
+}
+
+/// `PUT /api/settings/user-location-auto` — accepts EITHER
+/// `{enabled: bool}` (toggle auto-detection) OR
+/// `{report: {source, label?, lat?, lon?, accuracy_m?, accuracy_label?}}`
+/// (a detection report, e.g. from the desktop shell's OS location).
+/// The report is validated (source must be one of the three
+/// provenance values; coordinates must come as a plausible pair),
+/// stamped with `detected_at = now`, and stored; when coordinates
+/// arrive without a label, the label is reverse-geocoded server-side.
+/// Responds with the GET shape. 400 on a malformed body.
+pub async fn set_user_location_auto(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    if let Some(report) = body.get("report") {
+        let record = parse_auto_location_report(report).await?;
+        state
+            .storage
+            .set_user_location_auto(Some(&record))
+            .map_err(storage_error)?;
+        return Ok(Json(user_location_auto_payload(&state)));
+    }
+    if let Some(enabled) = body.get("enabled") {
+        let enabled = match enabled {
+            Value::Bool(b) => *b,
+            _ => return Err(ApiError::bad_request("enabled must be a boolean")),
+        };
+        state
+            .storage
+            .set_user_location_auto_enabled(enabled)
+            .map_err(storage_error)?;
+        return Ok(Json(user_location_auto_payload(&state)));
+    }
+    Err(ApiError::bad_request(
+        "body must carry `enabled` (bool) or `report` (object)",
+    ))
+}
+
+/// Validate a `{report: ...}` body into a storable record. Fills the
+/// label via server-side reverse geocoding when coordinates arrive
+/// without one, and stamps `detected_at`.
+async fn parse_auto_location_report(
+    report: &Value,
+) -> Result<crate::storage::UserLocationAuto, ApiError> {
+    let bad = |msg: &str| ApiError::bad_request(msg.to_string());
+    let report = report
+        .as_object()
+        .ok_or_else(|| bad("report must be an object"))?;
+    let source = match report.get("source") {
+        Some(Value::String(s)) if crate::storage::USER_LOCATION_AUTO_SOURCES.contains(&s.as_str()) => {
+            s.clone()
+        }
+        _ => {
+            return Err(bad(
+                "report.source must be one of: auto-os, auto-browser, auto-ip",
+            ))
+        }
+    };
+    let opt_string = |key: &str| -> Result<Option<String>, ApiError> {
+        match report.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.trim().to_string()).filter(|v| !v.is_empty())),
+            _ => Err(bad(&format!("report.{key} must be a string"))),
+        }
+    };
+    let opt_number = |key: &str| -> Result<Option<f64>, ApiError> {
+        match report.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(n)) => match n.as_f64().filter(|v| v.is_finite()) {
+                Some(v) => Ok(Some(v)),
+                None => Err(bad(&format!("report.{key} must be a finite number"))),
+            },
+            _ => Err(bad(&format!("report.{key} must be a number"))),
+        }
+    };
+    let mut label = opt_string("label")?;
+    let lat = opt_number("lat")?;
+    let lon = opt_number("lon")?;
+    if lat.is_some() != lon.is_some() {
+        return Err(bad("report.lat and report.lon must be given together"));
+    }
+    if let (Some(lat), Some(lon)) = (lat, lon) {
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+            return Err(bad("report.lat/report.lon are out of range"));
+        }
+        if label.is_none() {
+            label = crate::tools::geolocate::reverse_geocode(lat, lon).await;
+        }
+    }
+    let accuracy_m = opt_number("accuracy_m")?;
+    if let Some(m) = accuracy_m {
+        if m < 0.0 {
+            return Err(bad("report.accuracy_m must not be negative"));
+        }
+    }
+    let accuracy_label = opt_string("accuracy_label")?.unwrap_or_else(|| match source.as_str() {
+        "auto-ip" => crate::tools::geolocate::IP_ACCURACY_LABEL.to_string(),
+        "auto-browser" => "browser geolocation".to_string(),
+        _ => "operating-system location".to_string(),
+    });
+    Ok(crate::storage::UserLocationAuto {
+        label,
+        lat,
+        lon,
+        source,
+        accuracy_m,
+        accuracy_label,
+        detected_at: crate::server::state::now_epoch(),
+    })
+}
+
 
 #[cfg(test)]
 #[path = "bot_groups_tests.rs"]

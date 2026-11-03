@@ -2525,3 +2525,104 @@ async fn group_replies_with_known_secret_are_withheld_everywhere() {
     }
     crate::security::refresh_shield();
 }
+
+// --- /api/settings/user-location-auto --------------------------------
+
+#[tokio::test]
+async fn user_location_auto_routes_toggle_report_and_validation() {
+    let state = test_state(Arc::new(NoHarness));
+
+    // Default: detection enabled (absent flag = on), no record yet.
+    let got = get_user_location_auto(State(state.clone())).await.0;
+    assert_eq!(got["ok"], true);
+    assert_eq!(got["enabled"], true);
+    assert!(got["auto"].is_null(), "got: {got}");
+
+    // Toggle OFF then ON through the {enabled} form.
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[("enabled", json!(false))]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(out["enabled"], false);
+    assert_eq!(state.storage.user_location_auto_enabled(), false);
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[("enabled", json!(true))]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(out["enabled"], true);
+
+    // A detection report (the desktop shell's OS-source shape) is
+    // stored and stamped server-side.
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({
+                "source": "auto-os",
+                "label": "Quận 1, TP.HCM",
+                "lat": 10.776,
+                "lon": 106.701,
+                "accuracy_m": 25.0,
+                "accuracy_label": "operating-system location (±25 m)",
+            }),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["auto"]["source"], "auto-os");
+    assert_eq!(out["auto"]["label"], "Quận 1, TP.HCM");
+    assert_eq!(out["auto"]["lat"], 10.776);
+    assert!(
+        out["auto"]["detected_at"].as_i64().unwrap() > 0,
+        "detected_at stamped: {out}"
+    );
+    let stored = state.storage.user_location_auto().expect("record stored");
+    assert_eq!(stored.source, "auto-os");
+    assert_eq!(stored.accuracy_m, Some(25.0));
+
+    // An IP report without an accuracy_label gets the exact coarse
+    // label by default (contract wording).
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({"source": "auto-ip", "label": "Da Nang, Vietnam", "lat": 16.047, "lon": 108.206}),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        out["auto"]["accuracy_label"],
+        "coarse (city-level, from IP — not a street address)"
+    );
+
+    // Malformed bodies are 400s, never stored.
+    for bad_body in [
+        body(&[("enabled", json!("yes"))]),
+        body(&[("report", json!({"source": "carrier-pigeon"}))]),
+        body(&[("report", json!({"source": "auto-os", "lat": 10.0}))]),
+        body(&[("report", json!({"source": "auto-os", "lat": 91.0, "lon": 10.0, "label": "x"}))]),
+        body(&[("something_else", json!(1))]),
+    ] {
+        assert!(
+            set_user_location_auto(State(state.clone()), bad_body)
+                .await
+                .is_err(),
+            "malformed body must be rejected"
+        );
+    }
+    // The last good record survived the rejected writes.
+    assert_eq!(
+        state.storage.user_location_auto().unwrap().source,
+        "auto-ip"
+    );
+}

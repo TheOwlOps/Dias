@@ -12,7 +12,7 @@
 
 use super::Result;
 use rusqlite::{params, Connection};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Mutex;
 
 /// kv key holding the user's own location: the address text the user
@@ -24,6 +24,57 @@ use std::sync::Mutex;
 /// and by the desktop Settings field; read on every turn by
 /// `resolve_bot_context`.
 pub const USER_LOCATION_KEY: &str = "settings.user_location";
+
+/// kv key holding the AUTO-detected user location record (JSON, see
+/// [`UserLocationAuto`]): where the user's machine detected itself —
+/// via the OS (reported by the desktop shell), the bot browser's
+/// geolocation, or a coarse IP lookup. This never replaces the
+/// user-stated location ([`USER_LOCATION_KEY`]): a stated location
+/// always wins, and the auto record is only an anchor with labeled
+/// provenance/accuracy. Absent key = never auto-detected.
+pub const USER_LOCATION_AUTO_KEY: &str = "settings.user_location_auto";
+
+/// kv key holding the on/off flag for automatic location detection:
+/// `"1"` / `"0"`. ABSENT = enabled (detection is on unless the user
+/// explicitly turned it off in Settings).
+pub const USER_LOCATION_AUTO_ENABLED_KEY: &str = "settings.user_location_auto_enabled";
+
+/// The three provenance values a [`UserLocationAuto`] record may carry.
+pub const USER_LOCATION_AUTO_SOURCES: [&str; 3] = ["auto-os", "auto-browser", "auto-ip"];
+
+/// One auto-detected user location. Stored as JSON under
+/// [`USER_LOCATION_AUTO_KEY`] via `set_json`/`get_json`.
+///
+/// `label` is a human place label (reverse-geocoded or IP-derived);
+/// `lat`/`lon` are WGS84 degrees when the source produced
+/// coordinates; `accuracy_label` is the honesty label the model must
+/// repeat (e.g. "coarse (city-level, from IP — not a street
+/// address)"); `detected_at` is unix seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserLocationAuto {
+    pub label: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    /// One of [`USER_LOCATION_AUTO_SOURCES`].
+    pub source: String,
+    pub accuracy_m: Option<f64>,
+    pub accuracy_label: String,
+    pub detected_at: i64,
+}
+
+impl UserLocationAuto {
+    /// The display anchor: the label when present, else the
+    /// coordinates as "lat, lon", else an empty string.
+    pub fn display_label(&self) -> String {
+        if let Some(label) = self.label.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            return label.to_string();
+        }
+        match (self.lat, self.lon) {
+            (Some(lat), Some(lon)) => format!("{lat:.5}, {lon:.5}"),
+            _ => String::new(),
+        }
+    }
+}
 
 /// CRUD access to the `kv` table, plus JSON helpers.
 ///

@@ -210,6 +210,10 @@ struct MemoryInner {
     sidebar_order: Vec<String>,
     /// The user's stated location (see `Storage::user_location`).
     user_location: Option<String>,
+    /// The auto-detected location record (see `Storage::user_location_auto`).
+    user_location_auto: Option<crate::storage::UserLocationAuto>,
+    /// `None` = default ON (absent = enabled).
+    user_location_auto_enabled: Option<bool>,
     /// Per-session auto-compact watermarks (newest message id covered
     /// by the last compaction attempt).
     compact_watermarks: HashMap<String, i64>,
@@ -963,6 +967,41 @@ impl Storage for MemoryStorage {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(str::to_string);
+        Ok(())
+    }
+
+    fn user_location_auto(&self) -> Option<crate::storage::UserLocationAuto> {
+        self.inner
+            .lock()
+            .map(|inner| inner.user_location_auto.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_user_location_auto(
+        &self,
+        record: Option<&crate::storage::UserLocationAuto>,
+    ) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.user_location_auto = record.cloned();
+        Ok(())
+    }
+
+    fn user_location_auto_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.user_location_auto_enabled.unwrap_or(true))
+            .unwrap_or(true)
+    }
+
+    fn set_user_location_auto_enabled(&self, enabled: bool) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.user_location_auto_enabled = Some(enabled);
         Ok(())
     }
 

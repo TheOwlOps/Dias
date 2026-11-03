@@ -1418,7 +1418,7 @@ fn react_system_prompt(req: &sstate::TurnRequest) -> Option<String> {
     // maps skill / browser / several lookups, and Deep's research
     // pipeline is the wrong tool for it entirely.
     let routing = if has_local_intent(&extract_user_text(&req.prompt).to_lowercase()) {
-        "ROUTING DECISION for this turn: LOCAL SEARCH. Follow the local-search skill (view_skill \"local-search\"): anchor on the stored user location or the anchor named in the request, use keyless sources (maps skill, your own browser on Google Maps, web_search), and state a distance only when a tool returned it — otherwise label it an estimate. Do not use deep_research for this."
+        "ROUTING DECISION for this turn: LOCAL SEARCH. Follow the local-search skill (view_skill \"local-search\"): anchor on the stored user location; if none is stored, call get_current_location BEFORE asking the user (it checks the automatic sources on the user's own machine); use the anchor named in the request when one is given, use keyless sources (maps skill, your own browser on Google Maps, web_search), and state a distance only when a tool returned it — otherwise label it an estimate. Do not use deep_research for this."
     } else {
         match classify_research_depth(&req.prompt) {
             ResearchDepth::Deep => "ROUTING DECISION for this turn: DEEP RESEARCH. Call deep_research FIRST with the user's full question (depth \"deep\" when they asked for depth or the topic is contested, otherwise \"standard\"), then answer from its evidence pack and cite its sources. Do not chain many web_search calls instead.",
