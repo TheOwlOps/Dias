@@ -67,7 +67,13 @@ pub fn parse_handoffs(text: &str) -> Vec<Handoff> {
 /// named "ala list". The name must end at a word boundary (whitespace,
 /// punctuation, or end of text), so `@coderx` does not match "coder".
 ///
-/// Returns bot ids in order of first mention, deduplicated.
+/// Returns bot ids in mention order. Duplicate names are resolved
+/// duplicate-aware: the Nth mention of a name maps to the Nth roster
+/// member carrying that name (roster order), so "@Coder … @Coder" with
+/// two bots named "Coder" addresses BOTH of them, in order. A single
+/// "@Coder" still addresses only the first Coder, and a mention beyond
+/// the number of same-named members is dropped (no member left to
+/// address). Mentions of different names behave as before.
 /// `[HANDOFF:@name]` directives are NOT treated as mentions (there the `@`
 /// follows `:`, not a boundary).
 pub fn parse_mentions(text: &str, roster: &[(String, String)]) -> Vec<String> {
@@ -87,6 +93,18 @@ pub fn parse_mentions(text: &str, roster: &[(String, String)]) -> Vec<String> {
         Ok(re) => re,
         Err(_) => return Vec::new(),
     };
+    // Same-named members in ROSTER order (not the regex alternation
+    // order): mention #n of a name resolves to member #n of that name.
+    let mut by_name: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (id, name) in roster {
+        by_name
+            .entry(name.to_lowercase())
+            .or_default()
+            .push(id.clone());
+    }
+    let mut occurrence: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for cap in re.captures_iter(text) {
@@ -95,10 +113,13 @@ pub fn parse_mentions(text: &str, roster: &[(String, String)]) -> Vec<String> {
             None => continue,
         };
         let want = matched.to_lowercase();
-        if let Some((id, _)) = entries
-            .iter()
-            .find(|(_, name)| name.to_lowercase() == want)
-        {
+        let idx = {
+            let n = occurrence.entry(want.clone()).or_insert(0);
+            let i = *n;
+            *n += 1;
+            i
+        };
+        if let Some(id) = by_name.get(&want).and_then(|ids| ids.get(idx)) {
             if seen.insert(id.clone()) {
                 out.push(id.clone());
             }
@@ -110,18 +131,41 @@ pub fn parse_mentions(text: &str, roster: &[(String, String)]) -> Vec<String> {
 /// Resolve a handoff target against a roster of `(id, name)` pairs.
 /// Matches case-insensitively on name first, then on id. Returns the bot id.
 pub fn resolve_handoff_target(target: &str, roster: &[(String, String)]) -> Option<String> {
+    resolve_handoff_target_for_actor(target, roster, None)
+}
+
+/// [`resolve_handoff_target`] with self-exclusion for group handoffs:
+/// when the acting bot (`actor_id`) is itself the first member carrying
+/// the target name but ANOTHER member shares that name, the handoff
+/// resolves to that other member — with duplicate names, a plain
+/// first-match would resolve a bot's `[HANDOFF:@Coder]` to itself and
+/// the delegation would be silently skipped as a self-handoff. When
+/// the acting bot is the ONLY member with that name, resolution
+/// returns the acting bot itself, exactly as before (callers skip
+/// self-handoffs). `actor_id: None` keeps the plain first-match
+/// behavior.
+pub fn resolve_handoff_target_for_actor(
+    target: &str,
+    roster: &[(String, String)],
+    actor_id: Option<&str>,
+) -> Option<String> {
     let want = target.to_lowercase();
     // Name match first (user-facing), then id match.
+    let name_matches: Vec<&String> = roster
+        .iter()
+        .filter(|(_, name)| name.to_lowercase() == want)
+        .map(|(id, _)| id)
+        .collect();
+    if let Some(first) = name_matches.first() {
+        if Some(first.as_str()) == actor_id && name_matches.len() > 1 {
+            return Some(name_matches[1].clone());
+        }
+        return Some((*first).clone());
+    }
     roster
         .iter()
-        .find(|(_, name)| name.to_lowercase() == want)
+        .find(|(id, _)| id.to_lowercase() == want)
         .map(|(id, _)| id.clone())
-        .or_else(|| {
-            roster
-                .iter()
-                .find(|(id, _)| id.to_lowercase() == want)
-                .map(|(id, _)| id.clone())
-        })
 }
 
 /// One line of the member roster shown to the chief / specialists.
@@ -569,4 +613,94 @@ mod tests {
     fn mentions_ignore_emails() {
         assert!(parse_mentions("mail me at bob@coder.com", &mention_roster()).is_empty());
     }
+
+    fn duplicate_roster() -> Vec<(String, String)> {
+        vec![
+            ("b1".to_string(), "Coder".to_string()),
+            ("b2".to_string(), "Coder".to_string()),
+            ("b3".to_string(), "Writer".to_string()),
+        ]
+    }
+
+    #[test]
+    fn mentions_duplicate_names_map_to_distinct_members_in_order() {
+        // Two mentions of a duplicated name address BOTH members,
+        // in mention order (roster order among the same-named).
+        assert_eq!(
+            parse_mentions("@Coder em trao đổi với @Coder cho anh đi", &duplicate_roster()),
+            vec!["b1".to_string(), "b2".to_string()]
+        );
+        // A third mention has no third member to address.
+        assert_eq!(
+            parse_mentions("@Coder @Coder @Coder", &duplicate_roster()),
+            vec!["b1".to_string(), "b2".to_string()]
+        );
+        // Mixed with other names: order stays mention order.
+        assert_eq!(
+            parse_mentions("@Writer, @Coder and @Coder", &duplicate_roster()),
+            vec!["b3".to_string(), "b1".to_string(), "b2".to_string()]
+        );
+    }
+
+    #[test]
+    fn mentions_single_duplicate_name_still_first_member_only() {
+        assert_eq!(
+            parse_mentions("@Coder lên plan cho anh", &duplicate_roster()),
+            vec!["b1".to_string()]
+        );
+    }
+
+    #[test]
+    fn handoff_self_exclusion_with_duplicate_names() {
+        let roster = duplicate_roster();
+        // Acting bot is the first Coder: "@Coder" resolves to the OTHER Coder.
+        assert_eq!(
+            resolve_handoff_target_for_actor("coder", &roster, Some("b1")),
+            Some("b2".to_string())
+        );
+        // Acting bot is the second Coder: first match is not itself,
+        // so plain first-match behavior is kept.
+        assert_eq!(
+            resolve_handoff_target_for_actor("coder", &roster, Some("b2")),
+            Some("b1".to_string())
+        );
+        // No acting-bot context: old behavior.
+        assert_eq!(
+            resolve_handoff_target_for_actor("coder", &roster, None),
+            Some("b1".to_string())
+        );
+        assert_eq!(
+            resolve_handoff_target("coder", &roster),
+            Some("b1".to_string())
+        );
+    }
+
+    #[test]
+    fn handoff_to_unique_name_unchanged_by_actor() {
+        let roster = duplicate_roster();
+        assert_eq!(
+            resolve_handoff_target_for_actor("writer", &roster, Some("b1")),
+            Some("b3".to_string())
+        );
+        assert_eq!(
+            resolve_handoff_target_for_actor("ghost", &roster, Some("b1")),
+            None
+        );
+    }
+
+    #[test]
+    fn handoff_self_only_name_still_resolves_to_self() {
+        // The ONLY member with the name is the actor: resolution
+        // returns the actor itself (callers skip self-handoffs, as
+        // they always have).
+        let roster = vec![
+            ("b1".to_string(), "Solo".to_string()),
+            ("b2".to_string(), "Writer".to_string()),
+        ];
+        assert_eq!(
+            resolve_handoff_target_for_actor("solo", &roster, Some("b1")),
+            Some("b1".to_string())
+        );
+    }
 }
+

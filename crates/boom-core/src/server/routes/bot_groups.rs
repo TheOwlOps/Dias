@@ -24,7 +24,7 @@ use super::super::{
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
 use crate::groups::{
-    chief_system_prompt, parse_handoffs, resolve_handoff_target, roster_line,
+    chief_system_prompt, parse_handoffs, resolve_handoff_target_for_actor, roster_line,
     sanitize_group_text, specialist_group_prompt, strip_handoff_lines,
 };
 use crate::groups::dm::{
@@ -674,7 +674,12 @@ impl GroupDmExecutor {
             .iter()
             .map(|b| (b.id.clone(), b.name.clone()))
             .collect();
-        let to_bot_id = resolve_handoff_target(to_bot_name, &global_roster).ok_or_else(|| {
+        let to_bot_id = resolve_handoff_target_for_actor(
+            to_bot_name,
+            &global_roster,
+            Some(&ctx.from_bot_id),
+        )
+        .ok_or_else(|| {
             format!(
                 "Unknown bot '@{to_bot_name}'. Available bots: {}",
                 global_roster
@@ -1418,9 +1423,11 @@ async fn dispatch_group_message_inner(
             .map(|b| (b.id.clone(), b.name.clone()))
             .collect();
         for h in handoffs {
-            if let Some(target_id) =
-                resolve_handoff_target(&h.target_name, &roster_pairs)
-            {
+            if let Some(target_id) = resolve_handoff_target_for_actor(
+                &h.target_name,
+                &roster_pairs,
+                Some(&bot.id),
+            ) {
                 if target_id == bot.id {
                     continue; // never hand off to yourself
                 }
@@ -1531,9 +1538,11 @@ async fn mentioned_flow(
             .map(|b| (b.id.clone(), b.name.clone()))
             .collect();
         for h in handoffs {
-            if let Some(handoff_id) =
-                crate::groups::resolve_handoff_target(&h.target_name, &roster_pairs)
-            {
+            if let Some(handoff_id) = crate::groups::resolve_handoff_target_for_actor(
+                &h.target_name,
+                &roster_pairs,
+                Some(&bot.id),
+            ) {
                 if handoff_id == bot.id || mentioned_ids.contains(&handoff_id) {
                     continue; // never hand off to yourself or an already-replying bot
                 }
@@ -1632,7 +1641,9 @@ async fn chief_triage_flow(
     let mut specialist_results: Vec<(String, String)> = Vec::new();
     let mut nested_handoffs: Vec<(crate::groups::Handoff, String, String)> = Vec::new();
     for h in &handoffs {
-        let Some(target_id) = resolve_handoff_target(&h.target_name, &roster_pairs) else {
+        let Some(target_id) =
+            resolve_handoff_target_for_actor(&h.target_name, &roster_pairs, Some(&chief.id))
+        else {
             continue; // unknown @name — ignore rather than fail the turn
         };
         if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
@@ -1689,7 +1700,9 @@ async fn chief_triage_flow(
         if specialist_results.len() >= MAX_SPECIALIST_TURNS {
             break;
         }
-        let Some(target_id) = resolve_handoff_target(&h.target_name, &roster_pairs) else {
+        let Some(target_id) =
+            resolve_handoff_target_for_actor(&h.target_name, &roster_pairs, Some(from_id))
+        else {
             continue;
         };
         if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
