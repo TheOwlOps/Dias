@@ -25,6 +25,8 @@
 
 pub mod admission;
 pub mod attention;
+#[cfg(test)]
+mod attention_rig_tests;
 pub mod attachments;
 pub mod auth;
 pub mod approvals;
