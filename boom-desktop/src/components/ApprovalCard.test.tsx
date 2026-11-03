@@ -235,10 +235,17 @@ describe("ApprovalCard broker pending", () => {
     expect(mocks.decideApproval).toHaveBeenCalledWith("brok_1", "deny");
   });
 
-  it("renders nothing when the snapshot is empty", async () => {
+  it("renders no decision cards when the snapshot is empty — only the collapsed Auto Review section (Fix 4)", async () => {
     snapshot = { pending: [], grants: [] };
     await mount();
-    expect(container.innerHTML).toBe("");
+    expect(container.querySelector('[data-kind="broker"]')).toBeNull();
+    expect(container.querySelector('[data-kind="consent"]')).toBeNull();
+    expect(
+      buttons().find((b) => b.textContent === "approvals.savedTitle (0)"),
+    ).toBeUndefined();
+    // The one thing that DOES render: the collapsed Auto Review
+    // section, so the feature can be enabled from an empty chat.
+    expect(buttonByText("approvals.autoReviewTitle")).toBeDefined();
   });
 
   it("a pending that vanishes from the snapshot disappears from the UI", async () => {
@@ -248,7 +255,10 @@ describe("ApprovalCard broker pending", () => {
     snapshot = { pending: [], grants: [] };
     await poll();
     expect(container.querySelector('[data-kind="broker"]')).toBeNull();
-    expect(container.innerHTML).toBe("");
+    // The card is gone; the collapsed Auto Review section remains
+    // (it renders in the empty state too — Fix 4).
+    expect(container.textContent).toContain("approvals.autoReviewTitle");
+    expect(container.querySelector('[data-kind="consent"]')).toBeNull();
   });
 });
 
@@ -463,5 +473,43 @@ describe("ApprovalCard auto review annotation + editor", () => {
     snapshot = { pending: [brokerPending()], grants: [] };
     await mount();
     expect(container.textContent).toContain("approvals.autoReviewTitle");
+  });
+
+  it("renders the collapsed Auto Review section in the totally empty state, and enabling it saves through the existing PUT", async () => {
+    // Fix 4 (2026-11-03) first-enable discoverability: no pendings,
+    // no grants, feature disabled, no rules — the section shell and
+    // its toggle must still render, or there is no way to ever
+    // turn Auto Review on from an empty chat.
+    snapshot = { pending: [], grants: [] };
+    mocks.saveAutoReview.mockClear();
+    await mount();
+    const toggle = buttonByText("approvals.autoReviewTitle");
+    // Collapsed and quiet: the editor body is not shown yet.
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      buttons().find((b) => b.textContent === "approvals.autoReviewSave"),
+    ).toBeUndefined();
+    // Expanding shows the editor exactly as it does today.
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const enableBox = container.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement | null;
+    expect(enableBox).not.toBeNull();
+    expect(enableBox!.checked).toBe(false);
+    // Toggling it on and saving issues the existing PUT through the
+    // approvals API with enabled: true.
+    await act(async () => {
+      enableBox!.click();
+    });
+    expect(enableBox!.checked).toBe(true);
+    await act(async () => {
+      buttonByText("approvals.autoReviewSave").click();
+    });
+    expect(mocks.saveAutoReview).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, rules: [] }),
+    );
   });
 });

@@ -36,8 +36,12 @@
  * revoke failures surface as a small inline note and trigger a
  * refresh, so a stale card disappears instead of going dead.
  *
- * When the snapshot has no pendings and no grants, renders nothing —
- * the chat layout is untouched.
+ * When the snapshot has no pendings and no grants, only the
+ * collapsed Auto Review section renders (once its config has
+ * loaded) — that is the first-enable surface: without it, a user
+ * in an empty chat could never turn Auto Review on (Fix 4,
+ * 2026-11-03). It stays collapsed and quiet; no other chrome is
+ * added to the empty chat.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, KeyRound, ShieldAlert } from "lucide-react";
@@ -172,13 +176,15 @@ export function ApprovalCard({
     [refresh, t],
   );
 
-  const showAuto =
-    autoCfg !== null && (autoCfg.enabled || autoCfg.rules.length > 0);
+  // The Auto Review section renders whenever its config has
+  // loaded — including the totally empty state (no pendings, no
+  // grants, feature disabled, no rules), collapsed. Before the
+  // config loads there is nothing truthful to show yet.
   if (
     pending.length === 0 &&
     grants.length === 0 &&
     notice === null &&
-    !showAuto
+    autoCfg === null
   )
     return null;
 
@@ -351,7 +357,7 @@ export function ApprovalCard({
           </div>
         ),
       )}
-      {(pending.length > 0 || grants.length > 0 || showAuto) && autoCfg && (
+      {autoCfg && (
         <div className="approval-grants approval-autoreview">
           <button
             type="button"
