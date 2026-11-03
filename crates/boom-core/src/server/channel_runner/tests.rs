@@ -3191,3 +3191,109 @@ async fn handle_message_admission_ignores_unlisted_sender_without_ticket() {
         None => std::env::remove_var("BOOM_HOME"),
     }
 }
+
+// IDEA 2 review F2: a redelivered ignored message must NOT append
+// duplicate admission audit lines (DESIGN §5's dedupe claim). The
+// first delivery is always audited (DM record + routine record);
+// the repeat delivery of the SAME event is a known duplicate via
+// the seen-set claim and writes nothing new. Distinct ignored
+// messages still audit one line each.
+#[tokio::test]
+async fn handle_message_admission_redelivery_does_not_reaudit() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", dir.path());
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage
+        .create_bot(NewBot {
+            name: "Dedupe Bot".to_string(),
+            description: String::new(),
+            system_prompt: "You are Dedupe Bot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: vec![],
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .unwrap();
+    let patch: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({
+            "sender_allowlist": [{"channel": "telegram", "sender_id": "@amy"}]
+        }))
+        .unwrap();
+    let bot = storage.update_bot(&bot.id, &patch).unwrap();
+    let state = make_state(Arc::new(registry), storage.clone(), Arc::new(NoHarness));
+    let b = AutoReplyBinding {
+        bot_id: bot.id.clone(),
+        own_sender: Some("boomi_bot".to_string()),
+        poll_channel_ids: Vec::new(),
+        sender_allowlist: Vec::new(),
+    };
+    std::fs::write(
+        dir.path().join("crons.json"),
+        serde_json::json!({
+            "jobs": [{
+                "id": "cron_dedupe",
+                "bot_id": bot.id,
+                "prompt": "react",
+                "trigger": {"kind": "channel_message", "channel": "telegram", "keyword": "let"},
+                "enabled": true,
+                "created_at": 0,
+                "next_run_at": 0,
+                "consecutive_failures": 0,
+                "history": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let now = now_epoch();
+
+    // Same ignored DM delivered TWICE, then a DISTINCT ignored DM.
+    for _ in 0..2 {
+        assert_eq!(
+            handle_message(&state, "telegram", &b, msg("d1", "chat", Some("@mallory"), "let me in"), now).await,
+            Outcome::NotAllowed
+        );
+    }
+    assert_eq!(
+        handle_message(&state, "telegram", &b, msg("d2", "chat", Some("@mallory"), "let me in too"), now).await,
+        Outcome::NotAllowed
+    );
+    assert_eq!(state.tickets.len(), 0);
+
+    let raw = std::fs::read_to_string(dir.path().join("admission-decisions.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let dm_d1 = crate::server::tickets::channel_ticket_id("telegram", "d1");
+    let dm_d2 = crate::server::tickets::channel_ticket_id("telegram", "d2");
+    let rt_d1 = crate::server::tickets::routine_channel_ticket_id("cron_dedupe", "telegram", "d1");
+    let rt_d2 = crate::server::tickets::routine_channel_ticket_id("cron_dedupe", "telegram", "d2");
+    let count = |src: &str, tid: &str| {
+        lines
+            .iter()
+            .filter(|l| l["source"] == src && l["ticket_id"] == tid)
+            .count()
+    };
+    assert_eq!(count("channel_message", &dm_d1), 1, "redelivered ignored DM must audit exactly once: {lines:?}");
+    assert_eq!(count("routine_channel", &rt_d1), 1, "redelivered ignored DM must not re-audit routines: {lines:?}");
+    assert_eq!(count("channel_message", &dm_d2), 1, "a distinct ignored DM audits its own line");
+    assert_eq!(count("routine_channel", &rt_d2), 1);
+    assert_eq!(lines.len(), 4, "no other admission lines expected: {lines:?}");
+
+    match prev {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+}
+

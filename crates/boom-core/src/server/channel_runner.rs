@@ -908,19 +908,34 @@ pub(crate) async fn handle_message(
         });
         if v.decision == super::admission::Decision::Ignore {
             let would_id = super::tickets::channel_ticket_id(channel, &msg.id);
-            super::admission::record_decision(&super::admission::make_record(
-                AdmissionSource::ChannelMessage,
-                &binding.bot_id,
-                channel,
-                Some(&msg.chat_id),
-                msg.sender.as_deref(),
-                sender_kind,
-                &v,
-                None,
-                would_id.clone(),
-            ));
+            // IDEA 2 review F2: claim the id in the seen-set FIRST,
+            // exactly as the gate claims it. The claim reports
+            // whether this delivery is the FIRST sighting: a
+            // redelivery of an already-decided ignored message is a
+            // known duplicate — its first delivery's audit lines
+            // (this DM record AND the routine records from the hook
+            // below) already stand, so neither is written again.
+            // Id-less messages claim nothing (F7a) and are audited
+            // per arrival, as before. Admitted decisions are never
+            // deduped here: they are recorded only after a
+            // successful ticket claim (below), which a redelivery
+            // cannot repeat.
+            let duplicate = !msg.id.trim().is_empty()
+                && !state.storage.claim_channel_seen_id(channel, &msg.id);
+            if !duplicate {
+                super::admission::record_decision(&super::admission::make_record(
+                    AdmissionSource::ChannelMessage,
+                    &binding.bot_id,
+                    channel,
+                    Some(&msg.chat_id),
+                    msg.sender.as_deref(),
+                    sender_kind,
+                    &v,
+                    None,
+                    would_id.clone(),
+                ));
+            }
             if !msg.id.trim().is_empty() {
-                mark_seen(state.storage.as_ref(), channel, &msg.id);
                 if let Some(existing) = state.tickets.get(&would_id) {
                     if existing.state == TicketState::Pending {
                         drop_fresh_ticket(state, &would_id, "dropped_not_allowed");
@@ -938,8 +953,12 @@ pub(crate) async fn handle_message(
             // records with routine ticket ids; another bot's
             // routines judge the sender against their own lists).
             // Without this, a DM-dropped sender would silently
-            // starve every routine on the channel.
-            super::routine_triggers::on_channel_message(state, channel, &msg, false);
+            // starve every routine on the channel. A known
+            // duplicate skips the hook too: its first delivery
+            // already ran every routine's admission (and fire).
+            if !duplicate {
+                super::routine_triggers::on_channel_message(state, channel, &msg, false);
+            }
             return Outcome::NotAllowed;
         }
         Some((v, sender_kind))
