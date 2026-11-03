@@ -339,7 +339,14 @@
     "save": "Enregistrer",
     "saved": "Enregistré",
     "clear": "Effacer",
-    "error": "Une erreur s'est produite. Veuillez réessayer."
+    "error": "Une erreur s'est produite. Veuillez réessayer.",
+    "auto": "Localisation automatique",
+    "autoDesc": "Autorisez Boom à détecter votre position depuis cet appareil pour l'utiliser comme point de repère dans les recherches « les plus proches ».",
+    "autoDetected": "Détectée automatiquement",
+    "sourceOs": "Appareil (OS)",
+    "sourceBrowser": "Navigateur",
+    "sourceIp": "Réseau (IP)",
+    "autoOff": "La détection automatique est désactivée. Votre adresse manuelle ci-dessus reste utilisée si elle est définie."
   },
   "sidebar": {
     "createBot": "Créer un bot",

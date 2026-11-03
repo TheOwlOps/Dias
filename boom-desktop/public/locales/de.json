@@ -339,7 +339,14 @@
     "save": "Speichern",
     "saved": "Gespeichert",
     "clear": "Löschen",
-    "error": "Etwas ist schiefgelaufen. Bitte erneut versuchen."
+    "error": "Etwas ist schiefgelaufen. Bitte erneut versuchen.",
+    "auto": "Automatischer Standort",
+    "autoDesc": "Boom darf Ihren Standort von diesem Gerät erkennen und als Anker für „nächste“-Suchen verwenden.",
+    "autoDetected": "Automatisch erkannt",
+    "sourceOs": "Gerät (OS)",
+    "sourceBrowser": "Browser",
+    "sourceIp": "Netzwerk (IP)",
+    "autoOff": "Die automatische Erkennung ist aus. Ihr manueller Standort oben wird weiterhin verwendet, falls gesetzt."
   },
   "sidebar": {
     "createBot": "Bot erstellen",

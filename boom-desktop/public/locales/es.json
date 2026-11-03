@@ -339,7 +339,14 @@
     "save": "Guardar",
     "saved": "Guardado",
     "clear": "Borrar",
-    "error": "Algo salió mal. Inténtalo de nuevo."
+    "error": "Algo salió mal. Inténtalo de nuevo.",
+    "auto": "Ubicación automática",
+    "autoDesc": "Permite que Boom detecte tu ubicación desde este dispositivo para usarla como referencia en las búsquedas de «más cercanos».",
+    "autoDetected": "Detectada automáticamente",
+    "sourceOs": "Dispositivo (SO)",
+    "sourceBrowser": "Navegador",
+    "sourceIp": "Red (IP)",
+    "autoOff": "La detección automática está desactivada. Tu ubicación manual de arriba se seguirá usando si está configurada."
   },
   "sidebar": {
     "createBot": "Crear bot",

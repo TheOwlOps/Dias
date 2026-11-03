@@ -433,6 +433,99 @@ fn api_token() -> String {
 }
 
 // ---------------------------------------------------------------------------
+// OS geolocation (Windows): automatic user location
+// ---------------------------------------------------------------------------
+
+/// Best-effort OS location for the automatic user-location feature.
+///
+/// Returns a JSON string, mirroring `get_backend_status`:
+/// - success: `{"ok":true,"lat":..,"lon":..,"accuracy_m":..}`
+/// - failure: `{"ok":false,"reason":"denied"|"unspecified"|"unsupported"|"error"}`
+///
+/// Every failure is soft (JSON `ok:false`, never a panic / Err): the
+/// frontend treats anything but `ok:true` as "no OS location this time"
+/// and the rest of the app keeps working. On Windows this uses WinRT
+/// `Windows.Devices.Geolocation`: `Geolocator::RequestAccessAsync`
+/// surfaces the OS Privacy → Location toggle (Boom ships as an
+/// unpackaged NSIS app, so no capability/manifest declaration is
+/// needed), then `GetGeopositionAsync` is awaited with an overall
+/// timeout so a hung provider can never wedge the caller. On every
+/// other platform the answer is `unsupported`.
+#[tauri::command]
+async fn get_os_location() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        return get_os_location_windows().await;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        serde_json::json!({ "ok": false, "reason": "unsupported" }).to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn get_os_location_windows() -> String {
+    use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
+
+    // Overall budget for request-access + the position fix itself.
+    let work = async {
+        let access = Geolocator::RequestAccessAsync()
+            .map_err(|e| e.to_string())?
+            .await
+            .map_err(|e| e.to_string())?;
+        if access != GeolocationAccessStatus::Allowed {
+            let reason = if access == GeolocationAccessStatus::Denied {
+                "denied"
+            } else {
+                "unspecified"
+            };
+            return Ok::<String, String>(
+                serde_json::json!({ "ok": false, "reason": reason }).to_string(),
+            );
+        }
+        let locator = Geolocator::new().map_err(|e| e.to_string())?;
+        // ~100 m is plenty for "nearest place" anchoring and lets the
+        // OS answer from its cache / network fix instead of waiting
+        // on a precise GPS lock. DesiredAccuracyInMeters is a nullable
+        // IReference<u32> in WinRT, so the value is boxed via
+        // PropertyValue; setting it is best-effort only.
+        if let Ok(boxed) = windows::Foundation::PropertyValue::CreateUInt32(100) {
+            use windows::core::Interface as _;
+            if let Ok(accuracy_ref) = boxed.cast::<windows::Foundation::IReference<u32>>() {
+                let _ = locator.SetDesiredAccuracyInMeters(&accuracy_ref);
+            }
+        }
+        let position = locator
+            .GetGeopositionAsync()
+            .map_err(|e| e.to_string())?
+            .await
+            .map_err(|e| e.to_string())?;
+        let coordinate = position.Coordinate().map_err(|e| e.to_string())?;
+        let point = coordinate.Point().map_err(|e| e.to_string())?;
+        let pos = point.Position().map_err(|e| e.to_string())?;
+        let accuracy = coordinate.Accuracy().unwrap_or(0.0);
+        Ok(serde_json::json!({
+            "ok": true,
+            "lat": pos.Latitude,
+            "lon": pos.Longitude,
+            "accuracy_m": accuracy,
+        })
+        .to_string())
+    };
+    match tokio::time::timeout(Duration::from_secs(10), work).await {
+        Ok(Ok(json)) => json,
+        Ok(Err(e)) => {
+            log::warn!("[geolocation] OS location failed: {}", e);
+            serde_json::json!({ "ok": false, "reason": "error" }).to_string()
+        }
+        Err(_) => {
+            log::warn!("[geolocation] OS location timed out");
+            serde_json::json!({ "ok": false, "reason": "error" }).to_string()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Zalo Personal bridge (standalone binary, lazy-download, best-effort)
 //
 // The Zalo Personal bridge is a *separate* minimal process speaking the
@@ -1276,6 +1369,7 @@ pub fn run() {
             start_backend,
             get_backend_error,
             api_token,
+            get_os_location,
             zalo_bridge_status,
             start_zalo_bridge,
             stop_zalo_bridge,

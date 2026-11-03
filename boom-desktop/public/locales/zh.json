@@ -339,7 +339,14 @@
     "save": "保存",
     "saved": "已保存",
     "clear": "清除",
-    "error": "出错了，请重试。"
+    "error": "出错了，请重试。",
+    "auto": "自动定位",
+    "autoDesc": "让 Boom 从此设备检测您的位置，作为“最近”搜索的锚点。",
+    "autoDetected": "自动检测到",
+    "sourceOs": "设备（操作系统）",
+    "sourceBrowser": "浏览器",
+    "sourceIp": "网络（IP）",
+    "autoOff": "自动检测已关闭。如果已设置，上方的手动位置仍会被使用。"
   },
   "sidebar": {
     "createBot": "创建机器人",

@@ -976,6 +976,137 @@ export function setUserLocation(location: string): Promise<string | null> {
   return sendJson('PUT', '/api/settings/user-location', parseUserLocation, { location });
 }
 
+/* ------------------------------------------------------------------ */
+/* Automatic user location (core contract:                          */
+/* GET|PUT /api/settings/user-location-auto)                         */
+/* ------------------------------------------------------------------ */
+
+export type AutoLocationSource = 'auto-os' | 'auto-browser' | 'auto-ip';
+
+export interface AutoLocationRecord {
+  label: string | null;
+  lat: number | null;
+  lon: number | null;
+  source: AutoLocationSource | string | null;
+  accuracy_m: number | null;
+  accuracy_label: string | null;
+  /** Unix seconds. */
+  detected_at: number | null;
+}
+
+export interface UserLocationAutoState {
+  enabled: boolean;
+  auto: AutoLocationRecord | null;
+}
+
+function optFiniteNumber(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function optNonEmptyString(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v : null;
+}
+
+function parseUserLocationAuto(v: unknown): UserLocationAutoState {
+  if (!isRecord(v)) throw new Error('malformed response: /api/settings/user-location-auto');
+  // Absent `enabled` defaults to true: no stored preference = enabled,
+  // matching the contract's "absent record = enabled" rule.
+  const enabled = typeof v.enabled === 'boolean' ? v.enabled : true;
+  let auto: AutoLocationRecord | null = null;
+  if (isRecord(v.auto)) {
+    auto = {
+      label: optNonEmptyString(v.auto.label),
+      lat: optFiniteNumber(v.auto.lat),
+      lon: optFiniteNumber(v.auto.lon),
+      source: optNonEmptyString(v.auto.source),
+      accuracy_m: optFiniteNumber(v.auto.accuracy_m),
+      accuracy_label: optNonEmptyString(v.auto.accuracy_label),
+      detected_at: optFiniteNumber(v.auto.detected_at),
+    };
+  }
+  return { enabled, auto };
+}
+
+/** GET /api/settings/user-location-auto — auto-detection toggle + last auto record. */
+export function getUserLocationAuto(): Promise<UserLocationAutoState> {
+  return getJson('/api/settings/user-location-auto', parseUserLocationAuto);
+}
+
+/** PUT /api/settings/user-location-auto — toggle automatic location on/off (core-owned state). */
+export function setAutoLocationEnabled(enabled: boolean): Promise<UserLocationAutoState> {
+  return sendJson('PUT', '/api/settings/user-location-auto', parseUserLocationAuto, { enabled });
+}
+
+/** PUT /api/settings/user-location-auto — report an OS-detected fix; core reverse-geocodes + stamps it. */
+export function reportAutoLocation(report: {
+  lat: number;
+  lon: number;
+  accuracy_m?: number | null;
+}): Promise<UserLocationAutoState> {
+  return sendJson('PUT', '/api/settings/user-location-auto', parseUserLocationAuto, {
+    report: {
+      source: 'auto-os',
+      lat: report.lat,
+      lon: report.lon,
+      ...(typeof report.accuracy_m === 'number' && Number.isFinite(report.accuracy_m)
+        ? { accuracy_m: report.accuracy_m }
+        : {}),
+    },
+  });
+}
+
+export interface OsLocation {
+  lat: number;
+  lon: number;
+  accuracy_m: number | null;
+}
+
+/**
+ * Invoke the Tauri `get_os_location` command (Windows OS geolocation).
+ * Follows getApiToken's lazy-import pattern. Returns null outside
+ * Tauri, on `ok:false` (denied / unsupported / error), and on any
+ * malformed reply — callers treat null as "no OS fix this time".
+ */
+export async function getOsLocation(): Promise<OsLocation | null> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<string>('get_os_location');
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!isRecord(parsed) || parsed.ok !== true) return null;
+    const lat = optFiniteNumber(parsed.lat);
+    const lon = optFiniteNumber(parsed.lon);
+    if (lat === null || lon === null) return null;
+    return { lat, lon, accuracy_m: optFiniteNumber(parsed.accuracy_m) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One best-effort automatic-location refresh: read the core state,
+ * and when auto-detection is enabled and the OS yields a fix, report
+ * it back to core. Fail-soft by design — a 404 (core half not landed
+ * yet), a denied OS prompt, or any other error is swallowed and the
+ * promise resolves with whatever state could be read (or null).
+ * No polling: callers invoke this on app mount and when the Profile
+ * card mounts.
+ */
+export async function refreshAutoLocation(): Promise<UserLocationAutoState | null> {
+  try {
+    const state = await getUserLocationAuto();
+    if (!state.enabled) return state;
+    const fix = await getOsLocation();
+    if (!fix) return state;
+    try {
+      return await reportAutoLocation(fix);
+    } catch {
+      return state;
+    }
+  } catch {
+    return null;
+  }
+}
+
 export interface BoomMcpServerInfo {
   available: boolean;
   command: string | null;

@@ -20,6 +20,7 @@ import {
   Coins,
   Info,
   KeyRound,
+  MapPin,
   Palette,
   Plug,
   Radio,
@@ -42,6 +43,7 @@ import { useLanguage } from "../lib/language";
 export type SettingsSection =
   | "plugins"
   | "providers"
+  | "profile"
   | "appearance"
   | "notifications"
   | "about"
@@ -54,6 +56,7 @@ const SECTIONS: Array<{
   keywords: string[];
 }> = [
   { id: "plugins", icon: Plug, keywords: ["plugin", "plugins", "provider", "api key", "model", "llm", "openai", "anthropic", "tool", "function", "mcp", "combo", "fallback", "round robin"] },
+  { id: "profile", icon: MapPin, keywords: ["profile", "location", "address", "nearest", "vi tri", "dia chi"] },
   { id: "appearance", icon: Palette, keywords: ["theme", "appearance", "font", "dark", "light"] },
   { id: "notifications", icon: Bell, keywords: ["notification", "sound", "alert"] },
   { id: "about", icon: Info, keywords: ["about", "version", "update"] },
@@ -203,7 +206,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
             </button>
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            {(section === "appearance" || section === "notifications" || section === "about") && (
+            {(section === "appearance" || section === "notifications" || section === "about" || section === "profile") && (
               <SettingsPage section={section} />
             )}
             {(section === "plugins" || section === "providers") && (

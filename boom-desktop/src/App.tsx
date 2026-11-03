@@ -34,6 +34,7 @@ import {
   listBots,
   listSessions,
   previewMcpImport,
+  refreshAutoLocation,
   setActiveBot,
 } from "./lib/api";
 import { buildCommands, type CommandDef } from "./lib/commands";
@@ -133,6 +134,13 @@ function AppContent() {
     const openSettings = () => setSettingsOpen(true);
     window.addEventListener("boom:open-settings", openSettings);
     return () => window.removeEventListener("boom:open-settings", openSettings);
+  }, []);
+  // Automatic user location: one best-effort refresh on mount (same
+  // root that mounts UpdateChecker). Fire-and-forget — refreshAutoLocation
+  // is fail-soft internally and never rejects; a missing core route or
+  // a denied OS prompt must not affect startup. No polling.
+  useEffect(() => {
+    void refreshAutoLocation();
   }, []);
 
   const [activeSession, setActiveSession] = useState<string | null>(null);

@@ -33,7 +33,15 @@ import { BrowserLoginsSettings } from "./BrowserLoginsSettings";
 import { useLanguage, LOCALES, type Locale } from "../lib/language";
 import { useManualUpdateCheck } from "./UpdateChecker";
 import { getAppVersion } from "../lib/appVersion";
-import { getDataDir, getUserLocation, setUserLocation } from "../lib/api";
+import {
+  getDataDir,
+  getUserLocation,
+  refreshAutoLocation,
+  setAutoLocationEnabled,
+  setUserLocation,
+  type AutoLocationRecord,
+} from "../lib/api";
+import { formatSmartTime } from "../lib/formatTime";
 import {
   getReduceMotionSetting,
   setReduceMotionSetting,
@@ -486,6 +494,14 @@ function ProfileLocationCard() {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState(false);
+  // Automatic location: state lives in core (GET|PUT
+  // /api/settings/user-location-auto), never localStorage. Absent
+  // record = enabled, so the toggle defaults on. Fail-soft: when the
+  // auto endpoints error (e.g. core half not landed yet) these keep
+  // their defaults and the manual field above still works.
+  const [autoEnabled, setAutoEnabled] = useState(true);
+  const [autoRecord, setAutoRecord] = useState<AutoLocationRecord | null>(null);
+  const [autoBusy, setAutoBusy] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -504,6 +520,47 @@ function ProfileLocationCard() {
       live = false;
     };
   }, []);
+
+  // On mount, run one supply refresh (so Settings shows fresh data)
+  // and reflect the resulting core state. refreshAutoLocation never
+  // rejects; a null result means "no auto data" — keep defaults.
+  useEffect(() => {
+    let live = true;
+    void refreshAutoLocation().then((state) => {
+      if (!live || !state) return;
+      setAutoEnabled(state.enabled);
+      setAutoRecord(state.auto);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const handleAutoToggle = useCallback(
+    async (next: boolean) => {
+      setAutoEnabled(next);
+      setAutoBusy(true);
+      try {
+        const state = await setAutoLocationEnabled(next);
+        setAutoEnabled(state.enabled);
+        setAutoRecord(state.auto);
+        // Turning it back on: try for a fresh fix right away.
+        if (state.enabled) {
+          const refreshed = await refreshAutoLocation();
+          if (refreshed) {
+            setAutoEnabled(refreshed.enabled);
+            setAutoRecord(refreshed.auto);
+          }
+        }
+      } catch {
+        // Fail-soft: keep the user's chosen toggle position this
+        // session; core state will be re-read on next mount.
+      } finally {
+        setAutoBusy(false);
+      }
+    },
+    [],
+  );
 
   const save = useCallback(
     async (value: string) => {
@@ -582,6 +639,54 @@ function ProfileLocationCard() {
             </span>
           )}
         </div>
+      </div>
+      <div className="border-t border-[var(--border)] pt-4">
+        <SettingRow
+          icon={<MapPin size={16} />}
+          label={t("profile.auto")}
+          description={t("profile.autoDesc")}
+          control={
+            <span className={autoBusy ? "pointer-events-none opacity-50" : undefined}>
+              <ToggleSwitch
+                checked={autoEnabled}
+                onChange={(next) => void handleAutoToggle(next)}
+                label={t("profile.auto")}
+              />
+            </span>
+          }
+        />
+        {autoEnabled ? (
+          autoRecord ? (
+            <p className="mt-2 text-xs text-[var(--muted)]">
+              {t("profile.autoDetected")}:{" "}
+              {autoRecord.label ??
+                (autoRecord.lat !== null && autoRecord.lon !== null
+                  ? `${autoRecord.lat.toFixed(5)}, ${autoRecord.lon.toFixed(5)}`
+                  : "—")}
+              {autoRecord.source
+                ? ` · ${t(
+                    autoRecord.source === "auto-browser"
+                      ? "profile.sourceBrowser"
+                      : autoRecord.source === "auto-ip"
+                        ? "profile.sourceIp"
+                        : "profile.sourceOs",
+                  )}`
+                : ""}
+              {typeof autoRecord.accuracy_m === "number"
+                ? ` · ±${Math.round(autoRecord.accuracy_m)} m`
+                : autoRecord.accuracy_label
+                  ? ` · ${autoRecord.accuracy_label}`
+                  : ""}
+              {autoRecord.detected_at
+                ? ` · ${formatSmartTime(autoRecord.detected_at * 1000)}`
+                : ""}
+            </p>
+          ) : null
+        ) : (
+          <p className="mt-2 text-xs text-[var(--muted)] opacity-60">
+            {t("profile.autoOff")}
+          </p>
+        )}
       </div>
     </SectionCard>
   );

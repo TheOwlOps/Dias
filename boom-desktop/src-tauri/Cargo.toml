@@ -54,6 +54,13 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 # SHA256 verification for the lazy-downloaded Zalo bridge binary.
 sha2 = "0.10"
 
+# Windows OS geolocation (`get_os_location` command): WinRT
+# Windows.Devices.Geolocation. Windows-only — no other platform pulls
+# this crate in. Version pinned to the 0.62 line already present
+# transitively in the workspace lockfile (tao/wry/webview2).
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Devices_Geolocation", "Foundation"] }
+
 [dev-dependencies]
 # Needed by backend endpoint tests (tower::ServiceExt::oneshot).
 tower = { version = "0.4", features = ["util"] }

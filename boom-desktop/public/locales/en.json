@@ -339,7 +339,14 @@
     "save": "Save",
     "saved": "Saved",
     "clear": "Clear",
-    "error": "Something went wrong. Please try again."
+    "error": "Something went wrong. Please try again.",
+    "auto": "Automatic location",
+    "autoDesc": "Let Boom detect your location from this device to anchor “nearest” searches.",
+    "autoDetected": "Auto-detected",
+    "sourceOs": "Device (OS)",
+    "sourceBrowser": "Browser",
+    "sourceIp": "Network (IP)",
+    "autoOff": "Automatic detection is off. Your manual location above is still used if set."
   },
   "sidebar": {
     "createBot": "Create bot",

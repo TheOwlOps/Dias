@@ -339,7 +339,14 @@
     "save": "Lưu",
     "saved": "Đã lưu",
     "clear": "Xoá",
-    "error": "Đã có lỗi. Vui lòng thử lại."
+    "error": "Đã có lỗi. Vui lòng thử lại.",
+    "auto": "Vị trí tự động",
+    "autoDesc": "Cho phép Boom tự nhận diện vị trí từ thiết bị này để làm mốc cho các tìm kiếm “gần nhất”.",
+    "autoDetected": "Đã tự nhận diện",
+    "sourceOs": "Thiết bị (hệ điều hành)",
+    "sourceBrowser": "Trình duyệt",
+    "sourceIp": "Mạng (IP)",
+    "autoOff": "Đã tắt tự nhận diện. Vị trí thủ công ở trên vẫn được dùng nếu đã đặt."
   },
   "sidebar": {
     "createBot": "Tạo bot",
