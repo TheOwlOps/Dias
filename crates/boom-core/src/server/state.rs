@@ -912,6 +912,22 @@ pub trait Storage: Send + Sync {
     fn set_user_location_auto_enabled(&self, _enabled: bool) -> Result<(), StorageError> {
         Ok(())
     }
+    /// The raw stored attention-economy config (kv key
+    /// `settings.attention_economy`, JSON — see
+    /// `server::attention`), or `None` when the owner has never
+    /// set one. Raw string, parsed by the attention module, so a
+    /// corrupt value surfaces to the caller as unusable rather
+    /// than being silently swallowed here. Default `None`
+    /// (backends that don't persist settings serve the defaults).
+    fn attention_config_raw(&self) -> Option<String> {
+        None
+    }
+    /// Persist (or, with `None`, clear) the raw attention-economy
+    /// config. Default no-op for backends that don't persist
+    /// settings.
+    fn set_attention_config_raw(&self, _raw: Option<&str>) -> Result<(), StorageError> {
+        Ok(())
+    }
 
     // -- sessions --
     /// List chat sessions, most recently active first. Rows are created

@@ -214,6 +214,8 @@ struct MemoryInner {
     user_location_auto: Option<crate::storage::UserLocationAuto>,
     /// `None` = default ON (absent = enabled).
     user_location_auto_enabled: Option<bool>,
+    /// Raw attention-economy config JSON (see `Storage::attention_config_raw`).
+    attention_config_raw: Option<String>,
     /// Per-session auto-compact watermarks (newest message id covered
     /// by the last compaction attempt).
     compact_watermarks: HashMap<String, i64>,
@@ -1012,6 +1014,22 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.user_location_auto_enabled = Some(enabled);
+        Ok(())
+    }
+
+    fn attention_config_raw(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.attention_config_raw.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_attention_config_raw(&self, raw: Option<&str>) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.attention_config_raw = raw.map(str::to_string);
         Ok(())
     }
 

@@ -688,6 +688,7 @@ mod tests {
             outcome_note: None,
             blocked_reason: None,
             outcome_recorded: false,
+            attention: None,
             created_at: 100,
             updated_at: 100,
             history: Vec::new(),

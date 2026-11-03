@@ -283,6 +283,14 @@ pub struct Ticket {
     /// is the durable "already handled" marker.
     #[serde(default)]
     pub outcome_recorded: bool,
+    /// Attention-economy evidence for the ticket's delivery
+    /// (IDEA 3, DESIGN §3.3): the gate's decision on the latest
+    /// gated send — effective ceiling, original/sent char counts,
+    /// whether truncation happened. Additive + serde-default, so
+    /// old `tickets.json` files load unchanged. `None` until the
+    /// delivery seam first gates a send for this ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<super::attention::AttentionStamp>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default)]
@@ -691,6 +699,7 @@ impl TicketStore {
             outcome_note: None,
             blocked_reason: None,
             outcome_recorded: false,
+            attention: None,
             created_at: now,
             updated_at: now,
             history: Vec::new(),

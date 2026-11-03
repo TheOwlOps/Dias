@@ -1151,6 +1151,34 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn attention_config_raw(&self) -> Option<String> {
+        // kv key `settings.attention_economy`: JSON AttentionConfig,
+        // kept raw here — `server::attention` owns parsing.
+        self.db
+            .kv()
+            .get(crate::storage::ATTENTION_ECONOMY_KEY)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    }
+
+    fn set_attention_config_raw(&self, raw: Option<&str>) -> Result<(), ApiError> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => self
+                .db
+                .kv()
+                .set(crate::storage::ATTENTION_ECONOMY_KEY, value)
+                .map_err(api_error),
+            // Clearing removes the key entirely (absent = defaults).
+            None => self
+                .db
+                .kv()
+                .delete(crate::storage::ATTENTION_ECONOMY_KEY)
+                .map(|_| ())
+                .map_err(api_error),
+        }
+    }
+
     // -- sessions --
 
     fn list_sessions(&self) -> Vec<ApiSessionSummary> {

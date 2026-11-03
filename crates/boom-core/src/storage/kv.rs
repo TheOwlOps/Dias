@@ -25,6 +25,13 @@ use std::sync::Mutex;
 /// `resolve_bot_context`.
 pub const USER_LOCATION_KEY: &str = "settings.user_location";
 
+/// kv key holding the attention-economy policy for background
+/// work (IDEA 3): JSON `{enabled, max_chars, channels}` — see
+/// `server::attention::AttentionConfig`. Absent key = the pinned
+/// defaults (enabled, 2 000-char cap). Owner-API only
+/// (`GET|PUT /api/settings/attention`); no bot tool names it.
+pub const ATTENTION_ECONOMY_KEY: &str = "settings.attention_economy";
+
 /// kv key holding the AUTO-detected user location record (JSON, see
 /// [`UserLocationAuto`]): where the user's machine detected itself —
 /// via the OS (reported by the desktop shell), the bot browser's

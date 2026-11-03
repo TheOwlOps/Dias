@@ -24,6 +24,7 @@
 //! ```
 
 pub mod admission;
+pub mod attention;
 pub mod attachments;
 pub mod auth;
 pub mod approvals;
