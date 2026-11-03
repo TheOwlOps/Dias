@@ -125,6 +125,8 @@ pub fn schedule_ticket_id(job_id: &str, slot_unix: i64) -> String {
 }
 
 /// Deterministic id for a channel-triggered routine fire.
+/// (Only for a non-empty trigger id — `NewTicket::routine_channel`
+/// keys an empty one with a per-arrival nonce instead, N2.)
 pub fn routine_channel_ticket_id(job_id: &str, channel: &str, trigger_msg_id: &str) -> String {
     ticket_id(&format!("rchan|{job_id}|{channel}|{trigger_msg_id}"))
 }
@@ -379,7 +381,20 @@ impl NewTicket {
         prompt: String,
     ) -> Self {
         Self {
-            id: routine_channel_ticket_id(job_id, channel, trigger_msg_id),
+            // N2: the F7a treatment, one hop over — an EMPTY
+            // trigger message id cannot be deduped honestly:
+            // keying on it would collapse every id-less trigger
+            // for this (job, channel) into ONE ticket and suppress
+            // later fires as duplicates until prune. Id-less
+            // triggers get a unique per-arrival key instead.
+            id: if trigger_msg_id.trim().is_empty() {
+                ticket_id(&format!(
+                    "rchan|{job_id}|{channel}|noid:{}",
+                    uuid::Uuid::new_v4().simple()
+                ))
+            } else {
+                routine_channel_ticket_id(job_id, channel, trigger_msg_id)
+            },
             kind: TicketKind::RoutineChannel,
             bot_id: bot_id.to_string(),
             session_id: format!("cron_{job_id}"),

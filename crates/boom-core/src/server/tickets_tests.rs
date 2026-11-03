@@ -763,6 +763,51 @@ fn zombie_recovery_redrives_only_provably_dead_turns() {
 }
 
 #[test]
+fn empty_trigger_id_gets_unique_routine_channel_tickets() {
+    // N2: two id-less trigger messages for the SAME routine must
+    // mint two tickets and both must be fireable — keying on the
+    // raw empty id collapsed them into the single ticket
+    // `rchan|{job}|{channel}|` and suppressed the second fire as
+    // a duplicate until prune (the F7a class, one hop away).
+    let store = TicketStore::in_memory();
+    let mk = |trigger_id: &str| {
+        NewTicket::routine_channel(
+            "bot1",
+            "job-n2",
+            "telegram",
+            trigger_id,
+            "channel_message:telegram".to_string(),
+            "work".to_string(),
+        )
+    };
+    let a = store.intake_at(mk(""), 5_000);
+    let b = store.intake_at(mk(""), 5_001);
+    assert!(a.created && b.created, "both id-less triggers are work");
+    assert_ne!(a.ticket.id, b.ticket.id, "no shared collapse key");
+    // A blank (whitespace-only) id is id-less too.
+    let c = store.intake_at(mk("   "), 5_002);
+    assert!(c.created);
+    assert_ne!(c.ticket.id, a.ticket.id);
+    assert_ne!(c.ticket.id, b.ticket.id);
+    // Two fires: both tickets are independently claimable.
+    let due = store.claim_due(5_003, 4);
+    let due_ids: Vec<&str> = due.iter().map(|t| t.id.as_str()).collect();
+    assert!(due_ids.contains(&a.ticket.id.as_str()));
+    assert!(due_ids.contains(&b.ticket.id.as_str()));
+    assert!(due_ids.contains(&c.ticket.id.as_str()));
+    // A REAL trigger id still dedupes deterministically
+    // (accept-once for genuine redeliveries is unchanged).
+    let d1 = store.intake_at(mk("msg-9"), 5_004);
+    let d2 = store.intake_at(mk("msg-9"), 5_005);
+    assert!(d1.created && !d2.created);
+    assert_eq!(d1.ticket.id, d2.ticket.id);
+    assert_eq!(
+        d1.ticket.id,
+        routine_channel_ticket_id("job-n2", "telegram", "msg-9")
+    );
+}
+
+#[test]
 fn zombie_recovery_never_disturbs_live_routine_execution() {
     // N1 acceptance: routine turns have NO timeout, so a live
     // routine turn older than the staleness bound, unparked, must

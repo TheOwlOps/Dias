@@ -238,6 +238,18 @@ pub fn on_channel_message(
             msg.chat_id,
             truncate_chars(&msg.text, 2000),
         );
+        // Ticket keying (N2): this hook runs from
+        // `handle_message` AFTER the channel gate (self-echo
+        // branch with `bot_originated = true`, proceed path with
+        // `false`). Nothing on this side dedupes by message id:
+        // the matcher never consults `msg.id`, the gate's
+        // seen-set claim is skipped for empty ids (F7a) while its
+        // self-echo / pause checks stay unconditional, and the
+        // RateGuard above is time-based — so an id-less trigger
+        // reaches here once per arrival, and the ticket key was
+        // the only place it could collapse. `NewTicket::
+        // routine_channel` keys an empty id with a per-arrival
+        // nonce, so two id-less triggers mint two tickets.
         let ticket = super::tickets::NewTicket::routine_channel(
             &job.bot_id,
             &job.id,
