@@ -1183,6 +1183,21 @@ pub async fn create_bot_cron(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::bad_request("prompt is required"))?;
     let name = body.get("name").and_then(Value::as_str);
+    // IDEA 2: owner-set admission accept mode (triggered jobs
+    // only). Validated up front so a bad value creates nothing.
+    // The cron TOOL path has no equivalent — tools cannot set it.
+    let accept_mode = match body.get("accept_mode").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(s)) => Some(
+            crate::tools::cron::AcceptMode::parse(s)
+                .ok_or_else(|| ApiError::bad_request("accept_mode must be 'auto', 'observe' or 'off'"))?,
+        ),
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "accept_mode must be 'auto', 'observe' or 'off'",
+            ))
+        }
+    };
     let home = crate::server::state::boom_home_dir();
     let now = crate::server::state::now_epoch();
     let map_err = |e: crate::tools::ToolError| match e {
@@ -1217,6 +1232,7 @@ pub async fn create_bot_cron(
                 now,
             )
             .map_err(map_err)?;
+            let job = apply_accept_mode(&home, job, accept_mode).map_err(map_err)?;
             let mut view = crate::tools::cron::job_view(&job);
             if let Some(obj) = view.as_object_mut() {
                 obj.insert("webhook_secret".to_string(), json!(secret));
@@ -1229,10 +1245,16 @@ pub async fn create_bot_cron(
             &home, &bot_id, name, prompt, trigger, None, now,
         )
         .map_err(map_err)?;
+        let job = apply_accept_mode(&home, job, accept_mode).map_err(map_err)?;
         return Ok(Json(json!({
             "bot_id": bot_id,
             "cron": crate::tools::cron::job_view(&job),
         })));
+    }
+    if accept_mode.is_some() {
+        return Err(ApiError::bad_request(
+            "accept_mode applies to event-triggered routines only",
+        ));
     }
     let schedule_v =
         schedule_v.ok_or_else(|| ApiError::bad_request("schedule is required"))?;
@@ -1250,6 +1272,51 @@ pub async fn create_bot_cron(
     Ok(Json(json!({
         "bot_id": bot_id,
         "cron": crate::tools::cron::job_view(&job),
+    })))
+}
+
+/// Apply an owner-requested accept mode to a freshly created
+/// triggered job (creation lands on the default first — see
+/// `tools::cron::add_job_inner`).
+fn apply_accept_mode(
+    home: &std::path::Path,
+    job: crate::tools::cron::CronJob,
+    mode: Option<crate::tools::cron::AcceptMode>,
+) -> Result<crate::tools::cron::CronJob, crate::tools::ToolError> {
+    match mode {
+        None => Ok(job),
+        Some(m) => Ok(
+            crate::tools::cron::set_accept_mode_at(home, &job.id, m)?.unwrap_or(job)
+        ),
+    }
+}
+
+/// `PUT /api/bots/{id}/crons/{job_id}/accept-mode` `{accept_mode}` —
+/// change a triggered routine's admission accept mode (IDEA 2).
+/// Owner-facing desktop API only; no bot tool can reach this.
+pub async fn set_cron_accept_mode(
+    Path((bot_id, job_id)): Path<(String, String)>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let raw = body
+        .get("accept_mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("accept_mode is required"))?;
+    let mode = crate::tools::cron::AcceptMode::parse(raw)
+        .ok_or_else(|| ApiError::bad_request("accept_mode must be 'auto', 'observe' or 'off'"))?;
+    let home = crate::server::state::boom_home_dir();
+    // The job must belong to the bot in the path.
+    let job = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+        .into_iter()
+        .find(|j| j.id == job_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown cron job: {job_id}")))?;
+    let _ = job;
+    let updated = crate::tools::cron::set_accept_mode_at(&home, &job_id, mode)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?
+        .ok_or_else(|| ApiError::not_found(format!("unknown cron job: {job_id}")))?;
+    Ok(Json(json!({
+        "bot_id": bot_id,
+        "cron": crate::tools::cron::job_view(&updated),
     })))
 }
 

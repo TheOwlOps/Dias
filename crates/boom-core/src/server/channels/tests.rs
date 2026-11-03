@@ -14,6 +14,7 @@ fn stored_channel_debug_redacts_token() {
         secrets: HashMap::new(),
         risk_acknowledged: false,
         risk_acknowledged_at: None,
+        sender_allowlist: Vec::new(),
     };
     let dbg = format!("{ch:?}");
     assert!(!dbg.contains("shh-bot-token"), "token leaked: {dbg}");
@@ -58,6 +59,7 @@ fn stored_channel_v2_fields_round_trip() {
         secrets,
         risk_acknowledged: false,
         risk_acknowledged_at: None,
+        sender_allowlist: Vec::new(),
     };
     assert_eq!(ch.account_id_or_default(), "work");
     assert_eq!(ch.secret("webhook_secret"), Some("shh-webhook"));
@@ -84,6 +86,7 @@ fn stored_channel_debug_never_prints_secret_values() {
         secrets,
         risk_acknowledged: false,
         risk_acknowledged_at: None,
+        sender_allowlist: Vec::new(),
     };
     let dbg = format!("{ch:?}");
     assert!(!dbg.contains("shh-webhook-value"), "secret leaked: {dbg}");

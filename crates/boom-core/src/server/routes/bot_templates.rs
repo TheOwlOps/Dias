@@ -1712,6 +1712,7 @@ mod publish_use_tests {
             skill_names: vec![],
             provider_id: Some("p".to_string()),
             model: Some("m".to_string()),
+            sender_allowlist: vec![],
             template_key: None,
             created_at: "t".to_string(),
             updated_at: "t".to_string(),

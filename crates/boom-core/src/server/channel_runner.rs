@@ -768,6 +768,9 @@ pub(crate) enum Outcome {
     TurnFailed,
     /// The turn ran but the adapter send failed.
     SendFailed,
+    /// Admission at intake (IDEA 2): the sender is not on an
+    /// enforced allowlist — no ticket, no turn.
+    NotAllowed,
 }
 
 /// The dedupe + handoff gate, in one place so it is unit-testable
@@ -869,6 +872,69 @@ pub(crate) async fn handle_message(
     msg: InboundMessage,
     now: i64,
 ) -> Outcome {
+    // 0. Admission at intake (IDEA 2, DESIGN §5): before any ticket
+    //    exists. Self-echo senders are NOT admission's case — the
+    //    gate's handoff/pause semantics own them, unchanged. An
+    //    ignored sender produces NO ticket and NO turn; its id is
+    //    claimed in the seen-set exactly as the gate would have
+    //    claimed it (so a poller redelivery dedupes instead of
+    //    re-auditing) and the pause state is never touched. A
+    //    webhook-route pre-intaked ticket for the same message
+    //    (IDEA 1 §5) is closed visibly so the pump never claims it.
+    let admission_verdict = if is_self_echo(&msg, binding.own_sender.as_deref()) {
+        None
+    } else {
+        use super::admission::{evaluate, AdmissionInput, AdmissionSource, SenderKind};
+        let bot_list = state
+            .storage
+            .get_bot(&binding.bot_id)
+            .map(|b| b.sender_allowlist)
+            .unwrap_or_default();
+        let sender_kind = if msg.sender.is_some() {
+            SenderKind::Human
+        } else {
+            SenderKind::Unknown
+        };
+        let v = evaluate(&AdmissionInput {
+            source: AdmissionSource::ChannelMessage,
+            channel,
+            sender: msg.sender.as_deref(),
+            sender_kind,
+            accept_mode: crate::tools::cron::AcceptMode::Auto,
+            bot_allowlist: &bot_list,
+            channel_allowlist: &binding.sender_allowlist,
+            exact_sender_filter: None,
+            allow_bot_messages: false,
+        });
+        if v.decision == super::admission::Decision::Ignore {
+            let would_id = super::tickets::channel_ticket_id(channel, &msg.id);
+            super::admission::record_decision(&super::admission::make_record(
+                AdmissionSource::ChannelMessage,
+                &binding.bot_id,
+                channel,
+                Some(&msg.chat_id),
+                msg.sender.as_deref(),
+                sender_kind,
+                &v,
+                None,
+                would_id.clone(),
+            ));
+            if !msg.id.trim().is_empty() {
+                mark_seen(state.storage.as_ref(), channel, &msg.id);
+                if let Some(existing) = state.tickets.get(&would_id) {
+                    if existing.state == TicketState::Pending {
+                        drop_fresh_ticket(state, &would_id, "dropped_not_allowed");
+                    }
+                }
+            }
+            state.api_log(format!(
+                "channel runner: {channel}/{}: sender not admitted ({}) — dropped, no ticket",
+                msg.chat_id, v.reason
+            ));
+            return Outcome::NotAllowed;
+        }
+        Some((v, sender_kind))
+    };
     // 1. Ticket intake (atomic create-if-absent).
     let intake = state
         .tickets
@@ -911,6 +977,21 @@ pub(crate) async fn handle_message(
     //    pre-intaked webhook ticket first), then dispatch.
     if state.tickets.claim_one(&ticket_id, now_epoch()).is_none() {
         return Outcome::Seen;
+    }
+    // IDEA 2: the admitted decision is audited once the claim makes
+    // this instance the owner, stamped with the REAL ticket id.
+    if let Some((v, sender_kind)) = &admission_verdict {
+        super::admission::record_decision(&super::admission::make_record(
+            super::admission::AdmissionSource::ChannelMessage,
+            &binding.bot_id,
+            channel,
+            Some(&msg.chat_id),
+            msg.sender.as_deref(),
+            *sender_kind,
+            v,
+            None,
+            ticket_id.clone(),
+        ));
     }
     let _ = state.tickets.transition(
         &ticket_id,

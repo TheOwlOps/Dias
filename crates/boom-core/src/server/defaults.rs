@@ -340,6 +340,7 @@ impl Storage for MemoryStorage {
             skill_names: input.skill_names,
             provider_id: input.provider_id,
             model: input.model,
+            sender_allowlist: Vec::new(),
             template_key: input.template_key,
             created_at: now.clone(),
             updated_at: now,
@@ -431,6 +432,15 @@ impl Storage for MemoryStorage {
                         "skill_names" => bot.skill_names = list,
                         _ => bot.channel_bindings = list,
                     }
+                    touched = true;
+                }
+                "sender_allowlist" => {
+                    // IDEA 2: owner-only admission config (this whole
+                    // update path is the desktop API; bot tools have
+                    // no route here).
+                    bot.sender_allowlist =
+                        super::admission::parse_allowed_senders(value)
+                            .map_err(StorageError::Invalid)?;
                     touched = true;
                 }
                 // Unknown fields are silently ignored, like Python.

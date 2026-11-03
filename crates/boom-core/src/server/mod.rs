@@ -23,6 +23,7 @@
 //!        /api/bot-groups/{id}/bots/{bot_id}
 //! ```
 
+pub mod admission;
 pub mod attachments;
 pub mod auth;
 pub mod approvals;
@@ -477,6 +478,20 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/routines/webhook/{token}",
             post(routine_triggers::webhook_receive),
+        )
+        // Admission at intake (IDEA 2): owner-only accept-mode
+        // changes + the decisions read model + binding allowlists.
+        .route(
+            "/api/bots/{id}/crons/{job_id}/accept-mode",
+            axum::routing::put(bots::set_cron_accept_mode),
+        )
+        .route(
+            "/api/admission/decisions",
+            get(routes::admission::list_decisions),
+        )
+        .route(
+            "/api/channels/{id}/binding/allowed-senders",
+            axum::routing::put(routes::channels::set_channel_binding_allowed_senders),
         )
         .route("/api/bots/{id}/memory", get(bots::get_bot_memory))
         .route(

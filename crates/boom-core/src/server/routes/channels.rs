@@ -81,6 +81,7 @@ fn channel_row(state: &AppState, id: &str) -> Value {
         "detail": info.detail,
         "bot_id": binding.bot_id,
         "auto_reply": binding.auto_reply,
+        "allowed_senders": binding.sender_allowlist,
         "risk_acknowledged": risk.acknowledged,
         "risk_acknowledged_at": risk.acknowledged_at,
         "capabilities": capabilities_value(state, id),
@@ -397,6 +398,34 @@ pub async fn set_channel_binding(
             "id": id,
             "bot_id": binding.bot_id,
             "auto_reply": binding.auto_reply,
+        }))),
+        Err(e) => Err(channel_error(e)),
+    }
+}
+
+/// `PUT /api/channels/{id}/binding/allowed-senders` — body
+/// `{senders: [{channel, sender_id}]}` → replace the binding's
+/// sender allowlist (IDEA 2 admission). Owner-facing desktop API
+/// only. An empty list clears enforcement. The write touches only
+/// the allowlist key — the credential and binding survive.
+pub async fn set_channel_binding_allowed_senders(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let raw = body
+        .get("senders")
+        .cloned()
+        .unwrap_or(Value::Array(Vec::new()));
+    let senders = crate::server::admission::parse_allowed_senders(&raw)
+        .map_err(ApiError::bad_request)?;
+    match state.channels.set_binding_allowlist(&id, senders) {
+        Ok(binding) => Ok(Json(json!({
+            "ok": true,
+            "id": id,
+            "bot_id": binding.bot_id,
+            "auto_reply": binding.auto_reply,
+            "allowed_senders": binding.sender_allowlist,
         }))),
         Err(e) => Err(channel_error(e)),
     }

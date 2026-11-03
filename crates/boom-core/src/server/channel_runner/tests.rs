@@ -47,6 +47,7 @@ fn binding(own_sender: Option<&str>) -> AutoReplyBinding {
         bot_id: "bot1".to_string(),
         own_sender: own_sender.map(|s| s.to_string()),
         poll_channel_ids: Vec::new(),
+        sender_allowlist: Vec::new(),
     }
 }
 
@@ -3060,4 +3061,100 @@ async fn feishu_webhook_message_auto_reply_end_to_end() {
     }
 
     mock.task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// IDEA 2: admission at intake for direct channel messages
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn handle_message_admission_ignores_unlisted_sender_without_ticket() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", dir.path());
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage
+        .create_bot(NewBot {
+            name: "Gate Bot".to_string(),
+            description: String::new(),
+            system_prompt: "You are Gate Bot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: vec![],
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .unwrap();
+    // Enforce a bot allowlist with only @amy on telegram.
+    let patch: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({
+            "sender_allowlist": [{"channel": "telegram", "sender_id": "@amy"}]
+        }))
+        .unwrap();
+    let bot = storage.update_bot(&bot.id, &patch).unwrap();
+    let state = make_state(Arc::new(registry), storage.clone(), Arc::new(NoHarness));
+    let b = AutoReplyBinding {
+        bot_id: bot.id.clone(),
+        own_sender: Some("boomi_bot".to_string()),
+        poll_channel_ids: Vec::new(),
+        sender_allowlist: Vec::new(),
+    };
+    let now = now_epoch();
+
+    // Unlisted sender: NotAllowed, NO ticket, but the seen-set
+    // claim happened (redelivery dedupes) and no pause was set.
+    let stranger = msg("a1", "chat", Some("@mallory"), "let me in");
+    assert_eq!(
+        handle_message(&state, "telegram", &b, stranger, now).await,
+        Outcome::NotAllowed
+    );
+    assert_eq!(state.tickets.len(), 0, "ignored sender must not intake a ticket");
+    assert_eq!(storage.channel_pause_until("telegram", "chat"), None);
+    // Same message redelivered while still unlisted: admission
+    // decides again (NotAllowed), still no ticket. The seen claim
+    // above means that if the sender is allowlisted LATER, this
+    // old message is gate-deduped instead of answered late.
+    let stranger2 = msg("a1", "chat", Some("@mallory"), "let me in");
+    assert_eq!(
+        handle_message(&state, "telegram", &b, stranger2, now).await,
+        Outcome::NotAllowed,
+        "admission runs before the gate; the outcome stays NotAllowed"
+    );
+    assert_eq!(state.tickets.len(), 0);
+
+    // Audit line: ignored / not_on_allowlist with the would-be id.
+    let raw = std::fs::read_to_string(dir.path().join("admission-decisions.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(!lines.is_empty());
+    assert_eq!(lines[0]["decision"], "ignored");
+    assert_eq!(lines[0]["reason"], "not_on_allowlist");
+    assert_eq!(lines[0]["source"], "channel_message");
+    assert_eq!(
+        lines[0]["ticket_id"],
+        crate::server::tickets::channel_ticket_id("telegram", "a1")
+    );
+
+    // Listed sender passes admission (the turn itself then fails
+    // on the NoHarness — the outcome is anything but NotAllowed,
+    // and a ticket now exists).
+    let friend = msg("a2", "chat", Some("@amy"), "hi bot");
+    let outcome = handle_message(&state, "telegram", &b, friend, now).await;
+    assert_ne!(outcome, Outcome::NotAllowed);
+    assert_eq!(state.tickets.len(), 1);
+
+    match prev {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
 }

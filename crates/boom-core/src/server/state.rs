@@ -334,6 +334,12 @@ pub struct Bot {
     /// Model this bot uses with its provider. `None` = provider default.
     #[serde(default)]
     pub model: Option<String>,
+    /// Sender allowlist for admission at intake (IDEA 2): who may
+    /// give this bot work from external sources (channel messages,
+    /// routine triggers). Empty = NOT enforced (pre-IDEA-2 behavior).
+    /// Owner-set via the desktop API only — no bot tool can edit it.
+    #[serde(default)]
+    pub sender_allowlist: Vec<super::admission::AllowedSender>,
     /// Key of the template this bot was minted from (a builtin
     /// `BOT_TEMPLATES` key or a user-published template key), set only
     /// by the template "use" flow. Directly-created bots keep `None`.
@@ -1150,6 +1156,9 @@ pub struct AutoReplyBinding {
     /// channel — and for a Discord binding without the field, which
     /// the runner skips (it cannot poll without channel ids).
     pub poll_channel_ids: Vec<String>,
+    /// Per-binding sender allowlist (IDEA 2 admission); empty = not
+    /// enforced. See `StoredChannel.sender_allowlist`.
+    pub sender_allowlist: Vec<super::admission::AllowedSender>,
 }
 
 /// The raw auto-reply binding stored on one channel, as shown and
@@ -1163,6 +1172,10 @@ pub struct ChannelBinding {
     pub bot_id: Option<String>,
     /// Auto-reply runner opt-in flag as stored.
     pub auto_reply: bool,
+    /// Per-binding sender allowlist as stored (IDEA 2 admission);
+    /// empty = not enforced.
+    #[serde(default)]
+    pub sender_allowlist: Vec<super::admission::AllowedSender>,
 }
 
 /// The stored risk acknowledgement for one channel (BBP P2): the
@@ -1361,6 +1374,19 @@ pub trait ChannelRegistry: Send + Sync {
     ) -> Result<ChannelBinding, ChannelError> {
         Err(ChannelError::bad_request(
             "channel binding is not supported by this registry",
+        ))
+    }
+    /// Replace a channel binding's sender allowlist (IDEA 2
+    /// admission). Must preserve the channel's credential, binding
+    /// and every other stored field. Unknown channel → 404 (same
+    /// convention as `set_binding`). Default: unsupported.
+    fn set_binding_allowlist(
+        &self,
+        _id: &str,
+        _senders: Vec<super::admission::AllowedSender>,
+    ) -> Result<ChannelBinding, ChannelError> {
+        Err(ChannelError::bad_request(
+            "channel sender allowlist is not supported by this registry",
         ))
     }
     /// The stored risk acknowledgement for a channel (BBP P2).

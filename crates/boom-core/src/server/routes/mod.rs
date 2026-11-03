@@ -2,6 +2,7 @@
 //! methods of `gateway/api.py`.
 
 pub mod bots;
+pub mod admission;
 pub mod approvals;
 pub mod browser;
 pub mod bot_groups;

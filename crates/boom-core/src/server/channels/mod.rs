@@ -142,6 +142,13 @@ pub(crate) struct StoredChannel {
     /// When the risk acknowledgement was recorded (ISO timestamp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     risk_acknowledged_at: Option<String>,
+    /// Per-binding sender allowlist for admission at intake
+    /// (IDEA 2): who may trigger the bound bot through THIS channel
+    /// binding. Additive serde exactly like the risk-ack fields:
+    /// absent/empty is omitted on write, so legacy files round-trip
+    /// byte-identically in shape. Empty = NOT enforced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sender_allowlist: Vec<crate::server::admission::AllowedSender>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -181,6 +188,7 @@ impl std::fmt::Debug for StoredChannel {
             .field("secrets", &"<redacted>")
             .field("risk_acknowledged", &self.risk_acknowledged)
             .field("risk_acknowledged_at", &self.risk_acknowledged_at)
+            .field("sender_allowlist", &self.sender_allowlist)
             .finish()
     }
 }
@@ -745,6 +753,10 @@ impl FileChannelRegistry {
                 risk_acknowledged_at: existing
                     .as_ref()
                     .and_then(|s| s.risk_acknowledged_at.clone()),
+                sender_allowlist: existing
+                    .as_ref()
+                    .map(|s| s.sender_allowlist.clone())
+                    .unwrap_or_default(),
             },
         )
         .map_err(|e| ChannelError::new(500, e))?;
@@ -1048,6 +1060,10 @@ impl ChannelRegistry for FileChannelRegistry {
                     risk_acknowledged_at: existing
                         .as_ref()
                         .and_then(|s| s.risk_acknowledged_at.clone()),
+                    sender_allowlist: existing
+                        .as_ref()
+                        .map(|s| s.sender_allowlist.clone())
+                        .unwrap_or_default(),
                 },
             )
             .map_err(|e| ChannelError::new(500, e))?;
@@ -1458,6 +1474,7 @@ impl ChannelRegistry for FileChannelRegistry {
         }
         Some(AutoReplyBinding {
             bot_id,
+            sender_allowlist: stored.sender_allowlist.clone(),
             own_sender: stored
                 .bot_username
                 .clone()
@@ -1484,9 +1501,88 @@ impl ChannelRegistry for FileChannelRegistry {
                     .map(|b| b.trim().to_string())
                     .filter(|b| !b.is_empty()),
                 auto_reply: stored.auto_reply,
+                sender_allowlist: stored.sender_allowlist.clone(),
             },
             None => ChannelBinding::default(),
         }
+    }
+
+    fn set_binding_allowlist(
+        &self,
+        id: &str,
+        senders: Vec<crate::server::admission::AllowedSender>,
+    ) -> Result<ChannelBinding, ChannelError> {
+        // IDEA 2: same conventions as `set_risk_ack` — unknown id →
+        // 404; a config we cannot parse is refused, never
+        // overwritten; ONLY the `sender_allowlist` key is touched,
+        // so the credential, binding and every unmodelled field
+        // survive. An empty list removes the key (not enforced).
+        if !KNOWN_CHANNELS.contains(&id) && !BRIDGE_PERSONAL_CHANNELS.contains(&id) {
+            return Err(ChannelError::not_found(format!("unknown channel: {id}")));
+        }
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| ChannelError::new(500, "failed to save channel config"))?;
+
+        // Path 1: the per-channel file exists (any token state —
+        // the raw-merge pattern of `set_risk_ack`).
+        if let Some(path) = self.channel_path(id) {
+            match fs::read_to_string(&path) {
+                Ok(raw) => {
+                    let mut value: Value = serde_json::from_str(&raw).map_err(|_| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not valid JSON — refusing to overwrite it",
+                        )
+                    })?;
+                    let obj = value.as_object_mut().ok_or_else(|| {
+                        ChannelError::new(
+                            500,
+                            "channel config is not a JSON object — refusing to overwrite it",
+                        )
+                    })?;
+                    if senders.is_empty() {
+                        obj.remove("sender_allowlist");
+                    } else {
+                        let v = serde_json::to_value(&senders).map_err(|e| {
+                            ChannelError::new(500, format!("failed to serialize allowlist: {e}"))
+                        })?;
+                        obj.insert("sender_allowlist".to_string(), v);
+                    }
+                    let text = serde_json::to_string_pretty(&value).map_err(|e| {
+                        ChannelError::new(500, format!("failed to serialize channel config: {e}"))
+                    })?;
+                    let filename = safe_filename(id).ok_or_else(|| {
+                        ChannelError::new(500, format!("invalid channel id: {id}"))
+                    })?;
+                    atomic_write_secret(&self.channels_dir, &filename, &text).map_err(|e| {
+                        ChannelError::new(500, format!("failed to save channel config: {e}"))
+                    })?;
+                    return Ok(self.binding(id));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(ChannelError::new(
+                        500,
+                        format!("failed to read channel config: {e}"),
+                    ));
+                }
+            }
+        }
+
+        // Path 2: legacy single-file config — round-trip the struct.
+        if let Some(mut stored) = load_stored_channel_raw_from(&self.base_dir, id) {
+            stored.sender_allowlist = senders;
+            self.save_channel(id, &stored)
+                .map_err(|e| ChannelError::new(500, e))?;
+            return Ok(self.binding(id));
+        }
+
+        Err(ChannelError::bad_request(format!(
+            "{} chưa được kết nối — hãy connect trước khi đặt danh sách người gửi",
+            display_name(id)
+        )))
     }
 
     fn set_binding(
@@ -1579,10 +1675,7 @@ impl ChannelRegistry for FileChannelRegistry {
                                     format!("failed to save channel config: {e}"),
                                 )
                             })?;
-                        return Ok(ChannelBinding {
-                            bot_id: bot_id.map(str::to_string),
-                            auto_reply,
-                        });
+                        return Ok(self.binding(id));
                     }
                     // File exists but carries no usable token — it is
                     // not the effective config; fall through to the
@@ -1611,6 +1704,7 @@ impl ChannelRegistry for FileChannelRegistry {
                 Ok(ChannelBinding {
                     bot_id: stored.bot_id.clone(),
                     auto_reply: stored.auto_reply,
+                    sender_allowlist: stored.sender_allowlist.clone(),
                 })
             }
             None => Err(ChannelError::bad_request(format!(
@@ -1736,6 +1830,7 @@ impl ChannelRegistry for FileChannelRegistry {
                 secrets: HashMap::new(),
                 risk_acknowledged: acknowledged,
                 risk_acknowledged_at: at.clone(),
+                sender_allowlist: Vec::new(),
             };
             self.save_channel(id, &stored)
                 .map_err(|e| ChannelError::new(500, e))?;

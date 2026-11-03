@@ -80,6 +80,11 @@ struct BotMeta {
     /// before this field existed load as `None`.
     #[serde(default)]
     template_key: Option<String>,
+    /// IDEA 2 sender allowlist (admission at intake). Additive
+    /// exactly like `template_key`: old blobs load as empty =
+    /// not enforced.
+    #[serde(default)]
+    sender_allowlist: Vec<crate::server::admission::AllowedSender>,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -186,6 +191,7 @@ impl SqliteStorage {
             skill_names: meta.skill_names,
             provider_id: meta.provider_id,
             model: meta.model,
+            sender_allowlist: meta.sender_allowlist,
             template_key: meta.template_key,
             created_at: meta.created_at,
             updated_at: meta.updated_at,
@@ -447,6 +453,7 @@ impl ApiStorage for SqliteStorage {
             skill_names: input.skill_names,
             provider_id: input.provider_id,
             model: input.model,
+            sender_allowlist: Vec::new(),
             template_key: input.template_key,
             created_at: now.clone(),
             updated_at: now,
@@ -580,6 +587,13 @@ impl ApiStorage for SqliteStorage {
                             "skill_names" => meta.skill_names = list,
                             _ => meta.channel_bindings = list,
                         }
+                        touched = true;
+                    }
+                    "sender_allowlist" => {
+                        // IDEA 2: owner-only admission config.
+                        meta.sender_allowlist =
+                            crate::server::admission::parse_allowed_senders(value)
+                                .map_err(ApiError::Invalid)?;
                         touched = true;
                     }
                     // Unknown fields are silently ignored, like Python/MemoryStorage.

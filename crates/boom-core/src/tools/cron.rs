@@ -184,6 +184,43 @@ pub enum CronTrigger {
     },
 }
 
+/// Accept mode for event-triggered routines (IDEA 2, admission at
+/// intake): how a matching channel-message / webhook event is
+/// admitted. `Auto` = fire as today; `Observe` = record a
+/// would-accept admission decision, never fire; `Off` = drop +
+/// audit. Serde default is `Auto`, so every pre-existing job file
+/// loads with today's behavior. Schedule jobs ignore the mode
+/// (owner-created, no external sender). Settable ONLY through the
+/// owner-facing desktop API — the cron tools never read it from
+/// tool args (see `parse_trigger` / `CronAdd`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AcceptMode {
+    #[default]
+    Auto,
+    Observe,
+    Off,
+}
+
+impl AcceptMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AcceptMode::Auto => "auto",
+            AcceptMode::Observe => "observe",
+            AcceptMode::Off => "off",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(AcceptMode::Auto),
+            "observe" => Some(AcceptMode::Observe),
+            "off" => Some(AcceptMode::Off),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CronJob {
     pub id: String,
@@ -200,6 +237,11 @@ pub struct CronJob {
     /// Event trigger; absent for plain scheduled jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<CronTrigger>,
+    /// Admission accept mode for triggered jobs (IDEA 2). Default
+    /// `auto` = pre-admission behavior; omitted on write while auto
+    /// so legacy files round-trip in shape.
+    #[serde(default, skip_serializing_if = "is_auto_mode")]
+    pub accept_mode: AcceptMode,
     pub enabled: bool,
     /// Epoch seconds.
     pub created_at: i64,
@@ -227,6 +269,10 @@ pub struct CronJob {
     /// [`MAX_OUTCOME_HISTORY`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<CronOutcome>,
+}
+
+fn is_auto_mode(mode: &AcceptMode) -> bool {
+    *mode == AcceptMode::Auto
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -450,6 +496,10 @@ pub fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
 /// purpose: webhook routines are created only through the desktop
 /// REST route, which generates the token + secret server-side — the
 /// secret must never travel through a tool call / model context.
+///
+/// IDEA 2 invariant H: an `accept_mode` key in this object is
+/// deliberately NOT read — admission modes are owner-set through
+/// the desktop API only, never through a tool/model-shaped payload.
 pub fn parse_trigger(v: &Value) -> Result<CronTrigger, ToolError> {
     let obj = v
         .as_object()
@@ -665,6 +715,11 @@ fn add_job_inner(
         next_run_at,
         schedule,
         trigger,
+        // IDEA 2 invariant H: EVERY creation path (tool or REST)
+        // lands on the default; the owner route may change the mode
+        // afterwards via `set_accept_mode_at`. Tool args can never
+        // carry a mode in.
+        accept_mode: AcceptMode::Auto,
         enabled: true,
         created_at: now,
         last_run_at: None,
@@ -699,6 +754,32 @@ pub fn remove_job_at(home: &Path, job_id: &str) -> Result<bool, ToolError> {
     }
     save_jobs_at(&path, &jobs)?;
     Ok(true)
+}
+
+/// Set a job's admission accept mode (IDEA 2). Owner-facing REST
+/// only — no tool path calls this. Returns the updated job, or
+/// `None` when no such job exists. Refuses schedule jobs (the mode
+/// is meaningless without an external sender).
+pub fn set_accept_mode_at(
+    home: &Path,
+    job_id: &str,
+    mode: AcceptMode,
+) -> Result<Option<CronJob>, ToolError> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    if job.trigger.is_none() {
+        return Err(ToolError::InvalidArgs(
+            "accept_mode applies to event-triggered routines only".into(),
+        ));
+    }
+    job.accept_mode = mode;
+    let updated = job.clone();
+    save_jobs_at(&path, &jobs)?;
+    Ok(Some(updated))
 }
 
 /// Scheduler step: claim every enabled job due at `now`. Claimed jobs
@@ -829,6 +910,13 @@ pub fn job_view(job: &CronJob) -> Value {
             trigger.remove("secret_hash");
         }
         if job.trigger.is_some() {
+            // Always visible on triggered jobs (the stored field is
+            // omitted while `auto`); the desktop segmented control
+            // reads exactly this key.
+            obj.insert(
+                "accept_mode".to_string(),
+                serde_json::json!(job.accept_mode.as_str()),
+            );
             obj.insert(
                 "rate_limit".to_string(),
                 serde_json::json!({

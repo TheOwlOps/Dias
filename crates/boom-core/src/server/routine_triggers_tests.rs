@@ -391,3 +391,274 @@ async fn rest_create_and_list_triggered_routines() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+// -- IDEA 2 admission ---------------------------------------------------------
+
+fn admission_lines(home: &std::path::Path) -> Vec<Value> {
+    let raw = std::fs::read_to_string(home.join("admission-decisions.jsonl"))
+        .unwrap_or_default();
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn wh_job(home: &std::path::Path, bot: &str, token: &str, mode: cron_tools::AcceptMode) {
+    let job = cron_tools::add_triggered_job_at(
+        home,
+        bot,
+        None,
+        "handle the hook",
+        CronTrigger::Webhook {
+            token: token.to_string(),
+            secret_hash: sha256_hex(WEBHOOK_SECRET.as_bytes()),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    if mode != cron_tools::AcceptMode::Auto {
+        cron_tools::set_accept_mode_at(home, &job.id, mode).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn webhook_observe_and_off_record_without_firing() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("wh-observe");
+    seed_bot(&home, "bot_wo");
+    wh_job(&home, "bot_wo", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", cron_tools::AcceptMode::Observe);
+    wh_job(&home, "bot_wo", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", cron_tools::AcceptMode::Off);
+    let _home = set_home(&home);
+
+    // Observe: 202 ack, decision recorded, NO fire (no outcome,
+    // and the next call is NOT rate-capped — budget untouched).
+    let (status, body) = call(
+        test_router(),
+        "POST",
+        "/api/routines/webhook/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        r#"{"order": 1}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["admission"], "observed");
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        "/api/routines/webhook/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        r#"{"order": 2}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "observed fires must not consume rate budget");
+
+    // Off: 202 ack, ignored with mode_off.
+    let (status, body) = call(
+        test_router(),
+        "POST",
+        "/api/routines/webhook/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["admission"], "ignored");
+
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let jobs = cron_tools::list_jobs_at(&home, None);
+    assert!(
+        jobs.iter().all(|j| j.history.is_empty()),
+        "observe/off must never fire: {jobs:?}"
+    );
+    let lines = admission_lines(&home);
+    let observed: Vec<_> = lines.iter().filter(|l| l["decision"] == "observed").collect();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0]["source"], "routine_webhook");
+    assert_eq!(observed[0]["sender_kind"], "system");
+    // would-be ticket id = the deterministic webhook ticket id.
+    let expect = crate::server::tickets::routine_webhook_ticket_id(
+        observed[0]["job_id"].as_str().unwrap(),
+        &crate::server::tickets::webhook_delivery_key(
+            std::iter::empty(),
+            br#"{"order": 1}"#,
+        ),
+    );
+    assert_eq!(observed[0]["ticket_id"], expect);
+    let ignored: Vec<_> = lines.iter().filter(|l| l["decision"] == "ignored").collect();
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0]["reason"], "mode_off");
+}
+
+#[tokio::test]
+async fn channel_routine_admission_allowlist_observe_and_bot_ceiling() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("chan-admission");
+    seed_bot(&home, "bot_ca");
+    let _home = set_home(&home);
+    let state = AppState::with_defaults();
+    // Bot allowlist: only @amy on telegram.
+    let patch: serde_json::Map<String, Value> = serde_json::from_value(serde_json::json!({
+        "sender_allowlist": [{"channel": "telegram", "sender_id": "@amy"}]
+    }))
+    .unwrap();
+    state.storage.update_bot("bot_ca", &patch).unwrap();
+
+    let job = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_ca",
+        None,
+        "react to deploy",
+        chan_trigger(None, None, Some("deploy"), false),
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+
+    let msg = |id: &str, sender: Option<&str>| crate::server::state::InboundMessage {
+        id: id.to_string(),
+        chat_id: "42".to_string(),
+        sender: sender.map(str::to_string),
+        text: "please deploy now".to_string(),
+        ts: None,
+        language_code: None,
+        image_file_id: None,
+        images: Vec::new(),
+    };
+
+    // 1. Sender NOT on the enforced allowlist → ignored, no ticket.
+    on_channel_message(&state, "telegram", &msg("m1", Some("@mallory")), false);
+    let lines = admission_lines(&home);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["decision"], "ignored");
+    assert_eq!(lines[0]["reason"], "not_on_allowlist");
+    assert_eq!(
+        lines[0]["ticket_id"],
+        crate::server::tickets::routine_channel_ticket_id(&job.id, "telegram", "m1")
+    );
+    assert_eq!(state.tickets.len(), 0, "ignored sender must create no ticket");
+
+    // 2. Bot-originated sender ON the allowlist, no opt-in → the
+    //    bot ceiling: ignored as bot_sender, never auto-admitted.
+    state
+        .storage
+        .update_bot(
+            "bot_ca",
+            &serde_json::from_value(serde_json::json!({
+                "sender_allowlist": [
+                    {"channel": "telegram", "sender_id": "@amy"},
+                    {"channel": "telegram", "sender_id": "@otherbot"}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    on_channel_message(&state, "telegram", &msg("m2", Some("@otherbot")), true);
+    let lines = admission_lines(&home);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["decision"], "ignored");
+    assert_eq!(lines[1]["reason"], "bot_sender");
+    assert_eq!(lines[1]["sender_kind"], "bot");
+
+    // 3. Observe mode: listed sender records observed, no ticket.
+    cron_tools::set_accept_mode_at(&home, &job.id, cron_tools::AcceptMode::Observe).unwrap();
+    on_channel_message(&state, "telegram", &msg("m3", Some("@amy")), false);
+    let lines = admission_lines(&home);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2]["decision"], "observed");
+    assert_eq!(lines[2]["reason"], "mode_observe");
+    assert_eq!(state.tickets.len(), 0, "observed must create no ticket");
+
+    // 4. Auto mode: listed sender is admitted and the fire's ticket
+    //    carries the very id the audit line stamped.
+    cron_tools::set_accept_mode_at(&home, &job.id, cron_tools::AcceptMode::Auto).unwrap();
+    on_channel_message(&state, "telegram", &msg("m4", Some("@amy")), false);
+    let lines = admission_lines(&home);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[3]["decision"], "admitted");
+    assert_eq!(lines[3]["reason"], "allowlist_pass");
+    let tid = lines[3]["ticket_id"].as_str().unwrap().to_string();
+    let mut found = false;
+    for _ in 0..50 {
+        if state.tickets.get(&tid).is_some() {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(found, "admitted fire must create ticket {tid}");
+}
+
+#[tokio::test]
+async fn cron_add_tool_cannot_smuggle_admission_config() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    use crate::tools::Tool as _;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("tool-smuggle");
+    seed_bot(&home, "bot_ts");
+    let _home = set_home(&home);
+    // A bot tool call trying to set an accept mode AND an allowlist:
+    // both are owner-only surfaces; the tool must land the default.
+    let out = crate::tools::cron::CronAdd
+        .execute(serde_json::json!({
+            "bot_id": "bot_ts",
+            "prompt": "smuggle attempt",
+            "accept_mode": "off",
+            "sender_allowlist": [{"channel": "telegram", "sender_id": "@mallory"}],
+            "trigger": {
+                "kind": "channel_message",
+                "channel": "telegram",
+                "accept_mode": "off"
+            }
+        }))
+        .await
+        .unwrap();
+    assert_eq!(out["job"]["accept_mode"], "auto");
+    let jobs = cron_tools::list_jobs_at(&home, Some("bot_ts"));
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].accept_mode, cron_tools::AcceptMode::Auto);
+    // The REST accept-mode route is the only writer: bad mode → 400,
+    // schedule job → 400, triggered job → 200 and persisted.
+    let origin: &[(&str, &str)] = &[
+        ("origin", "tauri://localhost"),
+        ("content-type", "application/json"),
+    ];
+    let job_id = jobs[0].id.clone();
+    let (status, _) = call(
+        test_router(),
+        "PUT",
+        &format!("/api/bots/bot_ts/crons/{job_id}/accept-mode"),
+        origin,
+        r#"{"accept_mode": "bogus"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(
+        test_router(),
+        "PUT",
+        &format!("/api/bots/bot_ts/crons/{job_id}/accept-mode"),
+        origin,
+        r#"{"accept_mode": "observe"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let jobs = cron_tools::list_jobs_at(&home, Some("bot_ts"));
+    assert_eq!(jobs[0].accept_mode, cron_tools::AcceptMode::Observe);
+    // Decisions API serves the audit for this bot (empty is fine —
+    // shape is the contract here).
+    let (status, body) = call(
+        test_router(),
+        "GET",
+        "/api/admission/decisions?bot_id=bot_ts&limit=5",
+        origin,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["decisions"].is_array());
+}

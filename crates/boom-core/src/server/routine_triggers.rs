@@ -205,18 +205,95 @@ pub fn on_channel_message(
         let Some(trigger) = &job.trigger else {
             continue;
         };
+        // IDEA 2: the matcher runs with the bot-origin rule
+        // NEUTRALIZED (bot_originated=false) — every other filter
+        // (channel/chat/sender/keyword) applies exactly as before,
+        // and the bot-origin decision itself is made by the ONE
+        // admission evaluator below (bot + no opt-in → Ignore
+        // `bot_sender`; bot + opt-in → the opt-in path). Outcomes
+        // are identical to the old in-matcher exclusion; what
+        // changes is that the exclusion is now audited like every
+        // other admission decision. `trigger_matches` keeps its
+        // bot rule for its other callers/tests.
         if !trigger_matches(
             trigger,
             channel,
             &msg.chat_id,
             msg.sender.as_deref(),
             &msg.text,
-            bot_originated,
+            false,
         ) {
             continue;
         }
-        if state.storage.get_bot(&job.bot_id).is_none() {
+        let Some(bot) = state.storage.get_bot(&job.bot_id) else {
             continue;
+        };
+        // IDEA 2 admission (DESIGN §5): matcher → admission →
+        // rate guard → fire. Observed/ignored events never consume
+        // rate budget; admitted fires keep the guard exactly.
+        {
+            use super::admission::{
+                evaluate, make_record, record_decision, AdmissionInput, AdmissionSource,
+                Decision, SenderKind,
+            };
+            let (exact_sender, allow_bot) = match trigger {
+                CronTrigger::ChannelMessage {
+                    sender,
+                    allow_bot_messages,
+                    ..
+                } => (sender.as_deref(), *allow_bot_messages),
+                CronTrigger::Webhook { .. } => unreachable!("matcher only matches channel"),
+            };
+            // The channel-binding list guards the binding's own bot
+            // only (DESIGN §2).
+            let binding = state.channels.binding(channel);
+            let chan_list: &[super::admission::AllowedSender] =
+                if binding.bot_id.as_deref() == Some(job.bot_id.as_str()) {
+                    &binding.sender_allowlist
+                } else {
+                    &[]
+                };
+            let sender_kind = if bot_originated {
+                SenderKind::Bot
+            } else if msg.sender.is_some() {
+                SenderKind::Human
+            } else {
+                SenderKind::Unknown
+            };
+            let v = evaluate(&AdmissionInput {
+                source: AdmissionSource::RoutineChannel,
+                channel,
+                sender: msg.sender.as_deref(),
+                sender_kind,
+                accept_mode: job.accept_mode,
+                bot_allowlist: &bot.sender_allowlist,
+                channel_allowlist: chan_list,
+                exact_sender_filter: exact_sender,
+                allow_bot_messages: allow_bot,
+            });
+            // Every verdict is audited, stamped with the
+            // deterministic ticket id the fire would create (and,
+            // when admitted, the id it DOES create below).
+            record_decision(&make_record(
+                AdmissionSource::RoutineChannel,
+                &job.bot_id,
+                channel,
+                Some(&msg.chat_id),
+                msg.sender.as_deref(),
+                sender_kind,
+                &v,
+                Some(&job.id),
+                super::tickets::routine_channel_ticket_id(&job.id, channel, &msg.id),
+            ));
+            if v.decision != Decision::Admit {
+                state.api_log(format!(
+                    "routine trigger: job {} {} by admission ({})",
+                    job.id,
+                    v.decision.as_str(),
+                    v.reason
+                ));
+                continue;
+            }
         }
         if !global_guard().try_record(&job.id, now_epoch()) {
             state.api_log(format!(
@@ -345,6 +422,72 @@ pub async fn webhook_receive(
     if !super::auth::constant_time_eq(presented_hash.as_bytes(), secret_hash.as_bytes()) {
         return not_found();
     }
+    // Deterministic ticket key (IDEA 1): the caller's idempotency
+    // header when present, else a hash of the raw body — a retried
+    // delivery of the same webhook intakes the same ticket.
+    // (Computed before admission: the audit record stamps it.)
+    let header_pairs: Vec<(String, Option<String>)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.to_str().ok().map(str::to_string)))
+        .collect();
+    let delivery_key = super::tickets::webhook_delivery_key(
+        header_pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref())),
+        &bytes,
+    );
+    // IDEA 2 admission (DESIGN §5): secret → admission → rate
+    // guard → fire. Admission never replaces the secret check or
+    // the guard; it sits before the guard only so observed/ignored
+    // deliveries don't burn fire budget. Webhooks have no
+    // extractable sender — the sender of record is the
+    // authenticated delivery source (`webhook:<token>`, kind
+    // `system`) and allowlists do not apply (DESIGN §3).
+    {
+        use super::admission::{
+            evaluate, make_record, record_decision, AdmissionInput, AdmissionSource, Decision,
+            SenderKind,
+        };
+        let sender_label = format!("webhook:{token}");
+        let v = evaluate(&AdmissionInput {
+            source: AdmissionSource::RoutineWebhook,
+            channel: "webhook",
+            sender: Some(&sender_label),
+            sender_kind: SenderKind::System,
+            accept_mode: job.accept_mode,
+            bot_allowlist: &[],
+            channel_allowlist: &[],
+            exact_sender_filter: None,
+            allow_bot_messages: false,
+        });
+        record_decision(&make_record(
+            AdmissionSource::RoutineWebhook,
+            &job.bot_id,
+            "webhook",
+            None,
+            Some(&sender_label),
+            SenderKind::System,
+            &v,
+            Some(&job.id),
+            super::tickets::routine_webhook_ticket_id(&job.id, &delivery_key),
+        ));
+        if v.decision != Decision::Admit {
+            state.api_log(format!(
+                "routine trigger: job {} {} by admission ({})",
+                job.id,
+                v.decision.as_str(),
+                v.reason
+            ));
+            // Ack: the delivery was authentic; observe/off is the
+            // owner's choice, not an error — no retry storm, and
+            // the same response shape as a fire.
+            return (
+                StatusCode::ACCEPTED,
+                Json(json!({ "ok": true, "admission": v.decision.as_str() })),
+            )
+                .into_response();
+        }
+    }
     if !global_guard().try_record(&job.id, now_epoch()) {
         state.api_log(format!(
             "routine trigger: job {} webhook fire dropped — rate limit \
@@ -370,19 +513,6 @@ pub async fn webhook_receive(
         "{}\n\n[Triggered by webhook]\n{}",
         job.prompt,
         truncate_chars(&payload, 4000),
-    );
-    // Deterministic ticket key (IDEA 1): the caller's idempotency
-    // header when present, else a hash of the raw body — a retried
-    // delivery of the same webhook intakes the same ticket.
-    let header_pairs: Vec<(String, Option<String>)> = headers
-        .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().ok().map(str::to_string)))
-        .collect();
-    let delivery_key = super::tickets::webhook_delivery_key(
-        header_pairs
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_deref())),
-        &bytes,
     );
     let ticket = super::tickets::NewTicket::routine_webhook(
         &job.bot_id,
