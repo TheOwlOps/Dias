@@ -1053,10 +1053,8 @@ pub async fn resolve_current_location(sources: &dyn LocationSources, now: i64) -
                 .reverse_geocode(fix.lat, fix.lon)
                 .await
                 .unwrap_or_else(|| format!("{:.5}, {:.5}", fix.lat, fix.lon));
-            let accuracy_label = match fix.accuracy_m {
-                Some(m) => format!("browser geolocation (±{} m)", m.round() as i64),
-                None => "browser geolocation".to_string(),
-            };
+            let accuracy_label =
+                super::geolocate::derive_accuracy_label("auto-browser", fix.accuracy_m);
             let record = crate::storage::UserLocationAuto {
                 label: Some(label),
                 lat: Some(fix.lat),
@@ -1081,7 +1079,7 @@ pub async fn resolve_current_location(sources: &dyn LocationSources, now: i64) -
                 lon: Some(ip.lon),
                 source: "auto-ip".to_string(),
                 accuracy_m: None,
-                accuracy_label: super::geolocate::IP_ACCURACY_LABEL.to_string(),
+                accuracy_label: super::geolocate::derive_accuracy_label("auto-ip", None),
                 detected_at: now,
             };
             sources.store_auto(&record);

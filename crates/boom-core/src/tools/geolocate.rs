@@ -30,6 +30,33 @@ use super::http;
 /// exact wording is part of the contract (tests pin it).
 pub const IP_ACCURACY_LABEL: &str = "coarse (city-level, from IP — not a street address)";
 
+/// The SERVER-owned honesty label for an auto-location record,
+/// derived from its provenance (`source`) and reported accuracy —
+/// never taken from the caller. A detection client (desktop shell,
+/// the location cascade) only reports facts (source, coordinates,
+/// accuracy in metres); what those facts may be CALLED is decided
+/// here, in one place, so a flattering caller-supplied label
+/// ("exact street address") can never stick to a coarse fix.
+///
+/// Wording mirrors the `get_current_location` cascade exactly:
+/// IP results carry [`IP_ACCURACY_LABEL`] verbatim; browser/OS
+/// results name the mechanism, with a `(±N m)` fragment only when a
+/// positive accuracy was reported (0 means "unknown" — no fragment).
+pub fn derive_accuracy_label(source: &str, accuracy_m: Option<f64>) -> String {
+    let positive = accuracy_m.filter(|m| m.is_finite() && *m > 0.0);
+    match source {
+        "auto-ip" => IP_ACCURACY_LABEL.to_string(),
+        "auto-browser" => match positive {
+            Some(m) => format!("browser geolocation (±{} m)", m.round() as i64),
+            None => "browser geolocation".to_string(),
+        },
+        _ => match positive {
+            Some(m) => format!("operating-system location (±{} m)", m.round() as i64),
+            None => "operating-system location".to_string(),
+        },
+    }
+}
+
 /// Hard bound for one geo lookup.
 const GEO_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -201,6 +228,37 @@ mod tests {
         }))
         .is_none());
         assert!(parse_ipwho(&json!({"success": true, "latitude": 1.0, "longitude": 2.0})).is_none());
+    }
+
+    #[test]
+    fn accuracy_label_is_derived_from_source_and_accuracy() {
+        // IP: the coarse contract label verbatim, accuracy ignored.
+        assert_eq!(derive_accuracy_label("auto-ip", None), IP_ACCURACY_LABEL);
+        assert_eq!(derive_accuracy_label("auto-ip", Some(5.0)), IP_ACCURACY_LABEL);
+        // Browser: mechanism named, (±N m) only for positive accuracy.
+        assert_eq!(derive_accuracy_label("auto-browser", None), "browser geolocation");
+        assert_eq!(
+            derive_accuracy_label("auto-browser", Some(12.4)),
+            "browser geolocation (±12 m)"
+        );
+        // OS: same pattern.
+        assert_eq!(
+            derive_accuracy_label("auto-os", None),
+            "operating-system location"
+        );
+        assert_eq!(
+            derive_accuracy_label("auto-os", Some(25.0)),
+            "operating-system location (±25 m)"
+        );
+        // Zero / negative / NaN accuracy means "unknown": no fragment.
+        assert_eq!(
+            derive_accuracy_label("auto-os", Some(0.0)),
+            "operating-system location"
+        );
+        assert_eq!(
+            derive_accuracy_label("auto-browser", Some(f64::NAN)),
+            "browser geolocation"
+        );
     }
 
     #[test]

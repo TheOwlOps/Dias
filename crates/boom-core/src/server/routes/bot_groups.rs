@@ -2001,8 +2001,9 @@ pub async fn get_user_location_auto(State(state): State<AppState>) -> Json<Value
 /// the reverse-geocode fill): a record with neither would surface
 /// in `get_current_location` as `found:true` with an empty location
 /// string, so it is rejected with 400 and any existing good record
-/// is left untouched. Responds with the GET shape. 400 on a
-/// malformed body.
+/// is left untouched. The stored `accuracy_label` is always derived
+/// server-side from source + accuracy; a caller-supplied label is
+/// ignored. Responds with the GET shape. 400 on a malformed body.
 pub async fn set_user_location_auto(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
@@ -2088,11 +2089,13 @@ async fn parse_auto_location_report(
             return Err(bad("report.accuracy_m must not be negative"));
         }
     }
-    let accuracy_label = opt_string("accuracy_label")?.unwrap_or_else(|| match source.as_str() {
-        "auto-ip" => crate::tools::geolocate::IP_ACCURACY_LABEL.to_string(),
-        "auto-browser" => "browser geolocation".to_string(),
-        _ => "operating-system location".to_string(),
-    });
+    // D2: the honesty label is SERVER-owned. Any caller-supplied
+    // `accuracy_label` is disregarded (not even read): the stored
+    // label is derived from the verified source + accuracy, with
+    // the exact wording the `get_current_location` cascade uses —
+    // a coarse IP fix can never be dressed up as an "exact street
+    // address" by the reporting client.
+    let accuracy_label = crate::tools::geolocate::derive_accuracy_label(&source, accuracy_m);
     let record = crate::storage::UserLocationAuto {
         label,
         lat,

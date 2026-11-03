@@ -2729,3 +2729,77 @@ async fn user_location_auto_report_requires_a_displayable_anchor() {
         "coords-only record must have a displayable anchor"
     );
 }
+
+#[tokio::test]
+async fn user_location_auto_route_derives_accuracy_label_server_side() {
+    // D2: the stored accuracy_label is derived by the SERVER from
+    // source + accuracy_m (the cascade's wording). A caller-supplied
+    // label — however flattering — is ignored.
+    let state = test_state(Arc::new(NoHarness));
+
+    // IP report claiming an "exact street address": the coarse
+    // contract label wins, in the response AND in storage.
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({
+                "source": "auto-ip",
+                "label": "Da Nang, Vietnam",
+                "lat": 16.047,
+                "lon": 108.206,
+                "accuracy_label": "exact street address",
+            }),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        out["auto"]["accuracy_label"],
+        "coarse (city-level, from IP — not a street address)"
+    );
+    assert_eq!(
+        state.storage.user_location_auto().unwrap().accuracy_label,
+        crate::tools::geolocate::IP_ACCURACY_LABEL
+    );
+
+    // OS report with a fake label but a real accuracy: the derived
+    // label names the mechanism and the reported ±m.
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({
+                "source": "auto-os",
+                "label": "Quận 1, TP.HCM",
+                "accuracy_m": 25.0,
+                "accuracy_label": "exact street address",
+            }),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(
+        out["auto"]["accuracy_label"],
+        "operating-system location (±25 m)"
+    );
+
+    // Browser report, fake label, no accuracy: mechanism only.
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({
+                "source": "auto-browser",
+                "label": "Quận 1, TP.HCM",
+                "accuracy_label": "GPS-precise",
+            }),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(out["auto"]["accuracy_label"], "browser geolocation");
+}
