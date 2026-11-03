@@ -316,8 +316,8 @@ fn persistence_round_trip_and_prune() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tickets.json");
     let store = TicketStore::at_path(path.clone());
-    let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;
-    let _ = store.update_at(&t.id, 1_001, |tk| {
+    let t = store.intake_at(chan_new("1", "chat"), 100).ticket;
+    let _ = store.update_at(&t.id, 100, |tk| {
         tk.state = TicketState::Done;
         tk.outcome_note = Some("ok".to_string());
     });
