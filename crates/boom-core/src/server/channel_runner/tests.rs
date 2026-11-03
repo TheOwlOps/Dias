@@ -3107,6 +3107,27 @@ async fn handle_message_admission_ignores_unlisted_sender_without_ticket() {
         poll_channel_ids: Vec::new(),
         sender_allowlist: Vec::new(),
     };
+    // A channel routine for the same bot, matching the stranger's
+    // message: the DM drop must not starve it — its own admission
+    // evaluates it (and also ignores it, with a routine record).
+    std::fs::write(
+        dir.path().join("crons.json"),
+        serde_json::json!({
+            "jobs": [{
+                "id": "cron_dmtest",
+                "bot_id": bot.id,
+                "prompt": "react",
+                "trigger": {"kind": "channel_message", "channel": "telegram", "keyword": "let"},
+                "enabled": true,
+                "created_at": 0,
+                "next_run_at": 0,
+                "consecutive_failures": 0,
+                "history": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
     let now = now_epoch();
 
     // Unlisted sender: NotAllowed, NO ticket, but the seen-set
@@ -3143,6 +3164,18 @@ async fn handle_message_admission_ignores_unlisted_sender_without_ticket() {
     assert_eq!(
         lines[0]["ticket_id"],
         crate::server::tickets::channel_ticket_id("telegram", "a1")
+    );
+    // The routine hook ran on the DM-ignore path and produced its
+    // OWN ignored record, stamped with the routine ticket id.
+    let routine_line = lines
+        .iter()
+        .find(|l| l["source"] == "routine_channel")
+        .expect("routine admission record on the DM-ignore path");
+    assert_eq!(routine_line["decision"], "ignored");
+    assert_eq!(routine_line["reason"], "not_on_allowlist");
+    assert_eq!(
+        routine_line["ticket_id"],
+        crate::server::tickets::routine_channel_ticket_id("cron_dmtest", "telegram", "a1")
     );
 
     // Listed sender passes admission (the turn itself then fails

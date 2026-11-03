@@ -931,6 +931,15 @@ pub(crate) async fn handle_message(
                 "channel runner: {channel}/{}: sender not admitted ({}) — dropped, no ticket",
                 msg.chat_id, v.reason
             ));
+            // Routines are a SEPARATE admission domain from this
+            // bot's DM conversation: the hook still runs, and each
+            // routine's own admission decides (for THIS bot's
+            // routines the same list produces their own ignored
+            // records with routine ticket ids; another bot's
+            // routines judge the sender against their own lists).
+            // Without this, a DM-dropped sender would silently
+            // starve every routine on the channel.
+            super::routine_triggers::on_channel_message(state, channel, &msg, false);
             return Outcome::NotAllowed;
         }
         Some((v, sender_kind))
