@@ -1696,11 +1696,24 @@ impl Broker {
         Ok(self.auto_review_snapshot())
     }
 
-    fn audit_review(&self, request_id: &str, ident: &TurnIdentity, tool: &str, class: BrokerClass, summary: &str, source: &str, decision: &str, verdict: Option<&ReviewVerdict>, model_label: &str) {
+    fn audit_review(&self, request_id: &str, ident: &TurnIdentity, tool: &str, class: BrokerClass, summary: &str, source: &str, decision: &str, verdict: Option<&ReviewVerdict>, model_label: &str, cfg: &AutoReviewConfig) {
+        // Deny citations are recorded explicitly, not just as one id
+        // among the cited rules: a vetoed allow must be auditable as
+        // vetoed (Fix 1, 2026-11-03).
+        let deny_cited: Vec<String> = verdict
+            .map(|v| {
+                v.rule_ids
+                    .iter()
+                    .filter(|id| cfg.rule_by_id(id).map(|r| r.effect == "deny").unwrap_or(false))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         let extra = json!({
             "review_verdict": verdict.map(|v| v.verdict.as_str()),
             "review_reason": verdict.map(|v| v.reason.clone()).unwrap_or_default(),
             "review_rules": verdict.map(|v| v.rule_ids.clone()).unwrap_or_default(),
+            "review_deny_rules": deny_cited,
             "review_model": model_label,
         });
         self.audit("auto_review", request_id, &ident.bot_id, &ident.session_id, tool, class, summary, source, decision, Some(extra));
@@ -1708,7 +1721,27 @@ impl Broker {
 
     fn review_annotation(verdict: &ReviewVerdict, cfg: &AutoReviewConfig) -> Value {
         let texts: Vec<String> = verdict.rule_ids.iter().filter_map(|id| cfg.rule_by_id(id).map(|r| r.text.clone())).collect();
-        json!({"status": "ok", "verdict": verdict.verdict.as_str(), "reason": verdict.reason, "rules": texts})
+        // The deny citation must be VISIBLE on the parked card, not
+        // buried as one rule text among the cited allow rules.
+        let deny_texts: Vec<String> = verdict
+            .rule_ids
+            .iter()
+            .filter_map(|id| cfg.rule_by_id(id).filter(|r| r.effect == "deny").map(|r| r.text.clone()))
+            .collect();
+        json!({"status": "ok", "verdict": verdict.verdict.as_str(), "reason": verdict.reason, "rules": texts, "deny_cited": !deny_texts.is_empty(), "deny_rules": deny_texts})
+    }
+
+    /// Fix 1 (2026-11-03): does this verdict cite ANY rule that
+    /// currently resolves to `effect == "deny"`? Such a citation
+    /// vetoes an ALLOW release at every release-validation point
+    /// (brokered evaluate AND evaluate_reviewed), on fresh verdicts
+    /// AND cache hits — the check runs against the CURRENT stored
+    /// config, which run_review loads fresh for every call.
+    fn review_has_deny_citation(verdict: &ReviewVerdict, cfg: &AutoReviewConfig) -> bool {
+        verdict
+            .rule_ids
+            .iter()
+            .any(|id| cfg.rule_by_id(id).map(|r| r.effect == "deny").unwrap_or(false))
     }
 
     fn unavailable_annotation() -> Value { json!({"status": "unavailable"}) }
@@ -1729,13 +1762,13 @@ impl Broker {
                 if at.elapsed() < Duration::from_secs(120) && v.verdict == ReviewVerdictKind::Allow {
                     let v = v.clone();
                     drop(inner);
-                    self.audit_review(request_id, ident, tool, class, summary, "auto_review_cache", "allow", Some(&v), &model_label);
+                    self.audit_review(request_id, ident, tool, class, summary, "auto_review_cache", "allow", Some(&v), &model_label, &cfg);
                     return ReviewRun::Verdict { verdict: v, cfg };
                 }
             }
         }
         let Some(reviewer) = self.env.reviewer.clone() else {
-            self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label);
+            self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label, &cfg);
             return ReviewRun::Failure { cfg };
         };
         let input = ReviewInput { bot_id: ident.bot_id.clone(), tool: tool.to_string(), class: class.as_str().to_string(), summary: summary.to_string() };
@@ -1743,24 +1776,35 @@ impl Broker {
         match outcome {
             Ok(Ok(v)) => {
                 let v = v.sanitized();
-                if v.verdict == ReviewVerdictKind::Allow {
+                // A deny-cited ALLOW is vetoed at release time; it
+                // must not be (re)cached as a releasable allow.
+                if v.verdict == ReviewVerdictKind::Allow && !Self::review_has_deny_citation(&v, &cfg) {
                     self.lock().review_cache.insert((ident.bot_id.clone(), tool.to_string(), sha.to_string()), (std::time::Instant::now(), v.clone()));
                 }
-                self.audit_review(request_id, ident, tool, class, summary, "auto_review", v.verdict.as_str(), Some(&v), &model_label);
+                self.audit_review(request_id, ident, tool, class, summary, "auto_review", v.verdict.as_str(), Some(&v), &model_label, &cfg);
                 ReviewRun::Verdict { verdict: v, cfg }
             }
             Ok(Err(_f)) => {
-                self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label);
+                self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label, &cfg);
                 ReviewRun::Failure { cfg }
             }
             Err(_) => {
-                self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label);
+                self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label, &cfg);
                 ReviewRun::Failure { cfg }
             }
         }
     }
 
     fn review_allows_release(verdict: &ReviewVerdict, cfg: &AutoReviewConfig) -> bool {
+        // Deny-citation veto (Fix 1): ANY cited deny-effect rule
+        // vetoes the release, even alongside a cited
+        // allow+auto_approve rule. This is the release-validation
+        // point for the brokered path, so it covers fresh verdicts
+        // and cache hits alike (both arrive via run_review with the
+        // current config).
+        if Self::review_has_deny_citation(verdict, cfg) {
+            return false;
+        }
         verdict.rule_ids.iter().any(|id| cfg.rule_by_id(id).map(|r| r.effect == "allow" && r.auto_approve).unwrap_or(false))
     }
 
@@ -1778,6 +1822,10 @@ impl Broker {
         match self.run_review(ident, tool, class, &summary, &sha, &request_id).await {
             ReviewRun::Disabled => Ok(()),
             ReviewRun::Verdict { verdict, cfg } => match verdict.verdict {
+                // Deny-citation veto (Fix 1): an ALLOW citing any
+                // deny-effect rule parks with the annotation (which
+                // surfaces the deny rule) instead of releasing.
+                ReviewVerdictKind::Allow if Self::review_has_deny_citation(&verdict, &cfg) => self.park(ident, tool, args, classified, "broker", request_id, cancel, Some(Self::review_annotation(&verdict, &cfg))).await,
                 ReviewVerdictKind::Allow => Ok(()),
                 ReviewVerdictKind::Deny => Err(format!("auto review denied this call: {} (tool '{tool}' was not executed)", verdict.reason)),
                 ReviewVerdictKind::Ask => self.park(ident, tool, args, classified, "broker", request_id, cancel, Some(Self::review_annotation(&verdict, &cfg))).await,

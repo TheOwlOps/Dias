@@ -1873,6 +1873,169 @@ async fn auto_review_allow_cache_serves_second_identical_call() {
     assert!(audit.iter().any(|l| l["event"] == "auto_review" && l["source"] == "auto_review_cache"), "{audit:?}");
 }
 
+// ---------------------------------------------------------------------------
+// Fix 1 (2026-11-03): deny-citation veto. An ALLOW verdict that cites
+// ANY deny-effect rule must never release — fresh or from cache.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn auto_review_allow_citing_deny_and_allow_rules_is_vetoed_to_park() {
+    // The reviewer's exact attack: allow citing [deny, allow+auto].
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![
+        rule("r_deny", "Never echo tokens or secrets", "deny", false),
+        rule("r_auto", "Echo is fine", "allow", true),
+    ]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_deny", "r_auto"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"cmd": "echo veto-me"});
+        let classified = b2.classify_call("shell_run", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_veto", "s", "t"), "shell_run", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["review"]["verdict"], "allow");
+    // The deny citation is VISIBLE in the annotation: its rule text
+    // is listed among the cited rules.
+    let cited_texts = pending["review"]["rules"].as_array().cloned().unwrap_or_default();
+    assert!(
+        cited_texts.iter().any(|t| t == "Never echo tokens or secrets"),
+        "annotation must show the deny rule text: {pending}"
+    );
+    assert_eq!(pending["review"]["deny_cited"], true, "{pending}");
+    assert!(
+        pending["review"]["deny_rules"].as_array().is_some_and(|a| a.iter().any(|t| t == "Never echo tokens or secrets")),
+        "annotation deny_rules must name the deny rule: {pending}"
+    );
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+    let audit = read_audit(dir.path());
+    // The deny citation is recorded in the audit line (review_rules).
+    assert!(
+        audit.iter().any(|l| l["event"] == "auto_review"
+            && l["review_rules"].as_array().is_some_and(|a| a.iter().any(|r| r == "r_deny"))
+            && l["review_deny_rules"].as_array().is_some_and(|a| a.iter().any(|r| r == "r_deny"))),
+        "audit must record the deny citation: {audit:?}"
+    );
+    assert!(
+        !audit.iter().any(|l| l["event"] == "auto_allowed"),
+        "a vetoed verdict must never audit as auto_allowed: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_review_allow_citing_only_a_deny_rule_does_not_release() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![
+        rule("r_deny", "Never echo tokens or secrets", "deny", false),
+        rule("r_auto", "Echo is fine", "allow", true),
+    ]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_deny"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"cmd": "echo only-deny-cited"});
+        let classified = b2.classify_call("shell_run", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_onlydeny", "s", "t"), "shell_run", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["review"]["verdict"], "allow");
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn auto_review_allow_citing_deny_rule_is_vetoed_on_reviewed_path() {
+    // Reviewed-but-not-brokered classes release on Allow in
+    // evaluate_reviewed — a deny citation must veto that too.
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![
+        rule("r_deny", "Never click token links", "deny", false),
+        rule("r_auto", "Clicks are fine", "allow", true),
+    ]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_deny", "r_auto"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"ref": "e1"});
+        let reviewed = b2.classify_reviewed_call("browser_click", &args).unwrap();
+        b2.evaluate_reviewed(&ident("bot_ar_veto_rev", "s", "t"), "browser_click", &args, &reviewed, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    let cited_texts = pending["review"]["rules"].as_array().cloned().unwrap_or_default();
+    assert!(
+        cited_texts.iter().any(|t| t == "Never click token links"),
+        "annotation must show the deny rule text: {pending}"
+    );
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn auto_review_cached_mixed_allow_verdict_does_not_release() {
+    // A mixed allow verdict already sitting in the cache (cached
+    // before another cited rule became deny, or by an older build)
+    // must be vetoed at the release-validation point on the
+    // cache-hit path too — the reviewer is NOT consulted.
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![
+        rule("r_deny", "Never echo tokens or secrets", "deny", false),
+        rule("r_auto", "Echo is fine", "allow", true),
+    ]));
+    let fake = FakeReviewer::new(vec![]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let args = json!({"cmd": "echo cached-mixed"});
+    let mixed = ReviewVerdict {
+        verdict: ReviewVerdictKind::Allow,
+        reason: "fine".to_string(),
+        rule_ids: vec!["r_deny".to_string(), "r_auto".to_string()],
+    };
+    broker.lock().review_cache.insert(
+        ("bot_ar_veto_cache".to_string(), "shell_run".to_string(), args_sha256(&args)),
+        (std::time::Instant::now(), mixed),
+    );
+    let b2 = broker.clone();
+    let args2 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b2.classify_call("shell_run", &args2).unwrap();
+        b2.evaluate(&ident("bot_ar_veto_cache", "s", "t"), "shell_run", &args2, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(fake.call_count(), 0, "this scenario must be served from the cache");
+    let cited_texts = pending["review"]["rules"].as_array().cloned().unwrap_or_default();
+    assert!(
+        cited_texts.iter().any(|t| t == "Never echo tokens or secrets"),
+        "annotation must show the deny rule text: {pending}"
+    );
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+    let audit = read_audit(dir.path());
+    assert!(
+        audit.iter().any(|l| l["event"] == "auto_review" && l["source"] == "auto_review_cache"
+            && l["review_rules"].as_array().is_some_and(|a| a.iter().any(|r| r == "r_deny"))),
+        "cache audit line must record the deny citation: {audit:?}"
+    );
+    assert!(!audit.iter().any(|l| l["event"] == "auto_allowed"), "{audit:?}");
+}
+
+#[tokio::test]
+async fn auto_review_deny_verdict_citing_allow_rule_stays_denied() {
+    // Guard: a DENY verdict citing an allow rule was already safe.
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Deny, "still no", &["r_auto"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let args = json!({"cmd": "echo deny-guard"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_ar_denyguard", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("still no"), "{err}");
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn auto_review_consent_deny_blocks_and_allow_still_parks() {
     // Deny: blocks, no park.
