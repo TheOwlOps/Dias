@@ -82,6 +82,23 @@ impl AutoReviewConfig {
     /// `Err` leaves the stored config unchanged (route = 400).
     pub fn validated(mut self) -> Result<Self, String> {
         self = self.clamped();
+        // Duplicate rule ids are rejected (Fix 3, 2026-11-03),
+        // mirroring the empty-text / invalid-effect rejections
+        // below: verdicts cite rules BY id, so a shared id would
+        // make citations (and the deny veto / cache hash) ambiguous.
+        {
+            let mut seen: Vec<&str> = Vec::new();
+            for (i, rule) in self.rules.iter().enumerate() {
+                let id = rule.id.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                if seen.contains(&id) {
+                    return Err(format!("rule {}: duplicate rule id '{id}'", i + 1));
+                }
+                seen.push(id);
+            }
+        }
         let mut used: Vec<String> = self
             .rules
             .iter()

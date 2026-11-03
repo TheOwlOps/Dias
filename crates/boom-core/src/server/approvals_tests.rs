@@ -2205,6 +2205,33 @@ fn auto_review_config_roundtrip_and_validation_preserves_other_fields() {
 }
 
 #[test]
+fn auto_review_duplicate_rule_ids_are_rejected_and_leave_config_unchanged() {
+    // Fix 3 (2026-11-03): two rules sharing one id must be rejected
+    // at save like invalid effects / empty text are — 400 at the
+    // route, stored config byte-unchanged.
+    let dir = tempfile::tempdir().unwrap();
+    let broker = broker_in(dir.path());
+    broker
+        .save_auto_review(auto_cfg(vec![rule("r_keep", "Ask before sends", "ask", false)]))
+        .unwrap();
+    let bytes_before = std::fs::read(dir.path().join("approvals.json")).unwrap();
+    let dup = AutoReviewConfig {
+        rules: vec![
+            rule("dup", "First rule with this id", "ask", false),
+            rule("dup", "Second rule with the same id", "allow", true),
+        ],
+        ..auto_cfg(vec![])
+    };
+    let err = broker.save_auto_review(dup).unwrap_err();
+    assert!(err.contains("duplicate"), "error should name the problem: {err}");
+    let bytes_after = std::fs::read(dir.path().join("approvals.json")).unwrap();
+    assert_eq!(bytes_before, bytes_after, "a rejected save must leave the file byte-unchanged");
+    let got = broker.auto_review_snapshot();
+    assert_eq!(got["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(got["rules"][0]["id"], "r_keep");
+}
+
+#[test]
 fn auto_review_parse_verdict_is_defensive() {
     use super::super::auto_review::parse_verdict;
     let v = parse_verdict("```json\n{\"verdict\":\"deny\",\"reason\":\"no\",\"rule_ids\":[\"r1\"]}\n```").unwrap();
