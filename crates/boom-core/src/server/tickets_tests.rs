@@ -503,6 +503,50 @@ fn persistence_round_trip_and_prune() {
 }
 
 #[test]
+fn corrupt_store_file_is_moved_aside_not_silently_emptied() {
+    // F6: a torn/corrupt tickets.json must not load as an empty
+    // store (the next save would then silently discard all
+    // outstanding work). The corrupt file is renamed aside and
+    // the store starts empty with the evidence preserved.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tickets.json");
+    std::fs::write(&path, b"{ this is not json").unwrap();
+    let store = TicketStore::at_path(path.clone());
+    assert!(store.is_empty());
+    assert!(!path.exists(), "corrupt file was moved aside");
+    let asides: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("tickets.json.corrupt-")
+        })
+        .collect();
+    assert_eq!(asides.len(), 1, "exactly one corrupt aside file");
+    // The store still works: the next save writes a fresh file.
+    let t = store.intake_at(chan_new("1", "chat"), 100).ticket;
+    assert!(path.exists());
+    let store2 = TicketStore::at_path(path);
+    assert!(store2.get(&t.id).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn store_file_is_written_owner_only_0600() {
+    // F6: tickets.json holds full message payloads and replies —
+    // it must be 0600 like the neighbouring secret-adjacent
+    // stores, regardless of the process umask.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tickets.json");
+    let store = TicketStore::at_path(path.clone());
+    let _ = store.intake_at(chan_new("1", "chat"), 100).ticket;
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "tickets.json must be 0600, got {mode:o}");
+}
+
+#[test]
 fn blocked_transition_api_is_supported() {
     let store = TicketStore::in_memory();
     let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;

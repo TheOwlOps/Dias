@@ -440,11 +440,35 @@ pub struct TicketStore {
 
 impl TicketStore {
     /// Open (or create lazily on first write) the store at `path`.
+    /// A corrupt file is NEVER silently loaded as empty (F6) —
+    /// that would discard all outstanding work on the next save:
+    /// it is renamed aside (`tickets.json.corrupt-<ts>`), logged
+    /// loudly, and the store starts empty with the evidence kept.
     pub fn at_path(path: PathBuf) -> Self {
-        let file = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<TicketFile>(&s).ok())
-            .unwrap_or_default();
+        let file = match std::fs::read_to_string(&path) {
+            Ok(body) => match serde_json::from_str::<TicketFile>(&body) {
+                Ok(f) => f,
+                Err(e) => {
+                    let aside = path.with_file_name(format!(
+                        "{}.corrupt-{}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "tickets.json".to_string()),
+                        now_epoch()
+                    ));
+                    eprintln!(
+                        "tickets: {} is corrupt ({e}) — moving it aside to {} and starting empty",
+                        path.display(),
+                        aside.display()
+                    );
+                    if let Err(re) = std::fs::rename(&path, &aside) {
+                        eprintln!("tickets: failed to move corrupt file aside: {re}");
+                    }
+                    TicketFile::default()
+                }
+            },
+            Err(_) => TicketFile::default(),
+        };
         Self {
             path: Some(path),
             inner: Mutex::new(file),
@@ -466,15 +490,27 @@ impl TicketStore {
 
     fn save_locked(&self, file: &TicketFile) {
         let Some(path) = &self.path else { return };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let Ok(body) = serde_json::to_string_pretty(file) else {
+        // F6: the file holds full inbound payloads + reply texts,
+        // so it is written owner-only (0600) via the same atomic
+        // helper the other BOOM_HOME secret-adjacent stores use,
+        // and save errors are LOGGED, never swallowed — a silently
+        // failed save would lose the work ledger of record.
+        let body = match serde_json::to_string_pretty(file) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("tickets: failed to serialize {}: {e}", path.display());
+                return;
+            }
+        };
+        let (Some(dir), Some(name)) = (
+            path.parent(),
+            path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        ) else {
+            eprintln!("tickets: cannot derive store path {}", path.display());
             return;
         };
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, body).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
+        if let Err(e) = super::state::atomic_write_secret(dir, &name, &body) {
+            eprintln!("tickets: failed to save {}: {e}", path.display());
         }
     }
 
