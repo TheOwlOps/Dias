@@ -935,13 +935,7 @@ pub(crate) async fn handle_message(
                     would_id.clone(),
                 ));
             }
-            if !msg.id.trim().is_empty() {
-                if let Some(existing) = state.tickets.get(&would_id) {
-                    if existing.state == TicketState::Pending {
-                        drop_fresh_ticket(state, &would_id, "dropped_not_allowed");
-                    }
-                }
-            }
+            close_pre_intaked_ticket(state, channel, &binding.bot_id, &msg, &would_id);
             state.api_log(format!(
                 "channel runner: {channel}/{}: sender not admitted ({}) — dropped, no ticket",
                 msg.chat_id, v.reason
@@ -1036,6 +1030,58 @@ pub(crate) async fn handle_message(
     // fired when the message was first intaked).
     super::routine_triggers::on_channel_message(state, channel, &msg, false);
     dispatch_claimed(state, &ticket_id, channel, binding, msg, false).await
+}
+
+/// IDEA 2: close a webhook-route pre-intaked ticket for a message
+/// admission just ignored, so the pump never dispatches it (DESIGN
+/// §5). With a real message id the ticket id is deterministic
+/// ([`super::tickets::channel_ticket_id`]) and the close is a direct
+/// lookup. An id-less message was intaked under a per-arrival nonce
+/// key ([`super::tickets::NewTicket::channel`], IDEA 1 F7), so no
+/// id lookup can find it — the close falls back to the stored
+/// payload: the one Pending channel ticket for this bot+channel
+/// whose stored message is itself id-less and matches this
+/// arrival's chat/sender/text/ts (the route intaked the very same
+/// message values the runner now sees). One ignored event closes
+/// at most one ticket. (IDEA 2 review F4.)
+fn close_pre_intaked_ticket(
+    state: &AppState,
+    channel: &str,
+    bot_id: &str,
+    msg: &InboundMessage,
+    would_id: &str,
+) {
+    if let Some(existing) = state.tickets.get(would_id) {
+        if existing.state == TicketState::Pending {
+            drop_fresh_ticket(state, would_id, "dropped_not_allowed");
+        }
+        return;
+    }
+    if !msg.id.trim().is_empty() {
+        return;
+    }
+    let pending = state.tickets.list(&super::tickets::TicketFilter {
+        state: Some(TicketState::Pending),
+        kind: Some(super::tickets::TicketKind::ChannelMessage),
+        bot_id: Some(bot_id.to_string()),
+    });
+    for t in pending {
+        if t.channel.as_deref() != Some(channel) {
+            continue;
+        }
+        let Some(stored) = &t.msg else {
+            continue;
+        };
+        if stored.id.trim().is_empty()
+            && stored.chat_id == msg.chat_id
+            && stored.sender == msg.sender
+            && stored.text == msg.text
+            && stored.ts == msg.ts
+        {
+            drop_fresh_ticket(state, &t.id, "dropped_not_allowed");
+            return;
+        }
+    }
 }
 
 /// Close a just-intaked ticket the gate dropped (self-echo /

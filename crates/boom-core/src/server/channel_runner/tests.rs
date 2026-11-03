@@ -39,6 +39,7 @@ fn msg(id: &str, chat_id: &str, sender: Option<&str>, text: &str) -> InboundMess
         language_code: None,
         image_file_id: None,
         images: Vec::new(),
+        sender_is_bot: false,
     }
 }
 
@@ -3290,6 +3291,93 @@ async fn handle_message_admission_redelivery_does_not_reaudit() {
     assert_eq!(count("channel_message", &dm_d2), 1, "a distinct ignored DM audits its own line");
     assert_eq!(count("routine_channel", &rt_d2), 1);
     assert_eq!(lines.len(), 4, "no other admission lines expected: {lines:?}");
+
+    match prev {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+}
+
+// IDEA 2 review F4: the DM-ignore path must close a webhook-route
+// PRE-INTAKED ticket as done/dropped_not_allowed so the pump never
+// dispatches an ignored sender's message — both for a real message
+// id (deterministic ticket id) and for an id-less message (ticket
+// keyed with a per-arrival nonce at intake, found via its stored
+// payload).
+#[tokio::test]
+async fn handle_message_admission_closes_pre_intaked_tickets() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", dir.path());
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage
+        .create_bot(NewBot {
+            name: "Close Bot".to_string(),
+            description: String::new(),
+            system_prompt: "You are Close Bot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: vec![],
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .unwrap();
+    let patch: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({
+            "sender_allowlist": [{"channel": "messenger", "sender_id": "@amy"}]
+        }))
+        .unwrap();
+    let bot = storage.update_bot(&bot.id, &patch).unwrap();
+    let state = make_state(Arc::new(registry), storage.clone(), Arc::new(NoHarness));
+    let b = AutoReplyBinding {
+        bot_id: bot.id.clone(),
+        own_sender: Some("the_page".to_string()),
+        poll_channel_ids: Vec::new(),
+        sender_allowlist: Vec::new(),
+    };
+    let now = now_epoch();
+    use crate::server::tickets::{NewTicket, TicketState};
+
+    // Case 1: real message id — the route-layer intake (IDEA 1 §5)
+    // already created the pending ticket under the deterministic id.
+    let m1 = msg("m1", "chat9", Some("@mallory"), "hello there");
+    let intake = state.tickets.intake(NewTicket::channel(&bot.id, "messenger", &m1));
+    assert!(intake.created);
+    assert_eq!(intake.ticket.state, TicketState::Pending);
+    assert_eq!(
+        handle_message(&state, "messenger", &b, m1, now).await,
+        Outcome::NotAllowed
+    );
+    let t = state.tickets.get(&intake.ticket.id).unwrap();
+    assert_eq!(t.state, TicketState::Done, "pre-intaked ticket must be closed");
+    assert_eq!(t.outcome_note.as_deref(), Some("dropped_not_allowed"));
+
+    // Case 2: id-less message — intake keyed it with a nonce, so
+    // the deterministic lookup cannot find it; the close must fall
+    // back to the stored payload.
+    let m2 = msg("", "chat9", Some("@mallory"), "id-less hello");
+    let intake2 = state.tickets.intake(NewTicket::channel(&bot.id, "messenger", &m2));
+    assert!(intake2.created);
+    assert_ne!(
+        intake2.ticket.id,
+        crate::server::tickets::channel_ticket_id("messenger", ""),
+        "id-less intake must be nonce-keyed (IDEA 1 F7)"
+    );
+    assert_eq!(
+        handle_message(&state, "messenger", &b, m2, now).await,
+        Outcome::NotAllowed
+    );
+    let t2 = state.tickets.get(&intake2.ticket.id).unwrap();
+    assert_eq!(t2.state, TicketState::Done, "id-less pre-intaked ticket must be closed too");
+    assert_eq!(t2.outcome_note.as_deref(), Some("dropped_not_allowed"));
 
     match prev {
         Some(v) => std::env::set_var("BOOM_HOME", v),
