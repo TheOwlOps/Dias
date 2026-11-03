@@ -1231,11 +1231,55 @@ pub(crate) async fn deliver_ticket_reply(
     let Some(reply) = ticket.delivery.reply_text.clone() else {
         return Outcome::SendFailed;
     };
+    // Attention economy (IDEA 3, DESIGN §3.2): THE policy gate —
+    // the only place it exists. The ticket's persisted reply is
+    // classified `Result` and the effective ceiling applied
+    // BEFORE the `attempted` stamp, so every background delivery
+    // through this seam (channel replies, routine `deliver_to`,
+    // pump send-retries — which re-gate and therefore resend the
+    // same gated text) is at most one platform message while the
+    // policy is enabled. With the policy disabled `decide`
+    // returns the reply unchanged and the send below is
+    // byte-identical to before. The decision is stamped on the
+    // ticket in the same update that stamps `attempted`.
+    let (config, config_bad) =
+        super::attention::config_from_raw(state.storage.attention_config_raw().as_deref());
+    if config_bad {
+        state.api_log(
+            "attention: stored settings.attention_economy is unusable — defaults applied"
+                .to_string(),
+        );
+    }
+    let capability_max = resolve_capabilities(state, channel).and_then(|c| c.max_text_len);
+    let (text, mut stamp) = match super::attention::decide(&super::attention::AttentionInput {
+        kind: super::attention::DeliveryKind::Result,
+        channel,
+        ticket_id,
+        session_id: &ticket.session_id,
+        text: &reply,
+        capability_max,
+        config: &config,
+    }) {
+        super::attention::AttentionDecision::Send { text, stamp } => (text, stamp),
+        // `decide` returns Send for `Result` by construction; the
+        // other variants exist for kinds this seam never passes.
+        // Fail open to the untruncated reply rather than dropping
+        // a delivery the ticket owns.
+        _ => (reply.clone(), super::attention::AttentionStamp {
+            ceiling: None,
+            original_chars: reply.chars().count(),
+            sent_chars: reply.chars().count(),
+            truncated: false,
+            at: 0,
+        }),
+    };
+    stamp.at = now_epoch();
     let _ = state.tickets.update(ticket_id, |t| {
         t.delivery.status = DeliveryStatus::Attempted;
         t.delivery.attempts += 1;
+        t.attention = Some(stamp.clone());
     });
-    match send_reply(state, channel, chat_id, &reply).await {
+    match send_reply(state, channel, chat_id, &text).await {
         Ok(sent_id) => {
             // Claim our own reply's platform id: when it comes back
             // through a poll (Discord), the seen gate drops it before
