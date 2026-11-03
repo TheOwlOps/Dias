@@ -38,7 +38,19 @@ pub struct Handoff {
 fn handoff_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?m)\[HANDOFF:@([A-Za-z0-9_\-]+)\]\s*(.+)").expect("handoff regex")
+        // The target payload is EVERYTHING between `@` and the closing
+        // `]` — roster names carry diacritics ("Bình"), spaces
+        // ("Điều Phối") and other non-ASCII characters, so an
+        // ASCII-only character class silently dropped every handoff
+        // to such a bot (battery (a)/(h): the chief's delegation to
+        // @Bình never matched, never ran, and the raw marker leaked
+        // into the persisted chief message). Resolution against the
+        // roster happens later in
+        // [`resolve_handoff_target_for_actor`] — the same
+        // duplicate-aware, occurrence-consistent resolution mentions
+        // use — so parsing only needs to capture the payload
+        // faithfully, not to pre-validate its alphabet.
+        Regex::new(r"(?m)\[HANDOFF:@([^\]]+)\]\s*(.+)").expect("handoff regex")
     })
 }
 
@@ -211,7 +223,7 @@ pub fn chief_system_prompt(
             SINGLE OWNER PRINCIPLE: each individual subtask goes to exactly ONE specialist — never give the SAME \
             subtask to two bots (duplicates create noisy, conflicting work). This limits duplication, not coverage.\n\
          3. Keep any direct reply brief; the specialists' results will be synthesized after.\n\
-         4. Never invent a @name that is not on the roster. Never hand off to yourself.\n\
+         4. Never invent a @name that is not on the roster. Never hand off to yourself. Copy the teammate's name EXACTLY as it appears on the roster inside the marker — including diacritics and spaces (e.g. [HANDOFF:@Bình], [HANDOFF:@Điều Phối]) — a shortened or ASCII-folded name will not resolve.\n\
          5. When replying to the user directly, do NOT include the handoff directives in the visible answer — put them at the very end of your message after your reply, each on its own line.\n\n{GROUP_CHAT_STYLE}"
     )
 }
@@ -233,6 +245,7 @@ pub fn specialist_group_prompt(
          \n\
          To hand off, put on its own line at the very end of your message:\n\
          [HANDOFF:@bot_name] <clear task description>\n\
+         Copy the teammate's name EXACTLY as on the roster — diacritics and spaces included (e.g. @Bình, @Điều Phối); a folded/shortened name will not resolve.\n\
          Never hand off to yourself. If you hand off, still give a one-line summary of what you did first.\n\
          \n\
          SINGLE OWNER PRINCIPLE (xAI): ask for a single owner at each stage. \
@@ -398,14 +411,29 @@ fn json_span_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
-/// Strip handoff directive lines from a reply before showing it to the user,
-/// so the routing syntax never leaks into the visible chat.
+/// Strip handoff directives from a reply before showing it to the user,
+/// so the routing syntax never leaks into the visible chat. This is
+/// roster-independent on purpose: a marker whose target cannot be
+/// resolved is stripped exactly like a resolved one (it must NEVER
+/// reach the persisted, user-visible message — callers log the
+/// unresolved target server-side instead). A directive that shares a
+/// line with prose keeps the prose before the marker; the directive
+/// and its task (the remainder of the line) are removed.
 pub fn strip_handoff_lines(text: &str) -> String {
     let re = handoff_re();
-    let stripped: Vec<&str> = text
-        .lines()
-        .filter(|line| !re.is_match(line.trim()))
-        .collect();
+    let mut stripped: Vec<String> = Vec::new();
+    for line in text.lines() {
+        match re.captures(line) {
+            Some(cap) => {
+                let whole = cap.get(0).expect("handoff match");
+                let prose = line[..whole.start()].trim_end();
+                if !prose.is_empty() {
+                    stripped.push(prose.to_string());
+                }
+            }
+            None => stripped.push(line.to_string()),
+        }
+    }
     let joined = stripped.join("\n");
     // Collapse 3+ blank lines left behind by stripped directives.
     let mut out = String::with_capacity(joined.len());
@@ -505,6 +533,87 @@ mod tests {
         // Name with hyphen/underscore is fine.
         let h = parse_handoffs("[HANDOFF:@my-bot_2] do it");
         assert_eq!(h[0].target_name, "my-bot_2");
+    }
+
+    #[test]
+    fn parses_handoff_to_diacritic_name() {
+        // Battery (a)/(h) root cause: "@Bình" must parse AND resolve.
+        let h = parse_handoffs("Phần này nhờ bạn nhé.\n[HANDOFF:@Bình] Viết hàm kiểm tra số nguyên tố");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].target_name, "Bình");
+        assert_eq!(h[0].task, "Viết hàm kiểm tra số nguyên tố");
+        let roster = vec![
+            ("b1".to_string(), "An".to_string()),
+            ("b2".to_string(), "Bình".to_string()),
+        ];
+        assert_eq!(
+            resolve_handoff_target(&h[0].target_name, &roster),
+            Some("b2".to_string())
+        );
+        // And the marker must not survive into the visible reply.
+        let out = strip_handoff_lines(
+            "Phần này nhờ @Bình nhé.\n[HANDOFF:@Bình] Viết hàm kiểm tra số nguyên tố",
+        );
+        assert_eq!(out, "Phần này nhờ @Bình nhé.");
+        assert!(!out.contains("HANDOFF"));
+    }
+
+    #[test]
+    fn parses_handoff_to_spaced_name() {
+        let h = parse_handoffs("[HANDOFF:@Điều Phối] tổng hợp lại giúp anh");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].target_name, "Điều Phối");
+        let roster = vec![
+            ("b1".to_string(), "Điều Phối".to_string()),
+            ("b2".to_string(), "An".to_string()),
+        ];
+        assert_eq!(
+            resolve_handoff_target(&h[0].target_name, &roster),
+            Some("b1".to_string())
+        );
+        assert_eq!(
+            strip_handoff_lines("[HANDOFF:@Điều Phối] tổng hợp lại giúp anh"),
+            ""
+        );
+    }
+
+    #[test]
+    fn handoff_to_duplicate_name_resolves_like_mentions() {
+        // Same duplicate-aware rule as mentions / resolve_for_actor:
+        // a specialist handing "@Coder" off does not loop to itself
+        // when a second Coder exists.
+        let roster = duplicate_roster();
+        let h = parse_handoffs("[HANDOFF:@Coder] review this");
+        assert_eq!(h.len(), 1);
+        assert_eq!(
+            resolve_handoff_target_for_actor(&h[0].target_name, &roster, Some("b1")),
+            Some("b2".to_string())
+        );
+    }
+
+    #[test]
+    fn unresolvable_handoff_is_stripped_and_resolves_to_none() {
+        // A marker for a bot that does not exist must never leak into
+        // the persisted message; resolution returns None so no turn
+        // executes for it.
+        let roster = vec![("b1".to_string(), "Coder".to_string())];
+        let h = parse_handoffs("Để mình nhờ người khác.\n[HANDOFF:@Ghost] do the thing");
+        assert_eq!(h.len(), 1);
+        assert_eq!(resolve_handoff_target(&h[0].target_name, &roster), None);
+        let out = strip_handoff_lines("Để mình nhờ người khác.\n[HANDOFF:@Ghost] do the thing");
+        assert_eq!(out, "Để mình nhờ người khác.");
+        assert!(!out.contains("HANDOFF"));
+    }
+
+    #[test]
+    fn parses_handoff_marker_mid_sentence_and_keeps_prose() {
+        let h = parse_handoffs("Nhờ bạn xem giúp nhé [HANDOFF:@Bình] sửa hàm này cho anh");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].target_name, "Bình");
+        assert_eq!(h[0].task, "sửa hàm này cho anh");
+        // Stripping removes the directive but keeps the prose before it.
+        let out = strip_handoff_lines("Nhờ bạn xem giúp nhé [HANDOFF:@Bình] sửa hàm này cho anh");
+        assert_eq!(out, "Nhờ bạn xem giúp nhé");
     }
 
     #[test]

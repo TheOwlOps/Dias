@@ -512,6 +512,22 @@ fn group_task_intent(text: &str) -> bool {
     crate::wiring::has_action_request(&text.to_lowercase())
 }
 
+/// A handoff marker whose target is not on the roster is stripped
+/// from the persisted reply (see `strip_handoff_lines`) and never
+/// executed — but the drop must not be silent: log it server-side
+/// with the roster it failed against, so a misspelled/folded name is
+/// diagnosable from the server log instead of vanishing.
+fn log_unresolved_handoff(target: &str, roster: &[(String, String)]) {
+    eprintln!(
+        "[boom-core] group handoff unresolved: '@{target}' is not on the group roster ({}) — directive stripped, not executed",
+        roster
+            .iter()
+            .map(|(_, n)| format!("@{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
 /// How many persisted group messages the per-turn history block
 /// carries — the same 20-message window the 1:1 route uses
 /// (`build_history_block(&history, 20)` in routes::bots).
@@ -1577,11 +1593,15 @@ async fn dispatch_group_message_inner(
             .map(|b| (b.id.clone(), b.name.clone()))
             .collect();
         for h in handoffs {
-            if let Some(target_id) = resolve_handoff_target_for_actor(
+            let Some(target_id) = resolve_handoff_target_for_actor(
                 &h.target_name,
                 &roster_pairs,
                 Some(&bot.id),
-            ) {
+            ) else {
+                log_unresolved_handoff(&h.target_name, &roster_pairs);
+                continue;
+            };
+            {
                 if target_id == bot.id {
                     continue; // never hand off to yourself
                 }
@@ -1711,11 +1731,15 @@ async fn mentioned_flow(
             .map(|b| (b.id.clone(), b.name.clone()))
             .collect();
         for h in handoffs {
-            if let Some(handoff_id) = crate::groups::resolve_handoff_target_for_actor(
+            let Some(handoff_id) = crate::groups::resolve_handoff_target_for_actor(
                 &h.target_name,
                 &roster_pairs,
                 Some(&bot.id),
-            ) {
+            ) else {
+                log_unresolved_handoff(&h.target_name, &roster_pairs);
+                continue;
+            };
+            {
                 if handoff_id == bot.id || mentioned_ids.contains(&handoff_id) {
                     continue; // never hand off to yourself or an already-replying bot
                 }
@@ -1824,7 +1848,11 @@ async fn chief_triage_flow(
         let Some(target_id) =
             resolve_handoff_target_for_actor(&h.target_name, &roster_pairs, Some(&chief.id))
         else {
-            continue; // unknown @name — ignore rather than fail the turn
+            // Unknown @name — ignore rather than fail the turn, but
+            // log it: the marker is stripped from the visible reply,
+            // so without this line the delegation vanishes silently.
+            log_unresolved_handoff(&h.target_name, &roster_pairs);
+            continue;
         };
         if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
             continue;
@@ -1883,6 +1911,7 @@ async fn chief_triage_flow(
         let Some(target_id) =
             resolve_handoff_target_for_actor(&h.target_name, &roster_pairs, Some(from_id))
         else {
+            log_unresolved_handoff(&h.target_name, &roster_pairs);
             continue;
         };
         if target_id == chief.id || !seen_targets.insert(target_id.clone()) {
