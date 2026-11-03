@@ -169,6 +169,15 @@ fn parse_poll_impl(
                 .or_else(|| a.get("username").and_then(Value::as_str))
                 .map(|s| format!("@{s}"))
         });
+        // Discord flags bot authors on the same `author` object
+        // (IDEA 2 review F3): wire it through for admission's
+        // sender_kind. (This poll already excludes the account's
+        // OWN author id above; other bots pass through.)
+        let sender_is_bot = m
+            .get("author")
+            .and_then(|a| a.get("bot"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let ts = m
             .get("timestamp")
             .and_then(Value::as_str)
@@ -182,6 +191,7 @@ fn parse_poll_impl(
             language_code: None,
             image_file_id,
             images: Vec::new(),
+            sender_is_bot,
         });
     }
     // Discord returns newest-first; normalize to oldest-first so `after`
@@ -780,6 +790,24 @@ mod tests {
     }
 
     #[test]
+    fn parse_poll_wires_author_bot_flag() {
+        // IDEA 2 review F3: `author.bot` is in hand at parse time
+        // and must reach the InboundMessage for admission.
+        let body: Value = serde_json::from_str(
+            r#"[
+                {"id":"9","channel_id":"7","author":{"username":"webhookbot","bot":true},"content":"automated","timestamp":"2026-10-17T07:00:09+00:00"},
+                {"id":"8","channel_id":"7","author":{"username":"u"},"content":"human","timestamp":"2026-10-17T07:00:08+00:00"}
+            ]"#,
+        )
+        .unwrap();
+        let msgs = parse_poll(&body).expect("must parse");
+        assert_eq!(msgs.len(), 2);
+        // Oldest-first: the human message (id 8) comes first.
+        assert!(!msgs[0].sender_is_bot, "no bot flag stays false");
+        assert!(msgs[1].sender_is_bot, "author.bot=true must be wired: {msgs:?}");
+    }
+
+    #[test]
     fn parse_poll_error_body() {
         let body: Value =
             serde_json::from_str(r#"{"message":"Missing Access","code":50001}"#).unwrap();
@@ -996,6 +1024,7 @@ mod tests {
             language_code: None,
             image_file_id: Some(format!("{base}/cdn/pic.jpg")),
             images: Vec::new(),
+            sender_is_bot: false,
         }];
         resolve_images(&mut msgs).await;
         assert_eq!(msgs[0].images.len(), 1);

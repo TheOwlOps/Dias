@@ -171,6 +171,16 @@ pub fn parse_updates(body: &Value, chat_filter: Option<&str>) -> Result<Vec<Inbo
             .and_then(|f| f.get("language_code"))
             .and_then(Value::as_str)
             .map(|s| s.to_string());
+        // Telegram flags bot authors in the same `from` object
+        // (IDEA 2 review F3): wire it through so admission can
+        // classify a third-party bot sender as bot-kind instead of
+        // human. (The account's OWN posts also carry is_bot=true;
+        // those are self-echo, which the runner checks first.)
+        let sender_is_bot = msg
+            .get("from")
+            .and_then(|f| f.get("is_bot"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let ts = msg
             .get("date")
             .and_then(Value::as_i64)
@@ -184,6 +194,7 @@ pub fn parse_updates(body: &Value, chat_filter: Option<&str>) -> Result<Vec<Inbo
             language_code,
             image_file_id,
             images: Vec::new(),
+            sender_is_bot,
         });
     }
     Ok(out)
@@ -703,6 +714,24 @@ mod tests {
         let filtered = parse_updates(&body, Some("-1001")).expect("must parse");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, "11");
+    }
+
+    #[test]
+    fn parse_updates_wires_from_is_bot() {
+        // IDEA 2 review F3: `from.is_bot` is in hand at parse time
+        // and must reach the InboundMessage so admission can
+        // classify third-party bot senders as bot-kind.
+        let body: Value = serde_json::from_str(
+            r#"{"ok":true,"result":[
+                {"update_id":20,"message":{"message_id":1,"from":{"id":6,"first_name":"Helper","username":"helper_bot","is_bot":true},"chat":{"id":99,"type":"group"},"date":1760680100,"text":"automated hello"}},
+                {"update_id":21,"message":{"message_id":2,"from":{"id":5,"first_name":"An","username":"an_dev","is_bot":false},"chat":{"id":99,"type":"group"},"date":1760680101,"text":"human hello"}}
+            ]}"#,
+        )
+        .unwrap();
+        let msgs = parse_updates(&body, None).expect("must parse");
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[0].sender_is_bot, "is_bot=true must be wired: {msgs:?}");
+        assert!(!msgs[1].sender_is_bot, "is_bot=false stays false");
     }
 
     #[test]

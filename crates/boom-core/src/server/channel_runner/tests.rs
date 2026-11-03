@@ -3385,3 +3385,96 @@ async fn handle_message_admission_closes_pre_intaked_tickets() {
     }
 }
 
+// IDEA 2 review F3: an adapter-flagged bot sender (Telegram
+// `from.is_bot` / Discord `author.bot`, carried on
+// `InboundMessage.sender_is_bot`) classifies as bot-kind even when
+// it is NOT the account itself — and a bot sender is never admitted
+// via an allowlist, even its own entry on the list. No opt-in is
+// set on the routine, so both the DM and the routine ignore it
+// with reason `bot_sender`.
+#[tokio::test]
+async fn handle_message_admission_bot_flagged_sender_never_allowlisted() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var("BOOM_HOME").ok();
+    std::env::set_var("BOOM_HOME", dir.path());
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage
+        .create_bot(NewBot {
+            name: "Ceiling Bot".to_string(),
+            description: String::new(),
+            system_prompt: "You are Ceiling Bot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: vec![],
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .unwrap();
+    // The other bot IS on the allowlist — the ceiling must still win.
+    let patch: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({
+            "sender_allowlist": [{"channel": "telegram", "sender_id": "@helper_bot"}]
+        }))
+        .unwrap();
+    let bot = storage.update_bot(&bot.id, &patch).unwrap();
+    let state = make_state(Arc::new(registry), storage.clone(), Arc::new(NoHarness));
+    let b = AutoReplyBinding {
+        bot_id: bot.id.clone(),
+        own_sender: Some("boomi_bot".to_string()),
+        poll_channel_ids: Vec::new(),
+        sender_allowlist: Vec::new(),
+    };
+    std::fs::write(
+        dir.path().join("crons.json"),
+        serde_json::json!({
+            "jobs": [{
+                "id": "cron_ceiling",
+                "bot_id": bot.id,
+                "prompt": "react",
+                "trigger": {"kind": "channel_message", "channel": "telegram", "keyword": "let"},
+                "enabled": true,
+                "created_at": 0,
+                "next_run_at": 0,
+                "consecutive_failures": 0,
+                "history": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let now = now_epoch();
+
+    let mut botmsg = msg("b1", "chat", Some("@helper_bot"), "let me in");
+    botmsg.sender_is_bot = true;
+    assert_eq!(
+        handle_message(&state, "telegram", &b, botmsg, now).await,
+        Outcome::NotAllowed,
+        "a bot-flagged sender must be ignored even when allowlisted"
+    );
+    assert_eq!(state.tickets.len(), 0);
+
+    let raw = std::fs::read_to_string(dir.path().join("admission-decisions.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "DM + routine records expected: {lines:?}");
+    for l in &lines {
+        assert_eq!(l["decision"], "ignored");
+        assert_eq!(l["reason"], "bot_sender", "line: {l}");
+        assert_eq!(l["sender_kind"], "bot", "line: {l}");
+    }
+
+    match prev {
+        Some(v) => std::env::set_var("BOOM_HOME", v),
+        None => std::env::remove_var("BOOM_HOME"),
+    }
+}

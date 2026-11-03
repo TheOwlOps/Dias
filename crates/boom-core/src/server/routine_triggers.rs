@@ -253,7 +253,13 @@ pub fn on_channel_message(
                 } else {
                     &[]
                 };
-            let sender_kind = if bot_originated {
+            // IDEA 2 review F3: `bot_originated` (self-echo) OR an
+            // adapter-flagged bot author (Telegram `from.is_bot`,
+            // Discord `author.bot` on the message) both classify as
+            // Bot — the ceiling then applies to third-party bots
+            // too, with the `allow_bot_messages` opt-in as the only
+            // way through, exactly as for self-echo.
+            let sender_kind = if bot_originated || msg.sender_is_bot {
                 SenderKind::Bot
             } else if msg.sender.is_some() {
                 SenderKind::Human

@@ -753,6 +753,7 @@ async fn messenger_poll_drains_webhook_queue() {
             language_code: None,
             image_file_id: None,
             images: Vec::new(),
+            sender_is_bot: false,
         }],
     );
     let msgs = reg.poll_updates("messenger", None, None).await.expect("poll");
@@ -1352,6 +1353,7 @@ async fn feishu_poll_drains_webhook_queue() {
             language_code: None,
             image_file_id: None,
             images: Vec::new(),
+            sender_is_bot: false,
         }],
     );
     let msgs = reg.poll_updates("feishu", None, None).await.expect("poll");

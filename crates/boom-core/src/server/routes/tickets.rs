@@ -204,6 +204,7 @@ mod tests {
             language_code: None,
             image_file_id: None,
             images: Vec::new(),
+            sender_is_bot: false,
         };
         state
             .tickets

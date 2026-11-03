@@ -720,6 +720,7 @@ async fn broker_audit_carries_ticket_id_for_ticket_turns_only() {
         language_code: None,
         image_file_id: None,
         images: Vec::new(),
+        sender_is_bot: false,
     };
     let mut new = crate::server::tickets::NewTicket::channel("bot_audit", "telegram", &msg);
     new.session_id = "sess_audit_trace_unique".to_string();
@@ -780,6 +781,7 @@ async fn broker_park_blocks_ticket_and_decision_unblocks() {
         language_code: None,
         image_file_id: None,
         images: Vec::new(),
+        sender_is_bot: false,
     };
     let mut new = crate::server::tickets::NewTicket::channel("bot_block", "telegram", &msg);
     new.session_id = "sess_block_wire_unique".to_string();

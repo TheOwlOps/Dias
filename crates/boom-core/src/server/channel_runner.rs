@@ -890,7 +890,13 @@ pub(crate) async fn handle_message(
             .get_bot(&binding.bot_id)
             .map(|b| b.sender_allowlist)
             .unwrap_or_default();
-        let sender_kind = if msg.sender.is_some() {
+        // IDEA 2 review F3: an adapter-flagged bot author (Telegram
+        // `from.is_bot`, Discord `author.bot`) classifies as Bot —
+        // the evaluator then never admits it via an allowlist.
+        // Self-echo was already excluded above (the gate owns it).
+        let sender_kind = if msg.sender_is_bot {
+            SenderKind::Bot
+        } else if msg.sender.is_some() {
             SenderKind::Human
         } else {
             SenderKind::Unknown

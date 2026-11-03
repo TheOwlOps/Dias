@@ -2002,6 +2002,11 @@ impl ChannelMessage {
             language_code: None,
             image_file_id: None,
             images,
+            // The channel-morphism model carries no author-is-bot
+            // signal today (IDEA 2 review F3) — adapters that parse
+            // one natively (Telegram/Discord) set it at their own
+            // edge instead.
+            sender_is_bot: false,
         }
     }
 }
@@ -2323,6 +2328,7 @@ mod tests {
                 MessageImage { mime: "image/png".to_string(), data_base64: "AAA=".to_string() },
                 MessageImage { mime: "image/jpeg".to_string(), data_base64: "BBB=".to_string() },
             ],
+            sender_is_bot: false,
         }
     }
 

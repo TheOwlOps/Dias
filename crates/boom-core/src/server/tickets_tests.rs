@@ -15,6 +15,7 @@ fn msg(id: &str, chat_id: &str) -> InboundMessage {
         language_code: None,
         image_file_id: None,
         images: Vec::new(),
+        sender_is_bot: false,
     }
 }
 
