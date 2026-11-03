@@ -24,3 +24,4 @@ pub mod usage;
 pub mod proxy;
 pub mod speech;
 pub mod tools;
+pub mod tickets;

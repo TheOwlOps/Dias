@@ -635,6 +635,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         )
         // combos (9Router-style model fallback chains)
         .route("/api/combos", get(combos::list_combos).put(combos::replace_combos))
+        // durable tickets (IDEA 1): accepted channel/routine work,
+        // incl. the needs-human surface actions
+        .route("/api/tickets", get(routes::tickets::list_tickets))
+        .route("/api/tickets/{id}", get(routes::tickets::get_ticket))
+        .route("/api/tickets/{id}/requeue", post(routes::tickets::requeue_ticket))
+        .route("/api/tickets/{id}/discard", post(routes::tickets::discard_ticket))
         // approval gate (Ask-first / Allow rules for consequential tools)
         .route("/api/approvals", get(routes::approvals::list_approvals))
         .route("/api/approvals/decide", post(routes::approvals::decide_approval))
