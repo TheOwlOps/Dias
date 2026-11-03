@@ -1404,7 +1404,20 @@
     "autoReviewSave": "保存",
     "autoReviewSaved": "已保存 ✓",
     "autoReviewSaveFailed": "无法保存自动审查设置。",
-    "autoReviewNote": "当调用被审查时，规则的措辞由审查模型解释——显示的效果是您所选的效果；匹配并非编译完成。"
+    "autoReviewNote": "当调用被审查时，规则的措辞由审查模型解释——显示的效果是您所选的效果；匹配并非编译完成。",
+    "needsHumanTitle": "需要你处理",
+    "needsHumanHint": "此工作无法自动完成。重新排队重试，或将其丢弃。",
+    "needsHumanNotification": "有一项工作需要你关注",
+    "ticketKindChannelMessage": "频道消息",
+    "ticketKindRoutineSchedule": "定时例程",
+    "ticketKindRoutineChannel": "例程（频道触发）",
+    "ticketKindRoutineWebhook": "例程（Webhook）",
+    "ticketReason": "原因：{reason}",
+    "ticketChannel": "频道：{channel}",
+    "ticketAge": "自 {date}",
+    "ticketRequeue": "重新排队",
+    "ticketDiscard": "丢弃",
+    "ticketActionFailed": "无法更新该工作项。列表已刷新。"
   },
   "browserView": {
     "title": "机器人浏览器",

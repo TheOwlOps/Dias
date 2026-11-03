@@ -1404,7 +1404,20 @@
     "autoReviewSave": "Guardar",
     "autoReviewSaved": "Guardado ✓",
     "autoReviewSaveFailed": "No se pudo guardar la configuración.",
-    "autoReviewNote": "El modelo revisor interpreta la redacción de las reglas cuando se revisa una llamada: el efecto mostrado es el que usted eligió; la coincidencia no se compila."
+    "autoReviewNote": "El modelo revisor interpreta la redacción de las reglas cuando se revisa una llamada: el efecto mostrado es el que usted eligió; la coincidencia no se compila.",
+    "needsHumanTitle": "Necesita tu atención",
+    "needsHumanHint": "Este trabajo no pudo completarse automáticamente. Vuelve a ponerlo en cola o descártalo.",
+    "needsHumanNotification": "Un elemento de trabajo necesita tu atención",
+    "ticketKindChannelMessage": "Mensaje de canal",
+    "ticketKindRoutineSchedule": "Rutina programada",
+    "ticketKindRoutineChannel": "Rutina (activador de canal)",
+    "ticketKindRoutineWebhook": "Rutina (webhook)",
+    "ticketReason": "Motivo: {reason}",
+    "ticketChannel": "Canal: {channel}",
+    "ticketAge": "desde el {date}",
+    "ticketRequeue": "Volver a poner en cola",
+    "ticketDiscard": "Descartar",
+    "ticketActionFailed": "No se pudo actualizar ese elemento. La lista se ha actualizado."
   },
   "browserView": {
     "title": "Navegador del bot",

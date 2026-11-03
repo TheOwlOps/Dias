@@ -1404,7 +1404,20 @@
     "autoReviewSave": "Save",
     "autoReviewSaved": "Saved ✓",
     "autoReviewSaveFailed": "Couldn't save auto review settings.",
-    "autoReviewNote": "Rules' wording is interpreted by the reviewer model when a call is reviewed — the effect shown is the one you picked; matching is not compiled."
+    "autoReviewNote": "Rules' wording is interpreted by the reviewer model when a call is reviewed — the effect shown is the one you picked; matching is not compiled.",
+    "needsHumanTitle": "Needs your attention",
+    "needsHumanHint": "This work could not be finished automatically. Requeue it to try again, or discard it.",
+    "needsHumanNotification": "A work item needs your attention",
+    "ticketKindChannelMessage": "Channel message",
+    "ticketKindRoutineSchedule": "Scheduled routine",
+    "ticketKindRoutineChannel": "Routine (channel trigger)",
+    "ticketKindRoutineWebhook": "Routine (webhook)",
+    "ticketReason": "Reason: {reason}",
+    "ticketChannel": "Channel: {channel}",
+    "ticketAge": "since {date}",
+    "ticketRequeue": "Requeue",
+    "ticketDiscard": "Discard",
+    "ticketActionFailed": "Couldn't update that work item. The list has been refreshed."
   },
   "browserView": {
     "title": "Bot browser",

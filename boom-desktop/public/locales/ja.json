@@ -1404,7 +1404,20 @@
     "autoReviewSave": "保存",
     "autoReviewSaved": "保存しました ✓",
     "autoReviewSaveFailed": "自動レビュー設定を保存できませんでした。",
-    "autoReviewNote": "ルールの文面は、呼び出しがレビューされるときにレビューモデルが解釈します。表示される効果はあなたが選んだものであり、マッチングはコンパイルされません。"
+    "autoReviewNote": "ルールの文面は、呼び出しがレビューされるときにレビューモデルが解釈します。表示される効果はあなたが選んだものであり、マッチングはコンパイルされません。",
+    "needsHumanTitle": "対応が必要です",
+    "needsHumanHint": "この作業は自動で完了できませんでした。再キューするか破棄してください。",
+    "needsHumanNotification": "対応が必要な作業があります",
+    "ticketKindChannelMessage": "チャンネルメッセージ",
+    "ticketKindRoutineSchedule": "スケジュール済みルーチン",
+    "ticketKindRoutineChannel": "ルーチン（チャンネルトリガー）",
+    "ticketKindRoutineWebhook": "ルーチン（Webhook）",
+    "ticketReason": "理由: {reason}",
+    "ticketChannel": "チャンネル: {channel}",
+    "ticketAge": "{date} から",
+    "ticketRequeue": "再キュー",
+    "ticketDiscard": "破棄",
+    "ticketActionFailed": "その作業を更新できませんでした。リストを更新しました。"
   },
   "browserView": {
     "title": "ボットのブラウザ",

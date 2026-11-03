@@ -213,3 +213,60 @@ describe("auto review client", () => {
     expect(init.method).toBe("PUT");
   });
 });
+
+describe("tickets client (IDEA 1 needs-human surface)", () => {
+  it("parseTicketsList maps the real GET /api/tickets shape", async () => {
+    const { parseTicketsList } = await import("./api");
+    const out = parseTicketsList({
+      ok: true,
+      total: 1,
+      tickets: [
+        {
+          id: "tkt_0123456789abcdef",
+          kind: "channel_message",
+          state: "needs_human",
+          bot_id: "bot-7",
+          session_id: "chan_telegram_42",
+          channel: "telegram",
+          chat_id: "42",
+          delivery: { status: "none", attempts: 0 },
+          attempts: 4,
+          last_error: "provider timeout",
+          blocked_reason: "turn_failed_exhausted",
+          created_at: NOW,
+          updated_at: NOW,
+          history: [],
+        },
+      ],
+    });
+    expect(out).toEqual([
+      {
+        id: "tkt_0123456789abcdef",
+        kind: "channel_message",
+        state: "needs_human",
+        bot_id: "bot-7",
+        reason: "turn_failed_exhausted",
+        last_error: "provider timeout",
+        channel: "telegram",
+        attempts: 4,
+        created_at: NOW,
+        updated_at: NOW,
+      },
+    ]);
+  });
+
+  it("getNeedsHumanTickets queries state=needs_human; requeue/discard post to the ticket routes", async () => {
+    const { getNeedsHumanTickets, requeueTicket, discardTicket } = await import("./api");
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { ok: true, total: 0, tickets: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await getNeedsHumanTickets();
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/tickets?state=needs_human");
+    await requeueTicket("tkt_abc");
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/api/tickets/tkt_abc/requeue");
+    expect((fetchMock.mock.calls[1][1] as RequestInit).method).toBe("POST");
+    await discardTicket("tkt_abc");
+    expect(String(fetchMock.mock.calls[2][0])).toContain("/api/tickets/tkt_abc/discard");
+  });
+});

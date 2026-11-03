@@ -1404,7 +1404,20 @@
     "autoReviewSave": "Speichern",
     "autoReviewSaved": "Gespeichert ✓",
     "autoReviewSaveFailed": "Einstellungen konnten nicht gespeichert werden.",
-    "autoReviewNote": "Der Wortlaut der Regeln wird vom Prüfmodell interpretiert, wenn ein Aufruf geprüft wird — die angezeigte Wirkung ist die von Ihnen gewählte; die Übereinstimmung wird nicht kompiliert."
+    "autoReviewNote": "Der Wortlaut der Regeln wird vom Prüfmodell interpretiert, wenn ein Aufruf geprüft wird — die angezeigte Wirkung ist die von Ihnen gewählte; die Übereinstimmung wird nicht kompiliert.",
+    "needsHumanTitle": "Ihre Aufmerksamkeit nötig",
+    "needsHumanHint": "Diese Aufgabe konnte nicht automatisch abgeschlossen werden. Erneut einreihen oder verwerfen.",
+    "needsHumanNotification": "Eine Aufgabe braucht Ihre Aufmerksamkeit",
+    "ticketKindChannelMessage": "Kanalnachricht",
+    "ticketKindRoutineSchedule": "Geplante Routine",
+    "ticketKindRoutineChannel": "Routine (Kanal-Auslöser)",
+    "ticketKindRoutineWebhook": "Routine (Webhook)",
+    "ticketReason": "Grund: {reason}",
+    "ticketChannel": "Kanal: {channel}",
+    "ticketAge": "seit {date}",
+    "ticketRequeue": "Erneut einreihen",
+    "ticketDiscard": "Verwerfen",
+    "ticketActionFailed": "Die Aufgabe konnte nicht aktualisiert werden. Die Liste wurde aktualisiert."
   },
   "browserView": {
     "title": "Bot-Browser",

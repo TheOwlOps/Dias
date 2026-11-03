@@ -44,12 +44,15 @@
  * added to the empty chat.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, KeyRound, ShieldAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, KeyRound, ShieldAlert, TriangleAlert } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import {
   decideApproval,
+  discardTicket,
   getApprovals,
   getAutoReview,
+  getNeedsHumanTickets,
+  requeueTicket,
   revokeApprovalGrant,
   saveAutoReview,
   type ApprovalDecision,
@@ -57,6 +60,7 @@ import {
   type ApprovalPending,
   type AutoReviewConfig,
   type AutoReviewEffect,
+  type TicketSummary,
 } from "../lib/api";
 import { notifyTaskComplete } from "../lib/notifications";
 
@@ -72,6 +76,7 @@ export function ApprovalCard({
 } = {}) {
   const { t } = useLanguage();
   const [pending, setPending] = useState<ApprovalPending[]>([]);
+  const [tickets, setTickets] = useState<TicketSummary[]>([]);
   const [grants, setGrants] = useState<ApprovalGrant[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -103,6 +108,27 @@ export function ApprovalCard({
       setGrants(snap.grants);
     } catch {
       /* server not up yet — the next poll retries */
+    }
+    // Needs-human tickets (IDEA 1): durable channel/routine work
+    // that exhausted its retries or hit a non-retryable wall. This
+    // is the same needs-attention surface — no new Settings section.
+    // Fetched independently so an approvals failure never hides
+    // tickets (and vice versa).
+    try {
+      const needs = await getNeedsHumanTickets();
+      for (const tk of needs) {
+        const key = `ticket:${tk.id}`;
+        if (!seenRef.current.has(key)) {
+          seenRef.current.add(key);
+          notifyTaskComplete(
+            tRef.current("approvals.needsHumanTitle"),
+            tRef.current("approvals.needsHumanNotification"),
+          );
+        }
+      }
+      setTickets(needs);
+    } catch {
+      /* tickets route unavailable (older server) — approvals still work */
     }
   }, []);
 
@@ -160,6 +186,23 @@ export function ApprovalCard({
     [refresh, t],
   );
 
+  const actOnTicket = useCallback(
+    async (tk: TicketSummary, action: "requeue" | "discard") => {
+      setBusyId(tk.id);
+      try {
+        if (action === "requeue") await requeueTicket(tk.id);
+        else await discardTicket(tk.id);
+        setNotice(null);
+      } catch {
+        setNotice(t("approvals.ticketActionFailed"));
+      } finally {
+        setBusyId(null);
+        void refresh();
+      }
+    },
+    [refresh, t],
+  );
+
   const revoke = useCallback(
     async (g: ApprovalGrant) => {
       setBusyId(g.id);
@@ -182,6 +225,7 @@ export function ApprovalCard({
   // config loads there is nothing truthful to show yet.
   if (
     pending.length === 0 &&
+    tickets.length === 0 &&
     grants.length === 0 &&
     notice === null &&
     autoCfg === null
@@ -357,6 +401,65 @@ export function ApprovalCard({
           </div>
         ),
       )}
+      {tickets.map((tk) => (
+        <div
+          key={tk.id}
+          className="approval-prompt-card approval-prompt-ticket"
+          role="alert"
+          data-kind="needs-human"
+        >
+          <TriangleAlert size={15} className="approval-prompt-icon" />
+          <div className="approval-prompt-body">
+            <div className="approval-prompt-head">
+              <span className="approval-prompt-title">
+                {t("approvals.needsHumanTitle")} ·{" "}
+                <span className="approval-prompt-tool">{ticketKindLabel(t, tk.kind)}</span>
+              </span>
+              {/* The bot must be identifiable for the human to
+                  decide: a resolved display name when the host view
+                  knows it, otherwise the ticket's own bot id (the
+                  owner's work item, served by their own API). */}
+              <span className="approval-prompt-bot">
+                {botLabel(tk.bot_id) ?? t("approvals.botLabel", { bot: tk.bot_id })}
+              </span>
+              <span className="approval-prompt-exp">
+                {t("approvals.ticketAge", {
+                  date: new Date(tk.created_at * 1000).toLocaleString(),
+                })}
+              </span>
+            </div>
+            <div className="approval-prompt-hint">{t("approvals.needsHumanHint")}</div>
+            {(tk.reason ?? tk.last_error) && (
+              <div className="approval-prompt-args" title={tk.reason ?? tk.last_error ?? ""}>
+                {t("approvals.ticketReason", { reason: tk.reason ?? tk.last_error ?? "" })}
+              </div>
+            )}
+            {tk.channel && (
+              <div className="approval-prompt-review">
+                {t("approvals.ticketChannel", { channel: tk.channel })}
+              </div>
+            )}
+          </div>
+          <div className="approval-prompt-actions">
+            <button
+              type="button"
+              className="approval-prompt-allow"
+              disabled={busyId === tk.id}
+              onClick={() => void actOnTicket(tk, "requeue")}
+            >
+              {t("approvals.ticketRequeue")}
+            </button>
+            <button
+              type="button"
+              className="approval-prompt-deny"
+              disabled={busyId === tk.id}
+              onClick={() => void actOnTicket(tk, "discard")}
+            >
+              {t("approvals.ticketDiscard")}
+            </button>
+          </div>
+        </div>
+      ))}
       {autoCfg && (
         <div className="approval-grants approval-autoreview">
           <button
@@ -536,6 +639,25 @@ export function ApprovalCard({
       )}
     </div>
   );
+}
+
+/** Locale label for a ticket kind (server snake_case → approvals key). */
+function ticketKindLabel(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  kind: string,
+): string {
+  switch (kind) {
+    case "channel_message":
+      return t("approvals.ticketKindChannelMessage");
+    case "routine_schedule":
+      return t("approvals.ticketKindRoutineSchedule");
+    case "routine_channel":
+      return t("approvals.ticketKindRoutineChannel");
+    case "routine_webhook":
+      return t("approvals.ticketKindRoutineWebhook");
+    default:
+      return kind;
+  }
 }
 
 function ExpiryLabel({ expiresAt, nowSecs }: { expiresAt: number; nowSecs: number }) {

@@ -55,6 +55,19 @@ const APPROVAL_KEYS = [
   "autoReviewSaved",
   "autoReviewSaveFailed",
   "autoReviewNote",
+  "needsHumanTitle",
+  "needsHumanHint",
+  "needsHumanNotification",
+  "ticketKindChannelMessage",
+  "ticketKindRoutineSchedule",
+  "ticketKindRoutineChannel",
+  "ticketKindRoutineWebhook",
+  "ticketReason",
+  "ticketChannel",
+  "ticketAge",
+  "ticketRequeue",
+  "ticketDiscard",
+  "ticketActionFailed",
 ] as const;
 
 function load(loc: string): Record<string, unknown> {

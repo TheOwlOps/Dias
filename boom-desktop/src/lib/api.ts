@@ -2158,6 +2158,71 @@ export function revokeApprovalGrant(grantId: string): Promise<void> {
   return postApproval("/api/approvals/revoke", { grant_id: grantId });
 }
 
+/* ---------------- Tickets: durable work + needs-human surface ---------------- */
+
+/**
+ * One durable ticket from `GET /api/tickets` (IDEA 1). Only the
+ * fields the needs-human surface renders are kept; the record
+ * itself holds no credential material by construction.
+ */
+export interface TicketSummary {
+  id: string;
+  kind: string;
+  state: string;
+  bot_id: string;
+  /** Why the ticket needs a human (`blocked_reason`), when set. */
+  reason: string | null;
+  last_error: string | null;
+  channel: string | null;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export function parseTicketsList(v: unknown): TicketSummary[] {
+  if (!isRecord(v)) throw new Error("malformed response: /api/tickets");
+  return (Array.isArray(v.tickets) ? v.tickets : [])
+    .filter(isRecord)
+    .map((tk) => ({
+      id: reqString(tk.id, "ticket.id"),
+      kind: typeof tk.kind === "string" ? tk.kind : "",
+      state: typeof tk.state === "string" ? tk.state : "",
+      bot_id: typeof tk.bot_id === "string" ? tk.bot_id : "",
+      reason: typeof tk.blocked_reason === "string" && tk.blocked_reason !== "" ? tk.blocked_reason : null,
+      last_error: typeof tk.last_error === "string" && tk.last_error !== "" ? tk.last_error : null,
+      channel: typeof tk.channel === "string" && tk.channel !== "" ? tk.channel : null,
+      attempts: typeof tk.attempts === "number" ? tk.attempts : 0,
+      created_at: typeof tk.created_at === "number" ? tk.created_at : 0,
+      updated_at: typeof tk.updated_at === "number" ? tk.updated_at : 0,
+    }));
+}
+
+/** GET /api/tickets?state=needs_human — work waiting on the owner. */
+export function getNeedsHumanTickets(): Promise<TicketSummary[]> {
+  return getJson("/api/tickets?state=needs_human&limit=50", parseTicketsList);
+}
+
+async function postTicketAction(path: string): Promise<void> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    throw new ApprovalRequestError(res.status, await readErrorMessage(res));
+  }
+}
+
+/** POST /api/tickets/{id}/requeue — needs_human/failed → pending, attempts reset. */
+export function requeueTicket(id: string): Promise<void> {
+  return postTicketAction(`/api/tickets/${encodeURIComponent(id)}/requeue`);
+}
+
+/** POST /api/tickets/{id}/discard — give up on the ticket (→ done). */
+export function discardTicket(id: string): Promise<void> {
+  return postTicketAction(`/api/tickets/${encodeURIComponent(id)}/discard`);
+}
+
 /* ---------------- Approvals: Auto Review config ---------------- */
 
 export type AutoReviewEffect = "ask" | "allow" | "deny";

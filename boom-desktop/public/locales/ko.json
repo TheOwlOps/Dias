@@ -1404,7 +1404,20 @@
     "autoReviewSave": "저장",
     "autoReviewSaved": "저장됨 ✓",
     "autoReviewSaveFailed": "자동 검토 설정을 저장하지 못했습니다.",
-    "autoReviewNote": "규칙의 문구는 호출이 검토될 때 검토 모델이 해석합니다. 표시되는 효과는 선택한 효과이며, 일치는 컴파일되지 않습니다."
+    "autoReviewNote": "규칙의 문구는 호출이 검토될 때 검토 모델이 해석합니다. 표시되는 효과는 선택한 효과이며, 일치는 컴파일되지 않습니다.",
+    "needsHumanTitle": "확인이 필요합니다",
+    "needsHumanHint": "이 작업을 자동으로 완료하지 못했습니다. 다시 대기열에 넣거나 버리세요.",
+    "needsHumanNotification": "확인이 필요한 작업이 있습니다",
+    "ticketKindChannelMessage": "채널 메시지",
+    "ticketKindRoutineSchedule": "예약된 루틴",
+    "ticketKindRoutineChannel": "루틴(채널 트리거)",
+    "ticketKindRoutineWebhook": "루틴(웹훅)",
+    "ticketReason": "이유: {reason}",
+    "ticketChannel": "채널: {channel}",
+    "ticketAge": "{date}부터",
+    "ticketRequeue": "다시 대기",
+    "ticketDiscard": "버리기",
+    "ticketActionFailed": "해당 작업을 업데이트하지 못했습니다. 목록을 새로고침했습니다."
   },
   "browserView": {
     "title": "봇 브라우저",

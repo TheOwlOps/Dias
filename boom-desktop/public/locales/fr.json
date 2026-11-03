@@ -1404,7 +1404,20 @@
     "autoReviewSave": "Enregistrer",
     "autoReviewSaved": "Enregistré ✓",
     "autoReviewSaveFailed": "Impossible d'enregistrer les réglages.",
-    "autoReviewNote": "La formulation des règles est interprétée par le modèle d'examen lorsqu'un appel est examiné — l'effet affiché est celui que vous avez choisi ; la correspondance n'est pas compilée."
+    "autoReviewNote": "La formulation des règles est interprétée par le modèle d'examen lorsqu'un appel est examiné — l'effet affiché est celui que vous avez choisi ; la correspondance n'est pas compilée.",
+    "needsHumanTitle": "Votre attention est requise",
+    "needsHumanHint": "Ce travail n'a pas pu se terminer automatiquement. Remettez-le en file ou ignorez-le.",
+    "needsHumanNotification": "Un élément de travail requiert votre attention",
+    "ticketKindChannelMessage": "Message de canal",
+    "ticketKindRoutineSchedule": "Routine planifiée",
+    "ticketKindRoutineChannel": "Routine (déclencheur de canal)",
+    "ticketKindRoutineWebhook": "Routine (webhook)",
+    "ticketReason": "Raison : {reason}",
+    "ticketChannel": "Canal : {channel}",
+    "ticketAge": "depuis le {date}",
+    "ticketRequeue": "Remettre en file",
+    "ticketDiscard": "Ignorer",
+    "ticketActionFailed": "Impossible de mettre à jour cet élément. La liste a été actualisée."
   },
   "browserView": {
     "title": "Navigateur du bot",

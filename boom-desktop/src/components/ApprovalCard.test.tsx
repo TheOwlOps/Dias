@@ -32,6 +32,9 @@ const mocks = vi.hoisted(() => ({
   getApprovals: vi.fn(),
   decideApproval: vi.fn(async (_id: string, _decision: string) => {}),
   revokeApprovalGrant: vi.fn(async (_grantId: string) => {}),
+  getNeedsHumanTickets: vi.fn(async () => [] as unknown[]),
+  requeueTicket: vi.fn(async (_id: string) => {}),
+  discardTicket: vi.fn(async (_id: string) => {}),
   notifyTaskComplete: vi.fn((_title: string, _body?: string) => {}),
   getAutoReview: vi.fn(async () => ({
     enabled: false,
@@ -51,6 +54,9 @@ vi.mock("../lib/api", () => ({
   revokeApprovalGrant: mocks.revokeApprovalGrant,
   getAutoReview: mocks.getAutoReview,
   saveAutoReview: mocks.saveAutoReview,
+  getNeedsHumanTickets: mocks.getNeedsHumanTickets,
+  requeueTicket: mocks.requeueTicket,
+  discardTicket: mocks.discardTicket,
 }));
 
 vi.mock("../lib/notifications", () => ({
@@ -69,7 +75,7 @@ vi.mock("../lib/language", () => ({
 }));
 
 import { ApprovalCard } from "./ApprovalCard";
-import type { ApprovalGrant, ApprovalPending } from "../lib/api";
+import type { ApprovalGrant, ApprovalPending, TicketSummary } from "../lib/api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -133,14 +139,39 @@ function grant(): ApprovalGrant {
   };
 }
 
+function needsHumanTicket(): TicketSummary {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: "tkt_0123456789abcdef",
+    kind: "channel_message",
+    state: "needs_human",
+    bot_id: "bot-7",
+    reason: "turn_failed_exhausted",
+    last_error: "provider timeout",
+    channel: "telegram",
+    attempts: 4,
+    created_at: now - 3600,
+    updated_at: now - 60,
+  };
+}
+
 let container: HTMLDivElement;
 let root: Root;
 /** The snapshot the mocked getApprovals currently serves. */
 let snapshot: { pending: ApprovalPending[]; grants: ApprovalGrant[] };
+/** The needs-human tickets the mocked route currently serves. */
+let needsHuman: TicketSummary[];
 
 beforeEach(() => {
   vi.useFakeTimers();
   snapshot = { pending: [], grants: [] };
+  needsHuman = [];
+  mocks.getNeedsHumanTickets.mockReset();
+  mocks.getNeedsHumanTickets.mockImplementation(async () => needsHuman);
+  mocks.requeueTicket.mockClear();
+  mocks.requeueTicket.mockImplementation(async () => {});
+  mocks.discardTicket.mockClear();
+  mocks.discardTicket.mockImplementation(async () => {});
   mocks.getApprovals.mockReset();
   mocks.getApprovals.mockImplementation(async () => ({
     pending: snapshot.pending,
@@ -511,5 +542,60 @@ describe("ApprovalCard auto review annotation + editor", () => {
     expect(mocks.saveAutoReview).toHaveBeenCalledWith(
       expect.objectContaining({ enabled: true, rules: [] }),
     );
+  });
+});
+
+describe("ApprovalCard needs-human tickets (IDEA 1)", () => {
+  it("renders reason, kind, age and bot for a needs_human ticket with Requeue/Discard", async () => {
+    needsHuman = [needsHumanTicket()];
+    await mount(new Map([["bot-7", "RigBot Seven"]]));
+    const card = container.querySelector('[data-kind="needs-human"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.needsHumanTitle");
+    expect(card!.textContent).toContain("approvals.ticketKindChannelMessage");
+    expect(card!.textContent).toContain("approvals.ticketReason|turn_failed_exhausted");
+    expect(card!.textContent).toContain("approvals.ticketChannel|telegram");
+    expect(card!.textContent).toContain("approvals.ticketAge|");
+    expect(card!.textContent).toContain("approvals.botLabel|RigBot Seven");
+    expect(buttonByText("approvals.ticketRequeue")).toBeDefined();
+    expect(buttonByText("approvals.ticketDiscard")).toBeDefined();
+  });
+
+  it("falls back to the ticket's bot id when no display name resolves (the human must know which bot)", async () => {
+    needsHuman = [needsHumanTicket()];
+    await mount();
+    const card = container.querySelector('[data-kind="needs-human"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.botLabel|bot-7");
+  });
+
+  it("requeue and discard call the ticket routes with the ticket id", async () => {
+    needsHuman = [needsHumanTicket()];
+    await mount();
+    await act(async () => {
+      buttonByText("approvals.ticketRequeue").click();
+    });
+    expect(mocks.requeueTicket).toHaveBeenCalledWith("tkt_0123456789abcdef");
+    await act(async () => {
+      buttonByText("approvals.ticketDiscard").click();
+    });
+    expect(mocks.discardTicket).toHaveBeenCalledWith("tkt_0123456789abcdef");
+  });
+
+  it("renders no ticket cards when nothing needs a human", async () => {
+    needsHuman = [];
+    await mount();
+    expect(container.querySelector('[data-kind="needs-human"]')).toBeNull();
+  });
+
+  it("notifies once per new needs-human ticket, not per poll", async () => {
+    needsHuman = [needsHumanTicket()];
+    await mount();
+    await poll();
+    await poll();
+    const ticketNotices = mocks.notifyTaskComplete.mock.calls.filter(
+      (c) => c[0] === "approvals.needsHumanTitle",
+    );
+    expect(ticketNotices.length).toBe(1);
   });
 });

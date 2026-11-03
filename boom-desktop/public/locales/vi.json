@@ -1404,7 +1404,20 @@
     "autoReviewSave": "Lưu",
     "autoReviewSaved": "Đã lưu ✓",
     "autoReviewSaveFailed": "Không lưu được cài đặt kiểm duyệt tự động.",
-    "autoReviewNote": "Cách diễn đạt của quy tắc được mô hình kiểm duyệt diễn giải khi một lệnh được xét — hiệu lực hiển thị là hiệu lực bạn đã chọn; việc khớp quy tắc không được biên dịch."
+    "autoReviewNote": "Cách diễn đạt của quy tắc được mô hình kiểm duyệt diễn giải khi một lệnh được xét — hiệu lực hiển thị là hiệu lực bạn đã chọn; việc khớp quy tắc không được biên dịch.",
+    "needsHumanTitle": "Cần anh xử lý",
+    "needsHumanHint": "Việc này không tự hoàn thành được. Xếp lại để thử lại, hoặc bỏ qua.",
+    "needsHumanNotification": "Có một việc cần anh chú ý",
+    "ticketKindChannelMessage": "Tin nhắn kênh",
+    "ticketKindRoutineSchedule": "Routine theo lịch",
+    "ticketKindRoutineChannel": "Routine (kích hoạt từ kênh)",
+    "ticketKindRoutineWebhook": "Routine (webhook)",
+    "ticketReason": "Lý do: {reason}",
+    "ticketChannel": "Kênh: {channel}",
+    "ticketAge": "từ {date}",
+    "ticketRequeue": "Xếp lại",
+    "ticketDiscard": "Bỏ qua",
+    "ticketActionFailed": "Không cập nhật được việc đó. Danh sách đã được làm mới."
   },
   "browserView": {
     "title": "Trình duyệt của bot",
