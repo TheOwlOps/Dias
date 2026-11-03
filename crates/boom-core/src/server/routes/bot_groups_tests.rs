@@ -2626,3 +2626,106 @@ async fn user_location_auto_routes_toggle_report_and_validation() {
         "auto-ip"
     );
 }
+
+#[tokio::test]
+async fn user_location_auto_report_requires_a_displayable_anchor() {
+    // D1 validity rule: a storable auto-location record must have a
+    // non-empty display anchor — a non-blank label OR a coordinate
+    // pair (what `UserLocationAuto::display_label` can render). A
+    // record with neither would surface in `get_current_location`
+    // as `found:true` with an empty location string.
+    let state = test_state(Arc::new(NoHarness));
+
+    // Seed a known-good record first.
+    set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({"source": "auto-ip", "label": "Da Nang, Vietnam", "lat": 16.047, "lon": 108.206}),
+        )]),
+    )
+    .await
+    .unwrap();
+    let good = state.storage.user_location_auto().expect("seeded record");
+
+    // No label AND no coordinates (source only) → 400.
+    assert!(
+        set_user_location_auto(
+            State(state.clone()),
+            body(&[("report", json!({"source": "auto-os"}))]),
+        )
+        .await
+        .is_err(),
+        "source-only report must be rejected"
+    );
+    // Blank / whitespace-only label and no coordinates → 400.
+    for blank in ["", "   "] {
+        assert!(
+            set_user_location_auto(
+                State(state.clone()),
+                body(&[("report", json!({"source": "auto-ip", "label": blank}))]),
+            )
+            .await
+            .is_err(),
+            "blank label {blank:?} without coordinates must be rejected"
+        );
+    }
+    // Accuracy metadata alone is not an anchor either → 400.
+    assert!(
+        set_user_location_auto(
+            State(state.clone()),
+            body(&[(
+                "report",
+                json!({"source": "auto-os", "accuracy_m": 30.0, "accuracy_label": "precise"}),
+            )]),
+        )
+        .await
+        .is_err(),
+        "accuracy-only report must be rejected"
+    );
+    // Every rejection left the good record byte-identical.
+    assert_eq!(
+        state.storage.user_location_auto().expect("record survives"),
+        good,
+        "rejected reports must not touch the stored record"
+    );
+
+    // Label-only IS a valid anchor (no coordinates needed).
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({"source": "auto-os", "label": "Quận 1, TP.HCM"}),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(out["auto"]["label"], "Quận 1, TP.HCM");
+    assert!(out["auto"]["lat"].is_null(), "got: {out}");
+
+    // Coordinates-only IS a valid anchor (the label may be filled by
+    // the server-side reverse geocode, or stay empty — the pair
+    // itself renders as the anchor).
+    let out = set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({"source": "auto-browser", "lat": 10.776, "lon": 106.701}),
+        )]),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(out["auto"]["lat"], 10.776);
+    assert_eq!(out["auto"]["lon"], 106.701);
+    assert!(
+        !state
+            .storage
+            .user_location_auto()
+            .unwrap()
+            .display_label()
+            .is_empty(),
+        "coords-only record must have a displayable anchor"
+    );
+}

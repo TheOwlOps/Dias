@@ -1996,7 +1996,13 @@ pub async fn get_user_location_auto(State(state): State<AppState>) -> Json<Value
 /// provenance values; coordinates must come as a plausible pair),
 /// stamped with `detected_at = now`, and stored; when coordinates
 /// arrive without a label, the label is reverse-geocoded server-side.
-/// Responds with the GET shape. 400 on a malformed body.
+/// A report is only storable when the resulting record has a
+/// non-empty display anchor — a label OR a coordinate pair (after
+/// the reverse-geocode fill): a record with neither would surface
+/// in `get_current_location` as `found:true` with an empty location
+/// string, so it is rejected with 400 and any existing good record
+/// is left untouched. Responds with the GET shape. 400 on a
+/// malformed body.
 pub async fn set_user_location_auto(
     State(state): State<AppState>,
     JsonBody(body): JsonBody,
@@ -2087,7 +2093,7 @@ async fn parse_auto_location_report(
         "auto-browser" => "browser geolocation".to_string(),
         _ => "operating-system location".to_string(),
     });
-    Ok(crate::storage::UserLocationAuto {
+    let record = crate::storage::UserLocationAuto {
         label,
         lat,
         lon,
@@ -2095,7 +2101,20 @@ async fn parse_auto_location_report(
         accuracy_m,
         accuracy_label,
         detected_at: crate::server::state::now_epoch(),
-    })
+    };
+    // D1 validity rule: the record must carry a displayable anchor —
+    // a non-blank label or a coordinate pair (the two things
+    // `display_label()` can render). A source-only report has
+    // neither: storing it would make `get_current_location` report
+    // `found:true` with an empty location. Reject it; the caller of
+    // this route leaves any previously stored record untouched on
+    // error.
+    if record.display_label().is_empty() {
+        return Err(bad(
+            "report must carry a label or coordinates — an auto-location record needs a displayable anchor",
+        ));
+    }
+    Ok(record)
 }
 
 
