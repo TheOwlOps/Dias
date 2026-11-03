@@ -363,3 +363,43 @@ fn blocked_transition_api_is_supported() {
     assert!(blocked.state.is_active());
     assert!(store.claim_due(9_999, 4).is_empty());
 }
+
+#[test]
+fn trace_join_and_park_block_unblock_via_installed_store() {
+    // Unique session so the process-wide installation cannot
+    // collide with another test's tickets.
+    let store = std::sync::Arc::new(TicketStore::in_memory());
+    let mut new = chan_new("trace-1", "tracechat");
+    new.session_id = "sess_trace_join_unique".to_string();
+    let t = store.intake_at(new, 2_000).ticket;
+    install_ticket_store(store.clone());
+    assert_eq!(
+        ticket_id_for_session("sess_trace_join_unique"),
+        Some(t.id.clone())
+    );
+    assert_eq!(ticket_id_for_session("sess_trace_join_absent"), None);
+    // Park helpers only move a RUNNING ticket.
+    assert_eq!(block_ticket_for_park("sess_trace_join_unique"), None);
+    store.claim_one(&t.id, 2_001);
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        2_002,
+    );
+    assert_eq!(
+        block_ticket_for_park("sess_trace_join_unique"),
+        Some(t.id.clone())
+    );
+    let blocked = store.get(&t.id).unwrap();
+    assert_eq!(blocked.state, TicketState::Blocked);
+    assert_eq!(blocked.blocked_reason.as_deref(), Some("awaiting_approval"));
+    assert_eq!(
+        unblock_ticket_after_park("sess_trace_join_unique"),
+        Some(t.id.clone())
+    );
+    let running = store.get(&t.id).unwrap();
+    assert_eq!(running.state, TicketState::Running);
+    assert_eq!(running.blocked_reason, None);
+}

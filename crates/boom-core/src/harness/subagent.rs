@@ -618,6 +618,12 @@ pub struct SubagentJob {
     pub parent_session: Option<String>,
     /// The bot that spawned the job, when known.
     pub parent_bot_id: Option<String>,
+    /// IDEA 1 trace: the durable ticket the spawning turn executed
+    /// for, when it belonged to one — resolved by the ReAct loop
+    /// from the parent session at spawn time. `None` for direct
+    /// chat spawns; the persisted field is additive (`serde
+    /// default`), so pre-ticket `subjobs.json` files load unchanged.
+    pub ticket_id: Option<String>,
     /// Unix seconds when the job was registered.
     pub started_at: i64,
     /// Unix seconds of the last state change (register / finish /
@@ -649,6 +655,9 @@ impl SubagentJob {
         }
         if let Some(bot) = &self.parent_bot_id {
             obj["parent_bot_id"] = serde_json::json!(bot);
+        }
+        if let Some(ticket) = &self.ticket_id {
+            obj["ticket_id"] = serde_json::json!(ticket);
         }
         obj
     }
@@ -686,6 +695,9 @@ struct JobRecord {
     parent_session: Option<String>,
     #[serde(default)]
     parent_bot_id: Option<String>,
+    /// IDEA 1 trace: ticket of the spawning turn, when it had one.
+    #[serde(default)]
+    ticket_id: Option<String>,
     /// The task digest (one line, capped) — the record keeps the
     /// excerpt, not the full task text.
     task: String,
@@ -706,6 +718,7 @@ impl From<&SubagentJob> for JobRecord {
             id: job.id.clone(),
             parent_session: job.parent_session.clone(),
             parent_bot_id: job.parent_bot_id.clone(),
+            ticket_id: job.ticket_id.clone(),
             task: job.task_digest.clone(),
             status: job.status.as_str().to_string(),
             created_at: job.started_at,
@@ -725,6 +738,7 @@ impl From<JobRecord> for SubagentJob {
             task_digest: rec.task,
             parent_session: rec.parent_session,
             parent_bot_id: rec.parent_bot_id,
+            ticket_id: rec.ticket_id,
             started_at: rec.created_at,
             updated_at: rec.updated_at,
             finished_at: rec.finished_at,
@@ -907,6 +921,19 @@ impl JobStore {
         parent_session: Option<String>,
         parent_bot_id: Option<String>,
     ) -> String {
+        self.insert_with_trace(task, parent_session, parent_bot_id, None)
+    }
+
+    /// Register a fresh Running job with the full trace context:
+    /// spawning parent (session / bot) plus the IDEA 1 ticket the
+    /// parent turn executed for, when it belonged to one.
+    fn insert_with_trace(
+        &self,
+        task: &str,
+        parent_session: Option<String>,
+        parent_bot_id: Option<String>,
+        ticket_id: Option<String>,
+    ) -> String {
         let id = new_job_id();
         let now = now_secs();
         let mut jobs = self.lock();
@@ -916,6 +943,7 @@ impl JobStore {
             task_digest: task_digest(task),
             parent_session,
             parent_bot_id,
+            ticket_id,
             started_at: now,
             updated_at: now,
             finished_at: None,
@@ -1012,6 +1040,19 @@ pub fn register_job_with_parent(
     parent_bot_id: Option<String>,
 ) -> String {
     global_store().insert_with_parent(task, parent_session, parent_bot_id)
+}
+
+/// Register a background job with the parent session / bot AND the
+/// IDEA 1 ticket the parent turn executed for (resolved by the
+/// caller from the parent session), so the job record joins the
+/// ticket trace end-to-end.
+pub fn register_job_with_trace(
+    task: &str,
+    parent_session: Option<String>,
+    parent_bot_id: Option<String>,
+    ticket_id: Option<String>,
+) -> String {
+    global_store().insert_with_trace(task, parent_session, parent_bot_id, ticket_id)
 }
 
 /// Record the terminal outcome of a background job.
@@ -1570,6 +1611,35 @@ mod tests {
         assert_eq!(report["summary"], "persisted result");
         // The tmp file never lingers after the atomic rename.
         assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn job_store_persists_ticket_id_across_restart() {
+        let path = temp_subjobs_path("ticket-trace");
+        let id = {
+            let store = JobStore::load_from(path.clone());
+            let id = store.insert_with_trace(
+                "A ticket-trace probe task",
+                Some("session_ticket_parent".to_string()),
+                Some("bot_ticket_parent".to_string()),
+                Some("tkt_0123456789abcdef".to_string()),
+            );
+            // Visible on the wire shape immediately.
+            let job = store.get(&id).unwrap();
+            assert_eq!(
+                job.status_json()["ticket_id"],
+                serde_json::json!("tkt_0123456789abcdef")
+            );
+            id
+        };
+        let store = JobStore::load_from(path.clone());
+        let job = store.get(&id).expect("job survives restart");
+        assert_eq!(job.ticket_id.as_deref(), Some("tkt_0123456789abcdef"));
+        // And a job without a ticket serializes without the field.
+        let plain = store.insert("Plain probe task without ticket");
+        let job = store.get(&plain).unwrap();
+        assert!(job.status_json().get("ticket_id").is_none());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

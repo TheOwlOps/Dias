@@ -1775,7 +1775,15 @@ impl AppState {
             api_port: super::resolve_port(),
             instance_id: uuid::Uuid::new_v4().simple().to_string(),
             mcp: mcp.clone(),
-            tickets: Arc::new(crate::server::tickets::TicketStore::production()),
+            tickets: {
+                // One instance, also installed process-wide so the
+                // trace sinks that never see AppState (digests,
+                // broker audit, subagent jobs) join turns to this
+                // very store — never a second instance of the file.
+                let store = Arc::new(crate::server::tickets::TicketStore::production());
+                crate::server::tickets::install_ticket_store(store.clone());
+                store
+            },
         }
     }
 }

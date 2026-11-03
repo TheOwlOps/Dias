@@ -21,7 +21,7 @@
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -778,6 +778,92 @@ impl TicketStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// ---------------------------------------------------------------------------
+/// Trace propagation (IDEA 1 follow-up): the ONE store instance of the
+/// running server, installed by `AppState` construction so layers that
+/// never see `AppState` — the wiring layer (turn digests), the global
+/// permission broker (audit lines, park → `blocked` wiring) and the
+/// ReAct loop (subagent job records) — can still join a turn to its
+/// ticket by session id. There is exactly one production `AppState`
+/// per process; a later construction replaces the installation (the
+/// newest server wins). Absent an installation every helper below is
+/// a no-op / `None`, which is how tests and non-server embedders stay
+/// byte-identical to the pre-ticket behaviour.
+/// ---------------------------------------------------------------------------
+static INSTALLED_STORE: OnceLock<RwLock<Option<Arc<TicketStore>>>> = OnceLock::new();
+
+fn installed_slot() -> &'static RwLock<Option<Arc<TicketStore>>> {
+    INSTALLED_STORE.get_or_init(|| RwLock::new(None))
+}
+
+/// Install `store` as the process-wide ticket store for trace joins.
+pub fn install_ticket_store(store: Arc<TicketStore>) {
+    if let Ok(mut slot) = installed_slot().write() {
+        *slot = Some(store);
+    }
+}
+
+/// The installed ticket store, if a server state was constructed.
+pub fn installed_ticket_store() -> Option<Arc<TicketStore>> {
+    installed_slot().read().ok().and_then(|s| s.clone())
+}
+
+/// The id of the ticket that ran (or is running) on `session_id`,
+/// resolved through the installed store's `by_session` join. `None`
+/// for direct-chat turns and whenever no store is installed — the
+/// trace sinks treat `None` as "no ticket", never as an error.
+pub fn ticket_id_for_session(session_id: &str) -> Option<String> {
+    installed_ticket_store()?.by_session(session_id).map(|t| t.id)
+}
+
+/// Park → `blocked`: a broker park was created for a turn on
+/// `session_id`; move its ticket `running → blocked` with the pinned
+/// reason. Guarded, so a ticket in any other state (already done,
+/// not yet running, direct chat) is untouched. Returns the ticket id
+/// when a transition happened.
+pub fn block_ticket_for_park(session_id: &str) -> Option<String> {
+    let store = installed_ticket_store()?;
+    let ticket = store.by_session(session_id)?;
+    if ticket.state != TicketState::Running {
+        return None;
+    }
+    store.update(&ticket.id, |t| {
+        t.blocked_reason = Some("awaiting_approval".to_string());
+    })?;
+    store
+        .transition(
+            &ticket.id,
+            &[TicketState::Running],
+            TicketState::Blocked,
+            "blocked_awaiting_approval",
+        )
+        .map(|t| t.id)
+}
+
+/// Park resolved → back to `running`: move a `blocked` ticket whose
+/// session parked back to `running` and clear the park reason.
+/// Guarded on `Blocked`, so a ticket that meanwhile reached a
+/// terminal state (or was reconciled by the pump) is untouched.
+pub fn unblock_ticket_after_park(session_id: &str) -> Option<String> {
+    let store = installed_ticket_store()?;
+    let ticket = store.by_session(session_id)?;
+    if ticket.state != TicketState::Blocked {
+        return None;
+    }
+    let out = store.transition(
+        &ticket.id,
+        &[TicketState::Blocked],
+        TicketState::Running,
+        "approval_resolved",
+    )?;
+    store.update(&ticket.id, |t| {
+        if t.blocked_reason.as_deref() == Some("awaiting_approval") {
+            t.blocked_reason = None;
+        }
+    });
+    Some(out.id)
 }
 
 impl std::fmt::Debug for TicketStore {

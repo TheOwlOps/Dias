@@ -105,6 +105,7 @@ mod tests {
             errors: vec![],
             subagents: 0,
             plan: None,
+            ticket_id: None,
         }
     }
 
@@ -148,6 +149,21 @@ mod tests {
         record_turn_digest_at(dir.path(), &d);
         let back = last_turn_digest_at(dir.path(), "planned").expect("recorded");
         assert_eq!(back, d);
+    }
+
+    #[test]
+    fn digest_ticket_id_roundtrips_and_absent_stays_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = digest("ticketed", 7);
+        d.ticket_id = Some("tkt_0123456789abcdef".to_string());
+        record_turn_digest_at(dir.path(), &d);
+        let back = last_turn_digest_at(dir.path(), "ticketed").expect("recorded");
+        assert_eq!(back.ticket_id.as_deref(), Some("tkt_0123456789abcdef"));
+        // A non-ticket digest serializes without the field at all
+        // (pre-ticket shape preserved byte-for-byte at the JSON level).
+        let plain = digest("plain", 8);
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("ticket_id"), "plain digest: {text}");
     }
 
     #[test]

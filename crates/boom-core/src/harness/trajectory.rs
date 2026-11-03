@@ -205,6 +205,15 @@ pub struct TurnDigest {
     /// Plan progress when the session has a plan; `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanDigest>,
+    /// IDEA 1 trace: the durable ticket this turn executed for,
+    /// when the turn belonged to one (channel / routine work).
+    /// Stamped by the wiring layer at record time via the ticket
+    /// store's `by_session` join — the harness itself stays
+    /// storage-free, so `digest()` always leaves this `None` and
+    /// direct-chat digests serialize exactly as before (field
+    /// absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
 }
 
 fn push_unique(list: &mut Vec<String>, value: &str, cap: usize) {
@@ -304,6 +313,7 @@ impl Trajectory {
             errors,
             subagents,
             plan,
+            ticket_id: None,
         }
     }
 }

@@ -1399,6 +1399,12 @@ impl Broker {
     /// Write one audit event (DESIGN §4). Fields are exactly the
     /// spec's set; `summary` follows §2 (class summary only, never
     /// raw args, never a credential value).
+    ///
+    /// IDEA 1 trace (additive): when the acting turn belongs to a
+    /// durable ticket, the line also carries `ticket_id`, resolved
+    /// by session through the installed ticket store. For
+    /// non-ticket turns the field is ABSENT — the line shape stays
+    /// byte-compatible with the pre-ticket format.
     #[allow(clippy::too_many_arguments)]
     fn audit(
         &self,
@@ -1425,6 +1431,11 @@ impl Broker {
             "source": source,
             "decision": decision,
         });
+        if let Some(ticket_id) = super::tickets::ticket_id_for_session(session_id) {
+            if let Some(obj) = line.as_object_mut() {
+                obj.insert("ticket_id".to_string(), json!(ticket_id));
+            }
+        }
         if let (Some(extra), Some(obj)) = (extra, line.as_object_mut()) {
             if let Some(extra_obj) = extra.as_object() {
                 for (k, v) in extra_obj {
@@ -1664,7 +1675,7 @@ impl Broker {
         tool: &str,
         store: crate::security::StoreClass,
     ) {
-        let line = json!({
+        let mut line = json!({
             "ts": now_secs(),
             "event": "secret_egress",
             "request_id": request_id,
@@ -1677,6 +1688,14 @@ impl Broker {
             "decision": "deny",
             "store_class": store.label(),
         });
+        // IDEA 1 trace (additive, same rule as `audit`): stamp the
+        // ticket id when this turn belongs to a ticket; absent
+        // otherwise.
+        if let Some(ticket_id) = super::tickets::ticket_id_for_session(&ident.session_id) {
+            if let Some(obj) = line.as_object_mut() {
+                obj.insert("ticket_id".to_string(), json!(ticket_id));
+            }
+        }
         append_audit_at(&self.env.audit_path, &line);
     }
 

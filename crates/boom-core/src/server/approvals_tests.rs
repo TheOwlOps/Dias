@@ -706,6 +706,65 @@ async fn broker_floor_beats_a_matching_exact_grant() {
 }
 
 #[tokio::test]
+async fn broker_audit_carries_ticket_id_for_ticket_turns_only() {
+    // IDEA 1 trace: install a ticket store holding a ticket on a
+    // unique session; the audit line for that session gains
+    // `ticket_id`, a non-ticket session's line stays field-absent.
+    let store = std::sync::Arc::new(crate::server::tickets::TicketStore::in_memory());
+    let msg = crate::server::state::InboundMessage {
+        id: "audit-trace-1".to_string(),
+        chat_id: "auditchat".to_string(),
+        sender: Some("@an".to_string()),
+        text: "hi".to_string(),
+        ts: None,
+        language_code: None,
+        image_file_id: None,
+        images: Vec::new(),
+    };
+    let mut new = crate::server::tickets::NewTicket::channel("bot_audit", "telegram", &msg);
+    new.session_id = "sess_audit_trace_unique".to_string();
+    let ticket = store.intake(new).ticket;
+    crate::server::tickets::install_ticket_store(store);
+
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"cmd": "rm -rf /"});
+    let broker = broker_in(dir.path());
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let _ = broker
+        .evaluate(
+            &ident("bot_audit", "sess_audit_trace_unique", "t"),
+            "shell_run",
+            &args,
+            &classified,
+            None,
+        )
+        .await;
+    let _ = broker
+        .evaluate(
+            &ident("bot_audit", "sess_audit_no_ticket", "t"),
+            "shell_run",
+            &args,
+            &classified,
+            None,
+        )
+        .await;
+    let audit = read_audit(dir.path());
+    let ticketed = audit
+        .iter()
+        .find(|l| l["session_id"] == "sess_audit_trace_unique")
+        .expect("ticketed audit line");
+    assert_eq!(ticketed["ticket_id"], json!(ticket.id));
+    let plain = audit
+        .iter()
+        .find(|l| l["session_id"] == "sess_audit_no_ticket")
+        .expect("plain audit line");
+    assert!(
+        plain.get("ticket_id").is_none(),
+        "non-ticket line must stay field-absent: {plain}"
+    );
+}
+
+#[tokio::test]
 async fn broker_exact_grant_auto_allows() {
     let dir = tempfile::tempdir().unwrap();
     let args = json!({"cmd": "echo hi"});

@@ -955,9 +955,15 @@ impl WiredHarness {
                 Ok(turn) => (turn.success, turn.stop_reason.as_str()),
                 Err(_) => (false, "error"),
             };
-            let digest = react_loop
+            let mut digest = react_loop
                 .trajectory()
                 .digest(plan, success, stop_reason);
+            // IDEA 1 trace: stamp the ticket this turn executed
+            // for, resolved by session through the installed ticket
+            // store. Direct-chat turns resolve to None and the
+            // digest serializes exactly as before (field absent).
+            digest.ticket_id =
+                crate::server::tickets::ticket_id_for_session(&digest.session_id);
             crate::server::digests::record_turn_digest(&digest);
         }
         match outcome {

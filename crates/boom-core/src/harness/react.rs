@@ -1866,10 +1866,19 @@ fn spawn_subagent_background(
     let parent_bot_id = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
         .try_with(|c| c.requester_bot_id.clone())
         .ok();
-    let job_id = subagent::register_job_with_parent(
+    // IDEA 1 trace: the parent turn's session is the join key the
+    // ticket store already exposes (`by_session`); resolve the
+    // ticket here, at the one place a background job is registered,
+    // and stamp it on the job record. Blocking spawns create no job
+    // record — their trace leg is the parent turn's digest (which
+    // counts `spawn_subagent` calls and carries the same ticket id).
+    let ticket_id =
+        crate::server::tickets::ticket_id_for_session(&shared.config.session_id);
+    let job_id = subagent::register_job_with_trace(
         task,
         Some(shared.config.session_id.clone()),
         parent_bot_id,
+        ticket_id,
     );
     let caps = CapturedContexts::capture();
     let shared_bg = shared.clone();
