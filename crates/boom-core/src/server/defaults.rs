@@ -1728,7 +1728,9 @@ impl AppState {
                     "telegram",
                     Arc::new(super::channels::adapter::TelegramAdapter::new(
                         boom_home_dir(),
-                        super::channels::telegram::API_BASE.to_string(),
+                        // Same base the legacy registry resolves
+                        // (incl. the BOOM_TELEGRAM_API_BASE override).
+                        super::channels::telegram_api_base(),
                     )),
                 );
                 // BBP P3 (additive): the Discord GATEWAY adapter,

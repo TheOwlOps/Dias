@@ -336,10 +336,31 @@ fn mint_oauth_state() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The Telegram Bot API base for production constructions:
+/// `BOOM_TELEGRAM_API_BASE` when set (self-hosted Bot API servers —
+/// a real Telegram deployment option — and local capture rigs),
+/// otherwise the canonical `https://api.telegram.org`. Test
+/// constructors keep taking explicit bases and never read the env.
+pub fn telegram_api_base() -> String {
+    match std::env::var("BOOM_TELEGRAM_API_BASE") {
+        Ok(v) if !v.trim().is_empty() => v.trim().trim_end_matches('/').to_string(),
+        _ => telegram::API_BASE.to_string(),
+    }
+}
+
 impl FileChannelRegistry {
     /// Production constructor: `$BOOM_HOME/channels/`, real platform APIs.
     pub fn new() -> Self {
-        Self::with_base_dir(boom_home_dir())
+        Self::with_base_dir_and_apis(
+            boom_home_dir(),
+            telegram_api_base(),
+            discord::API_BASE.to_string(),
+            messenger::API_BASE.to_string(),
+            slack::API_BASE.to_string(),
+            whatsapp::API_BASE.to_string(),
+            line::API_BASE.to_string(),
+            zalo::API_BASE.to_string(),
+        )
     }
 
     /// Constructor with an explicit base directory (tests).
