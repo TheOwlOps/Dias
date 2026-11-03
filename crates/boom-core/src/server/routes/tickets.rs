@@ -150,6 +150,50 @@ mod tests {
     use super::super::super::state::InboundMessage;
     use super::*;
 
+    /// Hermetic test state (F3): the ticket store is IN-MEMORY —
+    /// never `AppState::with_defaults()`, whose production store
+    /// points at the operator's real `$BOOM_HOME/tickets.json`
+    /// (the old test passed once per fresh home, failed on every
+    /// re-run with leftover state, and wrote junk tickets into
+    /// the real store). Same construction the channels route
+    /// tests use.
+    fn make_state() -> AppState {
+        use super::super::super::{
+            channels::{adapter::AdapterRegistry, FileChannelRegistry},
+            defaults::{
+                EmptyToolRegistry, GithubUpdater, MemoryStorage, NoHarness,
+                StaticProviderRegistry,
+            },
+            state::TurnLocks,
+        };
+        use std::{
+            collections::VecDeque,
+            sync::{Arc, Mutex},
+            time::Instant,
+        };
+        AppState {
+            harness: Arc::new(NoHarness),
+            tools: Arc::new(EmptyToolRegistry),
+            providers: Arc::new(StaticProviderRegistry::default()),
+            storage: Arc::new(MemoryStorage::new()),
+            updater: Arc::new(GithubUpdater::new("test")),
+            channels: Arc::new(FileChannelRegistry::with_base_dir(
+                std::env::temp_dir().join("boom-tickets-route-test-nohome"),
+            )),
+            channel_adapters: Arc::new(AdapterRegistry::new()),
+            version: "test".to_string(),
+            start: Instant::now(),
+            skills_dir: None,
+            log: Arc::new(Mutex::new(VecDeque::new())),
+            turn: Arc::new(TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18080,
+            instance_id: "test-instance".to_string(),
+            mcp: boom_mcp::McpManager::new(),
+            tickets: Arc::new(super::super::super::tickets::TicketStore::in_memory()),
+        }
+    }
+
     fn seed(state: &AppState, id: &str, chat: &str) -> String {
         let msg = InboundMessage {
             id: id.to_string(),
@@ -189,7 +233,7 @@ mod tests {
 
     #[tokio::test]
     async fn tickets_routes_list_get_requeue_discard() {
-        let state = AppState::with_defaults();
+        let state = make_state();
         let a = seed(&state, "route-1", "c1");
         let b = seed(&state, "route-2", "c2");
         // One ticket needs a human; the other stays pending.
