@@ -669,6 +669,99 @@
   color: var(--success);
 }
 
+/* Event-triggered routines: trigger badge, webhook URL, rate cap */
+.botpanel-routine-badge {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.botpanel-routine-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-routine-url-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+}
+
+.botpanel-routine-rate {
+  margin: 2px 0 0;
+  font-size: var(--text-micro-size);
+  color: var(--text-3);
+}
+
+.botpanel-copy-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.botpanel-copy-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.botpanel-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-caption-size);
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* One-time webhook reveal after creating a webhook routine */
+.botpanel-webhook-created {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-2);
+}
+
+.botpanel-webhook-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.botpanel-webhook-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.botpanel-webhook-value {
+  flex: 1;
+  min-width: 0;
+  /* The one-time reveal must be fully readable — wrap, never truncate. */
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
 /* ==================================================================
  * P3.3 unified chrome — Windows reserve for the BotPanel header
  * (case 1 of the reservation matrix documented in teamchat.css):

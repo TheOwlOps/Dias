@@ -10,7 +10,7 @@
  * here — it is the bot's stored identity.
  */
 import { useCallback, useEffect, useState } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, getBrowserStatus, type BrowserBotStatus } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -72,7 +72,26 @@ function Chip({ label }: { label: string }) {
  * folders listed here are the only outside places its file/shell
  * tools may touch. Backed by GET/PUT /api/bots/{id}/machine-grants.
  */
-interface CronJobView {
+/** Trigger shapes (event-triggered routines contract): a job carries
+ *  EITHER a schedule OR a trigger. Triggered jobs have `schedule: null`
+ *  and `next_run_at: 0`. */
+export type RoutineTrigger =
+  | {
+      kind: "channel_message";
+      channel: string;
+      chat_id?: string;
+      sender?: string;
+      keyword?: string;
+      allow_bot_messages: boolean;
+    }
+  | { kind: "webhook"; token: string };
+
+export interface RoutineRateLimit {
+  min_interval_secs: number;
+  max_per_hour: number;
+}
+
+export interface CronJobView {
   id: string;
   name?: string | null;
   prompt: string;
@@ -82,7 +101,14 @@ interface CronJobView {
         DailyAt?: { time?: string };
         WeeklyAt?: { weekdays?: number[]; time?: string };
       }
-    | { kind?: string; minutes?: number; time?: string; weekdays?: number[] };
+    | { kind?: string; minutes?: number; time?: string; weekdays?: number[] }
+    | null;
+  /** Present only on event-triggered jobs. */
+  trigger?: RoutineTrigger | null;
+  /** Present on triggered jobs: the core's fire-rate cap. */
+  rate_limit?: RoutineRateLimit | null;
+  /** Plaintext webhook secret — present ONLY in the create response. */
+  webhook_secret?: string;
   enabled: boolean;
   last_run_at?: number | null;
   next_run_at?: number | null;
@@ -94,6 +120,108 @@ type RoutineSchedule =
   | { kind: "daily_at"; time: string }
   | { kind: "every_minutes"; minutes: number }
   | { kind: "weekly_at"; weekdays: number[]; time: string };
+
+export type RoutineTriggerKind = "schedule" | "channel" | "webhook";
+
+/** Everything the create form can submit, in one place so the body
+ *  builder below is the single source of truth (form + tests). */
+export interface RoutineCreateInput {
+  name: string;
+  prompt: string;
+  triggerKind: RoutineTriggerKind;
+  preset: RoutinePreset;
+  time: string;
+  weekdays: number[];
+  minutes: number;
+  channel: string;
+  chatId: string;
+  sender: string;
+  keyword: string;
+  allowBotMessages: boolean;
+}
+
+/** Trigger as sent on CREATE: for webhooks the client sends only the
+ *  kind — the core mints the token + secret and returns them once. */
+export type RoutineCreateTrigger =
+  | Extract<RoutineTrigger, { kind: "channel_message" }>
+  | { kind: "webhook" };
+
+/** Build the POST /api/bots/{id}/crons body. Schedule jobs send
+ *  `schedule` and no `trigger`; triggered jobs send `trigger` and NO
+ *  schedule key at all (core treats schedule as null for them).
+ *  Optional channel filters are omitted when blank. Exported for tests. */
+export function buildRoutineCreateBody(input: RoutineCreateInput): {
+  name?: string;
+  prompt: string;
+  schedule?: RoutineSchedule;
+  trigger?: RoutineCreateTrigger;
+} {
+  const body: {
+    name?: string;
+    prompt: string;
+    schedule?: RoutineSchedule;
+    trigger?: RoutineCreateTrigger;
+  } = { prompt: input.prompt.trim() };
+  if (input.name.trim()) body.name = input.name.trim();
+  if (input.triggerKind === "channel") {
+    const trigger: Extract<RoutineTrigger, { kind: "channel_message" }> = {
+      kind: "channel_message",
+      channel: input.channel.trim(),
+      allow_bot_messages: input.allowBotMessages,
+    };
+    if (input.chatId.trim()) trigger.chat_id = input.chatId.trim();
+    if (input.sender.trim()) trigger.sender = input.sender.trim();
+    if (input.keyword.trim()) trigger.keyword = input.keyword.trim();
+    body.trigger = trigger;
+  } else if (input.triggerKind === "webhook") {
+    // The core mints the token (and secret) — the client sends only
+    // the kind, exactly as the core's create handler documents.
+    body.trigger = { kind: "webhook" };
+  } else if (input.preset === "daily") {
+    body.schedule = { kind: "daily_at", time: input.time };
+  } else if (input.preset === "weekdays") {
+    body.schedule = { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time: input.time };
+  } else if (input.preset === "weekly") {
+    body.schedule = {
+      kind: "weekly_at",
+      weekdays: [...input.weekdays].sort((a, b) => a - b),
+      time: input.time,
+    };
+  } else {
+    body.schedule = { kind: "every_minutes", minutes: input.minutes };
+  }
+  return body;
+}
+
+/** One-line trigger summary for a job row, e.g.
+ *  `Channel: telegram · chat -100… · keyword "deploy"` — only the
+ *  filters actually set are included. Null for schedule jobs.
+ *  Exported for tests. */
+export function routineTriggerSummary(job: CronJobView, t: TranslateFn): string | null {
+  const trigger = job.trigger;
+  if (!trigger) return null;
+  if (trigger.kind === "webhook") return t("botPanel.routine.badgeWebhook");
+  const parts = [t("botPanel.routine.badgeChannel", { channel: trigger.channel })];
+  if (trigger.chat_id) parts.push(t("botPanel.routine.badgeChat", { id: trigger.chat_id }));
+  if (trigger.sender) parts.push(t("botPanel.routine.badgeSender", { sender: trigger.sender }));
+  if (trigger.keyword) parts.push(t("botPanel.routine.badgeKeyword", { keyword: trigger.keyword }));
+  return parts.join(" · ");
+}
+
+/** The callable webhook URL for a webhook job, or null. Exported for tests. */
+export function routineWebhookUrl(job: CronJobView): string | null {
+  if (job.trigger?.kind !== "webhook" || !job.trigger.token) return null;
+  return `${API_BASE}/api/routines/webhook/${job.trigger.token}`;
+}
+
+/** Muted rate-cap line for a triggered job, or null. Exported for tests. */
+export function routineRateLimitText(job: CronJobView, t: TranslateFn): string | null {
+  if (!job.trigger || !job.rate_limit) return null;
+  return t("botPanel.routine.rateLimit", {
+    max: job.rate_limit.max_per_hour,
+    secs: job.rate_limit.min_interval_secs,
+  });
+}
 
 /** Next-run label: clock time today, short date + time beyond that.
  *  (formatSmartTime is past-only — it renders "" for future times.) */
@@ -134,6 +262,9 @@ function scheduleText(job: CronJobView, t: TranslateFn): string {
   // {kind:"every_minutes",minutes} | {kind:"daily_at",time} |
   // {kind:"weekly_at",weekdays,time} — with PascalCase variants in
   // some payloads; defend against both, like the original code did.
+  // Triggered jobs carry `schedule: null` — they never reach this via
+  // the row renderer, but stay null-safe regardless.
+  if (!job.schedule) return "";
   const sch = job.schedule as {
     kind?: string;
     minutes?: number;
@@ -337,7 +468,36 @@ type RoutinePreset = "daily" | "weekdays" | "weekly" | "every";
  * Listed via GET /api/bots/{id}/crons; the "+ Create routine" pill at
  * the bottom opens an inline form that POSTs to the same endpoint.
  */
-function BotRoutines({ botId }: { botId: string }) {
+/** Small copy-to-clipboard button used by the webhook rows/block. */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const { t } = useLanguage();
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="botpanel-copy-btn"
+      aria-label={`${label}: ${t("botPanel.routine.copy")}`}
+      title={t("botPanel.routine.copy")}
+      onClick={() => {
+        void (async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          } catch {
+            // Clipboard unavailable (permissions/webview) — no-op; the
+            // value stays visible for manual copying.
+          }
+        })();
+      }}
+    >
+      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+    </button>
+  );
+}
+
+/** Exported for tests; rendered by BotPanel's Details tab. */
+export function BotRoutines({ botId, channels }: { botId: string; channels: string[] }) {
   const { t } = useLanguage();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -348,6 +508,16 @@ function BotRoutines({ botId }: { botId: string }) {
   const [time, setTime] = useState("09:00");
   const [weekdaySel, setWeekdaySel] = useState<number[]>([1]);
   const [minutes, setMinutes] = useState("30");
+  const [triggerKind, setTriggerKind] = useState<RoutineTriggerKind>("schedule");
+  const [channel, setChannel] = useState("");
+  const [chatId, setChatId] = useState("");
+  const [sender, setSender] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [allowBotMessages, setAllowBotMessages] = useState(false);
+  /** One-time webhook reveal from the CREATE response (URL + plaintext
+   *  secret). Lives outside the job list on purpose: a plain re-list
+   *  never carries the secret, and this block stays until dismissed. */
+  const [webhookCreated, setWebhookCreated] = useState<{ url: string; secret: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -365,13 +535,25 @@ function BotRoutines({ botId }: { botId: string }) {
     void load();
   }, [load]);
 
+  // Switching bots must not leak the previous bot's one-time secret.
+  useEffect(() => {
+    setWebhookCreated(null);
+  }, [botId]);
+
   const minutesNum = Number.parseInt(minutes, 10);
+  // Channel defaults to the bot's first bound channel when the user
+  // never touched the field (the select is seeded from the same value).
+  const channelValue = channel || channels[0] || "";
   const canSubmit =
     !busy &&
     prompt.trim().length > 0 &&
-    (preset === "every"
-      ? Number.isFinite(minutesNum) && minutesNum >= 5
-      : time !== "" && (preset !== "weekly" || weekdaySel.length > 0));
+    (triggerKind === "channel"
+      ? channelValue.trim().length > 0
+      : triggerKind === "webhook"
+        ? true
+        : preset === "every"
+          ? Number.isFinite(minutesNum) && minutesNum >= 5
+          : time !== "" && (preset !== "weekly" || weekdaySel.length > 0));
 
   const toggleDay = (d: number) =>
     setWeekdaySel((prev) =>
@@ -379,26 +561,24 @@ function BotRoutines({ botId }: { botId: string }) {
     );
 
   const submit = async () => {
-    let schedule: RoutineSchedule;
-    if (preset === "daily") schedule = { kind: "daily_at", time };
-    else if (preset === "weekdays")
-      schedule = { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time };
-    else if (preset === "weekly")
-      schedule = {
-        kind: "weekly_at",
-        weekdays: [...weekdaySel].sort((a, b) => a - b),
-        time,
-      };
-    else schedule = { kind: "every_minutes", minutes: minutesNum };
+    const body = buildRoutineCreateBody({
+      name,
+      prompt,
+      triggerKind,
+      preset,
+      time,
+      weekdays: weekdaySel,
+      minutes: minutesNum,
+      channel: channelValue,
+      chatId,
+      sender,
+      keyword,
+      allowBotMessages,
+    });
 
     setBusy(true);
     setFormError(null);
     try {
-      const body: { name?: string; prompt: string; schedule: RoutineSchedule } = {
-        prompt: prompt.trim(),
-        schedule,
-      };
-      if (name.trim()) body.name = name.trim();
       const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -413,8 +593,23 @@ function BotRoutines({ botId }: { botId: string }) {
           ),
         );
       }
+      // The create response's job object is the ONLY place the
+      // plaintext webhook secret ever appears — capture it before the
+      // re-list below replaces the view with secret-less jobs. The
+      // core wraps it as {bot_id, cron: <view>}.
+      const createdJob = ((d as { cron?: CronJobView }).cron ??
+        (d as { job?: CronJobView }).job ??
+        (d as CronJobView)) as CronJobView;
+      if (createdJob?.trigger?.kind === "webhook" && createdJob.webhook_secret) {
+        const url = routineWebhookUrl(createdJob);
+        if (url) setWebhookCreated({ url, secret: createdJob.webhook_secret });
+      }
       setName("");
       setPrompt("");
+      setChatId("");
+      setSender("");
+      setKeyword("");
+      setAllowBotMessages(false);
       setFormOpen(false);
       setCreated(true);
       await load();
@@ -440,6 +635,9 @@ function BotRoutines({ botId }: { botId: string }) {
         <div className="botpanel-routines">
           {jobs.map((job) => {
             const title = job.name?.trim() ? job.name : job.prompt;
+            const triggerSummary = routineTriggerSummary(job, t);
+            const webhookUrl = routineWebhookUrl(job);
+            const rateText = routineRateLimitText(job, t);
             return (
               <div key={job.id} className="botpanel-routine">
                 <span
@@ -451,12 +649,28 @@ function BotRoutines({ botId }: { botId: string }) {
                   {job.name?.trim() && job.prompt && job.prompt !== job.name && (
                     <p className="botpanel-routine-prompt">{job.prompt}</p>
                   )}
-                  <p className="botpanel-routine-meta">
-                    {job.enabled ? scheduleText(job, t) : t("bot.routines.paused")}
-                    {job.next_run_at != null && job.enabled && (
-                      <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
-                    )}
-                  </p>
+                  {triggerSummary !== null ? (
+                    <>
+                      <p className="botpanel-routine-meta">
+                        <span className="botpanel-routine-badge">{triggerSummary}</span>
+                        {!job.enabled && <> · {t("bot.routines.paused")}</>}
+                      </p>
+                      {webhookUrl && (
+                        <p className="botpanel-routine-url">
+                          <span className="botpanel-routine-url-text">{webhookUrl}</span>
+                          <CopyButton text={webhookUrl} label={t("botPanel.routine.webhookUrlLabel")} />
+                        </p>
+                      )}
+                      {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
+                    </>
+                  ) : (
+                    <p className="botpanel-routine-meta">
+                      {job.enabled ? scheduleText(job, t) : t("bot.routines.paused")}
+                      {job.next_run_at != null && job.next_run_at > 0 && job.enabled && (
+                        <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
+                      )}
+                    </p>
+                  )}
                 </div>
                 {job.last_run_at != null && (
                   <span className="botpanel-run-chip">
@@ -488,6 +702,104 @@ function BotRoutines({ botId }: { botId: string }) {
             />
           </label>
 
+          <div className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.triggerLabel")}</span>
+            <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.triggerLabel")}>
+              {(
+                [
+                  ["schedule", "botPanel.routine.triggerSchedule"],
+                  ["channel", "botPanel.routine.triggerChannel"],
+                  ["webhook", "botPanel.routine.triggerWebhook"],
+                ] as Array<[RoutineTriggerKind, string]>
+              ).map(([kind, key]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`botpanel-preset-chip${triggerKind === kind ? " is-active" : ""}`}
+                  aria-pressed={triggerKind === kind}
+                  disabled={busy}
+                  onClick={() => setTriggerKind(kind)}
+                >
+                  {t(key)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {triggerKind === "channel" && (
+            <>
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.channelLabel")}</span>
+                {channels.length > 0 ? (
+                  <select
+                    className="botpanel-routine-input"
+                    value={channelValue}
+                    onChange={(e) => setChannel(e.target.value)}
+                    disabled={busy}
+                    aria-label={t("botPanel.routine.channelLabel")}
+                  >
+                    {channels.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    className="botpanel-routine-input"
+                    value={channel}
+                    onChange={(e) => setChannel(e.target.value)}
+                    placeholder={t("botPanel.routine.channelPlaceholder")}
+                    disabled={busy}
+                    aria-label={t("botPanel.routine.channelLabel")}
+                  />
+                )}
+              </div>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.chatIdLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={chatId}
+                  onChange={(e) => setChatId(e.target.value)}
+                  placeholder={t("botPanel.routine.chatIdPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.senderLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={sender}
+                  onChange={(e) => setSender(e.target.value)}
+                  placeholder={t("botPanel.routine.senderPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.keywordLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder={t("botPanel.routine.keywordPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={allowBotMessages}
+                  onChange={(e) => setAllowBotMessages(e.target.checked)}
+                  disabled={busy}
+                />
+                <span>{t("botPanel.routine.allowBotMessages")}</span>
+              </label>
+            </>
+          )}
+
+          {triggerKind === "webhook" && (
+            <p className="botpanel-note">{t("botPanel.routine.webhookExplainer")}</p>
+          )}
+
+          {triggerKind === "schedule" && (
           <div className="botpanel-field">
             <span className="botpanel-field-label">{t("botPanel.routine.scheduleLabel")}</span>
             <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.scheduleLabel")}>
@@ -552,6 +864,7 @@ function BotRoutines({ botId }: { botId: string }) {
               </>
             )}
           </div>
+          )}
 
           <label className="botpanel-field">
             <span className="botpanel-field-label">{t("botPanel.routine.promptLabel")}</span>
@@ -613,6 +926,38 @@ function BotRoutines({ botId }: { botId: string }) {
             </p>
           )}
         </>
+      )}
+
+      {webhookCreated && (
+        <div className="botpanel-webhook-created">
+          <div className="botpanel-webhook-head">
+            <span className="botpanel-field-label">{t("botPanel.routine.badgeWebhook")}</span>
+            <button
+              type="button"
+              className="botpanel-copy-btn"
+              aria-label={t("common.close")}
+              onClick={() => setWebhookCreated(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="botpanel-webhook-row">
+            <span className="botpanel-field-label">{t("botPanel.routine.webhookUrlLabel")}</span>
+            <span className="botpanel-webhook-value">{webhookCreated.url}</span>
+            <CopyButton text={webhookCreated.url} label={t("botPanel.routine.webhookUrlLabel")} />
+          </div>
+          <div className="botpanel-webhook-row">
+            <span className="botpanel-field-label">
+              {t("botPanel.routine.webhookHeaderLabel")}: X-Boom-Webhook-Secret
+            </span>
+          </div>
+          <div className="botpanel-webhook-row">
+            <span className="botpanel-field-label">{t("botPanel.routine.webhookSecretLabel")}</span>
+            <span className="botpanel-webhook-value">{webhookCreated.secret}</span>
+            <CopyButton text={webhookCreated.secret} label={t("botPanel.routine.webhookSecretLabel")} />
+          </div>
+          <p className="botpanel-note">{t("botPanel.routine.webhookSecretOnce")}</p>
+        </div>
       )}
     </div>
   );
@@ -973,7 +1318,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
               </>
             )}
 
-            <BotRoutines botId={bot.id} />
+            <BotRoutines botId={bot.id} channels={channels} />
           </>
         )}
 
