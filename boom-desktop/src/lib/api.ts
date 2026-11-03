@@ -2039,6 +2039,25 @@ export interface ApprovalPending {
   summary: string | null;
   created_at: number;
   expires_at: number;
+  review: ApprovalReview | null;
+}
+
+export type ApprovalReview =
+  | { status: "ok"; verdict: string; reason: string; rules: string[] }
+  | { status: "unavailable" };
+
+export function parseApprovalReview(v: unknown): ApprovalReview | null {
+  if (!isRecord(v)) return null;
+  if (v.status === "unavailable") return { status: "unavailable" };
+  if (v.status === "ok") {
+    return {
+      status: "ok",
+      verdict: typeof v.verdict === "string" ? v.verdict : "",
+      reason: typeof v.reason === "string" ? v.reason : "",
+      rules: Array.isArray(v.rules) ? v.rules.filter((r): r is string => typeof r === "string") : [],
+    };
+  }
+  return null;
 }
 
 /** One persisted exact grant from the snapshot's `grants` list. */
@@ -2072,6 +2091,7 @@ export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
       summary: typeof p.summary === "string" && p.summary !== "" ? p.summary : null,
       created_at: typeof p.created_at === "number" ? p.created_at : 0,
       expires_at: typeof p.expires_at === "number" ? p.expires_at : 0,
+      review: parseApprovalReview(p.review),
     }));
   const grants: ApprovalGrant[] = (Array.isArray(v.grants) ? v.grants : [])
     .filter(isRecord)
@@ -2136,4 +2156,62 @@ export function decideApproval(id: string, decision: ApprovalDecision): Promise<
 /** POST /api/approvals/revoke `{grant_id}` — remove one saved exact grant. */
 export function revokeApprovalGrant(grantId: string): Promise<void> {
   return postApproval("/api/approvals/revoke", { grant_id: grantId });
+}
+
+/* ---------------- Approvals: Auto Review config ---------------- */
+
+export type AutoReviewEffect = "ask" | "allow" | "deny";
+
+export interface AutoReviewRule {
+  id: string;
+  text: string;
+  effect: AutoReviewEffect;
+  auto_approve: boolean;
+}
+
+export interface AutoReviewConfig {
+  enabled: boolean;
+  provider_id: string | null;
+  model: string | null;
+  timeout_secs: number;
+  rules: AutoReviewRule[];
+  effective_provider: string | null;
+  effective_model: string | null;
+}
+
+export function parseAutoReviewConfig(v: unknown): AutoReviewConfig {
+  if (!isRecord(v)) throw new Error("malformed response: /api/approvals/auto-review");
+  const rules: AutoReviewRule[] = (Array.isArray(v.rules) ? v.rules : [])
+    .filter(isRecord)
+    .map((r) => ({
+      id: typeof r.id === "string" ? r.id : "",
+      text: typeof r.text === "string" ? r.text : "",
+      effect: r.effect === "allow" || r.effect === "deny" ? (r.effect as AutoReviewEffect) : ("ask" as const),
+      auto_approve: r.auto_approve === true,
+    }));
+  return {
+    enabled: v.enabled === true,
+    provider_id: typeof v.provider_id === "string" && v.provider_id !== "" ? v.provider_id : null,
+    model: typeof v.model === "string" && v.model !== "" ? v.model : null,
+    timeout_secs: typeof v.timeout_secs === "number" ? v.timeout_secs : 15,
+    rules,
+    effective_provider: typeof v.effective_provider === "string" && v.effective_provider !== "" ? v.effective_provider : null,
+    effective_model: typeof v.effective_model === "string" && v.effective_model !== "" ? v.effective_model : null,
+  };
+}
+
+/** GET /api/approvals/auto-review — stored config + effective provider/model. */
+export function getAutoReview(): Promise<AutoReviewConfig> {
+  return getJson("/api/approvals/auto-review", parseAutoReviewConfig);
+}
+
+/** PUT /api/approvals/auto-review — validate + persist; returns stored config. */
+export function saveAutoReview(cfg: {
+  enabled: boolean;
+  provider_id: string | null;
+  model: string | null;
+  timeout_secs: number;
+  rules: AutoReviewRule[];
+}): Promise<AutoReviewConfig> {
+  return sendJson("PUT", "/api/approvals/auto-review", parseAutoReviewConfig, cfg);
 }

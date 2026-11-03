@@ -33,12 +33,24 @@ const mocks = vi.hoisted(() => ({
   decideApproval: vi.fn(async (_id: string, _decision: string) => {}),
   revokeApprovalGrant: vi.fn(async (_grantId: string) => {}),
   notifyTaskComplete: vi.fn((_title: string, _body?: string) => {}),
+  getAutoReview: vi.fn(async () => ({
+    enabled: false,
+    provider_id: null,
+    model: null,
+    timeout_secs: 15,
+    rules: [],
+    effective_provider: null,
+    effective_model: null,
+  })),
+  saveAutoReview: vi.fn(async (cfg: unknown) => cfg),
 }));
 
 vi.mock("../lib/api", () => ({
   getApprovals: mocks.getApprovals,
   decideApproval: mocks.decideApproval,
   revokeApprovalGrant: mocks.revokeApprovalGrant,
+  getAutoReview: mocks.getAutoReview,
+  saveAutoReview: mocks.saveAutoReview,
 }));
 
 vi.mock("../lib/notifications", () => ({
@@ -74,6 +86,7 @@ function brokerPending(): ApprovalPending {
     summary: "npm test (cwd: /tmp/x)",
     created_at: now,
     expires_at: now + 900,
+    review: null,
   };
 }
 
@@ -89,6 +102,7 @@ function consentPending(): ApprovalPending {
     summary: "example.com",
     created_at: now,
     expires_at: now + 900,
+    review: null,
   };
 }
 
@@ -104,6 +118,7 @@ function typedConsentPending(): ApprovalPending {
     summary: "example.com",
     created_at: now,
     expires_at: now + 900,
+    review: null,
   };
 }
 
@@ -407,5 +422,46 @@ describe("ApprovalCard waiting notification", () => {
     await mount();
     await poll();
     expect(mocks.notifyTaskComplete).not.toHaveBeenCalled();
+  });
+});
+
+describe("ApprovalCard auto review annotation + editor", () => {
+  it("renders the review verdict, reason and cited rule text on a broker card", async () => {
+    snapshot = {
+      pending: [
+        {
+          ...brokerPending(),
+          review: {
+            status: "ok" as const,
+            verdict: "ask",
+            reason: "owner wants to check sends",
+            rules: ["Ask me before sending any email"],
+          },
+        },
+      ],
+      grants: [],
+    };
+    await mount();
+    const card = container.querySelector('[data-kind="broker"]');
+    expect(card!.textContent).toContain("approvals.reviewLabel");
+    expect(card!.textContent).toContain("approvals.reviewAsk");
+    expect(card!.textContent).toContain("owner wants to check sends");
+    expect(card!.textContent).toContain("Ask me before sending any email");
+  });
+
+  it("renders the unavailable annotation on a consent card", async () => {
+    snapshot = {
+      pending: [{ ...consentPending(), review: { status: "unavailable" as const } }],
+      grants: [],
+    };
+    await mount();
+    const card = container.querySelector('[data-kind="consent"]');
+    expect(card!.textContent).toContain("approvals.reviewUnavailable");
+  });
+
+  it("renders the Auto Review editor section next to saved approvals", async () => {
+    snapshot = { pending: [brokerPending()], grants: [] };
+    await mount();
+    expect(container.textContent).toContain("approvals.autoReviewTitle");
   });
 });

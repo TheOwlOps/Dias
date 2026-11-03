@@ -45,10 +45,14 @@ import { useLanguage } from "../lib/language";
 import {
   decideApproval,
   getApprovals,
+  getAutoReview,
   revokeApprovalGrant,
+  saveAutoReview,
   type ApprovalDecision,
   type ApprovalGrant,
   type ApprovalPending,
+  type AutoReviewConfig,
+  type AutoReviewEffect,
 } from "../lib/api";
 import { notifyTaskComplete } from "../lib/notifications";
 
@@ -68,6 +72,9 @@ export function ApprovalCard({
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [grantsOpen, setGrantsOpen] = useState(false);
+  const [autoCfg, setAutoCfg] = useState<AutoReviewConfig | null>(null);
+  const [autoOpen, setAutoOpen] = useState(false);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
   /** Ids already notified about — a pending notifies once, not per poll. */
   const seenRef = useRef<Set<string>>(new Set());
   /** Latest translations for the poll loop (avoids re-arming the interval on locale change). */
@@ -100,6 +107,35 @@ export function ApprovalCard({
     const iv = window.setInterval(() => void refresh(), POLL_MS);
     return () => window.clearInterval(iv);
   }, [refresh]);
+
+  useEffect(() => {
+    let alive = true;
+    getAutoReview()
+      .then((cfg) => {
+        if (alive) setAutoCfg(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const saveAuto = useCallback(async () => {
+    if (!autoCfg) return;
+    try {
+      const saved = await saveAutoReview({
+        enabled: autoCfg.enabled,
+        provider_id: autoCfg.provider_id,
+        model: autoCfg.model,
+        timeout_secs: autoCfg.timeout_secs,
+        rules: autoCfg.rules,
+      });
+      setAutoCfg(saved);
+      setAutoNotice(t("approvals.autoReviewSaved"));
+    } catch {
+      setAutoNotice(t("approvals.autoReviewSaveFailed"));
+    }
+  }, [autoCfg, t]);
 
   const decide = useCallback(
     async (p: ApprovalPending, decision: ApprovalDecision) => {
@@ -136,7 +172,43 @@ export function ApprovalCard({
     [refresh, t],
   );
 
-  if (pending.length === 0 && grants.length === 0 && notice === null) return null;
+  const showAuto =
+    autoCfg !== null && (autoCfg.enabled || autoCfg.rules.length > 0);
+  if (
+    pending.length === 0 &&
+    grants.length === 0 &&
+    notice === null &&
+    !showAuto
+  )
+    return null;
+
+  const reviewNote = (p: ApprovalPending) => {
+    if (!p.review) return null;
+    if (p.review.status === "unavailable") {
+      return (
+        <div className="approval-prompt-review">
+          {t("approvals.reviewLabel")}: {t("approvals.reviewUnavailable")}
+        </div>
+      );
+    }
+    const verdictKey =
+      p.review.verdict === "allow"
+        ? "approvals.reviewAllow"
+        : p.review.verdict === "deny"
+          ? "approvals.reviewDeny"
+          : "approvals.reviewAsk";
+    return (
+      <div className="approval-prompt-review">
+        {t("approvals.reviewLabel")}: {t(verdictKey)}
+        {p.review.reason ? ` — ${p.review.reason}` : ""}
+        {p.review.rules.map((r) => (
+          <div key={r} className="approval-prompt-review-rule">
+            {r}
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   const nowSecs = Math.floor(Date.now() / 1000);
 
@@ -196,6 +268,7 @@ export function ApprovalCard({
                     ? t("approvals.consentBody", { host: p.summary })
                     : t("approvals.consentBodyNoHost")}
               </div>
+              {reviewNote(p)}
             </div>
             <div className="approval-prompt-actions">
               <button
@@ -247,6 +320,7 @@ export function ApprovalCard({
                   {p.summary}
                 </div>
               )}
+              {reviewNote(p)}
             </div>
             <div className="approval-prompt-actions">
               <button
@@ -276,6 +350,142 @@ export function ApprovalCard({
             </div>
           </div>
         ),
+      )}
+      {(pending.length > 0 || grants.length > 0 || showAuto) && autoCfg && (
+        <div className="approval-grants approval-autoreview">
+          <button
+            type="button"
+            className="approval-grants-toggle"
+            aria-expanded={autoOpen}
+            onClick={() => setAutoOpen((v) => !v)}
+          >
+            {autoOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            {t("approvals.autoReviewTitle")}
+          </button>
+          {autoOpen && (
+            <div className="approval-autoreview-body">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={autoCfg.enabled}
+                  onChange={(e) =>
+                    setAutoCfg({ ...autoCfg, enabled: e.target.checked })
+                  }
+                />{" "}
+                {t("approvals.autoReviewEnabled")}
+              </label>
+              <div className="approval-autoreview-effective">
+                {t("approvals.autoReviewEffective", {
+                  provider: autoCfg.effective_provider ?? autoCfg.provider_id ?? "",
+                  model: autoCfg.effective_model ?? autoCfg.model ?? "",
+                })}
+              </div>
+              <label>
+                {t("approvals.autoReviewProvider")}
+                <input
+                  type="text"
+                  value={autoCfg.provider_id ?? ""}
+                  onChange={(e) =>
+                    setAutoCfg({
+                      ...autoCfg,
+                      provider_id: e.target.value === "" ? null : e.target.value,
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {t("approvals.autoReviewModel")}
+                <input
+                  type="text"
+                  value={autoCfg.model ?? ""}
+                  onChange={(e) =>
+                    setAutoCfg({
+                      ...autoCfg,
+                      model: e.target.value === "" ? null : e.target.value,
+                    })
+                  }
+                />
+              </label>
+              {autoCfg.rules.map((r, i) => (
+                <div key={r.id || i} className="approval-autoreview-rule">
+                  <input
+                    type="text"
+                    value={r.text}
+                    placeholder={t("approvals.autoReviewRuleText")}
+                    onChange={(e) => {
+                      const rules = autoCfg.rules.slice();
+                      rules[i] = { ...r, text: e.target.value };
+                      setAutoCfg({ ...autoCfg, rules });
+                    }}
+                  />
+                  <select
+                    value={r.effect}
+                    onChange={(e) => {
+                      const rules = autoCfg.rules.slice();
+                      const effect = e.target.value as AutoReviewEffect;
+                      rules[i] = {
+                        ...r,
+                        effect,
+                        auto_approve: effect === "allow" ? r.auto_approve : false,
+                      };
+                      setAutoCfg({ ...autoCfg, rules });
+                    }}
+                  >
+                    <option value="ask">{t("approvals.effectAsk")}</option>
+                    <option value="allow">{t("approvals.effectAllow")}</option>
+                    <option value="deny">{t("approvals.effectDeny")}</option>
+                  </select>
+                  {r.effect === "allow" && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={r.auto_approve}
+                        onChange={(e) => {
+                          const rules = autoCfg.rules.slice();
+                          rules[i] = { ...r, auto_approve: e.target.checked };
+                          setAutoCfg({ ...autoCfg, rules });
+                        }}
+                      />{" "}
+                      {t("approvals.autoApprove")}
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAutoCfg({
+                        ...autoCfg,
+                        rules: autoCfg.rules.filter((_, j) => j !== i),
+                      })
+                    }
+                  >
+                    {t("approvals.deleteRule")}
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() =>
+                  setAutoCfg({
+                    ...autoCfg,
+                    rules: [
+                      ...autoCfg.rules,
+                      { id: "", text: "", effect: "ask", auto_approve: false },
+                    ],
+                  })
+                }
+              >
+                {t("approvals.addRule")}
+              </button>{" "}
+              <button type="button" onClick={() => void saveAuto()}>
+                {t("approvals.autoReviewSave")}
+              </button>
+              {autoNotice !== null && <div role="status">{autoNotice}</div>}
+              <div className="approval-autoreview-note">
+                {t("approvals.autoReviewNote")}
+              </div>
+            </div>
+          )}
+        </div>
       )}
       {grants.length > 0 && (
         <div className="approval-grants">

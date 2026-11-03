@@ -20,8 +20,11 @@ import {
   ApprovalRequestError,
   decideApproval,
   getApprovals,
+  getAutoReview,
   parseApprovalsSnapshot,
+  parseAutoReviewConfig,
   revokeApprovalGrant,
+  saveAutoReview,
 } from "./api";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -172,5 +175,41 @@ describe("approvals requests", () => {
     );
     expect(err).toBeInstanceOf(ApprovalRequestError);
     expect((err as ApprovalRequestError).status).toBe(400);
+  });
+});
+
+describe("auto review client", () => {
+  it("parses review annotations defensively", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [
+        { id: "b1", tool: "email_send", kind: "broker", created_at: NOW, expires_at: NOW + 900, review: { status: "ok", verdict: "deny", reason: "no sends", rules: ["Never send"] } },
+        { id: "b2", tool: "shell_run", kind: "broker", created_at: NOW, expires_at: NOW + 900, review: { status: "unavailable" } },
+        { id: "b3", tool: "shell_run", kind: "broker", created_at: NOW, expires_at: NOW + 900, review: "junk" },
+        { id: "b4", tool: "shell_run", kind: "broker", created_at: NOW, expires_at: NOW + 900 },
+      ],
+      grants: [],
+    });
+    expect(snap.pending[0].review).toEqual({ status: "ok", verdict: "deny", reason: "no sends", rules: ["Never send"] });
+    expect(snap.pending[1].review).toEqual({ status: "unavailable" });
+    expect(snap.pending[2].review).toBeNull();
+    expect(snap.pending[3].review).toBeNull();
+  });
+
+  it("parses auto-review config and round-trips via GET/PUT", async () => {
+    const cfg = parseAutoReviewConfig({
+      enabled: true, provider_id: null, model: "m1", timeout_secs: 20,
+      rules: [{ id: "rule_1", text: "Ask first", effect: "ask", auto_approve: false }],
+      effective_provider: "openai", effective_model: "m1",
+    });
+    expect(cfg.rules[0].effect).toBe("ask");
+    expect(cfg.effective_provider).toBe("openai");
+    const fetchMock = vi.fn(async (..._args: unknown[]) => jsonResponse(200, { enabled: false, rules: [], timeout_secs: 15 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await getAutoReview();
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/approvals/auto-review");
+    await saveAutoReview({ enabled: true, provider_id: null, model: null, timeout_secs: 15, rules: [] });
+    const [url, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/approvals/auto-review");
+    expect(init.method).toBe("PUT");
   });
 });
