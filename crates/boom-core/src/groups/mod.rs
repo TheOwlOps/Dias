@@ -294,6 +294,22 @@ pub const GROUP_WORK_RULE: &str = "WORK MODE — the latest message is a TASK, n
 - Never answer a task with pure small talk or a deflecting question (\"what should we discuss?\") — the task is already defined. If something is ambiguous, make the reasonable assumption, state it in one line, and proceed.\n\
 - Length follows the work: the group chat style's brevity applies to conversation, not to deliverables — a plan or report may be as structured as it needs to be.";
 
+/// Conversation framing for group SOCIAL turns (group-parity battery
+/// (g), 2026-11-04): appended to the chief's system prompt when the
+/// dispatch classified the user's raw message as conversation /
+/// opinion rather than a task. Without it, the chief's triage
+/// protocol ("delegate when a specialist fits better") turned an
+/// opinion question about a Đà Lạt weekend into a live research
+/// assignment — tool calls, a 1,487-char weather report and a formal
+/// synthesis. The chief flow additionally drops any handoff a social
+/// turn still emits, so this rule is the prompt layer of a two-layer
+/// fix, not the only guard.
+pub const GROUP_SOCIAL_RULE: &str = "CONVERSATION MODE — the latest message is casual conversation / an opinion question, NOT a task:\n\
+- Answer it yourself, directly and conversationally: a few natural sentences, like a teammate chatting. React, give your own take, ask a follow-up if it fits.\n\
+- Do NOT delegate: no [HANDOFF:] directives and no dm_bot calls — a chat message is not an assignment for a specialist.\n\
+- Do NOT use tools or research, do NOT make a plan, an itinerary or a formal report, and do NOT produce a scored or sectioned write-up. If the chat mentions weather, travel or similar topics, share an opinion — do not look anything up.\n\
+- There is no synthesis after this: your reply IS the whole answer, so keep it chat-sized.";
+
 /// Minimum length for a bare JSON span to count as a tool-output dump.
 const JSON_DUMP_MIN: usize = 300;
 

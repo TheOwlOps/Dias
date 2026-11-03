@@ -2894,6 +2894,138 @@ fn group_task_intent_classifies_owner_strings_and_social() {
     ));
 }
 
+#[test]
+fn group_task_intent_battery_shapes_and_social_gate() {
+    // Battery (a): a stated need + production verb is work.
+    assert!(group_task_intent(
+        "Mình cần viết một hàm Python kiểm tra số nguyên tố, viết giúp mình nhé"
+    ));
+    // Battery (j): plan creation + a draft is work.
+    assert!(group_task_intent(
+        "lập kế hoạch ra mắt sản phẩm trong 2 tuần, chia theo tuần, rồi viết bản nháp thông báo ra mắt"
+    ));
+    // Battery (f)/(h) follow-ups open with the revision verb.
+    assert!(group_task_intent("đổi cái đó sang phong cách trẻ trung hơn đi"));
+    assert!(group_task_intent("thêm xử lý trường hợp số âm vào hàm đó nhé"));
+    // Battery (e) turn 2: an explicit consolidation ask is work.
+    assert!(group_task_intent("chốt lại cho anh kết luận cuối cùng"));
+    // Battery (g) near-miss: a RESEARCH ask about the same Đà Lạt
+    // weekend is a working turn even though it shares (g)'s topic.
+    assert!(group_task_intent(
+        "tra cứu thời tiết Đà Lạt cuối tuần này rồi lên lịch trình giúp anh"
+    ));
+    assert!(!group_social_intent(
+        "tra cứu thời tiết Đà Lạt cuối tuần này rồi lên lịch trình giúp anh"
+    ));
+    // Battery (g) itself: opinion chat — no task intent, positively
+    // social, so the chief gate keeps it a conversation.
+    assert!(!group_task_intent(
+        "mọi người thấy cuối tuần này có nên đi Đà Lạt không, thời tiết nghe nói đẹp lắm"
+    ));
+    assert!(group_social_intent(
+        "mọi người thấy cuối tuần này có nên đi Đà Lạt không, thời tiết nghe nói đẹp lắm"
+    ));
+    // An opinion ABOUT a deliverable stays social (fa3cbf9 C2 case).
+    assert!(!group_task_intent("mọi người thấy kế hoạch triển khai này thế nào"));
+    assert!(group_social_intent("mọi người thấy kế hoạch triển khai này thế nào"));
+    // A generic work request carries no social signal: the gate is
+    // positive identification only, so unrecognised work still
+    // flows through triage delegation as before.
+    assert!(!group_social_intent("please do the thing"));
+    assert!(!group_social_intent("lập kế hoạch ra mắt sản phẩm trong 2 tuần"));
+}
+
+/// Harness for the social-gate flow test: the chief's triage ALWAYS
+/// tries to delegate to Two, whatever the message — the gate, not
+/// model goodwill, must decide whether that delegation runs.
+struct SocialGateHarness {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Harness for SocialGateHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.seen.lock().unwrap().push((
+            req.prompt.clone(),
+            req.system_prompt.clone().unwrap_or_default(),
+        ));
+        let reply = if req.prompt.contains("Triage this now") {
+            "Để mình nhờ Two tra cứu nhé.\n[HANDOFF:@Two] tra cứu thời tiết Đà Lạt cuối tuần này".to_string()
+        } else if req.prompt.contains("consolidated final answer") {
+            "Final synthesis.".to_string()
+        } else {
+            "specialist research report".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn chief_social_turn_is_not_delegated_but_task_near_miss_is() {
+    // (g) Social: the triage's handoff is dropped — no specialist
+    // turn, no synthesis, the chief's own stripped reply is the
+    // only bot message, and no raw marker is persisted.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(SocialGateHarness {
+        seen: seen.clone(),
+    }));
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[(
+            "text",
+            json!("mọi người thấy cuối tuần này có nên đi Đà Lạt không, thời tiết nghe nói đẹp lắm"),
+        )]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(false));
+    assert!(resp["replies"].as_array().unwrap().is_empty());
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "only the chief triage turn ran: {seen:?}");
+        assert!(
+            seen[0].1.contains("CONVERSATION MODE"),
+            "social chief framing: {}",
+            seen[0].1
+        );
+    }
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 2, "user + chief only: {messages:?}");
+    assert!(!messages[1].text.contains("HANDOFF"));
+    assert!(!messages[1].synthesis);
+
+    // Near-miss: the same topic as an explicit research + itinerary
+    // ask IS delegated (and then synthesized as a normal task).
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _b1, b2, gid) = state_with_group(Arc::new(SocialGateHarness {
+        seen: seen.clone(),
+    }));
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[(
+            "text",
+            json!("tra cứu thời tiết Đà Lạt cuối tuần này rồi lên lịch trình giúp anh"),
+        )]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["bot_id"], json!(b2));
+    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+}
+
 /// Harness double that records every (prompt, system_prompt) it is
 /// handed and answers with a fixed distinctive reply.
 struct CapturingHarness {

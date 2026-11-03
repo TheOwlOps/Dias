@@ -25,7 +25,8 @@ use super::super::{
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
 use crate::groups::{
     chief_system_prompt, parse_handoffs, resolve_handoff_target_for_actor, roster_line,
-    sanitize_group_text, specialist_group_prompt, strip_handoff_lines, GROUP_WORK_RULE,
+    sanitize_group_text, specialist_group_prompt, strip_handoff_lines, GROUP_SOCIAL_RULE,
+    GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
     dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
@@ -509,7 +510,77 @@ fn build_roster(state: &AppState, group: &BotGroup, chief_id: &str) -> String {
 /// [`crate::wiring::has_action_request`] — so group and DM agree on
 /// what a work request looks like.
 fn group_task_intent(text: &str) -> bool {
-    crate::wiring::has_action_request(&text.to_lowercase())
+    let lower = text.to_lowercase();
+    if crate::wiring::has_action_request(&lower) {
+        return true;
+    }
+    // Group-only work shapes the DM classifier deliberately does not
+    // carry (its verb-position discipline is tuned for the 1:1 fast
+    // path). Each shape below is an explicit production/research
+    // request, checked against the battery's social near-misses:
+    // none of them fires on "mọi người thấy …" opinion chat or on an
+    // opinion ABOUT a deliverable ("… kế hoạch triển khai này …").
+    const EXTRA_PHRASES: &[&str] = &[
+        // "Mình cần viết một hàm Python…" (battery (a)): a stated
+        // need + production verb is a work order.
+        "cần viết", "can viet", "cần làm", "can lam", "cần tạo", "can tao",
+        "cần lập", "can lap", "cần tra", "can tra", "cần tìm", "can tim",
+        // Explicit research asks (battery (g) near-miss: "tra cứu
+        // thời tiết Đà Lạt … rồi lên lịch trình giúp anh" IS work,
+        // while merely mentioning the weather in chat is not).
+        "tra cứu", "tra cuu",
+        // Plan/itinerary creation (battery (j): "lập kế hoạch ra mắt
+        // sản phẩm…"; the bare nouns alone stay social, as before).
+        "lập kế hoạch", "lap ke hoach", "lập lịch trình", "lap lich trinh",
+        "lên lịch trình", "len lich trinh", "lên lịch", "len lich",
+        // Consolidation asks (battery (e) turn 2).
+        "chốt lại", "chot lai", "kết luận cuối", "ket luan cuoi",
+    ];
+    if EXTRA_PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    // Sentence-initial revision imperatives (battery (f) turn 2
+    // "đổi cái đó…", (h) turn 3 "thêm xử lý…", (j) "lập kế hoạch…"):
+    // the message OPENS with the verb, addressed to the group.
+    // Opinion chat opens with the subject ("mọi người thấy…"), never
+    // with one of these verbs.
+    const INITIAL_VERBS: &[&str] = &[
+        "đổi", "doi", "thêm", "them", "thay", "lập", "lap",
+    ];
+    let first_word = lower
+        .split_whitespace()
+        .filter(|chunk| !chunk.starts_with('@'))
+        .flat_map(|chunk| chunk.split(|c: char| !c.is_alphanumeric()))
+        .find(|w| !w.is_empty());
+    match first_word {
+        Some(w) => INITIAL_VERBS.contains(&w),
+        None => false,
+    }
+}
+
+/// Is this message positively identifiable as conversation / opinion
+/// chat (NOT merely "no task marker found")? The chief flow uses
+/// this as its no-delegation gate: only a positively-social message
+/// is barred from delegating, so a work request the task classifier
+/// does not recognise still flows through triage exactly as before.
+/// An opinion frame never wins over an explicit work shape — the
+/// gate first requires `!group_task_intent`, so the (g) near-miss
+/// ("tra cứu thời tiết … rồi lên lịch trình giúp anh") is work even
+/// though it shares (g)'s topic and weekend framing.
+fn group_social_intent(text: &str) -> bool {
+    if group_task_intent(text) {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    const OPINION_PHRASES: &[&str] = &[
+        "mọi người thấy", "moi nguoi thay",
+        "mọi người nghĩ", "moi nguoi nghi",
+        "có nên", "co nen",
+        "thấy thế nào", "thay the nao",
+        "nghĩ thế nào", "nghi the nao",
+        "nghĩ sao", "nghi sao", "thấy sao", "thay sao",
+    ];
+    OPINION_PHRASES.iter().any(|p| lower.contains(p))
 }
 
 /// A handoff marker whose target is not on the roster is stripped
@@ -1815,6 +1886,18 @@ async fn chief_triage_flow(
         chief_prompt.push_str("\n\n");
         chief_prompt.push_str(GROUP_WORK_RULE);
     }
+    // Social gate (battery (g)): a positively-identified conversation
+    // / opinion message gets a conversational chief reply — the
+    // CONVERSATION MODE framing here, and below, any handoff the
+    // triage still emits is dropped instead of executed. Before this,
+    // the classifier only changed framing: the chief delegated an
+    // opinion question to the researcher as a live assignment and
+    // the unconditional synthesis closed it as a formal report.
+    let social_turn = group_social_intent(text);
+    if social_turn {
+        chief_prompt.push_str("\n\n");
+        chief_prompt.push_str(GROUP_SOCIAL_RULE);
+    }
     let chief_context = group_context_prefix(state, &group.id, &chief.id, exclude_msg_id);
     let (triage_raw, triage_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
         run_group_bot_turn(
@@ -1830,7 +1913,24 @@ async fn chief_triage_flow(
         .await
     })
     .await?;
-    let handoffs = parse_handoffs(&triage_raw);
+    let parsed_handoffs = parse_handoffs(&triage_raw);
+    let handoffs = if social_turn {
+        // Conversation is not an assignment: never execute a
+        // delegation a social triage still emits. The markers are
+        // stripped from the chief's visible reply as usual, the
+        // specialists never run (no tool calls, no plan, no work
+        // product), and with no specialist results the synthesis
+        // step below is skipped by construction.
+        if !parsed_handoffs.is_empty() {
+            eprintln!(
+                "[boom-core] group chief: dropping {} handoff(s) on a social/conversation turn — chat is not delegated",
+                parsed_handoffs.len()
+            );
+        }
+        Vec::new()
+    } else {
+        parsed_handoffs
+    };
     let chief_visible = strip_handoff_lines(&triage_raw);
 
     // 2. Delegate to specialists (dedupe targets, skip self-handoff).
