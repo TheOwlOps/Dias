@@ -143,6 +143,17 @@ async fn run_tool_jail_scoped(
         }
     }
 
+    if let Some(reviewed) = global_broker().classify_reviewed_call(&tool_name, &args_value) {
+        let identity = TurnIdentity {
+            bot_id: "api_tools_run".to_string(),
+            session_id: "api_tools_run".to_string(),
+            turn_key: format!("api_tools_run_{}_{}", std::process::id(), API_RUN_SEQ.fetch_add(1, Ordering::Relaxed)),
+        };
+        if let Err(reason) = global_broker().evaluate_reviewed(&identity, &tool_name, &args_value, &reviewed, None).await {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, reason));
+        }
+    }
+
     state.api_log(format!("tool_run: {tool_name} requested"));
     match state.tools.run_tool(&tool_name, &args).await {
         Ok(result) => {

@@ -1465,7 +1465,7 @@ fn resolve_entry_model(doc: &Value, provider_id: &str, model_override: Option<&s
 /// Build ONE provider client from its providers.json entry (no combo
 /// resolution — combo members are built through here so a combo can
 /// never recurse into itself). Returns (client, model used, effort).
-fn build_single_client(
+pub(crate) fn build_single_client(
     doc: &Value,
     provider_id: &str,
     model_override: Option<&str>,

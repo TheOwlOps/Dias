@@ -35,6 +35,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::auto_review::{
+    effective_model_label, effective_pair, AutoReviewConfig, AutoReviewRule, ReviewFailure, ReviewInput,
+    ReviewVerdict, ReviewVerdictKind, Reviewer,
+};
 use crate::harness::react::ToolPolicy;
 use crate::harness::types::ToolCall;
 use crate::server::state::boom_home_dir;
@@ -408,7 +412,14 @@ impl ToolPolicy for ApprovalGatePolicy {
                             .await;
                     }
                     TypeGateDecision::Undetermined => return deny_undetermined(&self.broker),
-                    TypeGateDecision::NotGated => {}
+                    TypeGateDecision::NotGated => {
+                        // Reviewed-but-not-brokered: browser_type on
+                        // its NotGated path is a BrowserAction.
+                        if let Some(reviewed) = self.broker.classify_reviewed_call(&call.name, &call.arguments) {
+                            let cancel = crate::harness::cancel::current();
+                            return self.broker.evaluate_reviewed(&identity, &call.name, &call.arguments, &reviewed, cancel).await;
+                        }
+                    }
                 },
                 // Probe transport error / timeout: NEVER a
                 // wave-through (DESIGN-SIGNAL §1a) — same audited
@@ -422,6 +433,14 @@ impl ToolPolicy for ApprovalGatePolicy {
             return self
                 .broker
                 .evaluate(&identity, &call.name, &call.arguments, &classified, cancel)
+                .await;
+        }
+        if let Some(reviewed) = self.broker.classify_reviewed_call(&call.name, &call.arguments) {
+            let identity = self.identity();
+            let cancel = crate::harness::cancel::current();
+            return self
+                .broker
+                .evaluate_reviewed(&identity, &call.name, &call.arguments, &reviewed, cancel)
                 .await;
         }
         gate_check(&call.name, &call.arguments)
@@ -552,6 +571,8 @@ pub enum BrokerClass {
     OutboundSend,
     SkillInstall,
     CredentialFill,
+    FileWrite,
+    BrowserAction,
 }
 
 impl BrokerClass {
@@ -562,6 +583,8 @@ impl BrokerClass {
             BrokerClass::OutboundSend => "outbound_send",
             BrokerClass::SkillInstall => "skill_install",
             BrokerClass::CredentialFill => "credential_fill",
+            BrokerClass::FileWrite => "file_write",
+            BrokerClass::BrowserAction => "browser_action",
         }
     }
 }
@@ -785,6 +808,20 @@ fn broker_summary_raw(
                 .and_then(crate::tools::browser::normalize_host)
                 .unwrap_or_default()
         }
+        BrokerClass::FileWrite => {
+            let path = first_scalar_arg(args, &["path", "dst", "src"]);
+            match path {
+                Some(p) => format!("{tool} \u{2192} {p}"),
+                None => tool.to_string(),
+            }
+        }
+        BrokerClass::BrowserAction => {
+            let target = first_scalar_arg(args, &["ref", "url", "text"]);
+            match target {
+                Some(v) if tool == "browser_click" => format!("{tool} \u{2192} {v}"),
+                _ => tool.to_string(),
+            }
+        }
     }
 }
 
@@ -839,6 +876,23 @@ fn classify_file_target(tool: &str, args: &Value) -> Option<String> {
         }
     }
     outside
+}
+
+
+/// True when every file target resolves successfully INSIDE the
+/// bot's own workspace (the reviewed FileWrite class).
+fn file_targets_all_inside(tool: &str, args: &Value) -> bool {
+    let keys: &[&str] = if tool == "file_copy" || tool == "file_move" { &["src", "dst"] } else { &["path"] };
+    let own = crate::tools::fs::active_root();
+    let own = own.canonicalize().unwrap_or(own);
+    let mut seen = false;
+    for key in keys {
+        let Some(raw) = args.get(key).and_then(Value::as_str) else { continue };
+        seen = true;
+        let Ok(resolved) = crate::tools::fs::resolve_safe(raw) else { return false };
+        if !resolved.starts_with(&own) { return false; }
+    }
+    seen
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,6 +1095,8 @@ struct ApprovalsFile {
     ask_first: Vec<String>,
     #[serde(default)]
     grants: Vec<BrokerGrant>,
+    #[serde(default)]
+    auto_review: Option<AutoReviewConfig>,
 }
 
 impl Default for ApprovalsFile {
@@ -1050,6 +1106,7 @@ impl Default for ApprovalsFile {
             allow_always: Vec::new(),
             ask_first: Vec::new(),
             grants: Vec::new(),
+            auto_review: None,
         }
     }
 }
@@ -1070,10 +1127,8 @@ fn load_approvals_file(path: &std::path::Path) -> Result<ApprovalsFile, String> 
 /// Persist the approvals file with `grants`, preserving whatever
 /// rule fields the file already carries. Written 0600 like every
 /// other owner-only file in $BOOM_HOME.
-fn save_approvals_file(path: &std::path::Path, grants: &[BrokerGrant]) -> Result<(), String> {
-    let mut file = load_approvals_file(path).unwrap_or_default();
-    file.grants = grants.to_vec();
-    let body = serde_json::to_string_pretty(&file)
+fn write_approvals_file(path: &std::path::Path, file: &ApprovalsFile) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(file)
         .map_err(|e| format!("cannot encode approvals file: {e}"))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -1088,6 +1143,38 @@ fn save_approvals_file(path: &std::path::Path, grants: &[BrokerGrant]) -> Result
     }
     Ok(())
 }
+
+fn save_approvals_file(path: &std::path::Path, grants: &[BrokerGrant]) -> Result<(), String> {
+    let mut file = load_approvals_file(path).unwrap_or_default();
+    file.grants = grants.to_vec();
+    write_approvals_file(path, &file)
+}
+
+/// Load the stored Auto Review config (missing field = disabled).
+pub fn load_auto_review_at(path: &std::path::Path) -> AutoReviewConfig {
+    load_approvals_file(path)
+        .ok()
+        .and_then(|f| f.auto_review)
+        .unwrap_or_default()
+        .clamped()
+}
+
+/// Persist an Auto Review config, preserving grants + rule fields.
+pub fn save_auto_review_at(
+    path: &std::path::Path,
+    cfg: AutoReviewConfig,
+) -> Result<AutoReviewConfig, String> {
+    let cfg = cfg.validated()?;
+    let mut file = load_approvals_file(path)?;
+    file.auto_review = Some(cfg.clone());
+    write_approvals_file(path, &file)?;
+    Ok(cfg)
+}
+
+/// GET payload for the auto-review routes (production broker).
+pub fn auto_review_snapshot() -> Value { global_broker().auto_review_snapshot() }
+/// PUT handler for the auto-review routes (production broker).
+pub fn save_auto_review(cfg: AutoReviewConfig) -> Result<Value, String> { global_broker().save_auto_review(cfg) }
 
 pub fn audit_path() -> PathBuf {
     boom_home_dir().join("approval-decisions.jsonl")
@@ -1128,22 +1215,29 @@ fn append_audit_at(path: &std::path::Path, line: &Value) {
 
 /// Where the broker reads/writes. Production values come from
 /// `$BOOM_HOME`; tests inject temp paths + a short timeout.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BrokerEnv {
     pub approvals_path: PathBuf,
     pub audit_path: PathBuf,
     pub browser_permissions_path: PathBuf,
     pub timeout: Duration,
+    pub reviewer: Option<Arc<dyn Reviewer>>,
+    pub providers_path: PathBuf,
 }
 
 impl BrokerEnv {
     pub fn production() -> Self {
         let home = boom_home_dir();
+        let providers_path = home.join("providers.json");
         Self {
             approvals_path: home.join("approvals.json"),
             audit_path: home.join("approval-decisions.jsonl"),
             browser_permissions_path: home.join("browser-permissions.json"),
             timeout: Duration::from_secs(BROKER_TIMEOUT_SECS),
+            reviewer: Some(Arc::new(super::auto_review::ProductionReviewer {
+                providers_path: providers_path.clone(),
+            }) as Arc<dyn Reviewer>),
+            providers_path,
         }
     }
 }
@@ -1176,6 +1270,7 @@ struct PendingBroker {
     created_at: u64,
     expires_at: u64,
     sender: Option<tokio::sync::oneshot::Sender<Decision>>,
+    review: Option<Value>,
 }
 
 enum GrantStore {
@@ -1193,6 +1288,7 @@ struct BrokerInner {
     /// (bot_id, turn_key) pairs whose credential-fill consent has
     /// been granted for the rest of that turn (DESIGN §6).
     consented: HashSet<(String, String)>,
+    review_cache: std::collections::HashMap<(String, String, String), (std::time::Instant, ReviewVerdict)>,
     seq: u64,
 }
 
@@ -1412,6 +1508,12 @@ impl Drop for ParkGuard<'_> {
     }
 }
 
+enum ReviewRun {
+    Disabled,
+    Verdict { verdict: ReviewVerdict, cfg: AutoReviewConfig },
+    Failure { cfg: AutoReviewConfig },
+}
+
 enum ParkOutcome {
     Decided(Decision),
     Timeout,
@@ -1572,6 +1674,135 @@ impl Broker {
         append_audit_at(&self.env.audit_path, &line);
     }
 
+
+    // ---- Auto Review integration -------------------------------------
+    /// Config/effective snapshot for the auto-review routes.
+    pub fn auto_review_snapshot(&self) -> Value {
+        let cfg = load_auto_review_at(&self.env.approvals_path);
+        let (prov, model) = effective_pair(&self.env.providers_path, &cfg);
+        json!({
+            "enabled": cfg.enabled,
+            "provider_id": cfg.provider_id,
+            "model": cfg.model,
+            "timeout_secs": cfg.timeout_secs,
+            "rules": cfg.rules,
+            "effective_provider": prov,
+            "effective_model": model,
+        })
+    }
+
+    pub fn save_auto_review(&self, cfg: AutoReviewConfig) -> Result<Value, String> {
+        save_auto_review_at(&self.env.approvals_path, cfg)?;
+        Ok(self.auto_review_snapshot())
+    }
+
+    fn audit_review(&self, request_id: &str, ident: &TurnIdentity, tool: &str, class: BrokerClass, summary: &str, source: &str, decision: &str, verdict: Option<&ReviewVerdict>, model_label: &str) {
+        let extra = json!({
+            "review_verdict": verdict.map(|v| v.verdict.as_str()),
+            "review_reason": verdict.map(|v| v.reason.clone()).unwrap_or_default(),
+            "review_rules": verdict.map(|v| v.rule_ids.clone()).unwrap_or_default(),
+            "review_model": model_label,
+        });
+        self.audit("auto_review", request_id, &ident.bot_id, &ident.session_id, tool, class, summary, source, decision, Some(extra));
+    }
+
+    fn review_annotation(verdict: &ReviewVerdict, cfg: &AutoReviewConfig) -> Value {
+        let texts: Vec<String> = verdict.rule_ids.iter().filter_map(|id| cfg.rule_by_id(id).map(|r| r.text.clone())).collect();
+        json!({"status": "ok", "verdict": verdict.verdict.as_str(), "reason": verdict.reason, "rules": texts})
+    }
+
+    fn unavailable_annotation() -> Value { json!({"status": "unavailable"}) }
+
+    /// Run the reviewer (or serve an ALLOW cache hit). Audits exactly
+    /// one `auto_review` line when a review actually ran/failed/was
+    /// served from cache; Disabled audits nothing.
+    async fn run_review(&self, ident: &TurnIdentity, tool: &str, class: BrokerClass, summary: &str, sha: &str, request_id: &str) -> ReviewRun {
+        let cfg = load_auto_review_at(&self.env.approvals_path);
+        if !cfg.enabled {
+            return ReviewRun::Disabled;
+        }
+        let model_label = effective_model_label(&self.env.providers_path, &cfg);
+        // Cache: ALLOW verdicts only, 120s TTL.
+        {
+            let inner = self.lock();
+            if let Some((at, v)) = inner.review_cache.get(&(ident.bot_id.clone(), tool.to_string(), sha.to_string())) {
+                if at.elapsed() < Duration::from_secs(120) && v.verdict == ReviewVerdictKind::Allow {
+                    let v = v.clone();
+                    drop(inner);
+                    self.audit_review(request_id, ident, tool, class, summary, "auto_review_cache", "allow", Some(&v), &model_label);
+                    return ReviewRun::Verdict { verdict: v, cfg };
+                }
+            }
+        }
+        let Some(reviewer) = self.env.reviewer.clone() else {
+            self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label);
+            return ReviewRun::Failure { cfg };
+        };
+        let input = ReviewInput { bot_id: ident.bot_id.clone(), tool: tool.to_string(), class: class.as_str().to_string(), summary: summary.to_string() };
+        let outcome = tokio::time::timeout(Duration::from_secs(cfg.timeout_secs), reviewer.review(&input, &cfg)).await;
+        match outcome {
+            Ok(Ok(v)) => {
+                let v = v.sanitized();
+                if v.verdict == ReviewVerdictKind::Allow {
+                    self.lock().review_cache.insert((ident.bot_id.clone(), tool.to_string(), sha.to_string()), (std::time::Instant::now(), v.clone()));
+                }
+                self.audit_review(request_id, ident, tool, class, summary, "auto_review", v.verdict.as_str(), Some(&v), &model_label);
+                ReviewRun::Verdict { verdict: v, cfg }
+            }
+            Ok(Err(_f)) => {
+                self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label);
+                ReviewRun::Failure { cfg }
+            }
+            Err(_) => {
+                self.audit_review(request_id, ident, tool, class, summary, "auto_review", "unavailable", None, &model_label);
+                ReviewRun::Failure { cfg }
+            }
+        }
+    }
+
+    fn review_allows_release(verdict: &ReviewVerdict, cfg: &AutoReviewConfig) -> bool {
+        verdict.rule_ids.iter().any(|id| cfg.rule_by_id(id).map(|r| r.effect == "allow" && r.auto_approve).unwrap_or(false))
+    }
+
+    /// Reviewed-but-not-brokered classes (FileWrite / BrowserAction):
+    /// shield → review → allow Ok / deny Err / ask park / failure per class.
+    pub async fn evaluate_reviewed(&self, ident: &TurnIdentity, tool: &str, args: &Value, classified: &Classified, cancel: Option<Arc<crate::harness::cancel::CancelSignal>>) -> Result<(), String> {
+        let class = classified.class;
+        let summary = classified.summary.clone();
+        let sha = args_sha256(args);
+        let request_id = { let mut inner = self.lock(); inner.seq += 1; format!("brok_{}_{}", now_secs(), inner.seq) };
+        if let Some(store) = crate::security::shield().first_hit(&args.to_string()) {
+            self.audit_secret_egress(&request_id, ident, tool, store);
+            return Err(format!("blocked: outbound content contains a known {} secret (secret_egress); tool '{tool}' was not executed.", store.label()));
+        }
+        match self.run_review(ident, tool, class, &summary, &sha, &request_id).await {
+            ReviewRun::Disabled => Ok(()),
+            ReviewRun::Verdict { verdict, cfg } => match verdict.verdict {
+                ReviewVerdictKind::Allow => Ok(()),
+                ReviewVerdictKind::Deny => Err(format!("auto review denied this call: {} (tool '{tool}' was not executed)", verdict.reason)),
+                ReviewVerdictKind::Ask => self.park(ident, tool, args, classified, "broker", request_id, cancel, Some(Self::review_annotation(&verdict, &cfg))).await,
+            },
+            ReviewRun::Failure { .. } => {
+                if class == BrokerClass::FileWrite {
+                    Ok(())
+                } else {
+                    self.park(ident, tool, args, classified, "broker", request_id, cancel, Some(Self::unavailable_annotation())).await
+                }
+            }
+        }
+    }
+
+    /// Classify a reviewed-but-not-brokered call, or None.
+    pub fn classify_reviewed_call(&self, tool: &str, args: &Value) -> Option<Classified> {
+        if tool == "browser_click" || tool == "browser_type" {
+            return Some(Classified { class: BrokerClass::BrowserAction, summary: broker_summary(BrokerClass::BrowserAction, tool, args, None) });
+        }
+        if FILE_WRITE_TOOLS.contains(&tool) && file_targets_all_inside(tool, args) {
+            return Some(Classified { class: BrokerClass::FileWrite, summary: broker_summary(BrokerClass::FileWrite, tool, args, None) });
+        }
+        None
+    }
+
     /// Evaluate one brokered call in the HARD order of DESIGN §2:
     /// floor → exact grant → park. `Ok(())` = the call may proceed.
     pub async fn evaluate(
@@ -1679,8 +1910,24 @@ impl Broker {
                 );
                 return Ok(());
             }
+            // Auto Review runs BEFORE the consent park; it can
+            // block, but it can NEVER auto-approve a consent call.
+            let review = self.run_review(ident, tool, class, &summary, &sha, &request_id).await;
+            let annotation = match review {
+                ReviewRun::Disabled => None,
+                ReviewRun::Verdict { verdict, cfg } => {
+                    if verdict.verdict == ReviewVerdictKind::Deny {
+                        return Err(format!(
+                            "auto review denied this call: {} (tool '{tool}' was not executed)",
+                            verdict.reason
+                        ));
+                    }
+                    Some(Self::review_annotation(&verdict, &cfg))
+                }
+                ReviewRun::Failure { .. } => Some(Self::unavailable_annotation()),
+            };
             return self
-                .park(ident, tool, args, classified, "consent", request_id, cancel)
+                .park(ident, tool, args, classified, "consent", request_id, cancel, annotation)
                 .await;
         }
         // Step 2: an exact saved grant auto-allows.
@@ -1702,8 +1949,32 @@ impl Broker {
                 return Ok(());
             }
         }
-        // Step 3: park for the card.
-        self.park(ident, tool, args, classified, "broker", request_id, cancel)
+        // Step 3 (Auto Review): exact grants already won above, so
+        // the reviewer is consulted only now. Deny blocks; allow
+        // releases ONLY with a cited stored allow+auto_approve rule;
+        // ask / allow-without-that / failure park (annotated).
+        let review = self.run_review(ident, tool, class, &summary, &sha, &request_id).await;
+        let annotation = match review {
+            ReviewRun::Disabled => None,
+            ReviewRun::Verdict { verdict, cfg } => {
+                match verdict.verdict {
+                    ReviewVerdictKind::Deny => {
+                        return Err(format!(
+                            "auto review denied this call: {} (tool '{tool}' was not executed)",
+                            verdict.reason
+                        ));
+                    }
+                    ReviewVerdictKind::Allow if Self::review_allows_release(&verdict, &cfg) => {
+                        self.audit("auto_allowed", &request_id, &ident.bot_id, &ident.session_id, tool, class, &summary, "auto_review", "allow", None);
+                        return Ok(());
+                    }
+                    _ => Some(Self::review_annotation(&verdict, &cfg)),
+                }
+            }
+            ReviewRun::Failure { .. } => Some(Self::unavailable_annotation()),
+        };
+        // Step 4: park for the card.
+        self.park(ident, tool, args, classified, "broker", request_id, cancel, annotation)
             .await
     }
 
@@ -1719,6 +1990,7 @@ impl Broker {
         kind: &'static str,
         request_id: String,
         cancel: Option<Arc<crate::harness::cancel::CancelSignal>>,
+        review: Option<Value>,
     ) -> Result<(), String> {
         let (tx, rx) = tokio::sync::oneshot::channel::<Decision>();
         let now = now_secs();
@@ -1736,6 +2008,7 @@ impl Broker {
                 created_at: now,
                 expires_at: now + self.env.timeout.as_secs(),
                 sender: Some(tx),
+                review,
             });
         }
         self.audit(
@@ -2026,6 +2299,7 @@ impl Broker {
                     "class": p.class.as_str(),
                     "kind": p.kind,
                     "summary": p.summary,
+                    "review": p.review.clone().unwrap_or(Value::Null),
                 })
             })
             .collect();

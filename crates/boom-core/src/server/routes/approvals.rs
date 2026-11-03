@@ -12,7 +12,10 @@ use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
 
-use super::super::approvals::{decide, revoke_grant, snapshot, DecideOutcome};
+use super::super::approvals::{
+    auto_review_snapshot, decide, revoke_grant, save_auto_review, snapshot, DecideOutcome,
+};
+use super::super::auto_review::AutoReviewConfig;
 use super::super::state::AppState;
 use super::super::{ApiError, JsonBody};
 
@@ -74,5 +77,26 @@ pub async fn revoke_approval(
         Ok(Json(json!({ "ok": true })))
     } else {
         Err(ApiError::not_found("grant not found"))
+    }
+}
+
+/// `GET /api/approvals/auto-review` → stored config + effective provider/model.
+pub async fn get_auto_review(State(_state): State<AppState>) -> Json<Value> {
+    Json(auto_review_snapshot())
+}
+
+/// `PUT /api/approvals/auto-review` → validate + persist + return stored.
+/// Validation errors are 400 and leave the stored config unchanged.
+pub async fn put_auto_review(
+    State(_state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    // Rebuild a config from the JSON body via serde so unknown/missing
+    // fields get the documented defaults; a malformed shape is a 400.
+    let cfg: AutoReviewConfig = serde_json::from_value(Value::Object(body.clone()))
+        .map_err(|e| ApiError::bad_request(format!("invalid auto-review config: {e}")))?;
+    match save_auto_review(cfg) {
+        Ok(v) => Ok(Json(v)),
+        Err(e) => Err(ApiError::bad_request(e)),
     }
 }

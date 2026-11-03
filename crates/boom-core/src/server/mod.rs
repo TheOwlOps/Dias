@@ -26,6 +26,7 @@
 pub mod attachments;
 pub mod auth;
 pub mod approvals;
+pub mod auto_review;
 
 /// Port for OAuth callbacks (must match the redirect URIs registered).
 pub const OAUTH_CALLBACK_PORT: u16 = 18081;
@@ -637,6 +638,7 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/approvals", get(routes::approvals::list_approvals))
         .route("/api/approvals/decide", post(routes::approvals::decide_approval))
         .route("/api/approvals/revoke", post(routes::approvals::revoke_approval))
+        .route("/api/approvals/auto-review", get(routes::approvals::get_auto_review).put(routes::approvals::put_auto_review))
         // bot browser: live view (SSE), viewer input/control, pool
         // status, saved-login vault (Bot Browser v2)
         .route("/api/browser/view", get(routes::browser::view_stream))

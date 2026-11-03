@@ -444,7 +444,94 @@ fn broker_env(dir: &std::path::Path, timeout_secs: u64) -> BrokerEnv {
         audit_path: dir.join("approval-decisions.jsonl"),
         browser_permissions_path: dir.join("browser-permissions.json"),
         timeout: std::time::Duration::from_secs(timeout_secs),
+        reviewer: None,
+        providers_path: dir.join("providers.json"),
     }
+}
+
+fn broker_env_review(
+    dir: &std::path::Path,
+    reviewer: std::sync::Arc<FakeReviewer>,
+) -> BrokerEnv {
+    let mut env = broker_env(dir, 900);
+    env.reviewer = Some(reviewer as std::sync::Arc<dyn Reviewer>);
+    env
+}
+
+/// Scripted reviewer for Auto Review tests: counts calls, captures
+/// the exact ReviewInput it was shown, replays scripted results
+/// (default: ask).
+struct FakeReviewer {
+    script: std::sync::Mutex<std::collections::VecDeque<Result<ReviewVerdict, ReviewFailure>>>,
+    calls: std::sync::Mutex<Vec<ReviewInput>>,
+}
+
+impl FakeReviewer {
+    fn new(script: Vec<Result<ReviewVerdict, ReviewFailure>>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            script: std::sync::Mutex::new(script.into_iter().collect()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+    fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+    fn captured(&self) -> Vec<ReviewInput> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Reviewer for FakeReviewer {
+    async fn review(
+        &self,
+        input: &ReviewInput,
+        _config: &AutoReviewConfig,
+    ) -> Result<ReviewVerdict, ReviewFailure> {
+        self.calls.lock().unwrap().push(input.clone());
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| {
+                Ok(ReviewVerdict {
+                    verdict: ReviewVerdictKind::Ask,
+                    reason: "default ask".to_string(),
+                    rule_ids: vec![],
+                })
+            })
+    }
+}
+
+fn verdict(kind: ReviewVerdictKind, reason: &str, rules: &[&str]) -> Result<ReviewVerdict, ReviewFailure> {
+    Ok(ReviewVerdict {
+        verdict: kind,
+        reason: reason.to_string(),
+        rule_ids: rules.iter().map(|s| s.to_string()).collect(),
+    })
+}
+
+fn auto_cfg(rules: Vec<AutoReviewRule>) -> AutoReviewConfig {
+    AutoReviewConfig {
+        enabled: true,
+        provider_id: None,
+        model: None,
+        timeout_secs: 15,
+        rules,
+    }
+}
+
+fn rule(id: &str, text: &str, effect: &str, auto_approve: bool) -> AutoReviewRule {
+    AutoReviewRule {
+        id: id.to_string(),
+        text: text.to_string(),
+        effect: effect.to_string(),
+        auto_approve,
+    }
+}
+
+fn write_auto(dir: &std::path::Path, cfg: AutoReviewConfig) {
+    save_auto_review_at(&dir.join("approvals.json"), cfg).unwrap();
 }
 
 fn broker_in(dir: &std::path::Path) -> Broker {
@@ -1426,7 +1513,7 @@ async fn broker_summary_scrubs_planted_secret_in_card_grant_and_audit() {
     let a2 = args.clone();
     let c2 = classified.clone();
     let handle = tokio::spawn(async move {
-        b2.park(&id2, "shell_run", &a2, &c2, "broker", "brok_scrub_1".to_string(), None)
+        b2.park(&id2, "shell_run", &a2, &c2, "broker", "brok_scrub_1".to_string(), None, None)
             .await
     });
     let pending = wait_pending(&broker).await;
@@ -1537,4 +1624,326 @@ async fn broker_evaluate_blocks_known_secret_egress() {
         None => std::env::remove_var("BOOM_HOME"),
     }
     crate::security::refresh_shield();
+}
+
+// ---------------------------------------------------------------------------
+// Auto Review — broker integration (scripted FakeReviewer)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn auto_review_floor_deny_never_consults_reviewer() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r1", "allow everything", "allow", true)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "ok", &["r1"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let args = json!({"cmd": "rm -rf /"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_ar_floor", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("safety floor"), "{err}");
+    assert_eq!(fake.call_count(), 0, "floor must beat the reviewer");
+}
+
+#[tokio::test]
+async fn auto_review_exact_grant_never_consults_reviewer() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = json!({"cmd": "echo granted"});
+    seed_grant(dir.path(), "bot_ar_grant", "shell_run", &args);
+    // Writing config after seeding must preserve the grant (and vice versa below).
+    write_auto(dir.path(), auto_cfg(vec![rule("r1", "deny shells", "deny", false)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Deny, "no", &["r1"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    broker
+        .evaluate(&ident("bot_ar_grant", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap();
+    assert_eq!(fake.call_count(), 0, "exact grant wins, zero review calls");
+}
+
+#[tokio::test]
+async fn auto_review_reads_are_never_reviewed() {
+    use crate::harness::react::ToolPolicy;
+    use crate::harness::types::ToolCall;
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![]));
+    let fake = FakeReviewer::new(vec![]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    for tool in ["file_read", "web_search", "browser_snapshot", "browser_open", "browser_status"] {
+        assert!(broker.classify_call(tool, &json!({})).is_none(), "{tool}");
+        assert!(broker.classify_reviewed_call(tool, &json!({})).is_none(), "{tool}");
+    }
+    let policy = ApprovalGatePolicy::with_broker(broker, Some("bot_ar_read".into()), Some("s".into()));
+    let call = ToolCall { id: "c".into(), name: "file_read".into(), arguments: json!({"path": "x"}), thought_signature: None };
+    policy.check(&call).await.unwrap();
+    assert_eq!(fake.call_count(), 0);
+}
+
+#[tokio::test]
+async fn auto_review_ask_verdict_parks_with_rule_text_annotation() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_ask", "Ask me before sending any email", "ask", false)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Ask, "owner wants a check", &["r_ask"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"to": "a@b.c", "body": "hi"});
+        let classified = b2.classify_call("email_send", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_ask", "s", "t"), "email_send", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["review"]["status"], "ok");
+    assert_eq!(pending["review"]["verdict"], "ask");
+    assert_eq!(pending["review"]["reason"], "owner wants a check");
+    assert_eq!(pending["review"]["rules"][0], "Ask me before sending any email");
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "allow_once"), DecideOutcome::GrantedOnce));
+    handle.await.unwrap().unwrap();
+    let audit = read_audit(dir.path());
+    assert!(audit.iter().any(|l| l["event"] == "auto_review" && l["review_verdict"] == "ask"), "{audit:?}");
+}
+
+#[tokio::test]
+async fn auto_review_deny_verdict_blocks_shell_with_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_deny", "No destructive shells", "deny", false)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Deny, "destructive shell blocked", &["r_deny"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let args = json!({"cmd": "rm -rf ./build-output"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_ar_deny", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("destructive shell blocked"), "{err}");
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn auto_review_allow_without_auto_approve_rule_still_parks() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_allow", "Echo is fine", "allow", false)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_allow"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"cmd": "echo hi"});
+        let classified = b2.classify_call("shell_run", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_noauto", "s", "t"), "shell_run", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["review"]["verdict"], "allow");
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn auto_review_allow_with_auto_approve_rule_releases() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_auto"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let args = json!({"cmd": "echo cache-me-not"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    broker
+        .evaluate(&ident("bot_ar_auto", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap();
+    assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty(), "no park on release");
+}
+
+#[tokio::test]
+async fn auto_review_allow_citing_unknown_rule_parks() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["fabricated_id"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"cmd": "echo unknown-cite"});
+        let classified = b2.classify_call("shell_run", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_unknown", "s", "t"), "shell_run", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn auto_review_failures_park_outbound_unavailable_and_let_file_write_proceed() {
+    for failure in [
+        ReviewFailure::Unavailable("provider down".to_string()),
+        ReviewFailure::Malformed("not json".to_string()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write_auto(dir.path(), auto_cfg(vec![]));
+        let fake = FakeReviewer::new(vec![Err(failure)]);
+        let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+        let b2 = broker.clone();
+        let handle = tokio::spawn(async move {
+            let args = json!({"to": "a@b.c", "body": "hi"});
+            let classified = b2.classify_call("email_send", &args).unwrap();
+            b2.evaluate(&ident("bot_ar_fail", "s", "t"), "email_send", &args, &classified, None).await
+        });
+        let pending = wait_pending(&broker).await;
+        assert_eq!(pending["review"]["status"], "unavailable", "{pending}");
+        assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+        assert!(handle.await.unwrap().is_err());
+    }
+    // Low class: inside-workspace file_write proceeds on failure + audit note.
+    use crate::groups::bot_factory::BOT_FACTORY_CONTEXT;
+    let _env = BrokerFileEnv::new();
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![]));
+    let fake = FakeReviewer::new(vec![Err(ReviewFailure::Unavailable("down".to_string()))]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let ctx = stub_bot_context("broker_file_bot");
+    let result = BOT_FACTORY_CONTEXT
+        .scope(ctx, async {
+            let args = json!({"path": "notes/today.txt", "content": "x"});
+            let reviewed = broker.classify_reviewed_call("file_write", &args).expect("inside write is reviewed");
+            assert_eq!(reviewed.class, BrokerClass::FileWrite);
+            broker
+                .evaluate_reviewed(&ident("broker_file_bot", "s", "t"), "file_write", &args, &reviewed, None)
+                .await
+        })
+        .await;
+    result.unwrap();
+    let audit = read_audit(dir.path());
+    assert!(audit.iter().any(|l| l["event"] == "auto_review" && l["decision"] == "unavailable"), "{audit:?}");
+}
+
+#[tokio::test]
+async fn auto_review_browser_action_failure_parks_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![]));
+    let fake = FakeReviewer::new(vec![Err(ReviewFailure::Unavailable("down".to_string()))]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"ref": "e1"});
+        let reviewed = b2.classify_reviewed_call("browser_click", &args).unwrap();
+        b2.evaluate_reviewed(&ident("bot_ar_browser", "s", "t"), "browser_click", &args, &reviewed, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["class"], "browser_action");
+    assert_eq!(pending["review"]["status"], "unavailable");
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn auto_review_reviewer_sees_summary_only_not_secret_body() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_ask", "Ask first", "ask", false)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Ask, "check", &["r_ask"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"to": "a@b.c", "body": "super-secret-body-xyz-123"});
+        let classified = b2.classify_call("email_send", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_secret", "s", "t"), "email_send", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    let _ = handle.await.unwrap();
+    let captured = fake.captured();
+    assert_eq!(captured.len(), 1);
+    assert!(!captured[0].summary.contains("super-secret-body"), "reviewer saw raw body: {}", captured[0].summary);
+    assert!(captured[0].summary.contains("a@b.c"), "summary view expected: {}", captured[0].summary);
+}
+
+#[tokio::test]
+async fn auto_review_allow_cache_serves_second_identical_call() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_auto"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let args = json!({"cmd": "echo cached"});
+    for _ in 0..2 {
+        let classified = broker.classify_call("shell_run", &args).unwrap();
+        broker
+            .evaluate(&ident("bot_ar_cache", "s", "t"), "shell_run", &args, &classified, None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(fake.call_count(), 1, "second identical call must hit the ALLOW cache");
+    let audit = read_audit(dir.path());
+    assert!(audit.iter().any(|l| l["event"] == "auto_review" && l["source"] == "auto_review_cache"), "{audit:?}");
+}
+
+#[tokio::test]
+async fn auto_review_consent_deny_blocks_and_allow_still_parks() {
+    // Deny: blocks, no park.
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_deny", "Never fill", "deny", false)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Deny, "fills are blocked", &["r_deny"])]);
+    let broker = Broker::new(broker_env_review(dir.path(), fake.clone()));
+    let args = json!({"host": "example.com"});
+    let classified = broker.classify_call("browser_fill_saved_login", &args).unwrap();
+    let err = broker
+        .evaluate(&ident("bot_ar_consent", "s", "t"), "browser_fill_saved_login", &args, &classified, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("fills are blocked"), "{err}");
+    // Allow with an auto_approve rule: STILL parks (consent can never auto-approve).
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Fills fine", "allow", true)]));
+    let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_auto"])]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let b2 = broker.clone();
+    let handle = tokio::spawn(async move {
+        let args = json!({"host": "example.com"});
+        let classified = b2.classify_call("browser_fill_saved_login", &args).unwrap();
+        b2.evaluate(&ident("bot_ar_consent2", "s", "t"), "browser_fill_saved_login", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(pending["kind"], "consent");
+    assert_eq!(pending["review"]["verdict"], "allow");
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "allow_once"), DecideOutcome::GrantedOnce));
+    handle.await.unwrap().unwrap();
+}
+
+#[test]
+fn auto_review_config_roundtrip_and_validation_preserves_other_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = broker_in(dir.path());
+    // PUT-equivalent then GET-equivalent via the broker backing the routes.
+    let saved = broker
+        .save_auto_review(auto_cfg(vec![rule("", "Ask before sends", "ask", false)]))
+        .unwrap();
+    assert_eq!(saved["enabled"], true);
+    assert_eq!(saved["rules"][0]["text"], "Ask before sends");
+    let assigned = saved["rules"][0]["id"].as_str().unwrap().to_string();
+    assert!(!assigned.is_empty(), "server assigns an id on save");
+    let got = broker.auto_review_snapshot();
+    assert_eq!(got["rules"][0]["id"], assigned);
+    // Invalid effect -> error, stored config unchanged.
+    let bad = AutoReviewConfig { rules: vec![rule("x", "t", "bogus", false)], ..auto_cfg(vec![]) };
+    assert!(broker.save_auto_review(bad).is_err());
+    assert_eq!(broker.auto_review_snapshot()["rules"][0]["id"], assigned);
+    // Empty text -> error too.
+    let bad2 = AutoReviewConfig { rules: vec![rule("x", "  ", "ask", false)], ..auto_cfg(vec![]) };
+    assert!(broker.save_auto_review(bad2).is_err());
+    // Timeout clamps into 3..=60.
+    let clamped = broker.save_auto_review(AutoReviewConfig { timeout_secs: 999, ..auto_cfg(vec![]) }).unwrap();
+    assert_eq!(clamped["timeout_secs"], 60);
+    // Grants preserved by config save; config preserved by grant save.
+    let grant = BrokerGrant { id: "g_keep".into(), bot_id: "b".into(), tool: "shell_run".into(), args_sha256: "ef".repeat(32), summary: "ls".into(), created_at: 1 };
+    save_approvals_file(&dir.path().join("approvals.json"), &[grant]).unwrap();
+    let file = load_approvals_file(&dir.path().join("approvals.json")).unwrap();
+    assert!(file.auto_review.is_some(), "grant save must preserve auto_review");
+    broker.save_auto_review(auto_cfg(vec![])).unwrap();
+    let file = load_approvals_file(&dir.path().join("approvals.json")).unwrap();
+    assert_eq!(file.grants.len(), 1, "config save must preserve grants");
+}
+
+#[test]
+fn auto_review_parse_verdict_is_defensive() {
+    use super::super::auto_review::parse_verdict;
+    let v = parse_verdict("```json\n{\"verdict\":\"deny\",\"reason\":\"no\",\"rule_ids\":[\"r1\"]}\n```").unwrap();
+    assert_eq!(v.verdict, ReviewVerdictKind::Deny);
+    assert!(matches!(parse_verdict("I think allow"), Err(ReviewFailure::Malformed(_))));
+    assert!(matches!(parse_verdict("{\"verdict\":\"maybe\"}"), Err(ReviewFailure::Malformed(_))));
 }
