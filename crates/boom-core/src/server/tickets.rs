@@ -896,11 +896,17 @@ impl TicketStore {
     }
 
     /// Human discard: → `done` with note `discarded_by_human`.
+    /// Only from `needs_human` / `failed` (DESIGN §2/§3, F5):
+    /// discarding a `pending`/`claimed`/`running`/`blocked`
+    /// ticket is refused — those states have (or may imminently
+    /// have) a live turn whose completion writes would otherwise
+    /// resurrect the discarded ticket and still send its reply.
+    /// With the guard, a discarded ticket never has a live turn.
     pub fn discard(&self, id: &str) -> Option<Ticket> {
         let now = now_epoch();
         let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
-        if ticket.state == TicketState::Done {
+        if !matches!(ticket.state, TicketState::NeedsHuman | TicketState::Failed) {
             return None;
         }
         ticket.state = TicketState::Done;

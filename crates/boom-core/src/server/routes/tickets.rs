@@ -136,7 +136,7 @@ pub async fn discard_ticket(
         ApiError::new(
             StatusCode::CONFLICT,
             format!(
-                "ticket in state {:?} cannot be discarded (already done)",
+                "ticket in state {:?} cannot be discarded (only needs_human or failed)",
                 existing.state
             ),
         )
@@ -272,7 +272,15 @@ mod tests {
         let (status, _) = call(router.clone(), "POST", &format!("/api/tickets/{a}/requeue")).await;
         assert_eq!(status, StatusCode::CONFLICT);
 
-        // Discard: → done/discarded_by_human; re-discard conflicts.
+        // Discard from pending is refused (F5: only
+        // needs_human/failed may be discarded).
+        let (status, _) = call(router.clone(), "POST", &format!("/api/tickets/{b}/discard")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        // Move b to failed, then discard: → done/discarded_by_human;
+        // re-discard conflicts.
+        let _ = state.tickets.update(&b, |t| {
+            t.state = State2::Failed;
+        });
         let (status, v) = call(router.clone(), "POST", &format!("/api/tickets/{b}/discard")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(v["ticket"]["state"], json!("done"));

@@ -295,10 +295,49 @@ fn delivery_transitions_and_requeue_discard() {
     assert_eq!(rq.state, TicketState::Pending);
     assert_eq!(rq.attempts, 0);
     assert_eq!(rq.delivery.status, DeliveryStatus::Pending);
-    // …and discard from pending works with the pinned note.
+    // F5: discard from pending is REFUSED (design pins discard
+    // to needs_human/failed)…
+    assert!(store.discard(&u.id).is_none());
+    assert_eq!(store.get(&u.id).unwrap().state, TicketState::Pending);
+    // …and discard from failed works with the pinned note.
+    let _ = store.update_at(&u.id, 2_001, |tk| {
+        tk.state = TicketState::Failed;
+    });
     let dc = store.discard(&u.id).unwrap();
     assert_eq!(dc.state, TicketState::Done);
     assert_eq!(dc.outcome_note.as_deref(), Some("discarded_by_human"));
+}
+
+#[test]
+fn discard_refuses_states_with_a_live_turn() {
+    // F5 race: an operator discarding a RUNNING ticket must not
+    // flip it to done under its live turn (whose completion
+    // writes would resurrect it and still send the reply). The
+    // guard refuses every state that has — or may imminently
+    // have — a live turn.
+    let store = TicketStore::in_memory();
+    let t = store.intake_at(chan_new("disc-1", "chat"), 1_000).ticket;
+    assert!(store.discard(&t.id).is_none(), "pending refused");
+    store.claim_one(&t.id, 1_001);
+    assert!(store.discard(&t.id).is_none(), "claimed refused");
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        1_002,
+    );
+    assert!(store.discard(&t.id).is_none(), "running refused");
+    assert_eq!(
+        store.get(&t.id).unwrap().state,
+        TicketState::Running,
+        "the live turn's ticket is untouched, so its completion writes land normally"
+    );
+    // From needs_human (no live turn) discard is allowed.
+    let _ = store.update_at(&t.id, 1_003, |tk| {
+        tk.state = TicketState::NeedsHuman;
+    });
+    assert!(store.discard(&t.id).is_some());
 }
 
 #[test]
