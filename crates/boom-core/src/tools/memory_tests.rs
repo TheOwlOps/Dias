@@ -441,6 +441,40 @@ fn user_location_prompt_block_auto_case_and_precedence() {
     assert!(neither.contains("get_current_location"), "got: {neither}");
 }
 
+#[test]
+fn user_location_prompt_block_flags_stale_auto_record() {
+    // Freshness mirrors the get_current_location cascade (fresh =
+    // age ≤ AUTO_LOCATION_FRESH_SECS, served plainly; older = served
+    // only flagged stale:true). The prompt block must follow suit:
+    // a fresh record carries NO stale marker; a stale one is still
+    // presented (last-resort anchor) but explicitly flagged with a
+    // refresh-before-relying instruction — never as a fresh fix.
+    let now = now_secs();
+
+    let fresh = sample_auto("auto-ip", now - AUTO_LOCATION_FRESH_SECS + 60);
+    let fresh_block = user_location_prompt_block_with_auto(None, Some(&fresh));
+    assert!(fresh_block.contains("auto-detected"), "got: {fresh_block}");
+    assert!(fresh_block.contains("Ho Chi Minh City, Vietnam"), "got: {fresh_block}");
+    assert!(!fresh_block.contains("STALE"), "got: {fresh_block}");
+
+    let stale = sample_auto("auto-ip", now - AUTO_LOCATION_FRESH_SECS - 3600);
+    let stale_block = user_location_prompt_block_with_auto(None, Some(&stale));
+    assert!(stale_block.contains("STALE"), "got: {stale_block}");
+    assert!(
+        stale_block.contains("over 24 hours old"),
+        "got: {stale_block}"
+    );
+    assert!(
+        stale_block.contains("FIRST call get_current_location"),
+        "got: {stale_block}"
+    );
+    // The stale anchor itself is still there — flagged, not withheld.
+    assert!(
+        stale_block.contains("Ho Chi Minh City, Vietnam"),
+        "got: {stale_block}"
+    );
+}
+
 // --- get_current_location cascade, over fake sources (no network,
 // no sidecar) -------------------------------------------------------
 

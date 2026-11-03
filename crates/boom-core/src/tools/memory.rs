@@ -508,7 +508,13 @@ fn detected_age_phrase(detected_at: i64, now: i64) -> String {
 /// 2. No stated location but an auto-detected record exists → the
 ///    block presents it WITH its source, accuracy label and age: a
 ///    usable anchor, but coarse values are city-level only and must
-///    never be presented as the user's exact address.
+///    never be presented as the user's exact address. Freshness
+///    mirrors the `get_current_location` cascade exactly: a record
+///    within [`AUTO_LOCATION_FRESH_SECS`] is presented plainly;
+///    an older one is still shown (the tool likewise serves it as
+///    a last resort) but flagged STALE in terms the model cannot
+///    miss, with a refresh-before-relying instruction — it must
+///    never read as a fresh fix.
 /// 3. Neither → the bot does not know where the user is: it must
 ///    FIRST call `get_current_location` (which checks the automatic
 ///    sources on the user's own machine) and only ask the user when
@@ -533,11 +539,25 @@ pub fn user_location_prompt_block_with_auto(
     }
     if let Some(auto) = auto.filter(|a| !a.display_label().is_empty()) {
         let label = auto.display_label();
-        let age = detected_age_phrase(auto.detected_at, now_secs());
+        let now = now_secs();
+        let age = detected_age_phrase(auto.detected_at, now);
+        // Freshness, mirroring the cascade: age ≤ AUTO_LOCATION_FRESH_SECS
+        // is fresh; beyond it the record is STALE (the tool serves such
+        // a record only as a last resort and flags it `stale:true`).
+        let stale_note = if now.saturating_sub(auto.detected_at) > AUTO_LOCATION_FRESH_SECS {
+            "STALE: this detection is over 24 hours old — the user may \
+             have moved since. Do NOT treat it as their current position: \
+             for any location-anchored request, FIRST call \
+             get_current_location to refresh it, and fall back to the \
+             value below ONLY if that call finds nothing fresher.\n"
+        } else {
+            ""
+        };
         return format!(
             "## The user's location — auto-detected (user-level — shared by all bots)\n\
              No user-stated location is saved, but this machine auto-detected one: \
              \"{label}\" (source: {source}, accuracy: {accuracy}, detected {age}).\n\
+             {stale_note}\
              Use it as the anchor for nearest / near-me / gần nhất / quanh đây \
              requests and follow the local-search skill. Respect the accuracy \
              label: a coarse / city-level value is a CITY-level anchor only — \

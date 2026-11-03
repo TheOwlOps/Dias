@@ -1378,6 +1378,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_bot_context_flags_stale_auto_location() {
+        // Freshness pin (companion to the OFF-gate regression above):
+        // the stored auto record reaches every turn's prompt through
+        // this one assembly point, and an OLD record (> 24 h — the
+        // cascade's AUTO_LOCATION_FRESH_SECS) must arrive flagged
+        // STALE with a refresh-first instruction, mirroring how the
+        // `get_current_location` tool serves it only with
+        // `stale:true`. A stale record presented as fresh would let
+        // the bot anchor "nearest" searches on where the user was
+        // days ago. A fresh record must carry no stale marker.
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: Arc::new(StdMutex::new(Vec::new())),
+        }));
+        let bot = new_computer_test_bot(&state, "StaleGate", None);
+        let seed = |detected_at: i64| crate::storage::UserLocationAuto {
+            label: Some("Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh".to_string()),
+            lat: Some(10.7731),
+            lon: Some(106.704),
+            source: "auto-os".to_string(),
+            accuracy_m: Some(50.0),
+            accuracy_label: "operating-system location".to_string(),
+            detected_at,
+        };
+        // 25 h old: stale in BOTH the bot and the bot-less branch.
+        state
+            .storage
+            .set_user_location_auto(Some(&seed(
+                crate::server::state::now_epoch() - 25 * 3600,
+            )))
+            .unwrap();
+        for bot_arg in [Some(bot.id.as_str()), None] {
+            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let prompt = prompt.expect("assembled prompt");
+            assert!(prompt.contains("auto-detected"), "got: {prompt}");
+            assert!(prompt.contains("Bến Nghé"), "got: {prompt}");
+            assert!(prompt.contains("STALE"), "got: {prompt}");
+            assert!(
+                prompt.contains("over 24 hours old"),
+                "got: {prompt}"
+            );
+            assert!(
+                prompt.contains("FIRST call get_current_location"),
+                "got: {prompt}"
+            );
+        }
+        // Fresh (just now): same record, NO stale marker anywhere.
+        state
+            .storage
+            .set_user_location_auto(Some(&seed(crate::server::state::now_epoch())))
+            .unwrap();
+        for bot_arg in [Some(bot.id.as_str()), None] {
+            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let prompt = prompt.expect("assembled prompt");
+            assert!(prompt.contains("auto-detected"), "got: {prompt}");
+            assert!(prompt.contains("Bến Nghé"), "got: {prompt}");
+            assert!(!prompt.contains("STALE"), "got: {prompt}");
+        }
+        state.storage.set_user_location_auto(None).unwrap();
+    }
+
+    #[tokio::test]
     async fn resolve_bot_context_bot_prompt_keeps_structure_and_gains_shared_policy() {
         let _home = TempHome::set().await;
         let state = test_state(Arc::new(PromptCaptureHarness {
