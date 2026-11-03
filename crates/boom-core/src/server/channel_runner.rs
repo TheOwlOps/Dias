@@ -854,6 +854,11 @@ pub(crate) async fn handle_message(
     match gate(state.storage.as_ref(), channel, binding, &msg, now) {
         Gate::Seen => return Outcome::Seen,
         Gate::SelfEcho => {
+            // Event-triggered routines: this message IS bot/account-
+            // originated (the gate's own-post drop just fired), so
+            // routines see it flagged as such — they exclude it
+            // unless they opted in with allow_bot_messages.
+            super::routine_triggers::on_channel_message(state, channel, &msg, true);
             state.api_log(format!(
                 "channel runner: {channel}/{}: owner is typing as the account — \
                  auto-replies paused for 1h",
@@ -864,6 +869,12 @@ pub(crate) async fn handle_message(
         Gate::Paused => return Outcome::Paused,
         Gate::Proceed => {}
     }
+    // Event-triggered routines: every channel family converges on
+    // this funnel (legacy pollers, webhook-receive routes and BBP
+    // bridges all reach handle_message via process_channel), so this
+    // one hook covers them all. Matching runs after the own-post
+    // drop above; fires are spawned inside, never blocking ingress.
+    super::routine_triggers::on_channel_message(state, channel, &msg, false);
     if msg.text.trim().is_empty() && msg.images.is_empty() {
         return Outcome::Empty;
     }

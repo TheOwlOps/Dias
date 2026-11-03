@@ -40,6 +40,7 @@ pub mod file_providers;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
+pub mod routine_triggers;
 pub mod routes;
 pub mod state;
 pub mod usage;
@@ -468,6 +469,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/bots/{id}/crons",
             get(bots::get_bot_crons).post(bots::create_bot_cron),
+        )
+        // Event-triggered routines: webhook ingress (auth-exempt —
+        // the per-job secret is the credential; see routine_triggers).
+        .route(
+            "/api/routines/webhook/{token}",
+            post(routine_triggers::webhook_receive),
         )
         .route("/api/bots/{id}/memory", get(bots::get_bot_memory))
         .route(

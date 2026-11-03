@@ -7,7 +7,12 @@
 //! `{ "jobs": [{id, bot_id, name?, prompt, schedule, enabled,
 //! created_at, last_run_at, next_run_at, deliver_to?,
 //! consecutive_failures, disabled_reason?, history}] }` (times are
-//! epoch seconds).
+//! epoch seconds). A job may instead carry a `trigger`
+//! ([`CronTrigger`]) and NO schedule (`next_run_at` 0): it fires on
+//! channel messages / webhook calls, handled in
+//! `crate::server::routine_triggers`. API/tool surfaces must render
+//! jobs through [`job_view`] so a webhook trigger's stored
+//! `secret_hash` never leaves the file.
 //!
 //! Exactly three schedule kinds in v1:
 //! `{ "kind": "every_minutes", "minutes": N }`,
@@ -116,6 +121,11 @@ pub struct CronOutcome {
     /// target or the turn produced no reply to deliver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    /// What fired this run: `"schedule"`, `"channel_message:<channel>"`
+    /// or `"webhook"` (event-triggered routines). Absent on outcomes
+    /// recorded before triggers existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +135,47 @@ pub enum CronSchedule {
     DailyAt { time: String },
     /// Fire at `time` on each listed weekday (1 = Monday … 7 = Sunday).
     WeeklyAt { weekdays: Vec<u8>, time: String },
+}
+
+/// Rate limit for event-triggered jobs (v1 constants, surfaced in
+/// API views as `rate_limit`): at most one fire per
+/// [`TRIGGER_MIN_INTERVAL_SECS`] and at most [`TRIGGER_MAX_PER_HOUR`]
+/// fires in any rolling hour, per job. Enforced in-memory by
+/// `crate::server::routine_triggers`.
+pub const TRIGGER_MIN_INTERVAL_SECS: i64 = 60;
+/// See [`TRIGGER_MIN_INTERVAL_SECS`].
+pub const TRIGGER_MAX_PER_HOUR: usize = 20;
+
+/// What fires an event-triggered job instead of a schedule. A job
+/// carries EITHER a `schedule` OR a `trigger`, never both.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CronTrigger {
+    /// Fire when an inbound channel message matches every set
+    /// filter (channel always; chat / sender / keyword when set).
+    ChannelMessage {
+        channel: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keyword: Option<String>,
+        /// Bot-originated messages are excluded unless this is true
+        /// (self-trigger guard).
+        #[serde(default)]
+        allow_bot_messages: bool,
+    },
+    /// Fire on `POST /api/routines/webhook/{token}` with the secret.
+    /// The FILE stores the token plus the sha256 hex of the secret;
+    /// the plaintext secret is returned exactly once at creation and
+    /// `secret_hash` must never appear in an API/tool view (see
+    /// [`job_view`]).
+    Webhook {
+        token: String,
+        #[serde(default)]
+        secret_hash: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -137,14 +188,21 @@ pub struct CronJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub prompt: String,
-    pub schedule: CronSchedule,
+    /// Absent for event-triggered jobs (they carry `trigger` instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<CronSchedule>,
+    /// Event trigger; absent for plain scheduled jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<CronTrigger>,
     pub enabled: bool,
     /// Epoch seconds.
     pub created_at: i64,
     /// Epoch seconds of the last fired run, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_at: Option<i64>,
-    /// Epoch seconds of the next scheduled fire.
+    /// Epoch seconds of the next scheduled fire. `0` for
+    /// event-triggered jobs (they have no schedule).
+    #[serde(default)]
     pub next_run_at: i64,
     /// Optional delivery target `"<channel>:<chat_id>"`: after a
     /// successful run the reply is also sent to that channel chat.
@@ -381,6 +439,53 @@ pub fn parse_schedule(v: &Value) -> Result<CronSchedule, ToolError> {
     }
 }
 
+/// Validate a `trigger` object (REST body / tool args) for the
+/// `channel_message` kind. The `webhook` kind is rejected here on
+/// purpose: webhook routines are created only through the desktop
+/// REST route, which generates the token + secret server-side — the
+/// secret must never travel through a tool call / model context.
+pub fn parse_trigger(v: &Value) -> Result<CronTrigger, ToolError> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| ToolError::InvalidArgs("trigger must be an object".into()))?;
+    match obj.get("kind").and_then(Value::as_str) {
+        Some("channel_message") => {
+            let channel = obj
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ToolError::InvalidArgs("trigger.channel is required".into())
+                })?;
+            let opt = |key: &str| {
+                obj.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            Ok(CronTrigger::ChannelMessage {
+                channel: channel.to_string(),
+                chat_id: opt("chat_id"),
+                sender: opt("sender"),
+                keyword: opt("keyword"),
+                allow_bot_messages: obj
+                    .get("allow_bot_messages")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        }
+        Some("webhook") => Err(ToolError::InvalidArgs(
+            "webhook triggers are created from the desktop Routines panel only              (the server generates the webhook secret there, so it never passes              through a tool call)"
+                .into(),
+        )),
+        _ => Err(ToolError::InvalidArgs(
+            "trigger.kind must be 'channel_message' or 'webhook'".into(),
+        )),
+    }
+}
+
 /// Split a `deliver_to` target into `(channel, chat_id)`. Pure
 /// shape check only — whether the channel is actually configured
 /// is decided at delivery time (and recorded in the outcome).
@@ -453,7 +558,6 @@ pub fn add_job_at(
 
 /// [`add_job_at`] with an optional human-given routine name (the
 /// desktop Routines panel collects one; the cron tools do not).
-#[allow(clippy::too_many_arguments)]
 pub fn add_job_named_at(
     home: &Path,
     bot_id: &str,
@@ -463,7 +567,55 @@ pub fn add_job_named_at(
     deliver_to: Option<&str>,
     now: i64,
 ) -> Result<CronJob, ToolError> {
-    if let CronSchedule::EveryMinutes { minutes } = &schedule {
+    add_job_inner(
+        home,
+        bot_id,
+        name,
+        prompt,
+        Some(schedule),
+        None,
+        deliver_to,
+        now,
+    )
+}
+
+/// Create + persist an event-triggered job (no schedule,
+/// `next_run_at = 0`). Same guardrails as scheduled jobs — the
+/// per-bot active-job cap counts triggered jobs too.
+#[allow(clippy::too_many_arguments)]
+pub fn add_triggered_job_at(
+    home: &Path,
+    bot_id: &str,
+    name: Option<&str>,
+    prompt: &str,
+    trigger: CronTrigger,
+    deliver_to: Option<&str>,
+    now: i64,
+) -> Result<CronJob, ToolError> {
+    add_job_inner(
+        home,
+        bot_id,
+        name,
+        prompt,
+        None,
+        Some(trigger),
+        deliver_to,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_job_inner(
+    home: &Path,
+    bot_id: &str,
+    name: Option<&str>,
+    prompt: &str,
+    schedule: Option<CronSchedule>,
+    trigger: Option<CronTrigger>,
+    deliver_to: Option<&str>,
+    now: i64,
+) -> Result<CronJob, ToolError> {
+    if let Some(CronSchedule::EveryMinutes { minutes }) = &schedule {
         if *minutes < MIN_INTERVAL_MINUTES {
             return Err(ToolError::InvalidArgs(format!(
                 "schedule.minutes must be at least {MIN_INTERVAL_MINUTES} \
@@ -495,13 +647,18 @@ pub fn add_job_named_at(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let next_run_at = match &schedule {
+        Some(schedule) => next_run_after(schedule, now),
+        None => 0,
+    };
     let job = CronJob {
         id: new_job_id(),
         bot_id: bot_id.to_string(),
         name,
         prompt: prompt.to_string(),
-        next_run_at: next_run_after(&schedule, now),
+        next_run_at,
         schedule,
+        trigger,
         enabled: true,
         created_at: now,
         last_run_at: None,
@@ -548,9 +705,15 @@ pub fn take_due_jobs_at(path: &Path, now: i64) -> Result<Vec<CronJob>, ToolError
     let mut jobs = load_jobs_at(path);
     let mut due = Vec::new();
     for job in &mut jobs {
+        // Event-triggered jobs have no schedule and must NEVER be
+        // claimed by the scheduler — they fire from
+        // `server::routine_triggers` only.
+        let Some(schedule) = job.schedule.clone() else {
+            continue;
+        };
         if job.enabled && job.next_run_at <= now {
             job.last_run_at = Some(now);
-            job.next_run_at = next_run_after(&job.schedule, now);
+            job.next_run_at = next_run_after(&schedule, now);
             due.push(job.clone());
         }
     }
@@ -612,8 +775,33 @@ pub fn reply_excerpt(reply: &str) -> String {
     excerpt
 }
 
+/// The API/tool view of a job: the stored shape MINUS the webhook
+/// `secret_hash` (a stored credential verifier — it must never
+/// leave the file), PLUS the `rate_limit` block on triggered jobs.
+/// Every surface that serializes a job for a reader (REST listings,
+/// creation responses, the cron tools) goes through here; only the
+/// on-disk file uses the raw struct serialization.
+pub fn job_view(job: &CronJob) -> Value {
+    let mut v = serde_json::to_value(job).unwrap_or(Value::Null);
+    if let Some(obj) = v.as_object_mut() {
+        if let Some(trigger) = obj.get_mut("trigger").and_then(Value::as_object_mut) {
+            trigger.remove("secret_hash");
+        }
+        if job.trigger.is_some() {
+            obj.insert(
+                "rate_limit".to_string(),
+                serde_json::json!({
+                    "min_interval_secs": TRIGGER_MIN_INTERVAL_SECS,
+                    "max_per_hour": TRIGGER_MAX_PER_HOUR,
+                }),
+            );
+        }
+    }
+    v
+}
+
 fn job_json(job: &CronJob) -> Value {
-    serde_json::to_value(job).unwrap_or(Value::Null)
+    job_view(job)
 }
 
 // ---------------------------------------------------------------------------
@@ -637,7 +825,12 @@ impl Tool for CronAdd {
          weekdays, use weekly_at with those weekdays — do NOT use daily_at and encode \
          the weekday restriction in the prompt text. A bot may have at most 10 active jobs. Optional `deliver_to` \
          (\"<channel>:<chat_id>\", e.g. \"telegram:12345\") also sends each run's reply to \
-         that channel chat. Use for reminders, periodic checks and digests a bot should do \
+         that channel chat. Alternatively pass `trigger` ({\"kind\":\"channel_message\",\
+         \"channel\":\"telegram\",\"chat_id\":?,\"sender\":?,\"keyword\":?,\"allow_bot_messages\":false}) \
+         INSTEAD of `schedule` to create an event-triggered \
+         job that fires when a matching channel message arrives (rate-limited: min 60 s \
+         between fires, max 20/hour). Webhook triggers cannot be created here — desktop only. \
+         Use for reminders, periodic checks and digests a bot should do \
          on its own. The bot must already exist. Missed runs collapse: if the server was \
          off, the job fires once, not once per miss. A job that fails 5 runs in a row \
          disables itself (see cron_list for the recorded reason and run history)."
@@ -683,9 +876,22 @@ impl Tool for CronAdd {
                     "type": "string",
                     "description": "Optional delivery target '<channel>:<chat_id>' (e.g. \
                         'telegram:12345'): each run's reply is also sent to that channel chat"
+                },
+                "trigger": {
+                    "type": "object",
+                    "description": "Event trigger INSTEAD of schedule (channel_message kind only; webhook triggers are desktop-only)",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["channel_message", "webhook"] },
+                        "channel": { "type": "string", "description": "Channel id, e.g. 'telegram' (required for channel_message)" },
+                        "chat_id": { "type": "string", "description": "Only fire for this chat (optional)" },
+                        "sender": { "type": "string", "description": "Only fire for this sender (optional)" },
+                        "keyword": { "type": "string", "description": "Only fire when the message text contains this (case-insensitive, optional)" },
+                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages (default false)" }
+                    },
+                    "required": ["kind"]
                 }
             },
-            "required": ["bot_id", "prompt", "schedule"]
+            "required": ["bot_id", "prompt"]
         })
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
@@ -694,19 +900,45 @@ impl Tool for CronAdd {
         if prompt.trim().is_empty() {
             return Err(ToolError::InvalidArgs("prompt must not be empty".into()));
         }
-        let schedule_raw = args
-            .get("schedule")
-            .ok_or_else(|| ToolError::InvalidArgs("missing required argument 'schedule'".into()))?;
-        let schedule = parse_schedule(schedule_raw)?;
         let deliver_to = args.get("deliver_to").and_then(Value::as_str);
-        let job = add_job_at(
-            &boom_home_dir(),
-            &bot_id,
-            prompt.trim(),
-            schedule,
-            deliver_to,
-            now_epoch(),
-        )?;
+        let trigger_raw = args.get("trigger").filter(|v| !v.is_null());
+        let schedule_raw = args.get("schedule").filter(|v| !v.is_null());
+        let job = match (trigger_raw, schedule_raw) {
+            (Some(trigger_v), None) => {
+                let trigger = parse_trigger(trigger_v)?;
+                add_triggered_job_at(
+                    &boom_home_dir(),
+                    &bot_id,
+                    None,
+                    prompt.trim(),
+                    trigger,
+                    deliver_to,
+                    now_epoch(),
+                )?
+            }
+            (Some(_), Some(_)) => {
+                return Err(ToolError::InvalidArgs(
+                    "pass either 'schedule' or 'trigger', not both".into(),
+                ));
+            }
+            (None, Some(schedule_v)) => {
+                let schedule = parse_schedule(schedule_v)?;
+                add_job_at(
+                    &boom_home_dir(),
+                    &bot_id,
+                    prompt.trim(),
+                    schedule,
+                    deliver_to,
+                    now_epoch(),
+                )?
+            }
+            (None, None) => {
+                return Err(ToolError::InvalidArgs(
+                    "missing required argument 'schedule' (or pass a 'trigger' instead)"
+                        .into(),
+                ));
+            }
+        };
         Ok(serde_json::json!({ "ok": true, "job": job_json(&job) }))
     }
 }
@@ -720,7 +952,8 @@ impl Tool for CronList {
     }
     fn description(&self) -> &str {
         "List scheduled bot jobs (cron jobs), optionally filtered to one bot. \
-         Shows each job's id, bot, prompt, schedule, enabled flag and next run time \
+         Shows each job's id, bot, prompt, schedule (or event `trigger` for \
+         event-triggered jobs, with their rate limits), enabled flag and next run time \
          (epoch seconds), plus its recent run history (last 20 outcomes with status, \
          duration, reply excerpt or error, and delivery result), its consecutive-failure \
          count, and — for auto-disabled jobs — the recorded disabled_reason."

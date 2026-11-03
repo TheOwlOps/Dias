@@ -227,6 +227,10 @@ pub(crate) fn auth_exempt_path(path: &str) -> bool {
         (Some("api"), Some("providers"), Some("antigravity"), Some("callback"), None) => true,
         // …/webhook (verify GET + receive POST) and …/webhook/verify-token.
         (Some("api"), Some("channels"), Some(_), Some("webhook"), _) => true,
+        // Routine webhooks: POST /api/routines/webhook/{token} — the
+        // per-job secret (hashed, constant-time compared in the
+        // handler) is the credential, like platform webhooks.
+        (Some("api"), Some("routines"), Some("webhook"), Some(_), None) => true,
         _ => false,
     }
 }
@@ -237,7 +241,7 @@ pub(crate) fn auth_exempt_path(path: &str) -> bool {
 
 /// Constant-time token comparison (length is public — all our tokens are
 /// 64 hex chars — so only the bytes are compared in constant time).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

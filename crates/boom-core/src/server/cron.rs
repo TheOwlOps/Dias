@@ -65,9 +65,31 @@ async fn tick(state: &AppState) {
     }
 }
 
-/// Run one claimed job as a bot turn, log the outcome, record it on
-/// the job, and deliver the reply when the job has a `deliver_to`.
+/// Run one claimed (scheduled) job: the shared fire path with the
+/// job's own prompt and `trigger_source = "schedule"`.
 async fn fire(state: &AppState, job: &CronJob) {
+    fire_with(state, job, job.prompt.clone(), "schedule".to_string()).await;
+}
+
+/// Fire one EVENT-triggered job (channel message / webhook) through
+/// the exact same path as a scheduled fire — same turn runner, same
+/// `cron_<job_id>` session, same outcome recording (with
+/// `trigger_source` set), same `deliver_to` delivery and the same
+/// consecutive-failure auto-disable. Called by
+/// `super::routine_triggers` after its rate-limit check.
+pub(crate) async fn fire_event(
+    state: &AppState,
+    job: &CronJob,
+    prompt: String,
+    trigger_source: String,
+) {
+    fire_with(state, job, prompt, trigger_source).await;
+}
+
+/// The one fire implementation: run `prompt` as a bot turn, log the
+/// outcome, record it on the job, and deliver the reply when the job
+/// has a `deliver_to`.
+async fn fire_with(state: &AppState, job: &CronJob, prompt: String, trigger_source: String) {
     let started = Instant::now();
     let bot = match state.storage.get_bot(&job.bot_id) {
         Some(bot) => bot,
@@ -86,12 +108,13 @@ async fn fire(state: &AppState, job: &CronJob) {
                 None,
                 Some(msg),
                 None,
+                &trigger_source,
             );
             return;
         }
     };
     let session_id = format!("cron_{}", job.id);
-    match run_bot_message_turn(state, &bot, &job.prompt, "scheduler", &session_id, None, Vec::new()).await {
+    match run_bot_message_turn(state, &bot, &prompt, "scheduler", &session_id, None, Vec::new()).await {
         Ok(reply) => {
             state.api_log(format!(
                 "cron {}: ran job for bot '{}'",
@@ -106,6 +129,7 @@ async fn fire(state: &AppState, job: &CronJob) {
                 Some(cron_tools::reply_excerpt(&reply)),
                 None,
                 delivery,
+                &trigger_source,
             );
         }
         Err(BotTurnError::NotConfigured) => {
@@ -121,6 +145,7 @@ async fn fire(state: &AppState, job: &CronJob) {
                 None,
                 Some("no LLM provider configured".to_string()),
                 None,
+                &trigger_source,
             );
         }
         Err(BotTurnError::Busy) => {
@@ -136,6 +161,7 @@ async fn fire(state: &AppState, job: &CronJob) {
                 None,
                 Some(format!("bot '{}' is mid-turn", job.bot_id)),
                 None,
+                &trigger_source,
             );
         }
         Err(BotTurnError::Failed(msg)) => {
@@ -148,6 +174,7 @@ async fn fire(state: &AppState, job: &CronJob) {
                 None,
                 Some(msg),
                 None,
+                &trigger_source,
             );
         }
     }
@@ -167,6 +194,7 @@ fn record(
     reply_excerpt: Option<String>,
     error: Option<String>,
     delivery: Option<String>,
+    trigger_source: &str,
 ) {
     let outcome = CronOutcome {
         at: now_epoch(),
@@ -175,6 +203,7 @@ fn record(
         reply_excerpt,
         error,
         delivery,
+        trigger_source: Some(trigger_source.to_string()),
     };
     let path = cron_tools::crons_path();
     match cron_tools::record_outcome_at(&path, &job.id, outcome) {

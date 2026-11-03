@@ -1,0 +1,363 @@
+//! Event-triggered routines: the firing side of `CronTrigger` jobs
+//! (see `crate::tools::cron` for the data model).
+//!
+//! Two trigger sources:
+//!
+//! * **Channel messages** — [`on_channel_message`] is called from the
+//!   ONE channel ingress funnel (`channel_runner::handle_message`:
+//!   every channel family — legacy pollers, the messenger / whatsapp
+//!   / line / zalo / feishu webhook-receive routes, and the BBP
+//!   bridges — converges there via `process_channel`). Matching jobs
+//!   fire through the shared cron fire path
+//!   ([`super::cron::fire_event`]).
+//! * **Webhooks** — [`webhook_receive`] serves
+//!   `POST /api/routines/webhook/{token}` (auth-exempt at the API
+//!   token layer; the per-job secret is the credential).
+//!
+//! Both sources pass the per-job rate guard first: at most one fire
+//! per [`TRIGGER_MIN_INTERVAL_SECS`] and at most
+//! [`TRIGGER_MAX_PER_HOUR`] fires per rolling hour. Excess fires are
+//! DROPPED (never queued) and logged. The guard is in-memory only —
+//! it resets on restart, which is acceptable for v1 (the limits are
+//! anti-spam guardrails, not billing counters).
+//!
+//! [`TRIGGER_MIN_INTERVAL_SECS`]: crate::tools::cron::TRIGGER_MIN_INTERVAL_SECS
+//! [`TRIGGER_MAX_PER_HOUR`]: crate::tools::cron::TRIGGER_MAX_PER_HOUR
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{header, HeaderMap, Request, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::state::{boom_home_dir, now_epoch, AppState, InboundMessage};
+use crate::tools::cron::{
+    self as cron_tools, CronTrigger, TRIGGER_MAX_PER_HOUR, TRIGGER_MIN_INTERVAL_SECS,
+};
+
+/// Webhook request bodies are capped at 64 KiB; larger → 413.
+pub const WEBHOOK_MAX_BODY_BYTES: usize = 64 * 1024;
+const HOUR_SECS: i64 = 3600;
+
+// ---------------------------------------------------------------------------
+// Rate guard
+// ---------------------------------------------------------------------------
+
+/// In-memory per-job fire-window guard: min interval between fires
+/// AND a rolling-hour cap. `try_record` returns false when the fire
+/// must be dropped; a dropped fire is NOT recorded (it must not push
+/// the window forward and starve later legitimate fires).
+#[derive(Default)]
+pub struct RateGuard {
+    windows: Mutex<HashMap<String, VecDeque<i64>>>,
+}
+
+impl RateGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn try_record(&self, job_id: &str, now: i64) -> bool {
+        let mut map = self
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let window = map.entry(job_id.to_string()).or_default();
+        while let Some(&front) = window.front() {
+            if now - front >= HOUR_SECS {
+                window.pop_front();
+            } else {
+                break;
+            }
+        }
+        if let Some(&last) = window.back() {
+            if now - last < TRIGGER_MIN_INTERVAL_SECS {
+                return false;
+            }
+        }
+        if window.len() >= TRIGGER_MAX_PER_HOUR {
+            return false;
+        }
+        window.push_back(now);
+        true
+    }
+}
+
+fn global_guard() -> &'static RateGuard {
+    static GUARD: OnceLock<RateGuard> = OnceLock::new();
+    GUARD.get_or_init(RateGuard::new)
+}
+
+// ---------------------------------------------------------------------------
+// Webhook credentials
+// ---------------------------------------------------------------------------
+
+/// sha256 hex of `data` — the stored form of a webhook secret.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((b & 0xf) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+/// Generate `(token, secret_plaintext, secret_hash)` for a new
+/// webhook routine. Randomness comes from the same CSPRNG source as
+/// the per-install API token (`auth::generate_token`, getrandom):
+/// the token is 32 hex chars, the secret 64 hex chars.
+pub fn generate_webhook_credentials() -> Result<(String, String, String), String> {
+    let token_full = super::auth::generate_token()?;
+    let secret = super::auth::generate_token()?;
+    let token = token_full[..32].to_string();
+    let hash = sha256_hex(secret.as_bytes());
+    Ok((token, secret, hash))
+}
+
+// ---------------------------------------------------------------------------
+// Channel matcher
+// ---------------------------------------------------------------------------
+
+/// Pure match of one channel trigger against a normalized inbound
+/// message. Every set filter must pass: channel exact, `chat_id`
+/// exact when set, `sender` exact when set, `keyword` a
+/// case-insensitive substring of the text when set. Bot-originated
+/// messages are excluded unless the trigger opts in
+/// (`allow_bot_messages`). Webhook triggers never match here.
+pub fn trigger_matches(
+    trigger: &CronTrigger,
+    channel: &str,
+    chat_id: &str,
+    sender: Option<&str>,
+    text: &str,
+    bot_originated: bool,
+) -> bool {
+    let CronTrigger::ChannelMessage {
+        channel: want_channel,
+        chat_id: want_chat,
+        sender: want_sender,
+        keyword,
+        allow_bot_messages,
+    } = trigger
+    else {
+        return false;
+    };
+    if bot_originated && !allow_bot_messages {
+        return false;
+    }
+    if want_channel != channel {
+        return false;
+    }
+    if let Some(want) = want_chat {
+        if want != chat_id {
+            return false;
+        }
+    }
+    if let Some(want) = want_sender {
+        if sender != Some(want.as_str()) {
+            return false;
+        }
+    }
+    if let Some(kw) = keyword {
+        if !text.to_lowercase().contains(&kw.to_lowercase()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Cut `text` to at most `max` chars (trigger context blocks).
+fn truncate_chars(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// The channel ingress hook: called by `channel_runner::handle_message`
+/// AFTER the existing own-post (self-echo) drop has been evaluated —
+/// `bot_originated` carries that verdict (plus the bridge/Discord
+/// pre-filters documented in the runner). Every enabled
+/// channel-triggered job whose filters match fires, spawned so
+/// ingress is never blocked. Jobs whose bot no longer exists are
+/// skipped silently (there is nothing to fire and nothing to record
+/// on that is worth spamming the log for on every message).
+pub fn on_channel_message(
+    state: &AppState,
+    channel: &str,
+    msg: &InboundMessage,
+    bot_originated: bool,
+) {
+    let jobs = cron_tools::list_jobs_at(&boom_home_dir(), None);
+    for job in jobs {
+        if !job.enabled {
+            continue;
+        }
+        let Some(trigger) = &job.trigger else {
+            continue;
+        };
+        if !trigger_matches(
+            trigger,
+            channel,
+            &msg.chat_id,
+            msg.sender.as_deref(),
+            &msg.text,
+            bot_originated,
+        ) {
+            continue;
+        }
+        if state.storage.get_bot(&job.bot_id).is_none() {
+            continue;
+        }
+        if !global_guard().try_record(&job.id, now_epoch()) {
+            state.api_log(format!(
+                "routine trigger: job {} dropped — rate limit \
+                 (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
+                 max {TRIGGER_MAX_PER_HOUR}/hour)",
+                job.id
+            ));
+            continue;
+        }
+        state.api_log(format!(
+            "routine trigger: job {} fired by channel_message:{channel}",
+            job.id
+        ));
+        let sender = msg.sender.as_deref().unwrap_or("unknown");
+        let prompt = format!(
+            "{}\n\n[Triggered by a {channel} message from {sender} in chat {}]\n{}",
+            job.prompt,
+            msg.chat_id,
+            truncate_chars(&msg.text, 2000),
+        );
+        let state = state.clone();
+        let source = format!("channel_message:{channel}");
+        tokio::spawn(async move {
+            super::cron::fire_event(&state, &job, prompt, source).await;
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Webhook endpoint
+// ---------------------------------------------------------------------------
+
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "not found" })),
+    )
+        .into_response()
+}
+
+/// `POST /api/routines/webhook/{token}` — fire one webhook-triggered
+/// routine. The presented secret (`X-Boom-Webhook-Secret` header, or
+/// `Authorization: Bearer <secret>`) is sha256-hashed and compared
+/// in constant time against the stored hash. EVERY failure — unknown
+/// token, disabled job, missing/wrong secret — answers the same 404
+/// so the endpoint is no oracle for which tokens exist.
+pub async fn webhook_receive(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    req: Request<Body>,
+) -> Response {
+    let bytes = match axum::body::to_bytes(req.into_body(), WEBHOOK_MAX_BODY_BYTES + 1).await {
+        Ok(b) if b.len() <= WEBHOOK_MAX_BODY_BYTES => b,
+        Ok(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": "request body too large" })),
+            )
+                .into_response()
+        }
+        // to_bytes errors when the body exceeds the read limit.
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": "request body too large" })),
+            )
+                .into_response()
+        }
+    };
+    let jobs = cron_tools::list_jobs_at(&boom_home_dir(), None);
+    let job = jobs.into_iter().find(|j| {
+        matches!(
+            &j.trigger,
+            Some(CronTrigger::Webhook { token: t, .. }) if t == &token
+        )
+    });
+    let Some(job) = job.filter(|j| j.enabled) else {
+        return not_found();
+    };
+    let Some(CronTrigger::Webhook { secret_hash, .. }) = &job.trigger else {
+        return not_found();
+    };
+    let presented = headers
+        .get("x-boom-webhook-secret")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| {
+                    let (scheme, rest) = v.split_once(char::is_whitespace)?;
+                    if scheme.eq_ignore_ascii_case("bearer") {
+                        Some(rest.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+        });
+    let Some(presented) = presented.filter(|s| !s.is_empty()) else {
+        return not_found();
+    };
+    let presented_hash = sha256_hex(presented.as_bytes());
+    if !super::auth::constant_time_eq(presented_hash.as_bytes(), secret_hash.as_bytes()) {
+        return not_found();
+    }
+    if !global_guard().try_record(&job.id, now_epoch()) {
+        state.api_log(format!(
+            "routine trigger: job {} webhook fire dropped — rate limit \
+             (min {TRIGGER_MIN_INTERVAL_SECS}s between fires, \
+             max {TRIGGER_MAX_PER_HOUR}/hour)",
+            job.id
+        ));
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "rate limit exceeded" })),
+        )
+            .into_response();
+    }
+    state.api_log(format!(
+        "routine trigger: job {} fired by webhook",
+        job.id
+    ));
+    let payload = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()),
+        Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    let prompt = format!(
+        "{}\n\n[Triggered by webhook]\n{}",
+        job.prompt,
+        truncate_chars(&payload, 4000),
+    );
+    let state_clone = state.clone();
+    tokio::spawn(async move {
+        super::cron::fire_event(&state_clone, &job, prompt, "webhook".to_string()).await;
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
+}
+
+#[cfg(test)]
+#[path = "routine_triggers_tests.rs"]
+mod routine_triggers_tests;

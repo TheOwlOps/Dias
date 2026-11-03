@@ -535,6 +535,7 @@ fn err_outcome(at: i64, msg: &str) -> CronOutcome {
         reply_excerpt: None,
         error: Some(msg.to_string()),
         delivery: None,
+        trigger_source: None,
     }
 }
 
@@ -561,6 +562,7 @@ fn record_outcome_persists_history_with_all_fields() {
         reply_excerpt: Some("All quiet.".to_string()),
         error: None,
         delivery: Some("sent".to_string()),
+        trigger_source: None,
     };
     let updated = record_outcome_at(&path, &job.id, ok.clone()).unwrap().unwrap();
     assert_eq!(updated.history, vec![ok.clone()]);
@@ -799,4 +801,183 @@ fn take_due_jobs_skips_future_and_disabled() {
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].next_run_at, now + 3600 + 3600);
     std::fs::remove_dir_all(&home).ok();
+}
+
+// -- event triggers ----------------------------------------------------------
+
+fn channel_trigger() -> CronTrigger {
+    CronTrigger::ChannelMessage {
+        channel: "telegram".to_string(),
+        chat_id: Some("42".to_string()),
+        sender: None,
+        keyword: Some("deploy".to_string()),
+        allow_bot_messages: false,
+    }
+}
+
+#[test]
+fn old_format_file_without_trigger_still_loads_and_fires() {
+    // A crons.json written before triggers existed: `schedule` always
+    // present, no `trigger` key anywhere. It must load identically
+    // and the scheduler must still claim it when due.
+    let home = tmp_home("oldfmt");
+    seed_bot(&home, "bot_old");
+    let body = r#"{"jobs":[{
+        "id": "cron_legacy1", "bot_id": "bot_old", "prompt": "stretch",
+        "schedule": {"kind": "every_minutes", "minutes": 30},
+        "enabled": true, "created_at": 1000, "last_run_at": null,
+        "next_run_at": 2000, "consecutive_failures": 0, "history": []
+    }]}"#;
+    std::fs::write(home.join("crons.json"), body).unwrap();
+    let jobs = list_jobs_at(&home, None);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0].schedule,
+        Some(CronSchedule::EveryMinutes { minutes: 30 })
+    );
+    assert_eq!(jobs[0].trigger, None);
+    // The view of a scheduled job carries no rate_limit block.
+    let view = job_view(&jobs[0]);
+    assert!(view.get("rate_limit").is_none(), "view: {view}");
+    assert_eq!(view["schedule"]["kind"], "every_minutes");
+    let due = take_due_jobs_at(&home.join("crons.json"), 2000).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, "cron_legacy1");
+}
+
+#[test]
+fn triggered_job_round_trips_and_is_never_claimed() {
+    let home = tmp_home("trig");
+    seed_bot(&home, "bot_trig");
+    let now = 1_700_000_000;
+    let job = add_triggered_job_at(
+        &home,
+        "bot_trig",
+        Some("Deploy watch"),
+        "check the deploy",
+        channel_trigger(),
+        None,
+        now,
+    )
+    .unwrap();
+    assert_eq!(job.schedule, None);
+    assert_eq!(job.next_run_at, 0);
+    // On disk: no `schedule` key, trigger persisted verbatim.
+    let raw = std::fs::read_to_string(home.join("crons.json")).unwrap();
+    assert!(!raw.contains("\"schedule\""), "file: {raw}");
+    assert!(raw.contains("\"kind\": \"channel_message\""), "file: {raw}");
+    // Reload + the scheduler must never claim it, however late `now` is.
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].trigger, Some(channel_trigger()));
+    let due = take_due_jobs_at(&home.join("crons.json"), now + 10_000_000).unwrap();
+    assert!(due.is_empty(), "triggered jobs must never be claimed: {due:?}");
+    // View carries the rate_limit block for triggered jobs.
+    let view = job_view(&stored[0]);
+    assert_eq!(view["rate_limit"]["min_interval_secs"], 60);
+    assert_eq!(view["rate_limit"]["max_per_hour"], 20);
+    assert_eq!(view["trigger"]["channel"], "telegram");
+}
+
+#[test]
+fn webhook_trigger_hash_stays_in_file_but_never_in_view() {
+    let home = tmp_home("wh");
+    seed_bot(&home, "bot_wh");
+    let job = add_triggered_job_at(
+        &home,
+        "bot_wh",
+        None,
+        "handle the hook",
+        CronTrigger::Webhook {
+            token: "tok_0123456789abcdef0123456789".to_string(),
+            secret_hash: "ab".repeat(32),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let raw = std::fs::read_to_string(home.join("crons.json")).unwrap();
+    assert!(raw.contains(&"ab".repeat(32)), "hash must persist in the file");
+    let view = job_view(&job);
+    let view_str = view.to_string();
+    assert!(!view_str.contains("secret_hash"), "view leaks key: {view_str}");
+    assert!(!view_str.contains(&"ab".repeat(32)), "view leaks hash: {view_str}");
+    assert_eq!(view["trigger"]["kind"], "webhook");
+    assert_eq!(view["trigger"]["token"], "tok_0123456789abcdef0123456789");
+    assert_eq!(view["rate_limit"]["max_per_hour"], 20);
+    // Round-trip: the hash survives a load (the webhook handler needs it).
+    let stored = list_jobs_at(&home, None);
+    match &stored[0].trigger {
+        Some(CronTrigger::Webhook { secret_hash, .. }) => {
+            assert_eq!(secret_hash, &"ab".repeat(32))
+        }
+        other => panic!("expected webhook trigger, got {other:?}"),
+    }
+}
+
+#[test]
+fn active_job_cap_counts_triggered_jobs() {
+    let home = tmp_home("cap");
+    seed_bot(&home, "bot_cap");
+    let now = 1_700_000_000;
+    for _ in 0..MAX_ACTIVE_JOBS_PER_BOT {
+        add_triggered_job_at(&home, "bot_cap", None, "p", channel_trigger(), None, now)
+            .unwrap();
+    }
+    let err = add_job_at(
+        &home,
+        "bot_cap",
+        "one too many",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("active cron jobs"), "err: {err}");
+}
+
+#[test]
+fn parse_trigger_validates_channel_kind_and_rejects_webhook() {
+    let t = parse_trigger(&serde_json::json!({
+        "kind": "channel_message", "channel": " telegram ", "keyword": " Hi "
+    }))
+    .unwrap();
+    assert_eq!(
+        t,
+        CronTrigger::ChannelMessage {
+            channel: "telegram".to_string(),
+            chat_id: None,
+            sender: None,
+            keyword: Some("Hi".to_string()),
+            allow_bot_messages: false,
+        }
+    );
+    assert!(parse_trigger(&serde_json::json!({"kind": "channel_message"})).is_err());
+    assert!(parse_trigger(&serde_json::json!({"kind": "channel_message", "channel": "  "})).is_err());
+    let err = parse_trigger(&serde_json::json!({"kind": "webhook"})).unwrap_err();
+    assert!(err.to_string().contains("desktop"), "err: {err}");
+    assert!(parse_trigger(&serde_json::json!({"kind": "nope"})).is_err());
+}
+
+#[test]
+fn outcome_trigger_source_round_trips() {
+    let home = tmp_home("tsrc");
+    seed_bot(&home, "bot_tsrc");
+    let now = 1_700_000_000;
+    let job = add_triggered_job_at(&home, "bot_tsrc", None, "p", channel_trigger(), None, now)
+        .unwrap();
+    let path = home.join("crons.json");
+    let mut outcome = err_outcome(now + 5, "boom");
+    outcome.trigger_source = Some("webhook".to_string());
+    record_outcome_at(&path, &job.id, outcome).unwrap();
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(
+        stored[0].history[0].trigger_source.as_deref(),
+        Some("webhook")
+    );
+    // Old outcomes (no trigger_source in file) deserialize as None —
+    // covered by the legacy fixture above (history entries there are
+    // absent; here assert the field is omitted when None).
+    let v = serde_json::to_value(err_outcome(now, "x")).unwrap();
+    assert!(v.get("trigger_source").is_none(), "view: {v}");
 }

@@ -1154,7 +1154,9 @@ pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
         &crate::server::state::boom_home_dir(),
         Some(&bot_id),
     );
-    Json(json!({ "bot_id": bot_id, "crons": jobs }))
+    // Views, never raw jobs: webhook secret hashes stay in the file.
+    let views: Vec<Value> = jobs.iter().map(crate::tools::cron::job_view).collect();
+    Json(json!({ "bot_id": bot_id, "crons": views }))
 }
 
 /// `POST /api/bots/{id}/crons` `{name?, prompt, schedule}` → create a
@@ -1162,6 +1164,13 @@ pub async fn get_bot_crons(Path(bot_id): Path<String>) -> Json<Value> {
 /// guardrails are exactly the cron tools' (`tools::cron::parse_schedule`
 /// + `add_job_named_at`); the scheduler picks the job up from
 /// `crons.json` like any tool-created job.
+///
+/// With `{trigger}` instead of `schedule` it creates an
+/// event-triggered routine: `channel_message` triggers are validated
+/// by `tools::cron::parse_trigger`; for `{"kind":"webhook"}` the
+/// server generates the token + secret, stores only the secret's
+/// hash, and returns the plaintext once as `webhook_secret` in the
+/// job object.
 pub async fn create_bot_cron(
     Path(bot_id): Path<String>,
     JsonBody(body): JsonBody,
@@ -1173,28 +1182,74 @@ pub async fn create_bot_cron(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::bad_request("prompt is required"))?;
     let name = body.get("name").and_then(Value::as_str);
-    let schedule_v = body
-        .get("schedule")
-        .cloned()
-        .ok_or_else(|| ApiError::bad_request("schedule is required"))?;
-    let schedule = crate::tools::cron::parse_schedule(&schedule_v).map_err(|e| match e {
+    let home = crate::server::state::boom_home_dir();
+    let now = crate::server::state::now_epoch();
+    let map_err = |e: crate::tools::ToolError| match e {
         crate::tools::ToolError::NotFound(m) => ApiError::not_found(m),
         other => ApiError::bad_request(other.to_string()),
-    })?;
+    };
+    // A null schedule/trigger is the same as an absent one.
+    let trigger_v = body.get("trigger").filter(|v| !v.is_null()).cloned();
+    let schedule_v = body.get("schedule").filter(|v| !v.is_null()).cloned();
+    if let Some(trigger_v) = trigger_v {
+        if schedule_v.is_some() {
+            return Err(ApiError::bad_request(
+                "pass either 'schedule' or 'trigger', not both",
+            ));
+        }
+        let kind = trigger_v.get("kind").and_then(Value::as_str).unwrap_or("");
+        if kind == "webhook" {
+            // Server-generated credentials: the client sends only
+            // {"kind":"webhook"}; the plaintext secret is returned
+            // exactly once, in this response's job object, and only
+            // its sha256 hash is stored.
+            let (token, secret, secret_hash) =
+                crate::server::routine_triggers::generate_webhook_credentials()
+                    .map_err(ApiError::bad_request)?;
+            let job = crate::tools::cron::add_triggered_job_at(
+                &home,
+                &bot_id,
+                name,
+                prompt,
+                crate::tools::cron::CronTrigger::Webhook { token, secret_hash },
+                None,
+                now,
+            )
+            .map_err(map_err)?;
+            let mut view = crate::tools::cron::job_view(&job);
+            if let Some(obj) = view.as_object_mut() {
+                obj.insert("webhook_secret".to_string(), json!(secret));
+            }
+            return Ok(Json(json!({ "bot_id": bot_id, "cron": view })));
+        }
+        let trigger =
+            crate::tools::cron::parse_trigger(&trigger_v).map_err(map_err)?;
+        let job = crate::tools::cron::add_triggered_job_at(
+            &home, &bot_id, name, prompt, trigger, None, now,
+        )
+        .map_err(map_err)?;
+        return Ok(Json(json!({
+            "bot_id": bot_id,
+            "cron": crate::tools::cron::job_view(&job),
+        })));
+    }
+    let schedule_v =
+        schedule_v.ok_or_else(|| ApiError::bad_request("schedule is required"))?;
+    let schedule = crate::tools::cron::parse_schedule(&schedule_v).map_err(map_err)?;
     let job = crate::tools::cron::add_job_named_at(
-        &crate::server::state::boom_home_dir(),
+        &home,
         &bot_id,
         name,
         prompt,
         schedule,
         None,
-        crate::server::state::now_epoch(),
+        now,
     )
-    .map_err(|e| match e {
-        crate::tools::ToolError::NotFound(m) => ApiError::not_found(m),
-        other => ApiError::bad_request(other.to_string()),
-    })?;
-    Ok(Json(json!({ "bot_id": bot_id, "cron": job })))
+    .map_err(map_err)?;
+    Ok(Json(json!({
+        "bot_id": bot_id,
+        "cron": crate::tools::cron::job_view(&job),
+    })))
 }
 
 /// `PUT /api/bots/{id}/machine-grants` `{paths: [...]}` — replace the
