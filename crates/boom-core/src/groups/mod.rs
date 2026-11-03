@@ -267,6 +267,20 @@ pub const GROUP_CHAT_STYLE: &str = "GROUP CHAT STYLE — this thread is a conver
 - Build on the conversation: react to what the previous speaker said (address them as @name) before adding your part. Never restart the topic as if nobody had spoken.\n\
 - One clear owner per stage: when your part is done, hand over conversationally and let the next owner speak.";
 
+/// Work framing for group TASK turns (Phase 1 root cause 2, 2026-11-03):
+/// appended to the chief/specialist system prompt when the dispatch
+/// classified the user's raw message as a task (action / plan /
+/// deliverable request). Without it, a plan request landed in a purely
+/// social frame (brevity + "answer directly") and the model's cheapest
+/// compliant reply was a deflecting clarifying question with zero tool
+/// calls. Social turns never carry this — their framing is unchanged.
+pub const GROUP_WORK_RULE: &str = "WORK MODE — the latest message is a TASK, not small talk:\n\
+- A request to plan, build, research, analyze, write or otherwise PRODUCE something IS a task: call update_plan to lay out the steps, then START executing in this turn. Use your tools as needed, and hand off the parts that fit a teammate better ([HANDOFF:@name]).\n\
+- Deliver the actual work product in this turn — the plan itself, the draft, the findings — not a promise to do it later, and not a reply that only asks questions.\n\
+- If exactly ONE specific fact blocks you from starting, ask that one specific question AND still begin every part that is not blocked.\n\
+- Never answer a task with pure small talk or a deflecting question (\"what should we discuss?\") — the task is already defined. If something is ambiguous, make the reasonable assumption, state it in one line, and proceed.\n\
+- Length follows the work: the group chat style's brevity applies to conversation, not to deliverables — a plan or report may be as structured as it needs to be.";
+
 /// Minimum length for a bare JSON span to count as a tool-output dump.
 const JSON_DUMP_MIN: usize = 300;
 

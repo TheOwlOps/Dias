@@ -1,5 +1,8 @@
 use super::is_chitchat;
-use super::{classify_research_depth, gate_research_tools, has_local_intent, ResearchDepth};
+use super::{
+    classify_research_depth, gate_research_tools, has_action_request, has_local_intent,
+    ResearchDepth,
+};
 use crate::server::state::BotTools;
 
 fn wrapped(text: &str) -> String {
@@ -65,6 +68,41 @@ fn chitchat_keeps_short_factual_questions_fast() {
     // "mưa" (rain) is not "mua" (buy); "một" is not an action verb.
     assert!(is_chitchat(&wrapped("trời mưa buồn quá em ơi")));
     assert!(is_chitchat(&wrapped("một ngày đẹp trời em ha")));
+}
+
+#[test]
+fn action_request_plan_and_delegation_markers() {
+    // The owner's exact group-chat strings (Phase 1 rig, 2026-11-03):
+    // a plan request and a go-discuss-with-a-teammate order are work.
+    assert!(has_action_request(
+        "@coder lên plan triển khai phần mềm kế toán cho anh"
+    ));
+    assert!(has_action_request("lên kế hoạch triển khai cho anh"));
+    assert!(has_action_request("len plan trien khai phan mem"));
+    assert!(has_action_request("make a plan for the migration"));
+    assert!(has_action_request(
+        "@coder em trao đổi với @coder cho anh đi"
+    ));
+    assert!(has_action_request("discuss with the designer first"));
+    // And they escalate out of the chitchat fast path in DMs too.
+    assert!(!is_chitchat(&wrapped(
+        "lên plan triển khai phần mềm kế toán cho anh"
+    )));
+    assert!(!is_chitchat(&wrapped("em trao đổi với bạn ấy cho anh đi")));
+}
+
+#[test]
+fn action_request_plan_near_misses_stay_social() {
+    // Opinions / small talk ABOUT plans must NOT become tasks: the
+    // bare nouns "kế hoạch" / "plan" are not markers.
+    assert!(!has_action_request("chào mọi người"));
+    assert!(!has_action_request(
+        "mọi người thấy kế hoạch này thế nào"
+    ));
+    assert!(!has_action_request("cuối tuần này có plan gì không"));
+    assert!(is_chitchat(&wrapped("mọi người thấy kế hoạch này thế nào")));
+    assert!(is_chitchat(&wrapped("cuối tuần này có plan gì không")));
+    assert!(is_chitchat(&wrapped("chào mọi người")));
 }
 
 #[test]

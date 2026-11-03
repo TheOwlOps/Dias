@@ -2863,3 +2863,81 @@ async fn user_location_auto_delete_clears_record_only() {
     assert_eq!(out["ok"], true);
     state.storage.set_user_location(None).unwrap();
 }
+
+// -- Phase 2 group-context fixes (root cause 2, 2026-11-03) --
+
+#[test]
+fn group_task_intent_classifies_owner_strings_and_social() {
+    // The owner's exact strings are tasks.
+    assert!(group_task_intent(
+        "@Coder lên plan triển khai phần mềm kế toán cho anh"
+    ));
+    assert!(group_task_intent("@Coder em trao đổi với @Coder cho anh đi"));
+    // Social stays social.
+    assert!(!group_task_intent("chào mọi người"));
+    assert!(!group_task_intent("mọi người thấy kế hoạch này thế nào"));
+    assert!(!group_task_intent("cuối tuần này có plan gì không"));
+}
+
+/// Harness double that records every (prompt, system_prompt) it is
+/// handed and answers with a fixed distinctive reply.
+struct CapturingHarness {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Harness for CapturingHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.seen.lock().unwrap().push((
+            req.prompt.clone(),
+            req.system_prompt.clone().unwrap_or_default(),
+        ));
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply: "DISTINCT-REPLY".to_string(),
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn group_social_mention_keeps_social_framing() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let state = test_state(Arc::new(CapturingHarness { seen: seen.clone() }));
+    let (state, gid) = {
+        let b1 = state.storage.create_bot(new_bot("One")).unwrap();
+        let b2 = state.storage.create_bot(new_bot("Two")).unwrap();
+        let g = state
+            .storage
+            .create_bot_group("Team", vec![b1.id.clone(), b2.id.clone()])
+            .unwrap();
+        (state, g.id)
+    };
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@One chào mọi người"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["ok"], json!(true));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let (prompt, system) = &seen[0];
+    assert!(
+        prompt.contains("PERSONALITY (strict)"),
+        "social turn keeps the personality rule: {prompt}"
+    );
+    assert!(
+        prompt.contains("answer them directly as yourself"),
+        "social mention wrapper unchanged: {prompt}"
+    );
+    assert!(
+        !system.contains("WORK MODE"),
+        "social turn has no work framing: {system}"
+    );
+}

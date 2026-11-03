@@ -25,7 +25,7 @@ use super::super::{
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
 use crate::groups::{
     chief_system_prompt, parse_handoffs, resolve_handoff_target_for_actor, roster_line,
-    sanitize_group_text, specialist_group_prompt, strip_handoff_lines,
+    sanitize_group_text, specialist_group_prompt, strip_handoff_lines, GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
     dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
@@ -499,6 +499,17 @@ fn build_roster(state: &AppState, group: &BotGroup, chief_id: &str) -> String {
         .map(|b| roster_line(&b.id, &b.name, &b.description, b.id == chief_id))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Does the RAW user text carry task intent (produce / deliverable /
+/// action request) rather than social conversation? Classified on the
+/// raw text BEFORE any group wrapper is added (Phase 1 root cause 2:
+/// the only classifier used to see the wrapped boilerplate, so the
+/// social framing always won). Reuses the DM machinery —
+/// [`crate::wiring::has_action_request`] — so group and DM agree on
+/// what a work request looks like.
+fn group_task_intent(text: &str) -> bool {
+    crate::wiring::has_action_request(&text.to_lowercase())
 }
 
 /// Persist a bot reply to the group's log and return its JSON shape.
@@ -1008,11 +1019,18 @@ async fn invoke_handoff(
         .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_bot_id}'")))?;
     let roster = build_roster(state, group, chief_id);
     let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), None)?;
-    let system_prompt = Some(specialist_group_prompt(
-        &bot.name,
-        &group.name,
-        &roster,
-        base_prompt.as_deref().unwrap_or(""),
+    // A handoff turn is delegated work by construction: it always
+    // carries the work framing (it never carried the social
+    // PERSONALITY_RULE, so nothing social is removed here).
+    let system_prompt = Some(format!(
+        "{}\n\n{}",
+        specialist_group_prompt(
+            &bot.name,
+            &group.name,
+            &roster,
+            base_prompt.as_deref().unwrap_or(""),
+        ),
+        GROUP_WORK_RULE
     ));
     let prompt = format!(
         "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now, then report back to the group as a chat message in your own words — never paste raw tool output. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
@@ -1337,6 +1355,10 @@ async fn dispatch_group_message_inner(
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
 ) -> Result<Value, ApiError> {
+    // Classify the RAW message text before any wrapping (Phase 1 root
+    // cause 2): task intent picks the work framing for this dispatch's
+    // turns; social messages keep the existing framing untouched.
+    let task_intent = group_task_intent(text);
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
         // straight to the user (Grok Bot / Discord style). Unknown @names
@@ -1349,9 +1371,9 @@ async fn dispatch_group_message_inner(
             .collect();
         let mentioned = crate::groups::parse_mentions(text, &roster_pairs);
         if !mentioned.is_empty() {
-            return mentioned_flow(state, group, text, &mentioned, progress, images, mode).await;
+            return mentioned_flow(state, group, text, &mentioned, task_intent, progress, images, mode).await;
         }
-        return chief_triage_flow(state, group, text, progress, images, mode).await;
+        return chief_triage_flow(state, group, text, task_intent, progress, images, mode).await;
     }
 
     // Legacy fan-out: a member bot spoke; every other member replies in
@@ -1387,18 +1409,26 @@ async fn dispatch_group_message_inner(
                 continue;
             }
         };
-        let system_prompt = Some(specialist_group_prompt(
+        let mut system = specialist_group_prompt(
             &bot.name,
             &group.name,
             &roster,
             base_prompt.as_deref().unwrap_or(""),
-        ));
+        );
+        if task_intent {
+            system.push_str("\n\n");
+            system.push_str(GROUP_WORK_RULE);
+        }
+        let system_prompt = Some(system);
         // Multilingual: resolve reply language (text detection; no metadata for group)
         let lang = crate::server::language::resolve_language(&text, None);
         let lang_rule = crate::server::language::language_directive(lang.as_deref());
+        // Task turns drop the social PERSONALITY_RULE framing; social
+        // turns keep the prompt byte-identical to before.
+        let framing = if task_intent { "" } else { PERSONALITY_RULE };
         let prompt = format!(
             "You are chatting in the group \"{}\". {} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{}\n\n{}",
-            group.name, sender_name, text, PERSONALITY_RULE, lang_rule
+            group.name, sender_name, text, framing, lang_rule
         );
         ran.insert(bot.id.clone());
         let (raw, trace) = match with_dm_scope(&state, &group, &bot.id, &bot.name, None, async {
@@ -1471,6 +1501,7 @@ async fn mentioned_flow(
     group: &BotGroup,
     text: &str,
     mentioned_ids: &[String],
+    task_intent: bool,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
@@ -1503,19 +1534,35 @@ async fn mentioned_flow(
                 continue;
             }
         };
-        let system_prompt = Some(crate::groups::specialist_group_prompt(
+        let mut system = crate::groups::specialist_group_prompt(
             &bot.name,
             &group.name,
             &roster,
             base_prompt.as_deref().unwrap_or(""),
-        ));
+        );
+        if task_intent {
+            system.push_str("\n\n");
+            system.push_str(GROUP_WORK_RULE);
+        }
+        let system_prompt = Some(system);
         // Multilingual: resolve reply language (text detection; no metadata for group)
         let lang = crate::server::language::resolve_language(&text, None);
         let lang_rule = crate::server::language::language_directive(lang.as_deref());
-        let prompt = format!(
-            "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
-            group.name, bot.name, text, PERSONALITY_RULE, lang_rule
-        );
+        // Task flavour: NO social PERSONALITY_RULE and no bare
+        // "answer them directly" line (together they suppressed tool
+        // use and handoffs — Phase 1 root cause 2). Social flavour
+        // keeps the historical prompt byte-identical.
+        let prompt = if task_intent {
+            format!(
+                "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThis is a work request addressed to you: treat it as a task and start on it now (see WORK MODE in your instructions) — use your tools and hand off parts that fit a teammate; do not answer with small talk.\n\n{}",
+                group.name, bot.name, text, lang_rule
+            )
+        } else {
+            format!(
+                "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
+                group.name, bot.name, text, PERSONALITY_RULE, lang_rule
+            )
+        };
         let (raw, trace) = match with_dm_scope(state, group, &bot.id, &bot.name, None, async {
             run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress.clone(), images, mode).await
         })
@@ -1584,6 +1631,7 @@ async fn chief_triage_flow(
     state: &AppState,
     group: &BotGroup,
     text: &str,
+    task_intent: bool,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
@@ -1606,12 +1654,16 @@ async fn chief_triage_flow(
 
     // 1. Chief triage turn.
     let (base_prompt, _) = resolve_bot_context(state, Some(&chief.id), None)?;
-    let chief_prompt = chief_system_prompt(
+    let mut chief_prompt = chief_system_prompt(
         &chief.name,
         &group.name,
         &roster,
         base_prompt.as_deref().unwrap_or(""),
     );
+    if task_intent {
+        chief_prompt.push_str("\n\n");
+        chief_prompt.push_str(GROUP_WORK_RULE);
+    }
     let (triage_raw, triage_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
         run_group_bot_turn(
             state,

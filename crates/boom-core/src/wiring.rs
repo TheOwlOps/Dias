@@ -1168,13 +1168,26 @@ fn is_chitchat(prompt: &str) -> bool {
 /// questions ("cơm gà bao nhiêu calo", "một phần cơm gà giá bao
 /// nhiêu") on the fast path while imperatives ("đặt…", "mua hộ…",
 /// "order me…", "book…") escalate to the agent loop.
-fn has_action_request(lower: &str) -> bool {
+pub(crate) fn has_action_request(lower: &str) -> bool {
     // Fixed multi-word imperatives first (they contain the single
     // verbs too, but listing them documents the intended shapes).
     const ACTION_PHRASES: &[&str] = &[
         "đặt hộ", "dat ho", "mua hộ", "mua ho", "đặt hàng", "dat hang",
         "đặt món", "dat mon", "mua sắm", "mua sam", "order me",
         "buy me", "book me",
+        // Plan / deliverable requests (group-chat failure 2026-11-03:
+        // "@Coder lên plan triển khai phần mềm kế toán cho anh" was
+        // answered as small talk because no marker fired). The plan
+        // NOUNS alone ("kế hoạch", "plan") are deliberately NOT
+        // markers — opinions and small talk use them too ("mọi người
+        // thấy kế hoạch này thế nào", "cuối tuần này có plan gì
+        // không"); only the imperative verb+noun shapes are.
+        "lên plan", "len plan", "lên kế hoạch", "len ke hoach",
+        "triển khai", "trien khai",
+        "make a plan", "create a plan", "draft a plan",
+        // Delegation imperatives: asking a bot to go discuss/work
+        // with a teammate is a work order, not conversation.
+        "trao đổi với", "trao doi voi", "discuss with",
     ];
     if ACTION_PHRASES.iter().any(|p| lower.contains(p)) {
         return true;
