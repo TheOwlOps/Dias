@@ -798,6 +798,125 @@ pub fn cap_reply(text: &str) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Pump: boot recovery + due-ticket re-drive.
+// ---------------------------------------------------------------------------
+
+/// Spawn the ticket pump. Called ONLY from the real serve paths
+/// alongside `channel_runner::spawn` — never from `AppState`
+/// construction. Boot recovery runs once, synchronously inside
+/// the spawned task before the first claim pass.
+pub fn spawn_pump(state: super::state::AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let recovered = state.tickets.recover_on_boot(now_epoch());
+        if !recovered.is_empty() {
+            state.api_log(format!(
+                "tickets: boot recovery touched {} ticket(s)",
+                recovered.len()
+            ));
+        }
+        loop {
+            pump_once(&state).await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    })
+}
+
+/// One pump pass: claim due tickets (global cap aligned with the
+/// channel runner's `MAX_CONCURRENT_TURNS`) and re-drive each
+/// through the same post-gate dispatch the live path uses.
+pub async fn pump_once(state: &super::state::AppState) {
+    let due = state.tickets.claim_due(now_epoch(), 4);
+    for ticket in due {
+        let state = state.clone();
+        tokio::spawn(async move {
+            redrive(&state, ticket).await;
+        });
+    }
+}
+
+/// Re-drive one claimed ticket. Channel tickets with a persisted
+/// unsent reply retry the SEND only; other channel tickets go
+/// through the shared claimed dispatch; routine tickets re-enter
+/// the shared fire segment with their stored prompt.
+async fn redrive(state: &super::state::AppState, ticket: Ticket) {
+    match ticket.kind {
+        TicketKind::ChannelMessage => {
+            let Some(msg) = ticket.msg.clone() else {
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("payload_missing".to_string());
+                });
+                return;
+            };
+            let channel = ticket.channel.clone().unwrap_or_default();
+            // Send-retry: a persisted reply means the turn already
+            // ran — never re-run it.
+            if ticket.delivery.reply_text.is_some()
+                && ticket.delivery.status == DeliveryStatus::Pending
+            {
+                super::channel_runner::retry_ticket_delivery(state, &ticket).await;
+                return;
+            }
+            let Some(binding) = state.channels.auto_reply_binding(&channel) else {
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("binding_missing".to_string());
+                });
+                return;
+            };
+            if binding.bot_id != ticket.bot_id {
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("binding_changed".to_string());
+                });
+                return;
+            }
+            let _ = state.tickets.transition(
+                &ticket.id,
+                &[TicketState::Claimed],
+                TicketState::Running,
+                "pump_redrive",
+            );
+            super::channel_runner::dispatch_claimed(state, &ticket.id, &channel, &binding, msg)
+                .await;
+        }
+        TicketKind::RoutineSchedule
+        | TicketKind::RoutineChannel
+        | TicketKind::RoutineWebhook => {
+            // Send-retry for a routine whose turn already produced
+            // the reply but whose delivery failed.
+            if ticket.delivery.reply_text.is_some()
+                && ticket.delivery.status == DeliveryStatus::Pending
+            {
+                super::cron::retry_ticket_delivery(state, &ticket).await;
+                return;
+            }
+            let Some(job_id) = ticket.job_id.clone() else {
+                return;
+            };
+            let jobs = crate::tools::cron::list_jobs_at(
+                &super::state::boom_home_dir(),
+                None,
+            );
+            let Some(job) = jobs.into_iter().find(|j| j.id == job_id) else {
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("job_missing".to_string());
+                });
+                return;
+            };
+            let _ = state.tickets.transition(
+                &ticket.id,
+                &[TicketState::Claimed],
+                TicketState::Running,
+                "pump_redrive",
+            );
+            super::cron::execute_ticket(state, &job, &ticket).await;
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "tickets_tests.rs"]
 mod tests;

@@ -777,6 +777,8 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // handle is dropped on purpose: the loop is detached and lives
     // for the process lifetime (this path serves until exit anyway).
     let _runner = crate::server::channel_runner::spawn(state.clone());
+    // Ticket pump (IDEA 1): boot recovery + due-ticket re-drive — same gating.
+    let _ticket_pump = crate::server::tickets::spawn_pump(state.clone());
     // BBP bridge supervisor (§9) — ADDED alongside the Tauri Zalo
     // launcher, which stays untouched and functional (Amendment A):
     // the supervisor adopts the bridge the launcher (or anyone)
@@ -892,6 +894,8 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // scheduler: when the embedder drops the ServerHandle the whole
     // process is going away, and the task dies with it.
     let _runner = crate::server::channel_runner::spawn(state.clone());
+    // Ticket pump (IDEA 1): boot recovery + due-ticket re-drive — same gating.
+    let _ticket_pump = crate::server::tickets::spawn_pump(state.clone());
     // BBP bridge supervisor (§9) — same gating and Amendment A note
     // as in `serve_on_port`: additive beside the Tauri launcher.
     let _bridge_supervisors = crate::server::bridges::spawn_supervisors(state.clone());
