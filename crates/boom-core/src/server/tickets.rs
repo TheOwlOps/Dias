@@ -19,7 +19,7 @@
 //! [`TicketStore::requeue`], [`TicketStore::discard`].
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, RwLock},
 };
@@ -42,15 +42,19 @@ pub const HISTORY_CAP: usize = 16;
 /// `needs_human` tickets are never auto-pruned.
 pub const DONE_RETENTION_SECS: i64 = 14 * 86_400;
 
-/// Zombie staleness bound (F4): a `claimed`/`running` ticket with
-/// no live broker park whose last update is older than this is
-/// provably not backed by a live turn, so the pump may recover
-/// it in-process instead of stranding it until restart. The bound
-/// must exceed every legitimate in-turn wait: the channel turn
-/// timeout (180 s) plus the broker park timeout (900 s) is
-/// 1 080 s; 1 800 s (30 min) adds a generous margin on top, and
-/// the live-park check is a second, independent guard — a ticket
-/// parked on a real approval is never touched at any age.
+/// Zombie staleness bound (F4): one of the three guards a
+/// `claimed`/`running` ticket must pass before the pump may
+/// recover it in-process — no live broker park for its session,
+/// NO live in-process execution registered for it (N1, see
+/// [`register_live_execution`]), and a last update older than
+/// this bound. The bound must exceed every legitimate in-turn
+/// wait that is NOT covered by a registration or a park: the
+/// channel turn timeout (180 s) plus the broker park timeout
+/// (900 s) is 1 080 s; 1 800 s (30 min) adds a generous margin on
+/// top. Staleness ALONE never proves a turn dead — routine turns
+/// have no timeout and can legitimately run past the bound
+/// unparked — which is why the execution registry, not the
+/// clock, is the liveness proof for a registered ticket.
 pub const ZOMBIE_STALE_SECS: i64 = 1_800;
 
 /// Turn-retry backoff after the n-th failed attempt (1-based):
@@ -462,6 +466,97 @@ fn recover_interrupted(t: &mut Ticket, now: i64, note: &str) {
     }
 }
 
+/// ---------------------------------------------------------------------------
+/// Live-execution registry (N1): the set of ticket ids whose
+/// execution segment is running IN THIS PROCESS right now.
+///
+/// F4's zombie recovery originally inferred liveness from age +
+/// parklessness. That inference is sound for channel turns (hard
+/// 180 s dispatch timeout) but FALSE for routine turns, which
+/// have no timeout at any layer and can legitimately run for
+/// over 30 minutes unparked (multi-step work, a synchronous
+/// `spawn_subagent` await, browser work) — and for their delivery
+/// phase, which runs after the turn returns (and after the
+/// per-bot turn lock has been released). Age-based recovery
+/// could flip such a LIVE routine ticket: the pump's re-drive
+/// then burned the shared attempt budget on a `Busy` refusal,
+/// could force `needs_human(busy_exhausted)` and record a Busy
+/// outcome that F1's dedupe then used to suppress the real
+/// outcome, and raced the live turn's own state writes.
+///
+/// In-process liveness does not need to be inferred: every
+/// execution segment (`cron::execute_ticket`,
+/// `channel_runner::dispatch_claimed`, and the shared
+/// `channel_runner::deliver_ticket_reply` — which also covers
+/// both send-retry entries) registers its ticket id here for the
+/// WHOLE segment, turn and delivery alike, and zombie recovery /
+/// blocked reconciliation never touch a registered ticket.
+/// Registrations are refcounted because segments nest (a ticket's
+/// delivery runs inside its `execute_ticket` segment).
+///
+/// A genuinely dead dispatch loses its registration on its own:
+/// the guard is RAII, so a panic unwinds it and an aborted /
+/// dropped task drops it; a never-started ticket never registers.
+/// Once the registration is gone the staleness bound governs
+/// recovery exactly as before, so dead routine tickets are still
+/// recovered in-process. A process crash empties the registry
+/// with the process — boot recovery owns the persisted tickets
+/// from there. Deliberate trade-off: a turn hung forever outside
+/// any park keeps its registration and is never zombie-recovered;
+/// recovery cannot distinguish hung from legitimately long, and
+/// disturbing a live turn is the worse failure (it is N1 itself).
+/// ---------------------------------------------------------------------------
+static LIVE_EXECUTIONS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+fn live_executions() -> &'static Mutex<HashMap<String, usize>> {
+    LIVE_EXECUTIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// RAII registration of one in-process execution segment for a
+/// ticket. Hold it for the whole segment (turn + delivery); the
+/// registration ends when the guard drops — normally, on task
+/// abort, or on panic unwind.
+#[must_use = "the registration ends when the guard is dropped — bind it for the whole execution segment"]
+pub struct LiveExecutionGuard {
+    ticket_id: String,
+}
+
+impl Drop for LiveExecutionGuard {
+    fn drop(&mut self) {
+        let mut map = live_executions()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match map.get_mut(&self.ticket_id) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                map.remove(&self.ticket_id);
+            }
+        }
+    }
+}
+
+/// Register the calling execution segment as live for
+/// `ticket_id`. Zombie recovery and blocked reconciliation skip
+/// registered tickets unconditionally (any age, parked or not).
+pub fn register_live_execution(ticket_id: &str) -> LiveExecutionGuard {
+    let mut map = live_executions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    *map.entry(ticket_id.to_string()).or_insert(0) += 1;
+    LiveExecutionGuard {
+        ticket_id: ticket_id.to_string(),
+    }
+}
+
+/// Whether any execution segment for `ticket_id` is live in this
+/// process right now.
+fn execution_is_live(ticket_id: &str) -> bool {
+    live_executions()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(ticket_id)
+}
+
 /// The durable ticket store: `$BOOM_HOME/tickets.json` in
 /// production, in-memory or temp-path in tests.
 pub struct TicketStore {
@@ -845,17 +940,25 @@ impl TicketStore {
         changed
     }
 
-    /// In-process zombie recovery (F4): a `claimed`/`running`
-    /// ticket whose turn is provably not live — its session has
-    /// NO live broker park AND its last update is older than
-    /// [`ZOMBIE_STALE_SECS`] (beyond max turn + max park) — is
-    /// recovered with the same rules as boot recovery and becomes
-    /// re-drivable by the pump in this process, instead of
-    /// stranding until restart (and deadlocking its chat's queue:
-    /// `claim_due` treats it as in flight forever). A genuinely
-    /// live long turn is never touched: a parked turn has a live
-    /// park, and an unparked turn cannot outlive the bound.
-    /// Returns the tickets whose state changed.
+    /// In-process zombie recovery (F4, N1): a `claimed`/`running`
+    /// ticket whose turn is provably not live — NO live execution
+    /// registered for it in this process (see
+    /// [`register_live_execution`]), its session has NO live
+    /// broker park, AND its last update is older than
+    /// [`ZOMBIE_STALE_SECS`] — is recovered with the same rules
+    /// as boot recovery and becomes re-drivable by the pump in
+    /// this process, instead of stranding until restart (and
+    /// deadlocking its chat's queue: `claim_due` treats it as in
+    /// flight forever). A genuinely live turn is never touched:
+    /// its execution segment holds a registration for the whole
+    /// turn AND its delivery phase, at any age, parked or not —
+    /// the registry check is what makes this sound for routine
+    /// turns, which have no timeout and can outlive the staleness
+    /// bound unparked. A dead dispatch has no registration (RAII
+    /// guard dropped on panic/abort/completion; a never-started
+    /// claim never registered), so the age + park guards govern
+    /// it exactly as before. Returns the tickets whose state
+    /// changed.
     pub fn recover_zombies(&self, live_park_sessions: &HashSet<String>) -> Vec<Ticket> {
         self.recover_zombies_at(live_park_sessions, now_epoch())
     }
@@ -869,6 +972,12 @@ impl TicketStore {
         let mut changed = Vec::new();
         for t in file.tickets.iter_mut() {
             if !matches!(t.state, TicketState::Claimed | TicketState::Running) {
+                continue;
+            }
+            // N1: a live execution (turn or delivery, any kind,
+            // any age) is never disturbed — this check comes
+            // first and is unconditional.
+            if execution_is_live(&t.id) {
                 continue;
             }
             if live_park_sessions.contains(&t.session_id) {
@@ -887,17 +996,21 @@ impl TicketStore {
     }
 
     /// Anti-stranding reconciliation (IDEA 1 follow-up, F4): a
-    /// ticket in `blocked` whose session has NO live broker park
+    /// ticket in `blocked` whose session has NO live broker park,
+    /// which has NO live execution registered in this process
+    /// (N1 — a blocked ticket's turn is still inside its
+    /// execution segment, e.g. on the eager park-resolution path),
     /// AND which has been blocked beyond [`ZOMBIE_STALE_SECS`] is
     /// a leftover — every real park resolution unblocks eagerly,
     /// and a live park lasts at most the broker timeout (900 s,
-    /// well under the bound), so a stale parkless blocked ticket's
-    /// turn is provably gone. It re-enters the re-drivable states
-    /// via the shared recovery rules (`pending` for a fresh
-    /// re-drive; the delivery branches exactly as at boot) instead
-    /// of landing in `running`, which nothing re-drives. A fresh
-    /// parkless blocked ticket is left alone: its turn may still
-    /// be finishing on the resolution path. Returns the tickets
+    /// well under the bound), so a stale parkless blocked ticket
+    /// with no live execution has its turn provably gone. It
+    /// re-enters the re-drivable states via the shared recovery
+    /// rules (`pending` for a fresh re-drive; the delivery
+    /// branches exactly as at boot) instead of landing in
+    /// `running`, which nothing re-drives. A fresh parkless
+    /// blocked ticket is left alone: its turn may still be
+    /// finishing on the resolution path. Returns the tickets
     /// whose state changed.
     pub fn reconcile_blocked(&self, live_park_sessions: &HashSet<String>) -> Vec<Ticket> {
         self.reconcile_blocked_at(live_park_sessions, now_epoch())
@@ -912,6 +1025,9 @@ impl TicketStore {
         let mut changed = Vec::new();
         for t in file.tickets.iter_mut() {
             if t.state != TicketState::Blocked {
+                continue;
+            }
+            if execution_is_live(&t.id) {
                 continue;
             }
             if live_park_sessions.contains(&t.session_id) {
@@ -1143,10 +1259,11 @@ pub async fn pump_once(state: &super::state::AppState) {
             reconciled.len()
         ));
     }
-    // F4: in-process zombie recovery — a claimed/running ticket
-    // with no live park and no update beyond the staleness bound
-    // has no live turn behind it; recover it so this same pass
-    // can re-drive it instead of stranding it until restart.
+    // F4/N1: in-process zombie recovery — a claimed/running
+    // ticket with no live execution registered, no live park and
+    // no update beyond the staleness bound has no live turn
+    // behind it; recover it so this same pass can re-drive it
+    // instead of stranding it until restart.
     let zombies = state.tickets.recover_zombies(&live);
     if !zombies.is_empty() {
         state.api_log(format!(

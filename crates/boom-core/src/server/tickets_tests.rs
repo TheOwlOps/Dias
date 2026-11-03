@@ -763,6 +763,158 @@ fn zombie_recovery_redrives_only_provably_dead_turns() {
 }
 
 #[test]
+fn zombie_recovery_never_disturbs_live_routine_execution() {
+    // N1 acceptance: routine turns have NO timeout, so a live
+    // routine turn older than the staleness bound, unparked, must
+    // NOT be recovered — no state flip, no attempt burned, no
+    // outcome machinery touched — in its turn phase AND in its
+    // delivery phase (bot lock already released there; the
+    // live-execution registration is what proves liveness). A
+    // genuinely dead routine ticket (registration gone) must
+    // still be recovered and re-drivable in-process.
+    let store = TicketStore::in_memory();
+    let no_parks: HashSet<String> = HashSet::new();
+    let t0 = 20_000;
+
+    // (a) live routine turn, stale + unparked, execution live.
+    let live_t = store
+        .intake_at(
+            NewTicket::routine_schedule("bot-n1", "job-n1-live", t0, "work".to_string()),
+            t0,
+        )
+        .ticket;
+    store.claim_one(&live_t.id, t0 + 1);
+    let _ = store.transition_at(
+        &live_t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "fire",
+        t0 + 2,
+    );
+    // The executing segment registers for its whole duration.
+    let guard = register_live_execution(&live_t.id);
+    let stale_at = t0 + 2 + ZOMBIE_STALE_SECS + 1;
+    let changed = store.recover_zombies_at(&no_parks, stale_at);
+    assert!(changed.is_empty(), "a live routine turn is never a zombie");
+    let after = store.get(&live_t.id).unwrap();
+    assert_eq!(after.state, TicketState::Running);
+    assert_eq!(after.attempts, 1, "no attempt burned by a phantom re-drive");
+    assert!(
+        !after.history.iter().any(|h| h.note.contains("zombie")),
+        "no recovery note on a live ticket"
+    );
+    assert!(!after.outcome_recorded, "no outcome recorded for a live turn");
+    assert!(
+        store.claim_due(stale_at, 4).iter().all(|t| t.id != live_t.id),
+        "a live ticket is never handed to the pump for re-drive"
+    );
+
+    // (b) delivery phase: the turn has returned (bot lock
+    // released), the reply is persisted `pending` and the send
+    // is in flight — the segment registration is STILL held
+    // (execute_ticket spans delivery; deliver_ticket_reply
+    // registers too). Recovery would flip this to send-retry
+    // `failed` if it touched it — it must not.
+    let _ = store.update_at(&live_t.id, t0 + 3, |t| {
+        t.delivery.status = DeliveryStatus::Pending;
+        t.delivery.reply_text = Some("the reply".to_string());
+    });
+    let stale_delivery = t0 + 3 + ZOMBIE_STALE_SECS + 1;
+    let changed = store.recover_zombies_at(&no_parks, stale_delivery);
+    assert!(changed.is_empty(), "mid-delivery is live execution too");
+    let after = store.get(&live_t.id).unwrap();
+    assert_eq!(after.state, TicketState::Running);
+    assert_eq!(after.delivery.status, DeliveryStatus::Pending);
+    assert_eq!(after.delivery.reply_text.as_deref(), Some("the reply"));
+
+    // (c) the dispatch dies in-process (guard dropped, as on
+    // panic/abort): the ticket is now genuinely dead and IS
+    // recovered in-process — via the delivery branch (persisted
+    // unsent reply → send-retry `failed`, due now; the turn is
+    // never re-run) — and is claimable by the pump in-process.
+    drop(guard);
+    let changed = store.recover_zombies_at(&no_parks, stale_delivery);
+    assert_eq!(changed.len(), 1, "a dead routine ticket still recovers");
+    assert_eq!(changed[0].id, live_t.id);
+    let after = store.get(&live_t.id).unwrap();
+    assert_eq!(after.state, TicketState::Failed);
+    assert_eq!(after.next_attempt_at, Some(stale_delivery));
+    let due = store.claim_due(stale_delivery, 4);
+    assert!(
+        due.iter().any(|t| t.id == live_t.id),
+        "recovered ticket is re-drivable in this process"
+    );
+
+    // (c2) a dead routine ticket with no reply at all (dispatch
+    // died mid-turn, never registered again) → `pending`,
+    // claimable in-process.
+    let dead_t = store
+        .intake_at(
+            NewTicket::routine_channel(
+                "bot-n1",
+                "job-n1-dead",
+                "telegram",
+                "m-dead-n1",
+                "channel_message:telegram".to_string(),
+                "work".to_string(),
+            ),
+            t0,
+        )
+        .ticket;
+    store.claim_one(&dead_t.id, t0 + 1);
+    let _ = store.transition_at(
+        &dead_t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "fire",
+        t0 + 2,
+    );
+    let changed = store.recover_zombies_at(&no_parks, stale_at);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, dead_t.id);
+    assert_eq!(store.get(&dead_t.id).unwrap().state, TicketState::Pending);
+    let due = store.claim_due(stale_at, 4);
+    assert!(due.iter().any(|t| t.id == dead_t.id));
+
+    // Blocked reconciliation honours a live registration too: a
+    // blocked routine ticket whose turn is still executing
+    // (e.g. on the eager park-resolution path) is not reconciled
+    // at any age; once its execution is gone, it reconciles.
+    let blocked_t = store
+        .intake_at(
+            NewTicket::routine_schedule("bot-n1", "job-n1-blocked", t0, "work".to_string()),
+            t0,
+        )
+        .ticket;
+    store.claim_one(&blocked_t.id, t0 + 1);
+    let _ = store.transition_at(
+        &blocked_t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "fire",
+        t0 + 2,
+    );
+    let _ = store.update_at(&blocked_t.id, t0 + 3, |t| {
+        t.blocked_reason = Some("awaiting_approval".to_string());
+    });
+    let _ = store.transition_at(
+        &blocked_t.id,
+        &[TicketState::Running],
+        TicketState::Blocked,
+        "blocked_awaiting_approval",
+        t0 + 4,
+    );
+    let guard = register_live_execution(&blocked_t.id);
+    let stale_blocked = t0 + 4 + ZOMBIE_STALE_SECS + 1;
+    assert!(store.reconcile_blocked_at(&no_parks, stale_blocked).is_empty());
+    assert_eq!(store.get(&blocked_t.id).unwrap().state, TicketState::Blocked);
+    drop(guard);
+    let changed = store.reconcile_blocked_at(&no_parks, stale_blocked);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(store.get(&blocked_t.id).unwrap().state, TicketState::Pending);
+}
+
+#[test]
 fn reconcile_blocked_returns_only_stale_parkless_blocked_to_pending() {
     let store = TicketStore::in_memory();
     let parked = store.intake_at(chan_new("rec-1", "chat"), 3_000).ticket;

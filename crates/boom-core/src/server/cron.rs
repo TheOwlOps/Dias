@@ -146,6 +146,17 @@ async fn fire_with(
 /// ONCE, at the ticket's terminal resolution; intermediate Busy /
 /// failure attempts live on the ticket only.
 pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Ticket) {
+    // N1: register this execution as live for the WHOLE segment
+    // — the turn AND the delivery below (which runs after
+    // `run_bot_message_turn` returns, i.e. after the per-bot turn
+    // lock has been released). Zombie recovery never touches a
+    // registered ticket, so a routine turn that legitimately
+    // runs past the staleness bound unparked can no longer be
+    // flipped, re-driven into a Busy burn, or raced by the pump.
+    // The guard drops when this segment ends — completion,
+    // panic or abort — and only then can the ticket go stale
+    // and be recovered as genuinely dead.
+    let _live_execution = super::tickets::register_live_execution(&ticket.id);
     let started = Instant::now();
     let trigger_source = ticket
         .trigger_source

@@ -961,6 +961,12 @@ pub(crate) async fn dispatch_claimed(
     msg: InboundMessage,
     redrive: bool,
 ) -> Outcome {
+    // N1: this ticket's execution is live in-process for the
+    // whole dispatch (turn + delivery) — zombie recovery must
+    // never touch it, whatever its age. (Channel turns are also
+    // hard-capped at TURN_TIMEOUT_SECS; the registration makes
+    // the invariant independent of that cap.)
+    let _live_execution = super::tickets::register_live_execution(ticket_id);
     // Resolve the session exactly as dispatch_turn will (legacy
     // key when the conversation already has history there, else
     // the BBP routing string) and record it on the ticket — the
@@ -1051,6 +1057,13 @@ pub(crate) async fn deliver_ticket_reply(
     channel: &str,
     chat_id: &str,
 ) -> Outcome {
+    // N1: the delivery phase is live execution too — it runs
+    // after the originating turn released the per-bot/session
+    // turn lock, so lock state cannot prove liveness here; this
+    // registration can, and zombie recovery honours it. (Nested
+    // inside a dispatch/execute segment the registration is
+    // refcounted; standalone send-retries register themselves.)
+    let _live_execution = super::tickets::register_live_execution(ticket_id);
     let Some(ticket) = state.tickets.get(ticket_id) else {
         return Outcome::SendFailed;
     };
