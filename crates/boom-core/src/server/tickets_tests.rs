@@ -531,7 +531,117 @@ fn trace_join_and_park_block_unblock_via_installed_store() {
 }
 
 #[test]
-fn reconcile_blocked_returns_only_parkless_blocked_to_running() {
+fn zombie_recovery_redrives_only_provably_dead_turns() {
+    // F4: a claimed/running ticket is recovered in-process ONLY
+    // when its turn is provably not live: no live broker park for
+    // its session AND last update beyond ZOMBIE_STALE_SECS.
+    let store = TicketStore::in_memory();
+    let stale_at = 10_003 + ZOMBIE_STALE_SECS + 1;
+    // (a) stale parkless running → pending (zombie_recovered),
+    //     immediately claimable again (its chat un-deadlocks).
+    let dead = store.intake_at(chan_new("z-1", "zchat"), 10_000).ticket;
+    store.claim_one(&dead.id, 10_001);
+    let _ = store.transition_at(
+        &dead.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        10_002,
+    );
+    // (b) stale running WITH a live park (parked on approval) —
+    //     a genuinely-live long turn: never recovered.
+    let parked = store.intake_at(chan_new("z-2", "zchat2"), 10_000).ticket;
+    let _ = store.update_at(&parked.id, 10_000, |t| {
+        t.session_id = "sess_zombie_parked".to_string();
+    });
+    store.claim_one(&parked.id, 10_001);
+    let _ = store.transition_at(
+        &parked.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        10_002,
+    );
+    // (c) running but still within the staleness bound — a live
+    //     turn in progress: never recovered.
+    let fresh = store.intake_at(chan_new("z-3", "zchat3"), stale_at - 100).ticket;
+    store.claim_one(&fresh.id, stale_at - 99);
+    let _ = store.transition_at(
+        &fresh.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        stale_at - 98,
+    );
+    // (d) stale claimed (dispatcher died before the turn started).
+    let claimed = store.intake_at(chan_new("z-4", "zchat4"), 10_000).ticket;
+    store.claim_one(&claimed.id, 10_001);
+    // (e) stale running with an attempted delivery — the send may
+    //     have landed: unconfirmed → needs_human, never re-driven.
+    let attempted = store.intake_at(chan_new("z-5", "zchat5"), 10_000).ticket;
+    store.claim_one(&attempted.id, 10_001);
+    let _ = store.transition_at(
+        &attempted.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        10_002,
+    );
+    let _ = store.update_at(&attempted.id, 10_003, |t| {
+        t.delivery.status = DeliveryStatus::Attempted;
+        t.delivery.reply_text = Some("maybe sent".to_string());
+    });
+    // (f) stale running with a persisted unsent reply → send-retry
+    //     (failed, due now), NOT a turn re-run.
+    let unsent = store.intake_at(chan_new("z-6", "zchat6"), 10_000).ticket;
+    store.claim_one(&unsent.id, 10_001);
+    let _ = store.transition_at(
+        &unsent.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        10_002,
+    );
+    let _ = store.update_at(&unsent.id, 10_003, |t| {
+        t.delivery.status = DeliveryStatus::Pending;
+        t.delivery.reply_text = Some("unsent".to_string());
+    });
+
+    let live: HashSet<String> = ["sess_zombie_parked".to_string()].into_iter().collect();
+    let changed = store.recover_zombies_at(&live, stale_at);
+    let changed_ids: Vec<&str> = changed.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(changed.len(), 4, "dead, claimed, attempted, unsent");
+    assert!(changed_ids.contains(&dead.id.as_str()));
+    assert!(changed_ids.contains(&claimed.id.as_str()));
+    assert!(!changed_ids.contains(&parked.id.as_str()), "live park is sacred");
+    assert!(!changed_ids.contains(&fresh.id.as_str()), "within bound is sacred");
+
+    let dead2 = store.get(&dead.id).unwrap();
+    assert_eq!(dead2.state, TicketState::Pending);
+    assert!(dead2.history.iter().any(|h| h.note == "zombie_recovered"));
+    assert_eq!(store.get(&claimed.id).unwrap().state, TicketState::Pending);
+    assert_eq!(store.get(&parked.id).unwrap().state, TicketState::Running);
+    assert_eq!(store.get(&fresh.id).unwrap().state, TicketState::Running);
+    let att2 = store.get(&attempted.id).unwrap();
+    assert_eq!(att2.state, TicketState::NeedsHuman);
+    assert_eq!(att2.delivery.status, DeliveryStatus::Unknown);
+    let unsent2 = store.get(&unsent.id).unwrap();
+    assert_eq!(unsent2.state, TicketState::Failed);
+    assert_eq!(unsent2.next_attempt_at, Some(stale_at));
+    // The recovered dead ticket is claimable in the same process —
+    // the zombie no longer deadlocks its chat's queue. (The parked
+    // ticket's chat is a different chat; the fresh one still holds
+    // its own chat, so claim order gives dead+claimed+unsent.)
+    let due = store.claim_due(stale_at, 4);
+    let due_ids: Vec<&str> = due.iter().map(|t| t.id.as_str()).collect();
+    assert!(due_ids.contains(&dead.id.as_str()));
+    assert!(due_ids.contains(&unsent.id.as_str()));
+    assert!(!due_ids.contains(&attempted.id.as_str()));
+    assert!(!due_ids.contains(&parked.id.as_str()));
+}
+
+#[test]
+fn reconcile_blocked_returns_only_stale_parkless_blocked_to_pending() {
     let store = TicketStore::in_memory();
     let parked = store.intake_at(chan_new("rec-1", "chat"), 3_000).ticket;
     let stranded = store.intake_at(chan_new("rec-2", "chat"), 3_000).ticket;
@@ -565,12 +675,29 @@ fn reconcile_blocked_returns_only_parkless_blocked_to_running() {
         );
     }
     let live: HashSet<String> = [parked.session_id.clone()].into_iter().collect();
+    // F4: a FRESH parkless blocked ticket is left alone — its
+    // turn may still be finishing on the eager resolution path.
     let changed = store.reconcile_blocked_at(&live, 3_010);
-    assert_eq!(changed.len(), 1, "only the parkless ticket reconciles");
+    assert!(changed.is_empty(), "fresh blocked tickets are not reconciled");
+    assert_eq!(store.get(&stranded.id).unwrap().state, TicketState::Blocked);
+    // Beyond the staleness bound the parkless ticket's turn is
+    // provably gone: it lands in PENDING (re-drivable by the
+    // pump), not `running` (which nothing re-drives).
+    let stale_now = 3_004 + ZOMBIE_STALE_SECS + 1;
+    let changed = store.reconcile_blocked_at(&live, stale_now);
+    assert_eq!(changed.len(), 1, "only the parkless stale ticket reconciles");
     assert_eq!(changed[0].id, stranded.id);
-    assert_eq!(store.get(&stranded.id).unwrap().state, TicketState::Running);
+    assert_eq!(store.get(&stranded.id).unwrap().state, TicketState::Pending);
     assert_eq!(store.get(&stranded.id).unwrap().blocked_reason, None);
     assert_eq!(store.get(&parked.id).unwrap().state, TicketState::Blocked);
+    // The reconciled ticket becomes claimable once the parked
+    // ticket holding the same chat's queue finishes (per-chat
+    // single-flight is correct while a live park holds the chat).
+    let _ = store.update_at(&parked.id, stale_now, |t| {
+        t.state = TicketState::Done;
+    });
+    let due = store.claim_due(stale_now, 4);
+    assert!(due.iter().any(|t| t.id == stranded.id));
 }
 
 #[test]

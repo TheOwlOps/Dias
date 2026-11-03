@@ -42,6 +42,17 @@ pub const HISTORY_CAP: usize = 16;
 /// `needs_human` tickets are never auto-pruned.
 pub const DONE_RETENTION_SECS: i64 = 14 * 86_400;
 
+/// Zombie staleness bound (F4): a `claimed`/`running` ticket with
+/// no live broker park whose last update is older than this is
+/// provably not backed by a live turn, so the pump may recover
+/// it in-process instead of stranding it until restart. The bound
+/// must exceed every legitimate in-turn wait: the channel turn
+/// timeout (180 s) plus the broker park timeout (900 s) is
+/// 1 080 s; 1 800 s (30 min) adds a generous margin on top, and
+/// the live-park check is a second, independent guard — a ticket
+/// parked on a real approval is never touched at any age.
+pub const ZOMBIE_STALE_SECS: i64 = 1_800;
+
 /// Turn-retry backoff after the n-th failed attempt (1-based):
 /// 15 s, 45 s, 135 s — ×3, capped at 300 s.
 pub fn turn_backoff_secs(failed_attempts: u32) -> i64 {
@@ -392,6 +403,34 @@ struct TicketFile {
     tickets: Vec<Ticket>,
 }
 
+/// The shared interrupted-turn recovery rules (DESIGN.md §4/§7),
+/// applied identically by boot recovery, zombie recovery (F4)
+/// and blocked reconciliation: an unconfirmed `attempted`
+/// delivery is NEVER resent (→ `unknown` + `needs_human`); a
+/// persisted-but-unsent reply goes to send-retry (`failed`, due
+/// now — the SEND retries, never the turn); anything else returns
+/// to `pending` for re-drive. `note` names the recovery cause
+/// (`host restarted` / `zombie_recovered` / …).
+fn recover_interrupted(t: &mut Ticket, now: i64, note: &str) {
+    if t.state == TicketState::Blocked {
+        t.blocked_reason = None;
+    }
+    if t.delivery.status == DeliveryStatus::Attempted {
+        t.delivery.status = DeliveryStatus::Unknown;
+        t.state = TicketState::NeedsHuman;
+        t.blocked_reason = Some("delivery_unconfirmed".to_string());
+        t.note(now, "delivery_unconfirmed", None);
+    } else if t.delivery.status == DeliveryStatus::Pending && t.delivery.reply_text.is_some() {
+        t.state = TicketState::Failed;
+        t.next_attempt_at = Some(now);
+        t.note(now, &format!("{note} (delivery pending)"), None);
+    } else {
+        t.state = TicketState::Pending;
+        t.next_attempt_at = None;
+        t.note(now, note, None);
+    }
+}
+
 /// The durable ticket store: `$BOOM_HOME/tickets.json` in
 /// production, in-memory or temp-path in tests.
 pub struct TicketStore {
@@ -729,25 +768,7 @@ impl TicketStore {
             ) {
                 continue;
             }
-            if t.state == TicketState::Blocked {
-                t.blocked_reason = None;
-            }
-            if t.delivery.status == DeliveryStatus::Attempted {
-                t.delivery.status = DeliveryStatus::Unknown;
-                t.state = TicketState::NeedsHuman;
-                t.blocked_reason = Some("delivery_unconfirmed".to_string());
-                t.note(now, "delivery_unconfirmed", None);
-            } else if t.delivery.status == DeliveryStatus::Pending
-                && t.delivery.reply_text.is_some()
-            {
-                t.state = TicketState::Failed;
-                t.next_attempt_at = Some(now);
-                t.note(now, "host restarted (delivery pending)", None);
-            } else {
-                t.state = TicketState::Pending;
-                t.next_attempt_at = None;
-                t.note(now, "host restarted", None);
-            }
+            recover_interrupted(t, now, "host restarted");
             changed.push(t.clone());
         }
         file.tickets.retain(|t| {
@@ -757,16 +778,60 @@ impl TicketStore {
         changed
     }
 
-    /// Anti-stranding reconciliation (IDEA 1 follow-up): a ticket
-    /// in `blocked` whose session has NO live broker park is a
-    /// leftover — every real park resolution unblocks eagerly, so
-    /// this only fires for a resolution path that could not run
-    /// (or a park registered on a broker that has since gone).
-    /// Such tickets return to `running` (their turn either already
-    /// resolved the call and will finish the ticket itself, or the
-    /// ticket is re-driven/failed by the normal paths from there);
-    /// they are NEVER left in `blocked`. Returns the tickets whose
-    /// state changed.
+    /// In-process zombie recovery (F4): a `claimed`/`running`
+    /// ticket whose turn is provably not live — its session has
+    /// NO live broker park AND its last update is older than
+    /// [`ZOMBIE_STALE_SECS`] (beyond max turn + max park) — is
+    /// recovered with the same rules as boot recovery and becomes
+    /// re-drivable by the pump in this process, instead of
+    /// stranding until restart (and deadlocking its chat's queue:
+    /// `claim_due` treats it as in flight forever). A genuinely
+    /// live long turn is never touched: a parked turn has a live
+    /// park, and an unparked turn cannot outlive the bound.
+    /// Returns the tickets whose state changed.
+    pub fn recover_zombies(&self, live_park_sessions: &HashSet<String>) -> Vec<Ticket> {
+        self.recover_zombies_at(live_park_sessions, now_epoch())
+    }
+
+    pub fn recover_zombies_at(
+        &self,
+        live_park_sessions: &HashSet<String>,
+        now: i64,
+    ) -> Vec<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = Vec::new();
+        for t in file.tickets.iter_mut() {
+            if !matches!(t.state, TicketState::Claimed | TicketState::Running) {
+                continue;
+            }
+            if live_park_sessions.contains(&t.session_id) {
+                continue;
+            }
+            if now - t.updated_at < ZOMBIE_STALE_SECS {
+                continue;
+            }
+            recover_interrupted(t, now, "zombie_recovered");
+            changed.push(t.clone());
+        }
+        if !changed.is_empty() {
+            self.save_locked(&file);
+        }
+        changed
+    }
+
+    /// Anti-stranding reconciliation (IDEA 1 follow-up, F4): a
+    /// ticket in `blocked` whose session has NO live broker park
+    /// AND which has been blocked beyond [`ZOMBIE_STALE_SECS`] is
+    /// a leftover — every real park resolution unblocks eagerly,
+    /// and a live park lasts at most the broker timeout (900 s,
+    /// well under the bound), so a stale parkless blocked ticket's
+    /// turn is provably gone. It re-enters the re-drivable states
+    /// via the shared recovery rules (`pending` for a fresh
+    /// re-drive; the delivery branches exactly as at boot) instead
+    /// of landing in `running`, which nothing re-drives. A fresh
+    /// parkless blocked ticket is left alone: its turn may still
+    /// be finishing on the resolution path. Returns the tickets
+    /// whose state changed.
     pub fn reconcile_blocked(&self, live_park_sessions: &HashSet<String>) -> Vec<Ticket> {
         self.reconcile_blocked_at(live_park_sessions, now_epoch())
     }
@@ -785,11 +850,10 @@ impl TicketStore {
             if live_park_sessions.contains(&t.session_id) {
                 continue;
             }
-            t.state = TicketState::Running;
-            if t.blocked_reason.as_deref() == Some("awaiting_approval") {
-                t.blocked_reason = None;
+            if now - t.updated_at < ZOMBIE_STALE_SECS {
+                continue;
             }
-            t.note(now, "blocked_reconciled_no_live_park", None);
+            recover_interrupted(t, now, "blocked_reconciled_no_live_park");
             changed.push(t.clone());
         }
         if !changed.is_empty() {
@@ -1004,6 +1068,17 @@ pub async fn pump_once(state: &super::state::AppState) {
         state.api_log(format!(
             "tickets: reconciled {} blocked ticket(s) with no live park",
             reconciled.len()
+        ));
+    }
+    // F4: in-process zombie recovery — a claimed/running ticket
+    // with no live park and no update beyond the staleness bound
+    // has no live turn behind it; recover it so this same pass
+    // can re-drive it instead of stranding it until restart.
+    let zombies = state.tickets.recover_zombies(&live);
+    if !zombies.is_empty() {
+        state.api_log(format!(
+            "tickets: recovered {} zombie ticket(s) with no live turn",
+            zombies.len()
         ));
     }
     // F1: a routine fire that crashed between its send and its
