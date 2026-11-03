@@ -173,6 +173,24 @@ pub(crate) fn resolve_bot_context(
     bot_id: Option<&str>,
     query: Option<&str>,
 ) -> Result<(Option<String>, BotTools), ApiError> {
+    // Auto-detection toggle gate — the SINGLE prompt-injection point
+    // for the stored auto record (every turn shape, bot and bot-less,
+    // assembles its location block below from this one value). While
+    // the user has automatic detection OFF, the stored record must
+    // not enter ANY turn's system prompt: the `get_current_location`
+    // tool already honours the flag, and an ungated prompt block
+    // silently overrode it (rig scenario (c) @18571fe — the bot
+    // anchored on the stored auto value even though the tool had
+    // just returned found:false / auto_enabled:false). The record
+    // itself is deliberately left stored — gating USE, not deleting
+    // data — so re-enabling revives it. The user-STATED location is
+    // not gated: it rides regardless of this toggle.
+    let auto_record = state.storage.user_location_auto();
+    let auto_for_prompt = if state.storage.user_location_auto_enabled() {
+        auto_record.as_ref()
+    } else {
+        None
+    };
     let bot_id = match bot_id {
         Some(id) if !id.is_empty() => id,
         // Bot-less turn (main chat): still a real turn context —
@@ -184,7 +202,7 @@ pub(crate) fn resolve_bot_context(
         _ => {
             let location_block = crate::tools::memory::user_location_prompt_block_with_auto(
                 state.storage.user_location().as_deref(),
-                state.storage.user_location_auto().as_ref(),
+                auto_for_prompt,
             );
             return Ok((
                 Some(format!(
@@ -249,7 +267,7 @@ pub(crate) fn resolve_bot_context(
     // set_user_location, and proceed in the same turn.
     let location_block = crate::tools::memory::user_location_prompt_block_with_auto(
         state.storage.user_location().as_deref(),
-        state.storage.user_location_auto().as_ref(),
+        auto_for_prompt,
     );
     let system_prompt = match system_prompt {
         Some(base) => Some(format!("{base}\n\n{location_block}")),
@@ -1254,6 +1272,108 @@ mod tests {
         assert!(!prompt.contains("auto-detected"), "got: {prompt}");
         assert!(!prompt.contains("Ho Chi Minh City, Vietnam"), "got: {prompt}");
         state.storage.set_user_location(None).unwrap();
+        state.storage.set_user_location_auto(None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolve_bot_context_hides_auto_location_when_auto_disabled() {
+        // Regression pin (rig scenario (c) @18571fe): with automatic
+        // detection OFF and a stored auto record present, the direct
+        // `get_current_location` tool correctly returned
+        // found:false / auto_enabled:false, yet every turn's system
+        // prompt still carried the stored auto value as a usable
+        // anchor, because `resolve_bot_context` never consulted
+        // `user_location_auto_enabled()`. The toggle must gate the
+        // PROMPT path exactly like it gates the tool: the stored
+        // record stays on disk (re-enabling must revive it) but must
+        // not be USED while off. Manual location is unaffected.
+        let _home = TempHome::set().await;
+        let state = test_state(Arc::new(PromptCaptureHarness {
+            prompts: Arc::new(StdMutex::new(Vec::new())),
+        }));
+        let bot = new_computer_test_bot(&state, "ToggleGate", None);
+        state
+            .storage
+            .set_user_location_auto(Some(&crate::storage::UserLocationAuto {
+                label: Some(
+                    "Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh".to_string(),
+                ),
+                lat: Some(10.7731),
+                lon: Some(106.704),
+                source: "auto-os".to_string(),
+                accuracy_m: Some(50.0),
+                accuracy_label: "operating-system location".to_string(),
+                detected_at: crate::server::state::now_epoch(),
+            }))
+            .unwrap();
+        state
+            .storage
+            .set_user_location_auto_enabled(false)
+            .unwrap();
+        assert!(!state.storage.user_location_auto_enabled());
+        // OFF + stored auto + no manual: BOTH a bot turn and a
+        // bot-less turn must fall back to the not-set branch — no
+        // auto label, no source, no coordinates anywhere.
+        for bot_arg in [Some(bot.id.as_str()), None] {
+            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let prompt = prompt.expect("assembled prompt");
+            assert!(prompt.contains("NOT set yet"), "got: {prompt}");
+            assert!(
+                prompt.contains("FIRST call get_current_location"),
+                "got: {prompt}"
+            );
+            assert!(prompt.contains("ask ONCE"), "got: {prompt}");
+            assert!(!prompt.contains("Bến Nghé"), "got: {prompt}");
+            // The auto BLOCK (its header + "auto-detected one:"
+            // phrasing) must be gone — the bare words "auto-detected"
+            // legitimately appear inside the not-set text itself
+            // ("none has been auto-detected yet"), so pin the block's
+            // distinctive strings, not the word.
+            assert!(
+                !prompt.contains("location — auto-detected"),
+                "got: {prompt}"
+            );
+            assert!(
+                !prompt.contains("auto-detected one:"),
+                "got: {prompt}"
+            );
+            assert!(!prompt.contains("auto-os"), "got: {prompt}");
+            assert!(!prompt.contains("10.7731"), "got: {prompt}");
+        }
+        // The record itself must survive the OFF turns untouched —
+        // gating USE, never deleting the stored detection.
+        assert!(
+            state.storage.user_location_auto().is_some(),
+            "stored auto record must not be deleted by the gate"
+        );
+        // Manual location is NOT gated by the auto toggle: set +
+        // enabled=false still injects the manual block (bot branch).
+        state
+            .storage
+            .set_user_location(Some("123 Nguyễn Huệ, Quận 1, TP.HCM"))
+            .unwrap();
+        let (prompt, _tools) = resolve_bot_context(&state, Some(&bot.id), None).unwrap();
+        let prompt = prompt.expect("assembled prompt");
+        assert!(prompt.contains("123 Nguyễn Huệ, Quận 1, TP.HCM"), "got: {prompt}");
+        assert!(
+            prompt.contains("do NOT ask for their location again"),
+            "got: {prompt}"
+        );
+        assert!(!prompt.contains("Bến Nghé"), "got: {prompt}");
+        state.storage.set_user_location(None).unwrap();
+        // Re-enabling revives the stored record in the prompt,
+        // exactly as before the fix (bot and bot-less branches).
+        state
+            .storage
+            .set_user_location_auto_enabled(true)
+            .unwrap();
+        for bot_arg in [Some(bot.id.as_str()), None] {
+            let (prompt, _tools) = resolve_bot_context(&state, bot_arg, None).unwrap();
+            let prompt = prompt.expect("assembled prompt");
+            assert!(prompt.contains("auto-detected"), "got: {prompt}");
+            assert!(prompt.contains("Bến Nghé"), "got: {prompt}");
+            assert!(prompt.contains("auto-os"), "got: {prompt}");
+        }
         state.storage.set_user_location_auto(None).unwrap();
     }
 
