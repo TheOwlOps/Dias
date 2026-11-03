@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, getBrowserStatus, parseBot, type BrowserBotStatus } from "../lib/api";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, type BrowserBotStatus } from "../lib/api";
 import { AllowedSendersEditor } from "./AllowedSendersEditor";
 import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
@@ -636,7 +636,9 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
     try {
       const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // Token attached: a create carrying accept_mode is
+        // token-mandatory server-side (IDEA 2 review F1).
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
         body: JSON.stringify(body),
       });
       const d = await r.json().catch(() => ({}));
@@ -728,7 +730,8 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
                                   `${API_BASE}/api/bots/${botId}/crons/${job.id}/accept-mode`,
                                   {
                                     method: "PUT",
-                                    headers: { "Content-Type": "application/json" },
+                                    // Token-mandatory route (IDEA 2 review F1).
+                                    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
                                     body: JSON.stringify({ accept_mode: mode }),
                                   },
                                 );
@@ -1223,7 +1226,9 @@ export function BotAllowedSenders({
   const save = async (next: AllowedSender[]) => {
     const r = await fetch(`${API_BASE}/api/bots/${bot.id}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      // A patch carrying sender_allowlist is token-mandatory
+      // server-side (IDEA 2 review F1).
+      headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
       body: JSON.stringify({ sender_allowlist: next }),
     });
     const d = await r.json().catch(() => ({}));

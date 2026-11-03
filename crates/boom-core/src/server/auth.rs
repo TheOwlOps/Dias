@@ -45,7 +45,25 @@
 //!    via `VITE_BOOM_API_TOKEN` / localStorage (see
 //!    `boom-desktop/src/lib/api.ts::getApiToken`). Every other route
 //!    keeps the general bypass above — this exception is scoped to
-//!    this one route only. As defense in depth the handler itself also
+//!    this one route only.
+//!
+//!    **Extension — admission-config writes (IDEA 2 review F1,
+//!    2026-11-04).** The same carve-out now also covers every write
+//!    path that can mutate IDEA 2 admission config (sender
+//!    allowlists + routine accept modes): those routes configure a
+//!    *security control*, so leaving them under the bypass let a bot
+//!    turn's `shell_run` loosen its own admission with a plain
+//!    `curl` (no Origin, or a forged trusted Origin, no token —
+//!    proven live in the IDEA 2 review). The dedicated routes
+//!    (`PUT …/crons/{job_id}/accept-mode`,
+//!    `PUT …/binding/allowed-senders`) are token-mandatory as a
+//!    whole; the two general routes that can carry admission fields
+//!    (`PUT /api/bots/{id}` with a `sender_allowlist` key,
+//!    `POST /api/bots/{id}/crons` with a non-null `accept_mode`) are
+//!    gated only when the body actually touches those fields —
+//!    non-admission writes on them keep the bypass exactly as
+//!    before. The desktop attaches the token on all of these calls
+//!    (same `getApiToken` hand-off as tools/run). As defense in depth the handler itself also
 //!    runs broker-classified tools through the approval broker, jails
 //!    fs/shell tools to a dedicated machine workspace, and redacts
 //!    known secrets from results (see `routes::tools::run_tool`), so
@@ -252,6 +270,65 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// IDEA 2 admission-config writes that are token-mandatory as a
+/// whole route (review F1): neither the no-Origin arm nor the
+/// trusted-Origin arm of the bypass covers them — a valid API token
+/// is required, exactly the `/api/tools/run` carve-out semantics.
+/// These routes exist ONLY to mutate admission config, so there is
+/// no non-admission traffic on them to preserve.
+pub(crate) fn token_mandatory_path(path: &str, method: &Method) -> bool {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        // PUT /api/bots/{id}/crons/{job_id}/accept-mode
+        ["api", "bots", _, "crons", _, "accept-mode"] => *method == Method::PUT,
+        // PUT /api/channels/{id}/binding/allowed-senders
+        ["api", "channels", _, "binding", "allowed-senders"] => *method == Method::PUT,
+        _ => false,
+    }
+}
+
+/// General routes that CAN carry admission-config fields among
+/// unrelated ones (review F1): the gate applies only when the body
+/// actually touches admission config, so the middleware must
+/// inspect these bodies (and only these) before deciding. Returns
+/// `Some(true)` for the routine-create route (gate on a non-null
+/// `accept_mode`), `Some(false)` for the bot-patch route (gate on
+/// a `sender_allowlist` key), `None` for every other route.
+pub(crate) fn admission_body_route(path: &str, method: &Method) -> Option<bool> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        // PUT /api/bots/{id} — the bot patch (sender_allowlist key).
+        ["api", "bots", _] if *method == Method::PUT => Some(false),
+        // POST /api/bots/{id}/crons — routine create (accept_mode).
+        ["api", "bots", _, "crons"] if *method == Method::POST => Some(true),
+        _ => None,
+    }
+}
+
+/// Does this request body mutate admission config? Mirrors the
+/// handlers' own field semantics exactly:
+/// * bot patch: the presence of the `sender_allowlist` key (the
+///   patch applies it whenever present — see `defaults.rs`).
+/// * routine create: a non-null `accept_mode` (the handler filters
+///   null out as "absent" — see `routes::bots::create_bot_cron`).
+///
+/// An unparseable / non-object body counts as TOUCHING (fail
+/// closed): the middleware cannot prove it is admission-free, and
+/// the handler would reject such a body anyway.
+pub(crate) fn body_touches_admission_config(cron_create: bool, bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return true;
+    };
+    let Some(obj) = value.as_object() else {
+        return true;
+    };
+    if cron_create {
+        matches!(obj.get("accept_mode"), Some(v) if !v.is_null())
+    } else {
+        obj.contains_key("sender_allowlist")
+    }
+}
+
 fn bearer_token(req: &Request) -> Option<&str> {
     req.headers()
         .get(header::AUTHORIZATION)?
@@ -308,8 +385,36 @@ pub(crate) async fn api_auth_middleware(
     // route, trusted-Origin and no-Origin requests alike fall through
     // to the token check below; only a valid token passes. Every other
     // route keeps the bypass exactly as before.
-    let is_tools_run = path == "/api/tools/run";
-    if !is_tools_run {
+    //
+    // IDEA 2 review F1 extends the SAME carve-out to admission-config
+    // writes (see the module doc): the dedicated allowlist /
+    // accept-mode routes are token-mandatory whole, and the two
+    // general routes that can carry admission fields are gated only
+    // when the body touches them — which requires buffering those
+    // bodies (and only those) here and rebuilding the request.
+    let mut token_mandatory =
+        path == "/api/tools/run" || token_mandatory_path(&path, req.method());
+    let mut req = req;
+    if !token_mandatory {
+        if let Some(cron_create) = admission_body_route(&path, req.method()) {
+            let (parts, body) = req.into_parts();
+            match axum::body::to_bytes(body, super::state::MAX_BODY_BYTES + 1).await {
+                Ok(bytes) => {
+                    token_mandatory = body_touches_admission_config(cron_create, &bytes);
+                    req = Request::from_parts(parts, axum::body::Body::from(bytes));
+                }
+                Err(_) => {
+                    // Body unreadable / over the cap: it cannot be
+                    // proven admission-free, so fail closed (the
+                    // handler rejects such bodies anyway; with a
+                    // token it now sees an empty one and 400s).
+                    token_mandatory = true;
+                    req = Request::from_parts(parts, axum::body::Body::empty());
+                }
+            }
+        }
+    }
+    if !token_mandatory {
         match req.headers().get(header::ORIGIN) {
             None => return Ok(next.run(req).await),
             Some(origin) if is_trusted_origin(origin) => return Ok(next.run(req).await),
@@ -444,6 +549,85 @@ mod tests {
         for p in guarded {
             assert!(!auth_exempt_path(p), "{p} must require auth");
         }
+    }
+
+    #[test]
+    fn admission_config_paths_are_token_mandatory() {
+        // IDEA 2 review F1: the dedicated admission-config routes.
+        assert!(token_mandatory_path(
+            "/api/bots/b1/crons/cron_x/accept-mode",
+            &Method::PUT
+        ));
+        assert!(token_mandatory_path(
+            "/api/channels/telegram/binding/allowed-senders",
+            &Method::PUT
+        ));
+        // Reads / other methods on the same shapes are NOT gated.
+        assert!(!token_mandatory_path(
+            "/api/bots/b1/crons/cron_x/accept-mode",
+            &Method::GET
+        ));
+        assert!(!token_mandatory_path(
+            "/api/channels/telegram/binding/allowed-senders",
+            &Method::POST
+        ));
+        // Neighbouring routes keep the general bypass.
+        assert!(!token_mandatory_path("/api/bots/b1", &Method::PUT));
+        assert!(!token_mandatory_path("/api/bots/b1/crons", &Method::POST));
+        assert!(!token_mandatory_path(
+            "/api/channels/telegram/binding",
+            &Method::POST
+        ));
+        assert!(!token_mandatory_path("/api/tools/run", &Method::POST));
+    }
+
+    #[test]
+    fn admission_body_routes_and_field_detection() {
+        // IDEA 2 review F1: only the two general routes are
+        // body-inspected, each for its own admission field.
+        assert_eq!(
+            admission_body_route("/api/bots/b1", &Method::PUT),
+            Some(false)
+        );
+        assert_eq!(
+            admission_body_route("/api/bots/b1/crons", &Method::POST),
+            Some(true)
+        );
+        assert_eq!(admission_body_route("/api/bots/b1", &Method::POST), None);
+        assert_eq!(
+            admission_body_route("/api/bots/b1/crons", &Method::GET),
+            None
+        );
+        assert_eq!(admission_body_route("/api/bots", &Method::POST), None);
+        // Bot patch: the sender_allowlist key gates, nothing else.
+        assert!(body_touches_admission_config(
+            false,
+            br#"{"sender_allowlist": []}"#
+        ));
+        assert!(body_touches_admission_config(
+            false,
+            br#"{"name": "x", "sender_allowlist": [{"channel":"telegram","sender_id":"@a"}]}"#
+        ));
+        assert!(!body_touches_admission_config(false, br#"{"name": "x"}"#));
+        assert!(!body_touches_admission_config(false, br#"{"accept_mode": "off"}"#));
+        // Routine create: a non-null accept_mode gates; null/absent
+        // mirrors the handler's "absent" semantics and does not.
+        assert!(body_touches_admission_config(
+            true,
+            br#"{"prompt": "p", "accept_mode": "observe"}"#
+        ));
+        assert!(!body_touches_admission_config(
+            true,
+            br#"{"prompt": "p", "accept_mode": null}"#
+        ));
+        assert!(!body_touches_admission_config(true, br#"{"prompt": "p"}"#));
+        assert!(!body_touches_admission_config(
+            true,
+            br#"{"prompt": "p", "sender_allowlist": []}"#
+        ));
+        // Unparseable bodies fail closed on both routes.
+        assert!(body_touches_admission_config(false, b"not json"));
+        assert!(body_touches_admission_config(true, b"[1,2]"));
     }
 
     #[test]

@@ -21,6 +21,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import en from "../../public/locales/en.json";
+import { getApiToken } from "../lib/api";
 import { interpolate } from "../lib/language";
 import {
   BotRoutines,
@@ -295,10 +296,16 @@ async function click(el: HTMLElement) {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   listFixture = [];
   createResponseJob = null;
   installFetch();
+  // The routine-create POST now attaches the API token (IDEA 2
+  // review F1: admission-config writes are token-mandatory), which
+  // lazily imports the Tauri API once per session. Warm it here so
+  // the click→fetch flow stays within the tests' act flushes, as
+  // it does in the app after first use.
+  await getApiToken();
 });
 
 afterEach(async () => {

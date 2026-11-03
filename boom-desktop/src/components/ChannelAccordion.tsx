@@ -15,7 +15,7 @@ import WhatsAppPersonalConnect from "./WhatsAppPersonalConnect";
 import FacebookPersonalConnect from "./FacebookPersonalConnect";
 import LoginFlowRenderer from "./LoginFlowRenderer";
 import { AllowedSendersEditor } from "./AllowedSendersEditor";
-import { API_BASE, parseAllowedSenders } from "../lib/api";
+import { API_BASE, apiAuthHeaders, parseAllowedSenders } from "../lib/api";
 import type { AllowedSender } from "../lib/types";
 import {
   disconnectChannel,
@@ -138,7 +138,8 @@ function ChannelBindingControls({
       `${API_BASE}/api/channels/${encodeURIComponent(channel.id)}/binding/allowed-senders`,
       {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        // Token-mandatory route (IDEA 2 review F1).
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
         body: JSON.stringify({ senders: next }),
       },
     );

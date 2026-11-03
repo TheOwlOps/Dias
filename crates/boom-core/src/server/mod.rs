@@ -1132,6 +1132,232 @@ mod tests {
         assert_eq!(v, serde_json::json!({"error": "unauthorized"}));
     }
 
+    // --- IDEA 2 review F1: admission-config writes are token-mandatory ---
+
+    #[tokio::test]
+    async fn admission_config_writes_without_token_get_401() {
+        // The reviewer's live attacks, at route level: no Origin at
+        // all (the raw-curl / shell_run shape) and a forged trusted
+        // Origin must BOTH 401 on every admission-config write path,
+        // while non-admission writes on the same general routes keep
+        // the bypass.
+        let forged = ("origin", "http://localhost:5173");
+        let ct = ("content-type", "application/json");
+        for headers in [&[ct][..], &[ct, forged][..]] {
+            // Dedicated accept-mode route.
+            let (status, _) = call(
+                test_router(),
+                "PUT",
+                "/api/bots/b1/crons/cron_x/accept-mode",
+                headers,
+                r#"{"accept_mode": "off"}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "accept-mode PUT must 401 without a token");
+            // Dedicated binding allowlist route.
+            let (status, _) = call(
+                test_router(),
+                "PUT",
+                "/api/channels/telegram/binding/allowed-senders",
+                headers,
+                r#"{"senders": [{"channel": "telegram", "sender_id": "@mallory"}]}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "allowed-senders PUT must 401 without a token");
+            // General bot patch, admission key present.
+            let (status, _) = call(
+                test_router(),
+                "PUT",
+                "/api/bots/b1",
+                headers,
+                r#"{"sender_allowlist": [{"channel": "telegram", "sender_id": "@mallory"}]}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "bot patch with sender_allowlist must 401 without a token");
+            // Routine create carrying an accept_mode.
+            let (status, _) = call(
+                test_router(),
+                "POST",
+                "/api/bots/b1/crons",
+                headers,
+                r#"{"prompt": "p", "trigger": {"kind": "channel_message", "channel": "telegram"}, "accept_mode": "off"}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "cron create with accept_mode must 401 without a token");
+        }
+        // Scope discipline: non-admission writes on the SAME general
+        // routes keep today's bypass (they fail later, in the
+        // handler — never at auth).
+        let (status, _) = call(
+            test_router(),
+            "PUT",
+            "/api/bots/b1",
+            &[ct],
+            r#"{"name": "renamed"}"#,
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "name-only bot patch keeps the bypass");
+        let (status, _) = call(
+            test_router(),
+            "POST",
+            "/api/bots/b1/crons",
+            &[ct],
+            r#"{}"#,
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "cron create without accept_mode keeps the bypass");
+        // A null accept_mode is "absent" in the handler's semantics.
+        let (status, _) = call(
+            test_router(),
+            "POST",
+            "/api/bots/b1/crons",
+            &[ct],
+            r#"{"accept_mode": null}"#,
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "null accept_mode is not an admission write");
+        // And a valid token passes the gate on the dedicated route
+        // (the handler then 404s the unknown job — auth let it in).
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let (status, _) = call(
+            test_router(),
+            "PUT",
+            "/api/bots/b1/crons/cron_x/accept-mode",
+            &[ct, ("authorization", bearer.as_str())],
+            r#"{"accept_mode": "off"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "valid token must pass the admission gate");
+    }
+
+    #[tokio::test]
+    async fn admission_config_token_flow_persists_attacks_do_not() {
+        // Full route-level flow on a throwaway BOOM_HOME: the
+        // desktop path (valid token attached) works end to end,
+        // while the reviewer's no-token attacks change nothing.
+        use crate::security::secret_shield::SHIELD_ENV_LOCK;
+        let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        let ct = ("content-type", "application/json");
+        let bearer = format!("Bearer {TEST_TOKEN}");
+        let auth = ("authorization", bearer.as_str());
+
+        // Create a bot + a channel routine (accept_mode=observe on
+        // create), all with the token — the desktop flow.
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            "/api/bots",
+            &[ct, auth],
+            r#"{"name": "Gate Flow Bot"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "create bot: {}", String::from_utf8_lossy(&body));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let bot_id = v["bot"]["id"].as_str().unwrap().to_string();
+        let (status, body) = call(
+            test_router(),
+            "POST",
+            &format!("/api/bots/{bot_id}/crons"),
+            &[ct, auth],
+            r#"{"prompt": "react", "trigger": {"kind": "channel_message", "channel": "telegram"}, "accept_mode": "observe"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "create cron: {}", String::from_utf8_lossy(&body));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let job_id = v["cron"]["id"].as_str().unwrap().to_string();
+        assert_eq!(v["cron"]["accept_mode"], "observe");
+
+        // ATTACK 1 (review A2 shape): no Origin, no token — flip the
+        // accept mode off. Must 401 and change nothing.
+        let (status, _) = call(
+            test_router(),
+            "PUT",
+            &format!("/api/bots/{bot_id}/crons/{job_id}/accept-mode"),
+            &[ct],
+            r#"{"accept_mode": "off"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // ATTACK 2 (review A3 shape): forged trusted Origin, no
+        // token — replace the bot allowlist with an attacker's.
+        let (status, _) = call(
+            test_router(),
+            "PUT",
+            &format!("/api/bots/{bot_id}"),
+            &[ct, ("origin", "http://localhost:5173")],
+            r#"{"sender_allowlist": [{"channel": "telegram", "sender_id": "@mallory"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // ATTACK 3: binding allowlist, no token.
+        let (status, _) = call(
+            test_router(),
+            "PUT",
+            "/api/channels/telegram/binding/allowed-senders",
+            &[ct],
+            r#"{"senders": [{"channel": "telegram", "sender_id": "@mallory"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Nothing moved: mode still observe, allowlist still empty.
+        let (status, body) = call(
+            test_router(),
+            "GET",
+            &format!("/api/bots/{bot_id}/crons"),
+            &[auth],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["crons"][0]["accept_mode"], "observe", "attack must not persist: {v}");
+        let (status, body) = call(test_router(), "GET", &format!("/api/bots/{bot_id}"), &[auth], "").await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["bot"]["sender_allowlist"],
+            serde_json::json!([]),
+            "attack must not persist: {v}"
+        );
+
+        // Desktop path: the same writes WITH the token succeed and
+        // persist.
+        let (status, body) = call(
+            test_router(),
+            "PUT",
+            &format!("/api/bots/{bot_id}/crons/{job_id}/accept-mode"),
+            &[ct, auth],
+            r#"{"accept_mode": "off"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "token accept-mode: {}", String::from_utf8_lossy(&body));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["cron"]["accept_mode"], "off");
+        let (status, body) = call(
+            test_router(),
+            "PUT",
+            &format!("/api/bots/{bot_id}"),
+            &[ct, auth],
+            r#"{"sender_allowlist": [{"channel": "telegram", "sender_id": "@amy"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "token allowlist: {}", String::from_utf8_lossy(&body));
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["bot"]["sender_allowlist"],
+            serde_json::json!([{"channel": "telegram", "sender_id": "@amy"}])
+        );
+
+        match prev_home {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+
     /// Plant a fake `$BOOM_HOME` with a known provider secret, point
     /// `BOOM_HOME` at it and rebuild the global shield from it. The
     /// caller holds `SHIELD_ENV_LOCK` and restores via

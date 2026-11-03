@@ -18,12 +18,16 @@ import { parseSessionPlanResponse } from './planState';
 export const API_BASE: string = import.meta.env.VITE_API_BASE ?? 'http://localhost:18080';
 
 /**
- * The per-install API token, for the one route that demands it:
+ * The per-install API token, for the routes that demand it:
  * `POST /api/tools/run` requires a valid token — a trusted Origin no
  * longer suffices there (secret-shield F1: any local process can forge
- * an Origin header, and the route executes tools). Every other route
- * keeps passing via the desktop shell's trusted Origin, so this helper
- * is only used for tools/run calls.
+ * an Origin header, and the route executes tools). Since the IDEA 2
+ * review (F1), the same token-mandatory carve-out also covers every
+ * admission-config write (bot `sender_allowlist` patches, binding
+ * allowed-senders, routine accept-mode writes and routine creates
+ * carrying `accept_mode`) — a bot turn's shell could otherwise loosen
+ * its own admission with a plain curl. Every other route keeps
+ * passing via the desktop shell's trusted Origin.
  *
  * Where the token comes from, in order:
  * 1. Desktop (Tauri): the `api_token` command reads
@@ -59,6 +63,16 @@ export function getApiToken(): Promise<string> {
     }
   })();
   return apiTokenPromise;
+}
+/**
+ * Authorization header for the token-mandatory routes (tools/run +
+ * admission-config writes — see getApiToken). Empty object when no
+ * token is available (vite dev rig without one configured): the
+ * server then honestly answers 401.
+ */
+export async function apiAuthHeaders(): Promise<Record<string, string>> {
+  const token = await getApiToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 /** Default per-request timeout: fail fast when the backend is not reachable. */
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -775,10 +789,11 @@ function parseBotBody(v: unknown, path: string): Bot {
  * JSON request with a body (POST/PUT/DELETE). Validates the response with
  * `parse`. Failures throw BackendUnreachableError. Mirrors getJson conventions.
  */
-async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, parse: (v: unknown) => T, payload?: unknown): Promise<T> {
+async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, parse: (v: unknown) => T, payload?: unknown, opts?: { auth?: boolean }): Promise<T> {
+  const authHeaders = opts?.auth ? await apiAuthHeaders() : {};
   const res = await fetchWithTimeout(`${API_BASE}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   }, DEFAULT_TIMEOUT_MS);
   if (!res.ok) await throwForFailedResponse(res);
@@ -898,7 +913,10 @@ export function createBot(draft: BotDraft): Promise<Bot> {
 }
 
 export function updateBot(id: string, draft: BotDraft): Promise<Bot> {
-  return sendJson('PUT', `/api/bots/${encodeURIComponent(id)}`, (v) => parseBotBody(v, 'PUT /api/bots/:id'), draft);
+  // Auth attached unconditionally: a draft MAY carry `sender_allowlist`,
+  // and that patch is token-mandatory server-side (IDEA 2 review F1);
+  // a valid token is accepted on the route either way.
+  return sendJson('PUT', `/api/bots/${encodeURIComponent(id)}`, (v) => parseBotBody(v, 'PUT /api/bots/:id'), draft, { auth: true });
 }
 
 export function deleteBot(id: string): Promise<void> {

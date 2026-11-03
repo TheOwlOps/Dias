@@ -528,6 +528,7 @@ async fn channel_routine_admission_allowlist_observe_and_bot_ceiling() {
         language_code: None,
         image_file_id: None,
         images: Vec::new(),
+        sender_is_bot: false,
     };
 
     // 1. Sender NOT on the enforced allowlist → ignored, no ticket.
@@ -622,10 +623,14 @@ async fn cron_add_tool_cannot_smuggle_admission_config() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].accept_mode, cron_tools::AcceptMode::Auto);
     // The REST accept-mode route is the only writer: bad mode → 400,
-    // schedule job → 400, triggered job → 200 and persisted.
+    // schedule job → 400, triggered job → 200 and persisted. Since
+    // IDEA 2 review F1 the route is token-mandatory (a trusted
+    // Origin alone no longer suffices — that was the bypass), so
+    // the owner calls carry the token, as the desktop now does.
     let origin: &[(&str, &str)] = &[
         ("origin", "tauri://localhost"),
         ("content-type", "application/json"),
+        ("authorization", "Bearer test-token-routines"),
     ];
     let job_id = jobs[0].id.clone();
     let (status, _) = call(
