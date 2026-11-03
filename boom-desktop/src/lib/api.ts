@@ -1088,8 +1088,8 @@ export async function getOsLocation(): Promise<OsLocation | null> {
  * it back to core. Fail-soft by design — a 404 (core half not landed
  * yet), a denied OS prompt, or any other error is swallowed and the
  * promise resolves with whatever state could be read (or null).
- * No polling: callers invoke this on app mount and when the Profile
- * card mounts.
+ * No polling: callers invoke this on app mount and when the
+ * user-profile popover (UserProfilePopover) opens.
  */
 export async function refreshAutoLocation(): Promise<UserLocationAutoState | null> {
   try {

@@ -8,6 +8,7 @@ import { type BotGroup, type BotRef, type GroupPreview } from "../lib/botGroups"
 import { formatSmartTime } from "../lib/formatTime";
 import { MemberAvatarStack } from "./BotGroupManager";
 import { ChannelMonitor } from "./ChannelMonitor";
+import UserProfilePopover from "./UserProfilePopover";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
 import { Skeleton, SkeletonAvatar } from "./Skeleton";
@@ -834,6 +835,7 @@ export default function Sidebar({
           </div>
         )}
         <div className="sidebar-collapsed-spacer" />
+        <UserProfilePopover collapsed />
         {onOpenMarketplace && (
           <button className="icon-btn" onClick={onOpenMarketplace} title={t("marketplace.open")} aria-label={t("marketplace.open")}>
             <Store size={18} />
@@ -1007,6 +1009,7 @@ export default function Sidebar({
 
 
       <footer className="sidebar-footer">
+        <UserProfilePopover />
         {onOpenMarketplace && (
           <button type="button" className="settings-btn" onClick={onOpenMarketplace} aria-label={t("marketplace.open")}>
             <Store size={18} aria-hidden="true" />

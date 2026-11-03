@@ -53,7 +53,7 @@ describe("profile locale parity", () => {
     }
   });
 
-  it("covers the keys SettingsPage's ProfileLocationCard references", () => {
+  it("covers the keys UserProfilePopover references", () => {
     const en = trees.get("en")!;
     for (const key of [
       "profile.title",
