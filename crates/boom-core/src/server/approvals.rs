@@ -1464,6 +1464,12 @@ pub fn deny_turn_pendings(bot_id: &str, session_id: &str) -> usize {
     global_broker().deny_turn_pendings(bot_id, session_id)
 }
 
+/// Session ids with a live parked pending on the production broker
+/// (the ticket pump's blocked-reconciliation input).
+pub fn pending_session_ids() -> Vec<String> {
+    global_broker().pending_session_ids()
+}
+
 /// The browser-permissions floor for credential fills (DESIGN §2
 /// step 1): the same file and semantics `tools/browser.rs`
 /// enforces — missing file/key allows, `"deny"` for `fill_login`
@@ -1521,6 +1527,9 @@ impl Drop for ParkGuard<'_> {
                 "deny",
                 None,
             );
+            // IDEA 1 blocked wiring: this park is gone; if it was
+            // the session's last live park, its ticket unblocks.
+            self.broker.unblock_if_session_clear(&self.session_id);
         }
     }
 }
@@ -2130,6 +2139,13 @@ impl Broker {
             "pending",
             None,
         );
+        // IDEA 1 blocked wiring: the pending is registered (above)
+        // BEFORE the ticket flips to blocked, so the pump's
+        // reconciliation can never observe "blocked with no live
+        // park" for this park. Guarded running→blocked inside the
+        // helper: non-ticket sessions and non-running tickets are
+        // untouched.
+        super::tickets::block_ticket_for_park(&ident.session_id);
         let mut guard = ParkGuard {
             broker: self,
             id: request_id.clone(),
@@ -2160,6 +2176,10 @@ impl Broker {
         // removed it already — removal is idempotent).
         guard.armed = false;
         self.remove_pending(&request_id);
+        // IDEA 1 blocked wiring: every resolution path (allow /
+        // deny / timeout / turn end) funnels through here — unblock
+        // the ticket when this was the session's last live park.
+        self.unblock_if_session_clear(&ident.session_id);
         let consent = kind == "consent";
         match outcome {
             ParkOutcome::Decided(Decision::AllowOnce) => {
@@ -2349,6 +2369,39 @@ impl Broker {
                 DecideOutcome::Denied
             }
         }
+    }
+
+    /// IDEA 1 blocked wiring: when `session_id` has no live parked
+    /// pending left on this broker, move its ticket back from
+    /// `blocked` to `running` (the helper in `tickets` guards the
+    /// transition). Called from every park-resolution path.
+    fn unblock_if_session_clear(&self, session_id: &str) {
+        let has_live = self
+            .lock()
+            .pending
+            .iter()
+            .any(|p| p.session_id == session_id);
+        if !has_live {
+            super::tickets::unblock_ticket_after_park(session_id);
+        }
+    }
+
+    /// Session ids with at least one live parked pending — the
+    /// ticket pump's reconciliation input (a `blocked` ticket whose
+    /// session is NOT in this set has no live park and must not
+    /// stay blocked).
+    pub fn pending_session_ids(&self) -> Vec<String> {
+        let now = now_secs();
+        let inner = self.lock();
+        let mut out: Vec<String> = inner
+            .pending
+            .iter()
+            .filter(|p| p.expires_at > now)
+            .map(|p| p.session_id.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Resolve every parked pending of one `(bot_id, session_id)`

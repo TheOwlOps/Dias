@@ -765,6 +765,66 @@ async fn broker_audit_carries_ticket_id_for_ticket_turns_only() {
 }
 
 #[tokio::test]
+async fn broker_park_blocks_ticket_and_decision_unblocks() {
+    // IDEA 1 blocked wiring, end to end at the broker level: a
+    // running ticket on the parked session flips to blocked while
+    // the park is live and back to running when it resolves.
+    use crate::server::tickets::{TicketState, TicketStore};
+    let store = std::sync::Arc::new(TicketStore::in_memory());
+    let msg = crate::server::state::InboundMessage {
+        id: "block-wire-1".to_string(),
+        chat_id: "blockchat".to_string(),
+        sender: Some("@an".to_string()),
+        text: "hi".to_string(),
+        ts: None,
+        language_code: None,
+        image_file_id: None,
+        images: Vec::new(),
+    };
+    let mut new = crate::server::tickets::NewTicket::channel("bot_block", "telegram", &msg);
+    new.session_id = "sess_block_wire_unique".to_string();
+    let ticket = store.intake(new).ticket;
+    store.claim_one(&ticket.id, crate::server::state::now_epoch());
+    let _ = store.transition(
+        &ticket.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+    );
+    crate::server::tickets::install_ticket_store(store.clone());
+
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let args = json!({"cmd": "echo block-wire"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let b2 = broker.clone();
+    let id2 = ident("bot_block", "sess_block_wire_unique", "t");
+    let handle = tokio::spawn(async move {
+        b2.evaluate(&id2, "shell_run", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    // While parked: ticket blocked with the pinned reason, and the
+    // session reports a live park.
+    let during = store.get(&ticket.id).unwrap();
+    assert_eq!(during.state, TicketState::Blocked, "during: {during:?}");
+    assert_eq!(during.blocked_reason.as_deref(), Some("awaiting_approval"));
+    assert!(broker
+        .pending_session_ids()
+        .contains(&"sess_block_wire_unique".to_string()));
+    // Decide → the call is released and the ticket unblocks.
+    let pid = pending["id"].as_str().unwrap().to_string();
+    assert!(matches!(
+        broker.decide(&pid, "allow_once"),
+        DecideOutcome::GrantedOnce
+    ));
+    handle.await.unwrap().unwrap();
+    let after = store.get(&ticket.id).unwrap();
+    assert_eq!(after.state, TicketState::Running, "after: {after:?}");
+    assert_eq!(after.blocked_reason, None);
+    assert!(broker.pending_session_ids().is_empty());
+}
+
+#[tokio::test]
 async fn broker_exact_grant_auto_allows() {
     let dir = tempfile::tempdir().unwrap();
     let args = json!({"cmd": "echo hi"});

@@ -688,8 +688,19 @@ impl TicketStore {
         let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = Vec::new();
         for t in file.tickets.iter_mut() {
-            if !matches!(t.state, TicketState::Claimed | TicketState::Running) {
+            // `Blocked` included (IDEA 1 follow-up): a ticket blocked
+            // on a broker park when the host died can never be
+            // unblocked by that park — broker pendings are in-memory
+            // — so it recovers exactly like a running one instead of
+            // stranding in `blocked` forever.
+            if !matches!(
+                t.state,
+                TicketState::Claimed | TicketState::Running | TicketState::Blocked
+            ) {
                 continue;
+            }
+            if t.state == TicketState::Blocked {
+                t.blocked_reason = None;
             }
             if t.delivery.status == DeliveryStatus::Attempted {
                 t.delivery.status = DeliveryStatus::Unknown;
@@ -713,6 +724,47 @@ impl TicketStore {
             !(t.is_terminal_done() && now - t.updated_at > DONE_RETENTION_SECS)
         });
         self.save_locked(&file);
+        changed
+    }
+
+    /// Anti-stranding reconciliation (IDEA 1 follow-up): a ticket
+    /// in `blocked` whose session has NO live broker park is a
+    /// leftover — every real park resolution unblocks eagerly, so
+    /// this only fires for a resolution path that could not run
+    /// (or a park registered on a broker that has since gone).
+    /// Such tickets return to `running` (their turn either already
+    /// resolved the call and will finish the ticket itself, or the
+    /// ticket is re-driven/failed by the normal paths from there);
+    /// they are NEVER left in `blocked`. Returns the tickets whose
+    /// state changed.
+    pub fn reconcile_blocked(&self, live_park_sessions: &HashSet<String>) -> Vec<Ticket> {
+        self.reconcile_blocked_at(live_park_sessions, now_epoch())
+    }
+
+    pub fn reconcile_blocked_at(
+        &self,
+        live_park_sessions: &HashSet<String>,
+        now: i64,
+    ) -> Vec<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = Vec::new();
+        for t in file.tickets.iter_mut() {
+            if t.state != TicketState::Blocked {
+                continue;
+            }
+            if live_park_sessions.contains(&t.session_id) {
+                continue;
+            }
+            t.state = TicketState::Running;
+            if t.blocked_reason.as_deref() == Some("awaiting_approval") {
+                t.blocked_reason = None;
+            }
+            t.note(now, "blocked_reconciled_no_live_park", None);
+            changed.push(t.clone());
+        }
+        if !changed.is_empty() {
+            self.save_locked(&file);
+        }
         changed
     }
 
@@ -912,6 +964,18 @@ pub fn spawn_pump(state: super::state::AppState) -> tokio::task::JoinHandle<()> 
 /// channel runner's `MAX_CONCURRENT_TURNS`) and re-drive each
 /// through the same post-gate dispatch the live path uses.
 pub async fn pump_once(state: &super::state::AppState) {
+    // Anti-stranding: a blocked ticket with no live broker park for
+    // its session returns to running before anything claims work.
+    let live: HashSet<String> = super::approvals::pending_session_ids()
+        .into_iter()
+        .collect();
+    let reconciled = state.tickets.reconcile_blocked(&live);
+    if !reconciled.is_empty() {
+        state.api_log(format!(
+            "tickets: reconciled {} blocked ticket(s) with no live park",
+            reconciled.len()
+        ));
+    }
     let due = state.tickets.claim_due(now_epoch(), 4);
     for ticket in due {
         let state = state.clone();

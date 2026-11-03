@@ -403,3 +403,72 @@ fn trace_join_and_park_block_unblock_via_installed_store() {
     assert_eq!(running.state, TicketState::Running);
     assert_eq!(running.blocked_reason, None);
 }
+
+#[test]
+fn reconcile_blocked_returns_only_parkless_blocked_to_running() {
+    let store = TicketStore::in_memory();
+    let parked = store.intake_at(chan_new("rec-1", "chat"), 3_000).ticket;
+    let stranded = store.intake_at(chan_new("rec-2", "chat"), 3_000).ticket;
+    // Distinct resolved sessions (the tentative chan session is the
+    // same for both until claim resolves it).
+    let _ = store.update_at(&parked.id, 3_000, |tk| {
+        tk.session_id = "sess_rec_parked".to_string();
+    });
+    let _ = store.update_at(&stranded.id, 3_000, |tk| {
+        tk.session_id = "sess_rec_stranded".to_string();
+    });
+    let parked = store.get(&parked.id).unwrap();
+    for t in [&parked, &stranded] {
+        store.claim_one(&t.id, 3_001);
+        let _ = store.transition_at(
+            &t.id,
+            &[TicketState::Claimed],
+            TicketState::Running,
+            "run",
+            3_002,
+        );
+        let _ = store.update_at(&t.id, 3_003, |tk| {
+            tk.blocked_reason = Some("awaiting_approval".to_string());
+        });
+        let _ = store.transition_at(
+            &t.id,
+            &[TicketState::Running],
+            TicketState::Blocked,
+            "blocked_awaiting_approval",
+            3_004,
+        );
+    }
+    let live: HashSet<String> = [parked.session_id.clone()].into_iter().collect();
+    let changed = store.reconcile_blocked_at(&live, 3_010);
+    assert_eq!(changed.len(), 1, "only the parkless ticket reconciles");
+    assert_eq!(changed[0].id, stranded.id);
+    assert_eq!(store.get(&stranded.id).unwrap().state, TicketState::Running);
+    assert_eq!(store.get(&stranded.id).unwrap().blocked_reason, None);
+    assert_eq!(store.get(&parked.id).unwrap().state, TicketState::Blocked);
+}
+
+#[test]
+fn boot_recovery_unstrands_blocked_tickets() {
+    let store = TicketStore::in_memory();
+    let t = store.intake_at(chan_new("boot-blocked", "chat"), 4_000).ticket;
+    store.claim_one(&t.id, 4_001);
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        4_002,
+    );
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Running],
+        TicketState::Blocked,
+        "blocked_awaiting_approval",
+        4_003,
+    );
+    let changed = store.recover_on_boot(4_010);
+    assert_eq!(changed.len(), 1);
+    let back = store.get(&t.id).unwrap();
+    assert_eq!(back.state, TicketState::Pending, "blocked must not strand across a restart");
+    assert_eq!(back.blocked_reason, None);
+}
