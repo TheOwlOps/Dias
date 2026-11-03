@@ -740,11 +740,46 @@ pub fn record_outcome_at(
     job_id: &str,
     outcome: CronOutcome,
 ) -> Result<Option<CronJob>, ToolError> {
+    record_outcome_inner(path, job_id, outcome, false).map(|opt| opt.map(|(job, _)| job))
+}
+
+/// Record an outcome ONCE per ticket (IDEA 1 F1): when the outcome
+/// carries a `ticket_id` and the job's history already holds an
+/// outcome for that ticket, the append (and the consecutive-failure
+/// bookkeeping) is skipped — the first recording stands. The check
+/// runs under the same file lock as the append, so concurrent
+/// first-fire / recovery-path recordings cannot both land. Returns
+/// the updated job plus whether this call actually recorded.
+pub fn record_outcome_once_at(
+    path: &Path,
+    job_id: &str,
+    outcome: CronOutcome,
+) -> Result<Option<(CronJob, bool)>, ToolError> {
+    record_outcome_inner(path, job_id, outcome, true)
+}
+
+fn record_outcome_inner(
+    path: &Path,
+    job_id: &str,
+    outcome: CronOutcome,
+    dedupe_by_ticket: bool,
+) -> Result<Option<(CronJob, bool)>, ToolError> {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut jobs = load_jobs_at(path);
     let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
         return Ok(None);
     };
+    if dedupe_by_ticket {
+        if let Some(tid) = outcome.ticket_id.as_deref() {
+            if job
+                .history
+                .iter()
+                .any(|o| o.ticket_id.as_deref() == Some(tid))
+            {
+                return Ok(Some((job.clone(), false)));
+            }
+        }
+    }
     match outcome.status {
         CronOutcomeStatus::Ok => job.consecutive_failures = 0,
         CronOutcomeStatus::Error => {
@@ -769,7 +804,7 @@ pub fn record_outcome_at(
     }
     let updated = job.clone();
     save_jobs_at(path, &jobs)?;
-    Ok(Some(updated))
+    Ok(Some((updated, true)))
 }
 
 /// Cut a reply down to its stored excerpt form.

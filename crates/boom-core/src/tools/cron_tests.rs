@@ -541,6 +541,54 @@ fn err_outcome(at: i64, msg: &str) -> CronOutcome {
 }
 
 #[test]
+fn record_outcome_once_dedupes_by_ticket_id() {
+    // F1: a fire's outcome is recorded exactly once per ticket —
+    // the first recording stands; a recovery-path second call for
+    // the same ticket appends nothing and does not re-apply the
+    // failure bookkeeping.
+    let home = tmp_home("outcome-once");
+    seed_bot(&home, "bot_once");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_once",
+        "Check",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    let mut outcome = err_outcome(now, "boom");
+    outcome.ticket_id = Some("tkt_fire1".to_string());
+
+    let (_, newly) = record_outcome_once_at(&path, &job.id, outcome.clone())
+        .unwrap()
+        .unwrap();
+    assert!(newly, "first recording lands");
+    // Simulated crash + recovery: the same ticket's outcome is
+    // recorded again — it must be a no-op.
+    let (job2, newly2) = record_outcome_once_at(&path, &job.id, outcome.clone())
+        .unwrap()
+        .unwrap();
+    assert!(!newly2, "second recording for the same ticket is skipped");
+    assert_eq!(job2.history.len(), 1);
+    assert_eq!(
+        job2.consecutive_failures, 1,
+        "failure bookkeeping applied exactly once"
+    );
+    // A different ticket still records normally.
+    let mut other = err_outcome(now + 1, "boom2");
+    other.ticket_id = Some("tkt_fire2".to_string());
+    let (job3, newly3) = record_outcome_once_at(&path, &job.id, other)
+        .unwrap()
+        .unwrap();
+    assert!(newly3);
+    assert_eq!(job3.history.len(), 2);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
 fn record_outcome_persists_history_with_all_fields() {
     let home = tmp_home("outcomes");
     seed_bot(&home, "bot_out");

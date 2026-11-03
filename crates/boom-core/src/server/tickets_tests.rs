@@ -219,6 +219,47 @@ fn boot_recovery_running_ticket_and_delivery_cases() {
 }
 
 #[test]
+fn routine_attempted_delivery_never_resends_after_crash() {
+    // F1: the routine first send goes through the same
+    // attempted-marking helper as the channel path. A crash in
+    // the send window leaves delivery=attempted on the ticket;
+    // boot recovery must park it as unconfirmed (needs_human) and
+    // the pump must NEVER claim it for a resend.
+    let store = TicketStore::in_memory();
+    let new = NewTicket::routine_schedule("bot1", "jobF1", 777, "do it".to_string());
+    let t = store.intake_at(new, 1_000).ticket;
+    assert!(!t.outcome_recorded, "outcome starts unrecorded");
+    store.claim_one(&t.id, 1_001);
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "fire",
+        1_002,
+    );
+    // Reply persisted pending, then attempted immediately before
+    // the send — the exact updates deliver_ticket_reply performs.
+    let _ = store.update_at(&t.id, 1_003, |tk| {
+        tk.delivery.status = DeliveryStatus::Pending;
+        tk.delivery.reply_text = Some("routine reply".to_string());
+    });
+    let _ = store.update_at(&t.id, 1_004, |tk| {
+        tk.delivery.status = DeliveryStatus::Attempted;
+        tk.delivery.attempts += 1;
+    });
+    // Crash. Boot recovery: attempted → unknown + needs_human.
+    let changed = store.recover_on_boot(2_000);
+    assert_eq!(changed.len(), 1);
+    let after = store.get(&t.id).unwrap();
+    assert_eq!(after.state, TicketState::NeedsHuman);
+    assert_eq!(after.delivery.status, DeliveryStatus::Unknown);
+    assert_eq!(after.blocked_reason.as_deref(), Some("delivery_unconfirmed"));
+    // The pump claims nothing for this ticket: no resend window.
+    assert!(store.claim_due(2_001, 4).is_empty());
+    assert!(store.claim_due(9_999_999, 4).is_empty());
+}
+
+#[test]
 fn delivery_transitions_and_requeue_discard() {
     let store = TicketStore::in_memory();
     let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;

@@ -239,6 +239,14 @@ pub struct Ticket {
     /// Why a ticket is `blocked` / `needs_human`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// Routine tickets only: the fire's `CronOutcome` has been
+    /// recorded on the job (F1). Set by the recording path itself;
+    /// the pump sweep uses it to find terminal routine tickets a
+    /// crash left unrecorded. The authoritative dedupe is the
+    /// job-history check in `record_outcome_once_at` — this flag
+    /// is the durable "already handled" marker.
+    #[serde(default)]
+    pub outcome_recorded: bool,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default)]
@@ -466,6 +474,7 @@ impl TicketStore {
             last_error: None,
             outcome_note: None,
             blocked_reason: None,
+            outcome_recorded: false,
             created_at: now,
             updated_at: now,
             history: Vec::new(),
@@ -976,6 +985,10 @@ pub async fn pump_once(state: &super::state::AppState) {
             reconciled.len()
         ));
     }
+    // F1: a routine fire that crashed between its send and its
+    // outcome recording leaves a terminal ticket with no
+    // CronOutcome — record it (once, keyed by the ticket) here.
+    super::cron::sweep_unrecorded_outcomes(state);
     let due = state.tickets.claim_due(now_epoch(), 4);
     for ticket in due {
         let state = state.clone();

@@ -28,8 +28,10 @@
 //! [`cron_tools::record_outcome_at`], which maintains the
 //! consecutive-failure auto-disable guardrail. When the job carries
 //! `deliver_to`, a successful run's reply is additionally sent to
-//! that channel chat through the channel runner's send path
-//! ([`super::channel_runner::send_reply`]); a delivery failure is
+//! that channel chat through the channel runner's ticketed
+//! delivery helper (`deliver_ticket_reply` — the same
+//! persist→attempted→send→confirm discipline as channel replies,
+//! F1); a delivery failure is
 //! recorded in the outcome and logged, never treated as a crash.
 
 use std::time::{Duration, Instant};
@@ -186,15 +188,102 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
                 "cron {}: ran job for bot '{}'",
                 job.id, job.bot_id
             ));
+            // No delivery target: the run is complete — record
+            // the outcome (once) and finish the ticket.
+            let Some(target) = job.deliver_to.clone() else {
+                record(
+                    state,
+                    job,
+                    CronOutcomeStatus::Ok,
+                    started,
+                    Some(cron_tools::reply_excerpt(&reply)),
+                    None,
+                    None,
+                    &trigger_source,
+                    Some(&ticket.id),
+                );
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::Done;
+                });
+                return;
+            };
             // Delivery effect: persist the reply on the ticket
-            // BEFORE the send (when the job has a target).
-            if job.deliver_to.is_some() {
+            // BEFORE the send, then send through the SAME
+            // persist→attempted→send→confirm helper the channel
+            // path uses (`deliver_ticket_reply`, F1) — a crash in
+            // the send window now leaves `attempted` on the ticket,
+            // so boot recovery parks it as unconfirmed instead of
+            // resending it.
+            let _ = state.tickets.update(&ticket.id, |t| {
+                t.delivery.status = DeliveryStatus::Pending;
+                t.delivery.reply_text = Some(cap_reply(&reply));
+            });
+            let Some((channel, chat_id)) = cron_tools::parse_deliver_target(&target) else {
+                let delivery = format!("failed: malformed deliver_to '{target}'");
+                record(
+                    state,
+                    job,
+                    CronOutcomeStatus::Ok,
+                    started,
+                    Some(cron_tools::reply_excerpt(&reply)),
+                    None,
+                    Some(delivery.clone()),
+                    &trigger_source,
+                    Some(&ticket.id),
+                );
+                let now = now_epoch();
                 let _ = state.tickets.update(&ticket.id, |t| {
                     t.delivery.status = DeliveryStatus::Pending;
-                    t.delivery.reply_text = Some(cap_reply(&reply));
+                    t.delivery.attempts += 1;
+                    t.delivery.last_error = Some(delivery);
+                    t.state = TicketState::Failed;
+                    t.next_attempt_at =
+                        Some(now + super::tickets::send_backoff_secs(t.delivery.attempts));
                 });
+                return;
+            };
+            if reply.trim().is_empty() {
+                record(
+                    state,
+                    job,
+                    CronOutcomeStatus::Ok,
+                    started,
+                    Some(cron_tools::reply_excerpt(&reply)),
+                    None,
+                    Some("skipped: reply was empty".to_string()),
+                    &trigger_source,
+                    Some(&ticket.id),
+                );
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.delivery.status = DeliveryStatus::None;
+                    t.delivery.reply_text = None;
+                    t.state = TicketState::Done;
+                });
+                return;
             }
-            let delivery = deliver(state, job, &reply).await;
+            let outcome =
+                channel_runner::deliver_ticket_reply(state, &ticket.id, channel, chat_id).await;
+            // The helper has already settled the ticket (done /
+            // send-retry failed / needs_human). Derive the recorded
+            // delivery string from its result + the ticket's error.
+            let after = state.tickets.get(&ticket.id);
+            let delivery = match outcome {
+                channel_runner::Outcome::Replied => {
+                    state.api_log(format!("cron {}: delivered reply to {target}", job.id));
+                    "sent".to_string()
+                }
+                _ => {
+                    let err = after
+                        .as_ref()
+                        .and_then(|t| t.delivery.last_error.clone())
+                        .unwrap_or_else(|| "send failed".to_string());
+                    state.api_log(format!(
+                        "cron {}: delivery to {target} failed: {err}",
+                        job.id
+                    ));
+                    format!("failed: {err}")
+                }
+            };
             record(
                 state,
                 job,
@@ -202,46 +291,10 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
                 started,
                 Some(cron_tools::reply_excerpt(&reply)),
                 None,
-                delivery.clone(),
+                Some(delivery),
                 &trigger_source,
                 Some(&ticket.id),
             );
-            match delivery.as_deref() {
-                None => {
-                    let _ = state.tickets.update(&ticket.id, |t| {
-                        t.state = TicketState::Done;
-                    });
-                }
-                Some("sent") => {
-                    let _ = state.tickets.update(&ticket.id, |t| {
-                        t.delivery.status = DeliveryStatus::Confirmed;
-                        t.state = TicketState::Done;
-                        t.next_attempt_at = None;
-                    });
-                }
-                Some(d) if d.starts_with("skipped") => {
-                    let _ = state.tickets.update(&ticket.id, |t| {
-                        t.delivery.status = DeliveryStatus::None;
-                        t.delivery.reply_text = None;
-                        t.state = TicketState::Done;
-                    });
-                }
-                Some(d) => {
-                    // Delivery failed: the ticket keeps the reply
-                    // and retries the SEND via the pump.
-                    let err = d.to_string();
-                    let now = now_epoch();
-                    let _ = state.tickets.update(&ticket.id, |t| {
-                        t.delivery.status = DeliveryStatus::Pending;
-                        t.delivery.attempts += 1;
-                        t.delivery.last_error = Some(err.clone());
-                        t.state = TicketState::Failed;
-                        t.next_attempt_at = Some(
-                            now + super::tickets::send_backoff_secs(t.delivery.attempts),
-                        );
-                    });
-                }
-            }
         }
         Err(BotTurnError::NotConfigured) => {
             state.api_log(format!(
@@ -340,6 +393,7 @@ pub(crate) async fn retry_ticket_delivery(state: &AppState, ticket: &Ticket) {
             t.delivery.status = DeliveryStatus::None;
             t.state = TicketState::Done;
         });
+        record_settled_delivery(state, &job, ticket);
         return;
     };
     let Some((channel, chat_id)) = cron_tools::parse_deliver_target(target) else {
@@ -348,9 +402,167 @@ pub(crate) async fn retry_ticket_delivery(state: &AppState, ticket: &Ticket) {
             t.state = TicketState::NeedsHuman;
             t.blocked_reason = Some("delivery_failed".to_string());
         });
+        record_settled_delivery(state, &job, ticket);
         return;
     };
     channel_runner::deliver_ticket_reply(state, &ticket.id, channel, chat_id).await;
+    // F1: if the first fire crashed before its outcome was
+    // recorded, THIS resolution is where the outcome lands —
+    // exactly once (record() dedupes by ticket id).
+    record_settled_delivery(state, &job, ticket);
+}
+
+/// Record the fire's outcome from a settled delivery retry, but
+/// only when the original fire never recorded one (its
+/// `outcome_recorded` flag is unset). The delivery string reflects
+/// the ticket's final delivery state; an outcome recorded by the
+/// original fire (e.g. `failed: …` at turn resolution) is never
+/// amended, per DESIGN §3.
+fn record_settled_delivery(state: &AppState, job: &CronJob, ticket: &Ticket) {
+    let Some(current) = state.tickets.get(&ticket.id) else {
+        return;
+    };
+    if current.outcome_recorded {
+        return;
+    }
+    let trigger_source = current
+        .trigger_source
+        .clone()
+        .unwrap_or_else(|| "schedule".to_string());
+    let delivery = match current.delivery.status {
+        DeliveryStatus::Confirmed => Some("sent".to_string()),
+        DeliveryStatus::None => None,
+        _ => Some(format!(
+            "failed: {}",
+            current
+                .delivery
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "delivery failed".to_string())
+        )),
+    };
+    let excerpt = current
+        .delivery
+        .reply_text
+        .as_deref()
+        .map(cron_tools::reply_excerpt);
+    record(
+        state,
+        job,
+        CronOutcomeStatus::Ok,
+        Instant::now(),
+        excerpt,
+        None,
+        delivery,
+        &trigger_source,
+        Some(&ticket.id),
+    );
+}
+
+/// F1 sweep (called from the ticket pump): terminal routine
+/// tickets whose fire crashed before recording its outcome get it
+/// recorded here — exactly once, keyed by the ticket. The outcome
+/// is reconstructed from the ticket's terminal state; tickets
+/// whose outcome cannot be reconstructed (still in flight, or a
+/// non-terminal resolution the live paths own) are left alone.
+pub(crate) fn sweep_unrecorded_outcomes(state: &AppState) {
+    let tickets = state
+        .tickets
+        .list(&super::tickets::TicketFilter::default());
+    for ticket in tickets {
+        if ticket.outcome_recorded
+            || ticket.outcome_note.as_deref() == Some("discarded_by_human")
+        {
+            continue;
+        }
+        if !matches!(
+            ticket.kind,
+            super::tickets::TicketKind::RoutineSchedule
+                | super::tickets::TicketKind::RoutineChannel
+                | super::tickets::TicketKind::RoutineWebhook
+        ) {
+            continue;
+        }
+        let Some((status, error, delivery)) = terminal_outcome_for(&ticket) else {
+            continue;
+        };
+        let Some(job_id) = ticket.job_id.as_deref() else {
+            continue;
+        };
+        let jobs = cron_tools::list_jobs_at(&super::state::boom_home_dir(), None);
+        let Some(job) = jobs.into_iter().find(|j| j.id == job_id) else {
+            continue;
+        };
+        let trigger_source = ticket
+            .trigger_source
+            .clone()
+            .unwrap_or_else(|| "schedule".to_string());
+        let excerpt = ticket
+            .delivery
+            .reply_text
+            .as_deref()
+            .map(cron_tools::reply_excerpt);
+        record(
+            state,
+            &job,
+            status,
+            Instant::now(),
+            excerpt,
+            error,
+            delivery,
+            &trigger_source,
+            Some(&ticket.id),
+        );
+    }
+}
+
+/// Pure reconstruction of a terminal routine ticket's outcome
+/// (F1 sweep): `None` when the ticket is not in a terminal state
+/// whose outcome is fully determined by the ticket itself.
+fn terminal_outcome_for(
+    ticket: &Ticket,
+) -> Option<(CronOutcomeStatus, Option<String>, Option<String>)> {
+    let err = ticket.last_error.clone();
+    match ticket.blocked_reason.as_deref() {
+        Some("bot_missing") if ticket.state == TicketState::NeedsHuman => {
+            return Some((CronOutcomeStatus::Error, err, None));
+        }
+        Some("not_configured") if ticket.state == TicketState::NeedsHuman => {
+            return Some((
+                CronOutcomeStatus::Skipped,
+                Some("no LLM provider configured".to_string()),
+                None,
+            ));
+        }
+        Some("turn_failed_exhausted") if ticket.state == TicketState::NeedsHuman => {
+            return Some((CronOutcomeStatus::Error, err, None));
+        }
+        Some("busy_exhausted") if ticket.state == TicketState::NeedsHuman => {
+            return Some((CronOutcomeStatus::Busy, err, None));
+        }
+        _ => {}
+    }
+    match (ticket.state, ticket.delivery.status) {
+        (TicketState::Done, DeliveryStatus::Confirmed) => {
+            Some((CronOutcomeStatus::Ok, None, Some("sent".to_string())))
+        }
+        (TicketState::Done, DeliveryStatus::None) => {
+            Some((CronOutcomeStatus::Ok, None, None))
+        }
+        (TicketState::NeedsHuman, DeliveryStatus::Unknown) => Some((
+            CronOutcomeStatus::Ok,
+            None,
+            Some(format!(
+                "failed: {}",
+                ticket
+                    .delivery
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "delivery unconfirmed".to_string())
+            )),
+        )),
+        _ => None,
+    }
 }
 
 /// Persist one run's outcome on the job. Recording is bookkeeping,
@@ -381,8 +593,24 @@ fn record(
         ticket_id: ticket_id.map(|s| s.to_string()),
     };
     let path = cron_tools::crons_path();
-    match cron_tools::record_outcome_at(&path, &job.id, outcome) {
+    // Exactly-once per ticket (F1): ticketed outcomes go through
+    // the deduping record (job history checked under the file
+    // lock); the ticket's `outcome_recorded` flag is set only
+    // after the record attempt succeeds, so a crash in between is
+    // healed by the dedupe check (or the pump sweep), never by a
+    // second append.
+    let recorded = match ticket_id {
+        Some(tid) => cron_tools::record_outcome_once_at(&path, &job.id, outcome)
+            .map(|opt| opt.map(|(job, _newly)| job)),
+        None => cron_tools::record_outcome_at(&path, &job.id, outcome),
+    };
+    match recorded {
         Ok(Some(updated)) => {
+            if let Some(tid) = ticket_id {
+                let _ = state.tickets.update(tid, |t| {
+                    t.outcome_recorded = true;
+                });
+            }
             if !updated.enabled {
                 if let Some(reason) = &updated.disabled_reason {
                     state.api_log(format!("cron {}: {reason}", job.id));
@@ -390,6 +618,11 @@ fn record(
             }
         }
         Ok(None) => {
+            if let Some(tid) = ticket_id {
+                let _ = state.tickets.update(tid, |t| {
+                    t.outcome_recorded = true;
+                });
+            }
             state.api_log(format!(
                 "cron {}: job was removed mid-run — outcome not recorded",
                 job.id
@@ -404,34 +637,70 @@ fn record(
     }
 }
 
-/// Deliver a successful run's reply to the job's `deliver_to`
-/// target through the channel runner's send path. Returns the
-/// outcome's `delivery` field: `None` when the job has no target,
-/// otherwise `"sent"`, `"failed: …"` or `"skipped: …"`. An
-/// unresolvable target (malformed value, unconfigured channel) is
-/// a recorded delivery failure — never an error of the run itself.
-async fn deliver(state: &AppState, job: &CronJob, reply: &str) -> Option<String> {
-    let target = job.deliver_to.as_deref()?;
-    let Some((channel, chat_id)) = cron_tools::parse_deliver_target(target) else {
-        return Some(format!("failed: malformed deliver_to '{target}'"));
-    };
-    if reply.trim().is_empty() {
-        return Some("skipped: reply was empty".to_string());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::tickets::{Delivery, NewTicket, TicketKind};
+
+    fn routine_ticket(state: TicketState, status: DeliveryStatus) -> Ticket {
+        let new = NewTicket::routine_schedule("bot1", "job1", 100, "prompt".to_string());
+        Ticket {
+            id: new.id,
+            kind: TicketKind::RoutineSchedule,
+            state,
+            bot_id: "bot1".to_string(),
+            session_id: "cron_job1".to_string(),
+            channel: None,
+            chat_id: None,
+            sender: None,
+            job_id: Some("job1".to_string()),
+            trigger_source: Some("schedule".to_string()),
+            msg: None,
+            prompt: Some("prompt".to_string()),
+            delivery: Delivery {
+                status,
+                reply_text: Some("reply".to_string()),
+                attempts: 1,
+                last_error: None,
+            },
+            attempts: 1,
+            next_attempt_at: None,
+            last_error: None,
+            outcome_note: None,
+            blocked_reason: None,
+            outcome_recorded: false,
+            created_at: 100,
+            updated_at: 100,
+            history: Vec::new(),
+        }
     }
-    match channel_runner::send_reply(state, channel, chat_id, reply).await {
-        Ok(_) => {
-            state.api_log(format!(
-                "cron {}: delivered reply to {target}",
-                job.id
-            ));
-            Some("sent".to_string())
-        }
-        Err(e) => {
-            state.api_log(format!(
-                "cron {}: delivery to {target} failed: {e}",
-                job.id
-            ));
-            Some(format!("failed: {e}"))
-        }
+
+    #[test]
+    fn terminal_outcome_reconstruction_covers_crash_windows() {
+        // Crash after the send confirmed but before record():
+        // done + confirmed reconstructs as Ok / sent.
+        let t = routine_ticket(TicketState::Done, DeliveryStatus::Confirmed);
+        let (status, err, delivery) = terminal_outcome_for(&t).expect("reconstructable");
+        assert_eq!(status, CronOutcomeStatus::Ok);
+        assert_eq!(err, None);
+        assert_eq!(delivery.as_deref(), Some("sent"));
+        // Crash in the send window: boot recovery parks the
+        // ticket needs_human + unknown → Ok / failed.
+        let t = routine_ticket(TicketState::NeedsHuman, DeliveryStatus::Unknown);
+        let (status, _, delivery) = terminal_outcome_for(&t).expect("reconstructable");
+        assert_eq!(status, CronOutcomeStatus::Ok);
+        assert!(delivery.unwrap().starts_with("failed:"));
+        // In-flight tickets are NOT reconstructed (live paths own them).
+        let t = routine_ticket(TicketState::Running, DeliveryStatus::Attempted);
+        assert!(terminal_outcome_for(&t).is_none());
+        let t = routine_ticket(TicketState::Failed, DeliveryStatus::Pending);
+        assert!(terminal_outcome_for(&t).is_none());
+        // Exhausted turn failure reconstructs as Error.
+        let mut t = routine_ticket(TicketState::NeedsHuman, DeliveryStatus::None);
+        t.blocked_reason = Some("turn_failed_exhausted".to_string());
+        t.last_error = Some("boom".to_string());
+        let (status, err, _) = terminal_outcome_for(&t).expect("reconstructable");
+        assert_eq!(status, CronOutcomeStatus::Error);
+        assert_eq!(err.as_deref(), Some("boom"));
     }
 }
