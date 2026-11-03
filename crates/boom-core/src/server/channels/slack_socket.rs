@@ -477,6 +477,7 @@ fn actor_for(user: Option<&str>, bot_id: Option<&str>, display: Option<String>) 
             .unwrap_or_default(),
         display_name: display,
         avatar_url: None,
+        is_bot: false,
     }
 }
 
@@ -767,6 +768,7 @@ fn envelope_from_reaction(
         platform_user_id: user.to_string(),
         display_name: None,
         avatar_url: None,
+        is_bot: false,
     };
     let message = ChannelMessage {
         message_id: item_ts.to_string(),

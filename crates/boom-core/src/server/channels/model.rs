@@ -126,6 +126,17 @@ pub struct Actor {
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+    /// The platform flags this actor as a bot/app account (Discord
+    /// `User.bot`), when the producing adapter's parse edge carries
+    /// that signal. Additive + serde-default: old payloads load as
+    /// `false`. Projected into `InboundMessage.sender_is_bot` by
+    /// [`ChannelMessage::to_inbound`] (IDEA 2 review V1).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_bot: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 // ---------------------------------------------------------------------------
@@ -1950,6 +1961,7 @@ impl ChannelMessage {
                 platform_user_id: msg.sender.clone().unwrap_or_default(),
                 display_name: msg.sender.clone(),
                 avatar_url: None,
+                is_bot: msg.sender_is_bot,
             },
             content: MessageContent(segments),
             ts: msg.ts.clone().unwrap_or_default(),
@@ -2002,11 +2014,14 @@ impl ChannelMessage {
             language_code: None,
             image_file_id: None,
             images,
-            // The channel-morphism model carries no author-is-bot
-            // signal today (IDEA 2 review F3) — adapters that parse
-            // one natively (Telegram/Discord) set it at their own
-            // edge instead.
-            sender_is_bot: false,
+            // The author's platform bot flag, when the producing
+            // adapter wired one into `Actor.is_bot` (Discord
+            // gateway: serenity `User.bot`, IDEA 2 review V1).
+            // Adapters whose model actors carry no signal leave it
+            // false; adapters that parse a flag natively into
+            // `InboundMessage` (Telegram/Discord poll) set it at
+            // their own edge instead.
+            sender_is_bot: self.author.is_bot,
         }
     }
 }
@@ -2029,6 +2044,7 @@ mod tests {
             platform_user_id: id.to_string(),
             display_name: Some(name.to_string()),
             avatar_url: None,
+            is_bot: false,
         }
     }
 
@@ -2360,6 +2376,26 @@ mod tests {
         assert_eq!(back.ts.as_deref(), Some("2026-10-27T15:04:05Z"));
         // Deliberate asymmetry: ChannelMessage has no language_code.
         assert_eq!(back.language_code, None);
+    }
+
+    #[test]
+    fn bot_flag_round_trips_through_the_morphism_seam() {
+        // IDEA 2 review V1: an adapter-wired bot flag must survive
+        // InboundMessage -> ChannelMessage -> InboundMessage (and
+        // the reverse projection must read `Actor.is_bot`), or the
+        // Discord gateway path classifies bot authors as human.
+        let mut inbound = sample_inbound();
+        inbound.sender_is_bot = true;
+        let channel = ChannelMessage::from_inbound("discord", ConversationKind::Channel, &inbound);
+        assert!(channel.author.is_bot, "from_inbound must carry the flag");
+        assert!(channel.to_inbound().sender_is_bot, "to_inbound must project it back");
+
+        // Legacy actor payloads without the field load as human.
+        let legacy: Actor = serde_json::from_str(
+            r#"{"platform_user_id":"u-9","display_name":"Old"}"#,
+        )
+        .expect("legacy actor parses");
+        assert!(!legacy.is_bot);
     }
 
     #[test]

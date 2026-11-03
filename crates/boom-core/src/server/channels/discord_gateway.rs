@@ -446,6 +446,13 @@ fn actor_from_user(user: &serenity::model::user::User) -> Actor {
         platform_user_id: user.id.to_string(),
         display_name: Some(user_display_name(user)),
         avatar_url: user.avatar_url(),
+        // Serenity carries the platform bot flag on the same user
+        // object (IDEA 2 review V1): wire it through so admission
+        // classifies third-party bot authors on the gateway path
+        // as bot-kind, exactly like the legacy poll path does via
+        // `author.bot`. (The bot's OWN messages are filtered by id
+        // in `channel_message_from` before this matters.)
+        is_bot: user.bot,
     }
 }
 
@@ -673,6 +680,7 @@ fn tombstone(
             platform_user_id: String::new(),
             display_name: None,
             avatar_url: None,
+            is_bot: false,
         }),
         content: MessageContent(Vec::new()),
         ts: ts.to_string(),
@@ -728,6 +736,12 @@ pub fn envelope_from_reaction(
             .as_ref()
             .map(|m| user_display_name(&m.user)),
         avatar_url: None,
+        // The member payload carries the reacting user when present.
+        is_bot: reaction
+            .member
+            .as_ref()
+            .map(|m| m.user.bot)
+            .unwrap_or(false),
     });
     let address = discord_address(
         account_id,
@@ -1981,6 +1995,33 @@ mod tests {
         assert!(envelope_from_message(&msg, &ctx(Some(3003))).is_none());
         // A different bot id does not filter it.
         assert!(envelope_from_message(&msg, &ctx(Some(9999))).is_some());
+    }
+
+    #[test]
+    fn gateway_bot_author_wires_sender_is_bot_through_to_inbound() {
+        // IDEA 2 review V1: the gateway path must classify a
+        // third-party bot author as bot-kind, exactly like the
+        // legacy poll path (`author.bot`). Serenity's `User.bot`
+        // rides `actor_from_user` -> `Actor.is_bot` ->
+        // `ChannelMessage::to_inbound`.
+        let mut bot_value = message_json();
+        bot_value["author"] = user_json("3003", "helper_bot", Some("Helper Bot"));
+        bot_value["author"]["bot"] = json!(true);
+        let bot_msg = parse_message(bot_value);
+        let envelope = envelope_from_message(&bot_msg, &ctx(None)).expect("envelope");
+        let message = envelope.message.expect("message");
+        assert!(message.author.is_bot, "gateway author bot flag must be wired: {message:?}");
+        assert!(
+            message.to_inbound().sender_is_bot,
+            "to_inbound must carry the gateway bot flag for admission"
+        );
+
+        // The base fixture's author is human (`"bot": false`).
+        let human_msg = parse_message(message_json());
+        let envelope = envelope_from_message(&human_msg, &ctx(None)).expect("envelope");
+        let message = envelope.message.expect("message");
+        assert!(!message.author.is_bot);
+        assert!(!message.to_inbound().sender_is_bot);
     }
 
     #[test]
