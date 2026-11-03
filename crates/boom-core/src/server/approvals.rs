@@ -1288,7 +1288,13 @@ struct BrokerInner {
     /// (bot_id, turn_key) pairs whose credential-fill consent has
     /// been granted for the rest of that turn (DESIGN §6).
     consented: HashSet<(String, String)>,
-    review_cache: std::collections::HashMap<(String, String, String), (std::time::Instant, ReviewVerdict)>,
+    /// ALLOW cache: (bot, tool, args sha) -> (cached at, verdict,
+    /// ruleset hash the verdict was judged under). Fix 2
+    /// (2026-11-03): the hash is validated on every hit — ANY
+    /// ruleset change (text edit, effect flip, delete, add)
+    /// invalidates the entry, because the reviewer judged the call
+    /// under the rules as they stood when it ran.
+    review_cache: std::collections::HashMap<(String, String, String), (std::time::Instant, ReviewVerdict, String)>,
     seq: u64,
 }
 
@@ -1737,6 +1743,32 @@ impl Broker {
     /// (brokered evaluate AND evaluate_reviewed), on fresh verdicts
     /// AND cache hits — the check runs against the CURRENT stored
     /// config, which run_review loads fresh for every call.
+    /// Fix 2 (2026-11-03): hash of the WHOLE ruleset (each rule's
+    /// id, text, effect and auto_approve, in stored order).
+    /// Granularity choice: whole-ruleset, not just the cited rules —
+    /// simpler, and strictly safer with a 120s TTL: a verdict was
+    /// produced by a reviewer that saw the entire ruleset in its
+    /// prompt, so any change to it (even to an uncited rule, whose
+    /// edit could have changed which rules the reviewer would cite
+    /// on a fresh run) invalidates cached verdicts. The cost is a
+    /// few extra fresh reviews after any rule edit, which is the
+    /// correct trade for a security cache.
+    fn ruleset_hash(cfg: &AutoReviewConfig) -> String {
+        let mut material = String::new();
+        for r in &cfg.rules {
+            material.push_str(&r.id);
+            material.push('\0');
+            material.push_str(&r.text);
+            material.push('\0');
+            material.push_str(&r.effect);
+            material.push('\0');
+            material.push_str(if r.auto_approve { "1" } else { "0" });
+            material.push('\n');
+        }
+        let digest = Sha256::digest(material.as_bytes());
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     fn review_has_deny_citation(verdict: &ReviewVerdict, cfg: &AutoReviewConfig) -> bool {
         verdict
             .rule_ids
@@ -1755,11 +1787,15 @@ impl Broker {
             return ReviewRun::Disabled;
         }
         let model_label = effective_model_label(&self.env.providers_path, &cfg);
-        // Cache: ALLOW verdicts only, 120s TTL.
+        let ruleset_hash = Self::ruleset_hash(&cfg);
+        // Cache: ALLOW verdicts only, 120s TTL, and ONLY when the
+        // ruleset hash matches the current ruleset (Fix 2) — a
+        // verdict judged under edited rule text is not a verdict
+        // about the current rules.
         {
             let inner = self.lock();
-            if let Some((at, v)) = inner.review_cache.get(&(ident.bot_id.clone(), tool.to_string(), sha.to_string())) {
-                if at.elapsed() < Duration::from_secs(120) && v.verdict == ReviewVerdictKind::Allow {
+            if let Some((at, v, h)) = inner.review_cache.get(&(ident.bot_id.clone(), tool.to_string(), sha.to_string())) {
+                if at.elapsed() < Duration::from_secs(120) && v.verdict == ReviewVerdictKind::Allow && *h == ruleset_hash {
                     let v = v.clone();
                     drop(inner);
                     self.audit_review(request_id, ident, tool, class, summary, "auto_review_cache", "allow", Some(&v), &model_label, &cfg);
@@ -1779,7 +1815,7 @@ impl Broker {
                 // A deny-cited ALLOW is vetoed at release time; it
                 // must not be (re)cached as a releasable allow.
                 if v.verdict == ReviewVerdictKind::Allow && !Self::review_has_deny_citation(&v, &cfg) {
-                    self.lock().review_cache.insert((ident.bot_id.clone(), tool.to_string(), sha.to_string()), (std::time::Instant::now(), v.clone()));
+                    self.lock().review_cache.insert((ident.bot_id.clone(), tool.to_string(), sha.to_string()), (std::time::Instant::now(), v.clone(), ruleset_hash.clone()));
                 }
                 self.audit_review(request_id, ident, tool, class, summary, "auto_review", v.verdict.as_str(), Some(&v), &model_label, &cfg);
                 ReviewRun::Verdict { verdict: v, cfg }

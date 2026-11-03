@@ -1979,10 +1979,15 @@ async fn auto_review_cached_mixed_allow_verdict_does_not_release() {
     // must be vetoed at the release-validation point on the
     // cache-hit path too — the reviewer is NOT consulted.
     let dir = tempfile::tempdir().unwrap();
-    write_auto(dir.path(), auto_cfg(vec![
+    let seed_cfg = auto_cfg(vec![
         rule("r_deny", "Never echo tokens or secrets", "deny", false),
         rule("r_auto", "Echo is fine", "allow", true),
-    ]));
+    ]);
+    // The seeded entry carries the CURRENT ruleset hash (Fix 2), so
+    // it is a genuine cache hit — the veto, not a hash miss, is what
+    // must stop it.
+    let seed_hash = Broker::ruleset_hash(&seed_cfg);
+    write_auto(dir.path(), seed_cfg);
     let fake = FakeReviewer::new(vec![]);
     let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
     let args = json!({"cmd": "echo cached-mixed"});
@@ -1993,7 +1998,7 @@ async fn auto_review_cached_mixed_allow_verdict_does_not_release() {
     };
     broker.lock().review_cache.insert(
         ("bot_ar_veto_cache".to_string(), "shell_run".to_string(), args_sha256(&args)),
-        (std::time::Instant::now(), mixed),
+        (std::time::Instant::now(), mixed, seed_hash),
     );
     let b2 = broker.clone();
     let args2 = args.clone();
@@ -2034,6 +2039,103 @@ async fn auto_review_deny_verdict_citing_allow_rule_stays_denied() {
         .unwrap_err();
     assert!(err.contains("still no"), "{err}");
     assert!(broker.snapshot()["pending"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Fix 2 (2026-11-03): the ALLOW cache must see rule-text edits. A
+// cached verdict was judged under the ruleset as it stood when the
+// reviewer ran; any ruleset change must invalidate it.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn auto_review_cache_is_invalidated_by_cited_rule_text_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]));
+    let fake = FakeReviewer::new(vec![
+        verdict(ReviewVerdictKind::Allow, "fine", &["r_auto"]),
+        verdict(ReviewVerdictKind::Ask, "edited rule needs a fresh look", &["r_auto"]),
+    ]);
+    let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+    let args = json!({"cmd": "echo cache-edit"});
+    // First call: fresh review releases and caches the ALLOW.
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    broker
+        .evaluate(&ident("bot_ar_cedit", "s", "t"), "shell_run", &args, &classified, None)
+        .await
+        .unwrap();
+    assert_eq!(fake.call_count(), 1);
+    // Edit ONLY the cited rule's text (same id, effect, auto_approve)
+    // through the config save path.
+    broker
+        .save_auto_review(auto_cfg(vec![rule(
+            "r_auto",
+            "Echo is fine ONLY for harmless diagnostics",
+            "allow",
+            true,
+        )]))
+        .unwrap();
+    // The identical call must NOT release from the stale cache: it
+    // is re-reviewed, and the fresh ASK verdict parks it.
+    let b2 = broker.clone();
+    let args2 = args.clone();
+    let handle = tokio::spawn(async move {
+        let classified = b2.classify_call("shell_run", &args2).unwrap();
+        b2.evaluate(&ident("bot_ar_cedit", "s", "t"), "shell_run", &args2, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    assert_eq!(fake.call_count(), 2, "a rule-text edit must force a fresh review, not a cache release");
+    assert_eq!(pending["review"]["verdict"], "ask");
+    assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied));
+    assert!(handle.await.unwrap().is_err());
+    let audit = read_audit(dir.path());
+    assert!(
+        !audit.iter().any(|l| l["source"] == "auto_review_cache"),
+        "no call in this scenario may be served from the cache: {audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn auto_review_cache_hit_still_parks_when_rule_deleted_flipped_or_config_disabled() {
+    // Already-safe behaviors that must KEEP parking after a cached
+    // ALLOW: the cited rule is deleted, flipped to deny, or the
+    // whole feature is disabled.
+    for scenario in ["deleted", "flipped_deny", "disabled"] {
+        let dir = tempfile::tempdir().unwrap();
+        write_auto(dir.path(), auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]));
+        let fake = FakeReviewer::new(vec![verdict(ReviewVerdictKind::Allow, "fine", &["r_auto"])]);
+        let broker = std::sync::Arc::new(Broker::new(broker_env_review(dir.path(), fake.clone())));
+        let args = json!({"cmd": "echo cache-guard"});
+        let classified = broker.classify_call("shell_run", &args).unwrap();
+        broker
+            .evaluate(&ident("bot_ar_cguard", "s", "t"), "shell_run", &args, &classified, None)
+            .await
+            .unwrap();
+        assert_eq!(fake.call_count(), 1, "{scenario}: first call must cache");
+        match scenario {
+            "deleted" => {
+                broker.save_auto_review(auto_cfg(vec![])).unwrap();
+            }
+            "flipped_deny" => {
+                broker
+                    .save_auto_review(auto_cfg(vec![rule("r_auto", "Echo is fine", "deny", false)]))
+                    .unwrap();
+            }
+            _ => {
+                broker
+                    .save_auto_review(AutoReviewConfig { enabled: false, ..auto_cfg(vec![rule("r_auto", "Echo is fine", "allow", true)]) })
+                    .unwrap();
+            }
+        }
+        let b2 = broker.clone();
+        let args2 = args.clone();
+        let handle = tokio::spawn(async move {
+            let classified = b2.classify_call("shell_run", &args2).unwrap();
+            b2.evaluate(&ident("bot_ar_cguard", "s", "t"), "shell_run", &args2, &classified, None).await
+        });
+        let pending = wait_pending(&broker).await;
+        assert!(matches!(broker.decide(pending["id"].as_str().unwrap(), "deny"), DecideOutcome::Denied), "{scenario}");
+        assert!(handle.await.unwrap().is_err(), "{scenario}: must not release from cache");
+    }
 }
 
 #[tokio::test]
