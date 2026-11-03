@@ -3026,6 +3026,151 @@ async fn chief_social_turn_is_not_delegated_but_task_near_miss_is() {
     assert_eq!(resp["chief_reply"], json!("Final synthesis."));
 }
 
+#[test]
+fn followup_shape_and_synthesis_ask_classifiers() {
+    // Battery (f) turn 2 and (h) turn 3 are light follow-ups.
+    assert!(followup_shape("đổi cái đó sang phong cách trẻ trung hơn đi"));
+    assert!(followup_shape("thêm xử lý trường hợp số âm vào hàm đó nhé"));
+    // Battery (e) turn 2 asks for a conclusion: synthesis territory,
+    // never a light follow-up.
+    assert!(explicit_synthesis_ask("chốt lại cho anh kết luận cuối cùng"));
+    assert!(!followup_shape("chốt lại cho anh kết luận cuối cùng"));
+    // Fresh tasks are not follow-ups, whatever their length.
+    assert!(!followup_shape(
+        "Mình cần viết một hàm Python kiểm tra số nguyên tố, viết giúp mình nhé"
+    ));
+    assert!(!followup_shape(
+        "lập kế hoạch ra mắt sản phẩm trong 2 tuần, chia theo tuần, rồi viết bản nháp thông báo ra mắt"
+    ));
+    assert!(!followup_shape("viết một câu slogan cho quán trà sữa"));
+    // A long revision brief is real work, not a light follow-up.
+    assert!(!followup_shape(&format!(
+        "đổi cái đó sang phong cách trẻ trung hơn và {}",
+        "thêm thật nhiều chi tiết giải thích dài dòng cho anh ".repeat(4)
+    )));
+    assert!(explicit_synthesis_ask("tổng hợp lại giúp anh"));
+    assert!(!explicit_synthesis_ask("đổi cái đó sang trẻ trung hơn đi"));
+}
+
+/// Harness for the light-follow-up flow test: turn 1 is a mention
+/// turn for Chi; the chief's triage always delegates to Chi; the
+/// delegated turn's system prompt and any synthesis turn are
+/// recorded so the test can prove which framing/gate fired.
+struct LightFollowupHarness {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Harness for LightFollowupHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.seen.lock().unwrap().push((
+            req.prompt.clone(),
+            req.system_prompt.clone().unwrap_or_default(),
+        ));
+        let reply = if req.prompt.contains("Triage this now") {
+            "Mình nhờ Chi xử lý nhé.\n[HANDOFF:@Chi] xử lý yêu cầu này".to_string()
+        } else if req.prompt.contains("consolidated final answer") {
+            "Final synthesis.".to_string()
+        } else if req.prompt.contains("via chief delegation") {
+            "Bản sửa trẻ trung cho quán trà sữa đây anh".to_string()
+        } else {
+            "Slogan gốc cho quán trà sữa đây anh".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn chief_light_followup_skips_synthesis_but_fresh_task_synthesizes() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(LightFollowupHarness {
+            seen: seen.clone(),
+        }),
+        &["Chief", "Chi"],
+    );
+    let chi_id = ids[1].clone();
+
+    // Turn 1: Chi produces the original slogan (mention flow).
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@Chi viết một câu slogan cho quán trà sữa"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["replies"].as_array().unwrap().len(), 1);
+
+    // Turn 2 (battery (f) shape): a one-line restyle of Chi's own
+    // artifact. The delegation runs LIGHT and the chief adds NO
+    // synthesis message — Chi's revision is the whole turn.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("đổi cái đó sang phong cách trẻ trung hơn đi"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["bot_id"], json!(chi_id));
+    assert_eq!(resp["chief_reply"], json!(""), "no chief re-synthesis: {resp}");
+    let messages = state.storage.list_bot_group_messages(&gid);
+    // user + Chi (turn 1) + user + Chi (turn 2): no chief message
+    // was persisted for the follow-up at all.
+    assert_eq!(messages.len(), 4, "messages: {messages:?}");
+    assert!(messages.iter().all(|m| !m.synthesis));
+    {
+        let seen = seen.lock().unwrap();
+        let delegated = seen
+            .iter()
+            .find(|(p, _)| p.contains("via chief delegation"))
+            .expect("delegated turn ran");
+        assert!(
+            delegated.1.contains("LIGHT FOLLOW-UP"),
+            "light framing for the follow-up: {}",
+            delegated.1
+        );
+        assert!(
+            !delegated.1.contains("WORK MODE"),
+            "no work machinery on a light turn: {}",
+            delegated.1
+        );
+        assert!(
+            !seen.iter().any(|(p, _)| p.contains("consolidated final answer")),
+            "synthesis turn must not run: {seen:?}"
+        );
+    }
+
+    // Contrast: a FRESH task in a fresh group (same harness) still
+    // gets the full chief synthesis — the gate is follow-up-scoped.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _ids, gid) = named_group_state(
+        Arc::new(LightFollowupHarness {
+            seen: seen.clone(),
+        }),
+        &["Chief", "Chi"],
+    );
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("viết một câu slogan cho quán trà sữa"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+}
+
 /// Harness double that records every (prompt, system_prompt) it is
 /// handed and answers with a fixed distinctive reply.
 struct CapturingHarness {

@@ -25,8 +25,8 @@ use super::super::{
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
 use crate::groups::{
     chief_system_prompt, parse_handoffs, resolve_handoff_target_for_actor, roster_line,
-    sanitize_group_text, specialist_group_prompt, strip_handoff_lines, GROUP_SOCIAL_RULE,
-    GROUP_WORK_RULE,
+    sanitize_group_text, specialist_group_prompt, strip_handoff_lines, GROUP_LIGHT_RULE,
+    GROUP_SOCIAL_RULE, GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
     dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
@@ -581,6 +581,45 @@ fn group_social_intent(text: &str) -> bool {
         "nghĩ sao", "nghi sao", "thấy sao", "thay sao",
     ];
     OPINION_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// Did the user explicitly ask for a consolidated conclusion
+/// ("chốt lại…", "tổng hợp…", "kết luận…")? An explicit ask always
+/// earns a chief synthesis, even on a turn that otherwise qualifies
+/// as a light follow-up (battery (e) turn 2 must keep working).
+fn explicit_synthesis_ask(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const PHRASES: &[&str] = &[
+        "chốt", "tổng hợp", "kết luận", "tổng kết",
+        "chot", "tong hop", "ket luan", "tong ket",
+    ];
+    PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// The SHAPE of a light follow-up (battery (f)/(h)): a short message
+/// that points back at a prior artifact with a demonstrative
+/// ("…đó") and asks for a revision of it (đổi / thêm / thay / sửa),
+/// without asking for a synthesis. Shape alone is not enough — the
+/// chief flow additionally requires the delegated target to be a
+/// bot that already authored work in this group (the revision's
+/// owner), so a short first-turn task can never be misread as a
+/// follow-up to nothing.
+fn followup_shape(text: &str) -> bool {
+    if text.chars().count() > 90 || explicit_synthesis_ask(text) {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    const REFERENTS: &[&str] = &["đó", "do", "ấy", "ay"];
+    const REVISIONS: &[&str] = &[
+        "đổi", "doi", "thêm", "them", "thay", "sửa", "sua",
+        "bớt", "bot", "chỉnh", "chinh",
+    ];
+    words.iter().any(|w| REFERENTS.contains(w))
+        && words.iter().any(|w| REVISIONS.contains(w))
 }
 
 /// A handoff marker whose target is not on the roster is stripped
@@ -1192,6 +1231,7 @@ async fn invoke_handoff(
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
+    light: bool,
 ) -> Result<(Value, Vec<crate::groups::Handoff>), ApiError> {
     let bot = state
         .storage
@@ -1199,9 +1239,14 @@ async fn invoke_handoff(
         .ok_or_else(|| ApiError::not_found(format!("unknown bot_id: '{target_bot_id}'")))?;
     let roster = build_roster(state, group, chief_id);
     let (base_prompt, _) = resolve_bot_context(state, Some(&bot.id), None)?;
-    // A handoff turn is delegated work by construction: it always
-    // carries the work framing (it never carried the social
-    // PERSONALITY_RULE, so nothing social is removed here).
+    // A handoff turn is delegated work by construction: it carries
+    // the work framing (it never carried the social
+    // PERSONALITY_RULE, so nothing social is removed here) — EXCEPT
+    // a light follow-up, where the work framing's plan-and-deliver
+    // machinery is exactly the escalation battery (f) measured: the
+    // light framing replaces it (revise the prior artifact, at its
+    // own scale, no plan).
+    let framing = if light { GROUP_LIGHT_RULE } else { GROUP_WORK_RULE };
     let system_prompt = Some(format!(
         "{}\n\n{}",
         specialist_group_prompt(
@@ -1210,7 +1255,7 @@ async fn invoke_handoff(
             &roster,
             base_prompt.as_deref().unwrap_or(""),
         ),
-        GROUP_WORK_RULE
+        framing
     ));
     let context = group_context_prefix(state, &group.id, &bot.id, exclude_msg_id);
     let prompt = format!(
@@ -1687,7 +1732,7 @@ async fn dispatch_group_message_inner(
                 ran.insert(target_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode,
+                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode, false,
                 )
                 .await
                 {
@@ -1825,7 +1870,7 @@ async fn mentioned_flow(
                 invoked.insert(handoff_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode,
+                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode, false,
                 )
                 .await
                 {
@@ -1944,6 +1989,21 @@ async fn chief_triage_flow(
     let mut replies = Vec::new();
     let mut specialist_results: Vec<(String, String)> = Vec::new();
     let mut nested_handoffs: Vec<(crate::groups::Handoff, String, String)> = Vec::new();
+    // Proportionality (battery (f)): a follow-up-shaped message
+    // delegated to a bot that ALREADY authored work in this group is
+    // a light revision of that bot's artifact — its turn runs with
+    // the light framing, and a single light contribution is not
+    // re-synthesized by the chief afterwards.
+    let followup = followup_shape(text);
+    let prior_authors: std::collections::HashSet<String> = state
+        .storage
+        .list_bot_group_messages(&group.id)
+        .into_iter()
+        .filter(|m| Some(m.id.as_str()) != exclude_msg_id)
+        .map(|m| m.bot_id)
+        .filter(|id| !id.is_empty() && id != DM_TRANSCRIPT_MARKER)
+        .collect();
+    let mut light_targets = std::collections::HashSet::new();
     for h in &handoffs {
         let Some(target_id) =
             resolve_handoff_target_for_actor(&h.target_name, &roster_pairs, Some(&chief.id))
@@ -1962,8 +2022,12 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": chief.id, "bot_name": chief.name,
                     "detail": format!("{} -> {}", chief.name, h.target_name) }),
         );
+        let light = followup && prior_authors.contains(&target_id);
+        if light {
+            light_targets.insert(target_id.clone());
+        }
         let (rj, nested) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode,
+            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode, light,
         )
         .await
         {
@@ -2022,8 +2086,12 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": from_id, "bot_name": from_name,
                     "detail": format!("{} -> {}", from_name, h.target_name) }),
         );
+        let light = followup && prior_authors.contains(&target_id);
+        if light {
+            light_targets.insert(target_id.clone());
+        }
         let (rj, _deeper) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode,
+            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode, light,
         )
         .await
         {
@@ -2052,11 +2120,42 @@ async fn chief_triage_flow(
     }
 
     // 3. Final answer: synthesize when specialists ran, else the chief's
-    //    own (stripped) reply. Trace rule (persist-design §3.4 #6):
+    //    own (stripped) reply — with ONE proportionality exception
+    //    (battery (f)): exactly one specialist contribution, produced
+    //    on a light follow-up turn, with no failure to explain and no
+    //    explicit synthesis ask, IS the final answer: the chief runs
+    //    no synthesis turn and persists no duplicate summary (the
+    //    baseline restated a one-line slogan revision as a 1,721-char
+    //    synthesis). Synthesis still fires whenever it adds
+    //    something: ≥2 contributions to consolidate, an explicit
+    //    chốt/tổng hợp/kết luận ask, a failure to account for, or any
+    //    ordinary (non-follow-up) delegation — the (e)/(j) paths.
+    //    Trace rule (persist-design §3.4 #6):
     //    no delegation → the triage trace alone, `synthesis = false`;
     //    delegation → `merge(triage, synthesis)` with
     //    `synthesis = true` (the live chief buffer also spans both
     //    turns, and the triage plan is the real coordination plan).
+    let has_failure = specialist_results
+        .iter()
+        .any(|(_, reply)| reply.starts_with("(failed to reply:"));
+    let skip_synthesis = specialist_results.len() == 1
+        && light_targets.len() == 1
+        && !has_failure
+        && !explicit_synthesis_ask(text);
+    if skip_synthesis {
+        // The specialist's persisted reply is the answer; no chief
+        // message is persisted for this dispatch at all (the triage
+        // text was routing, not an answer — exactly as in the
+        // synthesis path, where it is never persisted separately).
+        return Ok(json!({
+            "ok": true,
+            "chief_id": chief.id,
+            "chief_name": chief.name,
+            "chief_reply": "",
+            "replies": replies,
+            "delegated": true,
+        }));
+    }
     let (final_answer, chief_meta) = if specialist_results.is_empty() {
         (chief_visible.clone(), triage_trace.finish())
     } else {

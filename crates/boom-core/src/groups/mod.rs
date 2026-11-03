@@ -294,6 +294,21 @@ pub const GROUP_WORK_RULE: &str = "WORK MODE — the latest message is a TASK, n
 - Never answer a task with pure small talk or a deflecting question (\"what should we discuss?\") — the task is already defined. If something is ambiguous, make the reasonable assumption, state it in one line, and proceed.\n\
 - Length follows the work: the group chat style's brevity applies to conversation, not to deliverables — a plan or report may be as structured as it needs to be.";
 
+/// Light framing for group FOLLOW-UP turns (group-parity battery
+/// (f), 2026-11-04): a short follow-up revises the immediately
+/// preceding artifact by the same bot ("đổi cái đó sang phong cách
+/// trẻ trung hơn đi"). Such a turn replaces [`GROUP_WORK_RULE`] for
+/// the delegated specialist: no plan machinery, no research process —
+/// the revision itself, at the artifact's own scale, IS the answer,
+/// and (per the chief flow's synthesis gate) no chief re-synthesis
+/// piles on afterwards. Without it, a one-line slogan restyle
+/// escalated into a plan-bearing 1,481-char work turn plus a
+/// 1,721-char duplicate synthesis.
+pub const GROUP_LIGHT_RULE: &str = "LIGHT FOLLOW-UP — the user is asking for a small revision of the artifact YOU produced earlier in this conversation (see the history above), not a new task:\n\
+- Do NOT call update_plan and do NOT start a research or work process: make the requested change to your previous artifact and reply with the revised artifact.\n\
+- Keep the reply at the scale of the artifact: a one-line artifact gets its revised one line, plus at most one short sentence around it. Never pad a small revision into an essay, a list of options, an explanation tour or a report.\n\
+- Stay with the same artifact and topic — do not invent a new deliverable, and do not redo work that was not asked to change.";
+
 /// Conversation framing for group SOCIAL turns (group-parity battery
 /// (g), 2026-11-04): appended to the chief's system prompt when the
 /// dispatch classified the user's raw message as conversation /
