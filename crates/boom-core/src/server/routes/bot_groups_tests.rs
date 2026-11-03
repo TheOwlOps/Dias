@@ -2941,3 +2941,132 @@ async fn group_social_mention_keeps_social_framing() {
         "social turn has no work framing: {system}"
     );
 }
+
+// -- Phase 2 group-context fixes (root cause 3, 2026-11-03) --
+
+fn gmsg(id: &str, bot_id: &str, bot_name: &str, text: &str) -> BotGroupMessage {
+    BotGroupMessage {
+        id: id.to_string(),
+        group_id: "g".to_string(),
+        bot_id: bot_id.to_string(),
+        bot_name: bot_name.to_string(),
+        text: text.to_string(),
+        created_at: 0,
+        reactions: Vec::new(),
+        plan: Vec::new(),
+        thought: None,
+        narration: None,
+        synthesis: false,
+        dm_id: None,
+        reply_to_id: None,
+    }
+}
+
+#[test]
+fn group_history_block_carries_prior_turns_with_speaker_labels() {
+    let messages = vec![
+        gmsg("m1", "", "user", "lên plan phần mềm kế toán cho anh"),
+        gmsg("m2", "b1", "Coder", "Đây là bản plan nháp gồm 5 giai đoạn"),
+        gmsg("m3", "", "user", "em trao đổi với bạn kia cho anh đi"),
+    ];
+    // The current incoming message (m3) is excluded by id: it rides
+    // the turn wrapper, so the block must not duplicate it.
+    let block = format_group_history_block(&messages, Some("m3"));
+    assert!(block.contains("requests not yet completed are still open work"));
+    assert!(block.contains("User: lên plan phần mềm kế toán cho anh"));
+    assert!(block.contains("Coder: Đây là bản plan nháp gồm 5 giai đoạn"));
+    assert!(!block.contains("trao đổi với bạn kia"));
+    // Without an exclusion the same message appears exactly once.
+    let block = format_group_history_block(&messages, None);
+    assert_eq!(block.matches("trao đổi với bạn kia").count(), 1);
+    // No history → empty block.
+    assert!(format_group_history_block(&[], None).is_empty());
+    assert!(format_group_history_block(&messages[..1], Some("m1")).is_empty());
+}
+
+#[test]
+fn group_history_block_respects_cap_and_skips_dm_markers() {
+    let mut messages: Vec<BotGroupMessage> = (0..25)
+        .map(|i| gmsg(&format!("m{i:02}"), "b1", "Coder", &format!("msg-{i:02}")))
+        .collect();
+    messages.push(gmsg("dm1", DM_TRANSCRIPT_MARKER, "🤖 A → B", "[dm:x] secret task"));
+    let block = format_group_history_block(&messages, None);
+    // Last 20 of the 25 real messages, oldest dropped.
+    assert!(block.contains("msg-24"));
+    assert!(block.contains("msg-05"));
+    assert!(!block.contains("msg-04"));
+    // DM transcript markers never enter the context block.
+    assert!(!block.contains("secret task"));
+}
+
+#[tokio::test]
+async fn group_turn_two_sees_turn_one_and_task_framing() {
+    // The Phase 1 rig shape at route level: two bots BOTH named
+    // "Coder", the owner's two verbatim messages.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let state = test_state(Arc::new(CapturingHarness { seen: seen.clone() }));
+    let b1 = state.storage.create_bot(new_bot("Coder")).unwrap();
+    let b2 = state.storage.create_bot(new_bot("Coder")).unwrap();
+    let g = state
+        .storage
+        .create_bot_group("Thảo Luận", vec![b1.id.clone(), b2.id.clone()])
+        .unwrap();
+
+    // Turn 1: single mention → first Coder only, WORK framing, and
+    // (empty log) no history block.
+    let resp = post_msg(
+        &state,
+        &g.id,
+        body(&[("text", json!("@Coder lên plan triển khai phần mềm kế toán cho anh"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["mentioned"], json!([b1.id]));
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let (prompt, system) = &seen[0];
+        assert!(system.contains("WORK MODE"), "task system framing: {system}");
+        assert!(
+            !prompt.contains("PERSONALITY (strict)"),
+            "task turn must not carry the social rule: {prompt}"
+        );
+        assert!(!prompt.contains("Recent conversation in this group"));
+    }
+
+    // Turn 2: BOTH Coders are addressed (duplicate-aware mentions),
+    // and each turn's prompt carries turn 1 (user text + bot reply).
+    let resp = post_msg(
+        &state,
+        &g.id,
+        body(&[("text", json!("@Coder em trao đổi với @Coder cho anh đi"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["mentioned"], json!([b1.id, b2.id]));
+    assert_eq!(resp["replies"].as_array().unwrap().len(), 2);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "one turn in turn 1, two in turn 2: {seen:?}");
+    for (prompt, system) in &seen[1..] {
+        assert!(
+            prompt.contains("kế toán"),
+            "turn 2 must see turn 1's topic: {prompt}"
+        );
+        assert!(
+            prompt.contains("DISTINCT-REPLY"),
+            "turn 2 must see turn 1's bot reply: {prompt}"
+        );
+        assert!(system.contains("WORK MODE"), "turn 2 is a task too: {system}");
+        // The current message rides the wrapper exactly once — the
+        // history block excludes it by id.
+        assert_eq!(
+            prompt.matches("trao đổi với").count(),
+            1,
+            "current message must not be duplicated: {prompt}"
+        );
+    }
+    // The second bot's turn additionally sees the first bot's reply
+    // from THIS dispatch (persisted before its turn ran).
+    let second = &seen[2].0;
+    assert!(second.contains("DISTINCT-REPLY"));
+}

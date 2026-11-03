@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::super::{
     normalize_str_list,
-    state::{AppState, Bot, BotGroup, GroupMessageMeta, GroupPlanStep, ProviderOverride, TurnRequest},
+    state::{AppState, Bot, BotGroup, BotGroupMessage, GroupMessageMeta, GroupPlanStep, ProviderOverride, TurnRequest},
     ApiError, JsonBody, StorageError,
 };
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
@@ -510,6 +510,86 @@ fn build_roster(state: &AppState, group: &BotGroup, chief_id: &str) -> String {
 /// what a work request looks like.
 fn group_task_intent(text: &str) -> bool {
     crate::wiring::has_action_request(&text.to_lowercase())
+}
+
+/// How many persisted group messages the per-turn history block
+/// carries — the same 20-message window the 1:1 route uses
+/// (`build_history_block(&history, 20)` in routes::bots).
+const GROUP_HISTORY_LIMIT: usize = 20;
+
+/// Format the recent-conversation block for a group turn from the
+/// PERSISTED group log (Phase 1 root cause 3: group turns used to be
+/// stateless — turn 2's prompt contained literally nothing of turn 1,
+/// even though the log had stored it correctly).
+///
+/// Dedupe choice: the dispatch's incoming message IS already in the
+/// log when the flows run (the route persists it before dispatching),
+/// so it is excluded by id — it reaches the model exactly once, in
+/// the turn's own wrapper. The block is rebuilt at every bot turn, so
+/// a later bot in the same dispatch DOES see earlier bots' replies
+/// from this dispatch (persisted by then), plus all prior turns.
+/// DM transcript markers and empty texts are skipped; each message is
+/// capped at 2000 chars like the 1:1 history block.
+fn format_group_history_block(
+    messages: &[BotGroupMessage],
+    exclude_id: Option<&str>,
+) -> String {
+    let kept: Vec<&BotGroupMessage> = messages
+        .iter()
+        .filter(|m| Some(m.id.as_str()) != exclude_id)
+        .filter(|m| m.bot_id != DM_TRANSCRIPT_MARKER)
+        .filter(|m| !m.text.trim().is_empty())
+        .collect();
+    let recent: Vec<&&BotGroupMessage> = kept
+        .iter()
+        .rev()
+        .take(GROUP_HISTORY_LIMIT)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if recent.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "Recent conversation in this group — requests not yet completed are still open work:\n",
+    );
+    for m in recent {
+        // User rows persist with an empty bot_id (the sender is the
+        // human); bot rows label by the speaking bot's name.
+        let speaker = if m.bot_id.is_empty() {
+            "User"
+        } else {
+            m.bot_name.as_str()
+        };
+        let content: String = m.text.chars().take(2000).collect();
+        out.push_str(&format!("{speaker}: {content}\n"));
+    }
+    out.push_str("\n---\n\n");
+    out
+}
+
+/// The context prefix prepended to a group turn's prompt: the acting
+/// bot's still-open plan for its per-group session (the same
+/// `open_plan_block` helper the 1:1 route uses — group turns run
+/// under session `botmsg_<group>_<bot>`, and `update_plan` persists
+/// against the turn's session, so a plan opened in an earlier group
+/// turn re-opens here), followed by the recent-conversation history
+/// block. Empty when neither exists.
+fn group_context_prefix(
+    state: &AppState,
+    group_id: &str,
+    bot_id: &str,
+    exclude_id: Option<&str>,
+) -> String {
+    let session_id = format!("botmsg_{group_id}_{bot_id}");
+    let plan_block = crate::tools::plan::open_plan_block(&session_id);
+    let messages = state.storage.list_bot_group_messages(group_id);
+    format!(
+        "{}{}",
+        plan_block,
+        format_group_history_block(&messages, exclude_id)
+    )
 }
 
 /// Persist a bot reply to the group's log and return its JSON shape.
@@ -1009,6 +1089,7 @@ async fn invoke_handoff(
     target_bot_id: &str,
     task: &str,
     sender_name: &str,
+    exclude_msg_id: Option<&str>,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
@@ -1032,8 +1113,9 @@ async fn invoke_handoff(
         ),
         GROUP_WORK_RULE
     ));
+    let context = group_context_prefix(state, &group.id, &bot.id, exclude_msg_id);
     let prompt = format!(
-        "{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now, then report back to the group as a chat message in your own words — never paste raw tool output. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
+        "{context}{sender_name} (via chief delegation) asks you to do this task:\n\n{task}\n\nDo it now, then report back to the group as a chat message in your own words — never paste raw tool output. If the task truly belongs to a teammate's expertise, you may hand it off with [HANDOFF:@name] at the end."
     );
     let (raw, trace) = with_dm_scope(state, group, &bot.id, &bot.name, None, async {
         run_group_bot_turn(state, &group.id, &bot, prompt, system_prompt, progress, images, mode).await
@@ -1359,6 +1441,14 @@ async fn dispatch_group_message_inner(
     // cause 2): task intent picks the work framing for this dispatch's
     // turns; social messages keep the existing framing untouched.
     let task_intent = group_task_intent(text);
+    // The route persisted the incoming message just before dispatch,
+    // so it is the log's last entry; history blocks exclude it by id
+    // (it reaches each turn through the turn's own wrapper instead).
+    let incoming_id = state
+        .storage
+        .list_bot_group_messages(&group.id)
+        .last()
+        .map(|m| m.id.clone());
     if from_bot_id.is_none() {
         // Direct @mentions bypass chief triage: the tagged bots reply
         // straight to the user (Grok Bot / Discord style). Unknown @names
@@ -1371,9 +1461,30 @@ async fn dispatch_group_message_inner(
             .collect();
         let mentioned = crate::groups::parse_mentions(text, &roster_pairs);
         if !mentioned.is_empty() {
-            return mentioned_flow(state, group, text, &mentioned, task_intent, progress, images, mode).await;
+            return mentioned_flow(
+                state,
+                group,
+                text,
+                &mentioned,
+                task_intent,
+                incoming_id.as_deref(),
+                progress,
+                images,
+                mode,
+            )
+            .await;
         }
-        return chief_triage_flow(state, group, text, task_intent, progress, images, mode).await;
+        return chief_triage_flow(
+            state,
+            group,
+            text,
+            task_intent,
+            incoming_id.as_deref(),
+            progress,
+            images,
+            mode,
+        )
+        .await;
     }
 
     // Legacy fan-out: a member bot spoke; every other member replies in
@@ -1426,8 +1537,9 @@ async fn dispatch_group_message_inner(
         // Task turns drop the social PERSONALITY_RULE framing; social
         // turns keep the prompt byte-identical to before.
         let framing = if task_intent { "" } else { PERSONALITY_RULE };
+        let context = group_context_prefix(state, &group.id, &bot.id, incoming_id.as_deref());
         let prompt = format!(
-            "You are chatting in the group \"{}\". {} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{}\n\n{}",
+            "{context}You are chatting in the group \"{}\". {} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{}\n\n{}",
             group.name, sender_name, text, framing, lang_rule
         );
         ran.insert(bot.id.clone());
@@ -1472,7 +1584,7 @@ async fn dispatch_group_message_inner(
                 ran.insert(target_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, progress.clone(), images, mode,
+                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode,
                 )
                 .await
                 {
@@ -1502,6 +1614,7 @@ async fn mentioned_flow(
     text: &str,
     mentioned_ids: &[String],
     task_intent: bool,
+    exclude_msg_id: Option<&str>,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
@@ -1548,18 +1661,19 @@ async fn mentioned_flow(
         // Multilingual: resolve reply language (text detection; no metadata for group)
         let lang = crate::server::language::resolve_language(&text, None);
         let lang_rule = crate::server::language::language_directive(lang.as_deref());
+        let context = group_context_prefix(state, &group.id, &bot.id, exclude_msg_id);
         // Task flavour: NO social PERSONALITY_RULE and no bare
         // "answer them directly" line (together they suppressed tool
         // use and handoffs — Phase 1 root cause 2). Social flavour
         // keeps the historical prompt byte-identical.
         let prompt = if task_intent {
             format!(
-                "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThis is a work request addressed to you: treat it as a task and start on it now (see WORK MODE in your instructions) — use your tools and hand off parts that fit a teammate; do not answer with small talk.\n\n{}",
+                "{context}You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThis is a work request addressed to you: treat it as a task and start on it now (see WORK MODE in your instructions) — use your tools and hand off parts that fit a teammate; do not answer with small talk.\n\n{}",
                 group.name, bot.name, text, lang_rule
             )
         } else {
             format!(
-                "You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
+                "{context}You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThey asked you specifically, so answer them directly as yourself.\n\n{}\n\n{}",
                 group.name, bot.name, text, PERSONALITY_RULE, lang_rule
             )
         };
@@ -1604,7 +1718,7 @@ async fn mentioned_flow(
                 invoked.insert(handoff_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, progress.clone(), images, mode,
+                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode,
                 )
                 .await
                 {
@@ -1632,6 +1746,7 @@ async fn chief_triage_flow(
     group: &BotGroup,
     text: &str,
     task_intent: bool,
+    exclude_msg_id: Option<&str>,
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
@@ -1664,12 +1779,13 @@ async fn chief_triage_flow(
         chief_prompt.push_str("\n\n");
         chief_prompt.push_str(GROUP_WORK_RULE);
     }
+    let chief_context = group_context_prefix(state, &group.id, &chief.id, exclude_msg_id);
     let (triage_raw, triage_trace) = with_dm_scope(state, group, &chief.id, &chief.name, None, async {
         run_group_bot_turn(
             state,
             &group.id,
             &chief,
-            format!("The user says in group \"{}\":\n\n{}\n\nTriage this now.", group.name, text),
+            format!("{chief_context}The user says in group \"{}\":\n\n{}\n\nTriage this now.", group.name, text),
             Some(chief_prompt),
             progress.clone(),
             images,
@@ -1707,7 +1823,7 @@ async fn chief_triage_flow(
                     "detail": format!("{} -> {}", chief.name, h.target_name) }),
         );
         let (rj, nested) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, "user", progress.clone(), images, mode,
+            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode,
         )
         .await
         {
@@ -1766,7 +1882,7 @@ async fn chief_triage_flow(
                     "detail": format!("{} -> {}", from_name, h.target_name) }),
         );
         let (rj, _deeper) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, from_name, progress.clone(), images, mode,
+            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode,
         )
         .await
         {
