@@ -36,8 +36,8 @@ describe("profile locale parity", () => {
 
   it("has the same profile leaf keys in all 8 locales", () => {
     const en = trees.get("en")!;
-    // 9 original manual-location leaves + 7 automatic-location leaves.
-    expect(en.size).toBe(16);
+    // 9 original manual-location leaves + 8 automatic-location leaves.
+    expect(en.size).toBe(17);
     for (const loc of LOCALES) {
       const keys = [...trees.get(loc)!.keys()].sort();
       expect(keys, `${loc} profile keys`).toEqual([...en.keys()].sort());
@@ -72,6 +72,7 @@ describe("profile locale parity", () => {
       "profile.sourceBrowser",
       "profile.sourceIp",
       "profile.autoOff",
+      "profile.autoClear",
     ]) {
       expect(en.has(key), key).toBe(true);
     }

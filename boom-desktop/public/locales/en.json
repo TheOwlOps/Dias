@@ -346,7 +346,8 @@
     "sourceOs": "Device (OS)",
     "sourceBrowser": "Browser",
     "sourceIp": "Network (IP)",
-    "autoOff": "Automatic detection is off. Your manual location above is still used if set."
+    "autoOff": "Automatic detection is off. Your manual location above is still used if set.",
+    "autoClear": "Clear auto-detected location"
   },
   "sidebar": {
     "createBot": "Create bot",

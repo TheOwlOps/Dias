@@ -346,7 +346,8 @@
     "sourceOs": "Gerät (OS)",
     "sourceBrowser": "Browser",
     "sourceIp": "Netzwerk (IP)",
-    "autoOff": "Die automatische Erkennung ist aus. Ihr manueller Standort oben wird weiterhin verwendet, falls gesetzt."
+    "autoOff": "Die automatische Erkennung ist aus. Ihr manueller Standort oben wird weiterhin verwendet, falls gesetzt.",
+    "autoClear": "Automatisch erkannten Standort löschen"
   },
   "sidebar": {
     "createBot": "Bot erstellen",

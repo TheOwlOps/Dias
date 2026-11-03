@@ -29,6 +29,7 @@ import {
   MapPin,
 } from "lucide-react";
 import {
+  clearAutoLocation,
   getUserLocation,
   refreshAutoLocation,
   setAutoLocationEnabled,
@@ -168,6 +169,20 @@ export default function UserProfilePopover({
     } catch {
       // Fail-soft: keep the user's chosen toggle position this
       // session; core state will be re-read on next open.
+    } finally {
+      setAutoBusy(false);
+    }
+  }, []);
+
+  const handleClearAuto = useCallback(async () => {
+    setAutoBusy(true);
+    try {
+      const state = await clearAutoLocation();
+      setAutoEnabled(state.enabled);
+      setAutoRecord(state.auto);
+    } catch {
+      // Fail-soft: keep showing the record; core state will be
+      // re-read on next open.
     } finally {
       setAutoBusy(false);
     }
@@ -326,6 +341,16 @@ export default function UserProfilePopover({
               <p className="mt-2 text-xs text-[var(--muted)] opacity-60">
                 {t("profile.autoOff")}
               </p>
+            )}
+            {autoRecord && (
+              <button
+                type="button"
+                disabled={autoBusy}
+                onClick={() => void handleClearAuto()}
+                className="mt-1.5 text-xs font-medium text-[var(--muted)] underline decoration-dotted underline-offset-2 hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {t("profile.autoClear")}
+              </button>
             )}
           </div>
         </div>

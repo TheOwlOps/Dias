@@ -346,7 +346,8 @@
     "sourceOs": "Appareil (OS)",
     "sourceBrowser": "Navigateur",
     "sourceIp": "Réseau (IP)",
-    "autoOff": "La détection automatique est désactivée. Votre adresse manuelle ci-dessus reste utilisée si elle est définie."
+    "autoOff": "La détection automatique est désactivée. Votre adresse manuelle ci-dessus reste utilisée si elle est définie.",
+    "autoClear": "Effacer la position automatique"
   },
   "sidebar": {
     "createBot": "Créer un bot",

@@ -346,7 +346,8 @@
     "sourceOs": "Thiết bị (hệ điều hành)",
     "sourceBrowser": "Trình duyệt",
     "sourceIp": "Mạng (IP)",
-    "autoOff": "Đã tắt tự nhận diện. Vị trí thủ công ở trên vẫn được dùng nếu đã đặt."
+    "autoOff": "Đã tắt tự nhận diện. Vị trí thủ công ở trên vẫn được dùng nếu đã đặt.",
+    "autoClear": "Xoá vị trí tự động"
   },
   "sidebar": {
     "createBot": "Tạo bot",

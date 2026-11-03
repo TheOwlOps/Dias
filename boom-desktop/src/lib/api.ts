@@ -978,7 +978,7 @@ export function setUserLocation(location: string): Promise<string | null> {
 
 /* ------------------------------------------------------------------ */
 /* Automatic user location (core contract:                          */
-/* GET|PUT /api/settings/user-location-auto)                         */
+/* GET|PUT|DELETE /api/settings/user-location-auto)                  */
 /* ------------------------------------------------------------------ */
 
 export type AutoLocationSource = 'auto-os' | 'auto-browser' | 'auto-ip';
@@ -1035,6 +1035,11 @@ export function getUserLocationAuto(): Promise<UserLocationAutoState> {
 /** PUT /api/settings/user-location-auto — toggle automatic location on/off (core-owned state). */
 export function setAutoLocationEnabled(enabled: boolean): Promise<UserLocationAutoState> {
   return sendJson('PUT', '/api/settings/user-location-auto', parseUserLocationAuto, { enabled });
+}
+
+/** DELETE /api/settings/user-location-auto — clear the stored auto-detected record (the on/off flag is untouched). */
+export function clearAutoLocation(): Promise<UserLocationAutoState> {
+  return sendJson('DELETE', '/api/settings/user-location-auto', parseUserLocationAuto);
 }
 
 /** PUT /api/settings/user-location-auto — report an OS-detected fix; core reverse-geocodes + stamps it. */

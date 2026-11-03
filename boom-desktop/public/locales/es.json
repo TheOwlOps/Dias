@@ -346,7 +346,8 @@
     "sourceOs": "Dispositivo (SO)",
     "sourceBrowser": "Navegador",
     "sourceIp": "Red (IP)",
-    "autoOff": "La detección automática está desactivada. Tu ubicación manual de arriba se seguirá usando si está configurada."
+    "autoOff": "La detección automática está desactivada. Tu ubicación manual de arriba se seguirá usando si está configurada.",
+    "autoClear": "Borrar ubicación automática"
   },
   "sidebar": {
     "createBot": "Crear bot",

@@ -346,7 +346,8 @@
     "sourceOs": "기기 (OS)",
     "sourceBrowser": "브라우저",
     "sourceIp": "네트워크 (IP)",
-    "autoOff": "자동 감지가 꺼져 있습니다. 설정된 경우 위의 수동 위치는 계속 사용됩니다."
+    "autoOff": "자동 감지가 꺼져 있습니다. 설정된 경우 위의 수동 위치는 계속 사용됩니다.",
+    "autoClear": "자동 감지 위치 삭제"
   },
   "sidebar": {
     "createBot": "봇 만들기",
