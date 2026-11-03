@@ -84,6 +84,17 @@ fn action_request_plan_and_delegation_markers() {
         "@coder em trao đổi với @coder cho anh đi"
     ));
     assert!(has_action_request("discuss with the designer first"));
+    // "triển khai" as an imperative VERB (verb-initial, or right
+    // after the subject pronoun / request helper) is a task even
+    // without a "lên plan" shape around it.
+    assert!(has_action_request("triển khai hệ thống mới cho anh đi"));
+    assert!(has_action_request("em triển khai bản này lên server đi"));
+    assert!(has_action_request("trien khai he thong moi cho anh di"));
+    assert!(has_action_request("em trien khai ban nay len server di"));
+    // English imperative verbs, whole-word (see the deployment
+    // near-misses below: "deployment" must NOT fire).
+    assert!(has_action_request("deploy this to staging"));
+    assert!(has_action_request("implement the login page"));
     // And they escalate out of the chitchat fast path in DMs too.
     assert!(!is_chitchat(&wrapped(
         "lên plan triển khai phần mềm kế toán cho anh"
@@ -103,6 +114,76 @@ fn action_request_plan_near_misses_stay_social() {
     assert!(is_chitchat(&wrapped("mọi người thấy kế hoạch này thế nào")));
     assert!(is_chitchat(&wrapped("cuối tuần này có plan gì không")));
     assert!(is_chitchat(&wrapped("chào mọi người")));
+}
+
+#[test]
+fn action_request_trienkhai_noun_phrase_stays_social() {
+    // Reviewer battery C2 (Phase 3, 2026-11-04): "triển khai" inside
+    // the NOUN phrase "kế hoạch triển khai" ("deployment plan") is a
+    // noun modifier, not an imperative verb — an opinion question
+    // about a plan must stay conversational, not become WORK MODE.
+    // The first string is the reviewer's exact failing case.
+    assert!(!has_action_request(
+        "mọi người thấy kế hoạch triển khai này thế nào"
+    ));
+    assert!(!has_action_request(
+        "@coder mọi người thấy kế hoạch triển khai này thế nào"
+    ));
+    assert!(!has_action_request("anh thấy bản triển khai này ổn không"));
+    assert!(!has_action_request(
+        "kế hoạch triển khai của đối tác gửi thế nào rồi"
+    ));
+    assert!(!has_action_request(
+        "moi nguoi thay ke hoach trien khai nay the nao"
+    ));
+    // English: "deployment" is a noun — whole-word "deploy" must
+    // not fire inside it, and the bare noun "plan" is not a marker.
+    assert!(!has_action_request("what do you think of this deployment plan"));
+    assert!(!has_action_request("the deployment plan looks good"));
+    // The Vietnamese opinion shapes also stay on the DM fast path.
+    assert!(is_chitchat(&wrapped(
+        "mọi người thấy kế hoạch triển khai này thế nào"
+    )));
+    assert!(is_chitchat(&wrapped("anh thấy bản triển khai này ổn không")));
+    assert!(is_chitchat(&wrapped(
+        "kế hoạch triển khai của đối tác gửi thế nào rồi"
+    )));
+}
+
+#[test]
+fn action_request_deliverable_for_me_markers() {
+    // Imperative deliverables addressed to the bot (Phase 3 battery
+    // C3 produced the outline only by model goodwill under social
+    // framing — the classifier itself must recognise the shape):
+    // verb-initial (or right after the subject pronoun) "viết/soạn
+    // cho <pronoun>", plus the English "write/draft me a …" shapes.
+    assert!(has_action_request(
+        "viết cho anh dàn ý thuyết trình về kế hoạch bán hàng quý sau"
+    ));
+    assert!(has_action_request("em viết cho anh bản tóm tắt đi"));
+    assert!(has_action_request("soạn cho anh bản thảo hợp đồng"));
+    assert!(has_action_request("viet cho anh dan y thuyet trinh"));
+    assert!(has_action_request("write me a summary of the meeting"));
+    assert!(has_action_request("draft me a cover letter"));
+}
+
+#[test]
+fn action_request_deliverable_near_misses_stay_social() {
+    // Praise / reports ABOUT writing must not become tasks: the
+    // verb needs the "cho <pronoun>" tail in verb position.
+    // "viết" with no "cho" at all:
+    assert!(!has_action_request("anh viết dàn ý hay quá"));
+    // "bài viết" is a noun ("the article") — "viết" there is not a
+    // verb in verb position even though "viết cho anh" follows it
+    // as a raw substring:
+    assert!(!has_action_request("bài viết cho anh tuấn này hay"));
+    assert!(!has_action_request("bai viet cho anh tuan nay hay"));
+    // English near-misses: past-tense report and the hyphenated
+    // noun "write-up" carry no imperative shape.
+    assert!(!has_action_request(
+        "i still have the letter you wrote me last year"
+    ));
+    assert!(!has_action_request("your write-up for me was lovely"));
 }
 
 #[test]

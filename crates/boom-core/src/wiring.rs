@@ -1183,11 +1183,15 @@ pub(crate) fn has_action_request(lower: &str) -> bool {
         // thấy kế hoạch này thế nào", "cuối tuần này có plan gì
         // không"); only the imperative verb+noun shapes are.
         "lên plan", "len plan", "lên kế hoạch", "len ke hoach",
-        "triển khai", "trien khai",
         "make a plan", "create a plan", "draft a plan",
         // Delegation imperatives: asking a bot to go discuss/work
         // with a teammate is a work order, not conversation.
         "trao đổi với", "trao doi voi", "discuss with",
+        // English deliverable imperatives ("write me a summary").
+        // The "me a/the" tail keeps reports and the noun "write-up"
+        // out; the Vietnamese "viết/soạn cho …" shapes need verb
+        // position, so they are checked structurally below instead.
+        "write me a", "write me the", "draft me a", "draft me the",
     ];
     if ACTION_PHRASES.iter().any(|p| lower.contains(p)) {
         return true;
@@ -1195,10 +1199,124 @@ pub(crate) fn has_action_request(lower: &str) -> bool {
     const ACTION_WORDS: &[&str] = &[
         "đặt", "dat", "mua", "order", "orders", "buy", "buys", "book",
         "books", "booking", "thuê", "thue",
+        // Whole words only, on purpose: "deployment" /
+        // "implementation" are nouns and must stay social
+        // ("the deployment plan looks good").
+        "deploy", "deploys", "deploying", "implement", "implements",
+        "implementing",
     ];
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| ACTION_WORDS.contains(&word))
+    let words = content_words(lower);
+    if words.iter().any(|word| ACTION_WORDS.contains(word)) {
+        return true;
+    }
+    // "triển khai" is NOT a bare phrase marker: it is a verb in
+    // "triển khai hệ thống mới đi" but a noun modifier in "kế hoạch
+    // triển khai" ("deployment plan") — the bare substring forced
+    // the opinion question "mọi người thấy kế hoạch triển khai này
+    // thế nào" into a working turn (Phase 3 review, battery C2).
+    // It only counts in imperative position; see
+    // [`has_imperative_trienkhai`].
+    if has_imperative_trienkhai(&words) {
+        return true;
+    }
+    // Imperative deliverables "viết/soạn cho anh/em …" — same verb-
+    // position discipline; see [`has_deliverable_request`].
+    has_deliverable_request(&words)
+}
+
+/// Content words of an already-lowercased message: split on
+/// non-alphanumerics (the same tokenisation the whole-word checks
+/// above use), with `@mention` chunks dropped — a mention names the
+/// addressee, it is not part of the sentence's word order.
+fn content_words(lower: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    for chunk in lower.split_whitespace() {
+        if chunk.starts_with('@') {
+            continue;
+        }
+        words.extend(
+            chunk
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty()),
+        );
+    }
+    words
+}
+
+/// Words that may precede an imperative verb without breaking its
+/// verb position: subject pronouns ("em triển khai …"), request
+/// helpers ("nhờ em …", "hãy …", "giúp anh …") and verb-chain heads
+/// ("bắt đầu / tiếp tục / thực hiện triển khai …"). Anything else
+/// in front — a perception verb ("thấy"), a noun-phrase head
+/// ("kế hoạch", "bản"), another subject ("mọi người") — means the
+/// verb-shaped word is part of a statement or a noun phrase, not
+/// an order to the bot.
+const IMPERATIVE_PRECEDERS: &[&str] = &[
+    "em", "anh", "chị", "chi", "bạn", "ban", "mình", "minh", "tôi", "toi",
+    "chúng", "chung", "ta", "hãy", "hay", "cứ", "cu", "nhờ", "nho",
+    "giúp", "giup", "hộ", "ho", "xin", "vui", "lòng", "long",
+    "bắt", "bat", "đầu", "dau", "tiếp", "tiep", "tục", "tuc",
+    "thực", "thuc", "hiện", "hien",
+];
+
+/// Is "triển khai" used here as an imperative VERB? True only when
+/// some occurrence stands in verb position — every content word
+/// before it is an [`IMPERATIVE_PRECEDERS`] word (or there are
+/// none) — and is not immediately followed by a demonstrative /
+/// possessive ("này", "đó", "của"…): "(kế hoạch/bản) triển khai
+/// này/của…" is a noun phrase ("this deployment plan / the
+/// partner's deployment"), never an order. The owner's string
+/// still fires via "lên plan" / "lên kế hoạch" above; this check
+/// covers the bare verb shapes ("triển khai hệ thống mới cho anh
+/// đi", "em triển khai bản này lên server đi").
+fn has_imperative_trienkhai(words: &[&str]) -> bool {
+    const NOUN_TAIL: &[&str] = &[
+        "này", "nay", "đó", "do", "ấy", "ay", "của", "cua", "kia",
+    ];
+    for i in 0..words.len() {
+        if (words[i] == "triển" || words[i] == "trien")
+            && words.get(i + 1) == Some(&"khai")
+        {
+            if let Some(next) = words.get(i + 2) {
+                if NOUN_TAIL.contains(next) {
+                    continue;
+                }
+            }
+            if words[..i]
+                .iter()
+                .all(|w| IMPERATIVE_PRECEDERS.contains(w))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Is this an imperative deliverable request "viết/soạn cho
+/// <pronoun> …" ("viết cho anh dàn ý …", "em soạn cho anh …")?
+/// The verb must stand in verb position (same discipline as
+/// [`has_imperative_trienkhai`]): in "bài viết cho anh tuấn này
+/// hay" the "viết" belongs to the noun "bài viết" ("the article")
+/// and the message is praise, not an order; in "anh viết dàn ý
+/// hay quá" there is no "cho" tail at all.
+fn has_deliverable_request(words: &[&str]) -> bool {
+    const VERBS: &[&str] = &["viết", "viet", "soạn", "soan"];
+    const RECIPIENTS: &[&str] = &[
+        "anh", "em", "chị", "chi", "mình", "minh", "tôi", "toi", "bạn", "ban",
+    ];
+    for i in 0..words.len() {
+        if VERBS.contains(&words[i])
+            && words.get(i + 1) == Some(&"cho")
+            && words.get(i + 2).is_some_and(|w| RECIPIENTS.contains(w))
+            && words[..i]
+                .iter()
+                .all(|w| IMPERATIVE_PRECEDERS.contains(w))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Does this (already lowercased) message carry LOCAL / proximity

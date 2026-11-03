@@ -2878,10 +2878,20 @@ fn group_task_intent_classifies_owner_strings_and_social() {
         "@Coder lên plan triển khai phần mềm kế toán cho anh"
     ));
     assert!(group_task_intent("@Coder em trao đổi với @Coder cho anh đi"));
+    // Bare imperative "triển khai" and a deliverable order are tasks.
+    assert!(group_task_intent("triển khai hệ thống mới cho anh đi"));
+    assert!(group_task_intent(
+        "@Coder viết cho anh dàn ý thuyết trình về kế hoạch bán hàng quý sau"
+    ));
     // Social stays social.
     assert!(!group_task_intent("chào mọi người"));
     assert!(!group_task_intent("mọi người thấy kế hoạch này thế nào"));
     assert!(!group_task_intent("cuối tuần này có plan gì không"));
+    // Phase 3 battery C2: "triển khai" as a noun modifier inside
+    // "kế hoạch triển khai" is an opinion topic, not a work order.
+    assert!(!group_task_intent(
+        "@Coder mọi người thấy kế hoạch triển khai này thế nào"
+    ));
 }
 
 /// Harness double that records every (prompt, system_prompt) it is
