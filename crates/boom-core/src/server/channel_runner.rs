@@ -15,9 +15,12 @@
 //!
 //! ## Per-message pipeline
 //!
-//! 1. **Dedupe** — the message id is claimed in persistent storage
-//!    (kv `channels.runner_seen.<channel>`, newest ~5000 kept) BEFORE
-//!    dispatch, so a crash mid-turn can never produce a double reply.
+//! 1. **Dedupe + durability** — a durable ticket is intaked first
+//!    (see `server::tickets`, IDEA 1), then the message id is claimed
+//!    in persistent storage (kv `channels.runner_seen.<channel>`,
+//!    newest ~5000 kept) BEFORE dispatch, so a crash mid-turn can
+//!    never produce a double reply — and the ticket pump re-drives
+//!    the work the crash interrupted instead of losing it.
 //!    Replies the runner itself sends are claimed too (their platform
 //!    ids come back through Discord-style polls).
 //! 2. **Self-echo / human handoff** — a message whose sender is the
@@ -123,6 +126,9 @@ use super::{
     state::{
         now_epoch, AppState, AutoReplyBinding, Bot, InboundMessage, ProviderOverride, Storage,
         TurnError, TurnRequest,
+    },
+    tickets::{
+        cap_reply, send_backoff_secs, DeliveryStatus, NewTicket, TicketState, MAX_SEND_ATTEMPTS,
     },
 };
 
@@ -841,9 +847,16 @@ fn is_self_echo(msg: &InboundMessage, own_sender: Option<&str>) -> bool {
     !a.is_empty() && a == b
 }
 
-/// Process one inbound message end to end: gate → bot turn → reply.
-/// Never panics and never propagates errors; every failure mode is
-/// an [`Outcome`] plus a log line.
+/// Process one inbound message end to end: ticket intake → gate →
+/// bot turn → reply. Never panics and never propagates errors;
+/// every failure mode is an [`Outcome`] plus a log line.
+///
+/// IDEA 1 (the hole fix): the ticket is intaked FIRST, atomically
+/// (create-if-absent in the ticket store), before the seen-set
+/// gate runs — the work now exists durably before dispatch, so a
+/// crash mid-turn no longer loses it (the pump re-drives it). The
+/// seen-set keeps its old jobs (reply-echo suppression, handoff
+/// pause) and the gate's claim order/semantics are unchanged.
 pub(crate) async fn handle_message(
     state: &AppState,
     channel: &str,
@@ -851,8 +864,24 @@ pub(crate) async fn handle_message(
     msg: InboundMessage,
     now: i64,
 ) -> Outcome {
+    // 1. Ticket intake (atomic create-if-absent).
+    let intake = state
+        .tickets
+        .intake(NewTicket::channel(&binding.bot_id, channel, &msg));
+    let ticket_id = intake.ticket.id.clone();
+    if !intake.created && intake.ticket.state != TicketState::Pending {
+        // Accept-once: an identical event already has a ticket in
+        // flight (or finished) — the owning instance handles it.
+        return Outcome::Seen;
+    }
+    // 2. The existing gate (seen-set claim → self-echo → paused),
+    //    unchanged. A fresh ticket that the gate drops is closed
+    //    visibly instead of being dispatched.
     match gate(state.storage.as_ref(), channel, binding, &msg, now) {
-        Gate::Seen => return Outcome::Seen,
+        Gate::Seen => {
+            drop_fresh_ticket(state, &ticket_id, "dropped_seen");
+            return Outcome::Seen;
+        }
         Gate::SelfEcho => {
             // Event-triggered routines: this message IS bot/account-
             // originated (the gate's own-post drop just fired), so
@@ -864,18 +893,83 @@ pub(crate) async fn handle_message(
                  auto-replies paused for 1h",
                 msg.chat_id
             ));
+            drop_fresh_ticket(state, &ticket_id, "dropped_self_echo");
             return Outcome::SelfEcho;
         }
-        Gate::Paused => return Outcome::Paused,
+        Gate::Paused => {
+            drop_fresh_ticket(state, &ticket_id, "dropped_paused");
+            return Outcome::Paused;
+        }
         Gate::Proceed => {}
     }
+    // 3. Claim the ticket (guarded — the pump may have won a
+    //    pre-intaked webhook ticket first), then dispatch.
+    if state.tickets.claim_one(&ticket_id, now_epoch()).is_none() {
+        return Outcome::Seen;
+    }
+    let _ = state.tickets.transition(
+        &ticket_id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "dispatch",
+    );
     // Event-triggered routines: every channel family converges on
     // this funnel (legacy pollers, webhook-receive routes and BBP
     // bridges all reach handle_message via process_channel), so this
     // one hook covers them all. Matching runs after the own-post
     // drop above; fires are spawned inside, never blocking ingress.
+    // Live path ONLY: pump re-drives skip this hook (it already
+    // fired when the message was first intaked).
     super::routine_triggers::on_channel_message(state, channel, &msg, false);
+    dispatch_claimed(state, &ticket_id, channel, binding, msg).await
+}
+
+/// Close a just-intaked ticket the gate dropped (self-echo /
+/// paused / already-seen): `done` with a visible outcome note,
+/// never dispatched.
+fn drop_fresh_ticket(state: &AppState, ticket_id: &str, note: &str) {
+    let _ = state.tickets.update(ticket_id, |t| {
+        if t.state == TicketState::Pending {
+            t.state = TicketState::Done;
+            t.outcome_note = Some(note.to_string());
+        }
+    });
+}
+
+fn ticket_needs_human(state: &AppState, ticket_id: &str, reason: &str) {
+    let _ = state.tickets.update(ticket_id, |t| {
+        t.state = TicketState::NeedsHuman;
+        t.blocked_reason = Some(reason.to_string());
+        t.next_attempt_at = None;
+    });
+}
+
+/// The shared post-gate dispatch: the ticket is already `running`
+/// (claimed by the live path or by the ticket pump). Runs the
+/// Empty / BotMissing / NotConfigured checks, the harness turn,
+/// and the ticketed delivery sequence (DESIGN.md §3/§4).
+pub(crate) async fn dispatch_claimed(
+    state: &AppState,
+    ticket_id: &str,
+    channel: &str,
+    binding: &AutoReplyBinding,
+    msg: InboundMessage,
+) -> Outcome {
+    // Resolve the session exactly as dispatch_turn will (legacy
+    // key when the conversation already has history there, else
+    // the BBP routing string) and record it on the ticket — the
+    // by_session join key for digests/approvals.
+    let legacy_id = format!("chan_{channel}_{}", msg.chat_id);
+    let legacy_exists = !state.storage.list_session_messages(&legacy_id).is_empty();
+    let session_id = pick_session_id(legacy_exists, channel, &msg.chat_id);
+    let _ = state.tickets.update(ticket_id, |t| {
+        t.session_id = session_id.clone();
+    });
     if msg.text.trim().is_empty() && msg.images.is_empty() {
+        let _ = state.tickets.update(ticket_id, |t| {
+            t.state = TicketState::Done;
+            t.outcome_note = Some("dropped_empty".to_string());
+        });
         return Outcome::Empty;
     }
     let Some(bot) = state.storage.get_bot(&binding.bot_id) else {
@@ -883,12 +977,14 @@ pub(crate) async fn handle_message(
             "channel runner: {channel}: bound bot {} no longer exists — skipping",
             binding.bot_id
         ));
+        ticket_needs_human(state, ticket_id, "bot_missing");
         return Outcome::BotMissing;
     };
     if !state.harness.is_configured() {
         state.api_log(format!(
             "channel runner: {channel}: no LLM provider configured — cannot answer"
         ));
+        ticket_needs_human(state, ticket_id, "not_configured");
         return Outcome::NotConfigured;
     }
     let reply = match tokio::time::timeout(
@@ -903,6 +999,9 @@ pub(crate) async fn handle_message(
                 "channel runner: {channel}/{}: turn failed: {e}",
                 msg.chat_id
             ));
+            let _ = state
+                .tickets
+                .fail_attempt(ticket_id, &e, "turn_failed_exhausted");
             return Outcome::TurnFailed;
         }
         Err(_) => {
@@ -910,13 +1009,53 @@ pub(crate) async fn handle_message(
                 "channel runner: {channel}/{}: turn timed out after {TURN_TIMEOUT_SECS}s",
                 msg.chat_id
             ));
+            let _ = state.tickets.fail_attempt(
+                ticket_id,
+                &format!("turn timed out after {TURN_TIMEOUT_SECS}s"),
+                "turn_failed_exhausted",
+            );
             return Outcome::TurnFailed;
         }
     };
     if reply.trim().is_empty() {
+        let _ = state.tickets.update(ticket_id, |t| {
+            t.state = TicketState::Done;
+            t.outcome_note = Some("no_reply".to_string());
+        });
         return Outcome::NoReply;
     }
-    match send_reply(state, channel, &msg.chat_id, &reply).await {
+    // Delivery (DESIGN.md §4): persist the reply on the ticket
+    // with delivery=pending BEFORE any send, then attempt.
+    let _ = state.tickets.update(ticket_id, |t| {
+        t.delivery.status = DeliveryStatus::Pending;
+        t.delivery.reply_text = Some(cap_reply(&reply));
+    });
+    deliver_ticket_reply(state, ticket_id, channel, &msg.chat_id).await
+}
+
+/// Attempt the send of a ticket's persisted reply (first attempt
+/// and pump send-retries share this): mark `attempted` immediately
+/// before the send call; confirmed → `done`; failure → delivery
+/// back to `pending` with its own send-retry schedule, or after
+/// [`MAX_SEND_ATTEMPTS`] sends, delivery `unknown` →
+/// `needs_human(delivery_failed)`. The turn is NEVER re-run here.
+pub(crate) async fn deliver_ticket_reply(
+    state: &AppState,
+    ticket_id: &str,
+    channel: &str,
+    chat_id: &str,
+) -> Outcome {
+    let Some(ticket) = state.tickets.get(ticket_id) else {
+        return Outcome::SendFailed;
+    };
+    let Some(reply) = ticket.delivery.reply_text.clone() else {
+        return Outcome::SendFailed;
+    };
+    let _ = state.tickets.update(ticket_id, |t| {
+        t.delivery.status = DeliveryStatus::Attempted;
+        t.delivery.attempts += 1;
+    });
+    match send_reply(state, channel, chat_id, &reply).await {
         Ok(sent_id) => {
             // Claim our own reply's platform id: when it comes back
             // through a poll (Discord), the seen gate drops it before
@@ -924,16 +1063,55 @@ pub(crate) async fn handle_message(
             if let Some(id) = sent_id {
                 mark_seen(state.storage.as_ref(), channel, &id);
             }
+            let _ = state.tickets.update(ticket_id, |t| {
+                t.delivery.status = DeliveryStatus::Confirmed;
+                t.delivery.last_error = None;
+                t.state = TicketState::Done;
+                t.next_attempt_at = None;
+            });
             Outcome::Replied
         }
         Err(e) => {
             state.api_log(format!(
-                "channel runner: {channel}/{}: send failed: {e}",
-                msg.chat_id
+                "channel runner: {channel}/{chat_id}: send failed: {e}"
             ));
+            let now = now_epoch();
+            let _ = state.tickets.update(ticket_id, |t| {
+                t.delivery.last_error = Some(e.clone());
+                t.last_error = Some(e.clone());
+                if t.delivery.attempts >= MAX_SEND_ATTEMPTS {
+                    t.delivery.status = DeliveryStatus::Unknown;
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("delivery_failed".to_string());
+                    t.next_attempt_at = None;
+                } else {
+                    // Retry the SEND via the pump, not the turn.
+                    t.delivery.status = DeliveryStatus::Pending;
+                    t.state = TicketState::Failed;
+                    t.next_attempt_at =
+                        Some(now + send_backoff_secs(t.delivery.attempts));
+                }
+            });
             Outcome::SendFailed
         }
     }
+}
+
+/// Pump entry for a channel ticket whose turn already produced a
+/// persisted reply: retry the SEND only (DESIGN.md §4).
+pub(crate) async fn retry_ticket_delivery(
+    state: &AppState,
+    ticket: &crate::server::tickets::Ticket,
+) -> Outcome {
+    let _ = state.tickets.transition(
+        &ticket.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "delivery_retry",
+    );
+    let channel = ticket.channel.clone().unwrap_or_default();
+    let chat_id = ticket.chat_id.clone().unwrap_or_default();
+    deliver_ticket_reply(state, &ticket.id, &channel, &chat_id).await
 }
 
 /// Choose the session id for one channel conversation (BBP §10.4

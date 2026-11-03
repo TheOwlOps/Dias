@@ -32,7 +32,7 @@ fn messenger_redirect_uri(state: &AppState) -> String {
 
 use super::super::{
     landing_page::oauth_landing_html,
-    state::{AppState, ChannelError},
+    state::{AppState, ChannelError, InboundMessage},
     check_json_content_type, parse_json_object_body, ApiError, JsonBody,
 };
 
@@ -957,6 +957,29 @@ fn verified_webhook_body(
     Ok(map)
 }
 
+/// IDEA 1 webhook durability: intake one durable channel ticket
+/// per verified inbound message, alongside the in-memory webhook
+/// queue push. The queue alone is memory-only — a restart between
+/// the platform's 200 and the runner's drain would lose acked
+/// work; the ticket (full message payload) survives, and the
+/// ticket pump re-drives it. Only bound channels are intaked (an
+/// unbound channel has no auto-reply work to make durable). The
+/// later runner intake of the same message finds this ticket in
+/// `pending` and claims it — accept-once, no double dispatch.
+fn intake_webhook_tickets(state: &AppState, channel: &str, msgs: &[InboundMessage]) {
+    if let Some(binding) = state.channels.auto_reply_binding(channel) {
+        for m in msgs {
+            state
+                .tickets
+                .intake(crate::server::tickets::NewTicket::channel(
+                    &binding.bot_id,
+                    channel,
+                    m,
+                ));
+        }
+    }
+}
+
 /// `POST /api/channels/messenger/webhook` — receive Messenger events.
 ///
 /// The raw body is HMAC-verified (`X-Hub-Signature-256`) against the stored
@@ -979,6 +1002,7 @@ pub async fn messenger_webhook_receive(
     )?;
     let msgs = super::super::channels::messenger::parse_webhook(&Value::Object(body));
     let count = msgs.len();
+    intake_webhook_tickets(&state, "messenger", &msgs);
     state.channels.push_webhook_messages("messenger", msgs);
     Ok(Json(json!({ "ok": true, "received": count })))
 }
@@ -1013,6 +1037,7 @@ pub async fn whatsapp_webhook_receive(
     )?;
     let msgs = super::super::channels::whatsapp::parse_webhook(&Value::Object(body));
     let count = msgs.len();
+    intake_webhook_tickets(&state, "whatsapp", &msgs);
     state.channels.push_webhook_messages("whatsapp", msgs);
     Ok(Json(json!({ "ok": true, "received": count })))
 }
@@ -1039,6 +1064,7 @@ pub async fn line_webhook_receive(
     )?;
     let msgs = super::super::channels::line::parse_webhook(&Value::Object(body));
     let count = msgs.len();
+    intake_webhook_tickets(&state, "line", &msgs);
     state.channels.push_webhook_messages("line", msgs);
     // LINE expects a fast 200; the body is ignored.
     Ok(Json(json!({ "ok": true, "received": count })))
@@ -1066,6 +1092,7 @@ pub async fn zalo_webhook_receive(
     )?;
     let msgs = super::super::channels::zalo::parse_webhook(&Value::Object(body));
     let count = msgs.len();
+    intake_webhook_tickets(&state, "zalo", &msgs);
     state.channels.push_webhook_messages("zalo", msgs);
     Ok(Json(json!({ "ok": true, "received": count })))
 }
@@ -1208,6 +1235,7 @@ pub async fn feishu_webhook_receive(
     }
     let mut msgs = feishu::parse_webhook(&payload);
     msgs.retain(|m| m.id.is_empty() || !feishu_message_already_seen(&m.id));
+    intake_webhook_tickets(&state, "feishu", &msgs);
     state.channels.push_webhook_messages("feishu", msgs);
     Ok(Json(json!({})))
 }
