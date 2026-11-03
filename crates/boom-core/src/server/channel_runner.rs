@@ -796,7 +796,12 @@ fn gate(
     // runner claimed itself — including replies it sent, claimed at
     // send time — are dropped silently and must NOT trip the handoff
     // pause below.
-    if !storage.claim_channel_seen_id(channel, &msg.id) {
+    // F7 exception: an EMPTY message id dedupes nothing honestly —
+    // claiming "" would make every id-less message after the first
+    // a "duplicate". Id-less messages skip the seen claim entirely
+    // (their tickets are likewise keyed per-arrival, see
+    // `NewTicket::channel`); self-echo / pause checks still apply.
+    if !msg.id.trim().is_empty() && !storage.claim_channel_seen_id(channel, &msg.id) {
         return Gate::Seen;
     }
     if is_self_echo(msg, binding.own_sender.as_deref()) {
@@ -921,7 +926,7 @@ pub(crate) async fn handle_message(
     // Live path ONLY: pump re-drives skip this hook (it already
     // fired when the message was first intaked).
     super::routine_triggers::on_channel_message(state, channel, &msg, false);
-    dispatch_claimed(state, &ticket_id, channel, binding, msg).await
+    dispatch_claimed(state, &ticket_id, channel, binding, msg, false).await
 }
 
 /// Close a just-intaked ticket the gate dropped (self-echo /
@@ -954,6 +959,7 @@ pub(crate) async fn dispatch_claimed(
     channel: &str,
     binding: &AutoReplyBinding,
     msg: InboundMessage,
+    redrive: bool,
 ) -> Outcome {
     // Resolve the session exactly as dispatch_turn will (legacy
     // key when the conversation already has history there, else
@@ -989,7 +995,7 @@ pub(crate) async fn dispatch_claimed(
     }
     let reply = match tokio::time::timeout(
         Duration::from_secs(TURN_TIMEOUT_SECS),
-        dispatch_turn(state, &bot, channel, &msg),
+        dispatch_turn(state, &bot, channel, &msg, redrive),
     )
     .await
     {
@@ -1144,6 +1150,7 @@ async fn dispatch_turn(
     bot: &Bot,
     channel: &str,
     msg: &InboundMessage,
+    redrive: bool,
 ) -> Result<String, String> {
     // Dual-read probe (§10.4 / Amendment A): the conversation
     // "exists" under its legacy key when that session has any
@@ -1187,9 +1194,21 @@ async fn dispatch_turn(
         provider_id: pid.clone(),
         model: bot.model.clone(),
     });
+    // F8: a re-driven turn is at-least-once — the user message
+    // was already appended by the interrupted attempt (and is
+    // appended again below; the history block therefore shows it
+    // twice) and its tool side effects may already have happened.
+    // The recovery note tells the model exactly that. First
+    // attempts get an empty note: their prompt is byte-identical
+    // to before.
+    let recovery_note = if redrive {
+        format!("{}\n\n", super::tickets::RECOVERY_NOTE)
+    } else {
+        String::new()
+    };
     let req = TurnRequest {
         prompt: format!(
-            "{plan_block}{history_block}{from_name} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}",
+            "{plan_block}{history_block}{recovery_note}{from_name} says:\n\n{}\n\nReply as yourself, naturally and in character.\n\n{PERSONALITY_RULE}\n\n{lang_rule}",
             msg.text
         ),
         strategy: "auto".to_string(),

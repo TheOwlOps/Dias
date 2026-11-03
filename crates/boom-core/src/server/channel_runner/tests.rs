@@ -149,6 +149,25 @@ fn dedupe_second_sighting_is_skipped() {
 }
 
 #[test]
+fn empty_message_id_is_never_a_gate_duplicate() {
+    // F7: the seen-set claim for "" would drop every id-less
+    // message after the first. Id-less messages always proceed
+    // through the gate (self-echo / pause checks still apply).
+    let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
+    let b = binding(None);
+    let m = msg("", "chat", Some("@an_dev"), "hi");
+    assert!(matches!(
+        gate(storage.as_ref(), "telegram", &b, &m, 1_000),
+        Gate::Proceed
+    ));
+    let m2 = msg("", "chat", Some("@an_dev"), "another id-less message");
+    assert!(matches!(
+        gate(storage.as_ref(), "telegram", &b, &m2, 1_001),
+        Gate::Proceed
+    ));
+}
+
+#[test]
 fn seen_list_is_capped_at_max() {
     let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
     for i in 0..(MAX_SEEN_IDS + 10) {
@@ -571,7 +590,7 @@ async fn channel_turn_reply_is_cleaned_before_persist_and_return() {
 
     // The returned text is exactly what `handle_message` sends back
     // out over the channel — it must already be clean here.
-    let reply = dispatch_turn(&state, &bot, "telegram", &incoming)
+    let reply = dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_cleaned(&reply);
@@ -600,7 +619,7 @@ async fn channel_turn_dump_only_reply_becomes_placeholder() {
 
     // A reply that is nothing but a dump degrades to the same
     // one-line placeholder the UI DM/group paths produce.
-    let reply = dispatch_turn(&state, &bot, "telegram", &incoming)
+    let reply = dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_eq!(reply, "Đã xử lý xong phần việc này.");
@@ -904,6 +923,41 @@ async fn discord_auto_reply_end_to_end_cursor_and_restart() {
 // BBP dual-read session keys (§10.4 / Amendment A) + dual-stack send
 // ---------------------------------------------------------------------------
 
+#[tokio::test]
+async fn redrive_turn_carries_recovery_note_first_attempt_does_not() {
+    // F8: a re-driven turn's prompt warns the model that an
+    // earlier attempt may already have acted; a first attempt's
+    // prompt is byte-identical to the pre-F8 shape (no note).
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileChannelRegistry::with_base_dir(dir.path().to_path_buf());
+    let storage = Arc::new(MemoryStorage::new());
+    let bot = storage.create_bot(new_bot("Chan")).expect("create bot");
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(FixedHarness {
+        reply: "pong".to_string(),
+        prompts: prompts.clone(),
+    });
+    let state = make_state(Arc::new(registry), storage, harness);
+    let incoming = msg("31", "777", Some("@an_dev"), "do the thing");
+    dispatch_turn(&state, &bot, "telegram", &incoming, false)
+        .await
+        .expect("first turn runs");
+    dispatch_turn(&state, &bot, "telegram", &incoming, true)
+        .await
+        .expect("redrive turn runs");
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        !prompts[0].contains("Re-drive note"),
+        "first attempt must not carry the note"
+    );
+    assert!(
+        prompts[1].contains("Re-drive note")
+            && prompts[1].contains("check before repeating"),
+        "re-drive must carry the recovery note"
+    );
+}
+
 #[test]
 fn pick_session_id_exact_strings_both_branches() {
     // Legacy branch: the pre-BBP key, byte-for-byte.
@@ -936,7 +990,7 @@ async fn legacy_session_history_keeps_resolving_to_legacy_key() {
     let state = make_state(Arc::new(registry), storage, harness);
     let incoming = msg("21", "4242", Some("@an_dev"), "follow up");
 
-    let reply = dispatch_turn(&state, &bot, "telegram", &incoming)
+    let reply = dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_eq!(reply, "pong from bot");
@@ -965,7 +1019,7 @@ async fn fresh_conversation_resolves_to_new_routing_key() {
     let state = make_state(Arc::new(registry), storage, harness);
     let incoming = msg("21", "999", Some("@an_dev"), "first ever");
 
-    dispatch_turn(&state, &bot, "telegram", &incoming)
+    dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_eq!(

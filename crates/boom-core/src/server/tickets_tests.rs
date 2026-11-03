@@ -69,6 +69,45 @@ fn webhook_delivery_key_prefers_headers_then_body_hash() {
 }
 
 #[test]
+fn empty_message_id_gets_unique_per_arrival_ticket() {
+    // F7: id-less messages cannot be deduped honestly — each
+    // arrival is its own ticket (the old keying collapsed ALL of
+    // them into the single ticket `chan|<channel>|`).
+    let store = TicketStore::in_memory();
+    let a = store.intake_at(chan_new("", "chat"), 1_000);
+    let b = store.intake_at(chan_new("", "chat"), 1_001);
+    assert!(a.created && b.created, "both id-less arrivals are work");
+    assert_ne!(a.ticket.id, b.ticket.id, "no shared collapse key");
+    assert_eq!(store.len(), 2);
+    // Non-empty ids still dedupe deterministically.
+    let c = store.intake_at(chan_new("42", "chat"), 1_002);
+    let d = store.intake_at(chan_new("42", "chat"), 1_003);
+    assert!(c.created && !d.created);
+    assert_eq!(store.len(), 3);
+}
+
+#[test]
+fn redrive_detection_by_attempts_and_recovery_history() {
+    // F8: first attempts are not re-drives; a second claim or a
+    // recovery note in history makes it one.
+    let store = TicketStore::in_memory();
+    let t = store.intake_at(chan_new("rd-1", "chat"), 1_000).ticket;
+    assert!(!is_redrive(&t));
+    store.claim_one(&t.id, 1_001);
+    let claimed = store.get(&t.id).unwrap();
+    assert!(!is_redrive(&claimed), "first claim is the first attempt");
+    let _ = store.update_at(&t.id, 1_002, |tk| {
+        tk.history.push(AttemptRecord {
+            at: 1_002,
+            note: "host restarted".to_string(),
+            error: None,
+        });
+    });
+    assert!(is_redrive(&store.get(&t.id).unwrap()));
+    assert!(RECOVERY_NOTE.contains("check before repeating"));
+}
+
+#[test]
 fn intake_is_idempotent_create_if_absent() {
     let store = TicketStore::in_memory();
     let a = store.intake_at(chan_new("1", "chat"), 1_000);

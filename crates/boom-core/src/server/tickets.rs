@@ -95,6 +95,25 @@ pub fn channel_ticket_id(channel: &str, msg_id: &str) -> String {
     ticket_id(&format!("chan|{channel}|{msg_id}"))
 }
 
+/// The recovery note prepended to a RE-DRIVEN turn (F8): a
+/// re-drive is at-least-once for the turn — the request was
+/// already recorded (and may already appear in the session
+/// history) and tool side effects of the interrupted attempt may
+/// already have happened. The model is told to check before
+/// repeating external actions. Live (first) turns never see it.
+pub const RECOVERY_NOTE: &str = "[Re-drive note: an earlier attempt at this work was interrupted (crash/restart) after the request was recorded. The request may already appear in the history, and external actions from that attempt may already have happened — check before repeating them.]";
+
+/// Whether this ticket's execution is a re-drive of an earlier
+/// attempt (a second-or-later claim, or a boot/zombie recovery in
+/// its history) rather than the first attempt.
+pub fn is_redrive(ticket: &Ticket) -> bool {
+    ticket.attempts >= 2
+        || ticket
+            .history
+            .iter()
+            .any(|h| h.note.contains("zombie_recovered") || h.note.contains("host restarted"))
+}
+
 /// Deterministic id for a scheduled routine fire: one ticket per
 /// (job, claimed slot).
 pub fn schedule_ticket_id(job_id: &str, slot_unix: i64) -> String {
@@ -303,7 +322,19 @@ pub struct NewTicket {
 impl NewTicket {
     pub fn channel(bot_id: &str, channel: &str, msg: &InboundMessage) -> Self {
         Self {
-            id: channel_ticket_id(channel, &msg.id),
+            // F7: an EMPTY platform message id cannot be deduped
+            // honestly — keying on it would collapse every id-less
+            // message on the channel into ONE ticket (real work
+            // loss). Id-less arrivals get a unique per-arrival key
+            // instead: no cross-message dedupe for them, ever.
+            id: if msg.id.trim().is_empty() {
+                ticket_id(&format!(
+                    "chan|{channel}|noid:{}",
+                    uuid::Uuid::new_v4().simple()
+                ))
+            } else {
+                channel_ticket_id(channel, &msg.id)
+            },
             kind: TicketKind::ChannelMessage,
             bot_id: bot_id.to_string(),
             // Tentative until claim resolves the real session
@@ -1179,8 +1210,15 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
                 TicketState::Running,
                 "pump_redrive",
             );
-            super::channel_runner::dispatch_claimed(state, &ticket.id, &channel, &binding, msg)
-                .await;
+            super::channel_runner::dispatch_claimed(
+                state,
+                &ticket.id,
+                &channel,
+                &binding,
+                msg,
+                is_redrive(&ticket),
+            )
+            .await;
         }
         TicketKind::RoutineSchedule
         | TicketKind::RoutineChannel

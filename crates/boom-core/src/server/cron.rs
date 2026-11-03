@@ -182,6 +182,14 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
         }
     };
     let session_id = format!("cron_{}", job.id);
+    // F8: a re-driven fire (pump retry of an interrupted attempt)
+    // carries the recovery note — the earlier attempt may already
+    // have performed external actions. First fires are untouched.
+    let prompt = if super::tickets::is_redrive(ticket) {
+        format!("{}\n\n{prompt}", super::tickets::RECOVERY_NOTE)
+    } else {
+        prompt
+    };
     match run_bot_message_turn(state, &bot, &prompt, "scheduler", &session_id, None, Vec::new()).await {
         Ok(reply) => {
             state.api_log(format!(
