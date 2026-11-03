@@ -1695,6 +1695,10 @@ pub struct AppState {
     /// MCP server manager (`$BOOM_HOME/mcp.json`). Also reachable via the
     /// tool registry; stored here for the `/api/mcp/*` management routes.
     pub mcp: Arc<boom_mcp::McpManager>,
+    /// Durable ticket store (IDEA 1): every accepted channel /
+    /// routine work item, persisted at `$BOOM_HOME/tickets.json`.
+    /// See `server::tickets`.
+    pub tickets: Arc<super::tickets::TicketStore>,
 }
 
 impl AppState {

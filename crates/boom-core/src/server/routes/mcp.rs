@@ -743,6 +743,7 @@ mod tests {
             api_port: 18080,
             instance_id: "test-instance-id".to_string(),
             mcp: boom_mcp::McpManager::with_config_path(dir.join("mcp.json")),
+            tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
         }
     }
 

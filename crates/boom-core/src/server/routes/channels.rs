@@ -1798,6 +1798,7 @@ mod risk_ack_route_tests {
             api_port: 18080,
             instance_id: "test-instance".to_string(),
             mcp: boom_mcp::McpManager::new(),
+            tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
         }
     }
 
@@ -1948,6 +1949,7 @@ mod bridge_personal_row_tests {
             api_port: 18080,
             instance_id: "test-instance".to_string(),
             mcp: boom_mcp::McpManager::new(),
+            tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
         }
     }
 
@@ -2171,6 +2173,7 @@ mod feishu_webhook_route_tests {
             api_port: 18080,
             instance_id: "test-instance".to_string(),
             mcp: boom_mcp::McpManager::new(),
+            tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
         }
     }
 

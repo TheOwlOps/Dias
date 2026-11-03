@@ -1775,6 +1775,7 @@ impl AppState {
             api_port: super::resolve_port(),
             instance_id: uuid::Uuid::new_v4().simple().to_string(),
             mcp: mcp.clone(),
+            tickets: Arc::new(crate::server::tickets::TicketStore::production()),
         }
     }
 }

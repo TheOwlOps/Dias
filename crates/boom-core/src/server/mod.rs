@@ -42,6 +42,7 @@ pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
 pub mod routine_triggers;
+pub mod tickets;
 pub mod routes;
 pub mod state;
 pub mod usage;

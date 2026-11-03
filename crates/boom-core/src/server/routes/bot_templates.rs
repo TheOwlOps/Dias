@@ -1178,6 +1178,7 @@ mod publish_use_tests {
             api_port: 18081,
             instance_id: "test-instance".to_string(),
             mcp: boom_mcp::McpManager::new(),
+            tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
         }
     }
 

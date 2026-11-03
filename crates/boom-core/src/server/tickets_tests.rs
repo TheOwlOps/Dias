@@ -1,0 +1,365 @@
+//! Ticket store tests: id determinism, intake idempotency,
+//! state machine + retry exhaustion, boot recovery, delivery
+//! transitions, persistence round-trip.
+
+use super::*;
+use crate::server::state::InboundMessage;
+
+fn msg(id: &str, chat_id: &str) -> InboundMessage {
+    InboundMessage {
+        id: id.to_string(),
+        chat_id: chat_id.to_string(),
+        sender: Some("@an".to_string()),
+        text: "hello".to_string(),
+        ts: None,
+        language_code: None,
+        image_file_id: None,
+        images: Vec::new(),
+    }
+}
+
+fn chan_new(id: &str, chat_id: &str) -> NewTicket {
+    NewTicket::channel("bot1", "telegram", &msg(id, chat_id))
+}
+
+#[test]
+fn ids_are_deterministic_and_kind_separated() {
+    assert_eq!(
+        channel_ticket_id("telegram", "42"),
+        channel_ticket_id("telegram", "42")
+    );
+    assert!(channel_ticket_id("telegram", "42").starts_with("tkt_"));
+    assert_eq!(channel_ticket_id("telegram", "42").len(), 4 + 16);
+    assert_ne!(
+        channel_ticket_id("telegram", "42"),
+        channel_ticket_id("discord", "42")
+    );
+    assert_ne!(
+        schedule_ticket_id("job1", 100),
+        schedule_ticket_id("job1", 200)
+    );
+    assert_ne!(
+        routine_channel_ticket_id("j", "telegram", "9"),
+        routine_webhook_ticket_id("j", "9")
+    );
+    // Same event → same id across constructors.
+    assert_eq!(chan_new("7", "c").id, channel_ticket_id("telegram", "7"));
+}
+
+#[test]
+fn webhook_delivery_key_prefers_headers_then_body_hash() {
+    let body = b"{\"a\":1}";
+    let key = webhook_delivery_key(
+        vec![("x-request-id", Some("req-1")), ("svix-id", Some("svix-9"))].into_iter(),
+        body,
+    );
+    assert_eq!(key, "svix-9", "svix-id outranks x-request-id");
+    let key = webhook_delivery_key(
+        vec![("x-github-delivery", Some("gh-1")), ("svix-id", Some("svix-9"))].into_iter(),
+        body,
+    );
+    assert_eq!(key, "gh-1");
+    let key = webhook_delivery_key(vec![("x-other", Some("x"))].into_iter(), body);
+    assert_eq!(key.len(), 64, "fallback is sha256 hex of the body");
+    assert_eq!(
+        key,
+        webhook_delivery_key(vec![].into_iter(), body),
+        "body hash is deterministic"
+    );
+}
+
+#[test]
+fn intake_is_idempotent_create_if_absent() {
+    let store = TicketStore::in_memory();
+    let a = store.intake_at(chan_new("1", "chat"), 1_000);
+    assert!(a.created);
+    let b = store.intake_at(chan_new("1", "chat"), 1_001);
+    assert!(!b.created, "same event twice must not create a second ticket");
+    assert_eq!(a.ticket.id, b.ticket.id);
+    assert_eq!(store.len(), 1);
+    // Different chat, same message id → same ticket id space is
+    // (channel, msg.id), so this is still the same ticket.
+    let c = store.intake_at(chan_new("2", "chat"), 1_002);
+    assert!(c.created);
+    assert_eq!(store.len(), 2);
+}
+
+#[test]
+fn state_machine_guards_and_retry_exhaustion() {
+    let store = TicketStore::in_memory();
+    let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;
+    // Guard: pending cannot jump straight to running.
+    assert!(store
+        .transition_at(
+            &t.id,
+            &[TicketState::Claimed],
+            TicketState::Running,
+            "x",
+            1_001
+        )
+        .is_none());
+    let claimed = store.claim_one(&t.id, 1_001).expect("claim pending");
+    assert_eq!(claimed.state, TicketState::Claimed);
+    assert_eq!(claimed.attempts, 1);
+    // Second claim loses (already claimed).
+    assert!(store.claim_one(&t.id, 1_002).is_none());
+    assert!(store
+        .transition_at(
+            &t.id,
+            &[TicketState::Claimed],
+            TicketState::Running,
+            "run",
+            1_002
+        )
+        .is_some());
+    // Fail attempts 1..3 → failed with ×3 backoff; 4th → needs_human.
+    let mut now = 2_000;
+    for (attempt, backoff) in [(1, 15), (2, 45), (3, 135)] {
+        // simulate claim of the failed ticket once due
+        if attempt > 1 {
+            let due = store.claim_due(now, 4);
+            assert_eq!(due.len(), 1);
+            let _ = store.transition_at(
+                &t.id,
+                &[TicketState::Claimed],
+                TicketState::Running,
+                "run",
+                now,
+            );
+        }
+        let failed = store
+            .fail_attempt_at(&t.id, "boom", "turn_failed_exhausted", now)
+            .unwrap();
+        assert_eq!(failed.state, TicketState::Failed, "attempt {attempt}");
+        assert_eq!(failed.next_attempt_at, Some(now + backoff));
+        now = failed.next_attempt_at.unwrap();
+    }
+    let due = store.claim_due(now, 4);
+    assert_eq!(due.len(), 1, "4th attempt claims");
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        now,
+    );
+    let exhausted = store
+        .fail_attempt_at(&t.id, "boom", "turn_failed_exhausted", now)
+        .unwrap();
+    assert_eq!(exhausted.state, TicketState::NeedsHuman);
+    assert_eq!(
+        exhausted.blocked_reason.as_deref(),
+        Some("turn_failed_exhausted")
+    );
+    assert_eq!(exhausted.attempts, MAX_ATTEMPTS);
+    // Terminal for the pump: nothing due.
+    assert!(store.claim_due(now + 10_000, 4).is_empty());
+}
+
+#[test]
+fn boot_recovery_running_ticket_and_delivery_cases() {
+    let store = TicketStore::in_memory();
+    // (a) plain running ticket → pending, note host restarted.
+    let a = store.intake_at(chan_new("a", "chat"), 1_000).ticket;
+    store.claim_one(&a.id, 1_001);
+    let _ = store.transition_at(
+        &a.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        1_002,
+    );
+    // (b) running with delivery attempted → needs_human, unknown.
+    let b = store.intake_at(chan_new("b", "chat"), 1_000).ticket;
+    store.claim_one(&b.id, 1_001);
+    let _ = store.transition_at(
+        &b.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        1_002,
+    );
+    let _ = store.update_at(&b.id, 1_003, |t| {
+        t.delivery.status = DeliveryStatus::Attempted;
+        t.delivery.reply_text = Some("the reply".to_string());
+    });
+    // (c) running with delivery pending+reply → failed (send-retry).
+    let c = store.intake_at(chan_new("c", "chat"), 1_000).ticket;
+    store.claim_one(&c.id, 1_001);
+    let _ = store.transition_at(
+        &c.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        1_002,
+    );
+    let _ = store.update_at(&c.id, 1_003, |t| {
+        t.delivery.status = DeliveryStatus::Pending;
+        t.delivery.reply_text = Some("unsent reply".to_string());
+    });
+    // (d) done ticket is untouched by recovery.
+    let d = store.intake_at(chan_new("d", "chat"), 1_000).ticket;
+    let _ = store.update_at(&d.id, 1_001, |t| {
+        t.state = TicketState::Done;
+    });
+
+    let changed = store.recover_on_boot(5_000);
+    assert_eq!(changed.len(), 3);
+    let a2 = store.get(&a.id).unwrap();
+    assert_eq!(a2.state, TicketState::Pending);
+    assert!(a2.history.iter().any(|h| h.note.contains("host restarted")));
+    let b2 = store.get(&b.id).unwrap();
+    assert_eq!(b2.state, TicketState::NeedsHuman);
+    assert_eq!(b2.delivery.status, DeliveryStatus::Unknown);
+    assert_eq!(b2.blocked_reason.as_deref(), Some("delivery_unconfirmed"));
+    assert_eq!(b2.delivery.reply_text.as_deref(), Some("the reply"));
+    let c2 = store.get(&c.id).unwrap();
+    assert_eq!(c2.state, TicketState::Failed);
+    assert_eq!(c2.next_attempt_at, Some(5_000), "send-retry is due now");
+}
+
+#[test]
+fn delivery_transitions_and_requeue_discard() {
+    let store = TicketStore::in_memory();
+    let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;
+    // pending → attempted → confirmed is a field-level flow.
+    let _ = store.update_at(&t.id, 1_001, |tk| {
+        tk.delivery.status = DeliveryStatus::Pending;
+        tk.delivery.reply_text = Some(cap_reply("hello"));
+    });
+    let _ = store.update_at(&t.id, 1_002, |tk| {
+        tk.delivery.status = DeliveryStatus::Attempted;
+        tk.delivery.attempts += 1;
+    });
+    let _ = store.update_at(&t.id, 1_003, |tk| {
+        tk.delivery.status = DeliveryStatus::Confirmed;
+        tk.state = TicketState::Done;
+    });
+    assert_eq!(store.get(&t.id).unwrap().delivery.status, DeliveryStatus::Confirmed);
+    // Discard on done is a no-op; requeue on done is refused.
+    assert!(store.discard(&t.id).is_none());
+    assert!(store.requeue_at(&t.id, 1_004).is_none());
+
+    // needs_human → requeue resets attempts and delivery risk.
+    let u = store.intake_at(chan_new("2", "chat"), 1_000).ticket;
+    let _ = store.update_at(&u.id, 1_001, |tk| {
+        tk.state = TicketState::NeedsHuman;
+        tk.attempts = 4;
+        tk.blocked_reason = Some("delivery_failed".to_string());
+        tk.delivery.status = DeliveryStatus::Unknown;
+        tk.delivery.reply_text = Some("reply".to_string());
+        tk.delivery.attempts = 3;
+    });
+    let rq = store.requeue_at(&u.id, 2_000).unwrap();
+    assert_eq!(rq.state, TicketState::Pending);
+    assert_eq!(rq.attempts, 0);
+    assert_eq!(rq.delivery.status, DeliveryStatus::Pending);
+    // …and discard from pending works with the pinned note.
+    let dc = store.discard(&u.id).unwrap();
+    assert_eq!(dc.state, TicketState::Done);
+    assert_eq!(dc.outcome_note.as_deref(), Some("discarded_by_human"));
+}
+
+#[test]
+fn claim_due_respects_per_chat_channel_limit() {
+    let store = TicketStore::in_memory();
+    let a = store.intake_at(chan_new("1", "same-chat"), 1_000).ticket;
+    let b = store.intake_at(chan_new("2", "same-chat"), 1_001).ticket;
+    let c = store.intake_at(chan_new("3", "other-chat"), 1_002).ticket;
+    let due = store.claim_due(2_000, 4);
+    let ids: Vec<&str> = due.iter().map(|t| t.id.as_str()).collect();
+    assert!(ids.contains(&a.id.as_str()));
+    assert!(ids.contains(&c.id.as_str()));
+    assert!(
+        !ids.contains(&b.id.as_str()),
+        "second ticket for the same (channel, chat) must wait"
+    );
+    // Once the first finishes, the second becomes claimable.
+    let _ = store.update_at(&a.id, 2_001, |t| {
+        t.state = TicketState::Done;
+    });
+    let due2 = store.claim_due(2_002, 4);
+    assert_eq!(due2.len(), 1);
+    assert_eq!(due2[0].id, b.id);
+}
+
+#[test]
+fn by_session_and_list_filters() {
+    let store = TicketStore::in_memory();
+    let a = NewTicket::routine_schedule("bot1", "job9", 555, "do it".to_string());
+    let t = store.intake_at(a, 1_000).ticket;
+    assert_eq!(t.session_id, "cron_job9");
+    assert_eq!(store.by_session("cron_job9").unwrap().id, t.id);
+    assert!(store.by_session("nope").is_none());
+    assert_eq!(
+        store
+            .list(&TicketFilter {
+                kind: Some(TicketKind::RoutineSchedule),
+                ..Default::default()
+            })
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .list(&TicketFilter {
+                bot_id: Some("other".to_string()),
+                ..Default::default()
+            })
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn persistence_round_trip_and_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tickets.json");
+    let store = TicketStore::at_path(path.clone());
+    let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;
+    let _ = store.update_at(&t.id, 1_001, |tk| {
+        tk.state = TicketState::Done;
+        tk.outcome_note = Some("ok".to_string());
+    });
+    // Reopen: state survives.
+    let store2 = TicketStore::at_path(path);
+    let got = store2.get(&t.id).unwrap();
+    assert_eq!(got.state, TicketState::Done);
+    // Prune: a done ticket older than 14 days is dropped on boot
+    // recovery; a needs_human one of the same age is kept.
+    let old = store2.intake_at(chan_new("2", "chat"), 100).ticket;
+    let _ = store2.update_at(&old.id, 100, |tk| {
+        tk.state = TicketState::NeedsHuman;
+    });
+    let now = 100 + DONE_RETENTION_SECS + 10;
+    let _ = store2.recover_on_boot(now);
+    assert!(store2.get(&t.id).is_none(), "stale done pruned");
+    assert!(store2.get(&old.id).is_some(), "needs_human never pruned");
+}
+
+#[test]
+fn blocked_transition_api_is_supported() {
+    let store = TicketStore::in_memory();
+    let t = store.intake_at(chan_new("1", "chat"), 1_000).ticket;
+    store.claim_one(&t.id, 1_001);
+    let _ = store.transition_at(
+        &t.id,
+        &[TicketState::Claimed],
+        TicketState::Running,
+        "run",
+        1_002,
+    );
+    let blocked = store
+        .transition_at(
+            &t.id,
+            &[TicketState::Running],
+            TicketState::Blocked,
+            "parked_on_human",
+            1_003,
+        )
+        .expect("running → blocked must be supported");
+    assert_eq!(blocked.state, TicketState::Blocked);
+    // Blocked tickets are duplicates for intake and never due.
+    assert!(blocked.state.is_active());
+    assert!(store.claim_due(9_999, 4).is_empty());
+}

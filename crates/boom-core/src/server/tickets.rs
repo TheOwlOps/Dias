@@ -1,0 +1,803 @@
+//! Unified durable ticket store + effect queue (IDEA 1 core).
+//!
+//! One persisted work item for every unit of accepted work that
+//! arrives from a channel or a routine: created (intaked) BEFORE
+//! dispatch, so a crash mid-turn no longer loses the work — the
+//! hole the old seen-set-first gate had (it prevented double
+//! replies by sacrificing the work itself). Design:
+//! `boom-ts-bridges/tickets/DESIGN.md`.
+//!
+//! Persistence follows crons.json / council: a Mutex-guarded
+//! read-modify-write per operation, pretty JSON at
+//! `$BOOM_HOME/tickets.json`, atomic tmp+rename writes.
+//!
+//! The store API here is the stable surface the follow-up
+//! trace/API workstream builds on: [`TicketStore::intake`],
+//! [`TicketStore::get`], [`TicketStore::list`],
+//! [`TicketStore::by_session`], [`TicketStore::transition`],
+//! [`TicketStore::claim_due`], [`TicketStore::recover_on_boot`],
+//! [`TicketStore::requeue`], [`TicketStore::discard`].
+
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::Mutex,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::state::{now_epoch, InboundMessage};
+
+/// Total turn attempts per ticket (1 initial + 3 retries).
+pub const MAX_ATTEMPTS: u32 = 4;
+/// Send attempts for one persisted reply before delivery is
+/// declared `unknown` and the ticket needs a human.
+pub const MAX_SEND_ATTEMPTS: u32 = 3;
+/// Stored reply text cap (chars).
+pub const REPLY_TEXT_CAP: usize = 8_000;
+/// Attempt-history entries kept per ticket (newest last).
+pub const HISTORY_CAP: usize = 16;
+/// Terminal (`done`) tickets older than this are pruned on boot.
+/// `needs_human` tickets are never auto-pruned.
+pub const DONE_RETENTION_SECS: i64 = 14 * 86_400;
+
+/// Turn-retry backoff after the n-th failed attempt (1-based):
+/// 15 s, 45 s, 135 s — ×3, capped at 300 s.
+pub fn turn_backoff_secs(failed_attempts: u32) -> i64 {
+    match failed_attempts {
+        0 | 1 => 15,
+        2 => 45,
+        3 => 135,
+        _ => 300,
+    }
+}
+
+/// Send-retry backoff after the n-th failed send (1-based):
+/// 5 s, 10 s, 20 s — ×2, capped at 60 s.
+pub fn send_backoff_secs(failed_sends: u32) -> i64 {
+    match failed_sends {
+        0 | 1 => 5,
+        2 => 10,
+        3 => 20,
+        _ => 60,
+    }
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((b & 0xf) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn ticket_id(preimage: &str) -> String {
+    format!("tkt_{}", &sha256_hex(preimage.as_bytes())[..16])
+}
+
+/// Deterministic id for a channel-message ticket (same key space
+/// the seen-set uses today: channel + platform message id).
+pub fn channel_ticket_id(channel: &str, msg_id: &str) -> String {
+    ticket_id(&format!("chan|{channel}|{msg_id}"))
+}
+
+/// Deterministic id for a scheduled routine fire: one ticket per
+/// (job, claimed slot).
+pub fn schedule_ticket_id(job_id: &str, slot_unix: i64) -> String {
+    ticket_id(&format!("sched|{job_id}|{slot_unix}"))
+}
+
+/// Deterministic id for a channel-triggered routine fire.
+pub fn routine_channel_ticket_id(job_id: &str, channel: &str, trigger_msg_id: &str) -> String {
+    ticket_id(&format!("rchan|{job_id}|{channel}|{trigger_msg_id}"))
+}
+
+/// The webhook delivery key: first present of the well-known
+/// idempotency headers, else the sha256 hex of the raw body.
+pub fn webhook_delivery_key<'a>(
+    headers: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+    raw_body: &[u8],
+) -> String {
+    const KEYS: [&str; 4] = [
+        "x-github-delivery",
+        "x-idempotency-key",
+        "svix-id",
+        "x-request-id",
+    ];
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    for (name, value) in headers {
+        if let Some(v) = value {
+            if !v.trim().is_empty() {
+                found.push((name, v.trim()));
+            }
+        }
+    }
+    for key in KEYS {
+        if let Some((_, v)) = found.iter().find(|(n, _)| n.eq_ignore_ascii_case(key)) {
+            return v.to_string();
+        }
+    }
+    sha256_hex(raw_body)
+}
+
+/// Deterministic id for a webhook-triggered routine fire.
+pub fn routine_webhook_ticket_id(job_id: &str, delivery_key: &str) -> String {
+    ticket_id(&format!("rhook|{job_id}|{delivery_key}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketKind {
+    ChannelMessage,
+    RoutineSchedule,
+    RoutineChannel,
+    RoutineWebhook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketState {
+    Pending,
+    Claimed,
+    Running,
+    Blocked,
+    Done,
+    Failed,
+    NeedsHuman,
+}
+
+impl TicketState {
+    /// States in which another dispatch of the same event is a
+    /// duplicate (intake of an existing ticket in one of these —
+    /// or in `Done` — never starts new work).
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            TicketState::Claimed
+                | TicketState::Running
+                | TicketState::Blocked
+                | TicketState::Failed
+                | TicketState::NeedsHuman
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    #[default]
+    None,
+    Pending,
+    Attempted,
+    Confirmed,
+    Unknown,
+}
+
+/// The delivery effect of one ticket: the reply is persisted here
+/// BEFORE any send, so the send (not the turn) is what retries.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Delivery {
+    pub status: DeliveryStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_text: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// One bounded attempt-history record.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttemptRecord {
+    pub at: i64,
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One durable work item. See DESIGN.md §2 for the field contract.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Ticket {
+    pub id: String,
+    pub kind: TicketKind,
+    pub state: TicketState,
+    pub bot_id: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_source: Option<String>,
+    /// Full inbound payload for channel kinds (everything needed
+    /// to re-drive: text, sender, ts, language, images).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<InboundMessage>,
+    /// Final composed prompt for routine kinds (what `fire_with`
+    /// received — re-driven verbatim by the pump).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub delivery: Delivery,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// How a `done` ticket ended (`dropped_self_echo`,
+    /// `dropped_paused`, `dropped_empty`, `discarded_by_human`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_note: Option<String>,
+    /// Why a ticket is `blocked` / `needs_human`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub history: Vec<AttemptRecord>,
+}
+
+impl Ticket {
+    fn note(&mut self, at: i64, note: &str, error: Option<String>) {
+        self.updated_at = at;
+        self.history.push(AttemptRecord {
+            at,
+            note: note.to_string(),
+            error,
+        });
+        if self.history.len() > HISTORY_CAP {
+            let excess = self.history.len() - HISTORY_CAP;
+            self.history.drain(..excess);
+        }
+    }
+
+    fn is_terminal_done(&self) -> bool {
+        self.state == TicketState::Done
+    }
+}
+
+/// What a caller wants intaked. Built via the `channel` /
+/// `routine` constructors so ids are always derived the pinned way.
+#[derive(Clone, Debug)]
+pub struct NewTicket {
+    pub id: String,
+    pub kind: TicketKind,
+    pub bot_id: String,
+    pub session_id: String,
+    pub channel: Option<String>,
+    pub chat_id: Option<String>,
+    pub sender: Option<String>,
+    pub job_id: Option<String>,
+    pub trigger_source: Option<String>,
+    pub msg: Option<InboundMessage>,
+    pub prompt: Option<String>,
+}
+
+impl NewTicket {
+    pub fn channel(bot_id: &str, channel: &str, msg: &InboundMessage) -> Self {
+        Self {
+            id: channel_ticket_id(channel, &msg.id),
+            kind: TicketKind::ChannelMessage,
+            bot_id: bot_id.to_string(),
+            // Tentative until claim resolves the real session
+            // (legacy vs BBP routing string); updated at claim.
+            session_id: format!("chan_{channel}_{}", msg.chat_id),
+            channel: Some(channel.to_string()),
+            chat_id: Some(msg.chat_id.clone()),
+            sender: msg.sender.clone(),
+            job_id: None,
+            trigger_source: None,
+            msg: Some(msg.clone()),
+            prompt: None,
+        }
+    }
+
+    pub fn routine_schedule(bot_id: &str, job_id: &str, slot_unix: i64, prompt: String) -> Self {
+        Self {
+            id: schedule_ticket_id(job_id, slot_unix),
+            kind: TicketKind::RoutineSchedule,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: None,
+            chat_id: None,
+            sender: None,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some("schedule".to_string()),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+
+    pub fn routine_channel(
+        bot_id: &str,
+        job_id: &str,
+        channel: &str,
+        trigger_msg_id: &str,
+        trigger_source: String,
+        prompt: String,
+    ) -> Self {
+        Self {
+            id: routine_channel_ticket_id(job_id, channel, trigger_msg_id),
+            kind: TicketKind::RoutineChannel,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: Some(channel.to_string()),
+            chat_id: None,
+            sender: None,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some(trigger_source),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+
+    pub fn routine_webhook(
+        bot_id: &str,
+        job_id: &str,
+        delivery_key: &str,
+        prompt: String,
+    ) -> Self {
+        Self {
+            id: routine_webhook_ticket_id(job_id, delivery_key),
+            kind: TicketKind::RoutineWebhook,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: None,
+            chat_id: None,
+            sender: None,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some("webhook".to_string()),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+}
+
+/// Result of an atomic create-if-absent intake.
+#[derive(Clone, Debug)]
+pub struct Intake {
+    pub ticket: Ticket,
+    /// True when this call created the ticket; false when an
+    /// identical event was already intaked (accept-once).
+    pub created: bool,
+}
+
+/// Filter for [`TicketStore::list`].
+#[derive(Clone, Debug, Default)]
+pub struct TicketFilter {
+    pub state: Option<TicketState>,
+    pub kind: Option<TicketKind>,
+    pub bot_id: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TicketFile {
+    #[serde(default)]
+    tickets: Vec<Ticket>,
+}
+
+/// The durable ticket store: `$BOOM_HOME/tickets.json` in
+/// production, in-memory or temp-path in tests.
+pub struct TicketStore {
+    path: Option<PathBuf>,
+    inner: Mutex<TicketFile>,
+}
+
+impl TicketStore {
+    /// Open (or create lazily on first write) the store at `path`.
+    pub fn at_path(path: PathBuf) -> Self {
+        let file = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<TicketFile>(&s).ok())
+            .unwrap_or_default();
+        Self {
+            path: Some(path),
+            inner: Mutex::new(file),
+        }
+    }
+
+    /// Production store: `$BOOM_HOME/tickets.json`.
+    pub fn production() -> Self {
+        Self::at_path(super::state::boom_home_dir().join("tickets.json"))
+    }
+
+    /// In-memory store (tests / embedders that never persist).
+    pub fn in_memory() -> Self {
+        Self {
+            path: None,
+            inner: Mutex::new(TicketFile::default()),
+        }
+    }
+
+    fn save_locked(&self, file: &TicketFile) {
+        let Some(path) = &self.path else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(body) = serde_json::to_string_pretty(file) else {
+            return;
+        };
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, body).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    /// Atomic create-if-absent: the same event intaked twice
+    /// yields ONE ticket; the second call returns the existing
+    /// ticket with `created = false`.
+    pub fn intake(&self, new: NewTicket) -> Intake {
+        let now = now_epoch();
+        self.intake_at(new, now)
+    }
+
+    pub fn intake_at(&self, new: NewTicket, now: i64) -> Intake {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = file.tickets.iter().find(|t| t.id == new.id) {
+            return Intake {
+                ticket: existing.clone(),
+                created: false,
+            };
+        }
+        let mut ticket = Ticket {
+            id: new.id,
+            kind: new.kind,
+            state: TicketState::Pending,
+            bot_id: new.bot_id,
+            session_id: new.session_id,
+            channel: new.channel,
+            chat_id: new.chat_id,
+            sender: new.sender,
+            job_id: new.job_id,
+            trigger_source: new.trigger_source,
+            msg: new.msg,
+            prompt: new.prompt,
+            delivery: Delivery::default(),
+            attempts: 0,
+            next_attempt_at: None,
+            last_error: None,
+            outcome_note: None,
+            blocked_reason: None,
+            created_at: now,
+            updated_at: now,
+            history: Vec::new(),
+        };
+        ticket.note(now, "intaked", None);
+        file.tickets.push(ticket.clone());
+        self.save_locked(&file);
+        Intake {
+            ticket,
+            created: true,
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<Ticket> {
+        let file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        file.tickets.iter().find(|t| t.id == id).cloned()
+    }
+
+    pub fn list(&self, filter: &TicketFilter) -> Vec<Ticket> {
+        let file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        file.tickets
+            .iter()
+            .filter(|t| filter.state.is_none_or(|s| t.state == s))
+            .filter(|t| filter.kind.is_none_or(|k| t.kind == k))
+            .filter(|t| {
+                filter
+                    .bot_id
+                    .as_deref()
+                    .is_none_or(|b| t.bot_id == b)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The (single) ticket that ran on `session_id`, if any —
+    /// the join key for digests / approvals in the trace
+    /// workstream. Newest match wins.
+    pub fn by_session(&self, session_id: &str) -> Option<Ticket> {
+        let file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        file.tickets
+            .iter()
+            .filter(|t| t.session_id == session_id)
+            .max_by_key(|t| t.created_at)
+            .cloned()
+    }
+
+    /// Guarded state transition: succeeds only when the ticket is
+    /// currently in one of `from`. Returns the updated ticket.
+    pub fn transition(
+        &self,
+        id: &str,
+        from: &[TicketState],
+        to: TicketState,
+        note: &str,
+    ) -> Option<Ticket> {
+        self.transition_at(id, from, to, note, now_epoch())
+    }
+
+    pub fn transition_at(
+        &self,
+        id: &str,
+        from: &[TicketState],
+        to: TicketState,
+        note: &str,
+        now: i64,
+    ) -> Option<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
+        if !from.contains(&ticket.state) {
+            return None;
+        }
+        ticket.state = to;
+        ticket.note(now, note, None);
+        let out = ticket.clone();
+        self.save_locked(&file);
+        Some(out)
+    }
+
+    /// Patch arbitrary fields under the lock (delivery updates,
+    /// error stamps, session resolution). Persists before return.
+    pub fn update(&self, id: &str, patch: impl FnOnce(&mut Ticket)) -> Option<Ticket> {
+        self.update_at(id, now_epoch(), patch)
+    }
+
+    pub fn update_at(
+        &self,
+        id: &str,
+        now: i64,
+        patch: impl FnOnce(&mut Ticket),
+    ) -> Option<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
+        patch(ticket);
+        ticket.updated_at = now;
+        let out = ticket.clone();
+        self.save_locked(&file);
+        Some(out)
+    }
+
+    /// Record a failed turn attempt: back to `failed` with the
+    /// backoff-scheduled `next_attempt_at`, or — when the attempt
+    /// budget is exhausted — to `needs_human`. Returns the ticket.
+    pub fn fail_attempt(&self, id: &str, error: &str, exhausted_reason: &str) -> Option<Ticket> {
+        self.fail_attempt_at(id, error, exhausted_reason, now_epoch())
+    }
+
+    pub fn fail_attempt_at(
+        &self,
+        id: &str,
+        error: &str,
+        exhausted_reason: &str,
+        now: i64,
+    ) -> Option<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
+        ticket.last_error = Some(error.to_string());
+        if ticket.attempts >= MAX_ATTEMPTS {
+            ticket.state = TicketState::NeedsHuman;
+            ticket.blocked_reason = Some(exhausted_reason.to_string());
+            ticket.next_attempt_at = None;
+            ticket.note(now, "retry_exhausted", Some(error.to_string()));
+        } else {
+            ticket.state = TicketState::Failed;
+            ticket.next_attempt_at = Some(now + turn_backoff_secs(ticket.attempts));
+            ticket.note(now, "attempt_failed", Some(error.to_string()));
+        }
+        let out = ticket.clone();
+        self.save_locked(&file);
+        Some(out)
+    }
+
+    /// Claim due work, oldest first: `pending` tickets, plus
+    /// `failed` tickets whose `next_attempt_at` is due. Claiming
+    /// is the guarded `→ claimed` transition + `attempts += 1`,
+    /// done under one lock so the live path and the pump can
+    /// never both win the same ticket. Channel tickets are
+    /// additionally limited to one non-terminal ticket per
+    /// `(channel, chat_id)` in flight.
+    pub fn claim_due(&self, now: i64, limit: usize) -> Vec<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // Chats that already have a ticket in flight.
+        let mut busy_chats: HashSet<(String, String)> = file
+            .tickets
+            .iter()
+            .filter(|t| {
+                t.kind == TicketKind::ChannelMessage
+                    && matches!(
+                        t.state,
+                        TicketState::Claimed | TicketState::Running | TicketState::Blocked
+                    )
+            })
+            .filter_map(|t| Some((t.channel.clone()?, t.chat_id.clone()?)))
+            .collect();
+        let mut order: Vec<usize> = (0..file.tickets.len()).collect();
+        order.sort_by_key(|&i| (file.tickets[i].created_at, file.tickets[i].id.clone()));
+        let mut claimed = Vec::new();
+        for i in order {
+            if claimed.len() >= limit {
+                break;
+            }
+            let t = &file.tickets[i];
+            let due = t.state == TicketState::Pending
+                || (t.state == TicketState::Failed
+                    && t.next_attempt_at.is_some_and(|at| at <= now));
+            if !due {
+                continue;
+            }
+            if t.kind == TicketKind::ChannelMessage {
+                if let (Some(ch), Some(chat)) = (&t.channel, &t.chat_id) {
+                    if busy_chats.contains(&(ch.clone(), chat.clone())) {
+                        continue;
+                    }
+                }
+            }
+            let t = &mut file.tickets[i];
+            t.state = TicketState::Claimed;
+            t.attempts += 1;
+            t.next_attempt_at = None;
+            t.note(now, "claimed", None);
+            if t.kind == TicketKind::ChannelMessage {
+                if let (Some(ch), Some(chat)) = (&t.channel, &t.chat_id) {
+                    busy_chats.insert((ch.clone(), chat.clone()));
+                }
+            }
+            claimed.push(t.clone());
+        }
+        if !claimed.is_empty() {
+            self.save_locked(&file);
+        }
+        claimed
+    }
+
+    /// Claim ONE specific pending ticket (the live channel path
+    /// claims the ticket it just intaked). Guarded: only a
+    /// `pending` ticket can be claimed this way.
+    pub fn claim_one(&self, id: &str, now: i64) -> Option<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
+        if ticket.state != TicketState::Pending {
+            return None;
+        }
+        ticket.state = TicketState::Claimed;
+        ticket.attempts += 1;
+        ticket.next_attempt_at = None;
+        ticket.note(now, "claimed", None);
+        let out = ticket.clone();
+        self.save_locked(&file);
+        Some(out)
+    }
+
+    /// Boot recovery: interrupted (`claimed`/`running`) tickets go
+    /// back to `pending` with a `host restarted` note — EXCEPT the
+    /// delivery cases (DESIGN.md §4): an unconfirmed `attempted`
+    /// delivery is never resent (→ `unknown` + `needs_human`), and
+    /// a persisted-but-unsent reply goes to send-retry (`failed`,
+    /// due now) instead of turn-retry. Also prunes `done` tickets
+    /// older than the retention window. Returns the tickets whose
+    /// state changed.
+    pub fn recover_on_boot(&self, now: i64) -> Vec<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = Vec::new();
+        for t in file.tickets.iter_mut() {
+            if !matches!(t.state, TicketState::Claimed | TicketState::Running) {
+                continue;
+            }
+            if t.delivery.status == DeliveryStatus::Attempted {
+                t.delivery.status = DeliveryStatus::Unknown;
+                t.state = TicketState::NeedsHuman;
+                t.blocked_reason = Some("delivery_unconfirmed".to_string());
+                t.note(now, "delivery_unconfirmed", None);
+            } else if t.delivery.status == DeliveryStatus::Pending
+                && t.delivery.reply_text.is_some()
+            {
+                t.state = TicketState::Failed;
+                t.next_attempt_at = Some(now);
+                t.note(now, "host restarted (delivery pending)", None);
+            } else {
+                t.state = TicketState::Pending;
+                t.next_attempt_at = None;
+                t.note(now, "host restarted", None);
+            }
+            changed.push(t.clone());
+        }
+        file.tickets.retain(|t| {
+            !(t.is_terminal_done() && now - t.updated_at > DONE_RETENTION_SECS)
+        });
+        self.save_locked(&file);
+        changed
+    }
+
+    /// Human requeue: `needs_human` / `failed` → `pending` with the
+    /// attempt budget reset. A delivery left `attempted`/`unknown`
+    /// with a stored reply is reset to `pending` — the human
+    /// explicitly accepts the resend risk by requeueing.
+    pub fn requeue(&self, id: &str) -> Option<Ticket> {
+        self.requeue_at(id, now_epoch())
+    }
+
+    pub fn requeue_at(&self, id: &str, now: i64) -> Option<Ticket> {
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
+        if !matches!(ticket.state, TicketState::NeedsHuman | TicketState::Failed) {
+            return None;
+        }
+        ticket.state = TicketState::Pending;
+        ticket.attempts = 0;
+        ticket.next_attempt_at = None;
+        ticket.blocked_reason = None;
+        if ticket.delivery.reply_text.is_some()
+            && matches!(
+                ticket.delivery.status,
+                DeliveryStatus::Attempted | DeliveryStatus::Unknown
+            )
+        {
+            ticket.delivery.status = DeliveryStatus::Pending;
+            ticket.delivery.attempts = 0;
+        }
+        ticket.note(now, "requeued_by_human", None);
+        let out = ticket.clone();
+        self.save_locked(&file);
+        Some(out)
+    }
+
+    /// Human discard: → `done` with note `discarded_by_human`.
+    pub fn discard(&self, id: &str) -> Option<Ticket> {
+        let now = now_epoch();
+        let mut file = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ticket = file.tickets.iter_mut().find(|t| t.id == id)?;
+        if ticket.state == TicketState::Done {
+            return None;
+        }
+        ticket.state = TicketState::Done;
+        ticket.outcome_note = Some("discarded_by_human".to_string());
+        ticket.blocked_reason = None;
+        ticket.next_attempt_at = None;
+        ticket.note(now, "discarded_by_human", None);
+        let out = ticket.clone();
+        self.save_locked(&file);
+        Some(out)
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .tickets
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl std::fmt::Debug for TicketStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TicketStore")
+            .field("path", &self.path)
+            .field("tickets", &self.len())
+            .finish()
+    }
+}
+
+/// Cap stored reply text at [`REPLY_TEXT_CAP`] chars.
+pub fn cap_reply(text: &str) -> String {
+    let mut out: String = text.chars().take(REPLY_TEXT_CAP).collect();
+    if text.chars().count() > REPLY_TEXT_CAP {
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "tickets_tests.rs"]
+mod tests;
