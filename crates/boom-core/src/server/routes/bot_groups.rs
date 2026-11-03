@@ -2032,6 +2032,25 @@ pub async fn set_user_location_auto(
     ))
 }
 
+/// `DELETE /api/settings/user-location-auto` → 200 with the GET
+/// shape (`auto: null`). Clears ONLY the stored auto-detected
+/// record — the same clear-by-removal convention as the manual
+/// location's empty-string PUT: the value goes back to "never
+/// detected". The detection on/off flag and the user-stated
+/// location are untouched, and re-detection can store a fresh
+/// record at any time. Idempotent: deleting with no record stored
+/// is a 200 no-op. Afterwards the `get_current_location` cascade
+/// finds no stored auto record (it reads this same kv key).
+pub async fn delete_user_location_auto(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .storage
+        .set_user_location_auto(None)
+        .map_err(storage_error)?;
+    Ok(Json(user_location_auto_payload(&state)))
+}
+
 /// Validate a `{report: ...}` body into a storable record. Fills the
 /// label via server-side reverse geocoding when coordinates arrive
 /// without one, and stamps `detected_at`.

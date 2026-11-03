@@ -577,7 +577,9 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         )
         .route(
             "/api/settings/user-location-auto",
-            get(bot_groups::get_user_location_auto).put(bot_groups::set_user_location_auto),
+            get(bot_groups::get_user_location_auto)
+                .put(bot_groups::set_user_location_auto)
+                .delete(bot_groups::delete_user_location_auto),
         )
         // providers
         .route("/api/providers", get(providers::list_providers))

@@ -2803,3 +2803,62 @@ async fn user_location_auto_route_derives_accuracy_label_server_side() {
     .0;
     assert_eq!(out["auto"]["accuracy_label"], "browser geolocation");
 }
+
+#[tokio::test]
+async fn user_location_auto_delete_clears_record_only() {
+    // DELETE /api/settings/user-location-auto removes the stored
+    // auto record (the kv key the get_current_location cascade
+    // reads) and nothing else: the on/off flag and the user-stated
+    // location survive, and deleting twice is a 200 no-op.
+    let state = test_state(Arc::new(NoHarness));
+
+    // No record yet: still 200, auto null.
+    let out = delete_user_location_auto(State(state.clone()))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(out["ok"], true);
+    assert!(out["auto"].is_null(), "got: {out}");
+
+    // Seed a record, turn detection OFF, and state a manual location.
+    set_user_location_auto(
+        State(state.clone()),
+        body(&[(
+            "report",
+            json!({"source": "auto-os", "label": "Quận 1, TP.HCM", "lat": 10.776, "lon": 106.701}),
+        )]),
+    )
+    .await
+    .unwrap();
+    set_user_location_auto(State(state.clone()), body(&[("enabled", json!(false))]))
+        .await
+        .unwrap();
+    state
+        .storage
+        .set_user_location(Some("123 Nguyễn Huệ, Quận 1"))
+        .unwrap();
+    assert!(state.storage.user_location_auto().is_some());
+
+    // DELETE: record gone from the response AND from storage.
+    let out = delete_user_location_auto(State(state.clone()))
+        .await
+        .unwrap()
+        .0;
+    assert!(out["auto"].is_null(), "got: {out}");
+    assert!(state.storage.user_location_auto().is_none());
+    // Flag and manual location untouched.
+    assert_eq!(out["enabled"], false);
+    assert_eq!(
+        state.storage.user_location().as_deref(),
+        Some("123 Nguyễn Huệ, Quận 1")
+    );
+    // GET agrees, and a second DELETE is still a 200 no-op.
+    let got = get_user_location_auto(State(state.clone())).await.0;
+    assert!(got["auto"].is_null(), "got: {got}");
+    let out = delete_user_location_auto(State(state.clone()))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(out["ok"], true);
+    state.storage.set_user_location(None).unwrap();
+}
