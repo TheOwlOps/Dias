@@ -204,7 +204,7 @@ export default function UserProfilePopover({
                 : "profile.sourceOs",
           )}`
         : ""}
-      {typeof autoRecord.accuracy_m === "number" && autoRecord.accuracy_m > 0
+      {typeof autoRecord.accuracy_m === "number" && Math.round(autoRecord.accuracy_m) >= 1
         ? ` · ±${Math.round(autoRecord.accuracy_m)} m`
         : autoRecord.accuracy_label
           ? ` · ${autoRecord.accuracy_label}`

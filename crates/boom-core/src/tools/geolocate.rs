@@ -40,10 +40,12 @@ pub const IP_ACCURACY_LABEL: &str = "coarse (city-level, from IP — not a stree
 ///
 /// Wording mirrors the `get_current_location` cascade exactly:
 /// IP results carry [`IP_ACCURACY_LABEL`] verbatim; browser/OS
-/// results name the mechanism, with a `(±N m)` fragment only when a
-/// positive accuracy was reported (0 means "unknown" — no fragment).
+/// results name the mechanism, with a `(±N m)` fragment only when
+/// the reported accuracy rounds to at least 1 m (0, sub-0.5 and
+/// non-finite all mean "unknown" — no fragment, so a label can
+/// never claim `(±0 m)`).
 pub fn derive_accuracy_label(source: &str, accuracy_m: Option<f64>) -> String {
-    let positive = accuracy_m.filter(|m| m.is_finite() && *m > 0.0);
+    let positive = accuracy_m.filter(|m| m.is_finite() && m.round() >= 1.0);
     match source {
         "auto-ip" => IP_ACCURACY_LABEL.to_string(),
         "auto-browser" => match positive {
@@ -258,6 +260,15 @@ mod tests {
         assert_eq!(
             derive_accuracy_label("auto-browser", Some(f64::NAN)),
             "browser geolocation"
+        );
+        // Sub-0.5 m rounds to 0 — still "unknown", never "(±0 m)".
+        assert_eq!(
+            derive_accuracy_label("auto-browser", Some(0.4)),
+            "browser geolocation"
+        );
+        assert_eq!(
+            derive_accuracy_label("auto-os", Some(0.4)),
+            "operating-system location"
         );
     }
 

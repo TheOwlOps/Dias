@@ -3,8 +3,8 @@
  * UserProfilePopover auto-location actions:
  *
  * 1. The stored auto record's line must never render a "±0 m"
- *    fragment — an OS accuracy of 0 means "unknown", so the honesty
- *    label takes over instead.
+ *    fragment — an OS accuracy of 0 (or sub-0.5, which rounds to 0)
+ *    means "unknown", so the honesty label takes over instead.
  * 2. The "Clear auto-detected location" text action appears only
  *    while a record exists; clicking it calls DELETE via the api
  *    client and the auto line + the action itself disappear.
@@ -18,7 +18,7 @@ const RECORD = {
   lat: 10.7731,
   lon: 106.704,
   source: "auto-os",
-  accuracy_m: 0,
+  accuracy_m: 0.4,
   accuracy_label: "operating-system location",
   detected_at: 1762000000,
 };

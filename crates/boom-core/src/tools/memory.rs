@@ -549,7 +549,7 @@ pub fn user_location_prompt_block_with_auto(
              have moved since. Do NOT treat it as their current position: \
              for any location-anchored request, FIRST call \
              get_current_location to refresh it, and fall back to the \
-             value below ONLY if that call finds nothing fresher.\n"
+             value above ONLY if that call finds nothing fresher.\n"
         } else {
             ""
         };
