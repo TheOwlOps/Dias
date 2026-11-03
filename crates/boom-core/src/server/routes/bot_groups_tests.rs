@@ -1704,7 +1704,11 @@ async fn group_bot_reply_persists_trace_on_plain_json_path() {
     assert_eq!(reply.plan.len(), 1, "last plan snapshot wins: {reply:?}");
     assert_eq!(reply.plan[0].text, "final step");
     assert_eq!(reply.plan[0].status, "in_progress");
-    assert_eq!(reply.thought.as_deref(), Some("fanout-thought"));
+    // Phase 2 fix (root cause 4): the raw reasoning tail is NEVER
+    // persisted on a sealed group message, even though the turn's
+    // trace captured it ("fanout-thought" was emitted). Plan and
+    // narration still persist.
+    assert!(reply.thought.is_none(), "thought must not persist: {reply:?}");
     assert_eq!(reply.narration.as_deref(), Some("fanout narration"));
     assert!(!reply.synthesis);
     assert!(reply.dm_id.is_none());
@@ -1714,7 +1718,10 @@ async fn group_bot_reply_persists_trace_on_plain_json_path() {
         .unwrap();
     let msgs = detail["messages"].as_array().unwrap();
     assert_eq!(msgs[1]["plan"][0]["text"], json!("final step"));
-    assert_eq!(msgs[1]["thought"], json!("fanout-thought"));
+    assert!(
+        msgs[1].get("thought").is_none(),
+        "sealed message JSON must carry no thought: {msgs:?}"
+    );
     assert_eq!(msgs[1]["narration"], json!("fanout narration"));
     assert!(msgs[1].get("synthesis").is_none(), "false must be omitted: {msgs:?}");
     assert!(msgs[0].get("plan").is_none(), "trace-free stays byte-identical: {msgs:?}");
@@ -1730,9 +1737,10 @@ async fn chief_synthesis_persists_merged_trace_with_synthesis_flag() {
     assert_eq!(resp["chief_reply"], json!("Final: done."));
     let messages = state.storage.list_bot_group_messages(&gid);
     assert_eq!(messages.len(), 3, "user + specialist + chief: {messages:?}");
-    // Specialist reply: its own trace, not synthesis.
+    // Specialist reply: its own trace, not synthesis. Thought is
+    // captured in the trace but never persisted (root cause 4).
     let spec = &messages[1];
-    assert_eq!(spec.thought.as_deref(), Some("specialist-thought"));
+    assert!(spec.thought.is_none(), "thought must not persist: {spec:?}");
     assert_eq!(spec.narration.as_deref(), Some("specialist narration"));
     assert!(!spec.synthesis);
     // Chief final: merge(triage, synthesis), synthesis = true.
@@ -1740,10 +1748,7 @@ async fn chief_synthesis_persists_merged_trace_with_synthesis_flag() {
     assert!(chief.synthesis, "chief synthesis flag: {chief:?}");
     assert_eq!(chief.plan.len(), 1);
     assert_eq!(chief.plan[0].text, "coordinate", "triage plan survives (synth had none)");
-    assert_eq!(
-        chief.thought.as_deref(),
-        Some("triage-thought synth-thought")
-    );
+    assert!(chief.thought.is_none(), "thought must not persist: {chief:?}");
     assert_eq!(
         chief.narration.as_deref(),
         Some("triage narration\n\nsynth narration")
@@ -1762,7 +1767,7 @@ async fn chief_direct_answer_persists_triage_trace_without_synthesis() {
     let chief = &messages[1];
     assert!(!chief.synthesis);
     assert_eq!(chief.plan[0].text, "answer directly");
-    assert_eq!(chief.thought.as_deref(), Some("solo-thought"));
+    assert!(chief.thought.is_none(), "thought must not persist: {chief:?}");
     assert_eq!(chief.narration.as_deref(), Some("chief pre-tool note"));
 }
 

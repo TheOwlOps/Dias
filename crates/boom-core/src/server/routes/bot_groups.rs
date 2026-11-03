@@ -612,6 +612,18 @@ fn persist_reply(
     meta: GroupMessageMeta,
 ) -> Result<Value, ApiError> {
     let mut meta = meta;
+    // Phase 1 root cause 4 (2026-11-03): a SEALED group message must
+    // carry the final answer only — never the raw reasoning tail. The
+    // reasoning stream is the model's private narration (it even
+    // restates its own instructions), and the desktop renders a
+    // persisted `thought` in italics above the reply, where it reads
+    // as a leaked meta line. The trace still captures reasoning for
+    // the LIVE stream (SSE phases are forwarded untouched by
+    // `run_group_bot_turn`'s forwarder); only the persisted meta —
+    // and therefore every client read of the sealed message — drops
+    // it here, at the single persist seam every group reply funnels
+    // through. Plan and narration persist as before.
+    meta.thought = None;
     if meta.reply_to_id.is_none() {
         if let Ok(id) = THREAD_REPLY_TO.try_with(|v| v.clone()) {
             meta.reply_to_id = Some(id);
