@@ -874,7 +874,8 @@
       "none": "Sin bot",
       "autoReply": "Respuesta automática",
       "needBot": "Elige un bot para activar la respuesta automática.",
-      "saveFailed": "No se pudo guardar la vinculación del bot"
+      "saveFailed": "No se pudo guardar la vinculación del bot",
+      "allowedSenders": "Remitentes permitidos en este canal"
     },
     "backendUnreachable": "No se pudo contactar con el backend",
     "loadingChannels": "Cargando canales",
@@ -1556,7 +1557,30 @@
     "tabComputer": "Equipo",
     "addLabel": "Añadir una etiqueta",
     "skills": "Habilidades",
-    "noSkills": "Sin habilidades adjuntas"
+    "noSkills": "Sin habilidades adjuntas",
+    "admission": {
+      "title": "Remitentes permitidos",
+      "hint": "Solo estos remitentes pueden dar trabajo a este bot desde canales y rutinas. Vacío = todos (como antes).",
+      "empty": "Sin restricciones: todos los remitentes están permitidos.",
+      "add": "Añadir",
+      "remove": "Quitar a {sender}",
+      "channelLabel": "Canal",
+      "senderLabel": "Remitente",
+      "senderPlaceholder": "Id del remitente (p. ej., @name o 123456)",
+      "saveFailed": "No se pudo guardar la lista de permitidos",
+      "modeLabel": "Modo de aceptación",
+      "modeAuto": "Auto",
+      "modeObserve": "Observar",
+      "modeOff": "Apagado",
+      "modeHint": "Observar registra lo que se habría aceptado sin ejecutarlo; Apagado descarta los eventos (quedan auditados).",
+      "decisionsTitle": "Decisiones de admisión",
+      "decisionsEmpty": "Aún no hay decisiones de admisión.",
+      "decision": {
+        "admitted": "Admitido",
+        "observed": "Observado",
+        "ignored": "Ignorado"
+      }
+    }
   },
   "onboarding": {
     "question": "¿En qué debería ayudarte principalmente?",

@@ -874,7 +874,8 @@
       "none": "Aucun bot",
       "autoReply": "Réponse automatique",
       "needBot": "Choisissez un bot pour activer la réponse automatique.",
-      "saveFailed": "Échec de l'enregistrement du bot"
+      "saveFailed": "Échec de l'enregistrement du bot",
+      "allowedSenders": "Expéditeurs autorisés sur ce canal"
     },
     "backendUnreachable": "Impossible de joindre le backend",
     "loadingChannels": "Chargement des canaux",
@@ -1556,7 +1557,30 @@
     "tabComputer": "Ordinateur",
     "addLabel": "Ajouter un libellé",
     "skills": "Compétences",
-    "noSkills": "Aucune compétence attachée"
+    "noSkills": "Aucune compétence attachée",
+    "admission": {
+      "title": "Expéditeurs autorisés",
+      "hint": "Seuls ces expéditeurs peuvent confier du travail à ce bot via les canaux et les routines. Vide = tout le monde (comme avant).",
+      "empty": "Aucune restriction — tous les expéditeurs sont autorisés.",
+      "add": "Ajouter",
+      "remove": "Retirer {sender}",
+      "channelLabel": "Canal",
+      "senderLabel": "Expéditeur",
+      "senderPlaceholder": "Id de l'expéditeur (ex. @name ou 123456)",
+      "saveFailed": "Impossible d'enregistrer la liste d'autorisation",
+      "modeLabel": "Mode d'acceptation",
+      "modeAuto": "Auto",
+      "modeObserve": "Observer",
+      "modeOff": "Désactivé",
+      "modeHint": "Observer enregistre ce qui aurait été accepté sans l'exécuter ; Désactivé ignore les événements (toujours audités).",
+      "decisionsTitle": "Décisions d'admission",
+      "decisionsEmpty": "Aucune décision d'admission pour le moment.",
+      "decision": {
+        "admitted": "Admis",
+        "observed": "Observé",
+        "ignored": "Ignoré"
+      }
+    }
   },
   "onboarding": {
     "question": "Pour quoi dois-je principalement vous aider ?",

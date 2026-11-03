@@ -874,7 +874,8 @@
       "none": "Chưa gắn bot",
       "autoReply": "Tự động trả lời",
       "needBot": "Chọn một bot để bật tự động trả lời.",
-      "saveFailed": "Lưu gắn bot thất bại"
+      "saveFailed": "Lưu gắn bot thất bại",
+      "allowedSenders": "Người gửi được phép trên kênh này"
     },
     "backendUnreachable": "Không kết nối được backend",
     "loadingChannels": "Đang tải channels",
@@ -1556,7 +1557,30 @@
     "tabComputer": "Máy tính",
     "addLabel": "Thêm nhãn",
     "skills": "Kỹ năng",
-    "noSkills": "Chưa gắn kỹ năng nào"
+    "noSkills": "Chưa gắn kỹ năng nào",
+    "admission": {
+      "title": "Người gửi được phép",
+      "hint": "Chỉ những người gửi này mới giao việc được cho bot qua kênh và routine. Để trống = tất cả mọi người (như trước).",
+      "empty": "Không giới hạn — mọi người gửi đều được phép.",
+      "add": "Thêm",
+      "remove": "Xoá {sender}",
+      "channelLabel": "Kênh",
+      "senderLabel": "Người gửi",
+      "senderPlaceholder": "Id người gửi (vd @name hoặc 123456)",
+      "saveFailed": "Không lưu được danh sách người gửi",
+      "modeLabel": "Chế độ tiếp nhận",
+      "modeAuto": "Tự động",
+      "modeObserve": "Quan sát",
+      "modeOff": "Tắt",
+      "modeHint": "Quan sát chỉ ghi lại những gì sẽ được nhận mà không chạy; Tắt thì bỏ sự kiện (vẫn ghi audit).",
+      "decisionsTitle": "Quyết định tiếp nhận",
+      "decisionsEmpty": "Chưa có quyết định tiếp nhận nào.",
+      "decision": {
+        "admitted": "Đã nhận",
+        "observed": "Quan sát",
+        "ignored": "Đã bỏ"
+      }
+    }
   },
   "onboarding": {
     "question": "Việc chính bạn muốn tôi giúp là gì?",

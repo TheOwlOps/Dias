@@ -874,7 +874,8 @@
       "none": "No bot",
       "autoReply": "Auto-reply",
       "needBot": "Pick a bot to enable auto-reply.",
-      "saveFailed": "Failed to save bot binding"
+      "saveFailed": "Failed to save bot binding",
+      "allowedSenders": "Allowed senders for this channel"
     },
     "backendUnreachable": "Couldn't reach backend",
     "loadingChannels": "Loading channels",
@@ -1556,7 +1557,30 @@
     "tabComputer": "Computer",
     "addLabel": "Add a label",
     "skills": "Skills",
-    "noSkills": "No skills attached"
+    "noSkills": "No skills attached",
+    "admission": {
+      "title": "Allowed senders",
+      "hint": "Only these senders may give this bot work from channels and routines. Empty = everyone (as before).",
+      "empty": "No restrictions — every sender is allowed.",
+      "add": "Add",
+      "remove": "Remove {sender}",
+      "channelLabel": "Channel",
+      "senderLabel": "Sender",
+      "senderPlaceholder": "Sender id (e.g. @name or 123456)",
+      "saveFailed": "Could not save the allowlist",
+      "modeLabel": "Accept mode",
+      "modeAuto": "Auto",
+      "modeObserve": "Observe",
+      "modeOff": "Off",
+      "modeHint": "Observe records what would have been accepted without running it; Off drops events silently (still audited).",
+      "decisionsTitle": "Admission decisions",
+      "decisionsEmpty": "No admission decisions yet.",
+      "decision": {
+        "admitted": "Admitted",
+        "observed": "Observed",
+        "ignored": "Ignored"
+      }
+    }
   },
   "onboarding": {
     "question": "What should I mainly help you with?",

@@ -773,3 +773,43 @@
 :root[data-platform="win"] [data-botpanel-open="true"] .botpanel-topbar {
   padding-right: 186px;
 }
+
+/* IDEA 2 admission: allowlist editor + decisions list */
+.botpanel-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.botpanel-chip-remove:hover { opacity: 1; }
+.botpanel-chip-remove:disabled { opacity: 0.3; cursor: default; }
+.allowed-senders-editor .botpanel-form-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.botpanel-decisions { display: flex; flex-direction: column; gap: 6px; }
+.botpanel-decision {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+}
+.botpanel-decision-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #333);
+  font-size: 11px;
+}
+.botpanel-decision-badge.is-admitted { color: #4ade80; }
+.botpanel-decision-badge.is-observed { color: #facc15; }
+.botpanel-decision-badge.is-ignored { color: #f87171; }
+.botpanel-decision-meta { color: var(--muted, #999); }
+.botpanel-accept-mode { display: inline-flex; gap: 4px; margin-top: 4px; }

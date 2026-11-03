@@ -12,7 +12,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, getBrowserStatus, type BrowserBotStatus } from "../lib/api";
+import { updateBot, API_BASE, getBrowserStatus, parseBot, type BrowserBotStatus } from "../lib/api";
+import { AllowedSendersEditor } from "./AllowedSendersEditor";
+import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import { formatSmartTime } from "../lib/formatTime";
 import ShareTemplateDialog from "./ShareTemplateDialog";
@@ -107,6 +109,8 @@ export interface CronJobView {
   trigger?: RoutineTrigger | null;
   /** Present on triggered jobs: the core's fire-rate cap. */
   rate_limit?: RoutineRateLimit | null;
+  /** Admission accept mode (IDEA 2) on triggered jobs: auto|observe|off. */
+  accept_mode?: string | null;
   /** Plaintext webhook secret — present ONLY in the create response. */
   webhook_secret?: string;
   enabled: boolean;
@@ -123,6 +127,9 @@ type RoutineSchedule =
 
 export type RoutineTriggerKind = "schedule" | "channel" | "webhook";
 
+/** Admission accept mode for triggered routines (IDEA 2). */
+export type AcceptMode = "auto" | "observe" | "off";
+
 /** Everything the create form can submit, in one place so the body
  *  builder below is the single source of truth (form + tests). */
 export interface RoutineCreateInput {
@@ -138,6 +145,8 @@ export interface RoutineCreateInput {
   sender: string;
   keyword: string;
   allowBotMessages: boolean;
+  /** Admission accept mode (IDEA 2); only sent when not the "auto" default. */
+  acceptMode?: AcceptMode;
 }
 
 /** Trigger as sent on CREATE: for webhooks the client sends only the
@@ -155,12 +164,14 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
   prompt: string;
   schedule?: RoutineSchedule;
   trigger?: RoutineCreateTrigger;
+  accept_mode?: AcceptMode;
 } {
   const body: {
     name?: string;
     prompt: string;
     schedule?: RoutineSchedule;
     trigger?: RoutineCreateTrigger;
+    accept_mode?: AcceptMode;
   } = { prompt: input.prompt.trim() };
   if (input.name.trim()) body.name = input.name.trim();
   if (input.triggerKind === "channel") {
@@ -177,17 +188,24 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
     // The core mints the token (and secret) — the client sends only
     // the kind, exactly as the core's create handler documents.
     body.trigger = { kind: "webhook" };
-  } else if (input.preset === "daily") {
+  }
+  // IDEA 2: accept mode rides along for triggered kinds only, and
+  // only when it differs from the "auto" default (the core defaults
+  // it server-side; schedule jobs reject it).
+  if (input.triggerKind !== "schedule" && input.acceptMode && input.acceptMode !== "auto") {
+    body.accept_mode = input.acceptMode;
+  }
+  if (input.triggerKind === "schedule" && input.preset === "daily") {
     body.schedule = { kind: "daily_at", time: input.time };
-  } else if (input.preset === "weekdays") {
+  } else if (input.triggerKind === "schedule" && input.preset === "weekdays") {
     body.schedule = { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time: input.time };
-  } else if (input.preset === "weekly") {
+  } else if (input.triggerKind === "schedule" && input.preset === "weekly") {
     body.schedule = {
       kind: "weekly_at",
       weekdays: [...input.weekdays].sort((a, b) => a - b),
       time: input.time,
     };
-  } else {
+  } else if (input.triggerKind === "schedule") {
     body.schedule = { kind: "every_minutes", minutes: input.minutes };
   }
   return body;
@@ -497,6 +515,41 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 }
 
 /** Exported for tests; rendered by BotPanel's Details tab. */
+/** Accept-mode segmented control (IDEA 2): Auto | Observe | Off. */
+export function AcceptModeControl({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: AcceptMode;
+  onChange(mode: AcceptMode): void;
+  disabled?: boolean;
+}) {
+  const { t } = useLanguage();
+  return (
+    <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.admission.modeLabel")}>
+      {(
+        [
+          ["auto", "botPanel.admission.modeAuto"],
+          ["observe", "botPanel.admission.modeObserve"],
+          ["off", "botPanel.admission.modeOff"],
+        ] as Array<[AcceptMode, string]>
+      ).map(([mode, key]) => (
+        <button
+          key={mode}
+          type="button"
+          className={`botpanel-preset-chip${value === mode ? " is-active" : ""}`}
+          aria-pressed={value === mode}
+          disabled={disabled}
+          onClick={() => onChange(mode)}
+        >
+          {t(key)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function BotRoutines({ botId, channels }: { botId: string; channels: string[] }) {
   const { t } = useLanguage();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
@@ -514,6 +567,7 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
   const [sender, setSender] = useState("");
   const [keyword, setKeyword] = useState("");
   const [allowBotMessages, setAllowBotMessages] = useState(false);
+  const [acceptMode, setAcceptMode] = useState<AcceptMode>("auto");
   /** One-time webhook reveal from the CREATE response (URL + plaintext
    *  secret). Lives outside the job list on purpose: a plain re-list
    *  never carries the secret, and this block stays until dismissed. */
@@ -574,6 +628,7 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
       sender,
       keyword,
       allowBotMessages,
+      acceptMode,
     });
 
     setBusy(true);
@@ -610,6 +665,7 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
       setSender("");
       setKeyword("");
       setAllowBotMessages(false);
+      setAcceptMode("auto");
       setFormOpen(false);
       setCreated(true);
       await load();
@@ -662,6 +718,28 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
                         </p>
                       )}
                       {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
+                      <div className="botpanel-accept-mode">
+                        <AcceptModeControl
+                          value={(job.accept_mode as AcceptMode | null) ?? "auto"}
+                          onChange={(mode) => {
+                            void (async () => {
+                              try {
+                                await fetch(
+                                  `${API_BASE}/api/bots/${botId}/crons/${job.id}/accept-mode`,
+                                  {
+                                    method: "PUT",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ accept_mode: mode }),
+                                  },
+                                );
+                              } catch {
+                                // The reload below shows the stored value.
+                              }
+                              await load();
+                            })();
+                          }}
+                        />
+                      </div>
                     </>
                   ) : (
                     <p className="botpanel-routine-meta">
@@ -797,6 +875,14 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
 
           {triggerKind === "webhook" && (
             <p className="botpanel-note">{t("botPanel.routine.webhookExplainer")}</p>
+          )}
+
+          {triggerKind !== "schedule" && (
+            <div className="botpanel-field">
+              <span className="botpanel-field-label">{t("botPanel.admission.modeLabel")}</span>
+              <AcceptModeControl value={acceptMode} onChange={setAcceptMode} disabled={busy} />
+              <span className="botpanel-field-hint">{t("botPanel.admission.modeHint")}</span>
+            </div>
           )}
 
           {triggerKind === "schedule" && (
@@ -1104,6 +1190,126 @@ function BotLibrary({ bot }: { bot: Bot }) {
   );
 }
 
+
+/** One admission decision from GET /api/admission/decisions (IDEA 2). */
+interface AdmissionDecisionView {
+  ts: number;
+  source: string;
+  channel: string;
+  sender?: string | null;
+  sender_kind: string;
+  decision: string;
+  reason: string;
+  job_id?: string | null;
+  ticket_id: string;
+}
+
+/**
+ * Per-bot sender allowlist section (IDEA 2): who may give this bot
+ * work from external sources. Saves through PUT /api/bots/{id}
+ * (owner API only — bot tools have no route to it).
+ */
+export function BotAllowedSenders({
+  bot,
+  channels,
+  onBotUpdated,
+}: {
+  bot: Bot;
+  channels: string[];
+  onBotUpdated(bot: Bot): void;
+}) {
+  const { t } = useLanguage();
+  const entries = bot.sender_allowlist ?? [];
+  const save = async (next: AllowedSender[]) => {
+    const r = await fetch(`${API_BASE}/api/bots/${bot.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sender_allowlist: next }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(
+        String((d as { error?: string }).error ?? t("botPanel.admission.saveFailed")),
+      );
+    }
+    const updated = (d as { bot?: unknown }).bot;
+    if (updated) {
+      try {
+        onBotUpdated(parseBot(updated));
+      } catch {
+        // Keep local state; the next roster refresh resyncs.
+      }
+    }
+  };
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">{t("botPanel.admission.title")}</h3>
+      <p className="botpanel-note">{t("botPanel.admission.hint")}</p>
+      <AllowedSendersEditor
+        entries={entries}
+        channelOptions={channels}
+        onSave={save}
+      />
+    </div>
+  );
+}
+
+/**
+ * Recent admission decisions for this bot (IDEA 2): the management
+ * surface for observe mode — what WOULD have been accepted, what
+ * was dropped, and why. Simple list, newest first.
+ */
+export function BotAdmissionDecisions({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [items, setItems] = useState<AdmissionDecisionView[] | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch(
+        `${API_BASE}/api/admission/decisions?bot_id=${encodeURIComponent(botId)}&limit=20`,
+      );
+      const d = await r.json();
+      setItems(
+        Array.isArray(d.decisions) ? (d.decisions as AdmissionDecisionView[]) : [],
+      );
+    } catch {
+      setItems([]);
+    }
+  }, [botId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (items === null) return null;
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        {t("botPanel.admission.decisionsTitle")}
+      </h3>
+      {items.length === 0 ? (
+        <p className="botpanel-note">{t("botPanel.admission.decisionsEmpty")}</p>
+      ) : (
+        <div className="botpanel-decisions">
+          {items.map((d, i) => (
+            <div key={`${d.ts}-${i}`} className="botpanel-decision">
+              <span className={`botpanel-decision-badge is-${d.decision}`}>
+                {t(`botPanel.admission.decision.${d.decision}`)}
+              </span>
+              <span>
+                {d.sender ?? "—"} · {d.channel}
+              </span>
+              <span className="botpanel-decision-meta">
+                {d.reason} · {formatSmartTime(d.ts * 1000)} · {d.ticket_id.slice(0, 12)}…
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) {
   const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
@@ -1319,6 +1525,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
             )}
 
             <BotRoutines botId={bot.id} channels={channels} />
+
+            <BotAllowedSenders bot={bot} channels={channels} onBotUpdated={onBotUpdated} />
+
+            <BotAdmissionDecisions botId={bot.id} />
           </>
         )}
 

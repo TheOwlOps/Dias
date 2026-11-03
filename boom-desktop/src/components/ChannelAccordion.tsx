@@ -14,6 +14,9 @@ import ZaloPersonalConnect from "./ZaloPersonalConnect";
 import WhatsAppPersonalConnect from "./WhatsAppPersonalConnect";
 import FacebookPersonalConnect from "./FacebookPersonalConnect";
 import LoginFlowRenderer from "./LoginFlowRenderer";
+import { AllowedSendersEditor } from "./AllowedSendersEditor";
+import { API_BASE, parseAllowedSenders } from "../lib/api";
+import type { AllowedSender } from "../lib/types";
 import {
   disconnectChannel,
   getChannels,
@@ -121,6 +124,35 @@ function ChannelBindingControls({
   const { t } = useLanguage();
   const boundBotMissing =
     channel.bot_id !== null && !bots.some((b) => b.id === channel.bot_id);
+  // IDEA 2: per-binding sender allowlist. Local state mirrors the
+  // stored list; every edit saves immediately through the dedicated
+  // owner route (the binding write itself is untouched by it).
+  const [senders, setSenders] = useState<AllowedSender[]>(
+    channel.allowed_senders ?? [],
+  );
+  useEffect(() => {
+    setSenders(channel.allowed_senders ?? []);
+  }, [channel.allowed_senders]);
+  const saveSenders = async (next: AllowedSender[]) => {
+    const r = await fetch(
+      `${API_BASE}/api/channels/${encodeURIComponent(channel.id)}/binding/allowed-senders`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ senders: next }),
+      },
+    );
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(
+        String(
+          (d as { error?: string }).error ??
+            t("botPanel.admission.saveFailed"),
+        ),
+      );
+    }
+    setSenders(parseAllowedSenders((d as { allowed_senders?: unknown }).allowed_senders));
+  };
   return (
     <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
       <label
@@ -162,6 +194,17 @@ function ChannelBindingControls({
       {channel.bot_id === null && (
         <p className="text-xs text-[var(--muted)]">{t("channels.binding.needBot")}</p>
       )}
+      <div className="pt-1.5">
+        <p className="text-xs font-medium text-[var(--text)]">
+          {t("channels.binding.allowedSenders")}
+        </p>
+        <AllowedSendersEditor
+          entries={senders}
+          channelOptions={[]}
+          fixedChannel={channel.id}
+          onSave={saveSenders}
+        />
+      </div>
     </div>
   );
 }

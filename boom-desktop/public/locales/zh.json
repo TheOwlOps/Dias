@@ -874,7 +874,8 @@
       "none": "未绑定机器人",
       "autoReply": "自动回复",
       "needBot": "选择一个机器人以启用自动回复。",
-      "saveFailed": "保存机器人绑定失败"
+      "saveFailed": "保存机器人绑定失败",
+      "allowedSenders": "此频道允许的发送者"
     },
     "backendUnreachable": "无法连接后端",
     "loadingChannels": "正在加载频道",
@@ -1556,7 +1557,30 @@
     "tabComputer": "电脑",
     "addLabel": "添加标签",
     "skills": "技能",
-    "noSkills": "未附加技能"
+    "noSkills": "未附加技能",
+    "admission": {
+      "title": "允许的发送者",
+      "hint": "只有这些发送者可以通过频道和例程给这个机器人派活。为空 = 所有人（与之前相同）。",
+      "empty": "无限制 — 允许所有发送者。",
+      "add": "添加",
+      "remove": "移除 {sender}",
+      "channelLabel": "频道",
+      "senderLabel": "发送者",
+      "senderPlaceholder": "发送者 ID（例如 @name 或 123456）",
+      "saveFailed": "无法保存允许名单",
+      "modeLabel": "接受模式",
+      "modeAuto": "自动",
+      "modeObserve": "观察",
+      "modeOff": "关闭",
+      "modeHint": "观察只记录本会被接受的内容而不执行；关闭会丢弃事件（仍会记录审计）。",
+      "decisionsTitle": "接受决定",
+      "decisionsEmpty": "暂无接受决定。",
+      "decision": {
+        "admitted": "已接受",
+        "observed": "已观察",
+        "ignored": "已忽略"
+      }
+    }
   },
   "onboarding": {
     "question": "你主要想让我帮你做什么？",

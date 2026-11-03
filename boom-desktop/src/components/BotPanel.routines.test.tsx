@@ -155,6 +155,26 @@ describe("buildRoutineCreateBody", () => {
     expect(body).not.toHaveProperty("schedule");
   });
 
+  it("RT-03b: accept_mode rides along only for triggered kinds, only when non-default", () => {
+    expect(
+      buildRoutineCreateBody(baseInput({ triggerKind: "webhook", acceptMode: "observe" })),
+    ).toMatchObject({ accept_mode: "observe" });
+    expect(
+      buildRoutineCreateBody(baseInput({ triggerKind: "channel", acceptMode: "off" })),
+    ).toMatchObject({ accept_mode: "off" });
+    // Default auto → omitted (the core defaults it server-side).
+    expect(buildRoutineCreateBody(baseInput({ triggerKind: "webhook" }))).not.toHaveProperty(
+      "accept_mode",
+    );
+    expect(
+      buildRoutineCreateBody(baseInput({ triggerKind: "webhook", acceptMode: "auto" })),
+    ).not.toHaveProperty("accept_mode");
+    // Schedule jobs never carry it (the core rejects it there).
+    expect(
+      buildRoutineCreateBody(baseInput({ acceptMode: "observe" })),
+    ).not.toHaveProperty("accept_mode");
+  });
+
   it("RT-04: schedule body is exactly the pre-feature shape", () => {
     expect(buildRoutineCreateBody(baseInput({}))).toEqual({
       prompt: "Do the thing",

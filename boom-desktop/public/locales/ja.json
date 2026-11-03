@@ -874,7 +874,8 @@
       "none": "ボット未設定",
       "autoReply": "自動返信",
       "needBot": "自動返信を有効にするにはボットを選択してください。",
-      "saveFailed": "ボットの設定を保存できませんでした"
+      "saveFailed": "ボットの設定を保存できませんでした",
+      "allowedSenders": "このチャンネルで許可された送信者"
     },
     "backendUnreachable": "バックエンドに接続できませんでした",
     "loadingChannels": "チャネルを読み込み中",
@@ -1556,7 +1557,30 @@
     "tabComputer": "コンピュータ",
     "addLabel": "ラベルを追加",
     "skills": "スキル",
-    "noSkills": "スキルは未設定です"
+    "noSkills": "スキルは未設定です",
+    "admission": {
+      "title": "許可された送信者",
+      "hint": "チャンネルやルーティン経由でこのボットに仕事を依頼できるのは、これらの送信者だけです。空 = 全員（従来どおり）。",
+      "empty": "制限なし — すべての送信者が許可されています。",
+      "add": "追加",
+      "remove": "{sender} を削除",
+      "channelLabel": "チャンネル",
+      "senderLabel": "送信者",
+      "senderPlaceholder": "送信者ID（例: @name または 123456）",
+      "saveFailed": "許可リストを保存できませんでした",
+      "modeLabel": "受付モード",
+      "modeAuto": "自動",
+      "modeObserve": "観察",
+      "modeOff": "オフ",
+      "modeHint": "観察は実行せずに「受け付けたはずのもの」を記録します。オフはイベントを破棄します（監査には残ります）。",
+      "decisionsTitle": "受付の判断",
+      "decisionsEmpty": "まだ受付の判断はありません。",
+      "decision": {
+        "admitted": "受付",
+        "observed": "観察",
+        "ignored": "無視"
+      }
+    }
   },
   "onboarding": {
     "question": "主に何をお手伝いしましょうか？",

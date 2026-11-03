@@ -874,7 +874,8 @@
       "none": "봇 없음",
       "autoReply": "자동 답장",
       "needBot": "자동 답장을 켜려면 봇을 선택하세요.",
-      "saveFailed": "봇 연결 저장에 실패했습니다"
+      "saveFailed": "봇 연결 저장에 실패했습니다",
+      "allowedSenders": "이 채널에서 허용된 발신자"
     },
     "backendUnreachable": "백엔드에 연결할 수 없습니다",
     "loadingChannels": "채널 로딩 중",
@@ -1556,7 +1557,30 @@
     "tabComputer": "컴퓨터",
     "addLabel": "라벨 추가",
     "skills": "스킬",
-    "noSkills": "연결된 스킬 없음"
+    "noSkills": "연결된 스킬 없음",
+    "admission": {
+      "title": "허용된 발신자",
+      "hint": "이 발신자들만 채널과 루틴을 통해 이 봇에게 작업을 맡길 수 있습니다. 비어 있음 = 모두 허용(기존과 동일).",
+      "empty": "제한 없음 — 모든 발신자가 허용됩니다.",
+      "add": "추가",
+      "remove": "{sender} 제거",
+      "channelLabel": "채널",
+      "senderLabel": "발신자",
+      "senderPlaceholder": "발신자 ID (예: @name 또는 123456)",
+      "saveFailed": "허용 목록을 저장하지 못했습니다",
+      "modeLabel": "수락 모드",
+      "modeAuto": "자동",
+      "modeObserve": "관찰",
+      "modeOff": "끔",
+      "modeHint": "관찰은 실행하지 않고 수락됐을 내용을 기록합니다. 끔은 이벤트를 버립니다(감사 기록은 남음).",
+      "decisionsTitle": "수락 결정",
+      "decisionsEmpty": "아직 수락 결정이 없습니다.",
+      "decision": {
+        "admitted": "수락됨",
+        "observed": "관찰됨",
+        "ignored": "무시됨"
+      }
+    }
   },
   "onboarding": {
     "question": "주로 어떤 일을 도와드릴까요?",

@@ -21,6 +21,12 @@ export interface ChatRequest {
   images?: { mime: string; data_base64: string }[];
 }
 
+/** One sender-allowlist entry for admission at intake (IDEA 2). */
+export interface AllowedSender {
+  channel: string;
+  sender_id: string;
+}
+
 /** One custom bot (Grok-style). `allowed_tools: []` means "all tools". */
 export interface Bot {
   id: string;
@@ -40,6 +46,8 @@ export interface Bot {
   provider_id?: string | null;
   /** Model this bot uses; null/undefined = provider default. */
   model?: string | null;
+  /** Sender allowlist for admission at intake (IDEA 2); empty/absent = not enforced. */
+  sender_allowlist?: AllowedSender[];
   is_active: boolean;
 }
 
@@ -339,6 +347,8 @@ export interface ChannelStatus {
   risk_acknowledged_at: string | null;
   /** Declared channel capabilities (BBP P7); absent on older backends or when malformed. */
   capabilities?: ChannelCapabilities;
+  /** Per-binding sender allowlist (IDEA 2 admission); absent/empty = not enforced. */
+  allowed_senders?: AllowedSender[];
 }
 
 export interface ChatMessage {

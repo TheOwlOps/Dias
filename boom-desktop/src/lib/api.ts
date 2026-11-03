@@ -401,7 +401,26 @@ export function parseChannelEntry(c: unknown): ChannelStatus {
     risk_acknowledged: c.risk_acknowledged === true,
     risk_acknowledged_at: typeof c.risk_acknowledged_at === 'string' ? c.risk_acknowledged_at : null,
     ...(capabilities ? { capabilities } : {}),
+    allowed_senders: parseAllowedSenders(c.allowed_senders),
   };
+}
+
+/** Defensive parse of a sender allowlist (IDEA 2); malformed → []. */
+export function parseAllowedSenders(v: unknown): { channel: string; sender_id: string }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { channel: string; sender_id: string }[] = [];
+  for (const item of v) {
+    if (
+      isRecord(item) &&
+      typeof item.channel === 'string' &&
+      item.channel.trim() !== '' &&
+      typeof item.sender_id === 'string' &&
+      item.sender_id.trim() !== ''
+    ) {
+      out.push({ channel: item.channel, sender_id: item.sender_id });
+    }
+  }
+  return out;
 }
 
 /**
@@ -704,6 +723,7 @@ export function parseBot(v: unknown): Bot {
     // pin" — dropping them here silently unpinned the bot on any save.
     provider_id: typeof v.provider_id === 'string' ? v.provider_id : null,
     model: typeof v.model === 'string' ? v.model : null,
+    sender_allowlist: parseAllowedSenders(v.sender_allowlist),
     is_active: v.is_active === true,
   };
 }

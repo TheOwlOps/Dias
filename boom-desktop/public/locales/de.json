@@ -874,7 +874,8 @@
       "none": "Kein Bot",
       "autoReply": "Automatisch antworten",
       "needBot": "Wähle einen Bot, um die automatische Antwort zu aktivieren.",
-      "saveFailed": "Bot-Zuordnung konnte nicht gespeichert werden"
+      "saveFailed": "Bot-Zuordnung konnte nicht gespeichert werden",
+      "allowedSenders": "Erlaubte Absender für diesen Kanal"
     },
     "backendUnreachable": "Backend nicht erreichbar",
     "loadingChannels": "Kanäle werden geladen",
@@ -1556,7 +1557,30 @@
     "tabComputer": "Computer",
     "addLabel": "Label hinzufügen",
     "skills": "Skills",
-    "noSkills": "Keine Skills angehängt"
+    "noSkills": "Keine Skills angehängt",
+    "admission": {
+      "title": "Erlaubte Absender",
+      "hint": "Nur diese Absender dürfen diesem Bot über Kanäle und Routinen Arbeit geben. Leer = alle (wie bisher).",
+      "empty": "Keine Einschränkung — jeder Absender ist erlaubt.",
+      "add": "Hinzufügen",
+      "remove": "{sender} entfernen",
+      "channelLabel": "Kanal",
+      "senderLabel": "Absender",
+      "senderPlaceholder": "Absender-ID (z. B. @name oder 123456)",
+      "saveFailed": "Allowlist konnte nicht gespeichert werden",
+      "modeLabel": "Annahmemodus",
+      "modeAuto": "Auto",
+      "modeObserve": "Beobachten",
+      "modeOff": "Aus",
+      "modeHint": "Beobachten protokolliert, was angenommen worden wäre, ohne es auszuführen; Aus verwirft Ereignisse (wird trotzdem auditiert).",
+      "decisionsTitle": "Annahmeentscheidungen",
+      "decisionsEmpty": "Noch keine Annahmeentscheidungen.",
+      "decision": {
+        "admitted": "Angenommen",
+        "observed": "Beobachtet",
+        "ignored": "Ignoriert"
+      }
+    }
   },
   "onboarding": {
     "question": "Wobei soll ich hauptsächlich helfen?",
