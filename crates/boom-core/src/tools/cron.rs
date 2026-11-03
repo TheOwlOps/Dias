@@ -126,6 +126,12 @@ pub struct CronOutcome {
     /// recorded before triggers existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source: Option<String>,
+    /// The durable ticket that drove this run (IDEA 1,
+    /// `server::tickets`). Absent on outcomes recorded before
+    /// tickets existed. Recorded ONCE per fire, at terminal
+    /// resolution — intermediate retry attempts live on the ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -238,10 +238,18 @@ pub fn on_channel_message(
             msg.chat_id,
             truncate_chars(&msg.text, 2000),
         );
+        let ticket = super::tickets::NewTicket::routine_channel(
+            &job.bot_id,
+            &job.id,
+            channel,
+            &msg.id,
+            format!("channel_message:{channel}"),
+            prompt.clone(),
+        );
         let state = state.clone();
         let source = format!("channel_message:{channel}");
         tokio::spawn(async move {
-            super::cron::fire_event(&state, &job, prompt, source).await;
+            super::cron::fire_event(&state, &job, prompt, source, ticket).await;
         });
     }
 }
@@ -351,9 +359,28 @@ pub async fn webhook_receive(
         job.prompt,
         truncate_chars(&payload, 4000),
     );
+    // Deterministic ticket key (IDEA 1): the caller's idempotency
+    // header when present, else a hash of the raw body — a retried
+    // delivery of the same webhook intakes the same ticket.
+    let header_pairs: Vec<(String, Option<String>)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.to_str().ok().map(str::to_string)))
+        .collect();
+    let delivery_key = super::tickets::webhook_delivery_key(
+        header_pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref())),
+        &bytes,
+    );
+    let ticket = super::tickets::NewTicket::routine_webhook(
+        &job.bot_id,
+        &job.id,
+        &delivery_key,
+        prompt.clone(),
+    );
     let state_clone = state.clone();
     tokio::spawn(async move {
-        super::cron::fire_event(&state_clone, &job, prompt, "webhook".to_string()).await;
+        super::cron::fire_event(&state_clone, &job, prompt, "webhook".to_string(), ticket).await;
     });
     (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
 }

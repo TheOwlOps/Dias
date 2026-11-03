@@ -536,6 +536,7 @@ fn err_outcome(at: i64, msg: &str) -> CronOutcome {
         error: Some(msg.to_string()),
         delivery: None,
         trigger_source: None,
+        ticket_id: None,
     }
 }
 
@@ -563,6 +564,7 @@ fn record_outcome_persists_history_with_all_fields() {
         error: None,
         delivery: Some("sent".to_string()),
         trigger_source: None,
+        ticket_id: None,
     };
     let updated = record_outcome_at(&path, &job.id, ok.clone()).unwrap().unwrap();
     assert_eq!(updated.history, vec![ok.clone()]);
