@@ -248,6 +248,10 @@ pub fn specialist_group_prompt(
          Copy the teammate's name EXACTLY as on the roster — diacritics and spaces included (e.g. @Bình, @Điều Phối); a folded/shortened name will not resolve.\n\
          Never hand off to yourself. If you hand off, still give a one-line summary of what you did first.\n\
          \n\
+         WRONG-LANE RULE: when a task addressed to you actually belongs to a teammate's lane (judge by the roster descriptions — e.g. code/technical work belongs to the coder, research to the researcher, drafting to the writer), do NOT attempt it yourself and do NOT bluff an answer outside your expertise. Equally, do not merely TELL the user to ask that teammate — prose routes nothing. Instead: say in ONE short line that this is @teammate's lane (without attempting the work yourself — no fix, no code, no explanation of the solution), then END your message with the handoff marker carrying the full task:\n\
+         [HANDOFF:@teammate] <the user's task, restated completely>\n\
+         That marker is what actually hands the work over; the teammate will pick it up and answer in this group.\n\
+         \n\
          SINGLE OWNER PRINCIPLE (xAI): ask for a single owner at each stage. \
          Too many parallel handoffs create duplicate work and noisy updates — \
          delegate to ONE specialist per subtask, not several at once.\n\
@@ -678,6 +682,18 @@ mod tests {
     fn strip_keeps_text_without_directives() {
         let text = "Just a normal reply.\nSecond line.";
         assert_eq!(strip_handoff_lines(text), text);
+    }
+
+    #[test]
+    fn specialist_prompt_requires_real_handoff_for_wrong_lane() {
+        // Battery (i): the writer deferred a coding task only in
+        // prose ("cứ ới anh @Bình nha") — nobody was actually handed
+        // the work. The prompt must instruct a REAL marker handoff.
+        let p = specialist_group_prompt("Chi", "Team", "- @Bình: codes", "Be helpful.");
+        assert!(p.contains("WRONG-LANE RULE"));
+        assert!(p.contains("do NOT bluff"));
+        assert!(p.contains("prose routes nothing"));
+        assert!(p.contains("[HANDOFF:@teammate]"));
     }
 
     #[test]
