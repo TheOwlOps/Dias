@@ -24,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { PlanStep } from "../lib/types";
+import { planReasonText } from "../lib/planReason";
 import {
   currentStepNumber,
   formatElapsedClock,
@@ -188,8 +189,13 @@ export function PlanCard({
           const isStalled = stalled && s.status === "in_progress";
           // The recorded reason (failure or block) renders under the
           // step text — except on done steps, where a leftover reason
-          // would contradict the outcome the check icon states.
+          // would contradict the outcome the check icon states. The
+          // rendered line is plain language (lib/planReason): harness
+          // tool errors are mapped to a localized outcome line, the
+          // raw string surviving only in the tooltip below.
           const reason =
+            s.status !== "done" ? planReasonText(s, t) : null;
+          const rawReason =
             s.status !== "done" && s.error && s.error.trim().length > 0
               ? s.error
               : null;
@@ -215,7 +221,7 @@ export function PlanCard({
                 </span>
               )}
               {reason && (
-                <span className="plan-step-reason" title={reason}>
+                <span className="plan-step-reason" title={rawReason ?? reason}>
                   {reason}
                 </span>
               )}

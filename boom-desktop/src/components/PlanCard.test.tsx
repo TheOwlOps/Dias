@@ -175,10 +175,16 @@ describe("PlanCard", () => {
     expect(html).toContain('class="plan-step plan-step-failed plan-step-has-reason"');
     expect(html).toContain('class="plan-step-failed-chip"');
     expect(html).toContain("chat.planFailedStep");
-    // The reason renders inline (and as its own tooltip), and the
-    // header counts the failure separately from the done count.
+    // The rendered reason is the plain-language outcome line for
+    // the error's signature (403 -> not allowed); the raw tool
+    // error survives ONLY in the reason's tooltip, and the header
+    // counts the failure separately from the done count.
     expect(html).toContain('class="plan-step-reason"');
-    expect(html).toContain("web_fetch: HTTP 403 from tmall.com");
+    const reasonSpan = html.match(
+      /<span class="plan-step-reason" title="([^"]*)">([^<]*)<\/span>/,
+    );
+    expect(reasonSpan?.[2]).toBe("chat.planFailNotAllowed");
+    expect(reasonSpan?.[1]).toBe("web_fetch: HTTP 403 from tmall.com");
     expect(html).toContain("chat.planFailedCount");
   });
 
@@ -187,11 +193,46 @@ describe("PlanCard", () => {
       { text: "Compare", status: "blocked", error: "needs an API key" },
       { text: "Search", status: "in_progress", error: "web_search: timeout" },
     ]);
+    // Blocked steps keep the model's own prose verbatim — it was
+    // written for the user, not leaked from a tool.
     expect(html).toContain("needs an API key");
     // The harness's failure note on the step being worked on is
-    // visible live, not only after the turn settles.
-    expect(html).toContain("web_search: timeout");
+    // visible live, not only after the turn settles — as a mapped
+    // outcome line, with the raw note only in the tooltip.
+    const reasonSpan = html.match(
+      /<span class="plan-step-reason" title="web_search: timeout">([^<]*)<\/span>/,
+    );
+    expect(reasonSpan?.[1]).toBe("chat.planFailTimeout");
     expect(html).toContain('class="plan-step plan-step-in_progress plan-step-has-reason"');
+  });
+
+  it("maps the audit's raw timeout example to the timeout line, never rendering it", () => {
+    const raw =
+      "web_search: Error: Tool 'web_search' failed — network timeout after 30s";
+    const html = render([
+      { text: "Search", status: "failed", error: raw },
+    ]);
+    const reasonSpan = html.match(
+      /<span class="plan-step-reason" title="([^"]*)">([^<]*)<\/span>/,
+    );
+    expect(reasonSpan?.[2]).toBe("chat.planFailTimeout");
+    // The tooltip carries the raw record (HTML-escaped by React).
+    expect(reasonSpan?.[1]).toBe(raw.replace(/'/g, "&#x27;"));
+  });
+
+  it("renders the settle-blocked step with the localized turn-ended line", () => {
+    const settle = "Lượt trả lời kết thúc trước khi bước này hoàn thành";
+    const html = render([
+      { text: "Search", status: "blocked", error: settle },
+    ]);
+    const reasonSpan = html.match(
+      /<span class="plan-step-reason" title="([^"]*)">([^<]*)<\/span>/,
+    );
+    // Core's hard-coded Vietnamese settle sentence is localized
+    // like everything else on the card; the raw record stays in
+    // the tooltip.
+    expect(reasonSpan?.[2]).toBe("chat.planBlockedTurnEnded");
+    expect(reasonSpan?.[1]).toBe(settle);
   });
 
   it("never shows a leftover reason on a done step", () => {
