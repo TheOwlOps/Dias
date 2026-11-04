@@ -389,7 +389,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // after the user message that opened its turn, or renders in-flow
   // at the transcript end when its turn is not in this session
   // (channel-/routine-/ticket-born). No placement state is kept here.
-  const approvals = useApprovalsSurface(activeBotId);
+  // Roster for the orphan test (review F1): pendings whose bot_id
+  // is not a live roster bot — "main" (bot-less turns) or a deleted
+  // bot — render at the end of this DM. While the roster has not
+  // loaded (empty), pass null so unknown ids stay strict-scoped.
+  const rosterBotIds = useMemo(() => bots.map((b) => b.id), [bots]);
+  const approvals = useApprovalsSurface(
+    activeBotId,
+    bots.length > 0 ? rosterBotIds : null,
+  );
   const botNames = useMemo(
     () => new Map(bots.map((b) => [b.id, b.name])),
     [bots],

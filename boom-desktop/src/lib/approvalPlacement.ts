@@ -33,6 +33,55 @@
  * turn that merely happens to precede it).
  */
 
+/**
+ * The bot-less turn identity core stamps on broker/consent pendings
+ * born from `/api/chat` turns with no bot ("main chat"): TurnRequest
+ * carries bot_id None and ApprovalGatePolicy::identity() falls back
+ * to the literal "main" (crates/boom-core/src/server/approvals.rs).
+ * Real bot ids are generated as `bot_<epoch>_<n>` — never "main" —
+ * so this id can never belong to a roster bot.
+ */
+export const MAIN_CHAT_BOT_ID = "main";
+
+/**
+ * The ORPHAN bucket (Wave 4 finisher, review F1): a pending/ticket
+ * whose bot can never own a DM surface —
+ * - bot_id null (legacy gate pendings, bot-less by construction), or
+ * - bot_id "main" (bot-less main-chat turns), or
+ * - a bot_id absent from the current roster (the bot was deleted
+ *   while the decision was parked; its DM no longer exists).
+ * `rosterBotIds === null` means the roster is not known yet: only
+ * the definitional orphans (null / "main") qualify then — an unknown
+ * id stays strict-scoped until the roster lands, so a real bot's
+ * pending can never leak into another bot's DM during load.
+ */
+export function isOrphanBotId(
+  botId: string | null,
+  rosterBotIds: ReadonlySet<string> | null,
+): boolean {
+  if (botId === null) return true;
+  if (botId === MAIN_CHAT_BOT_ID) return true;
+  if (rosterBotIds === null) return false;
+  return !rosterBotIds.has(botId);
+}
+
+/**
+ * DM visibility for one pending/ticket: it renders in the open DM
+ * when it belongs to that bot, or when it is an orphan (above) — in
+ * which case it lands at the transcript end of whichever DM is open
+ * (its session never matches the open DM's session, so
+ * `placePendings` derives at-end placement for it). A pending of
+ * another EXISTING bot stays visible only in that bot's own DM.
+ */
+export function pendingVisibleInDm(
+  pendingBotId: string | null,
+  currentBotId: string | null,
+  rosterBotIds: ReadonlySet<string> | null,
+): boolean {
+  if (pendingBotId === currentBotId) return true;
+  return isOrphanBotId(pendingBotId, rosterBotIds);
+}
+
 export interface TranscriptMessageLike {
   id: string;
   role: string;

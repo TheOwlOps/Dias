@@ -92,10 +92,12 @@ import type { ApprovalGrant, ApprovalPending, TicketSummary } from "../lib/api";
  */
 function ApprovalSurfaceHarness({
   botNames,
+  roster,
 }: {
   botNames?: ReadonlyMap<string, string>;
+  roster?: readonly string[];
 }) {
-  const s = useApprovalsSurface("bot-7");
+  const s = useApprovalsSurface("bot-7", roster);
   return (
     <div>
       {s.pending.map((p) => (
@@ -246,9 +248,12 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function mount(botNames?: ReadonlyMap<string, string>) {
+async function mount(
+  botNames?: ReadonlyMap<string, string>,
+  roster?: readonly string[],
+) {
   await act(async () => {
-    root.render(<ApprovalSurfaceHarness botNames={botNames} />);
+    root.render(<ApprovalSurfaceHarness botNames={botNames} roster={roster} />);
   });
 }
 
@@ -705,5 +710,94 @@ describe("ApprovalCard needs-human tickets (IDEA 1)", () => {
       (c) => c[0] === "approvals.needsHumanTitle",
     );
     expect(ticketNotices.length).toBe(1);
+  });
+});
+
+describe("Wave 4 finisher — orphan pendings (review F1)", () => {
+  // The roster the host view knows about: bot-7 (this DM) + bot-9
+  // (another EXISTING bot). "main" and "bot-gone" are NOT in it.
+  const ROSTER = ["bot-7", "bot-9"];
+
+  it("renders a bot-less main-chat pending (bot_id 'main') in the open DM, decidable", async () => {
+    snapshot.pending = [
+      { ...brokerPending(), id: "brok_main", bot_id: "main", session_id: "mainrev1" },
+    ];
+    await mount(undefined, ROSTER);
+    const card = container.querySelector('[data-kind="broker"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("npm test (cwd: /tmp/x)");
+    await act(async () => {
+      buttonByText("approvals.deny").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_main", "deny");
+  });
+
+  it("renders a deleted bot's pending (bot_id not in the roster) in the open DM", async () => {
+    snapshot.pending = [
+      { ...brokerPending(), id: "brok_gone", bot_id: "bot-gone", session_id: "botmsg_bot-gone" },
+    ];
+    await mount(undefined, ROSTER);
+    const card = container.querySelector('[data-kind="broker"]');
+    expect(card).not.toBeNull();
+    await act(async () => {
+      buttonByText("approvals.allowOnce").click();
+    });
+    expect(mocks.decideApproval).toHaveBeenCalledWith("brok_gone", "allow_once");
+  });
+
+  it("does NOT render another EXISTING bot's pending in this DM (no leak)", async () => {
+    snapshot.pending = [
+      { ...brokerPending(), id: "brok_other", bot_id: "bot-9", session_id: "botmsg_bot-9" },
+    ];
+    await mount(undefined, ROSTER);
+    expect(container.querySelector('[data-kind="broker"]')).toBeNull();
+  });
+
+  it("still renders legacy bot-less pendings (bot_id null) in the open DM", async () => {
+    snapshot.pending = [
+      { ...brokerPending(), id: "brok_legacy", bot_id: null, session_id: null },
+    ];
+    await mount(undefined, ROSTER);
+    expect(container.querySelector('[data-kind="broker"]')).not.toBeNull();
+  });
+
+  it("renders a consent pending born from a main-chat turn (bot_id 'main'), exactly 2 buttons", async () => {
+    snapshot.pending = [
+      { ...consentPending(), id: "brok_main_consent", bot_id: "main", session_id: "mainrev1" },
+    ];
+    await mount(undefined, ROSTER);
+    const card = container.querySelector('[data-kind="consent"]');
+    expect(card).not.toBeNull();
+    const labels = [...card!.querySelectorAll("button")].map((b) => b.textContent);
+    expect(labels).toEqual(["approvals.allowOnce", "approvals.deny"]);
+  });
+
+  it("notifies for a newly seen orphan pending (bot_id 'main')", async () => {
+    snapshot.pending = [
+      { ...brokerPending(), id: "brok_main", bot_id: "main", session_id: "mainrev1" },
+    ];
+    await mount(undefined, ROSTER);
+    await poll();
+    const notices = mocks.notifyTaskComplete.mock.calls.filter(
+      (c) => c[0] === "approvals.title",
+    );
+    expect(notices.length).toBe(1);
+  });
+
+  it("renders a needs-human ticket of a deleted bot in the open DM", async () => {
+    needsHuman = [{ ...needsHumanTicket(), id: "tkt_gone", bot_id: "bot-gone" }];
+    await mount(undefined, ROSTER);
+    const card = container.querySelector('[data-kind="needs-human"]');
+    expect(card).not.toBeNull();
+    await act(async () => {
+      buttonByText("approvals.ticketDiscard").click();
+    });
+    expect(mocks.discardTicket).toHaveBeenCalledWith("tkt_gone");
+  });
+
+  it("does NOT render another EXISTING bot's needs-human ticket in this DM", async () => {
+    needsHuman = [{ ...needsHumanTicket(), id: "tkt_other", bot_id: "bot-9" }];
+    await mount(undefined, ROSTER);
+    expect(container.querySelector('[data-kind="needs-human"]')).toBeNull();
   });
 });

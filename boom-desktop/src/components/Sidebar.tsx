@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
-import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, ShieldAlert, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
+import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getApprovals, getNeedsHumanTickets } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
@@ -56,6 +57,25 @@ export function buildAttentionBotIds(
   for (const p of pending) if (p.bot_id) out.add(p.bot_id);
   for (const tk of tickets) if (tk.bot_id) out.add(tk.bot_id);
   return out;
+}
+
+/**
+ * Wave 4 finisher (review F1): ORPHAN attention — a pending/ticket
+ * whose bot_id no roster row can flag (null legacy, "main" bot-less
+ * turns, or a bot deleted mid-park; the bucket is
+ * `isOrphanBotId` in lib/approvalPlacement.ts). Such decisions render
+ * at the end of whichever bot DM the owner opens; this boolean is
+ * the roster-level passive signal that one exists at all. Exported
+ * for tests.
+ */
+export function hasOrphanAttention(
+  pending: ReadonlyArray<{ bot_id: string | null }>,
+  tickets: ReadonlyArray<{ bot_id: string }>,
+  rosterBotIds: ReadonlySet<string>,
+): boolean {
+  for (const p of pending) if (isOrphanBotId(p.bot_id, rosterBotIds)) return true;
+  for (const tk of tickets) if (isOrphanBotId(tk.bot_id, rosterBotIds)) return true;
+  return false;
 }
 
 const EMPTY_ATTENTION: ReadonlySet<string> = new Set();
@@ -543,6 +563,13 @@ export default function Sidebar({
   // other; state only updates when the set actually changes.
   const [attentionBotIds, setAttentionBotIds] = useState<ReadonlySet<string>>(EMPTY_ATTENTION);
   const attentionSigRef = useRef("");
+  // Orphan attention (review F1): a waiting decision whose bot_id no
+  // roster row can flag ("main" / deleted bot / legacy null). The
+  // roster-level line below the search box is its passive signal;
+  // the card itself renders at the end of any open bot DM.
+  const [orphanAttention, setOrphanAttention] = useState(false);
+  const botsRef = useRef(bots);
+  botsRef.current = bots;
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
@@ -557,6 +584,13 @@ export default function Sidebar({
       } catch { /* same */ }
       if (cancelled) return;
       const next = buildAttentionBotIds(pending, tickets);
+      setOrphanAttention(
+        hasOrphanAttention(
+          pending,
+          tickets,
+          new Set(botsRef.current.map((b) => b.id)),
+        ),
+      );
       const sig = [...next].sort().join(",");
       if (sig !== attentionSigRef.current) {
         attentionSigRef.current = sig;
@@ -968,6 +1002,13 @@ export default function Sidebar({
           aria-label={t("sidebar.searchAria")}
         />
       </div>
+
+      {orphanAttention && (
+        <div className="sidebar-orphan-attention" role="status">
+          <ShieldAlert size={13} aria-hidden="true" />
+          <span>{t("sidebar.waitingForYou")}</span>
+        </div>
+      )}
 
       <nav className="teammate-list" role="listbox" aria-label={t("sidebar.chats")} aria-busy={loadingBots || loadingGroups}>
         {/* "More unread" pill (Grok clone): jumps to the first conversation

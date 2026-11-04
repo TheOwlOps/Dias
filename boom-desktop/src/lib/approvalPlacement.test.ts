@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  isOrphanBotId,
+  pendingVisibleInDm,
   placeByTurnSpan,
   placePendings,
   type TranscriptMessageLike,
@@ -122,5 +124,47 @@ describe("placeByTurnSpan (routine drafts)", () => {
     const out = placeByTurnSpan(transcript(), [{ id: "d1", created_at: S + 70 }]);
     expect(out.byMessage.size).toBe(0);
     expect(out.atEnd.map((d) => d.id)).toEqual(["d1"]);
+  });
+});
+
+describe("pendingVisibleInDm — orphan bucket (Wave 4 finisher, review F1)", () => {
+  const roster = new Set(["bot-7", "bot-9"]);
+
+  it("shows this bot's own pending", () => {
+    expect(pendingVisibleInDm("bot-7", "bot-7", roster)).toBe(true);
+  });
+
+  it("shows legacy bot-less pendings (bot_id null) in any DM", () => {
+    expect(pendingVisibleInDm(null, "bot-7", roster)).toBe(true);
+    expect(pendingVisibleInDm(null, null, roster)).toBe(true);
+  });
+
+  it("shows bot-less main-chat pendings (bot_id 'main') in any DM — even before the roster loads", () => {
+    // 'main' is core's bot-less turn identity (bot ids are generated
+    // as bot_<epoch>_<n>, never 'main'), so it is definitional orphan.
+    expect(pendingVisibleInDm("main", "bot-7", roster)).toBe(true);
+    expect(pendingVisibleInDm("main", null, roster)).toBe(true);
+    expect(pendingVisibleInDm("main", "bot-7", null)).toBe(true);
+  });
+
+  it("shows a deleted bot's pending (id not in the roster) in the open DM", () => {
+    expect(pendingVisibleInDm("bot-gone", "bot-7", roster)).toBe(true);
+  });
+
+  it("hides another EXISTING bot's pending (no cross-bot leak)", () => {
+    expect(pendingVisibleInDm("bot-9", "bot-7", roster)).toBe(false);
+  });
+
+  it("stays strict for unknown ids while the roster is unknown (null)", () => {
+    expect(pendingVisibleInDm("bot-gone", "bot-7", null)).toBe(false);
+    expect(pendingVisibleInDm("bot-9", "bot-7", null)).toBe(false);
+  });
+
+  it("isOrphanBotId pins the bucket definition", () => {
+    expect(isOrphanBotId(null, roster)).toBe(true);
+    expect(isOrphanBotId("main", roster)).toBe(true);
+    expect(isOrphanBotId("bot-gone", roster)).toBe(true);
+    expect(isOrphanBotId("bot-7", roster)).toBe(false);
+    expect(isOrphanBotId("bot-gone", null)).toBe(false);
   });
 });

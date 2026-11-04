@@ -4,11 +4,17 @@
  * composer throat.
  *
  * Pieces:
- * - `useApprovalsSurface(botId)` — the polling data hook (2s cadence,
- *   same as the old composed card): GET /api/approvals +
- *   GET /api/tickets?state=needs_human, scoped to ONE bot's DM
- *   (pendings whose bot_id is this bot or null — legacy/main; tickets
- *   of this bot). Decide/requeue/discard/revoke handlers post by id,
+ * - `useApprovalsSurface(botId, rosterBotIds)` — the polling data
+ *   hook (2s cadence, same as the old composed card): GET
+ *   /api/approvals + GET /api/tickets?state=needs_human, scoped to
+ *   ONE bot's DM: this bot's pendings/tickets PLUS the orphan bucket
+ *   (lib/approvalPlacement.ts `pendingVisibleInDm` — bot_id null
+ *   legacy, bot_id "main" from bot-less main-chat turns, and ids no
+ *   longer in the roster, i.e. deleted bots; review F1). Orphans
+ *   render at the end of whichever DM is open — the same treatment
+ *   legacy pendings always had — while another EXISTING bot's
+ *   pendings stay scoped to that bot's own DM.
+ *   Decide/requeue/discard/revoke handlers post by id,
  *   exactly as before: decisions are server-side by pending id, so
  *   the card's placement never affects which parked turn resumes.
  * - `ApprovalPendingCardView` / `NeedsHumanTicketCardView` — one card
@@ -74,6 +80,7 @@ import {
   type AutoReviewEffect,
   type TicketSummary,
 } from "../lib/api";
+import { pendingVisibleInDm } from "../lib/approvalPlacement";
 import { notifyTaskComplete } from "../lib/notifications";
 
 const POLL_MS = 2000;
@@ -91,10 +98,17 @@ export interface ApprovalsSurface {
 
 /**
  * Poll approvals + needs-human tickets, scoped to one bot's DM.
- * `botId === null` (no bot selected) surfaces only bot-less
- * (legacy/main) pendings and no tickets.
+ * Visible in this DM: pendings/tickets of `botId`, plus the orphan
+ * bucket (bot_id null / "main" / not in `rosterBotIds` — see
+ * `pendingVisibleInDm`). `rosterBotIds` omitted/null = roster not
+ * known yet: only the definitional orphans (null / "main") join
+ * this bot's own rows until it lands. `botId === null` (no bot
+ * selected) surfaces the orphan bucket on its own.
  */
-export function useApprovalsSurface(botId: string | null): ApprovalsSurface {
+export function useApprovalsSurface(
+  botId: string | null,
+  rosterBotIds?: readonly string[] | null,
+): ApprovalsSurface {
   const { t } = useLanguage();
   const [allPending, setAllPending] = useState<ApprovalPending[]>([]);
   const [allTickets, setAllTickets] = useState<TicketSummary[]>([]);
@@ -109,15 +123,21 @@ export function useApprovalsSurface(botId: string | null): ApprovalsSurface {
   /** Latest bot scope for the poll loop (filtering + notifications). */
   const botRef = useRef<string | null>(botId);
   botRef.current = botId;
+  /** Latest roster for the poll loop's orphan test (null = unknown). */
+  const rosterRef = useRef<ReadonlySet<string> | null>(
+    rosterBotIds ? new Set(rosterBotIds) : null,
+  );
+  rosterRef.current = rosterBotIds ? new Set(rosterBotIds) : null;
 
   const refresh = useCallback(async () => {
     // Pause while the tab is hidden (the pattern BotAvatar uses).
     if (typeof document !== "undefined" && document.hidden) return;
     const forBot = botRef.current;
+    const roster = rosterRef.current;
     try {
       const snap = await getApprovals();
       for (const p of snap.pending) {
-        if (p.bot_id !== null && p.bot_id !== forBot) continue;
+        if (!pendingVisibleInDm(p.bot_id, forBot, roster)) continue;
         if (!seenRef.current.has(p.id)) {
           seenRef.current.add(p.id);
           notifyTaskComplete(
@@ -139,7 +159,7 @@ export function useApprovalsSurface(botId: string | null): ApprovalsSurface {
     try {
       const needs = await getNeedsHumanTickets();
       for (const tk of needs) {
-        if (tk.bot_id !== forBot) continue;
+        if (!pendingVisibleInDm(tk.bot_id, forBot, roster)) continue;
         const key = `ticket:${tk.id}`;
         if (!seenRef.current.has(key)) {
           seenRef.current.add(key);
@@ -220,10 +240,13 @@ export function useApprovalsSurface(botId: string | null): ApprovalsSurface {
     [refresh, t],
   );
 
-  const pending = allPending.filter(
-    (p) => p.bot_id === null || p.bot_id === botId,
+  const rosterSet = rosterBotIds ? new Set(rosterBotIds) : null;
+  const pending = allPending.filter((p) =>
+    pendingVisibleInDm(p.bot_id, botId, rosterSet),
   );
-  const tickets = allTickets.filter((tk) => tk.bot_id === botId);
+  const tickets = allTickets.filter((tk) =>
+    pendingVisibleInDm(tk.bot_id, botId, rosterSet),
+  );
   return { pending, tickets, grants, notice, busyId, decide, actOnTicket, revoke };
 }
 

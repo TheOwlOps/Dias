@@ -211,6 +211,20 @@
   font-weight: 600;
 }
 
+/* Orphan attention (Wave 4 finisher, review F1): a waiting decision
+   no roster row can flag (bot-less "main" turns, deleted bots,
+   legacy) gets one roster-level line in the same warning treatment.
+   The decision card itself renders at the end of any open bot DM. */
+.sidebar-orphan-attention {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px 2px;
+  color: var(--warning);
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+}
+
 /* Collapsed rail: avatar-only rows get the same warning signal as a
    dot pinned to the rail item's corner. */
 .teammate-rail-attention {
