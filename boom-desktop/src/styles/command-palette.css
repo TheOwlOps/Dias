@@ -1,6 +1,7 @@
 /* ==========================================================================
  * CommandPalette — cmdk palette styles (P3.1 spec).
- * Panel 640px at top ~18vh, --surface-3, radius 12px; input 16px;
+ * Panel 640px at top ~18vh, --surface-3, radius var(--radius-modal)
+ * (the one dialog token, Wave 0); input body size;
  * list max-height 400px animated via --cmdk-list-height (100ms);
  * items 40px / radius 8px, selected = --fill-active (no accent bar);
  * group headings micro style; bot avatar 20x20 radius 6px;
@@ -23,7 +24,7 @@
   width: 640px;
   max-width: 92vw;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--radius-modal);
   border: 1px solid var(--border);
   background: var(--surface-3);
   box-shadow:
