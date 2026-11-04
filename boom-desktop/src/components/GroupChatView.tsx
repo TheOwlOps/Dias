@@ -38,6 +38,7 @@ import { TurnRevalidator, reconcileGroupMessages } from "../lib/turnRevalidation
 import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
 import { parseSlashCommand, GROUP_SLASH_COMMANDS } from "../lib/slashCommands";
 import { deriveGroupAudience, audienceHasIgnoredMentions } from "../lib/groupAudience";
+import { humanizeRailText } from "../lib/groupRailText";
 import { useLanguage } from "../lib/language";
 import {
   type BotGroup,
@@ -410,6 +411,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   // Display names for the approval cards: the card labels a pending
   // with the bot's NAME resolved from this list — never the raw id.
   const botNames = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
+  // LIVE COORDINATION rail labels (Wave 0 trust sweep): the rail is a
+  // summary surface, so its lines are humanized — no raw OS paths or
+  // raw bot ids (see lib/groupRailText). Message bodies in the
+  // transcript itself are NOT touched.
+  const railLabels = useMemo(
+    () => ({ workspace: t("group.railWorkspace"), bot: t("group.railBot"), botNames }),
+    [t, botNames],
+  );
 
   const load = useCallback(async () => {
     // A4-H2: capture the generation — if the user switches groups
@@ -2090,8 +2099,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                           <strong>{b.bot_name}</strong>
                           <span>
                             {b.plan.length > 0
-                              ? `${done}/${b.plan.length} · ${(b.narration || b.text || t("group.workingNow")).replace(/\n/g, " ").slice(0, 72)}`
-                              : (b.narration || b.text || t("group.workingNow")).replace(/\n/g, " ").slice(0, 72)}
+                              ? `${done}/${b.plan.length} · ${humanizeRailText(b.narration || b.text || t("group.workingNow"), railLabels).replace(/\n/g, " ").slice(0, 72)}`
+                              : humanizeRailText(b.narration || b.text || t("group.workingNow"), railLabels).replace(/\n/g, " ").slice(0, 72)}
                           </span>
                         </div>
                       </div>
@@ -2110,7 +2119,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                           {m.created_at && <time>{formatSmartTime(m.created_at)}</time>}
                         </div>
                         <p>
-                          {(m.bot_id === "__dm__" ? m.text.replace(/^\[dm:[^\]]+\]\s*/, "") : m.text)
+                          {humanizeRailText(
+                            m.bot_id === "__dm__" ? m.text.replace(/^\[dm:[^\]]+\]\s*/, "") : m.text,
+                            railLabels,
+                          )
                             .replace(/\n/g, " ")
                             .replace(/\*\*/g, "")
                             .slice(0, 110)}

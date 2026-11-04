@@ -528,6 +528,8 @@
     "sizeRule": "pick 2–6 bots",
     "synthesis": "Synthesis",
     "activityTitle": "Live coordination",
+    "railWorkspace": "the bot's workspace",
+    "railBot": "a bot",
     "mentionChief": "Mention chief",
     "missionReady": "Ready for the next mission",
     "missionWorking": "The team is working",
