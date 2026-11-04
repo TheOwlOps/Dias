@@ -335,7 +335,8 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
   /* .tc-send is no longer shrunk to 34px here: the base 36px (and
    * 40px on coarse pointers, below) is the floor for a send target. */
 
-  .tc-msg-time {
+  .group-speaker-time,
+  .group-time {
     font-size: var(--text-micro-size);
   }
 

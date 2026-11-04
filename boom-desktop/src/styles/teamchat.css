@@ -1,11 +1,13 @@
 /* ------------------------------------------------------------------
- * teamchat.css — team-chat skin for Boom desktop ChatView.
+ * teamchat.css — group-view chrome for Boom desktop.
  *
- * Slack/Discord-style rows: avatar left, sender name + timestamp on one
- * line, message content below. No bubbles, no tails — clean and minimal.
- *
- * Scope: every selector is prefixed `tc-` to avoid clashing with other
- * stylesheets. Imported by components/ChatView.tsx.
+ * Wave 2: the group transcript itself uses the DM document skin
+ * (grokchat.css); this file keeps only the group-specific surfaces
+ * that have no gc- equivalent — command header, group composer,
+ * mention dropdown, quote/thread pieces, inspector — plus the
+ * remaining tc- header/composer primitives ChatView's header shares.
+ * Imported by components/GroupChatView.tsx (and ChatView for the
+ * shared header rules).
  *
  * Palette: STRICTLY monochrome — grays only, via the existing theme vars.
  * Light theme works through [data-theme="light"] on <html>.
@@ -84,268 +86,14 @@
 }
 
 /* ------------------------------------------------------------------
- * Message list
+ * Message list — Wave 2: the group transcript rides the DM document
+ * skin (grokchat.css .gc-scroll/.gc-column/.gc-row + the group-*
+ * speaker extensions at the end of that file). The Slack-like tc-msg
+ * row skin that used to live here is retired; what remains in this
+ * file is group-only chrome with no gc- equivalent: the command
+ * header, the group composer, mention/quote/thread pieces and the
+ * inspector.
  * ------------------------------------------------------------------ */
-
-.tc-list {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  padding: 8px 0 16px;
-}
-
-/* One message row: avatar (top-aligned) + main column. */
-.tc-msg {
-  display: flex;
-  width: 100%;
-  gap: 12px;
-  padding: 6px 20px;
-  transition: background-color var(--motion-feedback);
-  box-sizing: border-box;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 120px;
-}
-
-.tc-msg:hover {
-  background: var(--fill-hover);
-}
-
-.tc-msg-avatar {
-  flex-shrink: 0;
-  margin-top: 2px;
-  line-height: 0;
-  contain: content;
-}
-
-/* User rows get a simple monochrome initial chip instead of a bot avatar. */
-.tc-user-chip {
-  width: 36px;
-  height: 36px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--text-caption-size);
-  font-weight: 600;
-  color: var(--text-2);
-  user-select: none;
-}
-
-.tc-msg-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-/* Sender name + timestamp on one line. */
-.tc-msg-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.tc-msg-name {
-  font-size: var(--text-body-compact-size);
-  font-weight: 500;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tc-msg-time {
-  font-size: var(--text-micro-size);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-  flex-shrink: 0;
-  user-select: none;
-}
-
-/* Message content: full-width, comfortable reading. */
-.tc-msg-body {
-  font-family: var(--font-body, "Work Sans", system-ui, sans-serif);
-  font-size: var(--text-body-size);
-  line-height: var(--text-body-lh);
-  color: var(--text-longform);
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-
-/* Two-sided chat layout (Son 2026-10-26): bots speak from the LEFT
-   in a surface bubble, the user from the RIGHT in a raised bubble.
-   The sender name + time stay above the bubble on both sides, and
-   the live streaming rows use the bot side so a reply never jumps
-   when it settles. */
-.tc-msg--bot .tc-msg-main {
-  align-items: flex-start;
-}
-
-.tc-msg--bot .tc-msg-body {
-  contain: content;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 4px 18px 18px 18px;
-  padding: 8px 12px;
-  max-width: 88%;
-}
-
-.tc-msg--you {
-  flex-direction: row-reverse;
-}
-
-.tc-msg--you .tc-msg-main {
-  align-items: flex-end;
-}
-
-.tc-msg--you .tc-msg-head {
-  flex-direction: row-reverse;
-}
-
-.tc-msg--you .tc-msg-body {
-  contain: content;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 18px 4px 18px 18px;
-  padding: 8px 12px;
-  max-width: 78%;
-}
-
-/* System rows (handoff notices, local slash-command output): a quiet
-   centered line, not a bot bubble — no avatar/name/toolbar (the render
-   slice in GroupChatView owns that markup). The modifier may sit on
-   the .tc-msg row or on the body itself; both placements are covered. */
-.tc-msg--system {
-  justify-content: center;
-  color: var(--text-2);
-  font-size: var(--text-caption-size);
-  text-align: center;
-}
-.tc-msg--system .tc-msg-body {
-  color: var(--text-2);
-  font-size: var(--text-caption-size);
-  text-align: center;
-}
-
-.tc-user-text {
-  white-space: pre-wrap;
-}
-
-/* Markdown inside team-chat rows. */
-.tc-md > p:first-child,
-.tc-md > *:first-child { margin-top: 0; }
-.tc-md > p:last-child,
-.tc-md > *:last-child { margin-bottom: 0; }
-.tc-md p { margin: 6px 0; }
-.tc-md ul,
-.tc-md ol { margin: 6px 0; padding-left: 22px; }
-.tc-md blockquote {
-  margin: 6px 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--border-strong);
-  color: var(--text-2);
-}
-.tc-md h1, .tc-md h2, .tc-md h3, .tc-md h4 { margin: 16px 0 8px; font-weight: 600; }
-.tc-md h1 { font-size: var(--text-title-size); line-height: var(--text-title-lh); letter-spacing: var(--text-title-ls); }
-.tc-md h2 { font-size: var(--text-subhead-size); line-height: var(--text-subhead-lh); letter-spacing: var(--text-subhead-ls); }
-.tc-md h3, .tc-md h4 { font-size: var(--text-body-size); line-height: var(--text-body-lh); }
-/* Tables mirror grokchat (P1.11): header on --surface, row rules only,
-   zebra wash, tabular numbers. */
-.tc-md table {
-  border-collapse: collapse;
-  margin: 10px 0;
-  font-size: var(--text-body-compact-size);
-  font-variant-numeric: tabular-nums;
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
-}
-.tc-md th, .tc-md td { border: 0; border-bottom: 1px solid var(--border-soft); padding: 7px 12px; text-align: left; }
-.tc-md th { background: var(--surface); border-bottom: 1px solid var(--border-strong); font-weight: 600; }
-.tc-md tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.025); }
-.tc-md a {
-  color: var(--text);
-  text-decoration: underline;
-  text-decoration-color: rgba(255, 255, 255, 0.45);
-  text-underline-offset: 3px;
-}
-[data-theme="light"] .tc-md a { text-decoration-color: rgba(0, 0, 0, 0.45); }
-/* Code surface mirror (P1.11) — see grokchat.css for the full note. */
-.tc-md { --im-code-bg: #0e0e0e; }
-.tc-md pre {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  color: #e6edf3;
-  font-size: var(--text-code-size);
-  line-height: var(--text-code-lh);
-}
-.tc-md .hljs-comment, .tc-md .hljs-quote { color: #9aa4b2; }
-.tc-md .hljs-keyword, .tc-md .hljs-selector-tag, .tc-md .hljs-doctag { color: #ff7b72; }
-.tc-md .hljs-string, .tc-md .hljs-regexp, .tc-md .hljs-meta .hljs-string { color: #a5d6ff; }
-.tc-md .hljs-title, .tc-md .hljs-title.function_, .tc-md .hljs-section { color: #d2a8ff; }
-.tc-md .hljs-number, .tc-md .hljs-literal { color: #79c0ff; }
-.tc-md .hljs-type, .tc-md .hljs-title.class_, .tc-md .hljs-built_in, .tc-md .hljs-attr, .tc-md .hljs-attribute { color: #ffa657; }
-
-/* Code blocks resolve through --im-code-bg for compat with MessageParts. */
-.tc-md pre { max-width: 100%; }
-.tc-md pre code {
-  overflow-wrap: normal;
-  white-space: pre;
-}
-.tc-md :not(pre) > code { overflow-wrap: anywhere; }
-
-/* ------------------------------------------------------------------
- * Day / NEW divider — thin rule with centered label.
- * ------------------------------------------------------------------ */
-
-.tc-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 20px 4px;
-  user-select: none;
-}
-
-.tc-divider::before,
-.tc-divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--border-soft);
-}
-
-.tc-divider-label {
-  font-size: var(--text-eyebrow-size);
-  font-weight: var(--text-eyebrow-weight);
-  letter-spacing: var(--text-eyebrow-ls);
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-
-/* ------------------------------------------------------------------
- * Thinking indicator: avatar + name row + dots, no bubble.
- * ------------------------------------------------------------------ */
-
-.tc-thinking {
-  display: flex;
-  gap: 12px;
-  padding: 6px 20px;
-}
-
-.tc-thinking-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-/* (Wave 1: .tc-sending retired — dead CSS; no view rendered it.
-   The group working indicator is the status whisper.) */
 
 /* ------------------------------------------------------------------
  * Composer: pill input + circular send button.
@@ -405,50 +153,6 @@
 .tc-send:disabled {
   opacity: 0.25;
   cursor: default;
-}
-
-/* ------------------------------------------------------------------
- * Hover actions on message rows (base show/hide in effects.css).
- * ------------------------------------------------------------------ */
-
-.tc-msg .msg-actions {
-  top: 2px;
-  right: 12px;
-}
-
-.tc-msg .msg-action-btn {
-  background: var(--surface-3);
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  padding: 4px 9px;
-  font-size: var(--text-micro-size);
-}
-
-.tc-msg .msg-action-btn:hover {
-  color: var(--text);
-  border-color: var(--border-input);
-}
-
-.tc-msg .msg-action-btn.is-active {
-  background: var(--fill-active);
-  color: var(--text);
-}
-
-/* ------------------------------------------------------------------
- * Entrance animation for new rows.
- * ------------------------------------------------------------------ */
-
-@keyframes tc-msg-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-.tc-msg {
-  animation: tc-msg-in var(--motion-reveal) both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tc-msg { animation: none; }
 }
 
 /* ------------------------------------------------------------------
@@ -581,7 +285,7 @@
  * Inline @mention pill + quote block in message bodies.
  * ------------------------------------------------------------------ */
 
-.tc-mention {
+.group-mention {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -600,7 +304,7 @@
   vertical-align: -3px;
 }
 
-.tc-quote {
+.group-quote {
   margin: 2px 0 8px;
   padding: 6px 12px;
   border-left: 3px solid var(--border-strong);
@@ -611,7 +315,7 @@
   line-height: 1.5;
 }
 
-.tc-quote > div + div {
+.group-quote > div + div {
   margin-top: 2px;
 }
 
@@ -632,7 +336,7 @@
   padding: 0;
 }
 
-.tc-quote-bar {
+.group-quote-bar {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -645,7 +349,7 @@
   animation: tc-mention-in var(--motion-enter-sm) both;
 }
 
-.tc-quote-bar-main {
+.group-quote-bar-main {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -653,13 +357,13 @@
   gap: 1px;
 }
 
-.tc-quote-bar-label {
+.group-quote-bar-label {
   font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--text);
 }
 
-.tc-quote-bar-text {
+.group-quote-bar-text {
   font-size: var(--text-caption-size);
   color: var(--text-2);
   white-space: nowrap;
@@ -667,7 +371,7 @@
   text-overflow: ellipsis;
 }
 
-.tc-quote-bar-close {
+.group-quote-bar-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -681,7 +385,7 @@
   transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.tc-quote-bar-close:hover {
+.group-quote-bar-close:hover {
   background: var(--fill-hover);
   color: var(--text);
 }
@@ -690,14 +394,14 @@
  * Reaction chips under messages.
  * ------------------------------------------------------------------ */
 
-.tc-reactions {
+.group-reactions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
 }
 
-.tc-reaction-chip {
+.group-reaction-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -711,31 +415,31 @@
   transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), transform var(--motion-press);
 }
 
-.tc-reaction-chip:hover {
+.group-reaction-chip:hover {
   border-color: var(--border-input);
 }
 
-.tc-reaction-chip:active {
+.group-reaction-chip:active {
   transform: scale(0.97);
 }
 
-.tc-reaction-chip.reacted {
+.group-reaction-chip.reacted {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
-.tc-reaction-count {
+.group-reaction-count {
   font-size: var(--text-caption-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
 }
 
-.tc-reaction-chip.reacted .tc-reaction-count {
+.group-reaction-chip.reacted .group-reaction-count {
   color: var(--text);
 }
 
-.tc-emoji-btn {
+.group-emoji-btn {
   font-size: var(--text-body-compact-size);
   line-height: 1;
   padding: 4px 8px !important;
@@ -743,7 +447,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tc-mention-dropdown,
-  .tc-quote-bar { animation: none; }
+  .group-quote-bar { animation: none; }
 }
 
 /* ------------------------------------------------------------------
@@ -922,10 +626,6 @@
   min-height: 0;
 }
 
-.group-conversation .chat-messages {
-  width: 100%;
-  padding-top: 18px;
-}
 
 /* Wave 1, item 3: the group composer docks like the DM one — a
    full-width bottom bar of the conversation column (hairline top
@@ -1592,7 +1292,7 @@
 
 /* Threading: the reply chip above a threaded message + the thread
    view's bar (Grok Bot's isolated sub-conversation). */
-.tc-reply-chip {
+.group-reply-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1607,17 +1307,17 @@
   text-align: left;
   transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.tc-reply-chip span {
+.group-reply-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tc-reply-chip:hover {
+.group-reply-chip:hover {
   color: var(--text);
   border-color: var(--border-input);
 }
 
-.tc-thread-bar {
+.group-thread-bar {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1630,7 +1330,7 @@
   top: 0;
   z-index: 2;
 }
-.tc-thread-back {
+.group-thread-back {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1641,7 +1341,7 @@
   font-weight: 600;
   padding: 2px 4px;
 }
-.tc-thread-title {
+.group-thread-title {
   font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--text);

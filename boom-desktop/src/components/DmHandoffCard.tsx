@@ -184,7 +184,7 @@ export function DmHandoffCard({
         {dm && isDmStatus(dm.status) && <DmStatusPill status={dm.status} />}
         {ts && (
           <time
-            className="tc-msg-time"
+            className="group-time"
             dateTime={message.created_at}
             title={fullTs}
           >

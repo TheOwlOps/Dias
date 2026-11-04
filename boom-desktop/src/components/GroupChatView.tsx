@@ -2,8 +2,10 @@
  * GroupChatView — full-page chat for a bot group.
  *
  * Renders in the main view (like ChatView) when a group is selected in the
- * sidebar. Team-chat style: stacked-avatar header, tc-msg rows with the
- * speaking bot's avatar + name, pill composer with a "Send as" selector.
+ * sidebar. Wave 2: the transcript rides the DM document skin (gc- rows on a
+ * 720px column, borderless bot documents) with a speaker header per message
+ * (avatar + name + chief/synthesis badges); the header and the docked
+ * composer keep their group-specific chrome.
  *
  * Sending fans out to every member via POST /api/bot-groups/:id/message.
  */
@@ -1308,18 +1310,19 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         <div className="group-conversation">
       {/* Messages. */}
       <div className="chat-scroll-anchor">
-      <div className="chat-messages tc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")} style={restoringScroll ? { visibility: "hidden" } : undefined}>
+      <div className="chat-messages group-doc-list" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("group.groupMessages")} style={restoringScroll ? { visibility: "hidden" } : undefined}>
+        <div className="gc-column group-doc-column">
         {threadRootId && (
-          <div className="tc-thread-bar">
+          <div className="group-thread-bar">
             <button
               type="button"
-              className="tc-thread-back"
+              className="group-thread-back"
               onClick={() => setThreadRootId(null)}
             >
               <ArrowLeft size={13} aria-hidden="true" />
               {t("group.backToGroup")}
             </button>
-            <span className="tc-thread-title">
+            <span className="group-thread-title">
               {t("group.thread")}
               {threadRoot
                 ? ` · ${threadRoot.bot_id === "" ? t("group.you") : threadRoot.bot_name}`
@@ -1330,9 +1333,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         {loading && (
           <div role="status" aria-busy="true" aria-label={t("group.loadingMessages")}>
             {[0, 1, 2].map((i) => (
-              <div key={i} className="tc-msg" aria-hidden="true">
-                <div className="h-9 w-9 animate-pulse rounded-full bg-[var(--surface-2)]" />
-                <div className="tc-msg-main" style={{ gap: 8 }}>
+              <div key={i} className="gc-row gc-row-bot" aria-hidden="true">
+                <div className="gc-avatar"><div className="h-[34px] w-[34px] animate-pulse rounded-full bg-[var(--surface-2)]" /></div>
+                <div className="gc-main" style={{ gap: 8 }}>
                   <div className="h-3 w-24 animate-pulse rounded bg-[var(--surface-2)]" />
                   <div className="h-10 w-3/4 animate-pulse rounded bg-[var(--surface-2)]" />
                 </div>
@@ -1408,10 +1411,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     {t("chat.unreadDivider")}
                   </div>
                 )}
-                <div className="tc-msg tc-msg--system" role="note">
-                  <div className="tc-msg-body">
-                    <GroupMessageBody text={m.text} members={members} markdown />
-                  </div>
+                <div className="group-notice-row" role="note">
+                  <GroupMessageBody text={m.text} members={members} markdown />
                 </div>
               </div>
             );
@@ -1443,7 +1444,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   <button
                     key={emoji}
                     type="button"
-                    className="msg-action-btn tc-emoji-btn"
+                    className="msg-action-btn group-emoji-btn"
                     title={t("group.reactWithEmoji", { emoji })}
                     aria-label={t("group.reactWithEmoji", { emoji })}
                     onClick={() => void toggleReaction(m.id, emoji)}
@@ -1467,37 +1468,38 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     />
                   )}
               </div>
-              <div className={`msg-appear tc-msg ${isYou ? "tc-msg--you" : "tc-msg--bot"}`}>
-                <div className="tc-msg-avatar">
-                  {isYou ? (
-                    <span className="tc-user-chip" aria-hidden="true">
-                      <User size={18} />
-                    </span>
-                  ) : (
+              <div className={`msg-appear gc-row ${isYou ? "gc-row-user" : "gc-row-bot"}`}>
+                {!isYou && (
+                  <div className="gc-avatar">
                     <BotAvatar
                       botId={m.bot_id} avatarVariant={ref?.avatar_variant} color={ref?.avatar_color ?? undefined}
                       name={m.bot_name}
                       emoji={ref?.avatar_emoji}
-                      size={36}
+                      size={34}
                       status="online"
                     />
-                  )}
-                </div>
-                <div className="tc-msg-main">
-                  <div className="tc-msg-head">
-                    <span className="tc-msg-name">{isYou ? t("group.you") : m.bot_name}</span>
+                  </div>
+                )}
+                <div className="gc-main">
+                  <div className="group-speaker-head">
+                    <span className="group-speaker-name">{isYou ? t("group.you") : m.bot_name}</span>
+                    {!isYou && group?.chief_bot_id === m.bot_id && (
+                      <span className="group-chief-badge" title={t("group.chiefTitle")}>
+                        <Crown size={10} aria-hidden="true" /> {t("group.chief")}
+                      </span>
+                    )}
                     {m.synthesis === true && (
                       <span className="group-synthesis-badge" title={t("group.synthesis")}>
                         <Crown size={10} aria-hidden="true" /> {t("group.synthesis")}
                       </span>
                     )}
                     {ts && (
-                      <span className="tc-msg-time" title={fullTs} aria-label={`${t("group.sentAt")} ${fullTs}`}>
+                      <span className="group-speaker-time" title={fullTs} aria-label={`${t("group.sentAt")} ${fullTs}`}>
                         {ts}
                       </span>
                     )}
                   </div>
-                  <div className="tc-msg-body">
+                  <div className={`gc-bubble ${isYou ? "gc-bubble-user" : "gc-bubble-bot"}`}>
                     {/* Persisted stream trace of the turn that produced
                         this message, in the live bubble's order
                         (plan → thought → narration → text) so the layout
@@ -1509,7 +1511,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     {m.reply_to_id && messageById.has(m.reply_to_id) && (
                       <button
                         type="button"
-                        className="tc-reply-chip"
+                        className="group-reply-chip"
                         onClick={() => setThreadRootId(rootOf(m))}
                       >
                         <Reply size={11} aria-hidden="true" />
@@ -1527,7 +1529,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     )}
                     <GroupMessageBody text={m.text} members={members} markdown={!isYou} />
                     {m.stopped && (
-                      <div className="tc-incomplete">
+                      <div className="gc-incomplete">
                         {t("chat.stoppedIncomplete")}
                       </div>
                     )}
@@ -1545,17 +1547,17 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     )}
                   </div>
                   {m.reactions.length > 0 && (
-                    <div className="tc-reactions" aria-label={t("group.reactions")}>
+                    <div className="group-reactions" aria-label={t("group.reactions")}>
                       {m.reactions.map((r) => (
                         <button
                           key={r.emoji}
                           type="button"
-                          className={`tc-reaction-chip${r.reacted ? " reacted" : ""}`}
+                          className={`group-reaction-chip${r.reacted ? " reacted" : ""}`}
                           title={r.reacted ? t("group.removeReaction") : t("group.addReaction")}
                           onClick={() => void toggleReaction(m.id, r.emoji)}
                         >
                           <span aria-hidden="true">{r.emoji}</span>
-                          <span className="tc-reaction-count">{r.count}</span>
+                          <span className="group-reaction-count">{r.count}</span>
                         </button>
                       ))}
                     </div>
@@ -1570,9 +1572,9 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           const ref = botById.get(b.bot_id);
           return (
             <div key={b.bot_id} className="msg-row">
-              <div className="msg-appear tc-msg tc-msg--bot">
+              <div className="msg-appear gc-row gc-row-bot">
                 <div
-                  className={`tc-msg-avatar${
+                  className={`gc-avatar${
                     !b.done && (b.mood === "working" || b.mood === "thinking")
                       ? " gc-avatar-working"
                       : !b.done && (b.mood === "speaking" || b.mood === "streaming")
@@ -1586,15 +1588,20 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                     color={ref?.avatar_color ?? undefined}
                     name={b.bot_name}
                     emoji={ref?.avatar_emoji}
-                    size={36}
+                    size={34}
                     status={b.mood as React.ComponentProps<typeof BotAvatar>["status"]}
                   />
                 </div>
-                <div className="tc-msg-main">
-                  <div className="tc-msg-head">
-                    <span className="tc-msg-name">{b.bot_name}</span>
+                <div className="gc-main">
+                  <div className="group-speaker-head">
+                    <span className="group-speaker-name">{b.bot_name}</span>
+                    {group?.chief_bot_id === b.bot_id && (
+                      <span className="group-chief-badge" title={t("group.chiefTitle")}>
+                        <Crown size={10} aria-hidden="true" /> {t("group.chief")}
+                      </span>
+                    )}
                   </div>
-                  <div className="tc-msg-body">
+                  <div className="gc-bubble gc-bubble-bot">
                     {(() => {
                       // Wave 1 live row: while the bot works, the row
                       // shows ONLY its status whisper (plan step →
@@ -1648,7 +1655,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         })}
 
         {sending && streamBots.length === 0 && (
-          <div className="tc-thinking">
+          <div className="gc-row gc-row-bot">
             {/* Wave 1: the pre-stream row carries the same single
                 indicator as the per-bot stream rows — the status
                 whisper. When the user @mentioned specific bots the
@@ -1656,12 +1663,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                 specific (immediate) status; otherwise the generic
                 group phrase, delayed like every generic whisper.
                 (Replaces the ThinkingDots bouncing-dot row.) */}
-            <div className="tc-msg-avatar" aria-hidden="true">
-              <MemberAvatarStack bots={members} size={36} />
+            <div className="gc-avatar" aria-hidden="true">
+              <MemberAvatarStack bots={members} size={34} />
             </div>
-            <div className="tc-thinking-main">
-              <div className="tc-msg-head">
-                <span className="tc-msg-name">{group?.name ?? "Group"}</span>
+            <div className="gc-main">
+              <div className="group-speaker-head">
+                <span className="group-speaker-name">{group?.name ?? "Group"}</span>
               </div>
               <StatusWhisperLine
                 whisper={
@@ -1682,6 +1689,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         )}
 
         <div ref={bottomRef} aria-hidden="true" />
+        </div>
       </div>
       {!scrollPinned && (
         <button
@@ -1734,17 +1742,17 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           </div>
         )}
         {replyTo && (
-          <div className="tc-quote-bar" role="note" aria-label={t("group.replyingToLabel")}>
-            <div className="tc-quote-bar-main">
-              <span className="tc-quote-bar-label">{t("group.replyingTo")} {replyTo.botName}</span>
-              <span className="tc-quote-bar-text">
+          <div className="group-quote-bar" role="note" aria-label={t("group.replyingToLabel")}>
+            <div className="group-quote-bar-main">
+              <span className="group-quote-bar-label">{t("group.replyingTo")} {replyTo.botName}</span>
+              <span className="group-quote-bar-text">
                 {replyTo.text.replace(/\n/g, " ").slice(0, 120)}
                 {replyTo.text.length > 120 ? "…" : ""}
               </span>
             </div>
             <button
               type="button"
-              className="tc-quote-bar-close"
+              className="group-quote-bar-close"
               aria-label={t("group.cancelReply")}
               onClick={() => setReplyTo(null)}
             >

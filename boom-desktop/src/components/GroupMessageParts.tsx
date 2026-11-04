@@ -178,7 +178,7 @@ export const RichText = memo(function RichText({
     <>
       {tokens.map((t, i) =>
         t.type === "mention" && t.member ? (
-          <span key={i} className="tc-mention" title={t.member.name}>
+          <span key={i} className="group-mention" title={t.member.name}>
             <BotAvatar
               botId={t.member.id}
               avatarVariant={t.member.avatar_variant}
@@ -278,7 +278,7 @@ export const GroupMessageBody = memo(function GroupMessageBody({
           const m = members.find((x) => x.id === href.slice("#mention:".length));
           if (m) {
             return (
-              <span className="tc-mention" title={m.name}>
+              <span className="group-mention" title={m.name}>
                 <BotAvatar
                   botId={m.id}
                   avatarVariant={m.avatar_variant}
@@ -319,7 +319,7 @@ export const GroupMessageBody = memo(function GroupMessageBody({
     <>
       {blocks.map((b, i) =>
         b.type === "quote" ? (
-          <blockquote key={i} className="tc-quote">
+          <blockquote key={i} className="group-quote">
             {b.lines.map((l, j) => (
               <div key={j}>
                 <RichText text={l} members={members} />
@@ -327,7 +327,7 @@ export const GroupMessageBody = memo(function GroupMessageBody({
             ))}
           </blockquote>
         ) : markdown ? (
-          <div key={i} className="tc-md">
+          <div key={i} className="gc-md">
             <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
               {b.lines.join("\n")}
             </ReactMarkdown>
@@ -394,7 +394,7 @@ export function planStepGlyph(status: PlanStep["status"]): string {
 /**
  * The plan / thought / narration blocks of a message that has already
  * been persisted, rendered above its body (the render slice in
- * `GroupChatView` mounts this inside `.tc-msg-body`, just before
+ * `GroupChatView` mounts this inside the document `.gc-bubble`, just before
  * `GroupMessageBody`).
  *
  * Markup deliberately reuses the live stream bubble's classes
