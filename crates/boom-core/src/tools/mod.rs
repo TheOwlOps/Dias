@@ -170,6 +170,7 @@ impl ToolRegistry {
         reg.register("cron", cron::CronAdd);
         reg.register("cron", cron::CronList);
         reg.register("cron", cron::CronRemove);
+        reg.register("cron", cron::RoutineDraftTool);
         reg.register("knowledge", knowledge::IngestKnowledge);
         reg.register("knowledge", knowledge::SearchKnowledge);
         reg.register("knowledge", knowledge::ListKnowledge);
