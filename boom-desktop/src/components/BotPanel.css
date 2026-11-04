@@ -840,8 +840,9 @@
 .botpanel-routine:hover { background: var(--fill-hover); }
 .botpanel-routine-dot.is-attention { background: var(--warning); }
 .botpanel-routine-health {
-  margin-left: 6px;
+  margin-right: 6px;
   padding: 1px 7px;
+  white-space: nowrap;
   border-radius: 999px;
   font-size: var(--text-micro-size);
   font-weight: 600;

@@ -1504,15 +1504,13 @@ export function BotRoutines({
                   aria-hidden="true"
                 />
                 <div className="botpanel-routine-main">
-                  <p className="botpanel-routine-name">
-                    {title}
+                  <p className="botpanel-routine-name">{title}</p>
+                  <p className="botpanel-routine-meta">
                     {healthLabel && (
                       <span className={`botpanel-routine-health is-${state}`}>
                         {healthLabel}
                       </span>
                     )}
-                  </p>
-                  <p className="botpanel-routine-meta">
                     {triggerSummary !== null ? (
                       <span className="botpanel-routine-badge">{triggerSummary}</span>
                     ) : (
