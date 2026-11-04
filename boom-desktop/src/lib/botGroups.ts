@@ -16,8 +16,19 @@
  * All responses are validated at runtime (unknown + narrowing); malformed
  * shapes throw instead of rendering garbage.
  */
-import { API_BASE, AgentBusyError } from "./api";
+import { API_BASE, AgentBusyError, apiAuthHeaders } from "./api";
 import type { PlanStep } from "./types";
+
+/** Every core call carries the per-install token (global gate, auth-tighten). */
+async function authedInit(init: RequestInit = {}): Promise<RequestInit> {
+  return {
+    ...init,
+    headers: {
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+      ...(await apiAuthHeaders()),
+    },
+  };
+}
 
 /* ------------------------------------------------------------------ types */
 
@@ -309,7 +320,7 @@ async function parseJsonBody(res: Response, path: string): Promise<unknown> {
 /* ------------------------------------------------------------- api helpers */
 
 export async function getGroups(): Promise<BotGroup[]> {
-  const res = await fetch(`${API_BASE}/api/bot-groups`);
+  const res = await fetch(`${API_BASE}/api/bot-groups`, await authedInit());
   const body = await parseJsonBody(res, "GET /api/bot-groups");
   if (!isRecord(body) || !Array.isArray(body.groups)) {
     throw new Error("malformed response: GET /api/bot-groups");
@@ -318,7 +329,7 @@ export async function getGroups(): Promise<BotGroup[]> {
 }
 
 export async function getBotsRef(): Promise<BotRef[]> {
-  const res = await fetch(`${API_BASE}/api/bots`);
+  const res = await fetch(`${API_BASE}/api/bots`, await authedInit());
   const body = await parseJsonBody(res, "GET /api/bots");
   if (!isRecord(body) || !Array.isArray(body.bots)) {
     throw new Error("malformed response: GET /api/bots");
@@ -327,11 +338,11 @@ export async function getBotsRef(): Promise<BotRef[]> {
 }
 
 export async function apiCreateGroup(name: string, botIds: string[]): Promise<BotGroup> {
-  const res = await fetch(`${API_BASE}/api/bot-groups`, {
+  const res = await fetch(`${API_BASE}/api/bot-groups`, await authedInit({
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, bot_ids: botIds }),
-  });
+  }));
   const body = await parseJsonBody(res, "POST /api/bot-groups");
   if (!isRecord(body) || !isRecord(body.group)) {
     throw new Error("malformed response: POST /api/bot-groups");
@@ -340,7 +351,7 @@ export async function apiCreateGroup(name: string, botIds: string[]): Promise<Bo
 }
 
 export async function apiGetGroupDetail(id: string): Promise<{ group: BotGroup; messages: GroupMessage[] }> {
-  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}`);
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}`, await authedInit());
   const body = await parseJsonBody(res, "GET /api/bot-groups/:id");
   if (!isRecord(body) || !isRecord(body.group) || !Array.isArray(body.messages)) {
     throw new Error("malformed response: GET /api/bot-groups/:id");
@@ -349,26 +360,26 @@ export async function apiGetGroupDetail(id: string): Promise<{ group: BotGroup; 
 }
 
 export async function apiDeleteGroup(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}`, {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}`, await authedInit({
     method: "DELETE",
-  });
+  }));
   await parseJsonBody(res, "DELETE /api/bot-groups/:id");
 }
 
 /** Wipe a group's message history server-side (the group itself stays). */
 export async function apiClearGroupMessages(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}/messages`, {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(id)}/messages`, await authedInit({
     method: "DELETE",
-  });
+  }));
   await parseJsonBody(res, "DELETE /api/bot-groups/:id/messages");
 }
 
 export async function apiAddBotToGroup(groupId: string, botId: string): Promise<BotGroup> {
-  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/bots`, {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/bots`, await authedInit({
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ bot_id: botId }),
-  });
+  }));
   const body = await parseJsonBody(res, "POST /api/bot-groups/:id/bots");
   if (!isRecord(body) || !isRecord(body.group)) {
     throw new Error("malformed response: POST /api/bot-groups/:id/bots");
@@ -379,7 +390,7 @@ export async function apiAddBotToGroup(groupId: string, botId: string): Promise<
 export async function apiRemoveBotFromGroup(groupId: string, botId: string): Promise<BotGroup> {
   const res = await fetch(
     `${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/bots/${encodeURIComponent(botId)}`,
-    { method: "DELETE" },
+    await authedInit({ method: "DELETE" }),
   );
   const body = await parseJsonBody(res, "DELETE /api/bot-groups/:id/bots/:bot_id");
   if (!isRecord(body) || !isRecord(body.group)) {
@@ -391,11 +402,11 @@ export async function apiRemoveBotFromGroup(groupId: string, botId: string): Pro
 export async function apiSetGroupChief(groupId: string, botId: string): Promise<BotGroup> {
   const res = await fetch(
     `${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/chief`,
-    {
+    await authedInit({
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ bot_id: botId }),
-    },
+    }),
   );
   const body = await parseJsonBody(res, "PUT /api/bot-groups/:id/chief");
   if (!isRecord(body) || !isRecord(body.group)) {
@@ -523,11 +534,11 @@ export async function apiMessageGroupStream(
   if (fromBotId) payload.from_bot_id = fromBotId;
   if (images && images.length > 0) payload.images = images;
   if (replyToId) payload.reply_to_id = replyToId;
-  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, await authedInit({
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(payload),
-  });
+  }));
   if (!res.ok) {
     const body = await parseJsonBody(res, "POST /api/bot-groups/:id/message");
     throw new Error(
@@ -587,11 +598,11 @@ export async function apiMessageGroupStream(
 }
 
 export async function apiMessageGroup(groupId: string, text: string, fromBotId?: string): Promise<GroupReply[]> {
-  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, {
+  const res = await fetch(`${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/message`, await authedInit({
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(fromBotId ? { text, from_bot_id: fromBotId } : { text }),
-  });
+  }));
   const body = await parseJsonBody(res, "POST /api/bot-groups/:id/message");
   if (!isRecord(body) || !Array.isArray(body.replies)) {
     throw new Error("malformed response: POST /api/bot-groups/:id/message");
@@ -606,11 +617,11 @@ export async function apiToggleReaction(
 ): Promise<MessageReaction[]> {
   const res = await fetch(
     `${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/reactions`,
-    {
+    await authedInit({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ emoji }),
-    },
+    }),
   );
   const body = await parseJsonBody(res, "POST /api/bot-groups/:id/messages/:msg_id/reactions");
   if (!isRecord(body) || !Array.isArray(body.reactions)) {
@@ -644,6 +655,7 @@ export interface BotDM {
 export async function apiGetGroupDms(groupId: string): Promise<BotDM[]> {
   const res = await fetch(
     `${API_BASE}/api/bot-groups/${encodeURIComponent(groupId)}/dms`,
+    await authedInit(),
   );
   const body = await parseJsonBody(res, "GET /api/bot-groups/:id/dms");
   if (!isRecord(body) || !Array.isArray(body.dms)) {
@@ -657,7 +669,7 @@ export async function apiGetGroupDms(groupId: string): Promise<BotDM[]> {
  * bots share no group. Oldest first.
  */
 export async function apiGetGlobalDms(): Promise<BotDM[]> {
-  const res = await fetch(`${API_BASE}/api/bot-dms`);
+  const res = await fetch(`${API_BASE}/api/bot-dms`, await authedInit());
   const body = await parseJsonBody(res, "GET /api/bot-dms");
   if (!isRecord(body) || !Array.isArray(body.dms)) {
     throw new Error("malformed response: GET /api/bot-dms");

@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ExternalLink, X } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { getApiToken, pageUrl } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
 /**
@@ -22,7 +22,21 @@ export function PageViewer({
   onClose: () => void;
 }) {
   const { t } = useLanguage();
-  const src = `${API_BASE}/api/pages/${encodeURIComponent(slug)}`;
+  // An iframe cannot set headers, so the page URL carries the
+  // scoped ?token= parameter the core accepts on this GET shape
+  // (auth-tighten). The frame renders only once the token has
+  // resolved — a token-less first load would just 401.
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const token = await getApiToken().catch(() => "");
+      if (live) setSrc(pageUrl(slug, token));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [slug]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -73,7 +87,7 @@ export function PageViewer({
             {title}
           </span>
           <a
-            href={src}
+            href={src ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
             title={t("pages.openInBrowser")}
@@ -100,12 +114,14 @@ export function PageViewer({
             <X size={15} />
           </button>
         </div>
-        <iframe
-          title={title}
-          src={src}
-          sandbox="allow-scripts"
-          style={{ flex: 1, border: 0, background: "#fff" }}
-        />
+        {src !== null && (
+          <iframe
+            title={title}
+            src={src}
+            sandbox="allow-scripts"
+            style={{ flex: 1, border: 0, background: "#fff" }}
+          />
+        )}
       </div>
     </div>
   );

@@ -18,16 +18,18 @@ import { parseSessionPlanResponse } from './planState';
 export const API_BASE: string = import.meta.env.VITE_API_BASE ?? 'http://localhost:18080';
 
 /**
- * The per-install API token, for the routes that demand it:
- * `POST /api/tools/run` requires a valid token — a trusted Origin no
- * longer suffices there (secret-shield F1: any local process can forge
- * an Origin header, and the route executes tools). Since the IDEA 2
- * review (F1), the same token-mandatory carve-out also covers every
- * admission-config write (bot `sender_allowlist` patches, binding
- * allowed-senders, routine accept-mode writes and routine creates
- * carrying `accept_mode`) — a bot turn's shell could otherwise loosen
- * its own admission with a plain curl. Every other route keeps
- * passing via the desktop shell's trusted Origin.
+ * The per-install API token. Since the auth-tighten change
+ * (2026-11-04) the core's gate is GLOBAL: every owner route requires
+ * a valid token regardless of Origin (a bot turn's `shell_run` can
+ * forge an Origin with a plain curl, so the old trusted-Origin
+ * bypass let it rewrite provider keys, approvals, admission config
+ * and every other owner surface). Only health/version probes,
+ * browser OAuth callbacks, platform webhooks (own platform auth)
+ * and routine webhooks (own per-job secret) are exempt. Every
+ * helper and raw call site in the desktop therefore attaches this
+ * token via `apiAuthHeaders()`; the two header-less consumers
+ * (EventSource browser view, iframe report pages) receive it as a
+ * scoped `?token=` query parameter instead.
  *
  * Where the token comes from, in order:
  * 1. Desktop (Tauri): the `api_token` command reads
@@ -65,10 +67,11 @@ export function getApiToken(): Promise<string> {
   return apiTokenPromise;
 }
 /**
- * Authorization header for the token-mandatory routes (tools/run +
- * admission-config writes — see getApiToken). Empty object when no
- * token is available (vite dev rig without one configured): the
- * server then honestly answers 401.
+ * Authorization header carrying the per-install token (see
+ * getApiToken). Attach it to EVERY core API call — the gate is
+ * global now. Empty object when no token is available (vite dev
+ * rig without one configured): the server then honestly answers
+ * 401.
  */
 export async function apiAuthHeaders(): Promise<Record<string, string>> {
   const token = await getApiToken();
@@ -199,7 +202,11 @@ async function throwForFailedResponse(res: Response): Promise<never> {
 
 /** GET `path`, validate the JSON body with `parse`. Failures throw BackendUnreachableError. */
 async function getJson<T>(path: string, parse: (v: unknown) => T): Promise<T> {
-  const res = await fetchWithTimeout(`${API_BASE}${path}`, {}, DEFAULT_TIMEOUT_MS);
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    { headers: { ...(await apiAuthHeaders()) } },
+    DEFAULT_TIMEOUT_MS,
+  );
   if (!res.ok) await throwForFailedResponse(res);
   let body: unknown;
   try {
@@ -496,7 +503,9 @@ export interface ProvidersState {
 
 /** GET `{API_BASE}/api/providers` → `{ providers, active }`. */
 export async function getProvidersState(): Promise<ProvidersState> {
-  const res = await fetch(`${API_BASE}/api/providers`);
+  const res = await fetch(`${API_BASE}/api/providers`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
   if (!res.ok) throw new Error(`GET /api/providers failed: HTTP ${res.status}`);
   const body = (await res.json()) as {
     providers?: ProviderInfo[];
@@ -516,7 +525,7 @@ export async function setProviderModel(
 ): Promise<boolean> {
   const res = await fetch(`${API_BASE}/api/providers/config`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify({ provider_id: providerId, api_key: "", model }),
   });
   return res.ok;
@@ -533,7 +542,7 @@ export async function setProviderEffort(
 ): Promise<boolean> {
   const res = await fetch(`${API_BASE}/api/providers/config`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify({ provider_id: providerId, effort }),
   });
   return res.ok;
@@ -790,7 +799,11 @@ function parseBotBody(v: unknown, path: string): Bot {
  * `parse`. Failures throw BackendUnreachableError. Mirrors getJson conventions.
  */
 async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, parse: (v: unknown) => T, payload?: unknown, opts?: { auth?: boolean }): Promise<T> {
-  const authHeaders = opts?.auth ? await apiAuthHeaders() : {};
+  // The gate is global (auth-tighten): the token rides on EVERY
+  // call. `opts.auth` is retained only so pre-gate call sites keep
+  // compiling; it no longer changes anything.
+  void opts;
+  const authHeaders = await apiAuthHeaders();
   const res = await fetchWithTimeout(`${API_BASE}${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...authHeaders },
@@ -913,9 +926,7 @@ export function createBot(draft: BotDraft): Promise<Bot> {
 }
 
 export function updateBot(id: string, draft: BotDraft): Promise<Bot> {
-  // Auth attached unconditionally: a draft MAY carry `sender_allowlist`,
-  // and that patch is token-mandatory server-side (IDEA 2 review F1);
-  // a valid token is accepted on the route either way.
+  // sendJson attaches the token unconditionally (global gate).
   return sendJson('PUT', `/api/bots/${encodeURIComponent(id)}`, (v) => parseBotBody(v, 'PUT /api/bots/:id'), draft, { auth: true });
 }
 
@@ -984,7 +995,9 @@ function parseMcpServers(v: unknown): McpServerStatus[] {
 }
 
 export async function getSidebarOrder(): Promise<string[]> {
-  const res = await fetch(`${API_BASE}/api/sidebar/order`);
+  const res = await fetch(`${API_BASE}/api/sidebar/order`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
   if (!res.ok) return [];
   const body = (await res.json()) as { order?: string[] };
   return Array.isArray(body.order) ? body.order : [];
@@ -993,7 +1006,7 @@ export async function getSidebarOrder(): Promise<string[]> {
 export async function setSidebarOrder(order: string[]): Promise<void> {
   await fetch(`${API_BASE}/api/sidebar/order`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify({ order }),
   });
 }
@@ -1157,7 +1170,9 @@ export interface BoomMcpServerInfo {
 
 /** Where the bundled boom-mcp sidecar lives (null in dev builds). */
 export async function getBoomMcpServer(): Promise<BoomMcpServerInfo> {
-  const res = await fetch(`${API_BASE}/api/mcp/boom-server`);
+  const res = await fetch(`${API_BASE}/api/mcp/boom-server`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
   if (!res.ok) return { available: false, command: null };
   return (await res.json()) as BoomMcpServerInfo;
 }
@@ -1178,7 +1193,9 @@ export interface FacebookPersonalServerInfo {
  * that can never spawn.
  */
 export async function getFacebookPersonalServer(): Promise<FacebookPersonalServerInfo> {
-  const res = await fetch(`${API_BASE}/api/mcp/facebook-personal-server`);
+  const res = await fetch(`${API_BASE}/api/mcp/facebook-personal-server`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
   if (!res.ok) return { path: null, available: false, session_present: false };
   return (await res.json()) as FacebookPersonalServerInfo;
 }
@@ -1715,7 +1732,7 @@ async function readSseReply(res: Response, req: ChatRequest, onStatus?: (s: Chat
 export async function postChat(req: ChatRequest, onStatus?: (s: ChatStatus) => void): Promise<ChatReply> {
   const res = await fetchWithTimeout(`${API_BASE}/api/chat`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(await apiAuthHeaders()) },
     body: JSON.stringify(req),
   }, CHAT_TIMEOUT_MS);
   if (!res.ok) await throwForFailedResponse(res);
@@ -1746,7 +1763,7 @@ export async function cancelTurn(ids: {
   try {
     const res = await fetch(`${API_BASE}/api/turns/cancel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await apiAuthHeaders()) },
       body: JSON.stringify(ids),
     });
     if (!res.ok) return false;
@@ -1825,9 +1842,16 @@ export function deletePage(slug: string): Promise<void> {
   return sendJson('DELETE', `/api/pages/${encodeURIComponent(slug)}`, () => undefined);
 }
 
-/** Direct URL to view a page (also used by the PageViewer iframe). */
-export function pageUrl(slug: string): string {
-  return `${API_BASE}/api/pages/${encodeURIComponent(slug)}`;
+/**
+ * Direct URL to view a page (also used by the PageViewer iframe).
+ * An iframe cannot set headers, so when `token` is given it rides
+ * as the scoped `?token=` parameter the core accepts on exactly
+ * this GET shape (auth-tighten). Callers resolve the token via
+ * getApiToken() first; without one the core honestly answers 401.
+ */
+export function pageUrl(slug: string, token?: string): string {
+  const base = `${API_BASE}/api/pages/${encodeURIComponent(slug)}`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 
 /** Where the backend keeps all user data (provider keys, bots, channels). */
@@ -2001,9 +2025,16 @@ export function getBrowserStatus(): Promise<BrowserPoolStatus> {
   return getJson('/api/browser/status', parseBrowserStatus);
 }
 
-/** SSE URL for one bot's live browser frames (`event: frame`, JSON data). */
-export function browserViewUrl(botId: string): string {
-  return `${API_BASE}/api/browser/view?bot_id=${encodeURIComponent(botId)}`;
+/**
+ * SSE URL for one bot's live browser frames (`event: frame`, JSON
+ * data). EventSource cannot set headers, so when `token` is given
+ * it rides as the scoped `?token=` parameter the core accepts on
+ * exactly this GET shape (auth-tighten). Callers resolve the token
+ * via getApiToken() first.
+ */
+export function browserViewUrl(botId: string, token?: string): string {
+  const base = `${API_BASE}/api/browser/view?bot_id=${encodeURIComponent(botId)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
 }
 
 /** Pointer/keyboard/takeover messages accepted by POST /api/browser/view/input. */
@@ -2172,7 +2203,7 @@ async function postApproval(path: string, payload: unknown): Promise<void> {
     `${API_BASE}${path}`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
       body: JSON.stringify(payload),
     },
     DEFAULT_TIMEOUT_MS,
@@ -2243,7 +2274,11 @@ export function getNeedsHumanTickets(): Promise<TicketSummary[]> {
 async function postTicketAction(path: string): Promise<void> {
   const res = await fetchWithTimeout(
     `${API_BASE}${path}`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+      body: "{}",
+    },
     DEFAULT_TIMEOUT_MS,
   );
   if (!res.ok) {

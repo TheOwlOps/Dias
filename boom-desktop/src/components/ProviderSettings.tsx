@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, Loader2, Search, Settings2 } from "lucide-react";
-import { API_BASE, getOllamaStatus } from "../lib/api";
+import { API_BASE, apiAuthHeaders, getOllamaStatus } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ProviderLogo from "./ProviderLogo";
 import {
@@ -299,7 +299,9 @@ export function ProviderSettings() {
   // of leaving the pre-save state on screen.
   const loadProviders = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch(`${API_BASE}/api/providers`);
+      const res = await fetch(`${API_BASE}/api/providers`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body: unknown = await res.json();
       if (
@@ -386,7 +388,9 @@ export function ProviderSettings() {
       liveTriedRef.current.add(id);
       void (async () => {
         try {
-          const res = await fetch(`${API_BASE}/api/providers/${id}/models`);
+          const res = await fetch(`${API_BASE}/api/providers/${id}/models`, {
+            headers: { ...(await apiAuthHeaders()) },
+          });
           if (!res.ok) return;
           const body: unknown = await res.json();
           if (
@@ -437,7 +441,9 @@ export function ProviderSettings() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/oauth/${id}/status`);
+        const res = await fetch(`${API_BASE}/api/oauth/${id}/status`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!res.ok || cancelled) return;
         const body: unknown = await res.json();
         if (cancelled || typeof body !== "object" || body === null) return;

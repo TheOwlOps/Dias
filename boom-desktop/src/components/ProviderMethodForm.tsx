@@ -22,7 +22,7 @@ import {
   Save,
   XCircle,
 } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import { useSavedTick } from "../lib/useSavedTick";
 import { OAuthConnect } from "./OAuthConnect";
@@ -83,7 +83,7 @@ export function useMethodActions({
       // (sentinel "keep existing").
       const res = await fetch(`${API_BASE}/api/providers/config`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
         body: JSON.stringify({
           provider_id: meta.id,
           api_key: row.apiKey,
@@ -136,7 +136,7 @@ export function useMethodActions({
     try {
       const res = await fetch(`${API_BASE}/api/providers/test-config`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
         body: JSON.stringify({
           provider_id: meta.id,
           api_key: row.apiKey,

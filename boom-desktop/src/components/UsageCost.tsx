@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, Coins, Loader2 } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ProviderLogo from "./ProviderLogo";
 
@@ -110,7 +110,9 @@ function PlanUsage() {
     let alive = true;
     void (async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/usage/plan`);
+        const res = await fetch(`${API_BASE}/api/usage/plan`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!res.ok) return;
         const body = (await res.json()) as { plans?: PlanDto[] };
         if (alive && Array.isArray(body.plans)) setPlans(body.plans);
@@ -263,7 +265,9 @@ export function UsageCost() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/usage/summary?days=${d}`);
+      const res = await fetch(`${API_BASE}/api/usage/summary?days=${d}`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = (await res.json()) as UsageSummary;
       setSummary(body);

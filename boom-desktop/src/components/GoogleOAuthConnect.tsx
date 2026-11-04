@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import {
   API_BASE,
+  apiAuthHeaders,
   getGoogleOAuthConfig,
   getGoogleOAuthUrl,
   saveGoogleOAuthConfig,
@@ -109,7 +110,9 @@ export default function GoogleOAuthConnect({
   async function pollForConnection() {
     try {
       // A stored token means connected — re-read the connector list.
-      const res = await fetch(`${API_BASE}/api/connectors`);
+      const res = await fetch(`${API_BASE}/api/connectors`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
       const body = (await res.json().catch(() => null)) as {
         connectors?: { id: string; connected: boolean }[];
       } | null;

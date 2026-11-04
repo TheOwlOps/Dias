@@ -23,7 +23,7 @@
  * api.ts does not export its getJson/sendJson helpers, so the pattern
  * is reproduced here rather than editing api.ts.
  */
-import { API_BASE, BackendUnreachableError } from "./api";
+import { API_BASE, BackendUnreachableError, apiAuthHeaders } from "./api";
 
 /* ---------------- Step + flow types (the contract, verbatim) ------------ */
 
@@ -172,7 +172,11 @@ async function readErrorMessage(res: Response): Promise<string> {
 }
 
 async function getJson<T>(path: string, parse: (v: unknown) => T): Promise<T> {
-  const res = await fetchWithTimeout(`${API_BASE}${path}`, {}, DEFAULT_TIMEOUT_MS);
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    { headers: { ...(await apiAuthHeaders()) } },
+    DEFAULT_TIMEOUT_MS,
+  );
   if (!res.ok) throw new BackendUnreachableError(await readErrorMessage(res));
   let body: unknown;
   try {
@@ -186,7 +190,7 @@ async function getJson<T>(path: string, parse: (v: unknown) => T): Promise<T> {
 async function sendJson<T>(path: string, parse: (v: unknown) => T, payload: unknown): Promise<T> {
   const res = await fetchWithTimeout(`${API_BASE}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify(payload),
   }, DEFAULT_TIMEOUT_MS);
   if (!res.ok) throw new BackendUnreachableError(await readErrorMessage(res));

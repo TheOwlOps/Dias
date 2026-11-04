@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
 }));
 vi.mock("../lib/api", () => ({
   browserViewUrl: (botId: string) => `http://test/browser/view?bot_id=${botId}`,
+  getApiToken: async () => "test-token",
   getBrowserStatus: async () => ({
     bots: [
       {

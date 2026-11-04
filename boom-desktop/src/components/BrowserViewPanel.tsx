@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import {
   browserViewUrl,
+  getApiToken,
   getBrowserStatus,
   postBrowserViewInput,
   type BrowserBotStatus,
@@ -231,7 +232,12 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     setStreamStale(false);
     setZoom(ZOOM_FIT_PERCENT);
     prevZoomRef.current = ZOOM_FIT_PERCENT;
-    const es = new EventSource(browserViewUrl(botId));
+    // EventSource cannot set headers, so the stream opens only
+    // after the token resolves and rides as the scoped ?token=
+    // parameter (auth-tighten; the core accepts it on this GET
+    // shape only). `disposed` guards the async gap on unmount.
+    let es: EventSource | null = null;
+    let disposed = false;
     const onFrame = (ev: MessageEvent) => {
       try {
         const data: unknown = JSON.parse(ev.data as string);
@@ -284,19 +290,27 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     const onStreamError = (ev: Event) => {
       const data = (ev as MessageEvent).data;
       if (typeof data === "string" && data.length > 0) {
-        es.close();
+        es?.close();
         if (frameRef.current) setStreamStale(true);
         setStreamError(true);
       } else if (frameRef.current) {
         setStreamStale(true);
       }
     };
-    es.addEventListener("frame", onFrame);
-    es.addEventListener("error", onStreamError);
+    void (async () => {
+      const token = await getApiToken().catch(() => "");
+      if (disposed) return;
+      es = new EventSource(browserViewUrl(botId, token));
+      es.addEventListener("frame", onFrame);
+      es.addEventListener("error", onStreamError);
+    })();
     return () => {
-      es.removeEventListener("frame", onFrame);
-      es.removeEventListener("error", onStreamError);
-      es.close();
+      disposed = true;
+      if (es) {
+        es.removeEventListener("frame", onFrame);
+        es.removeEventListener("error", onStreamError);
+        es.close();
+      }
       // Leaving while driving: hand the wheel back (best effort).
       if (heldRef.current) {
         heldRef.current = false;

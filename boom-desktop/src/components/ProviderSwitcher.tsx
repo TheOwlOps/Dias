@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Cpu } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
 interface ProviderInfo {
@@ -31,7 +31,8 @@ export function ProviderSwitcher({ compact = false }: { compact?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/providers`)
+    void apiAuthHeaders()
+      .then((h) => fetch(`${API_BASE}/api/providers`, { headers: { ...h } }))
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((body: { providers?: ProviderInfo[]; active?: string | null }) => {
         setProviders(body.providers ?? []);
@@ -65,7 +66,7 @@ export function ProviderSwitcher({ compact = false }: { compact?: boolean }) {
     try {
       const res = await fetch(`${API_BASE}/api/providers/config`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
         body: JSON.stringify({ provider_id: providerId, api_key: "", model }),
       });
       if (res.ok) {

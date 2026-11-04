@@ -46,7 +46,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import { notify } from "../lib/notify";
 import ProviderLogo from "./ProviderLogo";
@@ -149,7 +149,9 @@ export function OAuthConnect({
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`${base}/status`);
+        const res = await fetch(`${base}/status`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (cancelled) return;
         if (!res.ok) {
           // Documented probe fallback (see header): shows as
@@ -190,7 +192,9 @@ export function OAuthConnect({
     try {
       let url: string;
       try {
-        const res = await fetch(`${base}/auth-url`);
+        const res = await fetch(`${base}/auth-url`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!isCurrent()) return;
         if (!res.ok) {
           const detail = await serverErrorDetail(res);
@@ -232,7 +236,9 @@ export function OAuthConnect({
         await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
         if (!isCurrent()) return; // Cancel path: stop silently.
         try {
-          const res = await fetch(`${base}/status`);
+          const res = await fetch(`${base}/status`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const status = parseStatus(await res.json());
           consecutiveFailures = 0;
@@ -271,7 +277,10 @@ export function OAuthConnect({
   async function disconnect() {
     setDisconnecting(true);
     try {
-      const res = await fetch(`${base}/disconnect`, { method: "POST" });
+      const res = await fetch(`${base}/disconnect`, {
+        method: "POST",
+        headers: { ...(await apiAuthHeaders()) },
+      });
       if (!res.ok) {
         const detail = await serverErrorDetail(res);
         throw new Error(

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from "lucide-react";
-import { API_BASE, getCombos, saveCombos } from "../lib/api";
+import { API_BASE, apiAuthHeaders, getCombos, saveCombos } from "../lib/api";
 import type { ComboDef } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import { useSavedTick } from "../lib/useSavedTick";
@@ -44,7 +44,9 @@ export default function ComboSettings() {
     try {
       const [defs] = await Promise.all([
         getCombos(),
-        fetch(`${API_BASE}/api/providers`)
+        fetch(`${API_BASE}/api/providers`, {
+          headers: { ...(await apiAuthHeaders()) },
+        })
           .then((r) => (r.ok ? r.json() : null))
           .then((body: { providers?: ProviderInfo[] } | null) =>
             setProviders(body?.providers ?? []),

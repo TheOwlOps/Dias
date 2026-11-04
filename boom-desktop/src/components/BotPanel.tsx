@@ -578,7 +578,9 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
 
   const load = useCallback(async () => {
     try {
-      const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`);
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
       const d = await r.json();
       setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
     } catch {
@@ -1063,7 +1065,8 @@ function GrantedFolders({ botId }: { botId: string }) {
 
   useEffect(() => {
     let live = true;
-    fetch(`${API_BASE}/api/bots/${botId}/machine-grants`)
+    void apiAuthHeaders()
+      .then((h) => fetch(`${API_BASE}/api/bots/${botId}/machine-grants`, { headers: { ...h } }))
       .then((r) => r.json())
       .then((d) => {
         if (!live) return;
@@ -1082,7 +1085,7 @@ function GrantedFolders({ botId }: { botId: string }) {
     try {
       const r = await fetch(`${API_BASE}/api/bots/${botId}/machine-grants`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
         body: JSON.stringify({ paths: next }),
       });
       const d = await r.json().catch(() => ({}));
@@ -1273,6 +1276,7 @@ export function BotAdmissionDecisions({ botId }: { botId: string }) {
     try {
       const r = await fetch(
         `${API_BASE}/api/admission/decisions?bot_id=${encodeURIComponent(botId)}&limit=20`,
+        { headers: { ...(await apiAuthHeaders()) } },
       );
       const d = await r.json();
       setItems(
@@ -1336,7 +1340,8 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
   const [tab, setTab] = useState<"details" | "library" | "computer">("details");
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/providers`)
+    void apiAuthHeaders()
+      .then((h) => fetch(`${API_BASE}/api/providers`, { headers: { ...h } }))
       .then((r) => (r.ok ? r.json() : null))
       .then((b) => { if (b?.providers) setProviders(b.providers); })
       .catch(() => {});

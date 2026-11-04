@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
 /* ---------------------------------------------------------------------------
@@ -76,7 +76,9 @@ async function readErrorMessage(res: Response): Promise<string> {
  * Offset is a no-op on backends that don't implement it (harmless query param).
  */
 async function fetchLogPage(limit: number, offset: number): Promise<{ entries: LogEntry[]; hasMore: boolean }> {
-  const res = await fetch(`${API_BASE}/api/logs?limit=${limit}&offset=${offset}`);
+  const res = await fetch(`${API_BASE}/api/logs?limit=${limit}&offset=${offset}`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
   if (!res.ok) throw new Error(await readErrorMessage(res));
   let body: unknown;
   try {

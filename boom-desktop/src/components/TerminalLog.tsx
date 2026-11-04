@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 
 interface TerminalLogProps {
@@ -54,7 +54,9 @@ export default function TerminalLog({ logs = [], pollIntervalMs = DEFAULT_POLL_M
     let cancelled = false;
     const load = async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/logs`);
+        const res = await fetch(`${API_BASE}/api/logs`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!res.ok || cancelled) return;
         const fresh = toLines(await res.json());
         if (fresh.length === 0 || cancelled) return;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Monitor, Pencil, X, Square } from "lucide-react";
-import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn } from "../lib/api";
+import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
 import { PlanCard } from "./PlanCard";
 import {
@@ -1014,7 +1014,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         const botPid = activeBot?.provider_id ?? null;
         let ok = h?.configured === true;
         if (!ok && botPid) {
-          const p = await fetch(`${API_BASE}/api/providers`).then((r) => (r.ok ? r.json() : null));
+          const p = await fetch(`${API_BASE}/api/providers`, { headers: { ...(await apiAuthHeaders()) } }).then((r) => (r.ok ? r.json() : null));
           const prov = (p?.providers ?? []).find((x: { id: string }) => x.id === botPid);
           ok = !!prov?.has_key;
         }

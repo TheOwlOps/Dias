@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, apiAuthHeaders } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ChannelLogo, { CHANNEL_LABELS } from "./ChannelLogo";
 import { EmptyState } from "./EmptyState";
@@ -126,7 +126,7 @@ function throwIfNotOk(res: Response, body: unknown): void {
 async function postJson(path: string, payload: unknown): Promise<unknown> {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify(payload),
   });
   let body: unknown;
@@ -152,7 +152,9 @@ async function postJson(path: string, payload: unknown): Promise<unknown> {
 /* ------------------------------------------------------------------ API */
 
 export async function getGroups(): Promise<Group[]> {
-  const res = await fetch(`${API_BASE}/api/groups`);
+  const res = await fetch(`${API_BASE}/api/groups`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
   if (!res.ok) throw new Error(await readErrorMessage(res));
   let body: unknown;
   try {

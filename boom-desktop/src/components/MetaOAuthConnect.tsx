@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Facebook, Loader2 } from "lucide-react";
 import {
   API_BASE,
+  apiAuthHeaders,
   getGoogleOAuthConfig as getOAuthConfig,
   getGoogleOAuthUrl as getOAuthUrl,
   saveGoogleOAuthConfig as saveOAuthConfig,
@@ -89,7 +90,9 @@ export default function MetaOAuthConnect({
 
   async function pollForConnection() {
     try {
-      const res = await fetch(`${API_BASE}/api/connectors`);
+      const res = await fetch(`${API_BASE}/api/connectors`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
       const body = (await res.json().catch(() => null)) as {
         connectors?: { id: string; connected: boolean }[];
       } | null;

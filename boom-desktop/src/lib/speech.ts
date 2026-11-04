@@ -10,7 +10,7 @@
  * of pretending to record.
  */
 import { useEffect, useState } from "react";
-import { API_BASE } from "./api";
+import { API_BASE, apiAuthHeaders } from "./api";
 
 export interface SpeechStatus {
   available: boolean;
@@ -28,7 +28,9 @@ export function fetchSpeechStatus(force = false): Promise<SpeechStatus> {
   if (!inflight) {
     inflight = (async () => {
       try {
-        const r = await fetch(`${API_BASE}/api/speech/status`);
+        const r = await fetch(`${API_BASE}/api/speech/status`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!r.ok) throw new Error(`speech status ${r.status}`);
         const body = (await r.json()) as Partial<SpeechStatus>;
         cachedStatus = {
@@ -89,7 +91,7 @@ export async function transcribeAudio(
   const audio_b64 = await blobToBase64(blob);
   const r = await fetch(`${API_BASE}/api/speech/transcribe`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify({
       audio_b64,
       mime: blob.type || "audio/webm",
@@ -117,7 +119,7 @@ export async function transcribeAudio(
 export async function speakText(text: string): Promise<string> {
   const r = await fetch(`${API_BASE}/api/speech/speak`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
     body: JSON.stringify({ text }),
   });
   const body = (await r.json().catch(() => ({}))) as {

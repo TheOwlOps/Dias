@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { API_BASE, getApiToken } from "../lib/api";
+import { API_BASE, apiAuthHeaders, getApiToken } from "../lib/api";
 import { useLanguage } from "../lib/language";
 import ChannelAccordion from "./ChannelAccordion";
 import ConnectorCard from "./ConnectorCard";
@@ -189,7 +189,9 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
     setLoadError(null);
     const load = async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/tools`);
+        const res = await fetch(`${API_BASE}/api/tools`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!res.ok) throw new Error(`GET /api/tools → ${res.status}`);
         const body = (await res.json()) as ToolsResponse;
         const list = Array.isArray(body.tools) ? body.tools.filter(isToolDef) : [];
@@ -200,7 +202,9 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
         setTools([]);
       }
       try {
-        const res = await fetch(`${API_BASE}/api/connectors`);
+        const res = await fetch(`${API_BASE}/api/connectors`, {
+          headers: { ...(await apiAuthHeaders()) },
+        });
         if (!res.ok) return;
         const body = (await res.json()) as ConnectorsResponse;
         if (!Array.isArray(body.connectors)) return;
@@ -283,6 +287,7 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
     try {
       const res = await fetch(`${API_BASE}/api/connectors/${id}/connect`, {
         method: "POST",
+        headers: { ...(await apiAuthHeaders()) },
       });
       const body = (await res.json().catch(() => null)) as {
         connect_url?: string;
@@ -320,10 +325,11 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
     try {
       const res = await fetch(`${API_BASE}/api/connectors/${id}/disconnect`, {
         method: "POST",
+        headers: { ...(await apiAuthHeaders()) },
       });
       if (!res.ok) throw new Error(`Disconnect failed (${res.status})`);
       // Refresh connector list.
-      const listRes = await fetch(`${API_BASE}/api/connectors`);
+      const listRes = await fetch(`${API_BASE}/api/connectors`, { headers: { ...(await apiAuthHeaders()) } });
       if (listRes.ok) {
         const body = (await listRes.json()) as ConnectorsResponse;
         if (Array.isArray(body.connectors)) {
@@ -417,7 +423,7 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
                   onOAuthConnected={async () => {
                     // One-click OAuth finished — refresh connector statuses.
                     try {
-                      const listRes = await fetch(`${API_BASE}/api/connectors`);
+                      const listRes = await fetch(`${API_BASE}/api/connectors`, { headers: { ...(await apiAuthHeaders()) } });
                       if (listRes.ok) {
                         const body = (await listRes.json()) as ConnectorsResponse;
                         if (Array.isArray(body.connectors)) {
