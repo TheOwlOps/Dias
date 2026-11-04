@@ -493,8 +493,33 @@ function AppContent() {
   }, [loadGroups]);
   // Wave 2, item 5: the group view's decision pointer navigates to the
   // parked bot's DM, where the full ApprovalCard renders its pending.
+  // Wave 2 finisher: do NOT route this through botApiRef.switchBot.
+  // ChatView is UNMOUNTED while a group is open (the ternary below), so
+  // that call ran a stale closure owned by the dead ChatView instance:
+  // it awaited the server switch before writing localStorage, while
+  // setActiveGroupId(null) below remounted ChatView synchronously —
+  // the fresh view re-initialized from the OLD stored bot id and the
+  // stale closure's state setter targeted the unmounted instance, so
+  // the DM opened on the previously active bot (reviewer repro: Beta's
+  // pointer landed in Alpha's DM). Instead, make the target the
+  // App-level selection FIRST, synchronously, before the group is
+  // cleared: persist the exact localStorage key ChatView's mount
+  // initializer and roster-restore effect read, and set App's own
+  // activeBotId — the remounted ChatView then deterministically
+  // initializes on `id` regardless of any async work. The server-side
+  // active-bot switch is fired directly from App (the same setActiveBot
+  // call switchBot used); navigation does not wait on it.
   const handleOpenBotDm = useCallback((id: string) => {
-    void botApiRef.current?.switchBot(id);
+    try {
+      localStorage.setItem("boom.activeBotId", id);
+    } catch {
+      /* storage unavailable — App state below still carries the target */
+    }
+    setActiveBotId(id);
+    void setActiveBot(id).catch(() => {
+      /* navigation already landed on the bot; a failed server switch
+         leaves the server-side active bot stale, not the wrong DM open */
+    });
     setBotPanelOpen(true);
     setActiveGroupId(null);
     setMobileNavOpen(false);
