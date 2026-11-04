@@ -29,7 +29,6 @@ import {
   User,
   UserMinus,
   UserPlus,
-  Users,
   X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
