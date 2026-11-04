@@ -114,7 +114,7 @@ impl Drop for ViewerGuard {
                 handle.spawn(async move {
                     let mgr = bb::manager();
                     if was_held {
-                        let _ = mgr.set_control(&bot_id, false).await;
+                        let _ = mgr.set_control(&bot_id, false, None).await;
                     }
                     let _ = mgr.view_stop(&bot_id).await;
                 });
@@ -304,11 +304,31 @@ pub async fn view_input(
                 .map_err(upstream)?;
         }
         "take" => {
-            mgr.set_control(&bot_id, true).await.map_err(upstream)?;
+            mgr.set_control(&bot_id, true, None)
+                .await
+                .map_err(upstream)?;
             viewer_set_held(&bot_id, true);
         }
         "release" => {
-            mgr.set_control(&bot_id, false).await.map_err(upstream)?;
+            // Wave 6 hand-back window: a release may carry
+            // `help_outcome: "done" | "skipped"`, forwarded to the
+            // sidecar, which records it as the bot's
+            // last_help_resolution when a help request is pending.
+            // Absent = an ordinary release (records nothing). Any
+            // other value is a caller bug — refuse it here rather
+            // than letting a meaningless outcome reach the record.
+            let help_outcome = match body.get("help_outcome") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if s == "done" || s == "skipped" => Some(s.as_str()),
+                Some(other) => {
+                    return Err(ApiError::bad_request(format!(
+                        "help_outcome must be \"done\" or \"skipped\", got {other}"
+                    )));
+                }
+            };
+            mgr.set_control(&bot_id, false, help_outcome)
+                .await
+                .map_err(upstream)?;
             viewer_set_held(&bot_id, false);
         }
         other => {
@@ -333,7 +353,7 @@ pub async fn control(
         .and_then(Value::as_bool)
         .ok_or_else(|| ApiError::bad_request("held (boolean) is required"))?;
     bb::manager()
-        .set_control(&bot_id, held)
+        .set_control(&bot_id, held, None)
         .await
         .map_err(upstream)?;
     Ok(Json(json!({ "ok": true, "bot_id": bot_id, "held": held })))
@@ -608,6 +628,29 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
         assert!(body.contains("INPUT_NOT_HELD"), "body: {body}");
+    }
+
+    /// Wave 6: a release carrying a `help_outcome` other than
+    /// "done"/"skipped" is refused 400 by the route BEFORE the
+    /// sidecar is consulted — a meaningless outcome must never
+    /// reach the bot's last_help_resolution record.
+    #[tokio::test]
+    async fn view_input_release_rejects_invalid_help_outcome() {
+        for body in [
+            r#"{"bot_id": "b1", "type": "release", "help_outcome": "maybe"}"#,
+            r#"{"bot_id": "b1", "type": "release", "help_outcome": 42}"#,
+            r#"{"bot_id": "b1", "type": "release", "help_outcome": ""}"#,
+        ] {
+            let (status, resp) = call(
+                test_router(),
+                "POST",
+                "/api/browser/view/input",
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body} resp: {resp}");
+            assert!(resp.contains("help_outcome"), "resp: {resp}");
+        }
     }
 
     #[tokio::test]

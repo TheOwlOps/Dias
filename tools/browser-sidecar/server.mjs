@@ -110,13 +110,21 @@
 //                                         (control_set held:true) —
 //                                         the gate is server-side,
 //                                         not just the desktop UI.
-//   control_set {bot_id?, held}           action barrier: while held, the
-//                                         BOT methods open/click/type are
+//   control_set {bot_id?, held,           action barrier: while held, the
+//                help_outcome?}           BOT methods open/click/type are
 //                                         REFUSED with CONTROL_HELD (never
 //                                         queued) — one driver at a time.
 //                                         Releasing control also clears
 //                                         any help request (release
-//                                         implies resolved).
+//                                         implies resolved). A release
+//                                         may carry help_outcome
+//                                         "done"|"skipped" (Wave 6): with
+//                                         a help request pending it is
+//                                         recorded as the bot's
+//                                         last_help_resolution in
+//                                         status; without one, or
+//                                         without an outcome, nothing
+//                                         is recorded.
 //   help_set    {bot_id?, reason|null}    set/clear a help request (the
 //                                         bot is stuck: 2FA, login wall);
 //                                         surfaced in `status`.
@@ -882,6 +890,15 @@ function noteLastUrl(botId, url) {
 // Download outcomes are pool-wide observability, newest last, capped.
 const controlHeld = new Map(); // botId -> true
 const helpRequests = new Map(); // botId -> { reason, since_ms }
+// Wave 6 hand-back resolutions: how the most recent help request
+// for a bot ended when the human handed control back WITH an
+// explicit outcome ("done" | "skipped"). Written ONLY by a
+// control_set release that carries help_outcome while a help
+// request is pending; an unmarked release records nothing (the
+// pre-Wave-6 behavior). Surfaced per-bot in status as
+// `last_help_resolution` (and pool-wide, like help_requests, so a
+// cold bot's resolution is not lost with its live entry).
+const lastHelpResolutions = new Map(); // botId -> { outcome, reason, at_ms }
 // Takeover D3 — perception generation (hand-back freshness).
 // Snapshot refs are plain per-snapshot indices ("e1", "e2", …)
 // into the page-side window.__boomRefs table, which every new
@@ -4275,6 +4292,7 @@ const handlers = {
     lastUrls.delete(botId);
     controlHeld.delete(botId);
     helpRequests.delete(botId);
+    lastHelpResolutions.delete(botId);
     perceptionGen.delete(botId);
     perceptionIssuedGen.delete(botId);
     passwordProbeRecords.delete(botId);
@@ -4449,11 +4467,36 @@ const handlers = {
   async control_set(params) {
     const botId = botIdOf(params);
     const held = Boolean(params && params.held);
+    // Wave 6: an optional hand-back outcome on release. It is only
+    // meaningful on a release (held=false); when present it must be
+    // exactly "done" or "skipped" — anything else is a caller bug
+    // and is refused rather than silently recorded as a lie.
+    const helpOutcome = params ? params.help_outcome : undefined;
+    if (helpOutcome !== undefined && helpOutcome !== null) {
+      if (held || (helpOutcome !== "done" && helpOutcome !== "skipped")) {
+        throw invalidParams(
+          `control_set help_outcome must be "done" or "skipped" on a release, got ${JSON.stringify(helpOutcome)}`
+        );
+      }
+    }
     const wasHeld = controlHeld.get(botId) === true;
     if (held) {
       controlHeld.set(botId, true);
     } else {
       controlHeld.delete(botId);
+      // Wave 6: record HOW a pending help request ended, but only
+      // when the release actually carries an outcome AND a request
+      // is pending right now. An outcome with nothing pending
+      // records nothing (there is no step to have done/skipped),
+      // and an unmarked release records nothing either.
+      const pending = helpRequests.get(botId);
+      if (pending && helpOutcome) {
+        lastHelpResolutions.set(botId, {
+          outcome: helpOutcome,
+          reason: pending.reason,
+          at_ms: Date.now(),
+        });
+      }
       // Releasing control implies the help request (if any) is
       // resolved: the human came, drove, and handed the wheel back.
       helpRequests.delete(botId);
@@ -4561,6 +4604,7 @@ const handlers = {
         used_at_ms: b.usedAt,
         control_held: controlHeld.get(bot_id) === true,
         help: helpRequests.get(bot_id) || null,
+        last_help_resolution: lastHelpResolutions.get(bot_id) || null,
       };
       const url = (hasPage && safeUrl(b.page)) || lastUrls.get(bot_id);
       if (url) item.last_url = url;
@@ -4582,6 +4626,14 @@ const handlers = {
         since_ms: h.since_ms,
       })),
       control_held_bots: [...controlHeld.keys()],
+      // Wave 6: hand-back resolutions pool-wide too (a cold bot has
+      // no live entry above but its resolution still happened).
+      last_help_resolutions: [...lastHelpResolutions].map(([bot_id, r]) => ({
+        bot_id,
+        outcome: r.outcome,
+        reason: r.reason,
+        at_ms: r.at_ms,
+      })),
       downloads: downloadRecords.slice(),
       shards: shards.length,
       // Per-shard memory/identity detail (the top-level `shards`

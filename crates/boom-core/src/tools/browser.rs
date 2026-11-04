@@ -556,9 +556,24 @@ impl BrowserManager {
 
     /// Give the user control of the bot's browser (`held = true`) or
     /// hand it back. While held, the sidecar refuses bot actions.
-    pub async fn set_control(&self, bot_id: &str, held: bool) -> Result<Value, ToolError> {
-        self.call("control_set", json!({ "bot_id": bot_id, "held": held }))
-            .await
+    ///
+    /// Wave 6: a release may carry a hand-back `help_outcome`
+    /// (`"done"` | `"skipped"`) — forwarded verbatim to the
+    /// sidecar, which records it as the bot's
+    /// `last_help_resolution` when a help request is pending.
+    /// `None` (every pre-Wave-6 caller) sends no outcome field at
+    /// all and behaves exactly as before.
+    pub async fn set_control(
+        &self,
+        bot_id: &str,
+        held: bool,
+        help_outcome: Option<&str>,
+    ) -> Result<Value, ToolError> {
+        let mut params = json!({ "bot_id": bot_id, "held": held });
+        if let Some(outcome) = help_outcome {
+            params["help_outcome"] = json!(outcome);
+        }
+        self.call("control_set", params).await
     }
 
     /// Set (`Some(reason)`) or clear (`None`) the bot's
@@ -2061,7 +2076,8 @@ impl Tool for BrowserClose {
 /// Scope a full pool `status` payload down to ONE bot: every
 /// per-bot collection keeps only that bot's entries (`bots`,
 /// `cold_bots`, `cold_details`, `help_requests`,
-/// `control_held_bots`, and `downloads` — whose records carry a
+/// `last_help_resolutions`, `control_held_bots`, and `downloads`
+/// — whose records carry a
 /// `bot_id`), `shard_details` is dropped entirely (it names the
 /// other bots hosted on each shard), and pool-level aggregates
 /// (`shards`, the rss fields, `caps`, `counts`, `recycles`) pass
@@ -2081,6 +2097,7 @@ pub fn scope_browser_status_to_bot(status: Value, bot_id: &str) -> Value {
     keep_bot_rows(&mut obj, "bots");
     keep_bot_rows(&mut obj, "cold_details");
     keep_bot_rows(&mut obj, "help_requests");
+    keep_bot_rows(&mut obj, "last_help_resolutions");
     keep_bot_rows(&mut obj, "downloads");
     for key in ["cold_bots", "control_held_bots"] {
         if let Some(Value::Array(ids)) = obj.get_mut(key) {
@@ -2409,9 +2426,11 @@ rl.on("line", (line) => {
         json!({
             "bots": [
                 { "bot_id": "bot-a", "tier": "hot", "has_page": true,
-                  "title": "A Page", "last_url": "https://a.example/" },
+                  "title": "A Page", "last_url": "https://a.example/",
+                  "last_help_resolution": { "outcome": "skipped", "reason": "a task", "at_ms": 7 } },
                 { "bot_id": "bot-b", "tier": "hot", "has_page": true,
-                  "title": "B Secret", "last_url": "https://b.example/" }
+                  "title": "B Secret", "last_url": "https://b.example/",
+                  "last_help_resolution": { "outcome": "done", "reason": "b secret task", "at_ms": 8 } }
             ],
             "cold_bots": ["bot-a", "bot-b"],
             "cold_details": [
@@ -2421,6 +2440,10 @@ rl.on("line", (line) => {
             "help_requests": [
                 { "bot_id": "bot-a", "reason": "a needs help", "since_ms": 1 },
                 { "bot_id": "bot-b", "reason": "b needs help", "since_ms": 2 }
+            ],
+            "last_help_resolutions": [
+                { "bot_id": "bot-a", "outcome": "skipped", "reason": "a task", "at_ms": 7 },
+                { "bot_id": "bot-b", "outcome": "done", "reason": "b secret task", "at_ms": 8 }
             ],
             "control_held_bots": ["bot-a", "bot-b"],
             "downloads": [
@@ -2446,14 +2469,21 @@ rl.on("line", (line) => {
         assert!(!text.contains("B Secret"), "no other bot title: {text}");
         assert!(!text.contains("b.example"), "no other bot URL: {text}");
         assert!(!text.contains("b needs help"), "no other bot help: {text}");
+        assert!(!text.contains("b secret task"), "no other bot resolution: {text}");
         // Every per-bot collection holds exactly bot-a's entry.
         assert_eq!(out["bots"].as_array().unwrap().len(), 1);
         assert_eq!(out["bots"][0]["bot_id"], "bot-a");
+        // Wave 6: the bot's own last_help_resolution rides its
+        // status entry through the scoping untouched.
+        assert_eq!(out["bots"][0]["last_help_resolution"]["outcome"], "skipped");
+        assert_eq!(out["bots"][0]["last_help_resolution"]["reason"], "a task");
         assert_eq!(out["cold_bots"], json!(["bot-a"]));
         assert_eq!(out["cold_details"].as_array().unwrap().len(), 1);
         assert_eq!(out["cold_details"][0]["bot_id"], "bot-a");
         assert_eq!(out["help_requests"].as_array().unwrap().len(), 1);
         assert_eq!(out["help_requests"][0]["bot_id"], "bot-a");
+        assert_eq!(out["last_help_resolutions"].as_array().unwrap().len(), 1);
+        assert_eq!(out["last_help_resolutions"][0]["bot_id"], "bot-a");
         assert_eq!(out["control_held_bots"], json!(["bot-a"]));
         assert_eq!(out["downloads"].as_array().unwrap().len(), 1);
         assert_eq!(out["downloads"][0]["bot_id"], "bot-a");
@@ -2505,9 +2535,25 @@ rl.on("line", (line) => {
         let out = mgr.view_start("bot-1").await.unwrap();
         assert_eq!(out["echoed_method"], "view_start");
         assert_eq!(out["echoed_params"]["bot_id"], "bot-1");
-        let out = mgr.set_control("bot-1", true).await.unwrap();
+        let out = mgr.set_control("bot-1", true, None).await.unwrap();
         assert_eq!(out["echoed_method"], "control_set");
         assert_eq!(out["echoed_params"]["held"], true);
+        // No outcome → no help_outcome field on the wire at all
+        // (unmarked releases behave exactly as before Wave 6).
+        assert!(out["echoed_params"].get("help_outcome").is_none());
+        // Wave 6: a hand-back outcome is forwarded verbatim.
+        let out = mgr
+            .set_control("bot-1", false, Some("skipped"))
+            .await
+            .unwrap();
+        assert_eq!(out["echoed_method"], "control_set");
+        assert_eq!(out["echoed_params"]["held"], false);
+        assert_eq!(out["echoed_params"]["help_outcome"], "skipped");
+        let out = mgr
+            .set_control("bot-1", false, Some("done"))
+            .await
+            .unwrap();
+        assert_eq!(out["echoed_params"]["help_outcome"], "done");
         let out = mgr.set_help("bot-1", Some("stuck at 2FA")).await.unwrap();
         assert_eq!(out["echoed_method"], "help_set");
         assert_eq!(out["echoed_params"]["reason"], "stuck at 2FA");
