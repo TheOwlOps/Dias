@@ -1215,6 +1215,9 @@ impl Tool for CronRemove {
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let job_id = req_str(&args, "job_id")?;
         if remove_job_at(&boom_home_dir(), &job_id)? {
+            // Same cleanup as the DELETE owner route: the job's
+            // trigger rate-guard window dies with the job.
+            crate::server::routine_triggers::forget_rate_state(&job_id);
             Ok(serde_json::json!({ "ok": true, "removed": job_id }))
         } else {
             Err(ToolError::NotFound(format!("unknown cron job: '{job_id}'")))
