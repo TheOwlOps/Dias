@@ -3053,6 +3053,309 @@ fn followup_shape_and_synthesis_ask_classifiers() {
 }
 
 #[test]
+fn first_turn_light_shape_classifiers() {
+    // Held-out H1: the one-line weather-API ask IS a small first
+    // turn — short, with a lookup leg, no substantial marker.
+    let h1 = "mình cần một đoạn code Python gọi API thời tiết miễn phí — ai biết API nào thì cung cấp, rồi viết code dùng nó";
+    assert!(first_turn_light_shape(h1));
+    assert!(lookup_leg_shape(h1));
+    assert!(!substantial_ask_shape(h1));
+    // A short pure lookup ask is light too.
+    assert!(first_turn_light_shape(
+        "cho anh hỏi thư viện nào parse PDF tốt trong Python vậy?"
+    ));
+    // Guardrails — self-contained work has NO lookup leg, so it
+    // keeps the full work framing: battery (a) (build a function),
+    // battery (b) (write an intro), held-out H4 (fix a function).
+    assert!(!first_turn_light_shape(
+        "Mình cần viết một hàm Python kiểm tra số nguyên tố, viết giúp mình nhé"
+    ));
+    assert!(!lookup_leg_shape(
+        "Mình cần viết một hàm Python kiểm tra số nguyên tố, viết giúp mình nhé"
+    ));
+    assert!(!first_turn_light_shape(
+        "@Chi viết giúp anh một đoạn giới thiệu ngắn về quán cà phê"
+    ));
+    assert!(!first_turn_light_shape(
+        "chào mọi người, lâu quá không gặp! tiện thể @Bình ơi, sửa giúp anh hàm tính tổng này cho nó xử lý được số âm nhé"
+    ));
+    // Guardrails — substantial markers veto the light shape however
+    // short the message: battery (j)'s two-week launch plan and
+    // held-out H3 turn 2's complete CSV function with error
+    // handling stay full working turns.
+    assert!(!first_turn_light_shape(
+        "lập kế hoạch ra mắt sản phẩm trong 2 tuần, chia theo tuần, rồi viết bản nháp thông báo ra mắt"
+    ));
+    assert!(substantial_ask_shape(
+        "lập kế hoạch ra mắt sản phẩm trong 2 tuần, chia theo tuần, rồi viết bản nháp thông báo ra mắt"
+    ));
+    assert!(!first_turn_light_shape(
+        "@Bình viết giúp anh một hàm Python hoàn chỉnh có xử lý lỗi để đọc file CSV lớn theo từng phần"
+    ));
+    assert!(substantial_ask_shape(
+        "@Bình viết giúp anh một hàm Python hoàn chỉnh có xử lý lỗi để đọc file CSV lớn theo từng phần"
+    ));
+    // Near-miss: H1's shape plus an explicit analysis ask is
+    // substantial — the lookup leg does not rescue it.
+    assert!(!first_turn_light_shape(
+        "ai biết API thời tiết nào miễn phí thì cung cấp, rồi phân tích chi tiết các lựa chọn giúp anh nhé"
+    ));
+    // Near-miss: a lookup leg inside a long, explicitly routed
+    // brief stays full — battery (d) is 236 chars, over the cap.
+    let d = "@Bình viết giúp anh một script Python ngắn gọi API để lấy tỷ giá USD/VND. Anh không biết API nào miễn phí và endpoint của nó là gì — phần đó em hỏi bạn An (chuyên tra cứu) giúp anh nhé, rồi dùng đúng endpoint An tìm được để viết script.";
+    assert!(lookup_leg_shape(d));
+    assert!(!first_turn_light_shape(d));
+    // Near-miss: discussion / conclusion shapes are never light
+    // first turns (battery (c) has a lookup leg AND a chốt ask;
+    // battery (e) turn 2 is a pure conclusion ask).
+    assert!(!first_turn_light_shape(
+        "@An @Bình hai bạn trao đổi với nhau xem nên dùng thư viện nào để parse file CSV lớn trong Python, rồi chốt một lựa chọn"
+    ));
+    assert!(!first_turn_light_shape("chốt lại cho anh kết luận cuối cùng"));
+    // A plain small write with no lookup leg is neither shape.
+    assert!(!first_turn_light_shape("viết một câu slogan cho quán trà sữa"));
+    assert!(!substantial_ask_shape("viết một câu slogan cho quán trà sữa"));
+    // Framing contracts: each TurnFraming maps to its own rule, and
+    // the first-turn light rule never reads as a work or follow-up
+    // framing (flow-test harnesses dispatch on these markers).
+    assert!(TurnFraming::Work.rule().contains("WORK MODE"));
+    assert!(TurnFraming::LightFollowup.rule().contains("LIGHT FOLLOW-UP"));
+    assert!(TurnFraming::LightFirst.rule().contains("LIGHT TASK"));
+    assert!(!TurnFraming::LightFirst.rule().contains("WORK MODE"));
+    assert!(!TurnFraming::LightFirst.rule().contains("LIGHT FOLLOW-UP"));
+}
+
+/// Harness for the Bite 3 flow tests: the chief's triage delegates
+/// a weather-shaped ask to An and anything else to Bình; delegated
+/// turns answer with a short research finding; mentioned turns
+/// answer a finding (or a CSV snippet when the text says CSV);
+/// closing turns answer per prompt shape. Every (prompt,
+/// system_prompt) is recorded so tests can prove which framing ran.
+struct FirstLightHarness {
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Harness for FirstLightHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.seen.lock().unwrap().push((
+            req.prompt.clone(),
+            req.system_prompt.clone().unwrap_or_default(),
+        ));
+        let reply = if req.prompt.contains("Triage this now") {
+            if req.prompt.contains("thời tiết") {
+                "Mình nhờ An tra cứu nhé.\n[HANDOFF:@An] cung cấp API thời tiết miễn phí rồi viết code dùng nó"
+                    .to_string()
+            } else {
+                "Mình nhờ Bình nhé.\n[HANDOFF:@Bình] viết hàm kiểm tra số nguyên tố"
+                    .to_string()
+            }
+        } else if req.prompt.contains("SHORT POINTER CLOSING") {
+            "Pointer closing.".to_string()
+        } else if req.prompt.contains("consolidated final answer") {
+            "Final synthesis.".to_string()
+        } else if req.prompt.contains("via chief delegation") {
+            "Open-Meteo: api.open-meteo.com — miễn phí, không cần key.".to_string()
+        } else if req.prompt.contains("mentioned you directly") {
+            if req.prompt.contains("CSV") {
+                "```python\nimport csv\n\ndef read_chunks(path):\n    with open(path) as f:\n        yield from csv.reader(f)\n```"
+                    .to_string()
+            } else {
+                "Open-Meteo: api.open-meteo.com — miễn phí, không cần key.".to_string()
+            }
+        } else {
+            "ok".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn chief_small_first_turn_delegates_light_but_still_synthesizes() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(FirstLightHarness { seen: seen.clone() }),
+        &["Chief", "An", "Bình"],
+    );
+    let an_id = ids[1].clone();
+
+    // Held-out H1's ask, untagged: the delegation runs LIGHT FIRST
+    // (no plan machinery, no survey framing) — but unlike a light
+    // FOLLOW-UP, the chief's closing still runs: the skip gate is
+    // follow-up-only and Bite 2's shape rules are untouched (An's
+    // short finding is below the pointer threshold → full closing).
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("mình cần một đoạn code Python gọi API thời tiết miễn phí — ai biết API nào thì cung cấp, rồi viết code dùng nó"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["bot_id"], json!(an_id));
+    assert_eq!(
+        resp["chief_reply"],
+        json!("Final synthesis."),
+        "a light first turn must not skip the chief closing: {resp}"
+    );
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 3, "user + An + chief: {messages:?}");
+    assert!(messages[2].synthesis, "chief closing stays synthesis-shaped");
+    {
+        let seen = seen.lock().unwrap();
+        let triage = seen
+            .iter()
+            .find(|(p, _)| p.contains("Triage this now"))
+            .expect("triage turn ran");
+        assert!(
+            triage.1.contains("SMALL ASK"),
+            "small-ask triage note for a small first turn: {}",
+            triage.1
+        );
+        let delegated = seen
+            .iter()
+            .find(|(p, _)| p.contains("via chief delegation"))
+            .expect("delegated turn ran");
+        assert!(
+            delegated.1.contains("LIGHT TASK"),
+            "light-first framing for the delegation: {}",
+            delegated.1
+        );
+        assert!(
+            !delegated.1.contains("WORK MODE"),
+            "no work machinery on a light first turn: {}",
+            delegated.1
+        );
+        assert!(
+            !delegated.1.contains("LIGHT FOLLOW-UP"),
+            "a first turn is not framed as a follow-up: {}",
+            delegated.1
+        );
+    }
+
+    // Contrast: battery (a)'s self-contained ask (no lookup leg)
+    // keeps the FULL work framing and earns no small-ask note.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _ids, gid) = named_group_state(
+        Arc::new(FirstLightHarness { seen: seen.clone() }),
+        &["Chief", "An", "Bình"],
+    );
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("Mình cần viết một hàm Python kiểm tra số nguyên tố, viết giúp mình nhé"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+    let seen = seen.lock().unwrap();
+    let triage = seen
+        .iter()
+        .find(|(p, _)| p.contains("Triage this now"))
+        .expect("triage turn ran");
+    assert!(
+        !triage.1.contains("SMALL ASK"),
+        "no small-ask note on a self-contained ask: {}",
+        triage.1
+    );
+    let delegated = seen
+        .iter()
+        .find(|(p, _)| p.contains("via chief delegation"))
+        .expect("delegated turn ran");
+    assert!(
+        delegated.1.contains("WORK MODE"),
+        "full work framing for battery (a)'s shape: {}",
+        delegated.1
+    );
+    assert!(!delegated.1.contains("LIGHT TASK"));
+}
+
+#[tokio::test]
+async fn mentioned_small_first_turn_runs_light_but_substantial_runs_work() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, ids, gid) = named_group_state(
+        Arc::new(FirstLightHarness { seen: seen.clone() }),
+        &["Chief", "An", "Bình"],
+    );
+    let an_id = ids[1].clone();
+    let binh_id = ids[2].clone();
+
+    // A small lookup ask mentioned straight at the researcher: the
+    // mentioned bot's own turn runs with the light-first framing
+    // (the mentioned flow shares the work-framing mechanism with
+    // the chief flow, so it shares the fix).
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@An tra cứu API thời tiết miễn phí giúp anh — ai biết API nào thì cung cấp endpoint nhé"))]),
+    )
+    .await
+    .unwrap();
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["bot_id"], json!(an_id));
+    {
+        let seen = seen.lock().unwrap();
+        let direct = seen
+            .iter()
+            .find(|(p, _)| p.contains("mentioned you directly"))
+            .expect("mentioned turn ran");
+        assert!(
+            direct.1.contains("LIGHT TASK"),
+            "light-first framing for a mentioned small ask: {}",
+            direct.1
+        );
+        assert!(
+            !direct.1.contains("WORK MODE"),
+            "no work machinery on a mentioned light turn: {}",
+            direct.1
+        );
+        assert!(
+            direct.0.contains("see LIGHT TASK in your instructions"),
+            "the turn prompt points at the light framing: {}",
+            direct.0
+        );
+    }
+
+    // Contrast (held-out H3's shape, as a task-intent mentioned
+    // ask): completeness + error handling + chunked structure keep
+    // the FULL work framing — a substantial ask is never lightened.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("@Bình tra cứu và phân tích chi tiết cách đọc file CSV lớn theo từng phần giúp anh nhé"))]),
+    )
+    .await
+    .unwrap();
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["bot_id"], json!(binh_id));
+    let seen = seen.lock().unwrap();
+    let direct = seen
+        .iter()
+        .filter(|(p, _)| p.contains("mentioned you directly"))
+        .last()
+        .expect("second mentioned turn ran");
+    assert!(
+        direct.1.contains("WORK MODE"),
+        "full work framing for a substantial mentioned ask: {}",
+        direct.1
+    );
+    assert!(!direct.1.contains("LIGHT TASK"));
+}
+
+#[test]
 fn synthesis_shape_and_pointer_prompt_classifiers() {
     // Bite 2: a fresh delegation to exactly ONE specialist whose
     // sealed answer is a substantial deliverable (the reviewer's

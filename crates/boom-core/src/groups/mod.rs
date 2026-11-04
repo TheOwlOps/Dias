@@ -313,6 +313,32 @@ pub const GROUP_LIGHT_RULE: &str = "LIGHT FOLLOW-UP — the user is asking for a
 - Keep the reply at the scale of the artifact: a one-line artifact gets its revised one line, plus at most one short sentence around it. Never pad a small revision into an essay, a list of options, an explanation tour or a report.\n\
 - Stay with the same artifact and topic — do not invent a new deliverable, and do not redo work that was not asked to change.";
 
+/// Light framing for SMALL FIRST-TURN group asks (Bite 3, held-out
+/// H1): a one-line ask with a lookup leg ("…gọi API thời tiết miễn
+/// phí — ai biết API nào thì cung cấp, rồi viết code dùng nó")
+/// escalated into a ~3,000-char plan-bearing research survey from
+/// the researcher before the coder even started. The bloat was the
+/// response SHAPE (plan ceremony + survey-length framing), not the
+/// deliverable — so this framing replaces [`GROUP_WORK_RULE`] for a
+/// delegated specialist on a shape-classified small fresh ask (see
+/// `first_turn_light_shape` in the group routes): do the work
+/// directly, keep any research contribution to the finding plus the
+/// key facts, and let a real deliverable (the code) be as long as
+/// it needs to be. Light is not lazy: deflecting the ask back at
+/// the user ("send me the function / tell me which API") is
+/// explicitly banned — that was held-out H4's baseline failure.
+pub const GROUP_FIRST_LIGHT_RULE: &str = "LIGHT TASK — this is a small, self-contained request, not a project:\n\
+- Do the work directly in this turn: do NOT call update_plan and do NOT open a research process, a survey or a comparison study.\n\
+- If your part needs one fact found (an API, a service, an endpoint, a name), find just that fact and report it concisely: the finding plus the key facts (name, endpoint or URL, whether it is free / needs a key) in a few lines — never a report, a background section, a comparison table or an options tour.\n\
+- Brevity applies to the framing and the research, NOT to the deliverable itself: code or text that IS the requested work product may be as long as it needs to be.\n\
+- Never deflect a small ask back at the user (do not ask them to supply the thing you were asked to find or write, and do not answer with questions instead of work): make the reasonable choice, state it in one line if needed, and deliver.";
+
+/// Chief-triage companion to [`GROUP_FIRST_LIGHT_RULE`] (Bite 3):
+/// appended to the chief's prompt (after the work framing) when the
+/// user's fresh ask classifies as a small one, so the triage itself
+/// does not open the plan ceremony the specialists are spared.
+pub const GROUP_FIRST_LIGHT_TRIAGE: &str = "SMALL ASK — the user's request above is a small, self-contained one (see its shape): delegate it directly, one handoff per part, with no plan ceremony — do NOT call update_plan for it. Keep any reply of your own at the scale of the ask.";
+
 /// Conversation framing for group SOCIAL turns (group-parity battery
 /// (g), 2026-11-04): appended to the chief's system prompt when the
 /// dispatch classified the user's raw message as conversation /

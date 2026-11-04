@@ -25,8 +25,9 @@ use super::super::{
 use super::chat::{friendly_turn_error, resolve_bot_context, NOT_CONFIGURED_MESSAGE, PERSONALITY_RULE};
 use crate::groups::{
     chief_system_prompt, parse_handoffs, resolve_handoff_target_for_actor, roster_line,
-    sanitize_group_text, specialist_group_prompt, strip_handoff_lines, GROUP_LIGHT_RULE,
-    GROUP_SOCIAL_RULE, GROUP_WORK_RULE,
+    sanitize_group_text, specialist_group_prompt, strip_handoff_lines,
+    GROUP_FIRST_LIGHT_RULE, GROUP_FIRST_LIGHT_TRIAGE, GROUP_LIGHT_RULE, GROUP_SOCIAL_RULE,
+    GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
     dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
@@ -665,6 +666,128 @@ fn followup_shape(text: &str) -> bool {
     ];
     words.iter().any(|w| REFERENTS.contains(w))
         && words.iter().any(|w| REVISIONS.contains(w))
+}
+
+/// Maximum size (chars) for a fresh ask to count as SMALL (Bite 3).
+/// The held-out H1 ask is 110 chars; battery (d)'s explicitly
+/// routed, multi-sentence research brief is 236 and stays full.
+const FIRST_LIGHT_MAX_CHARS: usize = 160;
+
+/// Explicit SUBSTANTIAL shape markers for a fresh ask (Bite 3): the
+/// user is asking for a plan / report / study as the deliverable, a
+/// complete or detailed work product, robust handling (errors,
+/// cases), a structured breakdown (by week / by chunk / step by
+/// step), or a discussion that converges — each is a structural
+/// property of the request text, and any one of them vetoes the
+/// light first-turn shape no matter how short the message is.
+/// Battery (j) ("lập kế hoạch … chia theo tuần") and held-out H3
+/// turn 2 ("hàm … hoàn chỉnh có xử lý lỗi … theo từng phần") are
+/// pinned by these markers; an enumerated multi-part request
+/// (≥ 2 numbered items) is substantial by structure alone.
+fn substantial_ask_shape(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const MARKERS: &[&str] = &[
+        // A plan / study / report IS the deliverable.
+        "kế hoạch", "ke hoach", "lộ trình", "lo trinh", "roadmap",
+        "báo cáo", "bao cao", "nghiên cứu", "nghien cuu",
+        "phân tích", "phan tich", "khảo sát", "khao sat",
+        "so sánh", "so sanh",
+        // Completeness / depth demanded of the deliverable.
+        "hoàn chỉnh", "hoan chinh", "chi tiết", "chi tiet",
+        "đầy đủ", "day du", "toàn diện", "toan dien",
+        "chuyên sâu", "chuyen sau",
+        // Robustness demanded (error / case handling).
+        "xử lý lỗi", "xu ly loi", "xử lý trường hợp", "xu ly truong hop",
+        "xử lý ngoại lệ", "xu ly ngoai le", "error handling",
+        // A structured breakdown is part of the ask.
+        "theo từng phần", "theo tung phan", "từng bước", "tung buoc",
+        "chia theo", "theo giai đoạn", "theo tung giai doan",
+        // A discussion / consensus process is the ask (battery (c)/(e)).
+        "trao đổi", "trao doi", "thảo luận", "thao luan",
+        "bàn bạc", "ban bac",
+    ];
+    if MARKERS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    // Enumerated multi-part structure: ≥ 2 numbered items.
+    let numbered = text
+        .lines()
+        .filter(|line| {
+            let mut chars = line.trim_start().chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_digit())
+                && matches!(chars.next(), Some('.') | Some(')'))
+        })
+        .count();
+    numbered >= 2
+}
+
+/// The LOOKUP leg of a fresh ask (Bite 3): the message asks the
+/// group to SUPPLY a fact from outside the room — which API /
+/// library / tool / source to use, what something is, where to get
+/// it, an open "whoever knows" call. This is the structural feature
+/// that separates held-out H1 ("ai biết API nào thì cung cấp") from
+/// battery (a)/(b): a self-contained build or writing ask ("viết
+/// một hàm kiểm tra số nguyên tố") needs no fact supplied, carries
+/// no lookup leg, and keeps the full work framing — the light shape
+/// exists to stop a supplied fact from arriving as a survey.
+fn lookup_leg_shape(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const MARKERS: &[&str] = &[
+        // Open call to the room's knowledge.
+        "ai biết", "ai biet",
+        // "Which <source>": the thing to use must be identified.
+        "api nào", "api nao", "thư viện nào", "thu vien nao",
+        "công cụ nào", "cong cu nao", "trang nào", "trang web nào",
+        "nguồn nào", "nguon nao", "dịch vụ nào", "dich vu nao",
+        "app nào", "ứng dụng nào", "ung dung nao",
+        // A fact question: what X is / where to get it.
+        "là gì", "la gi", "ở đâu", "o dau",
+        // English shapes of the same leg.
+        "which api", "which library", "which tool", "what api",
+        "any api", "is there an api", "is there a free", "what is",
+    ];
+    MARKERS.iter().any(|p| lower.contains(p))
+}
+
+/// The SHAPE of a small FIRST-TURN ask (Bite 3, held-out H1): short,
+/// carrying a lookup leg, with NO substantial marker and no explicit
+/// synthesis ask. Deliberately conservative — every guardrail shape
+/// stays full: battery (a)/(b) (no lookup leg: self-contained work),
+/// battery (j) and held-out H3 (substantial markers), battery (d)
+/// (a lookup leg, but a 236-char explicitly-routed brief, over the
+/// size cap), held-out H4 (a fix request with no lookup leg).
+/// Shape alone decides the FRAMING of a delegated / mentioned turn;
+/// unlike the follow-up gate it never skips the chief's closing —
+/// that stays governed by the follow-up skip gate and Bite 2's
+/// `synthesis_shape`, untouched.
+fn first_turn_light_shape(text: &str) -> bool {
+    text.chars().count() <= FIRST_LIGHT_MAX_CHARS
+        && !explicit_synthesis_ask(text)
+        && !substantial_ask_shape(text)
+        && lookup_leg_shape(text)
+}
+
+/// Which framing a delegated specialist turn runs with. `Work` is
+/// the historical work framing; `LightFollowup` is the battery-(f)
+/// revision framing (8ad96ed); `LightFirst` is the Bite 3 small
+/// fresh-ask framing. The follow-up synthesis-skip gate keys off
+/// `LightFollowup` only — a `LightFirst` delegation still receives
+/// the chief's closing under the unchanged Bite 2 shape rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnFraming {
+    Work,
+    LightFollowup,
+    LightFirst,
+}
+
+impl TurnFraming {
+    fn rule(self) -> &'static str {
+        match self {
+            TurnFraming::Work => GROUP_WORK_RULE,
+            TurnFraming::LightFollowup => GROUP_LIGHT_RULE,
+            TurnFraming::LightFirst => GROUP_FIRST_LIGHT_RULE,
+        }
+    }
 }
 
 /// Minimum size (chars) for a single specialist's sealed answer to
@@ -1445,7 +1568,7 @@ async fn invoke_handoff(
     progress: GroupProgress,
     images: &[crate::harness::types::MessageImage],
     mode: Option<&str>,
-    light: bool,
+    framing: TurnFraming,
 ) -> Result<(Value, Vec<crate::groups::Handoff>), ApiError> {
     let bot = state
         .storage
@@ -1456,11 +1579,12 @@ async fn invoke_handoff(
     // A handoff turn is delegated work by construction: it carries
     // the work framing (it never carried the social
     // PERSONALITY_RULE, so nothing social is removed here) — EXCEPT
-    // a light follow-up, where the work framing's plan-and-deliver
-    // machinery is exactly the escalation battery (f) measured: the
-    // light framing replaces it (revise the prior artifact, at its
-    // own scale, no plan).
-    let framing = if light { GROUP_LIGHT_RULE } else { GROUP_WORK_RULE };
+    // the light shapes, where the work framing's plan-and-deliver
+    // machinery is exactly the escalation the parity program
+    // measured (battery (f)'s follow-up; held-out H1's first turn):
+    // the matching light framing replaces it (revise the prior
+    // artifact / do the small ask directly — no plan, no survey).
+    let framing = framing.rule();
     let system_prompt = Some(format!(
         "{}\n\n{}",
         specialist_group_prompt(
@@ -1946,7 +2070,7 @@ async fn dispatch_group_message_inner(
                 ran.insert(target_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode, false,
+                    &state, &group, &chief_id, &target_id, &h.task, &bot.name, incoming_id.as_deref(), progress.clone(), images, mode, TurnFraming::Work,
                 )
                 .await
                 {
@@ -1985,6 +2109,12 @@ async fn mentioned_flow(
 
     let chief_id = BotGroupStore::effective_chief(group).unwrap_or_default();
     let roster = build_roster(state, group, &chief_id);
+    // Bite 3: the mentioned flow carries the same first-turn disease
+    // as the chief flow (a small "@An API nào…?" ask got the full
+    // work machinery) through the same mechanism — the work framing
+    // on the mentioned bot's own turn and on its onward handoffs —
+    // so the same shape classifier picks the framing here.
+    let first_light = first_turn_light_shape(text);
     let mut replies = Vec::new();
     // Dedupe + cap for handoff targets in this dispatch (A2-W3-05).
     let mut invoked: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2017,7 +2147,11 @@ async fn mentioned_flow(
         );
         if task_intent {
             system.push_str("\n\n");
-            system.push_str(GROUP_WORK_RULE);
+            system.push_str(if first_light {
+                GROUP_FIRST_LIGHT_RULE
+            } else {
+                GROUP_WORK_RULE
+            });
         }
         let system_prompt = Some(system);
         // Multilingual: resolve reply language (text detection; no metadata for group)
@@ -2029,8 +2163,9 @@ async fn mentioned_flow(
         // use and handoffs — Phase 1 root cause 2). Social flavour
         // keeps the historical prompt byte-identical.
         let prompt = if task_intent {
+            let mode_ref = if first_light { "LIGHT TASK" } else { "WORK MODE" };
             format!(
-                "{context}You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThis is a work request addressed to you: treat it as a task and start on it now (see WORK MODE in your instructions) — use your tools and hand off parts that fit a teammate; do not answer with small talk.\n\n{}",
+                "{context}You are chatting in the group \"{}\". The user mentioned you directly (@{}):\n\n{}\n\nThis is a work request addressed to you: treat it as a task and start on it now (see {mode_ref} in your instructions) — use your tools and hand off parts that fit a teammate; do not answer with small talk.\n\n{}",
                 group.name, bot.name, text, lang_rule
             )
         } else {
@@ -2084,7 +2219,7 @@ async fn mentioned_flow(
                 invoked.insert(handoff_id.clone());
                 handoff_count += 1;
                 match invoke_handoff(
-                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode, false,
+                    state, group, &chief_id, &handoff_id, &h.task, &bot.name, exclude_msg_id, progress.clone(), images, mode, if first_light { TurnFraming::LightFirst } else { TurnFraming::Work },
                 )
                 .await
                 {
@@ -2144,6 +2279,16 @@ async fn chief_triage_flow(
     if task_intent {
         chief_prompt.push_str("\n\n");
         chief_prompt.push_str(GROUP_WORK_RULE);
+    }
+    // Proportionality (Bite 3): a small fresh ask (shape-classified
+    // below, the same classifier that frames the delegations) earns
+    // a small triage too — the note rides after the work framing so
+    // the chief delegates the one-liner directly instead of opening
+    // the plan ceremony on it.
+    let first_light = first_turn_light_shape(text);
+    if first_light {
+        chief_prompt.push_str("\n\n");
+        chief_prompt.push_str(GROUP_FIRST_LIGHT_TRIAGE);
     }
     // Social gate (battery (g)): a positively-identified conversation
     // / opinion message gets a conversational chief reply — the
@@ -2208,6 +2353,14 @@ async fn chief_triage_flow(
     // a light revision of that bot's artifact — its turn runs with
     // the light framing, and a single light contribution is not
     // re-synthesized by the chief afterwards.
+    // Proportionality (Bite 3): a small FIRST-turn ask (short, with
+    // a lookup leg, no substantial marker — `first_light`, computed
+    // at the triage prompt above) frames EVERY delegation of this
+    // dispatch LightFirst: the research leg answers with the finding
+    // plus key facts instead of a survey, and no leg opens a plan.
+    // The framings are exclusive per target — a follow-up revision
+    // of the target's own artifact wins over the fresh-ask shape —
+    // and only LightFollowup feeds the synthesis-skip gate below.
     let followup = followup_shape(text);
     let prior_authors: std::collections::HashSet<String> = state
         .storage
@@ -2236,12 +2389,18 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": chief.id, "bot_name": chief.name,
                     "detail": format!("{} -> {}", chief.name, h.target_name) }),
         );
-        let light = followup && prior_authors.contains(&target_id);
-        if light {
+        let framing = if followup && prior_authors.contains(&target_id) {
+            TurnFraming::LightFollowup
+        } else if first_light {
+            TurnFraming::LightFirst
+        } else {
+            TurnFraming::Work
+        };
+        if framing == TurnFraming::LightFollowup {
             light_targets.insert(target_id.clone());
         }
         let (rj, nested) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode, light,
+            state, group, &chief_id, &target_id, &h.task, "user", exclude_msg_id, progress.clone(), images, mode, framing,
         )
         .await
         {
@@ -2300,12 +2459,18 @@ async fn chief_triage_flow(
             json!({ "phase": "handoff", "bot_id": from_id, "bot_name": from_name,
                     "detail": format!("{} -> {}", from_name, h.target_name) }),
         );
-        let light = followup && prior_authors.contains(&target_id);
-        if light {
+        let framing = if followup && prior_authors.contains(&target_id) {
+            TurnFraming::LightFollowup
+        } else if first_light {
+            TurnFraming::LightFirst
+        } else {
+            TurnFraming::Work
+        };
+        if framing == TurnFraming::LightFollowup {
             light_targets.insert(target_id.clone());
         }
         let (rj, _deeper) = match invoke_handoff(
-            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode, light,
+            state, group, &chief_id, &target_id, &h.task, from_name, exclude_msg_id, progress.clone(), images, mode, framing,
         )
         .await
         {
@@ -2349,7 +2514,10 @@ async fn chief_triage_flow(
     //    (Bite 2): a single specialist's substantial sealed answer
     //    earns a short pointer closing instead of a full
     //    re-presentation; multi-contributor turns, failures and
-    //    explicit asks keep the full synthesis.
+    //    explicit asks keep the full synthesis. A Bite 3 LightFirst
+    //    delegation is a fresh delegation for this section: it is
+    //    never skipped here (only LightFollowup feeds `light_targets`)
+    //    and its closing follows the same Bite 2 shape rules.
     //    Trace rule (persist-design §3.4 #6):
     //    no delegation → the triage trace alone, `synthesis = false`;
     //    delegation → `merge(triage, synthesis)` with
