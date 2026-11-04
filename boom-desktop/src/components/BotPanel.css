@@ -901,6 +901,9 @@
   margin: 0;
   font-size: var(--text-caption-size);
   color: var(--text-2);
+}
+
+/* ==================================================================
  * Wave 3 — BotPanel shell + Library results store (panel worker).
  * Appended as one block; the coordinator merges sibling appends.
  * - .botpanel background becomes the surface token (the panel used
