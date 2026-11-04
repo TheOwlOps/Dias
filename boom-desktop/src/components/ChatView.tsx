@@ -39,6 +39,7 @@ import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
 import { Thoughts } from "./Thoughts";
 import { deriveWhisper, type Whisper } from "./statusWhisper";
+import { StatusWhisperLine } from "./StatusWhisper";
 import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
@@ -806,16 +807,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     setLastStrategy(null);
     setTypingId(null);
   }, [sessionId]);
-
-  // Live segment count for the "replying…" strip suppression (the
-  // strip retires in the next commit of this wave; the count still
-  // keys off the buffered reply's completed segments).
-  const liveSegCount = useMemo(() => {
-    if (!liveStreamId) return 0;
-    const liveMsg = messages.find((m) => m.id === liveStreamId);
-    if (!liveMsg) return 0;
-    return splitRevealedSegments(liveMsg.text).revealed.length;
-  }, [messages, liveStreamId]);
 
   // CLIENT-SIDE block reveal for whole replies: see the comment block
   // at the top of file. This is NOT live token streaming — the full
@@ -1921,19 +1912,22 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       )}
       </div>
 
-      {/* Slim "replying…" strip above the composer while waiting. Hidden once
-          the live phase indicator (Thoughts timeline) is showing, and
-          once a block-reveal segment has landed (the answer itself is
-          now the progress signal — the whisper must not overlap it),
-          otherwise the same "reasoning…" status appears three times at once. */}
-      {busy && !phase && liveSegCount === 0 && (
-        <div className="gc-sending" role="status" aria-live="polite">
-          <span className="gc-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <span>{phase ? `${phase}…` : t("chat.replying")}</span>
+      {/* Wave 1, item 2 — the retired ".gc-sending" strip folded in.
+          Audit: for a LOCAL turn the strip could never render (phase
+          is seeded "thinking" at send start, so `!phase` was never
+          true while busy — 98/98 rig polls showed it absent), but for
+          a REMOTE-busy turn (started from a channel/cron/other
+          client; this view has no stream, no phase, no live steps)
+          it was the only transcript indicator. That case now gets
+          the same single indicator as every other turn: the status
+          whisper — generic here, because a remote turn reports no
+          concrete activity to this view, so it is delayed like every
+          generic whisper. Local turns carry their whisper in the
+          live row's Thoughts header; this row renders only when no
+          local turn is running. */}
+      {remoteBusy && !sending && (
+        <div className="gc-whisper-row">
+          <StatusWhisperLine whisper={deriveWhisper({}, t)} />
         </div>
       )}
 

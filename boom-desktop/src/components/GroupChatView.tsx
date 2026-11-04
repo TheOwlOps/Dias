@@ -76,7 +76,6 @@ import {
 import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
-import { ThinkingDots } from "./ThinkingDots";
 import type { ThoughtStep } from "../lib/types";
 import { deriveWhisper } from "./statusWhisper";
 import { StatusWhisperLine } from "./StatusWhisper";
@@ -393,15 +392,8 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     setRestoringScroll(false);
   }, [messages, groupId, setScrollPinned]);
 
-  // Group-turn clock for the aggregation line (P2.4): ticks while a
-  // turn runs so the "≥3 bots · >10s" line can appear on time.
-  const groupTurnStartRef = useRef(0);
-  const [groupTurnNow, setGroupTurnNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!sending) return;
-    const iv = window.setInterval(() => setGroupTurnNow(Date.now()), 500);
-    return () => window.clearInterval(iv);
-  }, [sending]);
+  // (Wave 1: the group-turn clock went with the aggregation line it
+  // fed — see the transcript render below.)
   // Set when the user pressed Stop: the resolve path then preserves
   // the bots' partial streams as stamped messages (P2.3).
   const stopRequestedRef = useRef(false);
@@ -635,7 +627,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // groups mid-turn, this turn's stream events and settle appends
     // are dropped instead of landing in the new group's transcript.
     const gen = groupGenRef.current;
-    groupTurnStartRef.current = Date.now();
     stopRequestedRef.current = false;
     setSentPulse(true);
     window.setTimeout(() => setSentPulse(false), 320);
@@ -1658,30 +1649,32 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
 
         {sending && streamBots.length === 0 && (
           <div className="tc-thinking">
-            {/* Avatar-as-status: hover reveals who is replying. */}
-            <div
-              className="tc-msg-avatar gc-avatar-working"
-              title={
-                replyingNames.length > 0
-                  ? `${replyingNames.map((n) => `@${n}`).join(", ")} ${
-                      replyingNames.length === 1 ? t("group.typingOne") : t("group.typingMany")
-                    }`
-                  : t("group.typingDefault")
-              }
-            >
+            {/* Wave 1: the pre-stream row carries the same single
+                indicator as the per-bot stream rows — the status
+                whisper. When the user @mentioned specific bots the
+                backend routes straight to them, so naming them is a
+                specific (immediate) status; otherwise the generic
+                group phrase, delayed like every generic whisper.
+                (Replaces the ThinkingDots bouncing-dot row.) */}
+            <div className="tc-msg-avatar" aria-hidden="true">
               <MemberAvatarStack bots={members} size={36} />
             </div>
             <div className="tc-thinking-main">
               <div className="tc-msg-head">
                 <span className="tc-msg-name">{group?.name ?? "Group"}</span>
               </div>
-              <ThinkingDots
-                label={
+              <StatusWhisperLine
+                whisper={
                   replyingNames.length > 0
-                    ? `${replyingNames.map((n) => `@${n}`).join(", ")} ${
-                        replyingNames.length === 1 ? t("group.typingOne") : t("group.typingMany")
-                      }`
-                    : t("group.typingDefault")
+                    ? {
+                        text: `${replyingNames.map((n) => `@${n}`).join(", ")} ${
+                          replyingNames.length === 1
+                            ? t("group.typingOne")
+                            : t("group.typingMany")
+                        }`,
+                        specific: true,
+                      }
+                    : { text: t("group.typingDefault"), specific: false }
                 }
               />
             </div>
@@ -1718,19 +1711,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         </div>
       )}
 
-      {/* Aggregation line (P2.4): with ≥3 bots working past 10s, a
-          single group-level line beats N per-bot status whispers. */}
-      {busy &&
-        streamBots.length >= 3 &&
-        streamBots.some((b) => !b.done) &&
-        groupTurnNow - groupTurnStartRef.current > 10000 && (
-          <div className="group-working-line" role="status">
-            {t("group.botsWorkingLine", {
-              working: streamBots.filter((b) => !b.done).length,
-              done: streamBots.filter((b) => b.done).length,
-            })}
-          </div>
-        )}
+      {/* Wave 1, item 2: the P2.4 aggregation line ("N bots working…"
+          for ≥3 bots past 10s) is REMOVED — it was a second working
+          indicator stacked on top of the per-bot whispers. The
+          transcript now has exactly one indicator family: each
+          working bot's own status whisper row. */}
 
       {/* Broker/consent decision cards: a bot parked in this group is
           decidable here (renders nothing when no pendings/grants). */}

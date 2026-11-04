@@ -264,10 +264,6 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
     font-size: 14px;
   }
 
-  .tc-sending {
-    padding: 2px 12px 6px;
-  }
-
   /* Message rows breathe a bit less on narrow windows. */
   .tc-msg {
     padding-left: 12px;
@@ -343,10 +339,6 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
     font-size: var(--text-micro-size);
   }
 
-  .tc-sending {
-    padding: 2px 10px 6px;
-    font-size: 11px;
-  }
 }
 
 /* ==================================================================

@@ -344,16 +344,8 @@
   min-width: 0;
 }
 
-/* Compact sending line above the composer. */
-.tc-sending {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 20px 8px;
-  font-size: var(--text-caption-size);
-  color: var(--text-2);
-  flex-shrink: 0;
-}
+/* (Wave 1: .tc-sending retired — dead CSS; no view rendered it.
+   The group working indicator is the status whisper.) */
 
 /* ------------------------------------------------------------------
  * Composer: pill input + circular send button.

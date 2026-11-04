@@ -262,35 +262,20 @@
 /* Bot-side row: bouncing avatar + bubble with playful dots + status. */
 
 
-.gc-dots span {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--icon-inactive);
-  animation: gc-dot-dance 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+/* (Wave 1: .gc-dots retired with the indicators that used it —
+   the status whisper carries no bouncing dots.) */
+
+
+/* (Wave 1: .gc-sending retired — folded into the status whisper,
+   see the gc-whisper-row in ChatView.) */
+.gc-whisper-row {
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+  padding: 8px 20px 0;
+  box-sizing: border-box;
 }
 
-.gc-dots span:nth-child(2) { animation-delay: 0.15s; }
-.gc-dots span:nth-child(3) { animation-delay: 0.3s; }
-
-@keyframes gc-dot-dance {
-  0%, 60%, 100% { transform: translateY(0) scale(1); opacity: 0.55; }
-  30% { transform: translateY(-7px) scale(1.15); opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gc-dots span { animation: none; opacity: 0.8; }
-}
-
-.gc-sending {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 8px 16px 2px;
-  font-size: var(--text-caption-size);
-  color: var(--text-2);
-}
 
 /* -- Composer --------------------------------------------------------- */
 
@@ -785,54 +770,8 @@
   .status-whisper-text { animation: none; }
 }
 
-/* One-line "what the bot is doing right now" whisper that replaces the
-   plan checklist in the live bubble: the current step, shimmering,
-   with a quiet n/m counter. The bot says how it works in one line —
-   no execution log. */
-.gc-stream-doing {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 4px;
-  font-size: 0.9em;
-}
-.gc-stream-doing-text {
-  background: linear-gradient(
-    100deg,
-    var(--muted) 35%,
-    var(--text) 50%,
-    var(--muted) 65%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
-  animation: gc-shimmer 1.8s linear infinite;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.gc-stream-doing-count {
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  opacity: 0.75;
-  flex: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .gc-stream-doing-text { animation: none; }
-}
-.gc-stream-caret {
-  display: inline-block;
-  width: 2px;
-  height: 1em;
-  margin-left: 3px;
-  vertical-align: -0.12em;
-  border-radius: 2px;
-  background: currentColor;
-  opacity: 0.75;
-  animation: gc-caret-pulse 1.15s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
+/* (Wave 1: .gc-stream-doing / .gc-stream-caret retired — the group
+   live row renders .status-whisper now, and no live caret exists.) */
 
 /* A group bot's thinking, tailed inside its streaming bubble.
    The buffer keeps the TAIL of the reasoning (last 1500 chars), so the
