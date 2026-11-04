@@ -1607,7 +1607,8 @@
       "statusFailing": "失敗中",
       "test": "テスト",
       "testRunning": "テスト中…",
-      "whenLabel": "実行タイミング"
+      "whenLabel": "実行タイミング",
+      "deleteConfirm": "このルーチンを削除しますか？"
     },
     "tabDetails": "詳細",
     "tabLibrary": "ライブラリ",

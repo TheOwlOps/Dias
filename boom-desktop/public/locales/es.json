@@ -1607,7 +1607,8 @@
       "statusFailing": "Con errores",
       "test": "Probar",
       "testRunning": "Probando…",
-      "whenLabel": "Cuándo se ejecuta"
+      "whenLabel": "Cuándo se ejecuta",
+      "deleteConfirm": "¿Eliminar esta rutina?"
     },
     "tabDetails": "Detalles",
     "tabLibrary": "Biblioteca",

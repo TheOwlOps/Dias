@@ -1607,7 +1607,8 @@
       "statusFailing": "Failing",
       "test": "Test",
       "testRunning": "Testing…",
-      "whenLabel": "When"
+      "whenLabel": "When",
+      "deleteConfirm": "Delete this routine?"
     },
     "tabDetails": "Details",
     "tabLibrary": "Library",

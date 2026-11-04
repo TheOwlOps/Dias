@@ -1607,7 +1607,8 @@
       "statusFailing": "실패 중",
       "test": "테스트",
       "testRunning": "테스트 중…",
-      "whenLabel": "실행 시점"
+      "whenLabel": "실행 시점",
+      "deleteConfirm": "이 루틴을 삭제할까요?"
     },
     "tabDetails": "세부 정보",
     "tabLibrary": "라이브러리",

@@ -1607,7 +1607,8 @@
       "statusFailing": "En échec",
       "test": "Tester",
       "testRunning": "Test en cours…",
-      "whenLabel": "Quand l'exécuter"
+      "whenLabel": "Quand l'exécuter",
+      "deleteConfirm": "Supprimer cette routine ?"
     },
     "tabDetails": "Détails",
     "tabLibrary": "Bibliothèque",

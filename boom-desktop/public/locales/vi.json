@@ -1607,7 +1607,8 @@
       "statusFailing": "Đang lỗi",
       "test": "Chạy thử",
       "testRunning": "Đang chạy thử…",
-      "whenLabel": "Khi nào chạy"
+      "whenLabel": "Khi nào chạy",
+      "deleteConfirm": "Xoá routine này?"
     },
     "tabDetails": "Chi tiết",
     "tabLibrary": "Thư viện",

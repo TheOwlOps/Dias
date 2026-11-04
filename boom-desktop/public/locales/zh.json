@@ -1607,7 +1607,8 @@
       "statusFailing": "失败中",
       "test": "测试",
       "testRunning": "测试中…",
-      "whenLabel": "运行时机"
+      "whenLabel": "运行时机",
+      "deleteConfirm": "删除此例程？"
     },
     "tabDetails": "详情",
     "tabLibrary": "库",
