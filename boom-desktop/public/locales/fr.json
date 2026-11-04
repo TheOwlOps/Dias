@@ -1610,6 +1610,25 @@
       "whenLabel": "Quand l'exécuter",
       "deleteConfirm": "Supprimer cette routine ?"
     },
+    "library": {
+      "resultsTitle": "Résultats",
+      "capabilities": "Capacités",
+      "groupToday": "Aujourd'hui",
+      "groupWeek": "Cette semaine",
+      "groupOlder": "Plus anciens",
+      "kindPage": "Page",
+      "kindKnowledge": "Connaissances",
+      "kindMemory": "Mémoire",
+      "empty": "Les pages, notes et souvenirs créés par ce bot apparaîtront ici.",
+      "loading": "Chargement…",
+      "loadError": "Certains résultats n'ont pas pu être chargés.",
+      "delete": "Supprimer",
+      "confirmDelete": "Confirmer la suppression",
+      "refresh": "Actualiser les résultats"
+    },
+    "panel": {
+      "resize": "Redimensionner le panneau"
+    },
     "tabDetails": "Détails",
     "tabLibrary": "Bibliothèque",
     "tabComputer": "Ordinateur",

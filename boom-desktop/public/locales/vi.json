@@ -1610,6 +1610,25 @@
       "whenLabel": "Khi nào chạy",
       "deleteConfirm": "Xoá routine này?"
     },
+    "library": {
+      "resultsTitle": "Kết quả",
+      "capabilities": "Năng lực",
+      "groupToday": "Hôm nay",
+      "groupWeek": "Tuần này",
+      "groupOlder": "Cũ hơn",
+      "kindPage": "Trang",
+      "kindKnowledge": "Kiến thức",
+      "kindMemory": "Ký ức",
+      "empty": "Các trang, ghi chú và ký ức bot này tạo sẽ hiện ở đây.",
+      "loading": "Đang tải…",
+      "loadError": "Không tải được một số kết quả.",
+      "delete": "Xoá",
+      "confirmDelete": "Xác nhận xoá",
+      "refresh": "Làm mới kết quả"
+    },
+    "panel": {
+      "resize": "Đổi chiều rộng panel"
+    },
     "tabDetails": "Chi tiết",
     "tabLibrary": "Thư viện",
     "tabComputer": "Máy tính",

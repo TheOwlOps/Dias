@@ -1610,6 +1610,25 @@
       "whenLabel": "When",
       "deleteConfirm": "Delete this routine?"
     },
+    "library": {
+      "resultsTitle": "Results",
+      "capabilities": "Capabilities",
+      "groupToday": "Today",
+      "groupWeek": "This week",
+      "groupOlder": "Older",
+      "kindPage": "Page",
+      "kindKnowledge": "Knowledge",
+      "kindMemory": "Memory",
+      "empty": "Pages, notes and memories this bot makes will appear here.",
+      "loading": "Loading…",
+      "loadError": "Some results couldn't be loaded.",
+      "delete": "Delete",
+      "confirmDelete": "Confirm delete",
+      "refresh": "Refresh results"
+    },
+    "panel": {
+      "resize": "Resize panel"
+    },
     "tabDetails": "Details",
     "tabLibrary": "Library",
     "tabComputer": "Computer",

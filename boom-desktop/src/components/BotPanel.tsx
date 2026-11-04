@@ -9,10 +9,23 @@
  * editing lives in Details; a bot's avatar look is NOT editable
  * here — it is the bot's stored identity.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, type BrowserBotStatus } from "../lib/api";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, type BrowserBotStatus } from "../lib/api";
+import {
+  clampPanelWidth,
+  groupResults,
+  loadPanelWidth,
+  mergeLibraryResults,
+  savePanelWidth,
+  PANEL_WIDTH_MAX,
+  PANEL_WIDTH_MIN,
+  type KnowledgeResultRaw,
+  type LibraryResult,
+  type MemoryResultRaw,
+} from "../lib/botLibrary";
+import { PageViewer } from "./PageViewer";
 import { AllowedSendersEditor } from "./AllowedSendersEditor";
 import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
@@ -1943,40 +1956,221 @@ export function BotRoutines({
 }
 
 /**
- * Library tab — the bot's attached skills and allowed tools, the
- * knowledge surface the panel actually has (both are stored fields
- * on the bot; an empty tool list means every tool is allowed).
+ * Library tab — results-first (Wave 3): the bot's results archive
+ * (pages it made, knowledge documents, its memory facts — merged,
+ * newest first, grouped Today / This week / Older), with the
+ * bot's skills + allowed tools demoted below under Capabilities
+ * (both are stored fields on the bot; an empty tool list means
+ * every tool is allowed). All three result kinds have a DELETE
+ * endpoint in core, so every row carries a two-step delete.
  */
-function BotLibrary({ bot }: { bot: Bot }) {
+export function BotLibrary({ bot }: { bot: Bot }) {
   const { t } = useLanguage();
   const skills = bot.skill_names ?? [];
   const tools = bot.allowed_tools ?? [];
+  const [results, setResults] = useState<LibraryResult[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [openPage, setOpenPage] = useState<LibraryResult | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const load = useCallback(async () => {
+    const headers = await apiAuthHeaders().catch(() => ({}) as Record<string, string>);
+    const getJson = async (url: string): Promise<unknown> => {
+      const r = await fetch(`${API_BASE}${url}`, { headers: { ...headers } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    };
+    const [pagesR, knowledgeR, memoryR] = await Promise.allSettled([
+      listPages(),
+      getJson("/api/knowledge"),
+      getJson(`/api/bots/${encodeURIComponent(bot.id)}/memory`),
+    ]);
+    let failed = false;
+    let pages: Awaited<ReturnType<typeof listPages>> = [];
+    if (pagesR.status === "fulfilled") pages = pagesR.value;
+    else failed = true;
+    let docs: KnowledgeResultRaw[] = [];
+    if (knowledgeR.status === "fulfilled") {
+      const d = knowledgeR.value as { documents?: KnowledgeResultRaw[] };
+      docs = Array.isArray(d?.documents) ? d.documents : [];
+    } else failed = true;
+    let facts: MemoryResultRaw[] = [];
+    if (memoryR.status === "fulfilled") {
+      const d = memoryR.value as { facts?: MemoryResultRaw[] };
+      facts = Array.isArray(d?.facts) ? d.facts : [];
+    } else failed = true;
+    setLoadError(failed);
+    setResults(mergeLibraryResults(pages, docs, facts));
+  }, [bot.id]);
+
+  useEffect(() => {
+    setResults(null);
+    setLoadError(false);
+    setConfirmKey(null);
+    setExpandedKey(null);
+    setOpenPage(null);
+    void load();
+  }, [load]);
+
+  const remove = async (item: LibraryResult) => {
+    setDeleting(true);
+    try {
+      if (item.kind === "page") {
+        await deletePage(item.id);
+      } else {
+        const url =
+          item.kind === "knowledge"
+            ? `/api/knowledge/${encodeURIComponent(item.id)}`
+            : `/api/bots/${encodeURIComponent(bot.id)}/memory/${encodeURIComponent(item.id)}`;
+        const r = await fetch(`${API_BASE}${url}`, {
+          method: "DELETE",
+          headers: { ...(await apiAuthHeaders()) },
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      }
+      setConfirmKey(null);
+      await load();
+    } catch {
+      setLoadError(true);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const groups = results === null ? [] : groupResults(results);
+  const kindLabel = (item: LibraryResult) =>
+    t(`botPanel.library.kind${item.kind.charAt(0).toUpperCase()}${item.kind.slice(1)}`);
+
   return (
     <>
       <div className="botpanel-section">
-        <h3 className="botpanel-section-title">{t("botPanel.skills")}</h3>
-        {skills.length === 0 ? (
-          <p className="botpanel-note">{t("botPanel.noSkills")}</p>
+        <h3 className="botpanel-section-title">
+          {t("botPanel.library.resultsTitle")}
+          <button
+            type="button"
+            className="botpanel-lib-refresh"
+            onClick={() => void load()}
+            aria-label={t("botPanel.library.refresh")}
+          >
+            <RotateCw size={13} aria-hidden="true" />
+          </button>
+        </h3>
+        {results === null ? (
+          <p className="botpanel-note">{t("botPanel.library.loading")}</p>
         ) : (
-          <div className="botpanel-chips" role="list" aria-label={t("botPanel.skills")}>
-            {skills.map((s) => (
-              <Chip key={s} label={s} />
+          <>
+            {loadError && (
+              <p className="botpanel-note">{t("botPanel.library.loadError")}</p>
+            )}
+            {results.length === 0 && !loadError && (
+              <p className="botpanel-note">{t("botPanel.library.empty")}</p>
+            )}
+            {groups.map((group) => (
+              <div key={group.id} className="botpanel-lib-group">
+                <h4 className="botpanel-lib-group-title">
+                  {t(`botPanel.library.group${group.id.charAt(0).toUpperCase()}${group.id.slice(1)}`)}
+                </h4>
+                {group.items.map((item) => {
+                  const key = `${item.kind}:${item.id}`;
+                  const expanded = expandedKey === key;
+                  return (
+                    <div
+                      key={key}
+                      className={`botpanel-lib-item is-${item.kind}`}
+                    >
+                      <button
+                        type="button"
+                        className="botpanel-lib-main"
+                        aria-expanded={item.kind === "page" ? undefined : expanded}
+                        onClick={() => {
+                          if (item.kind === "page") setOpenPage(item);
+                          else setExpandedKey(expanded ? null : key);
+                        }}
+                      >
+                        <span
+                          className={`botpanel-lib-text${expanded ? " is-expanded" : ""}`}
+                        >
+                          {item.title}
+                        </span>
+                        {item.excerpt && (
+                          <span className="botpanel-lib-excerpt">{item.excerpt}</span>
+                        )}
+                        <span className="botpanel-lib-meta">
+                          <span className="botpanel-lib-kind">{kindLabel(item)}</span>
+                          {item.timestamp > 0 && (
+                            <span className="botpanel-lib-time">
+                              {formatSmartTime(item.timestamp * 1000)}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                      {confirmKey === key ? (
+                        <button
+                          type="button"
+                          className="botpanel-lib-delete is-confirm"
+                          disabled={deleting}
+                          onClick={() => void remove(item)}
+                        >
+                          {t("botPanel.library.confirmDelete")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="botpanel-lib-delete"
+                          aria-label={`${t("botPanel.library.delete")}: ${item.title}`}
+                          onClick={() => setConfirmKey(key)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             ))}
-          </div>
+          </>
         )}
       </div>
+
       <div className="botpanel-section">
-        <h3 className="botpanel-section-title">{t("bot.allowedTools")}</h3>
-        {tools.length === 0 ? (
-          <p className="botpanel-note">{t("bot.allToolsAllowed")}</p>
-        ) : (
-          <div className="botpanel-chips" role="list" aria-label={t("bot.allowedTools")}>
-            {tools.map((x) => (
-              <Chip key={x} label={x} />
-            ))}
+        <h3 className="botpanel-section-title">{t("botPanel.library.capabilities")}</h3>
+        <div className="botpanel-lib-caps">
+          <div>
+            <h4 className="botpanel-lib-cap-title">{t("botPanel.skills")}</h4>
+            {skills.length === 0 ? (
+              <p className="botpanel-note">{t("botPanel.noSkills")}</p>
+            ) : (
+              <div className="botpanel-chips" role="list" aria-label={t("botPanel.skills")}>
+                {skills.map((s) => (
+                  <Chip key={s} label={s} />
+                ))}
+              </div>
+            )}
           </div>
-        )}
+          <div>
+            <h4 className="botpanel-lib-cap-title">{t("bot.allowedTools")}</h4>
+            {tools.length === 0 ? (
+              <p className="botpanel-note">{t("bot.allToolsAllowed")}</p>
+            ) : (
+              <div className="botpanel-chips" role="list" aria-label={t("bot.allowedTools")}>
+                {tools.map((x) => (
+                  <Chip key={x} label={x} />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+
+      {openPage && (
+        <PageViewer
+          slug={openPage.id}
+          title={openPage.title}
+          onClose={() => setOpenPage(null)}
+        />
+      )}
     </>
   );
 }
@@ -2122,6 +2316,69 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
   // Grok-style panel (Son, 2026-10-26): one content area under three
   // small tabs — Details | Library | Computer.
   const [tab, setTab] = useState<"details" | "library" | "computer">("details");
+  // Wave 3 panel shell: user-resizable width (persisted) on wide
+  // layouts; below 1024px the panel becomes a right drawer over a
+  // backdrop instead of vanishing (CSS in BotPanel.css).
+  const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
+  const [resizing, setResizing] = useState(false);
+  const [narrow, setNarrow] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 1023px)").matches,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    setNarrow(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setNarrow(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  // Drawer mode: Escape closes through the same path as the X button.
+  useEffect(() => {
+    if (!narrow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [narrow, onClose]);
+
+  const startResize = (e: ReactPointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    setResizing(true);
+    const onMove = (ev: PointerEvent) => {
+      setPanelWidth(clampPanelWidth(startW + (startX - ev.clientX)));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setResizing(false);
+      savePanelWidth(startW + (startX - ev.clientX));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const onResizeKey = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 40 : 10;
+    let next: number | null = null;
+    if (e.key === "ArrowLeft") next = panelWidth + step;
+    else if (e.key === "ArrowRight") next = panelWidth - step;
+    else if (e.key === "Home") next = PANEL_WIDTH_MIN;
+    else if (e.key === "End") next = PANEL_WIDTH_MAX;
+    if (next !== null) {
+      e.preventDefault();
+      const w = clampPanelWidth(next);
+      setPanelWidth(w);
+      savePanelWidth(w);
+    }
+  };
 
   useEffect(() => {
     void apiAuthHeaders()
@@ -2169,7 +2426,34 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
   };
 
   return (
-    <aside className="botpanel" aria-label={`${t("bot.panelAria")} ${bot.name}`}>
+    <>
+      {narrow && (
+        <div
+          className="botpanel-backdrop"
+          aria-hidden="true"
+          onClick={onClose}
+        />
+      )}
+      <aside
+        className={`botpanel${narrow ? " is-drawer" : ""}${resizing ? " is-resizing" : ""}`}
+        style={{ "--botpanel-width": `${panelWidth}px` } as CSSProperties}
+        aria-label={`${t("bot.panelAria")} ${bot.name}`}
+      >
+        {!narrow && (
+          <div
+            className="botpanel-resize"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("botPanel.panel.resize")}
+            aria-valuemin={PANEL_WIDTH_MIN}
+            aria-valuemax={PANEL_WIDTH_MAX}
+            aria-valuenow={panelWidth}
+            tabIndex={0}
+            data-tauri-drag-region="false"
+            onPointerDown={startResize}
+            onKeyDown={onResizeKey}
+          />
+        )}
       <div className="botpanel-topbar" data-tauri-drag-region="deep">
         <button data-tauri-drag-region="false"
           type="button"
@@ -2385,6 +2669,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
         open={shareOpen}
         onClose={() => setShareOpen(false)}
       />
-    </aside>
+      </aside>
+    </>
   );
 }

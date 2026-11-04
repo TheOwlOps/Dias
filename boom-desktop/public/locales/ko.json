@@ -1610,6 +1610,25 @@
       "whenLabel": "실행 시점",
       "deleteConfirm": "이 루틴을 삭제할까요?"
     },
+    "library": {
+      "resultsTitle": "결과",
+      "capabilities": "기능",
+      "groupToday": "오늘",
+      "groupWeek": "이번 주",
+      "groupOlder": "이전",
+      "kindPage": "페이지",
+      "kindKnowledge": "지식",
+      "kindMemory": "메모리",
+      "empty": "이 봇이 만든 페이지, 노트, 메모리가 여기에 표시됩니다.",
+      "loading": "로딩 중…",
+      "loadError": "일부 결과를 불러오지 못했습니다.",
+      "delete": "삭제",
+      "confirmDelete": "삭제 확인",
+      "refresh": "결과 새로고침"
+    },
+    "panel": {
+      "resize": "패널 크기 조정"
+    },
     "tabDetails": "세부 정보",
     "tabLibrary": "라이브러리",
     "tabComputer": "컴퓨터",

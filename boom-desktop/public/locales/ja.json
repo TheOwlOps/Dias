@@ -1610,6 +1610,25 @@
       "whenLabel": "実行タイミング",
       "deleteConfirm": "このルーチンを削除しますか？"
     },
+    "library": {
+      "resultsTitle": "結果",
+      "capabilities": "機能",
+      "groupToday": "今日",
+      "groupWeek": "今週",
+      "groupOlder": "それ以前",
+      "kindPage": "ページ",
+      "kindKnowledge": "ナレッジ",
+      "kindMemory": "メモリ",
+      "empty": "このボットが作成したページ、ノート、メモリはここに表示されます。",
+      "loading": "読み込み中…",
+      "loadError": "一部の結果を読み込めませんでした。",
+      "delete": "削除",
+      "confirmDelete": "削除を確認",
+      "refresh": "結果を更新"
+    },
+    "panel": {
+      "resize": "パネルの幅を変更"
+    },
     "tabDetails": "詳細",
     "tabLibrary": "ライブラリ",
     "tabComputer": "コンピュータ",

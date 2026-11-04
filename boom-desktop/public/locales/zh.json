@@ -1610,6 +1610,25 @@
       "whenLabel": "运行时机",
       "deleteConfirm": "删除此例程？"
     },
+    "library": {
+      "resultsTitle": "结果",
+      "capabilities": "能力",
+      "groupToday": "今天",
+      "groupWeek": "本周",
+      "groupOlder": "更早",
+      "kindPage": "页面",
+      "kindKnowledge": "知识",
+      "kindMemory": "记忆",
+      "empty": "此机器人创建的页面、笔记和记忆将显示在这里。",
+      "loading": "加载中…",
+      "loadError": "部分结果无法加载。",
+      "delete": "删除",
+      "confirmDelete": "确认删除",
+      "refresh": "刷新结果"
+    },
+    "panel": {
+      "resize": "调整面板宽度"
+    },
     "tabDetails": "详情",
     "tabLibrary": "库",
     "tabComputer": "电脑",

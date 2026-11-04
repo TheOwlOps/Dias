@@ -13,6 +13,18 @@
 import { describe, expect, it } from "vitest";
 
 import { parseBot, type BrowserBotStatus } from "../lib/api";
+import {
+  clampPanelWidth,
+  groupResults,
+  loadPanelWidth,
+  mergeLibraryResults,
+  savePanelWidth,
+  PANEL_WIDTH_DEFAULT,
+  PANEL_WIDTH_KEY,
+  PANEL_WIDTH_MAX,
+  PANEL_WIDTH_MIN,
+  type LibraryResult,
+} from "../lib/botLibrary";
 import type { Bot } from "../lib/types";
 import { botScreenState, buildBotEditDraft, type BotEditFields } from "./BotPanel";
 
@@ -157,5 +169,136 @@ describe("BotScreenCard state mapping (botScreenState)", () => {
     const quiet = botScreenState(live({ control_held: false, help: null }));
     expect(quiet.controlHeld).toBe(false);
     expect(quiet.helpReason).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Wave 3 — Library results store: merge + grouping math              */
+/* ------------------------------------------------------------------ */
+
+const item = (over: Partial<LibraryResult>): LibraryResult => ({
+  kind: "page",
+  id: "x",
+  title: "X",
+  timestamp: 0,
+  ...over,
+});
+
+describe("mergeLibraryResults", () => {
+  it("BL-01: merges the three endpoint shapes and sorts newest first", () => {
+    const merged = mergeLibraryResults(
+      [{ title: "Report", slug: "report", created_at: 100, bytes: 10 }],
+      [{ id: 7, title: "Notes", source: "/docs/notes.md", chunks: 3, added_at: 300 }],
+      [{ id: "m1", text: "Likes tea", created_at: 200 }],
+    );
+    expect(merged.map((r) => r.kind)).toEqual(["knowledge", "memory", "page"]);
+    expect(merged[0]).toMatchObject({ id: "7", title: "Notes", excerpt: "/docs/notes.md" });
+    expect(merged[1]).toMatchObject({ id: "m1", title: "Likes tea" });
+    expect(merged[2]).toMatchObject({ id: "report", title: "Report" });
+  });
+
+  it("BL-02: knowledge falls back to its source as the title; junk rows are dropped", () => {
+    const merged = mergeLibraryResults(
+      [{ title: "", slug: "", created_at: 5 }],
+      [
+        { id: 1, title: "", source: "/a.md", added_at: 5 },
+        { id: 2, title: "", source: "", added_at: 5 },
+      ],
+      [{ id: "", text: "orphan", created_at: 5 }],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ kind: "knowledge", title: "/a.md" });
+    expect(merged[0].excerpt).toBeUndefined();
+  });
+});
+
+describe("groupResults (local-calendar Today / This week / Older)", () => {
+  // Wednesday 2026-11-04, local noon.
+  const now = new Date(2026, 10, 4, 12, 0, 0).getTime();
+  const secs = (d: Date) => Math.floor(d.getTime() / 1000);
+  const at = (dayOffset: number, h = 9, m = 0) => {
+    const d = new Date(2026, 10, 4 + dayOffset, h, m, 0);
+    return secs(d);
+  };
+
+  it("BL-03: today / week / older split by local calendar day", () => {
+    const groups = groupResults(
+      [
+        item({ id: "older", timestamp: at(-30) }),
+        item({ id: "today", timestamp: at(0) }),
+        item({ id: "week", timestamp: at(-3) }),
+      ],
+      now,
+    );
+    expect(groups.map((g) => g.id)).toEqual(["today", "week", "older"]);
+    expect(groups[0].items.map((i) => i.id)).toEqual(["today"]);
+    expect(groups[1].items.map((i) => i.id)).toEqual(["week"]);
+    expect(groups[2].items.map((i) => i.id)).toEqual(["older"]);
+  });
+
+  it("BL-04: boundaries — start of today is Today, 6 days back is Week, 7 days back is Older", () => {
+    const startToday = secs(new Date(2026, 10, 4, 0, 0, 0));
+    const groups = groupResults(
+      [
+        item({ id: "t0", timestamp: startToday }),
+        item({ id: "just-before", timestamp: startToday - 1 }),
+        item({ id: "d-6", timestamp: at(-6, 0, 0) }),
+        item({ id: "d-7", timestamp: at(-7, 23, 59) }),
+        item({ id: "undated", timestamp: 0 }),
+        item({ id: "future", timestamp: at(1) }),
+      ],
+      now,
+    );
+    const byId = Object.fromEntries(groups.map((g) => [g.id, g.items.map((i) => i.id)]));
+    expect(byId.today).toEqual(["t0", "future"]);
+    expect(byId.week).toEqual(["just-before", "d-6"]);
+    expect(byId.older).toEqual(["d-7", "undated"]);
+  });
+
+  it("BL-05: empty input yields no groups", () => {
+    expect(groupResults([], now)).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Wave 3 — panel width clamp + persistence                           */
+/* ------------------------------------------------------------------ */
+
+describe("panel width helpers", () => {
+  it("BW-01: clamp keeps the width inside 260–520 with a sane default", () => {
+    expect(clampPanelWidth(100)).toBe(PANEL_WIDTH_MIN);
+    expect(clampPanelWidth(9999)).toBe(PANEL_WIDTH_MAX);
+    expect(clampPanelWidth(420)).toBe(420);
+    expect(clampPanelWidth(NaN)).toBe(PANEL_WIDTH_DEFAULT);
+  });
+
+  it("BW-02: save/load round-trips through storage, clamped", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    };
+    savePanelWidth(420, storage);
+    expect(store.get(PANEL_WIDTH_KEY)).toBe("420");
+    expect(loadPanelWidth(storage)).toBe(420);
+    savePanelWidth(9999, storage);
+    expect(loadPanelWidth(storage)).toBe(PANEL_WIDTH_MAX);
+  });
+
+  it("BW-03: missing / garbage / throwing storage falls back to the default", () => {
+    const empty = { getItem: () => null, setItem: () => {} };
+    expect(loadPanelWidth(empty)).toBe(PANEL_WIDTH_DEFAULT);
+    const garbage = { getItem: () => "wide!", setItem: () => {} };
+    expect(loadPanelWidth(garbage)).toBe(PANEL_WIDTH_DEFAULT);
+    const throwing = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+    };
+    expect(loadPanelWidth(throwing)).toBe(PANEL_WIDTH_DEFAULT);
+    expect(() => savePanelWidth(300, throwing)).not.toThrow();
   });
 });

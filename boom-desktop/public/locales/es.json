@@ -1610,6 +1610,25 @@
       "whenLabel": "Cuándo se ejecuta",
       "deleteConfirm": "¿Eliminar esta rutina?"
     },
+    "library": {
+      "resultsTitle": "Resultados",
+      "capabilities": "Capacidades",
+      "groupToday": "Hoy",
+      "groupWeek": "Esta semana",
+      "groupOlder": "Anteriores",
+      "kindPage": "Página",
+      "kindKnowledge": "Conocimiento",
+      "kindMemory": "Memoria",
+      "empty": "Las páginas, notas y recuerdos que cree este bot aparecerán aquí.",
+      "loading": "Cargando…",
+      "loadError": "Algunos resultados no se pudieron cargar.",
+      "delete": "Eliminar",
+      "confirmDelete": "Confirmar eliminación",
+      "refresh": "Actualizar resultados"
+    },
+    "panel": {
+      "resize": "Cambiar el ancho del panel"
+    },
     "tabDetails": "Detalles",
     "tabLibrary": "Biblioteca",
     "tabComputer": "Equipo",

@@ -1610,6 +1610,25 @@
       "whenLabel": "Ausführung",
       "deleteConfirm": "Diese Routine löschen?"
     },
+    "library": {
+      "resultsTitle": "Ergebnisse",
+      "capabilities": "Fähigkeiten",
+      "groupToday": "Heute",
+      "groupWeek": "Diese Woche",
+      "groupOlder": "Älter",
+      "kindPage": "Seite",
+      "kindKnowledge": "Wissen",
+      "kindMemory": "Erinnerung",
+      "empty": "Seiten, Notizen und Erinnerungen, die dieser Bot erstellt, erscheinen hier.",
+      "loading": "Lädt…",
+      "loadError": "Einige Ergebnisse konnten nicht geladen werden.",
+      "delete": "Löschen",
+      "confirmDelete": "Löschen bestätigen",
+      "refresh": "Ergebnisse aktualisieren"
+    },
+    "panel": {
+      "resize": "Panelbreite ändern"
+    },
     "tabDetails": "Details",
     "tabLibrary": "Bibliothek",
     "tabComputer": "Computer",
