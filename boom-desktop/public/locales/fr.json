@@ -571,6 +571,7 @@
     "thread": "Fil",
     "backToGroup": "Retour au groupe",
     "botsWorkingLine": "{working} bots au travail · {done} terminés",
+    "decisionWaiting": "{name} attend votre décision — ouvrez sa conversation pour examiner",
     "liveStatus": "État en direct",
     "nobodyWorking": "Aucun bot ne travaille en ce moment",
     "coordinationMessaged": "{from} a envoyé un message à {to}",

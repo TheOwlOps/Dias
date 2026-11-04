@@ -571,6 +571,7 @@
     "thread": "스레드",
     "backToGroup": "그룹으로 돌아가기",
     "botsWorkingLine": "봇 {working}개 작업 중 · {done}개 완료",
+    "decisionWaiting": "{name}님이 결정을 기다리고 있습니다 — 봇의 채팅을 열어 검토하세요",
     "liveStatus": "실시간 상태",
     "nobodyWorking": "현재 작업 중인 봇이 없습니다",
     "coordinationMessaged": "{from}님이 {to}님에게 메시지를 보냈습니다",

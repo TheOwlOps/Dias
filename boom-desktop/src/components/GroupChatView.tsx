@@ -33,7 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { formatFullTime, formatSmartTime } from "../lib/formatTime";
-import { ApprovalCard } from "./ApprovalCard";
+import { GroupDecisionPointer } from "./GroupDecisionPointer";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { getBrowserStatus, cancelTurn, getTurnStatus, isAgentBusyError } from "../lib/api";
 import { TurnRevalidator, reconcileGroupMessages } from "../lib/turnRevalidation";
@@ -105,6 +105,9 @@ type Props = {
   onDeleted(id: string): void;
   /** Refresh the sidebar group list (member changes, renames…). */
   onChanged?(): void;
+  /** Open a member bot's DM — where its approval/consent decisions
+   *  live (Wave 2, item 5: groups render no decision cards). */
+  onOpenBot?(botId: string): void;
 };
 
 const MAX_INPUT_PX = 200;
@@ -115,7 +118,7 @@ function uid(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }: Props) {
+export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, onOpenBot }: Props) {
   const { t } = useLanguage();
   const [group, setGroup] = useState<BotGroup | null>(null);
   const [bots, setBots] = useState<BotRef[]>([]);
@@ -1790,9 +1793,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           transcript now has exactly one indicator family: each
           working bot's own status whisper row. */}
 
-      {/* Broker/consent decision cards: a bot parked in this group is
-          decidable here (renders nothing when no pendings/grants). */}
-      <ApprovalCard botNames={botNames} />
+      {/* Wave 2, item 5: NO approval/secret/draft cards inside the
+          group (GrokBot's group rule). A member bot parked on a
+          broker/consent decision or a needs-human ticket gets ONE
+          compact pointer line naming the bot; the decision itself
+          lives in that bot's DM, whose ApprovalCard polls the same
+          endpoints globally and decides by id — see
+          GroupDecisionPointer for the reachability trace. */}
+      <GroupDecisionPointer members={members} onOpenBot={onOpenBot} />
 
       {/* Composer: reply quote bar + send-as selector + pill input + @mention popup. */}
 

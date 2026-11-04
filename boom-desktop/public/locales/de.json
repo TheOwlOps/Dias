@@ -571,6 +571,7 @@
     "thread": "Thread",
     "backToGroup": "Zurück zur Gruppe",
     "botsWorkingLine": "{working} Bots arbeiten · {done} fertig",
+    "decisionWaiting": "{name} wartet auf Ihre Entscheidung — öffnen Sie den Chat des Bots, um zu prüfen",
     "liveStatus": "Live-Status",
     "nobodyWorking": "Gerade arbeitet kein Bot",
     "coordinationMessaged": "{from} hat {to} eine Nachricht gesendet",

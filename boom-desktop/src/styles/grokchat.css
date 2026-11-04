@@ -1278,3 +1278,34 @@
   transition: background-color var(--motion-feedback, 100ms) cubic-bezier(0.23, 1, 0.32, 1);
 }
 .group-relay-pill:hover { background: var(--surface-3, #242424); }
+
+/* Decision pointer (Wave 2, item 5): the group surface's only trace
+ * of a pending approval — one compact line per waiting member bot,
+ * in the approval stack's old slot above the composer, centered on
+ * the document column like the cards it replaces. It is a pointer,
+ * not a card: no surface, no border, no actions — clicking it opens
+ * the bot's DM, where the real ApprovalCard renders. */
+.group-decision-stack {
+  padding: 8px 20px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.group-decision-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 720px;
+  background: transparent;
+  border: none;
+  padding: 4px 8px;
+  color: var(--warning);
+  font: inherit;
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+button.group-decision-line:hover { text-decoration: underline; }
+div.group-decision-line { cursor: default; }

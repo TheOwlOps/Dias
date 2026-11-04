@@ -491,6 +491,14 @@ function AppContent() {
   const handleGroupChanged = useCallback(() => {
     void loadGroups();
   }, [loadGroups]);
+  // Wave 2, item 5: the group view's decision pointer navigates to the
+  // parked bot's DM, where the full ApprovalCard renders its pending.
+  const handleOpenBotDm = useCallback((id: string) => {
+    void botApiRef.current?.switchBot(id);
+    setBotPanelOpen(true);
+    setActiveGroupId(null);
+    setMobileNavOpen(false);
+  }, []);
 
   const sidebarProps = {
     collapsed: sidebarCollapsed,
@@ -560,6 +568,7 @@ function AppContent() {
               onClose={() => setActiveGroupId(null)}
               onDeleted={handleGroupDeleted}
               onChanged={handleGroupChanged}
+              onOpenBot={handleOpenBotDm}
             />
           ) : (
             <ChatView

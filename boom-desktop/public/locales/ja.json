@@ -571,6 +571,7 @@
     "thread": "スレッド",
     "backToGroup": "グループに戻る",
     "botsWorkingLine": "{working} 件のボットが作業中 · {done} 件完了",
+    "decisionWaiting": "{name} があなたの判断を待っています — ボットのチャットを開いて確認してください",
     "liveStatus": "ライブステータス",
     "nobodyWorking": "現在作業中のボットはいません",
     "coordinationMessaged": "{from} が {to} にメッセージを送りました",

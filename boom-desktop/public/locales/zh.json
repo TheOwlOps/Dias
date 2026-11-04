@@ -571,6 +571,7 @@
     "thread": "话题",
     "backToGroup": "返回群组",
     "botsWorkingLine": "{working} 个机器人工作中 · {done} 个已完成",
+    "decisionWaiting": "{name} 正在等待您的决定 — 打开该机器人的聊天进行审核",
     "liveStatus": "实时状态",
     "nobodyWorking": "目前没有机器人正在工作",
     "coordinationMessaged": "{from} 给 {to} 发了消息",

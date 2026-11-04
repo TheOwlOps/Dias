@@ -571,6 +571,7 @@
     "thread": "Luồng",
     "backToGroup": "Quay lại nhóm",
     "botsWorkingLine": "{working} bot đang làm · {done} xong",
+    "decisionWaiting": "{name} đang chờ quyết định của bạn — mở cuộc trò chuyện của bot để xem xét",
     "liveStatus": "Trạng thái trực tiếp",
     "nobodyWorking": "Hiện không có bot nào đang làm việc",
     "coordinationMessaged": "{from} đã nhắn cho {to}",
