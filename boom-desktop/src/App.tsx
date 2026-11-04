@@ -31,6 +31,8 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import CommandPalette from "./components/CommandPalette";
 import type { Bot, Session } from "./lib/types";
 import {
+  API_BASE,
+  apiAuthHeaders,
   listBots,
   listSessions,
   previewMcpImport,
@@ -241,6 +243,17 @@ function AppContent() {
   /** Right-side bot info panel — open by default when a bot is selected. */
   const [botPanelOpen, setBotPanelOpen] = useState(true);
   /**
+   * Wave 3 routines auto-open: when a chat-created routine draft
+   * exists for the active bot while the BotPanel is CLOSED, open the
+   * panel and signal BotRoutines (via BotPanel) to open that draft's
+   * prefilled form — once per draft id per session. Polls
+   * GET /api/bots/{id}/routine-drafts every 5s, only while the panel
+   * is closed (when it is open, BotRoutines' own draft card + 15s
+   * poll cover it; no forced form-open).
+   */
+  const [routineDraftSignal, setRoutineDraftSignal] = useState<string | null>(null);
+  const autoOpenedDraftsRef = useRef<Set<string>>(new Set());
+  /**
    * The bot currently mid-turn in 1:1 chat (reported by ChatView via
    * onTurnActive). Drives the sidebar row's working presence + avatar
    * motion — the Bot payload itself carries no working flag.
@@ -259,6 +272,42 @@ function AppContent() {
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupPreviews, setGroupPreviews] = useState<Record<string, GroupPreview>>({});
   const [creatingGroup, setCreatingGroup] = useState(false);
+  useEffect(() => {
+    if (!activeBotId || botPanelOpen || activeGroupId) return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const r = await fetch(
+          `${API_BASE}/api/bots/${activeBotId}/routine-drafts`,
+          { headers: { ...(await apiAuthHeaders()) } },
+        );
+        if (!r.ok || cancelled) return;
+        const d = (await r.json().catch(() => ({}))) as {
+          drafts?: Array<{ id?: unknown }>;
+        };
+        const drafts = Array.isArray(d.drafts) ? d.drafts : [];
+        for (const draft of drafts) {
+          const id = typeof draft.id === "string" ? draft.id : null;
+          if (id && !autoOpenedDraftsRef.current.has(id)) {
+            autoOpenedDraftsRef.current.add(id);
+            if (!cancelled) {
+              setRoutineDraftSignal(id);
+              setBotPanelOpen(true);
+            }
+            break;
+          }
+        }
+      } catch {
+        /* drafts route unavailable (older core) — nothing to auto-open */
+      }
+    };
+    void check();
+    const timer = setInterval(() => void check(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeBotId, botPanelOpen, activeGroupId]);
   const botApiRef = useRef<BotApi | null>(null);
   const handleBotApi = useCallback((api: BotApi) => {
     botApiRef.current = api;
@@ -615,6 +664,7 @@ function AppContent() {
         return (
           <BotPanel
             bot={activeBot}
+            routineDraftSignal={routineDraftSignal}
             onClose={() => setBotPanelOpen(false)}
             onBotUpdated={(updated) => {
               setBots((prev) =>
