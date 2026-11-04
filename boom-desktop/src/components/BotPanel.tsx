@@ -9,14 +9,14 @@
  * editing lives in Details; a bot's avatar look is NOT editable
  * here — it is the bot's stored identity.
  */
-import { useCallback, useEffect, useState } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, type BrowserBotStatus } from "../lib/api";
 import { AllowedSendersEditor } from "./AllowedSendersEditor";
 import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
-import { formatSmartTime } from "../lib/formatTime";
+import { formatSmartTime, formatFullTime } from "../lib/formatTime";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
@@ -26,6 +26,8 @@ import "./BotPanel.css";
 export interface BotPanelProps {
   bot: Bot;
   onClose(): void;
+  /** Wave 3: routine-draft auto-open signal from App (draft id). */
+  routineDraftSignal?: string | null;
   /** Called after the bot is updated — parent refreshes the roster. */
   onBotUpdated(bot: Bot): void;
 }
@@ -118,6 +120,105 @@ export interface CronJobView {
   last_run_at?: number | null;
   next_run_at?: number | null;
   disabled_reason?: string | null;
+  /** Wave 3: user pause flag (absent = false). Distinct from the
+   *  core's auto-disable (`enabled: false` + `disabled_reason`). */
+  paused?: boolean;
+  /** Wave 3: consecutive failed runs, for the health state. */
+  consecutive_failures?: number;
+  /** Wave 3: recent run outcomes, newest LAST. */
+  history?: RoutineHistoryEntry[];
+  /** Wave 3: where run replies are delivered (null/absent = none). */
+  deliver_to?: string | null;
+}
+
+/** One run outcome from a job view's `history` (Wave 3 contract). */
+export interface RoutineHistoryEntry {
+  /** Epoch seconds (core convention) or ms — see routineEpochMs. */
+  at: number;
+  status: "ok" | "error" | "busy" | "skipped";
+  duration_ms?: number;
+  reply_excerpt?: string;
+  error?: string;
+  delivery?: string;
+  /** "schedule" | "channel_message:<channel>" | "webhook" | "test". */
+  trigger_source?: string;
+  ticket_id?: string;
+}
+
+/** One chat-created routine draft (Wave 3 contract):
+ *  GET /api/bots/{id}/routine-drafts. `schedule`/`trigger` ride in
+ *  the same JSON shapes as the create body. */
+export interface RoutineDraft {
+  id: string;
+  bot_id: string;
+  name?: string | null;
+  prompt: string;
+  schedule?: {
+    kind?: string;
+    time?: string;
+    minutes?: number;
+    weekdays?: number[];
+    DailyAt?: { time?: string };
+    WeeklyAt?: { weekdays?: number[]; time?: string };
+    EveryMinutes?: { minutes?: number };
+  } | null;
+  trigger?: RoutineTrigger | { kind: string } | null;
+  deliver_to?: string | null;
+  created_at?: number;
+}
+
+/** Display state of one routine (Wave 3), in priority order:
+ *  auto-disabled beats user-paused beats needs-you beats failing. */
+export type RoutineDisplayState =
+  | "disabled"
+  | "paused"
+  | "needs-you"
+  | "failing"
+  | "active";
+
+/**
+ * Derive a job's display state. `needsYouTicketIds` is the id set of
+ * the owner's needs_human tickets (GET /api/tickets?state=needs_human):
+ * a job needs you when any of its LAST 3 outcomes carries a ticket_id
+ * in that set. Exported for tests.
+ */
+export function routineDisplayState(
+  job: CronJobView,
+  needsYouTicketIds: ReadonlySet<string>,
+): RoutineDisplayState {
+  if (!job.enabled) return "disabled";
+  if (job.paused) return "paused";
+  const recent = (job.history ?? []).slice(-3);
+  if (recent.some((h) => h.ticket_id != null && needsYouTicketIds.has(h.ticket_id))) {
+    return "needs-you";
+  }
+  if ((job.consecutive_failures ?? 0) >= 2) return "failing";
+  return "active";
+}
+
+/** Core timestamps are epoch seconds; tolerate ms defensively. */
+export function routineEpochMs(v: number): number {
+  return v > 1e11 ? v : v * 1000;
+}
+
+/** Source badge text for one history entry, or null when the entry
+ *  carries no source. Exported for tests. */
+export function routineHistorySourceLabel(
+  entry: RoutineHistoryEntry,
+  t: TranslateFn,
+): string | null {
+  const src = entry.trigger_source;
+  if (!src) return null;
+  if (src === "schedule") return t("botPanel.routine.sourceSchedule");
+  if (src === "webhook") return t("botPanel.routine.sourceWebhook");
+  if (src === "test") return t("botPanel.routine.sourceTest");
+  if (src.startsWith("channel_message:")) {
+    return t("botPanel.routine.sourceChannel", {
+      channel: src.slice("channel_message:".length),
+    });
+  }
+  if (src === "channel_message") return t("botPanel.routine.triggerChannel");
+  return src;
 }
 
 /** Schedule shapes accepted by POST /api/bots/{id}/crons. */
@@ -210,6 +311,102 @@ export function buildRoutineCreateBody(input: RoutineCreateInput): {
     body.schedule = { kind: "every_minutes", minutes: input.minutes };
   }
   return body;
+}
+
+/** Form state a routine draft prefills (Wave 3). `unmapped` is true
+ *  when some draft field could NOT be carried onto the create form
+ *  (unknown schedule/trigger shape, a deliver_to the form has no
+ *  field for, a webhook token that saving would re-mint) — the form
+ *  banner says so instead of silently dropping it. */
+export interface RoutineDraftFormState {
+  name: string;
+  prompt: string;
+  triggerKind: RoutineTriggerKind;
+  preset: RoutinePreset;
+  time: string;
+  weekdays: number[];
+  minutes: number;
+  channel: string;
+  chatId: string;
+  sender: string;
+  keyword: string;
+  allowBotMessages: boolean;
+  acceptMode: AcceptMode;
+  unmapped: boolean;
+}
+
+/**
+ * Invert `buildRoutineCreateBody` for a chat draft: map the draft's
+ * schedule/trigger JSON back onto the form's preset model. Anything
+ * unrecognized leaves that part at the form defaults and flags
+ * `unmapped`. Exported for tests.
+ */
+export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
+  const out: RoutineDraftFormState = {
+    name: draft.name ?? "",
+    prompt: draft.prompt ?? "",
+    triggerKind: "schedule",
+    preset: "daily",
+    time: "09:00",
+    weekdays: [1],
+    minutes: 30,
+    channel: "",
+    chatId: "",
+    sender: "",
+    keyword: "",
+    allowBotMessages: false,
+    acceptMode: "auto",
+    unmapped: false,
+  };
+  const sch = draft.schedule;
+  if (sch) {
+    const minutes = sch.kind === "every_minutes" ? sch.minutes : sch.EveryMinutes?.minutes;
+    const dailyTime = sch.kind === "daily_at" ? sch.time : sch.DailyAt?.time;
+    const weeklyDays = sch.kind === "weekly_at" ? sch.weekdays : sch.WeeklyAt?.weekdays;
+    const weeklyTime = sch.kind === "weekly_at" ? sch.time : sch.WeeklyAt?.time;
+    if (minutes != null) {
+      out.preset = "every";
+      out.minutes = minutes;
+    } else if (weeklyDays && weeklyDays.length > 0 && weeklyTime) {
+      out.time = weeklyTime;
+      if (weeklyDays.length === 5 && [1, 2, 3, 4, 5].every((d) => weeklyDays.includes(d))) {
+        out.preset = "weekdays";
+      } else {
+        out.preset = "weekly";
+        out.weekdays = [...weeklyDays];
+      }
+    } else if (dailyTime) {
+      out.preset = "daily";
+      out.time = dailyTime;
+    } else {
+      out.unmapped = true;
+    }
+  }
+  const trigger = draft.trigger as
+    | (RoutineTrigger & { accept_mode?: string })
+    | { kind: string }
+    | null
+    | undefined;
+  if (trigger) {
+    if (trigger.kind === "channel_message") {
+      const cm = trigger as Extract<RoutineTrigger, { kind: "channel_message" }>;
+      out.triggerKind = "channel";
+      out.channel = cm.channel ?? "";
+      out.chatId = cm.chat_id ?? "";
+      out.sender = cm.sender ?? "";
+      out.keyword = cm.keyword ?? "";
+      out.allowBotMessages = cm.allow_bot_messages === true;
+    } else if (trigger.kind === "webhook") {
+      out.triggerKind = "webhook";
+      // Saving mints a fresh token/secret — the draft's token (when
+      // it carries one) does not survive, so say so in the banner.
+      if ((trigger as { token?: string }).token) out.unmapped = true;
+    } else {
+      out.unmapped = true;
+    }
+  }
+  if (draft.deliver_to != null && draft.deliver_to !== "") out.unmapped = true;
+  return out;
 }
 
 /** One-line trigger summary for a job row, e.g.
@@ -551,9 +748,25 @@ export function AcceptModeControl({
   );
 }
 
-export function BotRoutines({ botId, channels }: { botId: string; channels: string[] }) {
+export function BotRoutines({
+  botId,
+  channels,
+  routineDraftSignal,
+}: {
+  botId: string;
+  channels: string[];
+  /** Wave 3 (App auto-open): id of a chat draft App saw while the
+   *  panel was closed; BotRoutines opens its prefilled form once. */
+  routineDraftSignal?: string | null;
+}) {
   const { t } = useLanguage();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
+  const [drafts, setDrafts] = useState<RoutineDraft[]>([]);
+  /** Ids of the owner's needs_human tickets — the cross-reference
+   *  set for the needs-you state and the history marker. Fetched
+   *  directly (not via api's TicketSummary, which drops job fields
+   *  this surface does not need — only ticket ids are used). */
+  const [needsYouIds, setNeedsYouIds] = useState<ReadonlySet<string>>(new Set());
   const [formOpen, setFormOpen] = useState(false);
   const [created, setCreated] = useState(false);
   const [name, setName] = useState("");
@@ -575,27 +788,163 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
   const [webhookCreated, setWebhookCreated] = useState<{ url: string; secret: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  /* ---- Wave 3: drill-in state ---- */
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
+  const [editDeliver, setEditDeliver] = useState("");
+  const [drillBusy, setDrillBusy] = useState(false);
+  const [drillError, setDrillError] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  /* ---- Wave 3: chat drafts ---- */
+  const [loadedDraft, setLoadedDraft] = useState<RoutineDraft | null>(null);
+  const [draftUnmapped, setDraftUnmapped] = useState(false);
+  const openedSignalRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const id of timersRef.current) clearTimeout(id);
+    };
+  }, []);
+
+  const later = useCallback((ms: number, fn: () => void) => {
+    const id = setTimeout(() => {
+      if (mountedRef.current) fn();
+    }, ms);
+    timersRef.current.push(id);
+  }, []);
 
   const load = useCallback(async () => {
+    // Jobs, drafts and the needs-human ticket set load independently:
+    // a missing drafts/tickets route (older core) must never blank
+    // the routine list.
     try {
       const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
         headers: { ...(await apiAuthHeaders()) },
       });
       const d = await r.json();
-      setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
+      if (mountedRef.current) {
+        setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
+      }
     } catch {
-      setJobs([]);
+      if (mountedRef.current) setJobs([]);
+    }
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/routine-drafts`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (mountedRef.current) {
+        setDrafts(
+          Array.isArray((d as { drafts?: unknown }).drafts)
+            ? ((d as { drafts: RoutineDraft[] }).drafts)
+            : [],
+        );
+      }
+    } catch {
+      // Drafts are additive; keep the last known set.
+    }
+    try {
+      const r = await fetch(`${API_BASE}/api/tickets?state=needs_human&limit=50`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (mountedRef.current) {
+        const list = Array.isArray((d as { tickets?: unknown }).tickets)
+          ? ((d as { tickets: Array<{ id?: unknown }> }).tickets)
+          : [];
+        setNeedsYouIds(
+          new Set(list.map((tk) => String(tk.id ?? "")).filter((id) => id !== "")),
+        );
+      }
+    } catch {
+      // Tickets are a cross-reference only; absence = no needs-you.
     }
   }, [botId]);
 
   useEffect(() => {
     void load();
+    // Wave 3: drafts arrive from chat while the panel sits open —
+    // poll on the panel's established 15s cadence (BotScreenCard).
+    const timer = setInterval(() => void load(), 15_000);
+    return () => clearInterval(timer);
   }, [load]);
 
-  // Switching bots must not leak the previous bot's one-time secret.
+  // Switching bots must not leak the previous bot's one-time secret,
+  // drill-in, or loaded draft.
   useEffect(() => {
     setWebhookCreated(null);
+    setSelectedJobId(null);
+    setLoadedDraft(null);
+    setDraftUnmapped(false);
+    setFormOpen(false);
   }, [botId]);
+
+  /* ---------------- Chat drafts ---------------- */
+
+  const openDraftReview = useCallback(
+    (draft: RoutineDraft) => {
+      const form = routineDraftToForm(draft);
+      setName(form.name);
+      setPrompt(form.prompt);
+      setTriggerKind(form.triggerKind);
+      setPreset(form.preset);
+      setTime(form.time);
+      setWeekdaySel(form.weekdays);
+      setMinutes(String(form.minutes));
+      setChannel(form.channel);
+      setChatId(form.chatId);
+      setSender(form.sender);
+      setKeyword(form.keyword);
+      setAllowBotMessages(form.allowBotMessages);
+      setAcceptMode(form.acceptMode);
+      setLoadedDraft(draft);
+      setDraftUnmapped(form.unmapped);
+      setSelectedJobId(null);
+      setFormError(null);
+      setCreated(false);
+      setFormOpen(true);
+    },
+    [],
+  );
+
+  // App auto-open signal: open the signalled draft's form exactly
+  // once per draft id (App only sends it when the panel was closed).
+  useEffect(() => {
+    if (!routineDraftSignal) return;
+    if (openedSignalRef.current === routineDraftSignal) return;
+    const draft = drafts.find((d) => d.id === routineDraftSignal);
+    if (draft) {
+      openedSignalRef.current = routineDraftSignal;
+      openDraftReview(draft);
+    }
+  }, [routineDraftSignal, drafts, openDraftReview]);
+
+  const discardDraft = async (draft: RoutineDraft) => {
+    try {
+      await fetch(
+        `${API_BASE}/api/bots/${botId}/routine-drafts/${encodeURIComponent(draft.id)}`,
+        { method: "DELETE", headers: { ...(await apiAuthHeaders()) } },
+      );
+    } catch {
+      // The refresh below shows whether it actually went away.
+    }
+    if (loadedDraft?.id === draft.id) {
+      setLoadedDraft(null);
+      setDraftUnmapped(false);
+      setFormOpen(false);
+    }
+    await load();
+  };
+
+  /* ---------------- Create form (existing contract) ---------------- */
 
   const minutesNum = Number.parseInt(minutes, 10);
   // Channel defaults to the bot's first bound channel when the user
@@ -664,6 +1013,20 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
         const url = routineWebhookUrl(createdJob);
         if (url) setWebhookCreated({ url, secret: createdJob.webhook_secret });
       }
+      // Wave 3: saving a reviewed draft consumes it (create + DELETE).
+      if (loadedDraft) {
+        try {
+          await fetch(
+            `${API_BASE}/api/bots/${botId}/routine-drafts/${encodeURIComponent(loadedDraft.id)}`,
+            { method: "DELETE", headers: { ...(await apiAuthHeaders()) } },
+          );
+        } catch {
+          // The draft card reappears on the next poll if this failed;
+          // the routine itself is already created.
+        }
+        setLoadedDraft(null);
+        setDraftUnmapped(false);
+      }
       setName("");
       setPrompt("");
       setChatId("");
@@ -683,78 +1046,492 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
     }
   };
 
+  /* ---------------- Drill-in (Wave 3) ---------------- */
+
+  const selectedJob =
+    selectedJobId != null ? (jobs ?? []).find((j) => j.id === selectedJobId) ?? null : null;
+
+  const openDrill = (job: CronJobView) => {
+    setSelectedJobId(job.id);
+    setEditName(job.name ?? "");
+    setEditPrompt(job.prompt);
+    setEditDeliver(job.deliver_to ?? "");
+    setDrillError(null);
+    setTestError(null);
+    setConfirmDelete(false);
+    setSavedFlash(false);
+  };
+
+  const patchJob = async (jobId: string, body: Record<string, unknown>) => {
+    const r = await fetch(
+      `${API_BASE}/api/bots/${botId}/crons/${encodeURIComponent(jobId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+        body: JSON.stringify(body),
+      },
+    );
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(
+        String((d as { error?: string }).error ?? t("botPanel.routine.actionFailed")),
+      );
+    }
+    return d;
+  };
+
+  const togglePause = async (job: CronJobView) => {
+    setDrillBusy(true);
+    setDrillError(null);
+    try {
+      await patchJob(job.id, { paused: !(job.paused === true) });
+      await load();
+    } catch (e) {
+      setDrillError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+    } finally {
+      setDrillBusy(false);
+    }
+  };
+
+  const saveDrill = async (job: CronJobView) => {
+    setDrillBusy(true);
+    setDrillError(null);
+    try {
+      await patchJob(job.id, {
+        name: editName.trim() ? editName.trim() : null,
+        prompt: editPrompt,
+        deliver_to: editDeliver.trim() ? editDeliver.trim() : null,
+      });
+      await load();
+      setSavedFlash(true);
+      later(2000, () => setSavedFlash(false));
+    } catch (e) {
+      setDrillError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+    } finally {
+      setDrillBusy(false);
+    }
+  };
+
+  const deleteDrill = async (job: CronJobView) => {
+    setDrillBusy(true);
+    setDrillError(null);
+    try {
+      const r = await fetch(
+        `${API_BASE}/api/bots/${botId}/crons/${encodeURIComponent(job.id)}`,
+        { method: "DELETE", headers: { ...(await apiAuthHeaders()) } },
+      );
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(
+          String((d as { error?: string }).error ?? t("botPanel.routine.actionFailed")),
+        );
+      }
+      setSelectedJobId(null);
+      setConfirmDelete(false);
+      await load();
+    } catch (e) {
+      setDrillError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+    } finally {
+      setDrillBusy(false);
+    }
+  };
+
+  const testDrill = async (job: CronJobView) => {
+    setTesting(true);
+    setTestError(null);
+    try {
+      const r = await fetch(
+        `${API_BASE}/api/bots/${botId}/crons/${encodeURIComponent(job.id)}/test`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+          body: "{}",
+        },
+      );
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 409) {
+        setTestError(
+          String(
+            (d as { disabled_reason?: string }).disabled_reason ??
+              (d as { error?: string }).error ??
+              t("botPanel.routine.actionFailed"),
+          ),
+        );
+        setTesting(false);
+        return;
+      }
+      if (!r.ok) {
+        throw new Error(
+          String((d as { error?: string }).error ?? t("botPanel.routine.actionFailed")),
+        );
+      }
+      // The run lands in history asynchronously — refetch shortly
+      // after, then once more when it should have settled.
+      later(1500, () => void load());
+      later(6000, () => {
+        setTesting(false);
+        void load();
+      });
+    } catch (e) {
+      setTestError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+      setTesting(false);
+    }
+  };
+
+  const changeAcceptMode = async (job: CronJobView, mode: AcceptMode) => {
+    try {
+      await fetch(
+        `${API_BASE}/api/bots/${botId}/crons/${job.id}/accept-mode`,
+        {
+          method: "PUT",
+          // Token-mandatory route (IDEA 2 review F1).
+          headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+          body: JSON.stringify({ accept_mode: mode }),
+        },
+      );
+    } catch {
+      // The reload below shows the stored value.
+    }
+    await load();
+  };
+
   if (jobs === null) return null;
+
+  /* ---------------- Drill-in render ---------------- */
+  if (selectedJob) {
+    const job = selectedJob;
+    const state = routineDisplayState(job, needsYouIds);
+    const triggerSummary = routineTriggerSummary(job, t);
+    const webhookUrl = routineWebhookUrl(job);
+    const rateText = routineRateLimitText(job, t);
+    const whenText = triggerSummary ?? scheduleText(job, t);
+    const dirty =
+      editName !== (job.name ?? "") ||
+      editPrompt !== job.prompt ||
+      editDeliver !== (job.deliver_to ?? "");
+    const statusLine =
+      state === "disabled"
+        ? `${t("botPanel.routine.statusDisabled")}${job.disabled_reason ? `: ${job.disabled_reason}` : ""}`
+        : state === "paused"
+          ? t("bot.routines.paused")
+          : state === "needs-you"
+            ? t("sidebar.waitingForYou")
+            : state === "failing"
+              ? `${t("botPanel.routine.statusFailing")} · ${t("botPanel.routine.failuresLabel", { count: job.consecutive_failures ?? 0 })}`
+              : t("botPanel.routine.statusActive");
+    const history = [...(job.history ?? [])].reverse().slice(0, 20);
+    return (
+      <div className="botpanel-section">
+        <button
+          type="button"
+          className="botpanel-ghost-btn botpanel-drill-back"
+          onClick={() => setSelectedJobId(null)}
+        >
+          <ArrowLeft size={14} aria-hidden="true" />
+          {t("botPanel.routine.back")}
+        </button>
+        <div className="botpanel-drill-head">
+          <span
+            className={`botpanel-routine-dot${state === "active" ? " is-on" : state !== "paused" ? " is-attention" : ""}`}
+            aria-hidden="true"
+          />
+          <input
+            className="botpanel-routine-input botpanel-drill-name"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+            placeholder={job.prompt}
+            disabled={drillBusy}
+            aria-label={t("botPanel.routine.nameLabel")}
+          />
+        </div>
+        <p className="botpanel-drill-status">{statusLine}</p>
+        {state === "disabled" && (
+          <p className="botpanel-note">{t("botPanel.routine.pauseDisabledNote")}</p>
+        )}
+
+        <label className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.instructionLabel")}</span>
+          <textarea
+            className="botpanel-routine-textarea"
+            value={editPrompt}
+            onChange={(e) => setEditPrompt(e.target.value)}
+            rows={4}
+            disabled={drillBusy}
+          />
+        </label>
+
+        <div className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.whenLabel")}</span>
+          {whenText && <p className="botpanel-routine-meta">{whenText}</p>}
+          {!job.trigger && job.next_run_at != null && job.next_run_at > 0 && state === "active" && (
+            <p className="botpanel-routine-meta">
+              {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}
+            </p>
+          )}
+          {webhookUrl && (
+            <>
+              <p className="botpanel-drill-url">
+                <span className="botpanel-drill-url-text">{webhookUrl}</span>
+                <CopyButton text={webhookUrl} label={t("botPanel.routine.webhookUrlLabel")} />
+              </p>
+              <p className="botpanel-note">{t("botPanel.routine.webhookSecretOnce")}</p>
+            </>
+          )}
+          {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
+        </div>
+
+        {job.trigger && (
+          <div className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.admission.modeLabel")}</span>
+            <AcceptModeControl
+              value={(job.accept_mode as AcceptMode | null) ?? "auto"}
+              onChange={(mode) => void changeAcceptMode(job, mode)}
+            />
+          </div>
+        )}
+
+        <label className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.deliverToLabel")}</span>
+          <input
+            className="botpanel-routine-input"
+            value={editDeliver}
+            onChange={(e) => setEditDeliver(e.target.value)}
+            placeholder={t("botPanel.routine.deliverToPlaceholder")}
+            disabled={drillBusy}
+          />
+        </label>
+
+        {drillError && (
+          <p className="botpanel-form-error" role="alert">{drillError}</p>
+        )}
+        {testError && (
+          <p className="botpanel-form-error" role="alert">{testError}</p>
+        )}
+
+        <div className="botpanel-drill-actions">
+          <button
+            type="button"
+            className="botpanel-ghost-btn"
+            disabled={drillBusy || state === "disabled"}
+            onClick={() => void togglePause(job)}
+          >
+            {job.paused ? t("botPanel.routine.resume") : t("botPanel.routine.pause")}
+          </button>
+          <button
+            type="button"
+            className="botpanel-ghost-btn"
+            disabled={drillBusy || testing || state === "disabled"}
+            onClick={() => void testDrill(job)}
+          >
+            {testing ? t("botPanel.routine.testRunning") : t("botPanel.routine.test")}
+          </button>
+          <button
+            type="button"
+            className="botpanel-pill-btn botpanel-drill-save"
+            disabled={drillBusy || !dirty}
+            onClick={() => void saveDrill(job)}
+          >
+            {savedFlash ? (
+              <>
+                <Check size={13} aria-hidden="true" />
+                {t("botPanel.routine.saved")}
+              </>
+            ) : (
+              t("common.save")
+            )}
+          </button>
+        </div>
+
+        {confirmDelete ? (
+          <div className="botpanel-drill-delete-confirm">
+            <p className="botpanel-routine-meta">{t("botPanel.routine.deleteConfirm")}</p>
+            <div className="botpanel-drill-actions">
+              <button
+                type="button"
+                className="botpanel-ghost-btn botpanel-drill-delete-btn"
+                disabled={drillBusy}
+                onClick={() => void deleteDrill(job)}
+              >
+                {t("common.confirm")}
+              </button>
+              <button
+                type="button"
+                className="botpanel-ghost-btn"
+                disabled={drillBusy}
+                onClick={() => setConfirmDelete(false)}
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="botpanel-ghost-btn botpanel-drill-delete-btn"
+            disabled={drillBusy}
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            {t("common.delete")}
+          </button>
+        )}
+
+        <div className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.historyTitle")}</span>
+          {history.length === 0 ? (
+            <p className="botpanel-note">{t("botPanel.routine.historyEmpty")}</p>
+          ) : (
+            <div className="botpanel-history">
+              {history.map((entry, i) => {
+                const sourceLabel = routineHistorySourceLabel(entry, t);
+                const needsYou =
+                  entry.ticket_id != null && needsYouIds.has(entry.ticket_id);
+                const whenMs = routineEpochMs(entry.at);
+                return (
+                  <div key={`${entry.at}-${i}`} className="botpanel-history-row">
+                    <div className="botpanel-history-head">
+                      <span className={`botpanel-history-status is-${entry.status}`}>
+                        {t(`botPanel.routine.history${entry.status.charAt(0).toUpperCase()}${entry.status.slice(1)}`)}
+                      </span>
+                      <span className="botpanel-history-time" title={formatFullTime(whenMs)}>
+                        {formatSmartTime(whenMs) || formatFullTime(whenMs)}
+                      </span>
+                      {sourceLabel && (
+                        <span className="botpanel-history-source">{sourceLabel}</span>
+                      )}
+                      {needsYou && (
+                        <span className="botpanel-history-needsyou">
+                          {t("sidebar.waitingForYou")}
+                        </span>
+                      )}
+                    </div>
+                    {entry.error ? (
+                      <p className="botpanel-history-text is-error">{entry.error}</p>
+                    ) : entry.reply_excerpt ? (
+                      <p className="botpanel-history-text">{entry.reply_excerpt}</p>
+                    ) : null}
+                    {entry.delivery && (
+                      <p className="botpanel-history-delivery">
+                        {t("botPanel.routine.historyDelivery", { where: entry.delivery })}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------------- List render ---------------- */
   return (
     <div className="botpanel-section">
       <h3 className="botpanel-section-title">
         <Clock size={14} aria-hidden="true" />
         {t("bot.routines.title")}
       </h3>
+
+      {drafts.map((draft) => (
+        <div key={draft.id} className="botpanel-draft-card">
+          <p className="botpanel-draft-title">{t("botPanel.routine.draftFromChat")}</p>
+          <p className="botpanel-draft-name">
+            {draft.name?.trim() ? draft.name : draft.prompt}
+          </p>
+          {draft.name?.trim() && draft.prompt !== draft.name && (
+            <p className="botpanel-draft-prompt">{draft.prompt}</p>
+          )}
+          {draft.created_at != null && (
+            <p className="botpanel-draft-time">
+              {formatSmartTime(routineEpochMs(draft.created_at))}
+            </p>
+          )}
+          <div className="botpanel-draft-actions">
+            <button
+              type="button"
+              className="botpanel-pill-btn botpanel-draft-review"
+              onClick={() => openDraftReview(draft)}
+            >
+              {t("botPanel.routine.draftReview")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-ghost-btn"
+              onClick={() => void discardDraft(draft)}
+            >
+              {t("botPanel.routine.draftDiscard")}
+            </button>
+          </div>
+        </div>
+      ))}
+
       {jobs.length === 0 ? (
         <p className="botpanel-note">{t("bot.routines.empty")}</p>
       ) : (
         <div className="botpanel-routines">
           {jobs.map((job) => {
             const title = job.name?.trim() ? job.name : job.prompt;
+            const state = routineDisplayState(job, needsYouIds);
             const triggerSummary = routineTriggerSummary(job, t);
             const webhookUrl = routineWebhookUrl(job);
             const rateText = routineRateLimitText(job, t);
+            const healthLabel =
+              state === "needs-you"
+                ? t("sidebar.waitingForYou")
+                : state === "failing"
+                  ? t("botPanel.routine.statusFailing")
+                  : state === "disabled"
+                    ? t("botPanel.routine.statusDisabled")
+                    : null;
+            const whenBase = triggerSummary ?? scheduleText(job, t);
             return (
-              <div key={job.id} className="botpanel-routine">
+              <div
+                key={job.id}
+                className="botpanel-routine"
+                role="button"
+                tabIndex={0}
+                onClick={() => openDrill(job)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openDrill(job);
+                  }
+                }}
+              >
                 <span
-                  className={`botpanel-routine-dot${job.enabled ? " is-on" : ""}`}
+                  className={`botpanel-routine-dot${state === "active" ? " is-on" : state !== "paused" ? " is-attention" : ""}`}
                   aria-hidden="true"
                 />
                 <div className="botpanel-routine-main">
-                  <p className="botpanel-routine-name">{title}</p>
-                  {job.name?.trim() && job.prompt && job.prompt !== job.name && (
-                    <p className="botpanel-routine-prompt">{job.prompt}</p>
-                  )}
-                  {triggerSummary !== null ? (
-                    <>
-                      <p className="botpanel-routine-meta">
-                        <span className="botpanel-routine-badge">{triggerSummary}</span>
-                        {!job.enabled && <> · {t("bot.routines.paused")}</>}
-                      </p>
-                      {webhookUrl && (
-                        <p className="botpanel-routine-url">
-                          <span className="botpanel-routine-url-text">{webhookUrl}</span>
-                          <CopyButton text={webhookUrl} label={t("botPanel.routine.webhookUrlLabel")} />
-                        </p>
-                      )}
-                      {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
-                      <div className="botpanel-accept-mode">
-                        <AcceptModeControl
-                          value={(job.accept_mode as AcceptMode | null) ?? "auto"}
-                          onChange={(mode) => {
-                            void (async () => {
-                              try {
-                                await fetch(
-                                  `${API_BASE}/api/bots/${botId}/crons/${job.id}/accept-mode`,
-                                  {
-                                    method: "PUT",
-                                    // Token-mandatory route (IDEA 2 review F1).
-                                    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
-                                    body: JSON.stringify({ accept_mode: mode }),
-                                  },
-                                );
-                              } catch {
-                                // The reload below shows the stored value.
-                              }
-                              await load();
-                            })();
-                          }}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <p className="botpanel-routine-meta">
-                      {job.enabled ? scheduleText(job, t) : t("bot.routines.paused")}
-                      {job.next_run_at != null && job.next_run_at > 0 && job.enabled && (
-                        <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
-                      )}
+                  <p className="botpanel-routine-name">
+                    {title}
+                    {healthLabel && (
+                      <span className={`botpanel-routine-health is-${state}`}>
+                        {healthLabel}
+                      </span>
+                    )}
+                  </p>
+                  <p className="botpanel-routine-meta">
+                    {triggerSummary !== null ? (
+                      <span className="botpanel-routine-badge">{triggerSummary}</span>
+                    ) : (
+                      whenBase
+                    )}
+                    {state === "paused" && <> · {t("bot.routines.paused")}</>}
+                    {job.next_run_at != null && job.next_run_at > 0 && state === "active" && !job.trigger && (
+                      <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
+                    )}
+                  </p>
+                  {webhookUrl && (
+                    <p className="botpanel-routine-url">
+                      <span className="botpanel-routine-url-text">{webhookUrl}</span>
+                      <span onClick={(e) => e.stopPropagation()}>
+                        <CopyButton text={webhookUrl} label={t("botPanel.routine.webhookUrlLabel")} />
+                      </span>
                     </p>
                   )}
+                  {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
                 </div>
                 {job.last_run_at != null && (
                   <span className="botpanel-run-chip">
@@ -775,6 +1552,12 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
             void submit();
           }}
         >
+          {loadedDraft && (
+            <div className="botpanel-draft-banner" role="note">
+              <p>{t("botPanel.routine.draftBanner")}</p>
+              {draftUnmapped && <p>{t("botPanel.routine.draftUnmapped")}</p>}
+            </div>
+          )}
           <label className="botpanel-field">
             <span className="botpanel-field-label">{t("botPanel.routine.nameLabel")}</span>
             <input
@@ -991,6 +1774,9 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
               onClick={() => {
                 setFormOpen(false);
                 setFormError(null);
+                // Cancelling a draft review leaves the draft untouched.
+                setLoadedDraft(null);
+                setDraftUnmapped(false);
               }}
             >
               {t("common.cancel")}
@@ -1006,6 +1792,8 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
               setFormOpen(true);
               setCreated(false);
               setFormError(null);
+              setLoadedDraft(null);
+              setDraftUnmapped(false);
             }}
           >
             <Plus size={14} aria-hidden="true" />
@@ -1053,9 +1841,7 @@ export function BotRoutines({ botId, channels }: { botId: string; channels: stri
       )}
     </div>
   );
-}
-
-function GrantedFolders({ botId }: { botId: string }) {
+}function GrantedFolders({ botId }: { botId: string }) {
   const { t } = useLanguage();
   const [workspace, setWorkspace] = useState("");
   const [grants, setGrants] = useState<string[]>([]);
@@ -1320,7 +2106,7 @@ export function BotAdmissionDecisions({ botId }: { botId: string }) {
   );
 }
 
-export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) {
+export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSignal }: BotPanelProps) {
   const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(bot.name);
@@ -1461,6 +2247,27 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
       <div className="botpanel-tabbody">
         {tab === "details" && (
           <>
+
+                {!editing && channels.length > 0 && (
+                  <div className="botpanel-section">
+                    <h3 className="botpanel-section-title">
+                      <Radio size={14} aria-hidden="true" />
+                      {t("bot.connectedChannels")}
+                    </h3>
+                    <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
+                      {channels.map((c) => (
+                        <span key={c} className="botpanel-chip botpanel-chip-channel" role="listitem">
+                          <ChannelLogo channelId={c} size={16} />
+                          {CHANNEL_LABELS[c.toLowerCase()] ?? c}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+            {/* Wave 3: Routines sit ABOVE the System prompt section. */}
+            <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} />
+
             {editing ? (
               <>
                 <div className="botpanel-section">
@@ -1509,36 +2316,16 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
                     aria-label={t("bot.systemPrompt")}
                   />
                 </div>
-              </>
+                            </>
             ) : (
-              <>
-                {channels.length > 0 && (
-                  <div className="botpanel-section">
-                    <h3 className="botpanel-section-title">
-                      <Radio size={14} aria-hidden="true" />
-                      {t("bot.connectedChannels")}
-                    </h3>
-                    <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
-                      {channels.map((c) => (
-                        <span key={c} className="botpanel-chip botpanel-chip-channel" role="listitem">
-                          <ChannelLogo channelId={c} size={16} />
-                          {CHANNEL_LABELS[c.toLowerCase()] ?? c}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {bot.system_prompt?.trim() && (
+              <>                {bot.system_prompt?.trim() && (
                   <div className="botpanel-section">
                     <h3 className="botpanel-section-title">{t("bot.systemPrompt")}</h3>
                     <p className="botpanel-prompt">{bot.system_prompt}</p>
                   </div>
                 )}
-              </>
+                            </>
             )}
-
-            <BotRoutines botId={bot.id} channels={channels} />
 
             <BotAllowedSenders bot={bot} channels={channels} onBotUpdated={onBotUpdated} />
 
