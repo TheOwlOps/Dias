@@ -15,59 +15,54 @@
 //!    `Authorization: Bearer <token>` or `X-Boom-Token: <token>`, where
 //!    `<token>` is a random 256-bit secret generated once per install and
 //!    stored at `$BOOM_HOME/.api_token` (0600, atomic write).
-//! 2. **Trusted-origin bypass.** Requests whose `Origin` header proves they
-//!    came from the Boom desktop shell (`tauri://…`, `https://tauri.localhost`,
-//!    `http://localhost:…`, `http://127.0.0.1:…` — the Vite dev server) or
-//!    that carry *no* `Origin` at all (curl, local scripts, non-browser
-//!    clients) skip the token check. This is safe because a browser **always**
-//!    stamps the real document origin on cross-origin requests and JavaScript
-//!    cannot forge the `Origin` header (it is a forbidden header name); a
-//!    hostile page at `https://evil.com` therefore always arrives with
-//!    `Origin: https://evil.com` and hits the token check. Anyone able to
-//!    send a request with no `Origin` is already running code on this machine
-//!    as the same user — and can read the token file anyway.
+//! 2. **Global token gate (auth-tighten, 2026-11-04).** Every
+//!    `/api/*` route that is not explicitly exempt (below) is an
+//!    **owner route** and requires a valid token *regardless of
+//!    `Origin`*: no-Origin requests and forged/trusted-Origin
+//!    requests alike get `401 {\"error\": \"unauthorized\"}` with no
+//!    state change. The earlier posture — a trusted-origin /
+//!    no-Origin bypass for most routes — assumed any local process
+//!    able to forge `Origin` already runs as this user and could
+//!    read the token file anyway. That assumption fails for Boom's
+//!    own bot turns: a bot can `shell_run` -> `curl 127.0.0.1:18080`
+//!    (a local principal by construction) yet must not be able to
+//!    rewrite provider keys, admission allowlists, approvals,
+//!    tickets, MCP config, or any other owner state. History: Phase A
+//!    carved `POST /api/tools/run` out of the bypass (secret-egress
+//!    F1 — a forged trusted Origin read the raw stores through it),
+//!    and IDEA 2 review F1 carved the admission-config writes out
+//!    the same way (a bot proved live it could loosen its own
+//!    sender allowlist). This change generalizes both carve-outs to
+//!    the whole owner surface; those routes keep working
+//!    identically (token-mandatory), now as a special case of the
+//!    global rule instead of exceptions to a bypass. The desktop
+//!    attaches the token on every core call (Tauri `api_token`
+//!    command in the app; `VITE_BOOM_API_TOKEN` / localStorage in
+//!    the vite rig — see `boom-desktop/src/lib/api.ts::getApiToken`
+//!    and `apiAuthHeaders`). Trusted origins now matter only for
+//!    CORS (layer 3), never for auth.
 //!
-//!    **Exception — `POST /api/tools/run` (secret-egress GĐ0 audit E13,
-//!    hardened by F1).** NEITHER bypass covers this route: a request must
-//!    present a **valid token**, period. The GĐ0 rule (token OR trusted
-//!    `Origin`) turned out to be forgeable by any *local* process —
-//!    `Origin` is only unforgeable for *browser* JavaScript; a bot's own
-//!    shell or any local binary can stamp `Origin: http://localhost:…`
-//!    on a raw HTTP request, and the reviewer demonstrated exactly that
-//!    reading `$BOOM_HOME/.api_token`, `providers.json` and
-//!    `channels/telegram.json` raw through this route with a forged
-//!    trusted Origin and no token (secret-shield review, F1 HIGH). So
-//!    the desktop ToolManager now sends the token like any other
-//!    authenticated client: in the Tauri app the frontend obtains it
-//!    from the `api_token` Tauri command (which reads
-//!    `$BOOM_HOME/.api_token` — the backend is in-process, spawned by
-//!    the app itself); in the vite dev rig the developer supplies it
-//!    via `VITE_BOOM_API_TOKEN` / localStorage (see
-//!    `boom-desktop/src/lib/api.ts::getApiToken`). Every other route
-//!    keeps the general bypass above — this exception is scoped to
-//!    this one route only.
+//!    **Scoped query-token exception.** Two owner GETs are consumed
+//!    by browser primitives that cannot set headers: the bot-browser
+//!    live view (`GET /api/browser/view`, an `EventSource`) and
+//!    report pages (`GET /api/pages/{slug}`, a sandboxed iframe).
+//!    For exactly those two GET shapes the token is also accepted
+//!    as a `?token=` query parameter; every other route ignores
+//!    query-string tokens. The server binds loopback only, and the
+//!    vite rig already keeps this token in web storage, so the
+//!    marginal exposure is the URL itself (history/logs on this
+//!    machine only).
 //!
-//!    **Extension — admission-config writes (IDEA 2 review F1,
-//!    2026-11-04).** The same carve-out now also covers every write
-//!    path that can mutate IDEA 2 admission config (sender
-//!    allowlists + routine accept modes): those routes configure a
-//!    *security control*, so leaving them under the bypass let a bot
-//!    turn's `shell_run` loosen its own admission with a plain
-//!    `curl` (no Origin, or a forged trusted Origin, no token —
-//!    proven live in the IDEA 2 review). The dedicated routes
-//!    (`PUT …/crons/{job_id}/accept-mode`,
-//!    `PUT …/binding/allowed-senders`) are token-mandatory as a
-//!    whole; the two general routes that can carry admission fields
-//!    (`PUT /api/bots/{id}` with a `sender_allowlist` key,
-//!    `POST /api/bots/{id}/crons` with a non-null `accept_mode`) are
-//!    gated only when the body actually touches those fields —
-//!    non-admission writes on them keep the bypass exactly as
-//!    before. The desktop attaches the token on all of these calls
-//!    (same `getApiToken` hand-off as tools/run). As defense in depth the handler itself also
-//!    runs broker-classified tools through the approval broker, jails
-//!    fs/shell tools to a dedicated machine workspace, and redacts
-//!    known secrets from results (see `routes::tools::run_tool`), so
-//!    even a token-bearing request cannot read the store blind.
+//!    **Fail-closed.** An empty configured token authorizes
+//!    nothing: the middleware denies every owner route when the
+//!    token it was built with is empty (an empty presented token is
+//!    never compared equal to an empty stored one). At startup a
+//!    token file that cannot be persisted yields an ephemeral
+//!    *unknown* token (see `super::router`): owner routes then deny
+//!    everyone, the desktop included, rather than serving
+//!    unauthenticated. A missing file is not an error — a fresh
+//!    token is generated and persisted 0600 on first run.
+//!
 //! 3. **CORS allowlist** ([`is_trusted_origin`]) + **Content-Type enforcement**
 //!    in [`super::JsonBody`]: `fetch(mode: "no-cors")` from a hostile page
 //!    cannot set `Content-Type: application/json` (the browser downgrades it
@@ -75,12 +70,31 @@
 //!
 //! ### Deliberate exemptions (no token required)
 //!
+//! * `/api/health` + `/api/version`: liveness/version probes the
+//!   desktop shell (incl. the Tauri raw-TCP adopt check) must reach
+//!   before it has a token hand-off; the payload is status/version
+//!   strings only — no owner data, no secrets.
 //! * OAuth callbacks (`/api/connectors/{id}/oauth/callback`,
-//!   `/api/channels/{id}/oauth/callback`): the *user's browser* is redirected
-//!   here by Google/Facebook and cannot attach a custom header.
-//! * Webhook ingress (`/api/channels/{id}/webhook…`): called by external
-//!   platforms (Meta, LINE, Zalo) that know nothing of our token. Payload
-//!   signature verification is handled separately.
+//!   `/api/channels/{id}/oauth/callback`,
+//!   `/api/oauth/{provider}/callback`,
+//!   `/api/providers/antigravity/callback`): the *user's browser* is
+//!   redirected here by Google/Facebook and cannot attach a custom
+//!   header; the provider `code`/`state` pair is the credential and
+//!   is verified by the handler.
+//! * Webhook ingress (`/api/channels/{messenger,whatsapp,line,zalo,
+//!   feishu}/webhook`): called by external platforms that know
+//!   nothing of our token. Each carries its OWN platform auth,
+//!   verified by the handler on the raw body before anything is
+//!   queued (Meta verify-token handshake + `X-Hub-Signature-256`
+//!   HMAC, LINE `X-Line-Signature` HMAC, Zalo `X-ZEvent-Signature`,
+//!   Feishu signature + verification token, fail-closed). Note the
+//!   neighbouring owner route `POST
+//!   /api/channels/{id}/webhook/verify-token` (sets the Meta verify
+//!   token) is NOT ingress and is token-gated like every owner
+//!   route.
+//! * Routine webhooks (`POST /api/routines/webhook/{token}`): the
+//!   per-job secret (sha256-hashed, constant-time compared in the
+//!   handler) is the credential, like platform webhooks.
 //! * `OPTIONS` preflight requests: answered by the CORS layer before auth.
 
 use std::{
@@ -243,8 +257,11 @@ pub(crate) fn auth_exempt_path(path: &str) -> bool {
         // Provider OAuth callbacks (Google redirects here, not the Tauri app).
         (Some("api"), Some("oauth"), Some(_), Some("callback"), None) => true,
         (Some("api"), Some("providers"), Some("antigravity"), Some("callback"), None) => true,
-        // …/webhook (verify GET + receive POST) and …/webhook/verify-token.
-        (Some("api"), Some("channels"), Some(_), Some("webhook"), _) => true,
+        // …/webhook (verify GET + receive POST) — exactly four
+        // segments. The owner route …/webhook/verify-token (five
+        // segments, sets the Meta verify token) must NOT match:
+        // it is token-gated like every other owner route.
+        (Some("api"), Some("channels"), Some(_), Some("webhook"), None) => true,
         // Routine webhooks: POST /api/routines/webhook/{token} — the
         // per-job secret (hashed, constant-time compared in the
         // handler) is the credential, like platform webhooks.
@@ -270,63 +287,19 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// IDEA 2 admission-config writes that are token-mandatory as a
-/// whole route (review F1): neither the no-Origin arm nor the
-/// trusted-Origin arm of the bypass covers them — a valid API token
-/// is required, exactly the `/api/tools/run` carve-out semantics.
-/// These routes exist ONLY to mutate admission config, so there is
-/// no non-admission traffic on them to preserve.
-pub(crate) fn token_mandatory_path(path: &str, method: &Method) -> bool {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    match segs.as_slice() {
-        // PUT /api/bots/{id}/crons/{job_id}/accept-mode
-        ["api", "bots", _, "crons", _, "accept-mode"] => *method == Method::PUT,
-        // PUT /api/channels/{id}/binding/allowed-senders
-        ["api", "channels", _, "binding", "allowed-senders"] => *method == Method::PUT,
-        _ => false,
+/// Owner GET shapes consumed by browser primitives that cannot set
+/// headers (`EventSource`, sandboxed iframe): for exactly these,
+/// the API token is also accepted as a `?token=` query parameter
+/// (see the module doc). Every other route ignores query tokens.
+pub(crate) fn query_token_path(path: &str, method: &Method) -> bool {
+    if *method != Method::GET {
+        return false;
     }
-}
-
-/// General routes that CAN carry admission-config fields among
-/// unrelated ones (review F1): the gate applies only when the body
-/// actually touches admission config, so the middleware must
-/// inspect these bodies (and only these) before deciding. Returns
-/// `Some(true)` for the routine-create route (gate on a non-null
-/// `accept_mode`), `Some(false)` for the bot-patch route (gate on
-/// a `sender_allowlist` key), `None` for every other route.
-pub(crate) fn admission_body_route(path: &str, method: &Method) -> Option<bool> {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    match segs.as_slice() {
-        // PUT /api/bots/{id} — the bot patch (sender_allowlist key).
-        ["api", "bots", _] if *method == Method::PUT => Some(false),
-        // POST /api/bots/{id}/crons — routine create (accept_mode).
-        ["api", "bots", _, "crons"] if *method == Method::POST => Some(true),
-        _ => None,
-    }
-}
-
-/// Does this request body mutate admission config? Mirrors the
-/// handlers' own field semantics exactly:
-/// * bot patch: the presence of the `sender_allowlist` key (the
-///   patch applies it whenever present — see `defaults.rs`).
-/// * routine create: a non-null `accept_mode` (the handler filters
-///   null out as "absent" — see `routes::bots::create_bot_cron`).
-///
-/// An unparseable / non-object body counts as TOUCHING (fail
-/// closed): the middleware cannot prove it is admission-free, and
-/// the handler would reject such a body anyway.
-pub(crate) fn body_touches_admission_config(cron_create: bool, bytes: &[u8]) -> bool {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+    if path == "/api/browser/view" {
         return true;
-    };
-    let Some(obj) = value.as_object() else {
-        return true;
-    };
-    if cron_create {
-        matches!(obj.get("accept_mode"), Some(v) if !v.is_null())
-    } else {
-        obj.contains_key("sender_allowlist")
     }
+    let segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
+    matches!(segs.as_slice(), ["api", "pages", _])
 }
 
 fn bearer_token(req: &Request) -> Option<&str> {
@@ -353,10 +326,28 @@ fn header_token(req: &Request) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
+/// The `?token=` query parameter, honored only on
+/// [`query_token_path`] shapes. Tokens are hex / `-` / `_`, so no
+/// percent-decoding is needed to compare faithfully.
+fn query_token(req: &Request) -> Option<&str> {
+    if !query_token_path(req.uri().path(), req.method()) {
+        return None;
+    }
+    req.uri().query()?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "token" && !v.is_empty()).then_some(v)
+    })
+}
+
 /// Axum middleware enforcing the per-install API token on `/api/*`.
 ///
-/// See the module docs for the threat model. Failures answer
-/// `401 {"error": "unauthorized"}`.
+/// Global gate (see the module doc): every non-exempt `/api/*`
+/// route requires a valid token — `Authorization: Bearer <token>`,
+/// `X-Boom-Token: <token>`, or (only on the two header-less GET
+/// shapes) `?token=` — regardless of `Origin`. Failures answer
+/// `401 {"error": "unauthorized"}` and the handler never runs, so
+/// no state changes. Fail-closed: an empty configured token
+/// authorizes nothing.
 pub(crate) async fn api_auth_middleware(
     State(token): State<Arc<String>>,
     req: Request,
@@ -368,64 +359,25 @@ pub(crate) async fn api_auth_middleware(
     if !path.starts_with("/api/") {
         return Ok(next.run(req).await);
     }
-    // Preflight is answered by the CORS layer; OAuth callbacks and platform
-    // webhooks cannot carry our token by construction.
+    // Preflight is answered by the CORS layer; OAuth callbacks and
+    // platform/routine webhooks cannot carry our token by
+    // construction and carry their own credentials (module doc).
     if req.method() == Method::OPTIONS || auth_exempt_path(&path) {
         return Ok(next.run(req).await);
     }
-    // Trusted-origin bypass: the desktop shell / local tooling. A remote
-    // hostile page always arrives with its own (untrusted) Origin, or none
-    // at all when it is not a browser — the latter means code already runs
-    // on this machine as this user.
-    //
-    // `/api/tools/run` is carved out of BOTH bypass arms (audit E13,
-    // hardened by secret-shield F1): it executes arbitrary tools, and a
-    // local process can forge a trusted `Origin` header at will —
-    // `Origin` is only unforgeable from browser JavaScript. For this
-    // route, trusted-Origin and no-Origin requests alike fall through
-    // to the token check below; only a valid token passes. Every other
-    // route keeps the bypass exactly as before.
-    //
-    // IDEA 2 review F1 extends the SAME carve-out to admission-config
-    // writes (see the module doc): the dedicated allowlist /
-    // accept-mode routes are token-mandatory whole, and the two
-    // general routes that can carry admission fields are gated only
-    // when the body touches them — which requires buffering those
-    // bodies (and only those) here and rebuilding the request.
-    let mut token_mandatory =
-        path == "/api/tools/run" || token_mandatory_path(&path, req.method());
-    let mut req = req;
-    if !token_mandatory {
-        if let Some(cron_create) = admission_body_route(&path, req.method()) {
-            let (parts, body) = req.into_parts();
-            match axum::body::to_bytes(body, super::state::MAX_BODY_BYTES + 1).await {
-                Ok(bytes) => {
-                    token_mandatory = body_touches_admission_config(cron_create, &bytes);
-                    req = Request::from_parts(parts, axum::body::Body::from(bytes));
-                }
-                Err(_) => {
-                    // Body unreadable / over the cap: it cannot be
-                    // proven admission-free, so fail closed (the
-                    // handler rejects such bodies anyway; with a
-                    // token it now sees an empty one and 400s).
-                    token_mandatory = true;
-                    req = Request::from_parts(parts, axum::body::Body::empty());
-                }
-            }
-        }
+    // Fail closed: an empty stored token is a broken install, not
+    // an open door — never let an absent/empty presented token
+    // compare equal to it.
+    if token.is_empty() {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
-    if !token_mandatory {
-        match req.headers().get(header::ORIGIN) {
-            None => return Ok(next.run(req).await),
-            Some(origin) if is_trusted_origin(origin) => return Ok(next.run(req).await),
-            _ => {}
-        }
-    }
-
     let authorized = bearer_token(&req)
         .map(|t| constant_time_eq(t.as_bytes(), token.as_bytes()))
         .unwrap_or(false)
         || header_token(&req)
+            .map(|t| constant_time_eq(t.as_bytes(), token.as_bytes()))
+            .unwrap_or(false)
+        || query_token(&req)
             .map(|t| constant_time_eq(t.as_bytes(), token.as_bytes()))
             .unwrap_or(false);
     if !authorized {
@@ -531,12 +483,15 @@ mod tests {
             "/api/channels/whatsapp/webhook",
             "/api/channels/line/webhook",
             "/api/channels/zalo/webhook",
-            "/api/channels/telegram/webhook/verify-token",
+            "/api/routines/webhook/abc123",
         ];
         for p in open {
             assert!(auth_exempt_path(p), "{p} must be auth-exempt");
         }
         let guarded = [
+            // The verify-token SETTER is an owner route, not ingress.
+            "/api/channels/telegram/webhook/verify-token",
+            "/api/channels/messenger/webhook/extra",
             "/api/tools/run",
             "/api/chat",
             "/api/connectors/gmail/oauth/url",
@@ -552,82 +507,17 @@ mod tests {
     }
 
     #[test]
-    fn admission_config_paths_are_token_mandatory() {
-        // IDEA 2 review F1: the dedicated admission-config routes.
-        assert!(token_mandatory_path(
-            "/api/bots/b1/crons/cron_x/accept-mode",
-            &Method::PUT
-        ));
-        assert!(token_mandatory_path(
-            "/api/channels/telegram/binding/allowed-senders",
-            &Method::PUT
-        ));
-        // Reads / other methods on the same shapes are NOT gated.
-        assert!(!token_mandatory_path(
-            "/api/bots/b1/crons/cron_x/accept-mode",
-            &Method::GET
-        ));
-        assert!(!token_mandatory_path(
-            "/api/channels/telegram/binding/allowed-senders",
-            &Method::POST
-        ));
-        // Neighbouring routes keep the general bypass.
-        assert!(!token_mandatory_path("/api/bots/b1", &Method::PUT));
-        assert!(!token_mandatory_path("/api/bots/b1/crons", &Method::POST));
-        assert!(!token_mandatory_path(
-            "/api/channels/telegram/binding",
-            &Method::POST
-        ));
-        assert!(!token_mandatory_path("/api/tools/run", &Method::POST));
-    }
-
-    #[test]
-    fn admission_body_routes_and_field_detection() {
-        // IDEA 2 review F1: only the two general routes are
-        // body-inspected, each for its own admission field.
-        assert_eq!(
-            admission_body_route("/api/bots/b1", &Method::PUT),
-            Some(false)
-        );
-        assert_eq!(
-            admission_body_route("/api/bots/b1/crons", &Method::POST),
-            Some(true)
-        );
-        assert_eq!(admission_body_route("/api/bots/b1", &Method::POST), None);
-        assert_eq!(
-            admission_body_route("/api/bots/b1/crons", &Method::GET),
-            None
-        );
-        assert_eq!(admission_body_route("/api/bots", &Method::POST), None);
-        // Bot patch: the sender_allowlist key gates, nothing else.
-        assert!(body_touches_admission_config(
-            false,
-            br#"{"sender_allowlist": []}"#
-        ));
-        assert!(body_touches_admission_config(
-            false,
-            br#"{"name": "x", "sender_allowlist": [{"channel":"telegram","sender_id":"@a"}]}"#
-        ));
-        assert!(!body_touches_admission_config(false, br#"{"name": "x"}"#));
-        assert!(!body_touches_admission_config(false, br#"{"accept_mode": "off"}"#));
-        // Routine create: a non-null accept_mode gates; null/absent
-        // mirrors the handler's "absent" semantics and does not.
-        assert!(body_touches_admission_config(
-            true,
-            br#"{"prompt": "p", "accept_mode": "observe"}"#
-        ));
-        assert!(!body_touches_admission_config(
-            true,
-            br#"{"prompt": "p", "accept_mode": null}"#
-        ));
-        assert!(!body_touches_admission_config(true, br#"{"prompt": "p"}"#));
-        assert!(!body_touches_admission_config(
-            true,
-            br#"{"prompt": "p", "sender_allowlist": []}"#
-        ));
-        // Unparseable bodies fail closed on both routes.
-        assert!(body_touches_admission_config(false, b"not json"));
-        assert!(body_touches_admission_config(true, b"[1,2]"));
+    fn query_token_only_on_headerless_get_shapes() {
+        // The two browser-primitive GETs accept ?token= …
+        assert!(query_token_path("/api/browser/view", &Method::GET));
+        assert!(query_token_path("/api/pages/report-1", &Method::GET));
+        // … and nothing else does: mutations never, other reads never.
+        assert!(!query_token_path("/api/browser/view", &Method::POST));
+        assert!(!query_token_path("/api/pages/report-1", &Method::DELETE));
+        assert!(!query_token_path("/api/pages", &Method::GET));
+        assert!(!query_token_path("/api/bots", &Method::GET));
+        assert!(!query_token_path("/api/tools/run", &Method::GET));
+        assert!(!query_token_path("/api/health", &Method::GET));
     }
 
     #[test]

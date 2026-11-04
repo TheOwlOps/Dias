@@ -308,9 +308,12 @@ async fn rest_create_and_list_triggered_routines() {
     let home = tmp_home("rest");
     seed_bot(&home, "bot_rest");
     let _home = set_home(&home);
+    // Global gate (auth-tighten): a trusted Origin no longer
+    // suffices on owner routes — carry the router's token too.
     let origin: &[(&str, &str)] = &[
         ("origin", "tauri://localhost"),
         ("content-type", "application/json"),
+        ("authorization", "Bearer test-token-routines"),
     ];
 
     // Channel-message routine: no schedule, trigger stored as given.

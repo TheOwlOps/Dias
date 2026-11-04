@@ -263,7 +263,13 @@ async fn http(
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::ServiceExt;
-    let mut builder = Request::builder().method(method).uri(uri);
+    // Global gate (auth-tighten): owner routes need the token; every
+    // router in this file is built with "rig-token", as the desktop
+    // would send it.
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", "Bearer rig-token");
     if !body.is_empty() {
         builder = builder.header("content-type", "application/json");
     }

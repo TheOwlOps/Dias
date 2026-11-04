@@ -221,9 +221,12 @@ mod tests {
         use axum::body::{to_bytes, Body};
         use axum::http::Request;
         use tower::ServiceExt;
+        // Global gate (auth-tighten): the router is built with the
+        // "tickets-route-test" token; send it like the desktop does.
         let req = Request::builder()
             .method(method)
             .uri(uri)
+            .header("authorization", "Bearer tickets-route-test")
             .body(Body::empty())
             .unwrap();
         let res = router.oneshot(req).await.unwrap();

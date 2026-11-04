@@ -260,9 +260,11 @@ async fn not_found() -> ApiError {
 /// in-process with a mock [`AppState`].
 ///
 /// The per-install API token is loaded (or generated on first run) from
-/// `$BOOM_HOME/.api_token` and enforced on every `/api/*` route by
-/// [`auth::api_auth_middleware`], except the browser-driven OAuth callbacks
-/// and platform webhook ingress (see [`auth`] for the threat model).
+/// `$BOOM_HOME/.api_token` and enforced on every non-exempt `/api/*` route
+/// by [`auth::api_auth_middleware`] — the global owner gate: no Origin
+/// bypass remains (see [`auth`] for the threat model and the exempt list:
+/// health/version probes, browser-driven OAuth callbacks, platform
+/// webhook ingress, routine webhooks).
 pub fn router(state: AppState) -> Router {
     let token = match auth::load_or_create_api_token() {
         Ok(token) => token,
@@ -734,10 +736,11 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
 
 /// Serve the API on 127.0.0.1 (localhost-only, like Python).
 ///
-/// Every `/api/*` route requires the per-install token
+/// Every non-exempt `/api/*` route requires the per-install token
 /// (`Authorization: Bearer <token>` / `X-Boom-Token: <token>`, from
-/// `$BOOM_HOME/.api_token`), except browser OAuth callbacks, platform
-/// webhooks, and requests from the trusted desktop-shell origins.
+/// `$BOOM_HOME/.api_token`) regardless of Origin; the only exemptions
+/// are health/version probes, browser OAuth callbacks, platform
+/// webhooks, and routine webhooks (see [`auth`]).
 ///
 /// Port comes from the `BOOM_API_PORT` env var (default 18080); use
 /// [`serve_on_port`] when the port is already known.
@@ -1105,9 +1108,9 @@ mod tests {
             let v: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(v, serde_json::json!({"error": "unauthorized"}));
         }
-        // Scope discipline: other routes keep the trusted-Origin
-        // bypass exactly as before — the tool LIST still answers a
-        // token-less Tauri-Origin request.
+        // Global gate (auth-tighten): the trusted-Origin bypass is
+        // gone for EVERY owner route — the tool LIST now also 401s
+        // token-less, and answers with the token.
         let (status, _) = call(
             test_router(),
             "GET",
@@ -1116,7 +1119,16 @@ mod tests {
             "",
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "GET /api/tools keeps the Origin bypass");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "GET /api/tools is token-gated now");
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            "/api/tools",
+            &[("authorization", &format!("Bearer {TEST_TOKEN}"))],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "GET /api/tools answers with the token");
     }
 
     #[tokio::test]
@@ -1194,37 +1206,21 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "cron create with accept_mode must 401 without a token");
         }
-        // Scope discipline: non-admission writes on the SAME general
-        // routes keep today's bypass (they fail later, in the
-        // handler — never at auth).
-        let (status, _) = call(
-            test_router(),
-            "PUT",
-            "/api/bots/b1",
-            &[ct],
-            r#"{"name": "renamed"}"#,
-        )
-        .await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "name-only bot patch keeps the bypass");
-        let (status, _) = call(
-            test_router(),
-            "POST",
-            "/api/bots/b1/crons",
-            &[ct],
-            r#"{}"#,
-        )
-        .await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "cron create without accept_mode keeps the bypass");
-        // A null accept_mode is "absent" in the handler's semantics.
-        let (status, _) = call(
-            test_router(),
-            "POST",
-            "/api/bots/b1/crons",
-            &[ct],
-            r#"{"accept_mode": null}"#,
-        )
-        .await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "null accept_mode is not an admission write");
+        // Global gate (auth-tighten): the admission granularity is
+        // subsumed — non-admission writes on the SAME general routes
+        // are token-gated too, exactly like every owner route.
+        for (method, uri, body) in [
+            ("PUT", "/api/bots/b1", r#"{"name": "renamed"}"#),
+            ("POST", "/api/bots/b1/crons", r#"{}"#),
+            ("POST", "/api/bots/b1/crons", r#"{"accept_mode": null}"#),
+        ] {
+            let (status, _) = call(test_router(), method, uri, &[ct], body).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} must 401 without a token under the global gate"
+            );
+        }
         // And a valid token passes the gate on the dedicated route
         // (the handler then 404s the unknown job — auth let it in).
         let bearer = format!("Bearer {TEST_TOKEN}");
@@ -1504,7 +1500,7 @@ mod tests {
         let (status, _) = call(
             test_router(),
             "GET",
-            "/api/health",
+            "/api/bots",
             &[evil(), ("x-boom-token", TEST_TOKEN)],
             "",
         )
@@ -1528,7 +1524,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trusted_origin_bypasses_token() {
+    async fn trusted_origin_no_longer_bypasses_token_on_owner_routes() {
+        // Global gate (auth-tighten): a trusted Origin is a CORS
+        // signal only — on an OWNER route it never substitutes for
+        // the token, because a local process (e.g. a bot turn's
+        // shell) can stamp any Origin it likes on a raw request.
         for origin in [
             "https://tauri.localhost",
             "tauri://localhost",
@@ -1538,19 +1538,165 @@ mod tests {
             let (status, _) = call(
                 test_router(),
                 "GET",
-                "/api/health",
+                "/api/bots",
                 &[("origin", origin)],
                 "",
             )
             .await;
-            assert_eq!(status, StatusCode::OK, "origin {origin} must bypass auth");
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "origin {origin} must NOT bypass auth on an owner route"
+            );
+            // The same origin WITH the token passes.
+            let (status, _) = call(
+                test_router(),
+                "GET",
+                "/api/bots",
+                &[
+                    ("origin", origin),
+                    ("authorization", &format!("Bearer {TEST_TOKEN}")),
+                ],
+                "",
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "origin {origin} + token must pass");
         }
+        // Exempt probes stay open from any origin (health is not an
+        // owner route).
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            "/api/health",
+            &[("origin", "https://tauri.localhost")],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
-    async fn missing_origin_bypasses_token_for_local_clients() {
-        // No Origin: curl / local scripts — code already on this machine.
+    async fn missing_origin_no_longer_bypasses_token_on_owner_routes() {
+        // No Origin: the raw curl / bot-shell shape. On an owner
+        // route this is exactly the F1 attack posture — 401.
+        let (status, _) = call(test_router(), "GET", "/api/bots", &[], "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // … while the exempt health probe stays open without one.
         let (status, _) = call(test_router(), "GET", "/api/health", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn owner_routes_require_token_regardless_of_origin() {
+        // The F1 attack pattern re-run across route families
+        // (auth-tighten attack battery, route level): no-token and
+        // forged-trusted-Origin mutations AND sensitive reads all
+        // 401; the same calls with the token pass the gate (any
+        // non-401 handler verdict).
+        let ct = ("content-type", "application/json");
+        let forged = ("origin", "http://localhost:5173");
+        let cases: &[(&str, &str, &str)] = &[
+            ("GET", "/api/bots", ""),
+            ("GET", "/api/providers", ""),
+            ("POST", "/api/providers/config", r#"{"provider_id":"openai","api_key":"sk-x"}"#),
+            ("POST", "/api/chat", r#"{"message":"hi"}"#),
+            ("PUT", "/api/bots/b1", r#"{"name":"renamed"}"#),
+            ("POST", "/api/bots/b1/crons", r#"{"prompt":"p"}"#),
+            ("PUT", "/api/mcp/servers", r#"{"servers":{}}"#),
+            ("POST", "/api/mcp/install", r#"{"name":"x"}"#),
+            ("POST", "/api/marketplace/install", r#"{"id":"x"}"#),
+            ("POST", "/api/approvals/decide", r#"{"id":"a","decision":"allow"}"#),
+            ("GET", "/api/tickets", ""),
+            ("POST", "/api/tickets/tkt_x/requeue", "{}"),
+            ("POST", "/api/tickets/tkt_x/discard", "{}"),
+            ("GET", "/api/settings/user-location", ""),
+            ("PUT", "/api/settings/user-location", r#"{"location":"Hanoi"}"#),
+            ("PUT", "/api/settings/attention", r#"{}"#),
+            ("GET", "/api/admission/decisions", ""),
+            ("GET", "/api/sessions", ""),
+            ("GET", "/api/browser/logins", ""),
+            ("POST", "/api/channels/telegram/webhook/verify-token", r#"{"token":"t"}"#),
+            ("POST", "/api/channels/telegram/connect", r#"{"token":"t"}"#),
+            ("PUT", "/api/combos", r#"{"combos":[]}"#),
+            ("GET", "/api/connectors", ""),
+            ("GET", "/api/updates/check", ""),
+        ];
+        for (method, uri, body) in cases {
+            for headers in [&[ct][..], &[ct, forged][..]] {
+                let (status, _) = call(test_router(), method, uri, headers, body).await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {uri} must 401 without a token (headers: {headers:?})"
+                );
+            }
+            let bearer = format!("Bearer {TEST_TOKEN}");
+            let (status, _) = call(
+                test_router(),
+                method,
+                uri,
+                &[ct, ("authorization", bearer.as_str())],
+                body,
+            )
+            .await;
+            assert_ne!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} with a valid token must pass the gate"
+            );
+        }
+        // Wrong token is 401 even from a trusted Origin.
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            "/api/bots",
+            &[forged, ("authorization", "Bearer nope")],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Query tokens are honored ONLY on the two header-less GET
+        // shapes: here the pages shape passes the gate (handler
+        // verdict, not 401); the same query on /api/bots is ignored.
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            &format!("/api/pages/some-slug?token={TEST_TOKEN}"),
+            &[],
+            "",
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "pages GET accepts ?token=");
+        let (status, _) = call(
+            test_router(),
+            "GET",
+            &format!("/api/bots?token={TEST_TOKEN}"),
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "query token ignored off-shape");
+    }
+
+    #[tokio::test]
+    async fn empty_configured_token_fails_closed() {
+        // Fail-closed: a router built with an EMPTY token (broken
+        // token store) authorizes nothing — not even a request that
+        // presents an empty/absent credential — while exempt probes
+        // stay open.
+        let router = router_with_token(AppState::with_defaults(), String::new());
+        let (status, _) = call(router.clone(), "GET", "/api/bots", &[], "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(
+            router.clone(),
+            "GET",
+            "/api/bots",
+            &[("authorization", "Bearer anything")],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = call(router, "GET", "/api/health", &[], "").await;
         assert_eq!(status, StatusCode::OK);
     }
 

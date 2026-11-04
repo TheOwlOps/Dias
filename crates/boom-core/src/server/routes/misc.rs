@@ -1894,6 +1894,7 @@ mod tests {
                 let req = Request::builder()
                     .method("GET")
                     .uri(uri)
+                    .header("authorization", "Bearer misc-last-turn-test-token")
                     .body(Body::empty())
                     .unwrap();
                 let res = router.oneshot(req).await.unwrap();
