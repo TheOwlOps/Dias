@@ -15,6 +15,13 @@ const LOCALES = ["en", "vi", "de", "es", "fr", "ja", "ko", "zh"] as const;
 const APPROVAL_KEYS = [
   "title",
   "brokerTitle",
+  "actionShell",
+  "actionFileWrite",
+  "actionFileOutside",
+  "actionOutboundSend",
+  "actionSkillInstall",
+  "actionCredentialFill",
+  "actionBrowserAction",
   "consentTitle",
   "consentBody",
   "consentBodyNoHost",

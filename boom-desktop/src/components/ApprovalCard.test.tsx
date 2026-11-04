@@ -224,8 +224,14 @@ describe("ApprovalCard broker pending", () => {
     await mount();
     const card = container.querySelector('[data-kind="broker"]');
     expect(card).not.toBeNull();
-    expect(card!.textContent).toContain("approvals.brokerTitle");
-    expect(card!.textContent).toContain("shell_run");
+    // The title is the plain-language action phrase for the
+    // pending's broker class (shell -> "Run a command"), never the
+    // raw tool name; the tool name survives only in the title
+    // tooltip the card already had.
+    const title = card!.querySelector(".approval-prompt-title");
+    expect(title?.textContent).toBe("approvals.actionShell");
+    expect(title?.getAttribute("title")).toContain("shell_run");
+    expect(card!.textContent).not.toContain("shell_run");
     // No bot line without a resolvable display name: the raw id is
     // an opaque identifier and must not reach the user.
     expect(card!.textContent).not.toContain("bot-7");
@@ -236,6 +242,58 @@ describe("ApprovalCard broker pending", () => {
     expect(buttonByText("approvals.allowOnce")).toBeDefined();
     expect(buttonByText("approvals.allowRemember")).toBeDefined();
     expect(buttonByText("approvals.deny")).toBeDefined();
+  });
+
+  it("titles the card from the pending's broker class, for every class in the taxonomy", async () => {
+    const cases: Array<[string, string, string]> = [
+      // [class, tool, expected title key]
+      ["file_write", "file_write", "approvals.actionFileWrite"],
+      ["file_outside_workspace", "file_write", "approvals.actionFileOutside"],
+      ["outbound_send", "telegram_send_message", "approvals.actionOutboundSend"],
+      ["skill_install", "install_skill", "approvals.actionSkillInstall"],
+      ["credential_fill", "browser_fill_saved_login", "approvals.actionCredentialFill"],
+      ["browser_action", "browser_click", "approvals.actionBrowserAction"],
+    ];
+    for (const [cls, tool, key] of cases) {
+      snapshot = {
+        pending: [{ ...brokerPending(), id: `brok_${cls}`, class: cls, tool }],
+        grants: [],
+      };
+      await mount();
+      const title = container.querySelector(
+        '[data-kind="broker"] .approval-prompt-title',
+      );
+      expect(title?.textContent, cls).toBe(key);
+      expect(container.textContent, cls).not.toContain(tool);
+      await act(async () => {
+        root.unmount();
+      });
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+    }
+  });
+
+  it("derives the title from the tool for legacy class-less pendings, generic when unclassifiable", async () => {
+    snapshot = {
+      pending: [{ ...brokerPending(), class: null, tool: "email_send" }],
+      grants: [],
+    };
+    await mount();
+    expect(
+      container.querySelector('[data-kind="broker"] .approval-prompt-title')
+        ?.textContent,
+    ).toBe("approvals.actionOutboundSend");
+    snapshot = {
+      pending: [{ ...brokerPending(), class: null, tool: "some_future_tool" }],
+      grants: [],
+    };
+    await poll();
+    const title = container.querySelector(
+      '[data-kind="broker"] .approval-prompt-title',
+    );
+    expect(title?.textContent).toBe("approvals.brokerTitle");
+    expect(container.textContent).not.toContain("some_future_tool");
   });
 
   it("labels the card with the bot's display NAME when the host view resolves it — still never the id", async () => {

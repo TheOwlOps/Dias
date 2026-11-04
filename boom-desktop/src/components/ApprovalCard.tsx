@@ -349,12 +349,15 @@ export function ApprovalCard({
             <ShieldAlert size={15} className="approval-prompt-icon" />
             <div className="approval-prompt-body">
               <div className="approval-prompt-head">
+                {/* Title = plain-language action phrase from the
+                    pending's broker class (brokerActionKey) — the raw
+                    tool name is demoted to this tooltip, the details
+                    spot the card already had. */}
                 <span
                   className="approval-prompt-title"
                   title={`${t("approvals.brokerTitle")} · ${p.tool}`}
                 >
-                  {t("approvals.brokerTitle")} ·{" "}
-                  <span className="approval-prompt-tool">{p.tool}</span>
+                  {t(brokerActionKey(p))}
                 </span>
                 {botLabel(p.bot_id) !== null && (
                   <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
@@ -639,6 +642,93 @@ export function ApprovalCard({
       )}
     </div>
   );
+}
+
+/**
+ * Plain-language action phrase (locale key) for a broker pending,
+ * derived from the broker's OWN class taxonomy — the `BrokerClass`
+ * values core puts on the pending (`crates/boom-core/src/server/
+ * approvals.rs`, `BrokerClass::as_str`). The card title speaks this
+ * phrase, never the raw tool name; the tool name survives only in
+ * the title tooltip that already existed.
+ *
+ * Legacy pendings can carry `class: null`; for those, mirror the
+ * name-only classification core itself performs (`classify_by_name`
+ * + `is_outbound_send` in the same file) so the phrase still comes
+ * from the existing taxonomy, not a parallel one. File tools are
+ * deliberately absent from the fallback: core classifies them by
+ * resolved target, not by name, so a name-only guess could lie —
+ * they fall through to the generic `approvals.brokerTitle`.
+ */
+const SHELL_TOOLS = ["shell_run", "shell_bg", "process_kill"];
+const SKILL_INSTALL_TOOLS = [
+  "install_skill",
+  "install_skill_pack",
+  "approve_skill",
+  "approve_all_staged_skills",
+  "reject_skill",
+];
+const OUTBOUND_SEND_EXACT = [
+  "email_send",
+  "gmail_send",
+  "social_post",
+  "http_post",
+  "telegram_send_photo",
+  "telegram_send_document",
+  "telegram_send_sticker",
+  "discord_send_embed",
+  "messenger_send_image",
+  "messenger_send_quick_replies",
+  "messenger_send_buttons",
+  "slack_send_blocks",
+];
+const CHANNEL_SEND_FAMILIES = [
+  "telegram",
+  "discord",
+  "messenger",
+  "slack",
+  "line",
+  "zalo",
+  "whatsapp",
+];
+
+function isOutboundSendTool(tool: string): boolean {
+  if (OUTBOUND_SEND_EXACT.includes(tool)) return true;
+  for (const fam of CHANNEL_SEND_FAMILIES) {
+    const rest = tool.startsWith(`${fam}_`) ? tool.slice(fam.length + 1) : null;
+    if (
+      rest !== null &&
+      ["send", "post", "publish"].some(
+        (verb) => rest === verb || rest.startsWith(`${verb}_`),
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+export function brokerActionKey(p: ApprovalPending): string {
+  switch (p.class) {
+    case "shell":
+      return "approvals.actionShell";
+    case "file_write":
+      return "approvals.actionFileWrite";
+    case "file_outside_workspace":
+      return "approvals.actionFileOutside";
+    case "outbound_send":
+      return "approvals.actionOutboundSend";
+    case "skill_install":
+      return "approvals.actionSkillInstall";
+    case "credential_fill":
+      return "approvals.actionCredentialFill";
+    case "browser_action":
+      return "approvals.actionBrowserAction";
+  }
+  if (SHELL_TOOLS.includes(p.tool)) return "approvals.actionShell";
+  if (SKILL_INSTALL_TOOLS.includes(p.tool)) return "approvals.actionSkillInstall";
+  if (p.tool === "browser_fill_saved_login") return "approvals.actionCredentialFill";
+  if (isOutboundSendTool(p.tool)) return "approvals.actionOutboundSend";
+  return "approvals.brokerTitle";
 }
 
 /** Locale label for a ticket kind (server snake_case → approvals key). */
