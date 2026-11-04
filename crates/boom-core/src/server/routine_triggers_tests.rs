@@ -834,6 +834,30 @@ async fn patch_and_delete_cron_routes_round_trip() {
     assert!(v["cron"].get("name").is_none(), "name cleared: {v}");
     assert!(v["cron"].get("deliver_to").is_none(), "deliver_to cleared: {v}");
 
+    // Extra fields are ignored (tolerant reader): schedule / trigger /
+    // accept_mode / enabled sent alongside a legitimate field must NOT
+    // be altered — only the four patchable fields can ever change.
+    let (status, body) = call(
+        test_router(),
+        "PATCH",
+        &uri,
+        OWNER_AUTH,
+        r#"{"paused": false, "schedule": {"kind": "every_minutes", "minutes": 99}, "trigger": {"kind": "webhook"}, "accept_mode": "observe", "enabled": false}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["cron"]["schedule"]["kind"], "daily_at", "schedule must ignore PATCH extras");
+    assert_eq!(v["cron"]["schedule"]["time"], "07:30");
+    assert!(v["cron"].get("trigger").is_none(), "trigger must ignore PATCH extras");
+    // accept_mode Auto is the serde-skipped default in the job view, so
+    // absence here IS "still auto" — an applied "observe" would appear.
+    assert!(v["cron"].get("accept_mode").is_none(), "accept_mode must ignore PATCH extras");
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_pd"));
+    assert_eq!(stored[0].accept_mode, cron_tools::AcceptMode::Auto);
+    assert_eq!(v["cron"]["enabled"], true, "enabled must ignore PATCH extras");
+    assert!(v["cron"].get("paused").is_none(), "the one real field (paused=false) applied");
+
     // Invalid bodies → 400 (wrong type, empty prompt, bad target,
     // unsupported channel).
     for bad in [
