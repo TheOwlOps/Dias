@@ -41,6 +41,10 @@ export interface BotPanelProps {
   onClose(): void;
   /** Wave 3: routine-draft auto-open signal from App (draft id). */
   routineDraftSignal?: string | null;
+  /** Wave 4: bumped on every transcript draft-card click so the
+   *  (signal, nonce) pair re-opens the editor even for a draft whose
+   *  id the one-time auto-open already consumed. */
+  routineDraftSignalNonce?: number;
   /** Called after the bot is updated — parent refreshes the roster. */
   onBotUpdated(bot: Bot): void;
 }
@@ -765,12 +769,16 @@ export function BotRoutines({
   botId,
   channels,
   routineDraftSignal,
+  routineDraftSignalNonce,
 }: {
   botId: string;
   channels: string[];
   /** Wave 3 (App auto-open): id of a chat draft App saw while the
    *  panel was closed; BotRoutines opens its prefilled form once. */
   routineDraftSignal?: string | null;
+  /** Wave 4: nonce paired with the signal — a fresh nonce re-opens
+   *  the form for the same draft id (transcript card clicks). */
+  routineDraftSignalNonce?: number;
 }) {
   const { t } = useLanguage();
   const [jobs, setJobs] = useState<CronJobView[] | null>(null);
@@ -929,16 +937,19 @@ export function BotRoutines({
   );
 
   // App auto-open signal: open the signalled draft's form exactly
-  // once per draft id (App only sends it when the panel was closed).
+  // once per (draft id, nonce) pair. Wave 3's auto-open sends nonce 0
+  // once per draft id; Wave 4's transcript draft card bumps the nonce
+  // on every click, so an explicit owner click always re-opens.
   useEffect(() => {
     if (!routineDraftSignal) return;
-    if (openedSignalRef.current === routineDraftSignal) return;
+    const pair = `${routineDraftSignal}#${routineDraftSignalNonce ?? 0}`;
+    if (openedSignalRef.current === pair) return;
     const draft = drafts.find((d) => d.id === routineDraftSignal);
     if (draft) {
-      openedSignalRef.current = routineDraftSignal;
+      openedSignalRef.current = pair;
       openDraftReview(draft);
     }
-  }, [routineDraftSignal, drafts, openDraftReview]);
+  }, [routineDraftSignal, routineDraftSignalNonce, drafts, openDraftReview]);
 
   const discardDraft = async (draft: RoutineDraft) => {
     try {
@@ -2298,7 +2309,7 @@ export function BotAdmissionDecisions({ botId }: { botId: string }) {
   );
 }
 
-export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSignal }: BotPanelProps) {
+export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
   const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(bot.name);
@@ -2548,7 +2559,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                 )}
 
             {/* Wave 3: Routines sit ABOVE the System prompt section. */}
-            <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} />
+            <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} routineDraftSignalNonce={routineDraftSignalNonce} />
 
             {editing ? (
               <>

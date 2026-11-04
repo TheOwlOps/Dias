@@ -254,6 +254,27 @@ function AppContent() {
   const [routineDraftSignal, setRoutineDraftSignal] = useState<string | null>(null);
   const autoOpenedDraftsRef = useRef<Set<string>>(new Set());
   /**
+   * Wave 4: a routine-draft transcript card asks to open its draft in
+   * the Routines editor (`boom:open-routine-draft` from ChatView).
+   * The nonce makes every click a fresh signal, so re-clicking a card
+   * re-opens the form even after the one-time auto-open consumed the
+   * draft id. The card itself never saves — the editor does.
+   */
+  const [routineDraftSignalNonce, setRoutineDraftSignalNonce] = useState(0);
+  useEffect(() => {
+    const open = (e: Event) => {
+      const d = (e as CustomEvent).detail as
+        | { botId?: unknown; draftId?: unknown }
+        | undefined;
+      if (!d || typeof d.draftId !== "string" || d.draftId === "") return;
+      setRoutineDraftSignal(d.draftId);
+      setRoutineDraftSignalNonce((n) => n + 1);
+      setBotPanelOpen(true);
+    };
+    window.addEventListener("boom:open-routine-draft", open);
+    return () => window.removeEventListener("boom:open-routine-draft", open);
+  }, []);
+  /**
    * The bot currently mid-turn in 1:1 chat (reported by ChatView via
    * onTurnActive). Drives the sidebar row's working presence + avatar
    * motion — the Bot payload itself carries no working flag.
@@ -665,6 +686,7 @@ function AppContent() {
           <BotPanel
             bot={activeBot}
             routineDraftSignal={routineDraftSignal}
+            routineDraftSignalNonce={routineDraftSignalNonce}
             onClose={() => setBotPanelOpen(false)}
             onBotUpdated={(updated) => {
               setBots((prev) =>

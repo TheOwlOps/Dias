@@ -2296,6 +2296,43 @@ export function discardTicket(id: string): Promise<void> {
   return postTicketAction(`/api/tickets/${encodeURIComponent(id)}/discard`);
 }
 
+/* ---------------- Routine drafts (Wave 3 staging, Wave 4 cards) ---------------- */
+
+/**
+ * One staged routine draft from `GET /api/bots/{id}/routine-drafts`
+ * (Wave 3): written by the bot's `routine_draft` tool, NEVER a live
+ * job — the owner reviews and saves it in the Routines editor. Only
+ * the fields the transcript draft card needs are parsed here; the
+ * editor keeps its full shape in BotPanel.
+ */
+export interface RoutineDraftSummary {
+  id: string;
+  bot_id: string;
+  name: string | null;
+  prompt: string;
+  /** Epoch seconds. */
+  created_at: number;
+}
+
+export function parseRoutineDrafts(v: unknown): RoutineDraftSummary[] {
+  if (!isRecord(v) || !Array.isArray(v.drafts)) return [];
+  return v.drafts.filter(isRecord).map((d) => ({
+    id: reqString(d.id, "draft.id"),
+    bot_id: typeof d.bot_id === "string" ? d.bot_id : "",
+    name: typeof d.name === "string" && d.name !== "" ? d.name : null,
+    prompt: typeof d.prompt === "string" ? d.prompt : "",
+    created_at: typeof d.created_at === "number" ? d.created_at : 0,
+  }));
+}
+
+/** GET /api/bots/{id}/routine-drafts — the bot's staged chat drafts. */
+export function getRoutineDrafts(botId: string): Promise<RoutineDraftSummary[]> {
+  return getJson(
+    `/api/bots/${encodeURIComponent(botId)}/routine-drafts`,
+    parseRoutineDrafts,
+  );
+}
+
 /* ---------------- Approvals: Auto Review config ---------------- */
 
 export type AutoReviewEffect = "ask" | "allow" | "deny";

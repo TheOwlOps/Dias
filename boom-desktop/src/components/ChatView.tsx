@@ -39,7 +39,12 @@ import {
   NeedsHumanTicketCardView,
   useApprovalsSurface,
 } from "./ApprovalCard";
-import { placePendings } from "../lib/approvalPlacement";
+import { placeByTurnSpan, placePendings } from "../lib/approvalPlacement";
+import {
+  RoutineDraftCard,
+  openRoutineDraft,
+  useRoutineDrafts,
+} from "./RoutineDraftCard";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
@@ -393,7 +398,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     () => placePendings(messages, sessionIdForBot, approvals.pending),
     [messages, sessionIdForBot, approvals.pending],
   );
-
+  // Wave 4, item 2: routine drafts staged from chat turns render as
+  // compact cards at their turn (span rule — drafts carry no
+  // session). The card only opens the staged draft in the Routines
+  // editor; it never saves (Wave 3 guards intact).
+  const routineDrafts = useRoutineDrafts(activeBotId);
+  const draftPlacement = useMemo(
+    () => placeByTurnSpan(messages, routineDrafts),
+    [messages, routineDrafts],
+  );
 
   // Load persisted chat history for the active bot (P1). Session IDs are
   // namespaced per bot (`botmsg_<bot_id>`), so this only ever loads the
@@ -1882,6 +1895,16 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 />
               </div>
             ))}
+            {draftPlacement.byMessage.get(msg.id)?.map((d) => (
+              <div key={d.id} className="approval-prompt approval-prompt--flow">
+                <RoutineDraftCard
+                  draft={d}
+                  onOpen={(draft) =>
+                    activeBotId && openRoutineDraft(activeBotId, draft.id)
+                  }
+                />
+              </div>
+            ))}
             </Fragment>
           );
         })}
@@ -1929,7 +1952,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             the current end of the transcript, still inside the
             scroll flow and associated with this bot — never stacked
             at the composer. Needs-human tickets live here too. */}
-        {(pendingPlacement.atEnd.length > 0 || approvals.tickets.length > 0) && (
+        {(pendingPlacement.atEnd.length > 0 ||
+          approvals.tickets.length > 0 ||
+          draftPlacement.atEnd.length > 0) && (
           <div className="approval-prompt approval-prompt--flow">
             {pendingPlacement.atEnd.map((p) => (
               <ApprovalPendingCardView
@@ -1947,6 +1972,15 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 botNames={botNames}
                 busy={approvals.busyId === tk.id}
                 onAction={(ticket, a) => void approvals.actOnTicket(ticket, a)}
+              />
+            ))}
+            {draftPlacement.atEnd.map((d) => (
+              <RoutineDraftCard
+                key={d.id}
+                draft={d}
+                onOpen={(draft) =>
+                  activeBotId && openRoutineDraft(activeBotId, draft.id)
+                }
               />
             ))}
           </div>
