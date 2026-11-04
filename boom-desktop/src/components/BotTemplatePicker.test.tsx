@@ -81,11 +81,24 @@ async function mountPicker() {
   await act(async () => {
     root.render(<BotTemplatePicker onDone={() => {}} onCancel={() => {}} />);
   });
-  // The template fetch resolves over several microtask turns; flush
-  // until the rows land (the first, cold mount needs the most).
-  for (let i = 0; i < 10; i++) {
-    await act(async () => {});
-    if (!container.textContent?.includes("common.loading")) break;
+  // Wait-for until the template fetch settles and the rows land.
+  // The fetch chain takes a variable amount of real time (a dynamic
+  // Tauri import in getApiToken, then fetch → json → parse) — most
+  // on the first, cold mount — so a fixed-count flush loop can
+  // expire while the picker still shows `common.loading`. Poll the
+  // real condition (loading text gone) until a deadline instead;
+  // the sleep sits inside act() so the fetch's state update lands
+  // wrapped. Expiry throws, failing the test.
+  const deadline = Date.now() + 5000;
+  while (container.textContent?.includes("common.loading")) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        "BotTemplatePicker still shows common.loading after 5000ms",
+      );
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
   }
 }
 
