@@ -181,7 +181,7 @@ function ModalShell({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`mx-auto max-h-[90vh] w-full min-w-0 overflow-y-auto rounded-lg bg-[var(--surface)] p-4 sm:p-5 ${maxWidth} ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
+        className={`mx-auto max-h-[90vh] w-full min-w-0 overflow-y-auto rounded-[var(--radius-modal)] bg-[var(--surface)] p-4 sm:p-5 ${maxWidth} ${closing ? "dialog-pop-out" : "dialog-pop-in"}`}
         onClick={(e) => e.stopPropagation()}
       >
         {children}

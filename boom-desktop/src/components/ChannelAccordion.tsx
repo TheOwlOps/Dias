@@ -361,7 +361,7 @@ function ChannelPanelDialog({
       aria-label={`${name} ${t("channels.rowSettingsLabel")}`}
     >
       <div
-        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5"
+        className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center gap-2.5">

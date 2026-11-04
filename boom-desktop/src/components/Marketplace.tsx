@@ -724,7 +724,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
     >
       <div
         ref={dialogRef}
-        className="marketplace-dialog flex max-h-full w-full max-w-[860px] flex-col overflow-hidden rounded-[24px] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
+        className="marketplace-dialog flex max-h-full w-full max-w-[860px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-center gap-2.5 px-7 pt-6 pb-4">

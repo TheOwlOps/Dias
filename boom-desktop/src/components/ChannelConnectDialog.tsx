@@ -89,7 +89,7 @@ export default function ChannelConnectDialog({
       aria-label={`${t("channels.dialog.title")} ${channelName}`}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5"
+        className="w-full max-w-md rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] p-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

@@ -78,7 +78,7 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
         {/* ---- Step card ---- */}
         <div
           key={step}
-          className="tab-fade--once rounded-2xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,transparent)] p-8 shadow-2xl shadow-black/50 backdrop-blur"
+          className="tab-fade--once rounded-[var(--radius-modal)] border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_90%,transparent)] p-8 shadow-2xl shadow-black/50 backdrop-blur"
         >
           {step === 0 && <WelcomeStep onStart={() => wz.next()} />}
 

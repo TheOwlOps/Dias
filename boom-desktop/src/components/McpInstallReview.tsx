@@ -131,7 +131,7 @@ export function McpInstallReview({
       onClick={onCancel}
     >
       <div
-        className="flex max-h-full w-full max-w-[640px] flex-col overflow-hidden rounded-[24px] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
+        className="flex max-h-full w-full max-w-[640px] flex-col overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-center gap-2.5 px-6 pt-5 pb-3">

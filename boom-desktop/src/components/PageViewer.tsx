@@ -51,7 +51,7 @@ export function PageViewer({
         style={{
           width: "min(1000px, 100%)", height: "min(90vh, 860px)",
           background: "var(--surface)", border: "1px solid var(--border)",
-          borderRadius: 14, overflow: "hidden",
+          borderRadius: "var(--radius-modal)", overflow: "hidden",
           display: "flex", flexDirection: "column",
           boxShadow: "0 24px 64px rgba(0,0,0,0.5)",
         }}

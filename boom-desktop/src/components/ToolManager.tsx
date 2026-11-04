@@ -119,7 +119,7 @@ function RunModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
-      <div className="w-full max-w-lg rounded-lg bg-[var(--surface)] p-5" onClick={(e) => e.stopPropagation()}>
+      <div className="w-full max-w-lg rounded-[var(--radius-modal)] bg-[var(--surface)] p-5" onClick={(e) => e.stopPropagation()}>
         <h3 className="mb-1 font-semibold text-[var(--text)]">{t("tools.run")}: {tool.name}</h3>
         <p className="mb-3 text-sm text-[var(--muted)]">{tool.description}</p>
         {connectorName !== null && !connectorConnected ? (

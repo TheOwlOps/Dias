@@ -389,7 +389,7 @@ function PolicyModal({ group, onClose, onSaved }: {
       aria-label={`${t("group.policyFor")} ${group.name}`}
     >
       <div
-        className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-lg bg-[var(--surface)] p-5"
+        className="flex max-h-[80vh] w-full max-w-lg flex-col rounded-[var(--radius-modal)] bg-[var(--surface)] p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-1 flex items-start justify-between gap-3">
