@@ -279,11 +279,26 @@
 
 /* -- Composer --------------------------------------------------------- */
 
-.gc-composer-wrap { padding: 8px 20px 16px; }
+/* Wave 1, item 3 — the composer is a DOCKED BOTTOM BAR (GrokBot
+   geometry): the wrap spans the full chat-column width with a
+   hairline top rule and no floating gap; it ends at the BotPanel's
+   left edge structurally (the wrap lives in the chat flex column,
+   left of the panel column). The pill itself keeps Boom's settled
+   contents and order, shadow-lift removed so it reads anchored, not
+   floating. The approval stack and plan bar above it keep the 720px
+   document column (recorded divergence: transcript stays a document
+   column; only the composer bar goes full width).
+   (Was: floating centered 720px pill.) */
+.gc-composer-wrap {
+  padding: 10px 20px 14px;
+  flex-shrink: 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border-soft);
+}
 
 .gc-composer-inner {
-  max-width: 720px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
 }
 
 .gc-composer {
@@ -298,7 +313,9 @@
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  /* Docked (Wave 1): no shadow lift — the bar is anchored to the
+     chat column's bottom edge, not floating above it. */
+  box-shadow: none;
   padding: 4px;
   transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-radius var(--motion-enter-sm);
 }
