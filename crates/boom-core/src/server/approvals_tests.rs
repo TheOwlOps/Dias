@@ -2360,3 +2360,35 @@ fn auto_review_parse_verdict_is_defensive() {
     assert!(matches!(parse_verdict("I think allow"), Err(ReviewFailure::Malformed(_))));
     assert!(matches!(parse_verdict("{\"verdict\":\"maybe\"}"), Err(ReviewFailure::Malformed(_))));
 }
+
+/// BITE 1b: `pending_for_session` is the detailed park signal the
+/// group park monitor polls — it must report the parked session's
+/// pending with its episode id, bot, tool and class, report nothing
+/// for other sessions, and clear once the park resolves.
+#[tokio::test]
+async fn pending_for_session_reports_park_details_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let args = json!({"cmd": "echo park-details"});
+    let classified = broker.classify_call("shell_run", &args).unwrap();
+    let b2 = broker.clone();
+    let id = ident("bot_park_details", "sess_park_details_unique", "t");
+    let handle = tokio::spawn(async move {
+        b2.evaluate(&id, "shell_run", &args, &classified, None).await
+    });
+    let pending = wait_pending(&broker).await;
+    let pid = pending["id"].as_str().unwrap().to_string();
+
+    let infos = broker.pending_for_session("sess_park_details_unique");
+    assert_eq!(infos.len(), 1, "{infos:?}");
+    assert_eq!(infos[0].id, pid);
+    assert_eq!(infos[0].bot_id, "bot_park_details");
+    assert_eq!(infos[0].session_id, "sess_park_details_unique");
+    assert_eq!(infos[0].tool, "shell_run");
+    assert_eq!(infos[0].class, "shell");
+    assert!(broker.pending_for_session("sess_someone_else").is_empty());
+
+    assert!(matches!(broker.decide(&pid, "allow_once"), DecideOutcome::GrantedOnce));
+    handle.await.unwrap().unwrap();
+    assert!(broker.pending_for_session("sess_park_details_unique").is_empty());
+}

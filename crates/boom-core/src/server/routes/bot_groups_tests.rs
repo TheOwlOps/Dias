@@ -3362,3 +3362,103 @@ async fn group_turn_two_sees_turn_one_and_task_framing() {
     let second = &seen[2].0;
     assert!(second.contains("DISTINCT-REPLY"));
 }
+
+// ---------------------------------------------------------------------------
+// BITE 1b: broker-park visibility in the group transcript.
+//
+// Proof level: the park-DETECTION seam (`record_park_notices`, fed by
+// `pending_for_session` in the live monitor of `run_group_bot_turn`).
+// A full broker-parked harness turn is staged end-to-end only by the
+// live H1 spot-check; here the seam receives the same
+// `BrokerPendingInfo` values the monitor polls, against the real
+// (in-memory) group storage.
+// ---------------------------------------------------------------------------
+
+fn pending_info(id: &str, bot_id: &str, class: &str) -> crate::server::approvals::BrokerPendingInfo {
+    crate::server::approvals::BrokerPendingInfo {
+        id: id.to_string(),
+        bot_id: bot_id.to_string(),
+        session_id: "botmsg_g_b".to_string(),
+        tool: "shell_run".to_string(),
+        class: class.to_string(),
+    }
+}
+
+fn park_entries(state: &AppState, gid: &str) -> Vec<BotGroupMessage> {
+    state
+        .storage
+        .list_bot_group_messages(gid)
+        .into_iter()
+        .filter(|m| m.bot_id == PARK_TRANSCRIPT_MARKER)
+        .collect()
+}
+
+#[test]
+fn park_notice_recorded_once_with_bot_and_class() {
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let mut tracker = ParkNoticeTracker::default();
+    let pendings = vec![pending_info("brok_park_1", &b1, "shell")];
+    assert_eq!(record_park_notices(&state, &gid, "One", &pendings, &mut tracker), 1);
+    let entries = park_entries(&state, &gid);
+    assert_eq!(entries.len(), 1, "exactly one park entry: {entries:?}");
+    let e = &entries[0];
+    assert!(e.text.starts_with("[park:brok_park_1]"), "traceable marker: {}", e.text);
+    assert!(e.text.contains("One"), "names the waiting bot: {}", e.text);
+    assert!(e.text.contains("shell"), "names the class waited on: {}", e.text);
+    assert!(
+        e.text.contains("paused pending approval"),
+        "states the turn is paused pending approval: {}",
+        e.text
+    );
+    assert!(e.bot_name.contains("One"), "row is attributed to the waiting bot: {}", e.bot_name);
+}
+
+#[test]
+fn park_notice_absent_when_turn_never_parks() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let mut tracker = ParkNoticeTracker::default();
+    assert_eq!(record_park_notices(&state, &gid, "One", &[], &mut tracker), 0);
+    assert!(park_entries(&state, &gid).is_empty());
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
+}
+
+#[test]
+fn park_notice_repolls_do_not_duplicate_but_new_episode_does() {
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let mut tracker = ParkNoticeTracker::default();
+    let first = vec![pending_info("brok_park_1", &b1, "shell")];
+    // The monitor polls the same live park repeatedly (every 200 ms
+    // for up to the 900 s broker timeout): still exactly one entry.
+    for _ in 0..5 {
+        record_park_notices(&state, &gid, "One", &first, &mut tracker);
+    }
+    assert_eq!(park_entries(&state, &gid).len(), 1);
+    // A SECOND park episode of the same turn (a new broker request)
+    // earns its own entry — one per park, not one per turn.
+    let second = vec![pending_info("brok_park_2", &b1, "shell")];
+    assert_eq!(record_park_notices(&state, &gid, "One", &second, &mut tracker), 1);
+    let entries = park_entries(&state, &gid);
+    assert_eq!(entries.len(), 2);
+    assert!(entries[1].text.starts_with("[park:brok_park_2]"));
+    // And the second episode's re-polls dedupe as well.
+    record_park_notices(&state, &gid, "One", &second, &mut tracker);
+    assert_eq!(park_entries(&state, &gid).len(), 2);
+}
+
+#[test]
+fn park_notice_stays_out_of_the_history_block() {
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let mut tracker = ParkNoticeTracker::default();
+    record_park_notices(&state, &gid, "One", &[pending_info("brok_park_1", &b1, "shell")], &mut tracker);
+    state
+        .storage
+        .add_bot_group_message(&gid, "", "user", "hello team", &GroupMessageMeta::default())
+        .unwrap();
+    let messages = state.storage.list_bot_group_messages(&gid);
+    let block = format_group_history_block(&messages, None);
+    assert!(block.contains("hello team"));
+    assert!(
+        !block.contains("waiting for approval"),
+        "coordination rows must not reach the model as conversation: {block}"
+    );
+}

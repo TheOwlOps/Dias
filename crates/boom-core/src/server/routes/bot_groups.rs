@@ -460,6 +460,45 @@ async fn run_group_bot_turn(
             }
         }
     });
+    // Park visibility (BITE 1b): while this GROUP turn runs, watch
+    // its session's broker pendings — the same live-park signal the
+    // turn watchdog freezes on (`pending_session_ids`, detailed
+    // form) — and persist ONE transcript notice per park episode, so
+    // a turn parked on an approval is visible in the group promptly
+    // instead of reading as a hang. Group turns only: this runner is
+    // the group path (DM recipient turns use `run_dm_bot_turn` and
+    // keep their existing approval surfacing). The monitor never
+    // touches the broker or the turn itself; it only observes and
+    // records.
+    let park_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let park_monitor = {
+        let state = state.clone();
+        let group_id = group_id.to_string();
+        let bot_name = bot.name.clone();
+        let session_id = session_id.clone();
+        let done = park_done.clone();
+        tokio::spawn(async move {
+            let mut tracker = ParkNoticeTracker::default();
+            loop {
+                let pendings =
+                    crate::server::approvals::pending_for_session(&session_id);
+                if !pendings.is_empty() {
+                    record_park_notices(
+                        &state,
+                        &group_id,
+                        &bot_name,
+                        &pendings,
+                        &mut tracker,
+                    );
+                }
+                if done.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(PARK_NOTICE_POLL_MS))
+                    .await;
+            }
+        })
+    };
     let req = TurnRequest {
         prompt,
         strategy: "auto".to_string(),
@@ -478,6 +517,12 @@ async fn run_group_bot_turn(
         .await
         .map(|r| r.reply)
         .map_err(turn_error);
+    // Turn over: one final park poll (the loop above runs its check
+    // before testing `done`), then the monitor ends — a park still
+    // live at turn end is resolved by the wiring layer's turn-end
+    // deny, and its notice is already in the transcript.
+    park_done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = park_monitor.await;
     // The turn's sender dropped with the request, so the forwarder
     // drains and ends — at that point the trace is complete; then
     // mark this bot's bubble complete (a no-op without an SSE sink).
@@ -654,8 +699,8 @@ const GROUP_HISTORY_LIMIT: usize = 20;
 /// the turn's own wrapper. The block is rebuilt at every bot turn, so
 /// a later bot in the same dispatch DOES see earlier bots' replies
 /// from this dispatch (persisted by then), plus all prior turns.
-/// DM transcript markers and empty texts are skipped; each message is
-/// capped at 2000 chars like the 1:1 history block.
+/// DM transcript markers, park notices and empty texts are skipped;
+/// each message is capped at 2000 chars like the 1:1 history block.
 fn format_group_history_block(
     messages: &[BotGroupMessage],
     exclude_id: Option<&str>,
@@ -663,7 +708,9 @@ fn format_group_history_block(
     let kept: Vec<&BotGroupMessage> = messages
         .iter()
         .filter(|m| Some(m.id.as_str()) != exclude_id)
-        .filter(|m| m.bot_id != DM_TRANSCRIPT_MARKER)
+        // Coordination rows are transcript furniture, not conversation
+        // for the model: DM markers and park notices stay out.
+        .filter(|m| m.bot_id != DM_TRANSCRIPT_MARKER && m.bot_id != PARK_TRANSCRIPT_MARKER)
         .filter(|m| !m.text.trim().is_empty())
         .collect();
     let recent: Vec<&&BotGroupMessage> = kept
@@ -862,6 +909,101 @@ struct GroupDmExecutor {
 /// Marker `bot_id` for DM handoff events in the group transcript.
 /// The frontend renders these collapsed ("🤖 A ↔ B đang phối hợp...").
 pub const DM_TRANSCRIPT_MARKER: &str = "__dm__";
+
+/// Marker `bot_id` for broker-park notices in the group transcript
+/// (group-parity BITE 1b) — the park counterpart of
+/// [`DM_TRANSCRIPT_MARKER`]: a coordination-style row, persisted
+/// through the same `add_bot_group_message` path as every other
+/// group record, stating that a member's turn is paused on a broker
+/// approval. Without it a parked group turn is indistinguishable
+/// from a hang in the group: the approval card lives on the 1:1 /
+/// API surface, while the group itself shows silence for the whole
+/// broker park (up to the 900 s broker timeout — held-out H1).
+pub const PARK_TRANSCRIPT_MARKER: &str = "__park__";
+
+/// How often a running group turn polls the broker for a park of
+/// its own session. A park entry lands within one interval of the
+/// park beginning — prompt against the 600 s client window and the
+/// 900 s broker timeout it makes visible.
+const PARK_NOTICE_POLL_MS: u64 = 200;
+
+/// One group turn's park-notice dedup state: the broker request ids
+/// this turn has already announced. A park EPISODE is one pending
+/// request — re-polls of the same live pending must not spam the
+/// transcript, while a later, distinct park of the same turn (a new
+/// request id) earns its own entry.
+#[derive(Default)]
+struct ParkNoticeTracker {
+    seen: std::collections::HashSet<String>,
+}
+
+impl ParkNoticeTracker {
+    /// The pendings in `pendings` this tracker has never seen, in
+    /// broker order; each returned pending is recorded as seen, so
+    /// observing the same live park again yields nothing.
+    fn observe(
+        &mut self,
+        pendings: &[crate::server::approvals::BrokerPendingInfo],
+    ) -> Vec<crate::server::approvals::BrokerPendingInfo> {
+        let mut fresh = Vec::new();
+        for p in pendings {
+            if self.seen.insert(p.id.clone()) {
+                fresh.push(p.clone());
+            }
+        }
+        fresh
+    }
+}
+
+/// The persisted text of one park notice. The `[park:<id>]` prefix
+/// mirrors the `[dm:<id>]` convention of DM markers: it carries the
+/// broker request id in the record itself, so the entry is traceable
+/// to the exact pending it announced. The body names the waiting
+/// bot, the brokered CLASS it waits on (never the call's summary or
+/// args), and that its turn is paused pending approval.
+fn park_notice_text(
+    bot_name: &str,
+    pending: &crate::server::approvals::BrokerPendingInfo,
+) -> String {
+    format!(
+        "[park:{}] ⏸ {bot_name} is waiting for approval ({}) — turn paused pending approval.",
+        pending.id, pending.class
+    )
+}
+
+/// Persist one park notice per NEW park episode in `pendings`
+/// (dedup via `tracker`) and return how many entries were written.
+/// This is the park-detection seam: the live monitor in
+/// `run_group_bot_turn` feeds it the session's live broker pendings
+/// ([`crate::server::approvals::pending_for_session`] — the detailed
+/// form of the watchdog's park signal) on every poll.
+fn record_park_notices(
+    state: &AppState,
+    group_id: &str,
+    bot_name: &str,
+    pendings: &[crate::server::approvals::BrokerPendingInfo],
+    tracker: &mut ParkNoticeTracker,
+) -> usize {
+    let mut written = 0;
+    for pending in tracker.observe(pendings) {
+        let text = park_notice_text(bot_name, &pending);
+        let meta = GroupMessageMeta::default();
+        if state
+            .storage
+            .add_bot_group_message(
+                group_id,
+                PARK_TRANSCRIPT_MARKER,
+                &format!("⏸ {bot_name}"),
+                &text,
+                &meta,
+            )
+            .is_ok()
+        {
+            written += 1;
+        }
+    }
+    written
+}
 
 /// A DM that passed every guard and is persisted as pending: the row,
 /// the recipient, and everything needed to run the recipient's turn.

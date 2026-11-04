@@ -1470,6 +1470,28 @@ pub fn pending_session_ids() -> Vec<String> {
     global_broker().pending_session_ids()
 }
 
+/// One live parked pending, as seen by park observers (group-parity
+/// BITE 1b): the request id is the park EPISODE's identity — the
+/// dedup key for "one visible entry per park" — and `class` is the
+/// brokered class string ([`BrokerClass::as_str`], e.g. `"shell"`).
+/// Carries no summary and no args: an observer naming what a turn
+/// waits on never needs (and must never surface) the call's payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokerPendingInfo {
+    pub id: String,
+    pub bot_id: String,
+    pub session_id: String,
+    pub tool: String,
+    pub class: String,
+}
+
+/// Live parked pendings of one session on the production broker —
+/// the detailed form of [`pending_session_ids`] for observers that
+/// must name the waiting bot and the class it waits on.
+pub fn pending_for_session(session_id: &str) -> Vec<BrokerPendingInfo> {
+    global_broker().pending_for_session(session_id)
+}
+
 /// The browser-permissions floor for credential fills (DESIGN §2
 /// step 1): the same file and semantics `tools/browser.rs`
 /// enforces — missing file/key allows, `"deny"` for `fill_login`
@@ -2402,6 +2424,27 @@ impl Broker {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// Live parked pendings of one session, with the fields a park
+    /// observer needs (BITE 1b): request id (the park episode's
+    /// identity), waiting bot, tool and brokered class. Same
+    /// liveness rule as [`Broker::pending_session_ids`].
+    pub fn pending_for_session(&self, session_id: &str) -> Vec<BrokerPendingInfo> {
+        let now = now_secs();
+        let inner = self.lock();
+        inner
+            .pending
+            .iter()
+            .filter(|p| p.expires_at > now && p.session_id == session_id)
+            .map(|p| BrokerPendingInfo {
+                id: p.id.clone(),
+                bot_id: p.bot_id.clone(),
+                session_id: p.session_id.clone(),
+                tool: p.tool.clone(),
+                class: p.class.as_str().to_string(),
+            })
+            .collect()
     }
 
     /// Resolve every parked pending of one `(bot_id, session_id)`
