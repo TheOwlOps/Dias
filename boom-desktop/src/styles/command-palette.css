@@ -52,7 +52,7 @@
   min-width: 0;
   border: none;
   background: transparent;
-  font-size: 16px;
+  font-size: var(--text-body-size);
   color: var(--text);
   outline: none;
 }
@@ -69,7 +69,7 @@
   height: 20px;
   flex-shrink: 0;
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--text-micro-size);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;

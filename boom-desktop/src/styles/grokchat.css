@@ -851,7 +851,7 @@
   align-items: center;
   gap: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   margin-bottom: 5px;
   min-width: 0;
@@ -934,7 +934,7 @@
 .plan-step-stall-note {
   flex-basis: 100%;
   margin-left: 20px;
-  font-size: 11.5px;
+  font-size: var(--text-micro-size);
   color: var(--warning, #FF9F0A);
 }
 .plan-step-blocked-chip,
@@ -942,7 +942,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0 6px;
-  font-size: 10.5px;
+  font-size: var(--text-micro-size);
   color: var(--muted);
   flex-shrink: 0;
   margin-top: 1px;
@@ -960,7 +960,7 @@
 .plan-step-reason {
   flex-basis: 100%;
   margin-left: 20px;
-  font-size: 11.5px;
+  font-size: var(--text-micro-size);
   line-height: 1.35;
   color: var(--danger);
   white-space: nowrap;
@@ -980,7 +980,7 @@
   background: var(--surface);
   padding: 8px 12px;
   margin-bottom: 8px;
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
   color: var(--muted);
   cursor: pointer;
 }
@@ -1089,19 +1089,19 @@
 .approval-prompt-tool { font-family: ui-monospace, monospace; font-weight: 400; }
 .approval-prompt-bot { font-size: 11px; color: var(--text-3); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .approval-prompt-exp { font-size: 11px; color: var(--text-3); white-space: nowrap; flex: none; }
-.approval-prompt-hint { font-size: 12px; color: var(--text-2); margin-top: 1px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.approval-prompt-hint { font-size: var(--text-caption-size); color: var(--text-2); margin-top: 1px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .approval-prompt-args { font-family: ui-monospace, monospace; font-size: 11px; color: var(--text-2); margin-top: 2px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .approval-prompt-actions { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: none; }
 .approval-prompt-actions button { white-space: nowrap; cursor: pointer; line-height: 1.35; }
-.approval-prompt-allow { background: var(--accent); color: var(--accent-fg); border: 1px solid transparent; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 600; }
+.approval-prompt-allow { background: var(--accent); color: var(--accent-fg); border: 1px solid transparent; border-radius: 8px; padding: 5px 12px; font-size: var(--text-caption-size); font-weight: 600; }
 .approval-prompt-allow:hover:not(:disabled) { background: var(--accent-hover); }
-.approval-prompt-remember { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 5px 12px; font-size: 12px; }
-.approval-prompt-deny { background: transparent; color: var(--text-2); border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; font-size: 12px; }
+.approval-prompt-remember { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 5px 12px; font-size: var(--text-caption-size); }
+.approval-prompt-deny { background: transparent; color: var(--text-2); border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; font-size: var(--text-caption-size); }
 .approval-prompt-remember:hover:not(:disabled), .approval-prompt-deny:hover:not(:disabled) { background: var(--fill-hover); }
-.approval-prompt-granted { font-size: 12px; color: var(--success); padding: 2px 4px; }
+.approval-prompt-granted { font-size: var(--text-caption-size); color: var(--success); padding: 2px 4px; }
 /* Broker + consent cards (Phase 2): inline error note and the quiet
    saved-grants list. */
-.approval-prompt-note { font-size: 12px; color: var(--danger); padding: 2px 4px; }
+.approval-prompt-note { font-size: var(--text-caption-size); color: var(--danger); padding: 2px 4px; }
 .approval-prompt-card button:disabled { opacity: 0.55; }
 /* Consent (credential fill) is told apart from a broker card by its
    key icon + title wording — the only color difference is the icon
@@ -1111,13 +1111,13 @@
 /* Needs-human ticket cards (IDEA 1): same card family, told apart
    by the alert icon + wording; no new colors, no animation. */
 .approval-prompt-ticket .approval-prompt-icon { color: var(--danger); }
-.approval-grants { font-size: 12px; opacity: 0.85; }
-.approval-grants-toggle { display: inline-flex; align-items: center; gap: 4px; background: transparent; border: none; color: inherit; font-size: 12px; padding: 2px 4px; cursor: pointer; }
+.approval-grants { font-size: var(--text-caption-size); opacity: 0.85; }
+.approval-grants-toggle { display: inline-flex; align-items: center; gap: 4px; background: transparent; border: none; color: inherit; font-size: var(--text-caption-size); padding: 2px 4px; cursor: pointer; }
 .approval-grants-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .approval-grants-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 6px 8px; }
 .approval-grants-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .approval-grants-date { opacity: 0.6; }
-.approval-grants-revoke { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 4px 10px; font-size: 12px; flex: none; }
+.approval-grants-revoke { background: transparent; color: inherit; border: 1px solid var(--border-input); border-radius: 8px; padding: 4px 10px; font-size: var(--text-caption-size); flex: none; }
 
 /* Stop button in the 1:1 composer while a turn runs. */
 .gc-send.gc-stop {
