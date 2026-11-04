@@ -131,7 +131,12 @@ function AppContent() {
     applyPlatformDataset();
   }, []);
   useEffect(() => {
-    const openSettings = () => setSettingsOpen(true);
+    const openSettings = () => {
+      // Plain open (Cmd+,): no explicit section — SettingsModal lands
+      // on the last-used section or Appearance.
+      setSettingsSection(undefined);
+      setSettingsOpen(true);
+    };
     window.addEventListener("boom:open-settings", openSettings);
     return () => window.removeEventListener("boom:open-settings", openSettings);
   }, []);
@@ -203,7 +208,10 @@ function AppContent() {
       unlisten?.();
     };
   }, []);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("providers");
+  // Explicit Settings section requested by the palette / a deep link;
+  // undefined = plain open, which lands on the last-used section (or
+  // Appearance) inside SettingsModal (Wave 0 item 6).
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined);
 
   const openSettingsSection = useCallback((section: SettingsSection) => {
     setSettingsSection(section);
@@ -468,7 +476,10 @@ function AppContent() {
     setCreatingGroup(true);
     setMobileNavOpen(false);
   }, []);
-  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsSection(undefined);
+    setSettingsOpen(true);
+  }, []);
   // F5: stable GroupChatView callbacks (loadGroups is already stable).
   const handleGroupDeleted = useCallback(
     (id: string) => {
@@ -554,7 +565,7 @@ function AppContent() {
             <ChatView
               sessionId={activeSession}
               onTogglePanel={noop}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={handleOpenSettings}
               onBotApi={handleBotApi}
               bots={bots}
               onTurnActive={handleTurnActive}

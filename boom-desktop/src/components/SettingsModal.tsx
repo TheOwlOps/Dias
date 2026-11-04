@@ -66,23 +66,83 @@ function sectionLabel(t: (key: string) => string, id: SettingsSection): string {
   return t(`settings.sections.${id}`);
 }
 
+/** localStorage key for the last section the user visited in Settings. */
+export const SETTINGS_LAST_SECTION_KEY = "boom.settings.lastSection";
+
+const SECTION_IDS: ReadonlySet<string> = new Set([
+  "plugins",
+  "providers",
+  "appearance",
+  "notifications",
+  "about",
+  "usage",
+  "browserLogins",
+]);
+
+export function isSettingsSection(v: unknown): v is SettingsSection {
+  return typeof v === "string" && SECTION_IDS.has(v);
+}
+
+/**
+ * Where Settings lands on open (Wave 0 item 6): an explicitly
+ * requested section (command palette / deep link) always wins; else
+ * the last section the user visited, persisted client-side; else
+ * Appearance — never Providers (API-key management) as the front
+ * door. "providers" is the Plugins sub-tab's alias: both land on the
+ * Plugins section. Exported for tests.
+ */
+export function resolveSettingsLanding(
+  explicit: SettingsSection | undefined,
+  stored: string | null,
+): SettingsSection {
+  if (explicit) return explicit;
+  if (isSettingsSection(stored)) return stored;
+  return "appearance";
+}
+
+function readStoredSection(): string | null {
+  try {
+    return localStorage.getItem(SETTINGS_LAST_SECTION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function persistSection(id: SettingsSection): void {
+  try {
+    localStorage.setItem(SETTINGS_LAST_SECTION_KEY, id);
+  } catch {
+    /* storage unavailable — landing just falls back next time */
+  }
+}
+
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
-  /** Section to open on; defaults to "general". */
+  /** Explicit section to open on (palette / deep link). When absent,
+   *  the modal lands on the last-used section, or Appearance. */
   initialSection?: SettingsSection;
 }
 
-export function SettingsModal({ open, onClose, initialSection = "providers" }: SettingsModalProps) {
+export function SettingsModal({ open, onClose, initialSection }: SettingsModalProps) {
   const { t } = useLanguage();
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [section, setSectionState] = useState<SettingsSection>(() =>
+    resolveSettingsLanding(initialSection, readStoredSection()),
+  );
   const [search, setSearch] = useState("");
   const closeRef = useRef<HTMLButtonElement>(null);
 
-  // Reset to initial section each time the modal opens.
+  /** Switch section AND remember it as the last-used landing. */
+  const setSection = (id: SettingsSection) => {
+    persistSection(id);
+    setSectionState(id);
+  };
+
+  // Resolve the landing each time the modal opens (an explicit
+  // request beats the persisted last-used section).
   useEffect(() => {
     if (open) {
-      setSection(initialSection);
+      setSectionState(resolveSettingsLanding(initialSection, readStoredSection()));
       setSearch("");
     }
   }, [open, initialSection]);
@@ -123,7 +183,7 @@ export function SettingsModal({ open, onClose, initialSection = "providers" }: S
       aria-label={t("settings.title")}
     >
       <div
-        className="flex h-[85vh] w-full max-w-5xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)] shadow-2xl"
+        className="flex h-[85vh] w-full max-w-5xl overflow-hidden rounded-[var(--radius-modal)] border border-[var(--border)] bg-[var(--bg)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left sidebar: search + section nav */}
