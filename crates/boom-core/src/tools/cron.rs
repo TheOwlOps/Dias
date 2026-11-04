@@ -243,6 +243,14 @@ pub struct CronJob {
     #[serde(default, skip_serializing_if = "is_auto_mode")]
     pub accept_mode: AcceptMode,
     pub enabled: bool,
+    /// Owner pause (Wave 3): a paused job stays fully configured
+    /// (schedule / trigger / enabled untouched) but no automatic
+    /// path fires it — the scheduler does not claim it, the channel
+    /// matcher skips it before admission, and webhooks answer the
+    /// uniform 404. Serde default + skip-when-false keep existing
+    /// `crons.json` files and unpaused jobs byte-identical.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
     /// Epoch seconds.
     pub created_at: i64,
     /// Epoch seconds of the last fired run, if any.
@@ -273,6 +281,10 @@ pub struct CronJob {
 
 fn is_auto_mode(mode: &AcceptMode) -> bool {
     *mode == AcceptMode::Auto
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -555,8 +567,9 @@ pub fn parse_deliver_target(target: &str) -> Option<(&str, &str)> {
 
 /// Validate a `deliver_to` argument for storage: must be
 /// `"<channel>:<chat_id>"` with a channel the send path supports.
-/// Returns the trimmed target to persist.
-fn validate_deliver_to(raw: &str) -> Result<String, ToolError> {
+/// Returns the trimmed target to persist. Public so routine
+/// drafts validate `deliver_to` exactly like job creation.
+pub fn validate_deliver_to(raw: &str) -> Result<String, ToolError> {
     let target = raw.trim();
     let (channel, _) = parse_deliver_target(target).ok_or_else(|| {
         ToolError::InvalidArgs(format!(
@@ -721,6 +734,7 @@ fn add_job_inner(
         // carry a mode in.
         accept_mode: AcceptMode::Auto,
         enabled: true,
+        paused: false,
         created_at: now,
         last_run_at: None,
         deliver_to,
@@ -754,6 +768,67 @@ pub fn remove_job_at(home: &Path, job_id: &str) -> Result<bool, ToolError> {
     }
     save_jobs_at(&path, &jobs)?;
     Ok(true)
+}
+
+/// Owner edits to a job (Wave 3 `PATCH /api/bots/{id}/crons/{job_id}`).
+/// Each field is `None` when the request did not mention it; the
+/// nested `Option` for `name` / `deliver_to` distinguishes "clear
+/// it" (`Some(None)`) from "leave it" (`None`). Schedule, trigger
+/// and accept mode are deliberately NOT patchable here — schedule /
+/// trigger changes mean delete + recreate, and accept mode keeps
+/// its dedicated route.
+#[derive(Debug, Default, Clone)]
+pub struct CronJobPatch {
+    pub paused: Option<bool>,
+    pub name: Option<Option<String>>,
+    pub prompt: Option<String>,
+    pub deliver_to: Option<Option<String>>,
+}
+
+/// Apply a [`CronJobPatch`] under the same file-lock discipline as
+/// every other job mutation, and persist. Returns the updated job,
+/// or `None` when no such job exists. Validation mirrors creation:
+/// a patched prompt must be non-empty and a patched `deliver_to`
+/// must be a well-formed supported target.
+pub fn update_job_at(
+    home: &Path,
+    job_id: &str,
+    patch: &CronJobPatch,
+) -> Result<Option<CronJob>, ToolError> {
+    if let Some(prompt) = &patch.prompt {
+        if prompt.trim().is_empty() {
+            return Err(ToolError::InvalidArgs("prompt must not be empty".into()));
+        }
+    }
+    let deliver_to = match &patch.deliver_to {
+        Some(Some(raw)) => Some(Some(validate_deliver_to(raw)?)),
+        other => other.clone(),
+    };
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = home.join("crons.json");
+    let mut jobs = load_jobs_at(&path);
+    let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) else {
+        return Ok(None);
+    };
+    if let Some(paused) = patch.paused {
+        job.paused = paused;
+    }
+    if let Some(name) = &patch.name {
+        job.name = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    if let Some(prompt) = &patch.prompt {
+        job.prompt = prompt.trim().to_string();
+    }
+    if let Some(target) = &deliver_to {
+        job.deliver_to = target.clone();
+    }
+    let updated = job.clone();
+    save_jobs_at(&path, &jobs)?;
+    Ok(Some(updated))
 }
 
 /// Set a job's admission accept mode (IDEA 2). Owner-facing REST
@@ -798,7 +873,11 @@ pub fn take_due_jobs_at(path: &Path, now: i64) -> Result<Vec<CronJob>, ToolError
         let Some(schedule) = job.schedule.clone() else {
             continue;
         };
-        if job.enabled && job.next_run_at <= now {
+        // Paused jobs are NOT claimed and their `next_run_at` is
+        // left untouched: on resume the missed-run collapse in
+        // `next_run_after` (recomputed from *now* at claim time)
+        // yields at most one catch-up fire, never one per miss.
+        if job.enabled && !job.paused && job.next_run_at <= now {
             job.last_run_at = Some(now);
             job.next_run_at = next_run_after(&schedule, now);
             due.push(job.clone());
@@ -1140,6 +1219,138 @@ impl Tool for CronRemove {
         } else {
             Err(ToolError::NotFound(format!("unknown cron job: '{job_id}'")))
         }
+    }
+}
+
+pub struct RoutineDraftTool;
+
+#[async_trait]
+impl Tool for RoutineDraftTool {
+    fn name(&self) -> &str {
+        "routine_draft"
+    }
+    fn description(&self) -> &str {
+        "Stage a routine draft for the owner to review in the Routines editor; \
+         nothing is scheduled until the owner saves it. Prefer this when the \
+         owner asks in chat to set up a routine — draft it here instead of \
+         creating a live job with cron_add. Arguments mirror cron_add: a \
+         `prompt` plus either a `schedule` ({\"kind\":\"every_minutes\"|\"daily_at\"|\
+         \"weekly_at\", …}, same rules — minimum 5-minute interval) or a \
+         `trigger` of kind `channel_message` only. Webhook triggers cannot be \
+         drafted: their secret is generated when the owner saves the routine. \
+         Optional `name` and `deliver_to` (\"<channel>:<chat_id>\") carry over \
+         to the saved routine. At most 10 drafts per bot; drafts never expire."
+    }
+    fn schema(&self) -> Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "bot_id": {
+                    "type": "string",
+                    "description": "Id of the bot the routine will belong to"
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Optional human-given routine name shown in the Routines editor"
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "The instruction the bot receives at each run"
+                },
+                "schedule": {
+                    "type": "object",
+                    "description": "When the routine fires (same shapes as cron_add)",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["every_minutes", "daily_at", "weekly_at"],
+                            "description": "every_minutes | daily_at | weekly_at"
+                        },
+                        "minutes": {
+                            "type": "integer",
+                            "description": "Interval in minutes (>= 5), for kind=every_minutes"
+                        },
+                        "weekdays": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1, "maximum": 7 },
+                            "description": "Weekdays to fire on, 1 = Monday … 7 = Sunday, for kind=weekly_at"
+                        },
+                        "time": {
+                            "type": "string",
+                            "description": "Local wall-clock time HH:MM, for kind=daily_at and kind=weekly_at"
+                        }
+                    },
+                    "required": ["kind"]
+                },
+                "deliver_to": {
+                    "type": "string",
+                    "description": "Optional delivery target '<channel>:<chat_id>' (e.g. 'telegram:12345')"
+                },
+                "trigger": {
+                    "type": "object",
+                    "description": "Event trigger INSTEAD of schedule (channel_message kind only; webhook triggers are generated when the owner saves)",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["channel_message"] },
+                        "channel": { "type": "string", "description": "Channel id, e.g. 'telegram' (required for channel_message)" },
+                        "chat_id": { "type": "string", "description": "Only fire for this chat (optional)" },
+                        "sender": { "type": "string", "description": "Only fire for this sender (optional)" },
+                        "keyword": { "type": "string", "description": "Only fire when the message text contains this (case-insensitive, optional)" },
+                        "allow_bot_messages": { "type": "boolean", "description": "Also fire on bot-originated messages (default false)" }
+                    },
+                    "required": ["kind"]
+                }
+            },
+            "required": ["bot_id", "prompt"]
+        })
+    }
+    async fn execute(&self, args: Value) -> Result<Value, ToolError> {
+        let bot_id = req_str(&args, "bot_id")?;
+        let prompt = req_str(&args, "prompt")?;
+        if prompt.trim().is_empty() {
+            return Err(ToolError::InvalidArgs("prompt must not be empty".into()));
+        }
+        let name = args.get("name").and_then(Value::as_str);
+        // Validation is EXACTLY cron_add's: same schedule parser,
+        // same trigger parser (which already rejects webhook
+        // triggers — a draft has no secret; it is generated when
+        // the owner saves), same deliver_to validation, and the
+        // bot must exist.
+        let deliver_to = match args.get("deliver_to").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => Some(validate_deliver_to(raw)?),
+            _ => None,
+        };
+        let home = boom_home_dir();
+        if !bot_exists(&home, &bot_id)? {
+            return Err(ToolError::NotFound(format!("unknown bot_id: '{bot_id}'")));
+        }
+        let trigger_raw = args.get("trigger").filter(|v| !v.is_null());
+        let schedule_raw = args.get("schedule").filter(|v| !v.is_null());
+        let (schedule, trigger) = match (trigger_raw, schedule_raw) {
+            (Some(trigger_v), None) => (None, Some(parse_trigger(trigger_v)?)),
+            (Some(_), Some(_)) => {
+                return Err(ToolError::InvalidArgs(
+                    "pass either 'schedule' or 'trigger', not both".into(),
+                ));
+            }
+            (None, Some(schedule_v)) => (Some(parse_schedule(schedule_v)?), None),
+            (None, None) => {
+                return Err(ToolError::InvalidArgs(
+                    "missing required argument 'schedule' (or pass a 'trigger' instead)"
+                        .into(),
+                ));
+            }
+        };
+        let draft = crate::server::routine_drafts::add_draft_at(
+            &home,
+            &bot_id,
+            name,
+            prompt.trim(),
+            schedule,
+            trigger,
+            deliver_to,
+            now_epoch(),
+        )?;
+        Ok(serde_json::json!({ "draft_id": draft.id, "status": "staged" }))
     }
 }
 

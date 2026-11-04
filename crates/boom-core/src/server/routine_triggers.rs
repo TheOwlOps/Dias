@@ -88,6 +88,22 @@ impl RateGuard {
         window.push_back(now);
         true
     }
+
+    /// Drop a job's window entirely (the job was deleted — its
+    /// rate state must not linger or leak into a future job).
+    pub fn forget(&self, job_id: &str) {
+        let mut map = self
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.remove(job_id);
+    }
+}
+
+/// Forget the global guard's state for a deleted job (called by
+/// the DELETE cron route).
+pub fn forget_rate_state(job_id: &str) {
+    global_guard().forget(job_id);
 }
 
 fn global_guard() -> &'static RateGuard {
@@ -199,7 +215,11 @@ pub fn on_channel_message(
 ) {
     let jobs = cron_tools::list_jobs_at(&boom_home_dir(), None);
     for job in jobs {
-        if !job.enabled {
+        // Wave 3: a paused routine is skipped here — BEFORE the
+        // admission evaluator and BEFORE the rate guard — so a
+        // paused routine creates no ticket and consumes no rate
+        // budget (same ordering as disabled).
+        if !job.enabled || job.paused {
             continue;
         }
         let Some(trigger) = &job.trigger else {
@@ -398,6 +418,19 @@ pub async fn webhook_receive(
             Some(CronTrigger::Webhook { token: t, .. }) if t == &token
         )
     });
+    // Wave 3: a PAUSED job answers the same uniform 404 as a
+    // disabled/unknown one (no existence leak), but the drop is
+    // logged so the owner can see why deliveries stopped. Disabled
+    // jobs keep the silent behavior.
+    if let Some(job) = &job {
+        if job.enabled && job.paused {
+            state.api_log(format!(
+                "routine trigger: job {} webhook dropped — routine is paused",
+                job.id
+            ));
+            return not_found();
+        }
+    }
     let Some(job) = job.filter(|j| j.enabled) else {
         return not_found();
     };

@@ -94,7 +94,12 @@ async fn fire(state: &AppState, job: &CronJob) {
 /// `trigger_source` set), same `deliver_to` delivery and the same
 /// consecutive-failure auto-disable. Called by
 /// `super::routine_triggers` after its rate-limit check, with the
-/// deterministic ticket for the triggering event.
+/// deterministic ticket for the triggering event. Also the entry
+/// for owner TEST-RUNS (`trigger_source = "test"`, a
+/// `RoutineTest` ticket keyed per click — Wave 3): a test-run is
+/// just a fire whose ticket says so; nothing in this path writes
+/// `last_run_at` / `next_run_at`, so a test-run claims no schedule
+/// slot.
 pub(crate) async fn fire_event(
     state: &AppState,
     job: &CronJob,
@@ -530,6 +535,7 @@ pub(crate) fn sweep_unrecorded_outcomes(state: &AppState) {
             super::tickets::TicketKind::RoutineSchedule
                 | super::tickets::TicketKind::RoutineChannel
                 | super::tickets::TicketKind::RoutineWebhook
+                | super::tickets::TicketKind::RoutineTest
         ) {
             continue;
         }

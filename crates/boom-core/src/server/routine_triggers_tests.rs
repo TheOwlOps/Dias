@@ -597,6 +597,468 @@ async fn channel_routine_admission_allowlist_observe_and_bot_ceiling() {
     assert!(found, "admitted fire must create ticket {tid}");
 }
 
+// -- Wave 3: pause gating, PATCH/DELETE/test routes ---------------------------
+
+fn pause_job(home: &std::path::Path, job_id: &str) {
+    cron_tools::update_job_at(
+        home,
+        job_id,
+        &cron_tools::CronJobPatch {
+            paused: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn channel_matcher_skips_paused_no_ticket_no_rate_budget() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("chan-paused");
+    seed_bot(&home, "bot_cp");
+    let _home = set_home(&home);
+    let job = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_cp",
+        None,
+        "react to deploy",
+        chan_trigger(None, None, Some("deploy"), false),
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    pause_job(&home, &job.id);
+    let state = AppState::with_defaults();
+    let msg = crate::server::state::InboundMessage {
+        id: "mp1".to_string(),
+        chat_id: "42".to_string(),
+        sender: Some("@amy".to_string()),
+        text: "please deploy now".to_string(),
+        ts: None,
+        language_code: None,
+        image_file_id: None,
+        images: Vec::new(),
+        sender_is_bot: false,
+    };
+    on_channel_message(&state, "telegram", &msg, false);
+    // Paused: no ticket, no admission audit line, no rate budget.
+    assert_eq!(state.tickets.len(), 0, "paused routine must create no ticket");
+    assert!(
+        admission_lines(&home).is_empty(),
+        "paused routine must be skipped BEFORE admission"
+    );
+    assert!(
+        !global_guard()
+            .windows
+            .lock()
+            .unwrap()
+            .contains_key(&job.id),
+        "paused routine must not consume rate budget"
+    );
+    // Unpause → the very same message shape fires and tickets.
+    cron_tools::update_job_at(
+        &home,
+        &job.id,
+        &cron_tools::CronJobPatch {
+            paused: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let msg2 = crate::server::state::InboundMessage {
+        id: "mp2".to_string(),
+        ..msg.clone()
+    };
+    on_channel_message(&state, "telegram", &msg2, false);
+    let mut fired = false;
+    for _ in 0..50 {
+        if state.tickets.len() > 0 {
+            fired = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(fired, "unpaused routine must fire again");
+}
+
+#[tokio::test]
+async fn webhook_paused_job_gets_uniform_404_and_logs_the_pause() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("wh-paused");
+    seed_bot(&home, "bot_wp");
+    let token = "11111111111111111111111111111111";
+    let job = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_wp",
+        None,
+        "paused hook",
+        CronTrigger::Webhook {
+            token: token.to_string(),
+            secret_hash: sha256_hex(WEBHOOK_SECRET.as_bytes()),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    // A disabled webhook job on a second token, for the silent-404 contrast.
+    let disabled = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_wp",
+        None,
+        "disabled hook",
+        CronTrigger::Webhook {
+            token: "22222222222222222222222222222222".to_string(),
+            secret_hash: sha256_hex(WEBHOOK_SECRET.as_bytes()),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    {
+        let path = home.join("crons.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for j in v["jobs"].as_array_mut().unwrap() {
+            if j["id"] == disabled.id {
+                j["enabled"] = json!(false);
+            }
+        }
+        std::fs::write(&path, v.to_string()).unwrap();
+    }
+    pause_job(&home, &job.id);
+    let _home = set_home(&home);
+    let state = AppState::with_defaults();
+    let router = || crate::server::router_with_token(state.clone(), "test-token-routines".to_string());
+
+    // Paused + valid secret → the SAME uniform 404 as unknown…
+    let (status, _) = call(
+        router(),
+        "POST",
+        &format!("/api/routines/webhook/{token}"),
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "paused webhook must 404 uniformly");
+    // …but an api_log line records that the drop was due to pause.
+    {
+        let log = state.log.lock().unwrap();
+        assert!(
+            log.iter().any(|e| e.msg.contains(&job.id) && e.msg.contains("paused")),
+            "expected a pause log line for job {}, log: {:?}",
+            job.id,
+            log.iter().map(|e| &e.msg).collect::<Vec<_>>()
+        );
+    }
+    // Disabled keeps the silent behavior: 404, no log line for it.
+    let (status, _) = call(
+        router(),
+        "POST",
+        "/api/routines/webhook/22222222222222222222222222222222",
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    {
+        let log = state.log.lock().unwrap();
+        assert!(
+            !log.iter().any(|e| e.msg.contains(&disabled.id)),
+            "disabled webhook must stay silent, log: {:?}",
+            log.iter().map(|e| &e.msg).collect::<Vec<_>>()
+        );
+    }
+    std::fs::remove_dir_all(&home).ok();
+}
+
+const OWNER_AUTH: &[(&str, &str)] = &[
+    ("content-type", "application/json"),
+    ("authorization", "Bearer test-token-routines"),
+];
+
+#[tokio::test]
+async fn patch_and_delete_cron_routes_round_trip() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("patchdelete");
+    seed_bot(&home, "bot_pd");
+    seed_bot(&home, "bot_pd_other");
+    let _home = set_home(&home);
+    let job = cron_tools::add_job_named_at(
+        &home,
+        "bot_pd",
+        Some("Original"),
+        "original prompt",
+        cron_tools::CronSchedule::DailyAt {
+            time: "07:30".to_string(),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let uri = format!("/api/bots/bot_pd/crons/{}", job.id);
+
+    // PATCH all four fields at once.
+    let (status, body) = call(
+        test_router(),
+        "PATCH",
+        &uri,
+        OWNER_AUTH,
+        r#"{"paused": true, "name": "Renamed", "prompt": "new prompt", "deliver_to": "telegram:777"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["cron"]["paused"], true);
+    assert_eq!(v["cron"]["name"], "Renamed");
+    assert_eq!(v["cron"]["prompt"], "new prompt");
+    assert_eq!(v["cron"]["deliver_to"], "telegram:777");
+    assert_eq!(v["cron"]["schedule"]["kind"], "daily_at", "schedule untouched");
+    // Persisted across a fresh load from disk.
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_pd"));
+    assert!(stored[0].paused);
+    assert_eq!(stored[0].prompt, "new prompt");
+
+    // Null clears name + deliver_to.
+    let (status, body) = call(
+        test_router(),
+        "PATCH",
+        &uri,
+        OWNER_AUTH,
+        r#"{"name": null, "deliver_to": null}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["cron"].get("name").is_none(), "name cleared: {v}");
+    assert!(v["cron"].get("deliver_to").is_none(), "deliver_to cleared: {v}");
+
+    // Invalid bodies → 400 (wrong type, empty prompt, bad target,
+    // unsupported channel).
+    for bad in [
+        r#"{"paused": "yes"}"#,
+        r#"{"prompt": "   "}"#,
+        r#"{"prompt": 5}"#,
+        r#"{"deliver_to": "nope"}"#,
+        r#"{"deliver_to": "smoke-signal:1"}"#,
+    ] {
+        let (status, _) = call(test_router(), "PATCH", &uri, OWNER_AUTH, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {bad} must 400");
+    }
+    // Unknown job → 404; job under another bot's path → 404.
+    let (status, _) = call(
+        test_router(),
+        "PATCH",
+        "/api/bots/bot_pd/crons/cron_nope",
+        OWNER_AUTH,
+        r#"{"paused": true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        test_router(),
+        "PATCH",
+        &format!("/api/bots/bot_pd_other/crons/{}", job.id),
+        OWNER_AUTH,
+        r#"{"paused": true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "bot mismatch must 404");
+
+    // DELETE under the wrong bot → 404 and the job survives.
+    let (status, _) = call(
+        test_router(),
+        "DELETE",
+        &format!("/api/bots/bot_pd_other/crons/{}", job.id),
+        OWNER_AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(cron_tools::list_jobs_at(&home, None).len(), 1);
+    // DELETE → {ok:true} and the job is gone FROM DISK.
+    let (status, body) = call(test_router(), "DELETE", &uri, OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["ok"], true);
+    let raw = std::fs::read_to_string(home.join("crons.json")).unwrap();
+    assert!(!raw.contains(&job.id), "job must be removed from crons.json: {raw}");
+    // Second DELETE → 404.
+    let (status, _) = call(test_router(), "DELETE", &uri, OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn delete_kills_the_webhook_token() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("del-webhook");
+    seed_bot(&home, "bot_dw");
+    let token = "33333333333333333333333333333333";
+    let job = cron_tools::add_triggered_job_at(
+        &home,
+        "bot_dw",
+        None,
+        "doomed hook",
+        CronTrigger::Webhook {
+            token: token.to_string(),
+            secret_hash: sha256_hex(WEBHOOK_SECRET.as_bytes()),
+        },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let _home = set_home(&home);
+    // Live job: the webhook fires (202).
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        &format!("/api/routines/webhook/{token}"),
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "live webhook job must fire");
+    assert!(
+        global_guard().windows.lock().unwrap().contains_key(&job.id),
+        "the fire must have recorded rate-guard state"
+    );
+    // Delete the job through the owner route.
+    let (status, _) = call(
+        test_router(),
+        "DELETE",
+        &format!("/api/bots/bot_dw/crons/{}", job.id),
+        OWNER_AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Rate-guard state for the deleted job is dropped.
+    assert!(
+        !global_guard().windows.lock().unwrap().contains_key(&job.id),
+        "DELETE must drop the job's rate-guard entry"
+    );
+    // The token died with the job: uniform 404 via lookup failure.
+    let (status, _) = call(
+        test_router(),
+        "POST",
+        &format!("/api/routines/webhook/{token}"),
+        &[("x-boom-webhook-secret", WEBHOOK_SECRET)],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "deleted job's webhook must 404");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn test_run_route_fires_ticketed_test_run() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    let _lock = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp_home("testrun");
+    seed_bot(&home, "bot_tr");
+    let job = cron_tools::add_job_at(
+        &home,
+        "bot_tr",
+        "run the digest",
+        cron_tools::CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let _home = set_home(&home);
+    let state = AppState::with_defaults();
+    let router = || crate::server::router_with_token(state.clone(), "test-token-routines".to_string());
+    let uri = format!("/api/bots/bot_tr/crons/{}/test", job.id);
+    let next_before = job.next_run_at;
+
+    // Fire a test-run: 202 + ticket id.
+    let (status, body) = call(router(), "POST", &uri, OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "body: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["ok"], true);
+    let ticket_id = v["ticket_id"].as_str().unwrap().to_string();
+
+    // The ticket exists, kind routine_test, trigger_source "test".
+    let mut ticket = None;
+    for _ in 0..50 {
+        if let Some(t) = state.tickets.get(&ticket_id) {
+            ticket = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let ticket = ticket.expect("test-run must intake a ticket");
+    assert_eq!(ticket.kind, crate::server::tickets::TicketKind::RoutineTest);
+    assert_eq!(ticket.trigger_source.as_deref(), Some("test"));
+    assert_eq!(ticket.job_id.as_deref(), Some(job.id.as_str()));
+
+    // The outcome records through the shared segment with
+    // trigger_source "test" — and the schedule slot is untouched.
+    let mut outcome_src = None;
+    for _ in 0..50 {
+        let jobs = cron_tools::list_jobs_at(&home, Some("bot_tr"));
+        if let Some(o) = jobs[0].history.last() {
+            outcome_src = o.trigger_source.clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(outcome_src.as_deref(), Some("test"));
+    let stored = cron_tools::list_jobs_at(&home, Some("bot_tr"));
+    assert_eq!(stored[0].last_run_at, None, "test-run claims no schedule slot");
+    assert_eq!(stored[0].next_run_at, next_before);
+
+    // A PAUSED job may be test-run (that is the point of testing).
+    pause_job(&home, &job.id);
+    let (status, body) = call(router(), "POST", &uri, OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "paused job test-run: {}", String::from_utf8_lossy(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let ticket2 = v["ticket_id"].as_str().unwrap().to_string();
+    assert_ne!(ticket2, ticket_id, "every test click is its own ticket");
+    let mut history_len = 0;
+    for _ in 0..50 {
+        history_len = cron_tools::list_jobs_at(&home, Some("bot_tr"))[0].history.len();
+        if history_len >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(history_len, 2, "paused test-run must record its outcome too");
+
+    // An auto-DISABLED job refuses: 409 carrying the disabled_reason.
+    {
+        let path = home.join("crons.json");
+        let mut f: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for j in f["jobs"].as_array_mut().unwrap() {
+            j["enabled"] = json!(false);
+            j["disabled_reason"] = json!("auto-disabled after 5 consecutive failed runs");
+        }
+        std::fs::write(&path, f.to_string()).unwrap();
+    }
+    let (status, body) = call(router(), "POST", &uri, OWNER_AUTH, "").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["disabled_reason"],
+        "auto-disabled after 5 consecutive failed runs"
+    );
+    assert!(v["error"].as_str().unwrap().contains("auto-disabled"));
+    // Unknown job → 404.
+    let (status, _) = call(
+        router(),
+        "POST",
+        "/api/bots/bot_tr/crons/cron_nope/test",
+        OWNER_AUTH,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(&home).ok();
+}
+
 #[tokio::test]
 async fn cron_add_tool_cannot_smuggle_admission_config() {
     use crate::security::secret_shield::SHIELD_ENV_LOCK;

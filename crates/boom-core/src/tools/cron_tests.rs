@@ -1009,6 +1009,211 @@ fn parse_trigger_validates_channel_kind_and_rejects_webhook() {
     assert!(parse_trigger(&serde_json::json!({"kind": "nope"})).is_err());
 }
 
+// -- Wave 3: pause flag -------------------------------------------------------
+
+#[test]
+fn paused_job_is_not_claimed_next_run_untouched_resume_catches_up_once() {
+    let home = tmp_home("paused");
+    seed_bot(&home, "bot_paused");
+    let now = 1_700_000_000;
+    let job = add_job_at(
+        &home,
+        "bot_paused",
+        "every 30m",
+        CronSchedule::EveryMinutes { minutes: 30 },
+        None,
+        now,
+    )
+    .unwrap();
+    let path = home.join("crons.json");
+    let scheduled_next = job.next_run_at;
+    assert_eq!(scheduled_next, now + 1800);
+
+    // Pause via the owner patch path.
+    let updated = update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            paused: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .expect("job exists");
+    assert!(updated.paused);
+    // Pause mutates ONLY the flag: schedule/enabled/next_run_at intact.
+    assert!(updated.enabled);
+    assert_eq!(updated.next_run_at, scheduled_next);
+    assert_eq!(
+        updated.schedule,
+        Some(CronSchedule::EveryMinutes { minutes: 30 })
+    );
+
+    // Long past due: a paused job is NOT claimed and its
+    // next_run_at is left untouched (no claim write at all).
+    let due = take_due_jobs_at(&path, now + 10 * 3600).unwrap();
+    assert!(due.is_empty(), "paused job must not be claimed: {due:?}");
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored[0].next_run_at, scheduled_next);
+    assert_eq!(stored[0].last_run_at, None);
+
+    // Resume: the missed periods collapse into exactly ONE
+    // catch-up claim, rescheduled from the claim instant.
+    update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            paused: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let claim_at = now + 10 * 3600;
+    let due = take_due_jobs_at(&path, claim_at).unwrap();
+    assert_eq!(due.len(), 1, "resume must yield one catch-up fire");
+    assert_eq!(due[0].last_run_at, Some(claim_at));
+    assert_eq!(due[0].next_run_at, claim_at + 1800);
+    assert!(take_due_jobs_at(&path, claim_at).unwrap().is_empty());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn old_file_without_paused_loads_and_unpaused_resave_is_byte_identical() {
+    // A pre-Wave-3 file has no `paused` key: it loads as unpaused…
+    let home = tmp_home("pausedlegacy");
+    seed_bot(&home, "bot_legacy_pause");
+    let body = r#"{"jobs":[{
+        "id": "cron_legacy2", "bot_id": "bot_legacy_pause", "prompt": "stretch",
+        "schedule": {"kind": "every_minutes", "minutes": 30},
+        "enabled": true, "created_at": 1000, "last_run_at": null,
+        "next_run_at": 2000, "consecutive_failures": 0, "history": []
+    }]}"#;
+    std::fs::write(home.join("crons.json"), body).unwrap();
+    let jobs = list_jobs_at(&home, None);
+    assert_eq!(jobs.len(), 1);
+    assert!(!jobs[0].paused, "missing `paused` must default to false");
+
+    // …and an unpaused job saved through the real save path never
+    // grows a `paused` key: load → save is byte-identical.
+    let home2 = tmp_home("pausedbytes");
+    seed_bot(&home2, "bot_bytes");
+    add_job_at(
+        &home2,
+        "bot_bytes",
+        "plain job",
+        CronSchedule::EveryMinutes { minutes: 45 },
+        None,
+        1_700_000_000,
+    )
+    .unwrap();
+    let path2 = home2.join("crons.json");
+    let raw_before = std::fs::read_to_string(&path2).unwrap();
+    assert!(!raw_before.contains("paused"), "file: {raw_before}");
+    let loaded = load_jobs_at(&path2);
+    save_jobs_at(&path2, &loaded).unwrap();
+    let raw_after = std::fs::read_to_string(&path2).unwrap();
+    assert_eq!(raw_before, raw_after, "unpaused re-save must be byte-identical");
+    // The view omits the flag while unpaused and shows it once paused.
+    assert!(job_view(&loaded[0]).get("paused").is_none());
+    let paused = update_job_at(
+        &home2,
+        &loaded[0].id,
+        &CronJobPatch {
+            paused: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(job_view(&paused)["paused"], true);
+    let raw_paused = std::fs::read_to_string(&path2).unwrap();
+    assert!(raw_paused.contains("\"paused\": true"), "file: {raw_paused}");
+    std::fs::remove_dir_all(&home).ok();
+    std::fs::remove_dir_all(&home2).ok();
+}
+
+#[test]
+fn update_job_at_applies_owner_patch_and_validates() {
+    let home = tmp_home("patch");
+    seed_bot(&home, "bot_patch");
+    let now = 1_700_000_000;
+    let job = add_job_named_at(
+        &home,
+        "bot_patch",
+        Some("Old name"),
+        "old prompt",
+        CronSchedule::DailyAt { time: "08:00".into() },
+        None,
+        now,
+    )
+    .unwrap();
+    let updated = update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            paused: Some(true),
+            name: Some(Some("  New name  ".to_string())),
+            prompt: Some("new prompt".to_string()),
+            deliver_to: Some(Some("telegram:12345".to_string())),
+        },
+    )
+    .unwrap()
+    .expect("job exists");
+    assert!(updated.paused);
+    assert_eq!(updated.name.as_deref(), Some("New name"));
+    assert_eq!(updated.prompt, "new prompt");
+    assert_eq!(updated.deliver_to.as_deref(), Some("telegram:12345"));
+    // Untouched by the patch surface: schedule + enabled.
+    assert_eq!(
+        updated.schedule,
+        Some(CronSchedule::DailyAt { time: "08:00".into() })
+    );
+    assert!(updated.enabled);
+    // Persisted across reload.
+    let stored = list_jobs_at(&home, None);
+    assert_eq!(stored[0], updated);
+    // Null clears name + deliver_to.
+    let cleared = update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            name: Some(None),
+            deliver_to: Some(None),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(cleared.name, None);
+    assert_eq!(cleared.deliver_to, None);
+    // Validation mirrors creation: empty prompt + bad target → error.
+    let err = update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            prompt: Some("   ".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    let err = update_job_at(
+        &home,
+        &job.id,
+        &CronJobPatch {
+            deliver_to: Some(Some("smoke-signal:1".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got {err:?}");
+    // Unknown job → None (the route maps it to 404).
+    assert!(update_job_at(&home, "cron_nope", &CronJobPatch::default())
+        .unwrap()
+        .is_none());
+    std::fs::remove_dir_all(&home).ok();
+}
+
 #[test]
 fn outcome_trigger_source_round_trips() {
     let home = tmp_home("tsrc");

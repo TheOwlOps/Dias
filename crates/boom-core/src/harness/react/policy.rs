@@ -142,9 +142,9 @@ const TOOL_GROUPS: &[ToolGroup] = &[
         keywords: &["cron", "schedule", "lich trinh", "hen gio", "remind",
                     "nhac viec", "nhac toi", "daily", "hang ngay", "moi ngay",
                     "every day", "every morning", "recurring", "dinh ky",
-                    "tu dong chay", "periodic"],
+                    "tu dong chay", "periodic", "routine"],
         prefixes: &["cron_"],
-        tools: &["cron_add", "cron_list", "cron_remove"],
+        tools: &["cron_add", "cron_list", "cron_remove", "routine_draft"],
     },
     ToolGroup {
         name: "artifacts",

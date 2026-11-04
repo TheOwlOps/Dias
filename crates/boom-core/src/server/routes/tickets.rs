@@ -47,6 +47,7 @@ fn parse_kind(raw: &str) -> Option<TicketKind> {
         "routine_schedule" => TicketKind::RoutineSchedule,
         "routine_channel" => TicketKind::RoutineChannel,
         "routine_webhook" => TicketKind::RoutineWebhook,
+        "routine_test" => TicketKind::RoutineTest,
         _ => return None,
     })
 }

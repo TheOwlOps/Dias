@@ -164,6 +164,13 @@ pub fn routine_webhook_ticket_id(job_id: &str, delivery_key: &str) -> String {
     ticket_id(&format!("rhook|{job_id}|{delivery_key}"))
 }
 
+/// Id for an owner test-run fire (Wave 3). The `unique_key` is
+/// random per click, so a test-run ticket NEVER dedupes against a
+/// real fire (or another test-run).
+pub fn routine_test_ticket_id(job_id: &str, unique_key: &str) -> String {
+    ticket_id(&format!("rtest|{job_id}|{unique_key}"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TicketKind {
@@ -171,6 +178,10 @@ pub enum TicketKind {
     RoutineSchedule,
     RoutineChannel,
     RoutineWebhook,
+    /// Owner-initiated test-run of a routine (Wave 3): same fire
+    /// path and outcome recording as a real fire, keyed by a
+    /// per-click unique key so it never dedupes.
+    RoutineTest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,6 +443,29 @@ impl NewTicket {
             sender: None,
             job_id: Some(job_id.to_string()),
             trigger_source: Some("webhook".to_string()),
+            msg: None,
+            prompt: Some(prompt),
+        }
+    }
+
+    /// Owner test-run (Wave 3): `unique_key` is random per click
+    /// (`{now_epoch}-{random}`), so every test-run is its own
+    /// ticket. The fire runs through the shared routine segment
+    /// exactly like a real fire — same session, same outcome
+    /// recording with `trigger_source = "test"` — but it claims no
+    /// schedule slot: the job's `last_run_at` / `next_run_at` are
+    /// never touched by a test-run.
+    pub fn routine_test(bot_id: &str, job_id: &str, prompt: String, unique_key: &str) -> Self {
+        Self {
+            id: routine_test_ticket_id(job_id, unique_key),
+            kind: TicketKind::RoutineTest,
+            bot_id: bot_id.to_string(),
+            session_id: format!("cron_{job_id}"),
+            channel: None,
+            chat_id: None,
+            sender: None,
+            job_id: Some(job_id.to_string()),
+            trigger_source: Some("test".to_string()),
             msg: None,
             prompt: Some(prompt),
         }
@@ -1363,7 +1397,8 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
         }
         TicketKind::RoutineSchedule
         | TicketKind::RoutineChannel
-        | TicketKind::RoutineWebhook => {
+        | TicketKind::RoutineWebhook
+        | TicketKind::RoutineTest => {
             // Send-retry for a routine whose turn already produced
             // the reply but whose delivery failed.
             if ticket.delivery.reply_text.is_some()
