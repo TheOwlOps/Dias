@@ -9,6 +9,11 @@
  *
  * Palette: STRICTLY monochrome — grays only, via the existing theme vars.
  * Light theme works through [data-theme="light"] on <html>.
+ *
+ * Type-scale sweep (Wave 0 item 3, 2026-11-04): every font-size in
+ * this file is a theme.css type-scale token. Raw values mapped to
+ * the nearest step: 14px -> --text-body-compact-size (exact), 13px ->
+ * --text-caption-size (exact), 10px -> --text-micro-size (nearest).
  * ------------------------------------------------------------------ */
 
 /* ChatView root: full width, flex column. */
@@ -539,7 +544,7 @@
 }
 
 .tc-mention-item-chief {
-  font-size: 10px;
+  font-size: var(--text-micro-size);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -568,7 +573,7 @@
 
 .tc-mention-dropdown-hint kbd {
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--text-micro-size);
   /* Own colour instead of inheriting --muted from the hint: on this
      --surface-2 chip, --muted is 4.29:1 in light (< 4.5 AA);
      --muted-strong reaches 5.98:1 (light-design §1.4/§2.4). The hint
@@ -739,7 +744,7 @@
 }
 
 .tc-emoji-btn {
-  font-size: 14px;
+  font-size: var(--text-body-compact-size);
   line-height: 1;
   padding: 4px 8px !important;
 }
@@ -888,7 +893,7 @@
 .group-header-button {
   height: 36px;
   padding: 0 12px;
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
 }
 
@@ -1108,13 +1113,13 @@
 
 .group-stats strong {
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--text-body-compact-size);
 }
 
 .group-stats span {
   display: block;
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--text-micro-size);
   font-weight: 600;
   line-height: 1.25;
 }

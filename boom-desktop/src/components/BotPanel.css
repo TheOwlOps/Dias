@@ -1,4 +1,10 @@
 /* ---- BotPanel — right-side bot info panel (Grok card layout) ---- */
+/* Type-scale sweep (Wave 0 item 3, 2026-11-04): every font-size in
+   this file is a theme.css type-scale token. Raw values mapped to
+   the nearest step: 18px -> --text-subhead-size (exact), 13px ->
+   --text-caption-size (exact), 11px -> --text-micro-size (exact),
+   12.5px -> caption (nearest), 12px -> caption (tie 11/13, readable
+   text rounds up), 11.5px -> micro (nearest; mono meta rows). */
 
 .botpanel {
   width: 300px;
@@ -302,13 +308,13 @@
 }
 
 .botpanel-input {
-  font-size: 18px;
+  font-size: var(--text-subhead-size);
   font-weight: 600;
   text-align: center;
 }
 
 .botpanel-textarea {
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   resize: vertical;
   min-height: 48px;
 }
@@ -320,7 +326,7 @@
 
 .botpanel-error {
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   padding: 0 2px;
 }
 
@@ -338,7 +344,7 @@
 /* Granted folders (NativeSandbox exception list) */
 .botpanel-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--text-micro-size);
   word-break: break-all;
 }
 .botpanel-grants {
@@ -359,7 +365,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--text-caption-size);
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--border, #333);
@@ -386,7 +392,7 @@
   flex: 1;
   min-width: 0;
   /* Inside the grants card the shared input keeps its form size. */
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 400;
   text-align: left;
   margin-top: 0;
@@ -411,14 +417,14 @@
 .botpanel-screen-url {
   max-width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
+  font-size: var(--text-micro-size);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .botpanel-screen-tier {
-  font-size: 11px;
+  font-size: var(--text-micro-size);
   font-weight: 600;
   color: var(--text);
   background: var(--surface);
@@ -452,7 +458,7 @@
   width: 100%;
   margin-top: 10px;
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--accent-fg, #ffffff);
   background: var(--accent, #0f0f0f);
@@ -475,7 +481,7 @@
   align-items: center;
   justify-content: center;
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--text);
   background: transparent;
@@ -554,7 +560,7 @@
 
 .botpanel-run-chip {
   flex: none;
-  font-size: 11px;
+  font-size: var(--text-micro-size);
   font-weight: 600;
   color: var(--link, #2f7cf6);
   background: color-mix(in srgb, var(--link, #2f7cf6) 16%, transparent);
@@ -625,7 +631,7 @@
 
 .botpanel-preset-chip {
   padding: 5px 11px;
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
   font-weight: 600;
   color: var(--text);
   background: var(--surface-2);
@@ -652,7 +658,7 @@
 .botpanel-form-error {
   margin: 0;
   color: var(--danger);
-  font-size: 12.5px;
+  font-size: var(--text-caption-size);
 }
 
 .botpanel-form-actions {
@@ -700,7 +706,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, monospace);
-  font-size: 11.5px;
+  font-size: var(--text-micro-size);
 }
 
 .botpanel-routine-rate {
@@ -768,7 +774,7 @@
   /* The one-time reveal must be fully readable — wrap, never truncate. */
   overflow-wrap: anywhere;
   font-family: var(--font-mono, monospace);
-  font-size: 11.5px;
+  font-size: var(--text-micro-size);
   color: var(--text);
 }
 
@@ -809,14 +815,14 @@
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: var(--text-caption-size);
 }
 .botpanel-decision-badge {
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--border, #333);
-  font-size: 11px;
+  font-size: var(--text-micro-size);
 }
 .botpanel-decision-badge.is-admitted { color: #4ade80; }
 .botpanel-decision-badge.is-observed { color: #facc15; }
