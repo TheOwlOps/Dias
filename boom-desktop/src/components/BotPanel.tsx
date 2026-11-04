@@ -20,6 +20,7 @@ import { formatSmartTime } from "../lib/formatTime";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
+import ChannelLogo, { CHANNEL_LABELS } from "./ChannelLogo";
 import "./BotPanel.css";
 
 export interface BotPanelProps {
@@ -1514,7 +1515,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated }: BotPanelProps) 
                     </h3>
                     <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
                       {channels.map((c) => (
-                        <Chip key={c} label={c} />
+                        <span key={c} className="botpanel-chip botpanel-chip-channel" role="listitem">
+                          <ChannelLogo channelId={c} size={16} />
+                          {CHANNEL_LABELS[c.toLowerCase()] ?? c}
+                        </span>
                       ))}
                     </div>
                   </div>

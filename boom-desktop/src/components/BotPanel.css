@@ -218,6 +218,16 @@
   white-space: nowrap;
 }
 
+/* Connected-channel chips carry the channel's brand logo + human
+   name (same ChannelLogo set as Marketplace / ChannelMonitor) —
+   never the raw mono channel id. */
+.botpanel-chip-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-body);
+}
+
 .botpanel-note {
   margin: 0;
   font-size: var(--text-caption-size);
