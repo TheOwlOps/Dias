@@ -995,7 +995,12 @@ async fn broker_bot_delete_denies_only_that_bots_pendings() {
     for h in handles {
         errs.push(h.await.unwrap().unwrap_err());
     }
-    assert!(errs.iter().all(|e| e.contains("turn ended")), "{errs:?}");
+    // Handles are in spawn order: the deleted bot's two turns were
+    // resolved by deny_bot_pendings (turn-ended), the keeper's by
+    // the explicit user deny above — different resolution messages.
+    assert!(errs[0].contains("turn ended"), "{errs:?}");
+    assert!(errs[1].contains("turn ended"), "{errs:?}");
+    assert!(errs[2].contains("denied by the user"), "{errs:?}");
 }
 
 #[tokio::test]
