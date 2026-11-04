@@ -881,6 +881,7 @@ mod tests {
             trigger: None,
             accept_mode: cron_tools::AcceptMode::Auto,
             enabled: true,
+            paused: false,
             created_at: 1_700_000_000,
             last_run_at: None,
             next_run_at: 0,
