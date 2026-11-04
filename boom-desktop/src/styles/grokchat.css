@@ -1076,6 +1076,7 @@
    centers the flow, so the throat padding/max-width come off. */
 .approval-prompt--flow { padding: 2px 0 8px; }
 .approval-prompt--flow > * { max-width: none; margin-left: 0; margin-right: 0; }
+.approvals-area-title { font-size: var(--text-caption-size); font-weight: 600; color: var(--text-3); padding: 2px 4px 0; }
 .approval-prompt-card { display: flex; gap: 8px; align-items: center; border: 1px solid var(--border); border-left: 3px solid var(--warning); background: var(--surface); border-radius: 10px; padding: 7px 10px; }
 .approval-prompt-icon { color: var(--warning); flex: none; }
 .approval-prompt-body { flex: 1; min-width: 0; }

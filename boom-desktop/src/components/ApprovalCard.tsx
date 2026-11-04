@@ -734,6 +734,7 @@ export function ApprovalsEndArea({
   busyId: string | null;
   onRevoke: (g: ApprovalGrant) => void;
 }) {
+  const { t } = useLanguage();
   return (
     <div className="approval-prompt approval-prompt--flow">
       {notice !== null && (
@@ -741,6 +742,12 @@ export function ApprovalsEndArea({
           {notice}
         </div>
       )}
+      {/* Wave 4, item 3 — the approvals area is labeled, so the Auto
+          Review entry below it is findable in a totally fresh chat
+          (no pendings ever): this header + the Auto Review toggle
+          are the first-enable entry on the chat surface. NOT in
+          Settings (owner rule). */}
+      <div className="approvals-area-title">{t("approvals.title")}</div>
       <AutoReviewSection />
       <SavedGrantsSection
         grants={grants}
