@@ -571,6 +571,8 @@
     "thread": "Thread",
     "backToGroup": "Back to group",
     "botsWorkingLine": "{working} bots working · {done} done",
+    "liveStatus": "Live status",
+    "nobodyWorking": "No one is working right now",
     "coordinationMessaged": "{from} messaged {to}",
     "newCoordination": "New coordination",
     "relayCoordination": "{count} new coordination"

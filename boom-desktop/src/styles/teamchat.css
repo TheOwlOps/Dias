@@ -697,130 +697,6 @@
   flex-shrink: 0;
 }
 
-.group-mission-card {
-  border: 1px solid var(--border-strong);
-  border-radius: 18px;
-  padding: 13px;
-  background: var(--surface-2);
-}
-
-.group-mission-card.is-live {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-}
-
-.group-mission-card-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text);
-  font-size: var(--text-caption-size);
-  font-weight: 600;
-}
-
-.group-mission-card-top svg {
-  margin-left: auto;
-  color: var(--icon-inactive);
-}
-
-.group-live-orb {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-
-.group-coordinator {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 13px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-soft);
-}
-
-.group-coordinator-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.group-coordinator-main span {
-  font-size: var(--text-eyebrow-size);
-  font-weight: var(--text-eyebrow-weight);
-  letter-spacing: var(--text-eyebrow-ls);
-  text-transform: uppercase;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-
-.group-coordinator-main strong {
-  font-size: var(--text-caption-size);
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.group-mention-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--text-micro-size);
-  font-weight: 600;
-  flex-shrink: 0;
-  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.group-mention-button:hover {
-  color: var(--text);
-  border-color: var(--border-input);
-  background: var(--fill-hover);
-}
-
-.group-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
-  margin-top: 13px;
-}
-
-.group-stats > div {
-  min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 13px;
-  background: var(--bg);
-  color: var(--text-2);
-}
-
-.group-stats svg {
-  vertical-align: -2px;
-  margin-right: 4px;
-}
-
-.group-stats strong {
-  color: var(--text);
-  font-size: var(--text-body-compact-size);
-}
-
-.group-stats span {
-  display: block;
-  margin-top: 2px;
-  font-size: var(--text-micro-size);
-  font-weight: 600;
-  line-height: 1.25;
-}
-
 .group-inspector-section {
   display: flex;
   flex-direction: column;
@@ -859,8 +735,7 @@
   line-height: 1.5;
 }
 
-.group-member-list,
-.group-activity-list {
+.group-member-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1036,121 +911,6 @@
   cursor: default;
 }
 
-.group-activity-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.group-activity-live > span {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--text-3);
-}
-
-.group-activity-live.is-live > span {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
-}
-
-.group-live-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.group-live-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-}
-
-.group-live-row > div {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.group-live-row strong {
-  font-size: var(--text-caption-size);
-  color: var(--text);
-}
-
-.group-live-row span {
-  font-size: var(--text-micro-size);
-  color: var(--text-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.group-activity-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.group-activity-row {
-  display: flex;
-  gap: 9px;
-  padding: 8px 2px;
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.group-activity-row:last-child {
-  border-bottom: none;
-}
-
-.group-activity-dot {
-  width: 7px;
-  height: 7px;
-  margin-top: 6px;
-  border-radius: 999px;
-  background: var(--text-3);
-  flex-shrink: 0;
-}
-
-.group-activity-row > div {
-  flex: 1;
-  min-width: 0;
-}
-
-.group-activity-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.group-activity-meta strong {
-  font-size: var(--text-caption-size);
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.group-activity-meta time {
-  font-size: var(--text-micro-size);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-  flex-shrink: 0;
-}
-
-.group-activity-row p {
-  margin: 2px 0 0;
-  color: var(--text-2);
-  font-size: var(--text-caption-size);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 1180px) {
   .group-inspector {
     position: absolute;
@@ -1199,10 +959,7 @@
   }
 }
 
-.group-activity-row.is-handoff .group-activity-dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
+
 
 .group-audience-hint {
   display: flex;
@@ -1254,7 +1011,7 @@
   background: var(--surface);
 }
 
-[data-theme="light"] .group-mission-card {
+[data-theme="light"] .group-live-status {
   background: var(--surface);
 }
 
@@ -1277,9 +1034,7 @@
   background: var(--surface-sidebar, #efefef);
 }
 
-[data-theme="light"] .group-stats > div {
-  background: var(--bg);
-}
+
 
 /* Stop button (composer, while a turn runs): red-tinted square. */
 .tc-send.tc-stop {
@@ -1411,4 +1166,58 @@
    (or group) header at the top-left. */
 :root[data-platform="mac"] [data-sidebar-collapsed="true"] .tc-header {
   padding-left: 84px;
+}
+
+/* Wave 2, item 3 — the inspector's ONE live-status module: mission
+ * state line + coordinator + who-is-working rows (the merged content
+ * of the old mission card, live coordination list and the activity
+ * feed's status rows). The stats grid and the activity feed are gone;
+ * coordination records themselves live in the transcript (item 2). */
+.group-live-status {
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  padding: 13px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-live-status .group-coordinator {
+  margin-top: 2px;
+  padding-top: 10px;
+}
+
+.group-live-status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+}
+
+.group-live-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.group-live-count > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-3);
+}
+
+.group-live-count.is-live > span {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.group-live-idle {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
+  line-height: 1.5;
 }

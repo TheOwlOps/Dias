@@ -595,7 +595,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     () => new Set(streamBots.map((b) => b.bot_id)),
     [streamBots],
   );
-  const recentActivity = useMemo(() => messages.slice(-6).reverse(), [messages]);
   const mentionMember = useCallback(
     (member: BotRef) => {
       const prefix = input && !/\s$/.test(input) ? `${input} ` : input;
@@ -1982,11 +1981,16 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               </button>
             </div>
 
-            <div className={`group-mission-card${busy || streamBots.length > 0 ? " is-live" : ""}`}>
-              <div className="group-mission-card-top">
+            <section className="group-live-status" aria-label={t("group.liveStatus")}>
+              <div className="group-inspector-section-head">
+                <h3>{t("group.liveStatus")}</h3>
+                <span className={`group-live-count${streamBots.length > 0 ? " is-live" : ""}`}>
+                  <span aria-hidden="true" /> {t("group.activeCount", { count: streamBots.length })}
+                </span>
+              </div>
+              <div className="group-live-status-line">
                 <span className="group-live-orb" aria-hidden="true" />
                 <span>{busy || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}</span>
-                <Activity size={15} aria-hidden="true" />
               </div>
               {chief && (
                 <div className="group-coordinator">
@@ -2013,24 +2017,38 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   </button>
                 </div>
               )}
-              <div className="group-stats" aria-label={t("group.overviewTitle")}>
-                <div>
-                  <Users size={14} aria-hidden="true" />
-                  <strong>{members.length}</strong>
-                  <span>{t("group.members")}</span>
+              {streamBots.length > 0 && (
+                <div className="group-live-list">
+                  {streamBots.map((b) => {
+                    const done = b.plan.filter((s) => s.status === "done").length;
+                    return (
+                      <div key={b.bot_id} className="group-live-row">
+                        <BotAvatar
+                          botId={b.bot_id}
+                          avatarVariant={botById.get(b.bot_id)?.avatar_variant}
+                          color={botById.get(b.bot_id)?.avatar_color ?? undefined}
+                          name={b.bot_name}
+                          emoji={botById.get(b.bot_id)?.avatar_emoji}
+                          size={28}
+                          status={b.mood as React.ComponentProps<typeof BotAvatar>["status"]}
+                        />
+                        <div>
+                          <strong>{b.bot_name}</strong>
+                          <span>
+                            {b.plan.length > 0
+                              ? `${done}/${b.plan.length} · ${humanizeRailText(b.narration || b.text || t("group.workingNow"), railLabels).replace(/\n/g, " ").slice(0, 72)}`
+                              : humanizeRailText(b.narration || b.text || t("group.workingNow"), railLabels).replace(/\n/g, " ").slice(0, 72)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-                <div>
-                  <MessagesSquare size={14} aria-hidden="true" />
-                  <strong>{messages.length}</strong>
-                  <span>{t("group.messages")}</span>
-                </div>
-                <div>
-                  <Activity size={14} aria-hidden="true" />
-                  <strong>{streamBots.length}</strong>
-                  <span>{t("group.active")}</span>
-                </div>
-              </div>
-            </div>
+              )}
+              {streamBots.length === 0 && (
+                <p className="group-live-idle">{t("group.nobodyWorking")}</p>
+              )}
+            </section>
 
             <section className="group-inspector-section" aria-label={t("group.members")}>
               <div className="group-inspector-section-head">
@@ -2131,69 +2149,6 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               )}
             </section>
 
-            <section className="group-inspector-section group-activity-section" aria-label={t("group.activityTitle")}>
-              <div className="group-inspector-section-head">
-                <h3>{t("group.activityTitle")}</h3>
-                <span className={`group-activity-live${streamBots.length > 0 ? " is-live" : ""}`}>
-                  <span aria-hidden="true" /> {t("group.activeCount", { count: streamBots.length })}
-                </span>
-              </div>
-              {streamBots.length > 0 && (
-                <div className="group-live-list">
-                  {streamBots.map((b) => {
-                    const done = b.plan.filter((s) => s.status === "done").length;
-                    return (
-                      <div key={b.bot_id} className="group-live-row">
-                        <BotAvatar
-                          botId={b.bot_id}
-                          avatarVariant={botById.get(b.bot_id)?.avatar_variant}
-                          color={botById.get(b.bot_id)?.avatar_color ?? undefined}
-                          name={b.bot_name}
-                          emoji={botById.get(b.bot_id)?.avatar_emoji}
-                          size={28}
-                          status={b.mood as React.ComponentProps<typeof BotAvatar>["status"]}
-                        />
-                        <div>
-                          <strong>{b.bot_name}</strong>
-                          <span>
-                            {b.plan.length > 0
-                              ? `${done}/${b.plan.length} · ${humanizeRailText(b.narration || b.text || t("group.workingNow"), railLabels).replace(/\n/g, " ").slice(0, 72)}`
-                              : humanizeRailText(b.narration || b.text || t("group.workingNow"), railLabels).replace(/\n/g, " ").slice(0, 72)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {recentActivity.length > 0 ? (
-                <ol className="group-activity-list">
-                  {recentActivity.map((m) => (
-                    <li key={m.id} className={`group-activity-row${m.bot_id === "__dm__" ? " is-handoff" : ""}`}>
-                      <span className="group-activity-dot" aria-hidden="true" />
-                      <div>
-                        <div className="group-activity-meta">
-                          <strong>{m.bot_id === "" ? t("group.you") : m.bot_name}</strong>
-                          {m.created_at && <time>{formatSmartTime(m.created_at)}</time>}
-                        </div>
-                        <p>
-                          {humanizeRailText(
-                            m.bot_id === "__dm__" ? m.text.replace(/^\[dm:[^\]]+\]\s*/, "") : m.text,
-                            railLabels,
-                          )
-                            .replace(/\n/g, " ")
-                            .replace(/\*\*/g, "")
-                            .slice(0, 110)}
-                          {m.text.length > 110 ? "…" : ""}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="group-inspector-empty">{t("group.noMessagesYet")}</p>
-              )}
-            </section>
           </aside>
         )}
       </div>

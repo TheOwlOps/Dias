@@ -571,6 +571,8 @@
     "thread": "Hilo",
     "backToGroup": "Volver al grupo",
     "botsWorkingLine": "{working} bots trabajando · {done} listos",
+    "liveStatus": "Estado en vivo",
+    "nobodyWorking": "Ningún bot está trabajando ahora",
     "coordinationMessaged": "{from} envió un mensaje a {to}",
     "newCoordination": "Coordinación nueva",
     "relayCoordination": "{count} coordinación nueva"

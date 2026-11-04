@@ -571,6 +571,8 @@
     "thread": "スレッド",
     "backToGroup": "グループに戻る",
     "botsWorkingLine": "{working} 件のボットが作業中 · {done} 件完了",
+    "liveStatus": "ライブステータス",
+    "nobodyWorking": "現在作業中のボットはいません",
     "coordinationMessaged": "{from} が {to} にメッセージを送りました",
     "newCoordination": "新しい連携",
     "relayCoordination": "新しい連携 {count} 件"

@@ -571,6 +571,8 @@
     "thread": "Luồng",
     "backToGroup": "Quay lại nhóm",
     "botsWorkingLine": "{working} bot đang làm · {done} xong",
+    "liveStatus": "Trạng thái trực tiếp",
+    "nobodyWorking": "Hiện không có bot nào đang làm việc",
     "coordinationMessaged": "{from} đã nhắn cho {to}",
     "newCoordination": "Điều phối mới",
     "relayCoordination": "{count} điều phối mới"

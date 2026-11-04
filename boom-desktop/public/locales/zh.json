@@ -571,6 +571,8 @@
     "thread": "话题",
     "backToGroup": "返回群组",
     "botsWorkingLine": "{working} 个机器人工作中 · {done} 个已完成",
+    "liveStatus": "实时状态",
+    "nobodyWorking": "目前没有机器人正在工作",
     "coordinationMessaged": "{from} 给 {to} 发了消息",
     "newCoordination": "新协调",
     "relayCoordination": "{count} 条新协调"

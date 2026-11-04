@@ -571,6 +571,8 @@
     "thread": "Fil",
     "backToGroup": "Retour au groupe",
     "botsWorkingLine": "{working} bots au travail · {done} terminés",
+    "liveStatus": "État en direct",
+    "nobodyWorking": "Aucun bot ne travaille en ce moment",
     "coordinationMessaged": "{from} a envoyé un message à {to}",
     "newCoordination": "Nouvelle coordination",
     "relayCoordination": "{count} nouvelle coordination"

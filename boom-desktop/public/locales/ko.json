@@ -571,6 +571,8 @@
     "thread": "스레드",
     "backToGroup": "그룹으로 돌아가기",
     "botsWorkingLine": "봇 {working}개 작업 중 · {done}개 완료",
+    "liveStatus": "실시간 상태",
+    "nobodyWorking": "현재 작업 중인 봇이 없습니다",
     "coordinationMessaged": "{from}님이 {to}님에게 메시지를 보냈습니다",
     "newCoordination": "새 조정",
     "relayCoordination": "새 조정 {count}건"
