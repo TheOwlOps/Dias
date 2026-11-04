@@ -477,7 +477,19 @@ fn actor_for(user: Option<&str>, bot_id: Option<&str>, display: Option<String>) 
             .unwrap_or_default(),
         display_name: display,
         avatar_url: None,
-        is_bot: false,
+        // Slack carries `bot_id` on an event's sender ONLY when a
+        // bot/app posted the message (plain human messages have a
+        // `user` and no `bot_id`; `bot_message` subtype events always
+        // carry one). Its presence is therefore the platform's
+        // is-bot signal: wire it into `Actor.is_bot` so
+        // `ChannelMessage::to_inbound` projects
+        // `InboundMessage.sender_is_bot` and admission classifies
+        // third-party Slack bots as bot senders (auth-tighten,
+        // closing the IDEA 2 F3 Slack residual). The bot's OWN
+        // messages never reach here — the self-echo pre-filter
+        // (own user id / own bot id) drops them first — so a
+        // surviving `bot_id` is always a third-party bot.
+        is_bot: bot_id.is_some(),
     }
 }
 
@@ -1923,6 +1935,73 @@ mod tests {
             "username": "otherbot",
         })));
         assert_eq!(envelopes_from_push_event(&ev, &ctx()).len(), 1);
+    }
+
+    #[test]
+    fn third_party_bot_senders_carry_is_bot_into_inbound() {
+        // Auth-tighten (IDEA 2 F3 Slack residual): a bot_message from
+        // ANOTHER bot must surface as a bot sender all the way to
+        // InboundMessage.sender_is_bot, which is what admission
+        // reads. Before this wiring the parsed bot_id was used only
+        // for the self-echo filter and then dropped.
+        let ev = push_event(message_event(json!({
+            "subtype": "bot_message",
+            "user": null,
+            "bot_id": "BOTHER",
+            "username": "otherbot",
+            "text": "deploy finished",
+        })));
+        let envelopes = envelopes_from_push_event(&ev, &ctx());
+        assert_eq!(envelopes.len(), 1);
+        let msg = envelopes[0].message.as_ref().expect("message");
+        assert!(msg.author.is_bot, "bot_id presence must set Actor.is_bot");
+        assert!(
+            msg.to_inbound().sender_is_bot,
+            "to_inbound must project the flag admission reads"
+        );
+
+        // A bot_id riding a non-bot_message event (apps can post
+        // with a user-less payload too) classifies the same way.
+        let ev = push_event(message_event(json!({
+            "user": null,
+            "bot_id": "BAPP",
+            "text": "app posted this",
+        })));
+        let envelopes = envelopes_from_push_event(&ev, &ctx());
+        assert_eq!(envelopes.len(), 1);
+        let msg = envelopes[0].message.as_ref().expect("message");
+        assert!(msg.author.is_bot);
+        assert!(msg.to_inbound().sender_is_bot);
+
+        // Edited bot messages take the same actor path.
+        let ev = push_event(message_event(json!({
+            "subtype": "message_changed",
+            "message": {
+                "type": "message",
+                "user": null,
+                "bot_id": "BOTHER",
+                "text": "edited by a bot",
+                "ts": "1700000000.000100",
+                "edited": { "user": "BOTHER", "ts": "1700000500.000000" }
+            },
+            "previous_message": {
+                "type": "message",
+                "text": "before",
+                "ts": "1700000000.000100"
+            },
+        })));
+        let envelopes = envelopes_from_push_event(&ev, &ctx());
+        assert_eq!(envelopes.len(), 1);
+        let msg = envelopes[0].message.as_ref().expect("message");
+        assert!(msg.author.is_bot, "message_changed bot author must be flagged");
+
+        // A plain human message (user, no bot_id) stays human.
+        let ev = push_event(message_event(json!({ "text": "hello from a human" })));
+        let envelopes = envelopes_from_push_event(&ev, &ctx());
+        assert_eq!(envelopes.len(), 1);
+        let msg = envelopes[0].message.as_ref().expect("message");
+        assert!(!msg.author.is_bot);
+        assert!(!msg.to_inbound().sender_is_bot);
     }
 
     #[test]

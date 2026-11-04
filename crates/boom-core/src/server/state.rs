@@ -1144,8 +1144,10 @@ pub struct InboundMessage {
     /// True when the platform payload itself states the author is a
     /// bot — wired only by the adapters whose parse already reads
     /// such a flag from the same object (Telegram `from.is_bot`,
-    /// Discord `author.bot`); every other adapter leaves it false
-    /// (IDEA 2 review F3). Feeds admission's `sender_kind`: a
+    /// Discord `author.bot` on both transports, Slack sender
+    /// `bot_id` presence via `actor_for`); every other adapter
+    /// leaves it false (IDEA 2 review F3). Feeds admission's
+    /// `sender_kind`: a
     /// flagged sender classifies as a BOT sender (never admitted
     /// via an allowlist), not merely the account's own self-echo.
     #[serde(default)]

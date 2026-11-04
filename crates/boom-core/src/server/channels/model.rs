@@ -127,9 +127,10 @@ pub struct Actor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
     /// The platform flags this actor as a bot/app account (Discord
-    /// `User.bot`), when the producing adapter's parse edge carries
-    /// that signal. Additive + serde-default: old payloads load as
-    /// `false`. Projected into `InboundMessage.sender_is_bot` by
+    /// `User.bot`; Slack: the sender carries a `bot_id`), when the
+    /// producing adapter's parse edge carries that signal. Additive
+    /// + serde-default: old payloads load as `false`. Projected into
+    /// `InboundMessage.sender_is_bot` by
     /// [`ChannelMessage::to_inbound`] (IDEA 2 review V1).
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_bot: bool,
