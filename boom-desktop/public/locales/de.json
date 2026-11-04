@@ -1607,7 +1607,8 @@
       "statusFailing": "Fehlerhaft",
       "test": "Testen",
       "testRunning": "Test läuft…",
-      "whenLabel": "Ausführung"
+      "whenLabel": "Ausführung",
+      "deleteConfirm": "Diese Routine löschen?"
     },
     "tabDetails": "Details",
     "tabLibrary": "Bibliothek",
