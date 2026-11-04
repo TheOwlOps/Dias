@@ -911,6 +911,28 @@ impl Storage for MemoryStorage {
         Ok(false)
     }
 
+    fn update_dm_marker_text(
+        &self,
+        group_id: &str,
+        dm_id: &str,
+        text: &str,
+    ) -> Result<bool, StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        if let Some(messages) = inner.bot_group_messages.get_mut(group_id) {
+            if let Some(m) = messages
+                .iter_mut()
+                .find(|m| m.bot_id == "__dm__" && m.dm_id.as_deref() == Some(dm_id))
+            {
+                m.text = text.to_string();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn list_bot_dms(&self, group_id: &str) -> Vec<crate::groups::dm::BotDM> {
         self.inner
             .lock()

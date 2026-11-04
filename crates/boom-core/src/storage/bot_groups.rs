@@ -863,6 +863,27 @@ impl<'a> BotGroupStore<'a> {
         Ok(changed > 0)
     }
 
+    /// Rewrite the text of a group's `__dm__` transcript marker for one
+    /// DM (group-parity BITE 4: the marker written at DM start is
+    /// enriched in place with the exchange's result when the DM
+    /// completes — one trace per exchange, never a second row).
+    /// Scoped to marker rows (`bot_id = '__dm__'`) carrying this
+    /// `dm_id`, so a real bot message can never be rewritten through
+    /// this path. Returns `false` when no such marker exists.
+    pub fn update_dm_marker_text(
+        &self,
+        group_id: &str,
+        dm_id: &str,
+        new_text: &str,
+    ) -> Result<bool> {
+        let changed = self.lock().execute(
+            "UPDATE bot_group_messages SET text = ?1 \
+             WHERE group_id = ?2 AND dm_id = ?3 AND bot_id = '__dm__'",
+            params![new_text, group_id, dm_id],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Fetch one DM by id, or `None`.
     pub fn get_dm(&self, dm_id: &str) -> Result<Option<BotDM>> {
         let conn = self.lock();
@@ -1172,6 +1193,53 @@ mod tests {
         // Deleting the group cascades DMs away.
         assert!(store.delete(&g.id).expect("delete"));
         assert!(store.list_dms(&g.id).expect("list after delete").is_empty());
+    }
+
+    #[test]
+    fn dm_marker_text_update_is_scoped_to_the_marker_row() {
+        use super::GroupMessageMeta;
+        let db = open_test_db();
+        let store = db.bot_groups();
+        let g = store
+            .create("Team", &["b1".to_string(), "b2".to_string()])
+            .expect("create");
+        // A real bot message that happens to carry a dm_id-shaped
+        // meta must never be rewritten through the marker path.
+        let real_meta = GroupMessageMeta {
+            dm_id: Some("bdm_x".to_string()),
+            ..Default::default()
+        };
+        store
+            .add_message_with_meta(&g.id, "b1", "One", "real reply", &real_meta)
+            .expect("add real");
+        let marker_meta = GroupMessageMeta {
+            dm_id: Some("bdm_x".to_string()),
+            ..Default::default()
+        };
+        store
+            .add_message_with_meta(
+                &g.id,
+                "__dm__",
+                "🤖 One → Two",
+                "[dm:bdm_x] 💬 Private DM (depth 1): task",
+                &marker_meta,
+            )
+            .expect("add marker");
+
+        assert!(store
+            .update_dm_marker_text(&g.id, "bdm_x", "[dm:bdm_x] enriched")
+            .expect("update"));
+        let messages = store.list_messages(&g.id).expect("list");
+        assert_eq!(messages.len(), 2, "update must not add a row");
+        assert_eq!(messages[0].text, "real reply", "real message untouched");
+        assert_eq!(messages[1].text, "[dm:bdm_x] enriched");
+        // Unknown dm id / group → false, nothing written.
+        assert!(!store
+            .update_dm_marker_text(&g.id, "bdm_nope", "x")
+            .expect("update missing dm"));
+        assert!(!store
+            .update_dm_marker_text("nope", "bdm_x", "x")
+            .expect("update missing group"));
     }
 
     #[test]

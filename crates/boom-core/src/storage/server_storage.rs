@@ -1020,6 +1020,18 @@ impl ApiStorage for SqliteStorage {
             .map_err(api_error)
     }
 
+    fn update_dm_marker_text(
+        &self,
+        group_id: &str,
+        dm_id: &str,
+        text: &str,
+    ) -> Result<bool, ApiError> {
+        self.db
+            .bot_groups()
+            .update_dm_marker_text(group_id, dm_id, text)
+            .map_err(api_error)
+    }
+
     fn list_bot_dms(&self, group_id: &str) -> Vec<crate::groups::dm::BotDM> {
         self.db.bot_groups().list_dms(group_id).unwrap_or_default()
     }

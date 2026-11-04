@@ -4003,3 +4003,297 @@ fn park_notice_stays_out_of_the_history_block() {
         "coordination rows must not reach the model as conversation: {block}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// BITE 4: bot-to-bot DM results visible IN the group record.
+//
+// Proof levels: (1) full DM flows through the real `dm_bot` tool +
+// executor (sync short reply verbatim; long reply bounded), (2) the
+// completion seam `record_dm_coordination` for dedup / no-group /
+// failure rules, against the real (in-memory) group storage — the
+// same storage the flows above write through.
+// ---------------------------------------------------------------------------
+
+fn dm_markers(state: &AppState, gid: &str) -> Vec<BotGroupMessage> {
+    state
+        .storage
+        .list_bot_group_messages(gid)
+        .into_iter()
+        .filter(|m| m.bot_id == DM_TRANSCRIPT_MARKER)
+        .collect()
+}
+
+#[tokio::test]
+async fn dm_completion_enriches_the_single_marker_with_the_reply() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "Launch is next Tuesday",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    let reply = out["reply"].as_str().unwrap().to_string();
+
+    // Exactly ONE trace for the exchange, and it is the marker
+    // enriched in place — not a second row, not a real bot message.
+    let markers = dm_markers(&state, &gid);
+    assert_eq!(markers.len(), 1, "one coordination entry per exchange: {markers:?}");
+    let entry = &markers[0];
+    assert_eq!(entry.bot_name, "🤖 One → Two", "route on the row: {}", entry.bot_name);
+    assert!(
+        entry.text.contains("Two replied to One:"),
+        "entry names asker and asked: {}",
+        entry.text
+    );
+    assert!(
+        entry.text.contains(&reply),
+        "short reply lands verbatim in the group record: {} vs reply {reply}",
+        entry.text
+    );
+    // The marker keeps its [dm:<id>] link to the DM record.
+    let dm_id = state.storage.list_bot_dms(&gid)[0].id.clone();
+    assert_eq!(entry.dm_id.as_deref(), Some(dm_id.as_str()));
+    assert!(entry.text.starts_with(&format!("[dm:{dm_id}]")));
+}
+
+#[tokio::test]
+async fn dm_completion_bounds_a_long_reply_and_marks_truncation() {
+    // A harness whose every reply is a 2000-char deliverable.
+    struct LongHarness;
+    impl Harness for LongHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply: "x".repeat(2000),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(LongHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        use crate::tools::dm::DmBot;
+        use crate::tools::Tool as _;
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Write the full endpoint research report now",
+                "context": "",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+
+    let markers = dm_markers(&state, &gid);
+    assert_eq!(markers.len(), 1);
+    let text = &markers[0].text;
+    // The verbatim excerpt of exactly the bound is present…
+    assert!(
+        text.contains(&"x".repeat(DM_RESULT_MAX_CHARS)),
+        "bounded verbatim excerpt present"
+    );
+    // …but not one char more of the reply, and truncation is stated.
+    assert!(
+        !text.contains(&"x".repeat(DM_RESULT_MAX_CHARS + 1)),
+        "reply must be bounded at {DM_RESULT_MAX_CHARS} chars"
+    );
+    assert!(
+        text.contains("[truncated — full reply in the DM record]"),
+        "truncation is marked, not silent: {text}"
+    );
+    // The DM record itself keeps the FULL reply (nothing is lost).
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms[0].reply.as_deref().map(str::len), Some(2000));
+}
+
+/// Plant the marker exactly as `prepare_dm` writes it at DM start,
+/// and return the DM id it links to.
+fn plant_dm_marker(state: &AppState, gid: &str) -> String {
+    let dm = state
+        .storage
+        .create_bot_dm(
+            Some(gid),
+            "b-one",
+            "One",
+            "b-two",
+            "Two",
+            "Find the free USD/VND API endpoint",
+            "",
+            1,
+            None,
+        )
+        .unwrap();
+    let meta = GroupMessageMeta {
+        dm_id: Some(dm.id.clone()),
+        ..GroupMessageMeta::default()
+    };
+    state
+        .storage
+        .add_bot_group_message(
+            gid,
+            DM_TRANSCRIPT_MARKER,
+            "🤖 One → Two",
+            &format!("[dm:{}] 💬 Private DM (depth 1): Find the free USD/VND API endpoint", dm.id),
+            &meta,
+        )
+        .unwrap();
+    dm.id
+}
+
+#[test]
+fn dm_coordination_duplicate_completion_writes_no_second_result() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let dm_id = plant_dm_marker(&state, &gid);
+    assert!(record_dm_coordination(
+        &state,
+        Some(&gid),
+        &dm_id,
+        "One",
+        "Two",
+        &DmStatus::Replied,
+        Some("Use https://open.er-api.com/v6/latest/USD — free, no key."),
+    ));
+    let after_first = dm_markers(&state, &gid);
+    assert_eq!(after_first.len(), 1);
+    // A duplicate completion event for the SAME DM (re-delivery,
+    // sync/async race) must change nothing: still one entry, same
+    // text, no doubled result segment.
+    assert!(!record_dm_coordination(
+        &state,
+        Some(&gid),
+        &dm_id,
+        "One",
+        "Two",
+        &DmStatus::Replied,
+        Some("Use https://open.er-api.com/v6/latest/USD — free, no key."),
+    ));
+    let after_dup = dm_markers(&state, &gid);
+    assert_eq!(after_dup.len(), 1);
+    assert_eq!(after_dup[0].text, after_first[0].text);
+    assert_eq!(after_dup[0].text.matches("replied to").count(), 1);
+}
+
+#[test]
+fn dm_coordination_failed_and_timeout_entries_state_no_result() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let dm_failed = plant_dm_marker(&state, &gid);
+    assert!(record_dm_coordination(
+        &state,
+        Some(&gid),
+        &dm_failed,
+        "One",
+        "Two",
+        &DmStatus::Failed,
+        None,
+    ));
+    let dm_timeout = plant_dm_marker(&state, &gid);
+    assert!(record_dm_coordination(
+        &state,
+        Some(&gid),
+        &dm_timeout,
+        "One",
+        "Two",
+        &DmStatus::Timeout,
+        None,
+    ));
+    let markers = dm_markers(&state, &gid);
+    assert_eq!(markers.len(), 2, "one entry per exchange");
+    assert!(
+        markers[0].text.contains("Two gave One no result (failed)"),
+        "failed pull-in is visible, not silent: {}",
+        markers[0].text
+    );
+    assert!(
+        markers[1].text.contains("Two gave One no result (timed out)"),
+        "timed-out pull-in is visible, not silent: {}",
+        markers[1].text
+    );
+}
+
+#[test]
+fn dm_coordination_stays_out_of_the_history_block() {
+    let (state, _b1, _b2, gid) = state_with_group(Arc::new(NoHarness));
+    let dm_id = plant_dm_marker(&state, &gid);
+    record_dm_coordination(
+        &state,
+        Some(&gid),
+        &dm_id,
+        "One",
+        "Two",
+        &DmStatus::Replied,
+        Some("SECRET-ENDPOINT https://open.er-api.com/v6/latest/USD"),
+    );
+    state
+        .storage
+        .add_bot_group_message(&gid, "", "user", "hello team", &GroupMessageMeta::default())
+        .unwrap();
+    let messages = state.storage.list_bot_group_messages(&gid);
+    let block = format_group_history_block(&messages, None);
+    assert!(block.contains("hello team"));
+    assert!(
+        !block.contains("SECRET-ENDPOINT"),
+        "coordination result must not reach the model as conversation: {block}"
+    );
+    assert!(!block.contains("replied to"), "marker text stays out too: {block}");
+}
+
+#[tokio::test]
+async fn dm_without_group_context_gets_no_group_entry() {
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    // "Three" exists globally but is NOT a member of the group, so
+    // One's DM to Three is a global DM: no group entry may appear.
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(EchoHarness));
+    let b3 = state.storage.create_bot(new_bot("Three")).unwrap();
+    let _ = b3;
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Three",
+                "task": "Summarize the attached launch notes into three bullets",
+                "context": "",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    // The DM landed in the global inbox, replied — and the group
+    // record gained nothing at all.
+    let global = state.storage.list_global_dms();
+    assert_eq!(global.len(), 1);
+    assert_eq!(global[0].status.as_str(), "replied");
+    assert!(state.storage.list_bot_dms(&gid).is_empty());
+    assert!(dm_markers(&state, &gid).is_empty());
+    assert!(state.storage.list_bot_group_messages(&gid).is_empty());
+    // The seam itself refuses a group-less completion too.
+    assert!(!record_dm_coordination(
+        &state,
+        None,
+        &global[0].id,
+        "One",
+        "Three",
+        &DmStatus::Replied,
+        Some("done"),
+    ));
+}

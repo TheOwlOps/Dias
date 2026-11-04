@@ -841,6 +841,19 @@ pub trait Storage: Send + Sync {
         reply: Option<&str>,
         status: crate::groups::dm::DmStatus,
     ) -> Result<bool, StorageError>;
+    /// Rewrite the text of a group's `__dm__` transcript marker for
+    /// one DM (group-parity BITE 4: enrich the marker in place with
+    /// the completed exchange's result). `false` when no such marker
+    /// exists. Default no-op for backends without persisted group
+    /// messages.
+    fn update_dm_marker_text(
+        &self,
+        _group_id: &str,
+        _dm_id: &str,
+        _text: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(false)
+    }
     /// All DMs in a group, oldest first. Empty for unknown groups.
     fn list_bot_dms(&self, group_id: &str) -> Vec<crate::groups::dm::BotDM>;
     /// All global DMs (`group_id IS NULL`), oldest first — the DM inbox.

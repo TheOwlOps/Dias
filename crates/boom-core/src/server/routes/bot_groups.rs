@@ -1200,12 +1200,133 @@ fn record_park_notices(
     written
 }
 
+/// Max characters of a DM reply rendered into the group coordination
+/// entry (group-parity BITE 4). A reply at or under the bound lands
+/// verbatim; a longer one lands as a verbatim excerpt of this length
+/// plus an explicit truncation note (never a paraphrase — the full
+/// reply stays one click away in the DM record the marker links to).
+pub const DM_RESULT_MAX_CHARS: usize = 800;
+
+/// Opener of the result segment appended to a `__dm__` marker when
+/// its exchange completes. Doubles as the dedup key: a marker already
+/// carrying a result segment is never enriched twice, so duplicate
+/// completion events for one DM (sync resolve racing the async
+/// timeout, re-deliveries) cannot produce a second result — and the
+/// enrichment is an in-place rewrite, so they cannot produce a
+/// second ENTRY either. One trace per exchange, total.
+const DM_RESULT_SEGMENT_OPENER: &str = " ⮕ ";
+
+/// The result segment of one completed DM exchange, appended to the
+/// exchange's EXISTING `__dm__` marker text (which already carries
+/// the `[dm:<id>]` link and the task preview; the marker's
+/// `bot_name` carries the "From → To" route — the segment repeats
+/// both names so the persisted text alone states who asked whom and
+/// what came back).
+///
+/// Reply-shaped, never paraphrased: a `replied` exchange renders the
+/// reply itself (verbatim up to [`DM_RESULT_MAX_CHARS`], excerpt +
+/// truncation note beyond it). An exchange that produced NO result
+/// still gets a segment — `failed`, `timeout`, or a replied-but-empty
+/// turn — stating plainly that there was no result: a pull-in that
+/// silently died is exactly the invisible failure this entry exists
+/// to kill, and because the segment rides the marker the group
+/// already shows, it costs no extra transcript noise. The failure
+/// REASON is not rendered (it is an internal error string; it stays
+/// in the DM record where the card's detail view already shows it).
+fn dm_coordination_segment(
+    from_bot_name: &str,
+    to_bot_name: &str,
+    status: &DmStatus,
+    reply: Option<&str>,
+) -> String {
+    match status {
+        DmStatus::Replied => match reply.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(reply) => {
+                if reply.chars().count() <= DM_RESULT_MAX_CHARS {
+                    format!(
+                        "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name}: {reply}"
+                    )
+                } else {
+                    let excerpt: String = reply.chars().take(DM_RESULT_MAX_CHARS).collect();
+                    format!(
+                        "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name}: {excerpt}…[truncated — full reply in the DM record]"
+                    )
+                }
+            }
+            None => format!(
+                "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} replied to {from_bot_name} with no content — no result."
+            ),
+        },
+        DmStatus::Timeout => format!(
+            "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} gave {from_bot_name} no result (timed out)."
+        ),
+        DmStatus::Failed => format!(
+            "{DM_RESULT_SEGMENT_OPENER}{to_bot_name} gave {from_bot_name} no result (failed)."
+        ),
+        // A pending DM has not completed: no segment. Callers only
+        // record terminal outcomes; this arm keeps the builder total.
+        DmStatus::Pending => String::new(),
+    }
+}
+
+/// Record the outcome of ONE completed group DM exchange on its
+/// existing `__dm__` transcript marker: enrich that marker's text
+/// with [`dm_coordination_segment`] and return `true` when a marker
+/// was enriched. This is the DM-completion seam — every executor
+/// completion path (`run_prepared_dm` replied/failed, the async
+/// timeout branch) feeds it the DM's terminal status + reply.
+///
+/// Dedup: keyed on the DM record id, like the park tracker is keyed
+/// on broker request id — the marker is found by its persisted
+/// `dm_id`, and a marker already carrying a result segment is left
+/// untouched, so duplicate completion events for the same DM write
+/// nothing. Group-less DMs (`group_id` = `None`) have no group
+/// record and get no entry; a group DM whose marker is missing
+/// (its prepare-time write failed) likewise writes nothing rather
+/// than inventing a second trace row.
+fn record_dm_coordination(
+    state: &AppState,
+    group_id: Option<&str>,
+    dm_id: &str,
+    from_bot_name: &str,
+    to_bot_name: &str,
+    status: &DmStatus,
+    reply: Option<&str>,
+) -> bool {
+    let Some(gid) = group_id else {
+        return false;
+    };
+    if matches!(status, DmStatus::Pending) {
+        return false;
+    }
+    let messages = state.storage.list_bot_group_messages(gid);
+    let Some(marker) = messages
+        .iter()
+        .find(|m| m.bot_id == DM_TRANSCRIPT_MARKER && m.dm_id.as_deref() == Some(dm_id))
+    else {
+        return false;
+    };
+    if marker.text.contains(DM_RESULT_SEGMENT_OPENER) {
+        return false;
+    }
+    let new_text = format!(
+        "{}{}",
+        marker.text,
+        dm_coordination_segment(from_bot_name, to_bot_name, status, reply)
+    );
+    state
+        .storage
+        .update_dm_marker_text(gid, dm_id, &new_text)
+        .unwrap_or(false)
+}
+
 /// A DM that passed every guard and is persisted as pending: the row,
 /// the recipient, and everything needed to run the recipient's turn.
 /// Shared by the synchronous path (run it now, return the reply) and
 /// the asynchronous path (spawn it, reply lands in the DM thread).
 struct PreparedDm {
     dm_id: String,
+    from_bot_name: String,
     to_bot: Bot,
     to_bot_name: String,
     prompt: String,
@@ -1386,6 +1507,7 @@ impl GroupDmExecutor {
         };
         Ok(PreparedDm {
             dm_id: dm.id.clone(),
+            from_bot_name: ctx.from_bot_name.clone(),
             to_bot,
             to_bot_name: to_bot_name_real,
             prompt,
@@ -1426,6 +1548,18 @@ impl GroupDmExecutor {
                     Some(&visible),
                     DmStatus::Replied,
                 );
+                // BITE 4: the group record gains the result on the
+                // exchange's existing __dm__ marker — the asker, the
+                // asked, and what came back are visible IN the group.
+                record_dm_coordination(
+                    &self.state,
+                    prepared.dm_group_id.as_deref(),
+                    &prepared.dm_id,
+                    &prepared.from_bot_name,
+                    &prepared.to_bot_name,
+                    &DmStatus::Replied,
+                    Some(&visible),
+                );
                 Ok(visible)
             }
             Err(e) => {
@@ -1434,6 +1568,18 @@ impl GroupDmExecutor {
                     &prepared.dm_id,
                     Some(&reason),
                     DmStatus::Failed,
+                );
+                // BITE 4: a failed exchange still completes the
+                // marker — with an explicit no-result segment, not
+                // silence (see dm_coordination_segment).
+                record_dm_coordination(
+                    &self.state,
+                    prepared.dm_group_id.as_deref(),
+                    &prepared.dm_id,
+                    &prepared.from_bot_name,
+                    &prepared.to_bot_name,
+                    &DmStatus::Failed,
+                    None,
                 );
                 Err(format!(
                     "@{to_bot_name_real} failed to reply: {reason}. \
@@ -1481,6 +1627,12 @@ impl DmExecutor for GroupDmExecutor {
         let state = self.state.clone();
         let worker = GroupDmExecutor { state: state.clone() };
         let worker_dm_id = dm_id.clone();
+        // BITE 4: the timeout branch below is a completion path of
+        // its own (the dropped turn never reaches run_prepared_dm's
+        // resolve), so it needs the coordination coordinates too.
+        let coord_group_id = prepared.dm_group_id.clone();
+        let coord_from = prepared.from_bot_name.clone();
+        let coord_to = prepared.to_bot_name.clone();
         tokio::spawn(async move {
             let dm_id = worker_dm_id;
             // A spawned task does not inherit task-locals: re-scope the
@@ -1498,6 +1650,15 @@ impl DmExecutor for GroupDmExecutor {
                     &dm_id,
                     Some("async DM timed out"),
                     DmStatus::Timeout,
+                );
+                record_dm_coordination(
+                    &state,
+                    coord_group_id.as_deref(),
+                    &dm_id,
+                    &coord_from,
+                    &coord_to,
+                    &DmStatus::Timeout,
+                    None,
                 );
             }
         });
