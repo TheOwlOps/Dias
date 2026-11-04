@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 /**
- * ApprovalCard (broker Phase 2): the in-chat decision surface for the
- * permission broker + the saved-login consent flow.
+ * Approval surfaces (broker Phase 2; Wave 4 composition): the
+ * in-transcript decision cards for the permission broker + the
+ * saved-login consent flow.
  *
  * Pins the DESIGN invariants reachable from the desktop:
  * - a broker pending renders the server summary and all three
@@ -74,8 +75,57 @@ vi.mock("../lib/language", () => ({
   }),
 }));
 
-import { ApprovalCard } from "./ApprovalCard";
+import {
+  ApprovalPendingCardView,
+  ApprovalsEndArea,
+  NeedsHumanTicketCardView,
+  useApprovalsSurface,
+} from "./ApprovalCard";
 import type { ApprovalGrant, ApprovalPending, TicketSummary } from "../lib/api";
+
+/**
+ * Wave 4 composition harness: ChatView renders the approvals surface
+ * as hook + per-card views placed in the transcript + the end area.
+ * These tests mount exactly that composition (flat, unplaced — the
+ * placement derivation itself is pinned in
+ * lib/approvalPlacement.test.ts), scoped to bot-7's DM.
+ */
+function ApprovalSurfaceHarness({
+  botNames,
+}: {
+  botNames?: ReadonlyMap<string, string>;
+}) {
+  const s = useApprovalsSurface("bot-7");
+  return (
+    <div>
+      {s.pending.map((p) => (
+        <ApprovalPendingCardView
+          key={p.id}
+          pending={p}
+          botNames={botNames}
+          busy={s.busyId === p.id}
+          onDecide={(pend, d) => void s.decide(pend, d)}
+        />
+      ))}
+      {s.tickets.map((tk) => (
+        <NeedsHumanTicketCardView
+          key={tk.id}
+          ticket={tk}
+          botNames={botNames}
+          busy={s.busyId === tk.id}
+          onAction={(ticket, a) => void s.actOnTicket(ticket, a)}
+        />
+      ))}
+      <ApprovalsEndArea
+        notice={s.notice}
+        grants={s.grants}
+        botNames={botNames}
+        busyId={s.busyId}
+        onRevoke={(g) => void s.revoke(g)}
+      />
+    </div>
+  );
+}
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -198,7 +248,7 @@ afterEach(async () => {
 
 async function mount(botNames?: ReadonlyMap<string, string>) {
   await act(async () => {
-    root.render(<ApprovalCard botNames={botNames} />);
+    root.render(<ApprovalSurfaceHarness botNames={botNames} />);
   });
 }
 

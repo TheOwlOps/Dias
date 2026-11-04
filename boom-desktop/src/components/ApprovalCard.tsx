@@ -1,47 +1,59 @@
 /**
- * ApprovalCard — the in-chat decision surface for the permission
- * broker (Phase 2, broker-takeover DESIGN §2/§3/§6).
+ * Approval decision surfaces (broker-takeover DESIGN §2/§3/§6) —
+ * Wave 4: the cards live IN the DM transcript, not in a stack at the
+ * composer throat.
  *
- * Polls `GET /api/approvals` while mounted and renders one card per
- * parked pending:
+ * Pieces:
+ * - `useApprovalsSurface(botId)` — the polling data hook (2s cadence,
+ *   same as the old composed card): GET /api/approvals +
+ *   GET /api/tickets?state=needs_human, scoped to ONE bot's DM
+ *   (pendings whose bot_id is this bot or null — legacy/main; tickets
+ *   of this bot). Decide/requeue/discard/revoke handlers post by id,
+ *   exactly as before: decisions are server-side by pending id, so
+ *   the card's placement never affects which parked turn resumes.
+ * - `ApprovalPendingCardView` / `NeedsHumanTicketCardView` — one card
+ *   each, rendered by ChatView at the position `placePendings`
+ *   derives (lib/approvalPlacement.ts): anchored after the user
+ *   message that opened the turn, or in-flow at the transcript end
+ *   for channel-/routine-/ticket-born pendings.
+ * - `AutoReviewSection` — the Auto Review rules editor (enable toggle
+ *   + rules + the fixed honest note), a standalone component used by
+ *   the transcript-end approvals area; the same section backs the
+ *   first-enable flow (item 3) — one component, every surface.
+ * - `ApprovalsEndArea` — notice + AutoReviewSection + saved grants:
+ *   the approvals area at the end of the transcript. It renders (with
+ *   the Auto Review entry) even when nothing is pending, so an owner
+ *   with no pendings can always reach first-enable from the DM.
  *
- * - kind "broker": the server-provided, core-authored `summary`
- *   (plain text only — rendered as a React text node, never markup)
- *   + time remaining. Buttons: Allow once / Allow + remember this
- *   exact action / Deny.
+ * Card invariants (unchanged from the throat era):
+ * - kind "consent" (credential fill): VISIBLY DISTINCT card, exactly
+ *   TWO buttons (Allow once / Deny) — no remember affordance anywhere
+ *   (consent can never create a grant, DESIGN §6). Every visible
+ *   string is app-authored; the ONLY interpolated variable is the
+ *   pending's summary — the bare hostname token the server derived
+ *   via normalize_host (empty summary → the dedicated no-host
+ *   string). Wording branches on the pending's tool:
+ *   `browser_fill_saved_login` gets the saved-login strings,
+ *   `browser_type` (Phase 5 password typing) the typed strings.
+ * - kind "broker": server-provided plain-text summary + Allow once /
+ *   Allow + remember this exact action / Deny.
+ * - Auto Review stays strictly additive over the broker: its
+ *   annotation (`review`) renders on the card it belongs to; the
+ *   section below only edits the reviewer config. Broker floors and
+ *   the secret shield are untouched by anything here.
+ * - Bot attribution: the raw `bot_id` is NEVER rendered on pending
+ *   cards or grant rows — only a host-resolved display NAME
+ *   (`botNames`). Needs-human tickets are the one exception the
+ *   design keeps: when no name resolves, the ticket shows its bot id
+ *   (the owner's own work item, served by their own API) because the
+ *   human must know which bot the work belongs to.
  *
- * Bot attribution: the raw `bot_id` is NEVER rendered — it is an
- * opaque id, not a name. A host view that already knows its bots
- * (the group view) may pass `botNames` (id -> display name); only a
- * resolved NAME is shown, inline in the card head. Without a
- * resolvable name the card shows no bot line at all.
- * - kind "consent" (credential fill): VISIBLY DISTINCT card. Every
- *   visible string is an app-authored locale string; the ONLY
- *   interpolated variable is the pending's summary — the bare
- *   hostname token the server derived via normalize_host. When the
- *   fill named no host (it targets the bot's current page), the
- *   summary is empty and the card renders the dedicated no-host
- *   locale string instead — nothing is ever presented as a
- *   hostname that isn't one. Buttons: Allow once / Deny ONLY —
- *   no remember affordance exists here at all (consent can never
- *   create a grant, DESIGN §6). The wording branches on the
- *   pending's tool: `browser_fill_saved_login` gets the saved-login
- *   strings; `browser_type` (Phase 5 — the bot typing a password
- *   into a password field) gets the typed strings, because the
- *   vault wording ("saved credentials") would be a lie for it.
- *
- * A pending seen for the first time fires the existing completion
- * notification helper (`notifyTaskComplete`, preference-gated in
- * lib/notifications.ts) with app-authored "waiting" text. Decide /
- * revoke failures surface as a small inline note and trigger a
- * refresh, so a stale card disappears instead of going dead.
- *
- * When the snapshot has no pendings and no grants, only the
- * collapsed Auto Review section renders (once its config has
- * loaded) — that is the first-enable surface: without it, a user
- * in an empty chat could never turn Auto Review on (Fix 4,
- * 2026-11-03). It stays collapsed and quiet; no other chrome is
- * added to the empty chat.
+ * A pending/ticket seen for the first time fires the existing
+ * completion notification helper (`notifyTaskComplete`,
+ * preference-gated in lib/notifications.ts) with app-authored
+ * "waiting" text. Decide/action failures surface as a small inline
+ * note in the end area and trigger a refresh, so a stale card
+ * disappears instead of going dead.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, KeyRound, ShieldAlert, TriangleAlert } from "lucide-react";
@@ -66,36 +78,46 @@ import { notifyTaskComplete } from "../lib/notifications";
 
 const POLL_MS = 2000;
 
-export function ApprovalCard({
-  botNames,
-}: {
-  /** Optional id -> display-name map from a host view that already
-   *  loaded its bots (the group view). Used ONLY to label a card
-   *  with a human name; unresolved ids render no bot line. */
-  botNames?: ReadonlyMap<string, string>;
-} = {}) {
+export interface ApprovalsSurface {
+  pending: ApprovalPending[];
+  tickets: TicketSummary[];
+  grants: ApprovalGrant[];
+  notice: string | null;
+  busyId: string | null;
+  decide: (p: ApprovalPending, decision: ApprovalDecision) => Promise<void>;
+  actOnTicket: (tk: TicketSummary, action: "requeue" | "discard") => Promise<void>;
+  revoke: (g: ApprovalGrant) => Promise<void>;
+}
+
+/**
+ * Poll approvals + needs-human tickets, scoped to one bot's DM.
+ * `botId === null` (no bot selected) surfaces only bot-less
+ * (legacy/main) pendings and no tickets.
+ */
+export function useApprovalsSurface(botId: string | null): ApprovalsSurface {
   const { t } = useLanguage();
-  const [pending, setPending] = useState<ApprovalPending[]>([]);
-  const [tickets, setTickets] = useState<TicketSummary[]>([]);
+  const [allPending, setAllPending] = useState<ApprovalPending[]>([]);
+  const [allTickets, setAllTickets] = useState<TicketSummary[]>([]);
   const [grants, setGrants] = useState<ApprovalGrant[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [grantsOpen, setGrantsOpen] = useState(false);
-  const [autoCfg, setAutoCfg] = useState<AutoReviewConfig | null>(null);
-  const [autoOpen, setAutoOpen] = useState(false);
-  const [autoNotice, setAutoNotice] = useState<string | null>(null);
   /** Ids already notified about — a pending notifies once, not per poll. */
   const seenRef = useRef<Set<string>>(new Set());
   /** Latest translations for the poll loop (avoids re-arming the interval on locale change). */
   const tRef = useRef(t);
   tRef.current = t;
+  /** Latest bot scope for the poll loop (filtering + notifications). */
+  const botRef = useRef<string | null>(botId);
+  botRef.current = botId;
 
   const refresh = useCallback(async () => {
     // Pause while the tab is hidden (the pattern BotAvatar uses).
     if (typeof document !== "undefined" && document.hidden) return;
+    const forBot = botRef.current;
     try {
       const snap = await getApprovals();
       for (const p of snap.pending) {
+        if (p.bot_id !== null && p.bot_id !== forBot) continue;
         if (!seenRef.current.has(p.id)) {
           seenRef.current.add(p.id);
           notifyTaskComplete(
@@ -104,7 +126,7 @@ export function ApprovalCard({
           );
         }
       }
-      setPending(snap.pending);
+      setAllPending(snap.pending);
       setGrants(snap.grants);
     } catch {
       /* server not up yet — the next poll retries */
@@ -117,6 +139,7 @@ export function ApprovalCard({
     try {
       const needs = await getNeedsHumanTickets();
       for (const tk of needs) {
+        if (tk.bot_id !== forBot) continue;
         const key = `ticket:${tk.id}`;
         if (!seenRef.current.has(key)) {
           seenRef.current.add(key);
@@ -126,7 +149,7 @@ export function ApprovalCard({
           );
         }
       }
-      setTickets(needs);
+      setAllTickets(needs);
     } catch {
       /* tickets route unavailable (older server) — approvals still work */
     }
@@ -138,34 +161,12 @@ export function ApprovalCard({
     return () => window.clearInterval(iv);
   }, [refresh]);
 
+  // A bot switch re-scopes immediately (the poll would lag up to 2s);
+  // rendering below also filters by the CURRENT botId, so the
+  // previous bot's rows never flash under the new transcript.
   useEffect(() => {
-    let alive = true;
-    getAutoReview()
-      .then((cfg) => {
-        if (alive) setAutoCfg(cfg);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const saveAuto = useCallback(async () => {
-    if (!autoCfg) return;
-    try {
-      const saved = await saveAutoReview({
-        enabled: autoCfg.enabled,
-        provider_id: autoCfg.provider_id,
-        model: autoCfg.model,
-        timeout_secs: autoCfg.timeout_secs,
-        rules: autoCfg.rules,
-      });
-      setAutoCfg(saved);
-      setAutoNotice(t("approvals.autoReviewSaved"));
-    } catch {
-      setAutoNotice(t("approvals.autoReviewSaveFailed"));
-    }
-  }, [autoCfg, t]);
+    void refresh();
+  }, [botId, refresh]);
 
   const decide = useCallback(
     async (p: ApprovalPending, decision: ApprovalDecision) => {
@@ -219,427 +220,534 @@ export function ApprovalCard({
     [refresh, t],
   );
 
-  // The Auto Review section renders whenever its config has
-  // loaded — including the totally empty state (no pendings, no
-  // grants, feature disabled, no rules), collapsed. Before the
-  // config loads there is nothing truthful to show yet.
-  if (
-    pending.length === 0 &&
-    tickets.length === 0 &&
-    grants.length === 0 &&
-    notice === null &&
-    autoCfg === null
-  )
-    return null;
+  const pending = allPending.filter(
+    (p) => p.bot_id === null || p.bot_id === botId,
+  );
+  const tickets = allTickets.filter((tk) => tk.bot_id === botId);
+  return { pending, tickets, grants, notice, busyId, decide, actOnTicket, revoke };
+}
 
-  const reviewNote = (p: ApprovalPending) => {
-    if (!p.review) return null;
-    if (p.review.status === "unavailable") {
-      return (
-        <div className="approval-prompt-review">
-          {t("approvals.reviewLabel")}: {t("approvals.reviewUnavailable")}
-        </div>
-      );
-    }
-    const verdictKey =
-      p.review.verdict === "allow"
-        ? "approvals.reviewAllow"
-        : p.review.verdict === "deny"
-          ? "approvals.reviewDeny"
-          : "approvals.reviewAsk";
-    return (
-      <div className="approval-prompt-review">
-        {t("approvals.reviewLabel")}: {t(verdictKey)}
-        {p.review.reason ? ` — ${p.review.reason}` : ""}
-        {p.review.rules.map((r) => (
-          <div key={r} className="approval-prompt-review-rule">
-            {r}
-          </div>
-        ))}
-      </div>
-    );
-  };
-
-  const nowSecs = Math.floor(Date.now() / 1000);
-
-  /** "Bot: <name>" for a pending/grant, or null when the bot's
-   *  display name is not resolvable from the host view's data.
-   *  The raw id is never used as a fallback label. */
-  const botLabel = (botId: string | null | undefined): string | null => {
+/** "Bot: <name>" for a pending/grant, or null when the bot's display
+ *  name is not resolvable from the host view's data. The raw id is
+ *  never used as a fallback label here. */
+function useBotLabel(botNames?: ReadonlyMap<string, string>) {
+  const { t } = useLanguage();
+  return (botId: string | null | undefined): string | null => {
     const name = botId ? botNames?.get(botId) : undefined;
     return name ? t("approvals.botLabel", { bot: name }) : null;
   };
+}
 
+function ReviewNote({ p }: { p: ApprovalPending }) {
+  const { t } = useLanguage();
+  if (!p.review) return null;
+  if (p.review.status === "unavailable") {
+    return (
+      <div className="approval-prompt-review">
+        {t("approvals.reviewLabel")}: {t("approvals.reviewUnavailable")}
+      </div>
+    );
+  }
+  const verdictKey =
+    p.review.verdict === "allow"
+      ? "approvals.reviewAllow"
+      : p.review.verdict === "deny"
+        ? "approvals.reviewDeny"
+        : "approvals.reviewAsk";
   return (
-    <div className="approval-prompt">
-      {notice !== null && (
-        <div className="approval-prompt-note" role="status">
-          {notice}
-        </div>
-      )}
-      {pending.map((p) =>
-        p.kind === "consent" ? (
-          <div
-            key={p.id}
-            className="approval-prompt-card approval-prompt-consent"
-            role="alert"
-            data-kind="consent"
-          >
-            <KeyRound size={15} className="approval-prompt-icon" />
-            <div className="approval-prompt-body">
-              {/* Consent wording branches on the pending's tool
-                  (Phase 5): a saved-login fill gets the vault
-                  wording; a browser_type that targets a password
-                  field gets the TYPED wording — the vault strings
-                  say "saved credentials", which would be a lie for
-                  a typed fill. Both are app-authored locale strings
-                  whose ONLY interpolated variable is the bare
-                  hostname summary; the no-host variants interpolate
-                  nothing. */}
-              <div className="approval-prompt-head">
-                <span className="approval-prompt-title">
-                  {p.tool === "browser_type"
-                    ? t("approvals.consentTypedTitle")
-                    : t("approvals.consentTitle")}
-                </span>
-                {botLabel(p.bot_id) !== null && (
-                  <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
-                )}
-                <span className="approval-prompt-exp">
-                  <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
-                </span>
-              </div>
-              <div className="approval-prompt-hint">
-                {p.tool === "browser_type"
-                  ? p.summary
-                    ? t("approvals.consentTypedBody", { host: p.summary })
-                    : t("approvals.consentTypedBodyNoHost")
-                  : p.summary
-                    ? t("approvals.consentBody", { host: p.summary })
-                    : t("approvals.consentBodyNoHost")}
-              </div>
-              {reviewNote(p)}
-            </div>
-            <div className="approval-prompt-actions">
-              <button
-                type="button"
-                className="approval-prompt-allow"
-                disabled={busyId === p.id}
-                onClick={() => void decide(p, "allow_once")}
-              >
-                {t("approvals.allowOnce")}
-              </button>
-              <button
-                type="button"
-                className="approval-prompt-deny"
-                disabled={busyId === p.id}
-                onClick={() => void decide(p, "deny")}
-              >
-                {t("approvals.deny")}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div
-            key={p.id}
-            className="approval-prompt-card"
-            role="alert"
-            data-kind="broker"
-          >
-            <ShieldAlert size={15} className="approval-prompt-icon" />
-            <div className="approval-prompt-body">
-              <div className="approval-prompt-head">
-                {/* Title = plain-language action phrase from the
-                    pending's broker class (brokerActionKey) — the raw
-                    tool name is demoted to this tooltip, the details
-                    spot the card already had. */}
-                <span
-                  className="approval-prompt-title"
-                  title={`${t("approvals.brokerTitle")} · ${p.tool}`}
-                >
-                  {t(brokerActionKey(p))}
-                </span>
-                {botLabel(p.bot_id) !== null && (
-                  <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
-                )}
-                <span className="approval-prompt-exp">
-                  <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
-                </span>
-              </div>
-              <div className="approval-prompt-hint">{t("approvals.promptHint")}</div>
-              {/* Server-provided summary, plain text only. */}
-              {p.summary && (
-                <div className="approval-prompt-args" title={p.summary}>
-                  {p.summary}
-                </div>
-              )}
-              {reviewNote(p)}
-            </div>
-            <div className="approval-prompt-actions">
-              <button
-                type="button"
-                className="approval-prompt-allow"
-                disabled={busyId === p.id}
-                onClick={() => void decide(p, "allow_once")}
-              >
-                {t("approvals.allowOnce")}
-              </button>
-              <button
-                type="button"
-                className="approval-prompt-remember"
-                disabled={busyId === p.id}
-                onClick={() => void decide(p, "allow_remember")}
-              >
-                {t("approvals.allowRemember")}
-              </button>
-              <button
-                type="button"
-                className="approval-prompt-deny"
-                disabled={busyId === p.id}
-                onClick={() => void decide(p, "deny")}
-              >
-                {t("approvals.deny")}
-              </button>
-            </div>
-          </div>
-        ),
-      )}
-      {tickets.map((tk) => (
-        <div
-          key={tk.id}
-          className="approval-prompt-card approval-prompt-ticket"
-          role="alert"
-          data-kind="needs-human"
-        >
-          <TriangleAlert size={15} className="approval-prompt-icon" />
-          <div className="approval-prompt-body">
-            <div className="approval-prompt-head">
-              <span className="approval-prompt-title">
-                {t("approvals.needsHumanTitle")} ·{" "}
-                <span className="approval-prompt-tool">{ticketKindLabel(t, tk.kind)}</span>
-              </span>
-              {/* The bot must be identifiable for the human to
-                  decide: a resolved display name when the host view
-                  knows it, otherwise the ticket's own bot id (the
-                  owner's work item, served by their own API). */}
-              <span className="approval-prompt-bot">
-                {botLabel(tk.bot_id) ?? t("approvals.botLabel", { bot: tk.bot_id })}
-              </span>
-              <span className="approval-prompt-exp">
-                {t("approvals.ticketAge", {
-                  date: new Date(tk.created_at * 1000).toLocaleString(),
-                })}
-              </span>
-            </div>
-            <div className="approval-prompt-hint">{t("approvals.needsHumanHint")}</div>
-            {(tk.reason ?? tk.last_error) && (
-              <div className="approval-prompt-args" title={tk.reason ?? tk.last_error ?? ""}>
-                {t("approvals.ticketReason", { reason: tk.reason ?? tk.last_error ?? "" })}
-              </div>
-            )}
-            {tk.channel && (
-              <div className="approval-prompt-review">
-                {t("approvals.ticketChannel", { channel: tk.channel })}
-              </div>
-            )}
-          </div>
-          <div className="approval-prompt-actions">
-            <button
-              type="button"
-              className="approval-prompt-allow"
-              disabled={busyId === tk.id}
-              onClick={() => void actOnTicket(tk, "requeue")}
-            >
-              {t("approvals.ticketRequeue")}
-            </button>
-            <button
-              type="button"
-              className="approval-prompt-deny"
-              disabled={busyId === tk.id}
-              onClick={() => void actOnTicket(tk, "discard")}
-            >
-              {t("approvals.ticketDiscard")}
-            </button>
-          </div>
+    <div className="approval-prompt-review">
+      {t("approvals.reviewLabel")}: {t(verdictKey)}
+      {p.review.reason ? ` — ${p.review.reason}` : ""}
+      {p.review.rules.map((r) => (
+        <div key={r} className="approval-prompt-review-rule">
+          {r}
         </div>
       ))}
-      {autoCfg && (
-        <div className="approval-grants approval-autoreview">
+    </div>
+  );
+}
+
+/** One broker or consent pending as an in-transcript card. */
+export function ApprovalPendingCardView({
+  pending: p,
+  botNames,
+  busy,
+  onDecide,
+}: {
+  pending: ApprovalPending;
+  botNames?: ReadonlyMap<string, string>;
+  busy: boolean;
+  onDecide: (p: ApprovalPending, decision: ApprovalDecision) => void;
+}) {
+  const { t } = useLanguage();
+  const botLabel = useBotLabel(botNames);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  if (p.kind === "consent") {
+    return (
+      <div className="approval-prompt-card approval-prompt-consent" role="alert" data-kind="consent">
+        <KeyRound size={15} className="approval-prompt-icon" />
+        <div className="approval-prompt-body">
+          {/* Consent wording branches on the pending's tool
+              (Phase 5): a saved-login fill gets the vault wording; a
+              browser_type that targets a password field gets the
+              TYPED wording — the vault strings say "saved
+              credentials", which would be a lie for it. Both are
+              app-authored locale strings whose ONLY interpolated
+              variable is the bare hostname summary; the no-host
+              variants interpolate nothing. */}
+          <div className="approval-prompt-head">
+            <span className="approval-prompt-title">
+              {p.tool === "browser_type"
+                ? t("approvals.consentTypedTitle")
+                : t("approvals.consentTitle")}
+            </span>
+            {botLabel(p.bot_id) !== null && (
+              <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
+            )}
+            <span className="approval-prompt-exp">
+              <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+            </span>
+          </div>
+          <div className="approval-prompt-hint">
+            {p.tool === "browser_type"
+              ? p.summary
+                ? t("approvals.consentTypedBody", { host: p.summary })
+                : t("approvals.consentTypedBodyNoHost")
+              : p.summary
+                ? t("approvals.consentBody", { host: p.summary })
+                : t("approvals.consentBodyNoHost")}
+          </div>
+          <ReviewNote p={p} />
+        </div>
+        <div className="approval-prompt-actions">
           <button
             type="button"
-            className="approval-grants-toggle"
-            aria-expanded={autoOpen}
-            onClick={() => setAutoOpen((v) => !v)}
+            className="approval-prompt-allow"
+            disabled={busy}
+            onClick={() => onDecide(p, "allow_once")}
           >
-            {autoOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            {t("approvals.autoReviewTitle")}
+            {t("approvals.allowOnce")}
           </button>
-          {autoOpen && (
-            <div className="approval-autoreview-body">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={autoCfg.enabled}
-                  onChange={(e) =>
-                    setAutoCfg({ ...autoCfg, enabled: e.target.checked })
-                  }
-                />{" "}
-                {t("approvals.autoReviewEnabled")}
-              </label>
-              <div className="approval-autoreview-effective">
-                {t("approvals.autoReviewEffective", {
-                  provider: autoCfg.effective_provider ?? autoCfg.provider_id ?? "",
-                  model: autoCfg.effective_model ?? autoCfg.model ?? "",
-                })}
-              </div>
-              <label>
-                {t("approvals.autoReviewProvider")}
-                <input
-                  type="text"
-                  value={autoCfg.provider_id ?? ""}
-                  onChange={(e) =>
-                    setAutoCfg({
-                      ...autoCfg,
-                      provider_id: e.target.value === "" ? null : e.target.value,
-                    })
-                  }
-                />
-              </label>
-              <label>
-                {t("approvals.autoReviewModel")}
-                <input
-                  type="text"
-                  value={autoCfg.model ?? ""}
-                  onChange={(e) =>
-                    setAutoCfg({
-                      ...autoCfg,
-                      model: e.target.value === "" ? null : e.target.value,
-                    })
-                  }
-                />
-              </label>
-              {autoCfg.rules.map((r, i) => (
-                <div key={r.id || i} className="approval-autoreview-rule">
+          <button
+            type="button"
+            className="approval-prompt-deny"
+            disabled={busy}
+            onClick={() => onDecide(p, "deny")}
+          >
+            {t("approvals.deny")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="approval-prompt-card" role="alert" data-kind="broker">
+      <ShieldAlert size={15} className="approval-prompt-icon" />
+      <div className="approval-prompt-body">
+        <div className="approval-prompt-head">
+          {/* Title = plain-language action phrase from the pending's
+              broker class (brokerActionKey) — the raw tool name is
+              demoted to this tooltip, the details spot the card
+              already had. */}
+          <span
+            className="approval-prompt-title"
+            title={`${t("approvals.brokerTitle")} · ${p.tool}`}
+          >
+            {t(brokerActionKey(p))}
+          </span>
+          {botLabel(p.bot_id) !== null && (
+            <span className="approval-prompt-bot">{botLabel(p.bot_id)}</span>
+          )}
+          <span className="approval-prompt-exp">
+            <ExpiryLabel expiresAt={p.expires_at} nowSecs={nowSecs} />
+          </span>
+        </div>
+        <div className="approval-prompt-hint">{t("approvals.promptHint")}</div>
+        {/* Server-provided summary, plain text only. */}
+        {p.summary && (
+          <div className="approval-prompt-args" title={p.summary}>
+            {p.summary}
+          </div>
+        )}
+        <ReviewNote p={p} />
+      </div>
+      <div className="approval-prompt-actions">
+        <button
+          type="button"
+          className="approval-prompt-allow"
+          disabled={busy}
+          onClick={() => onDecide(p, "allow_once")}
+        >
+          {t("approvals.allowOnce")}
+        </button>
+        <button
+          type="button"
+          className="approval-prompt-remember"
+          disabled={busy}
+          onClick={() => onDecide(p, "allow_remember")}
+        >
+          {t("approvals.allowRemember")}
+        </button>
+        <button
+          type="button"
+          className="approval-prompt-deny"
+          disabled={busy}
+          onClick={() => onDecide(p, "deny")}
+        >
+          {t("approvals.deny")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** One needs-human ticket as an in-transcript card. */
+export function NeedsHumanTicketCardView({
+  ticket: tk,
+  botNames,
+  busy,
+  onAction,
+}: {
+  ticket: TicketSummary;
+  botNames?: ReadonlyMap<string, string>;
+  busy: boolean;
+  onAction: (tk: TicketSummary, action: "requeue" | "discard") => void;
+}) {
+  const { t } = useLanguage();
+  const botLabel = useBotLabel(botNames);
+  return (
+    <div className="approval-prompt-card approval-prompt-ticket" role="alert" data-kind="needs-human">
+      <TriangleAlert size={15} className="approval-prompt-icon" />
+      <div className="approval-prompt-body">
+        <div className="approval-prompt-head">
+          <span className="approval-prompt-title">
+            {t("approvals.needsHumanTitle")} ·{" "}
+            <span className="approval-prompt-tool">{ticketKindLabel(t, tk.kind)}</span>
+          </span>
+          {/* The bot must be identifiable for the human to decide: a
+              resolved display name when the host view knows it,
+              otherwise the ticket's own bot id (the owner's work
+              item, served by their own API). */}
+          <span className="approval-prompt-bot">
+            {botLabel(tk.bot_id) ?? t("approvals.botLabel", { bot: tk.bot_id })}
+          </span>
+          <span className="approval-prompt-exp">
+            {t("approvals.ticketAge", {
+              date: new Date(tk.created_at * 1000).toLocaleString(),
+            })}
+          </span>
+        </div>
+        <div className="approval-prompt-hint">{t("approvals.needsHumanHint")}</div>
+        {(tk.reason ?? tk.last_error) && (
+          <div className="approval-prompt-args" title={tk.reason ?? tk.last_error ?? ""}>
+            {t("approvals.ticketReason", { reason: tk.reason ?? tk.last_error ?? "" })}
+          </div>
+        )}
+        {tk.channel && (
+          <div className="approval-prompt-review">
+            {t("approvals.ticketChannel", { channel: tk.channel })}
+          </div>
+        )}
+      </div>
+      <div className="approval-prompt-actions">
+        <button
+          type="button"
+          className="approval-prompt-allow"
+          disabled={busy}
+          onClick={() => onAction(tk, "requeue")}
+        >
+          {t("approvals.ticketRequeue")}
+        </button>
+        <button
+          type="button"
+          className="approval-prompt-deny"
+          disabled={busy}
+          onClick={() => onAction(tk, "discard")}
+        >
+          {t("approvals.ticketDiscard")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The Auto Review rules section — ONE component for every surface:
+ * the transcript-end approvals area (first-enable entry) renders
+ * exactly this. Self-contained: loads GET /api/approvals/auto-review
+ * on mount, saves via PUT, and always shows the fixed honest note
+ * (rules are model-interpreted at review time) when expanded.
+ * Renders nothing until its config has loaded — before that there is
+ * nothing truthful to show.
+ */
+export function AutoReviewSection() {
+  const { t } = useLanguage();
+  const [autoCfg, setAutoCfg] = useState<AutoReviewConfig | null>(null);
+  const [autoOpen, setAutoOpen] = useState(false);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getAutoReview()
+      .then((cfg) => {
+        if (alive) setAutoCfg(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const saveAuto = useCallback(async () => {
+    if (!autoCfg) return;
+    try {
+      const saved = await saveAutoReview({
+        enabled: autoCfg.enabled,
+        provider_id: autoCfg.provider_id,
+        model: autoCfg.model,
+        timeout_secs: autoCfg.timeout_secs,
+        rules: autoCfg.rules,
+      });
+      setAutoCfg(saved);
+      setAutoNotice(t("approvals.autoReviewSaved"));
+    } catch {
+      setAutoNotice(t("approvals.autoReviewSaveFailed"));
+    }
+  }, [autoCfg, t]);
+
+  if (!autoCfg) return null;
+
+  return (
+    <div className="approval-grants approval-autoreview">
+      <button
+        type="button"
+        className="approval-grants-toggle"
+        aria-expanded={autoOpen}
+        onClick={() => setAutoOpen((v) => !v)}
+      >
+        {autoOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {t("approvals.autoReviewTitle")}
+      </button>
+      {autoOpen && (
+        <div className="approval-autoreview-body">
+          <label>
+            <input
+              type="checkbox"
+              checked={autoCfg.enabled}
+              onChange={(e) =>
+                setAutoCfg({ ...autoCfg, enabled: e.target.checked })
+              }
+            />{" "}
+            {t("approvals.autoReviewEnabled")}
+          </label>
+          <div className="approval-autoreview-effective">
+            {t("approvals.autoReviewEffective", {
+              provider: autoCfg.effective_provider ?? autoCfg.provider_id ?? "",
+              model: autoCfg.effective_model ?? autoCfg.model ?? "",
+            })}
+          </div>
+          <label>
+            {t("approvals.autoReviewProvider")}
+            <input
+              type="text"
+              value={autoCfg.provider_id ?? ""}
+              onChange={(e) =>
+                setAutoCfg({
+                  ...autoCfg,
+                  provider_id: e.target.value === "" ? null : e.target.value,
+                })
+              }
+            />
+          </label>
+          <label>
+            {t("approvals.autoReviewModel")}
+            <input
+              type="text"
+              value={autoCfg.model ?? ""}
+              onChange={(e) =>
+                setAutoCfg({
+                  ...autoCfg,
+                  model: e.target.value === "" ? null : e.target.value,
+                })
+              }
+            />
+          </label>
+          {autoCfg.rules.map((r, i) => (
+            <div key={r.id || i} className="approval-autoreview-rule">
+              <input
+                type="text"
+                value={r.text}
+                placeholder={t("approvals.autoReviewRuleText")}
+                onChange={(e) => {
+                  const rules = autoCfg.rules.slice();
+                  rules[i] = { ...r, text: e.target.value };
+                  setAutoCfg({ ...autoCfg, rules });
+                }}
+              />
+              <select
+                value={r.effect}
+                onChange={(e) => {
+                  const rules = autoCfg.rules.slice();
+                  const effect = e.target.value as AutoReviewEffect;
+                  rules[i] = {
+                    ...r,
+                    effect,
+                    auto_approve: effect === "allow" ? r.auto_approve : false,
+                  };
+                  setAutoCfg({ ...autoCfg, rules });
+                }}
+              >
+                <option value="ask">{t("approvals.effectAsk")}</option>
+                <option value="allow">{t("approvals.effectAllow")}</option>
+                <option value="deny">{t("approvals.effectDeny")}</option>
+              </select>
+              {r.effect === "allow" && (
+                <label>
                   <input
-                    type="text"
-                    value={r.text}
-                    placeholder={t("approvals.autoReviewRuleText")}
+                    type="checkbox"
+                    checked={r.auto_approve}
                     onChange={(e) => {
                       const rules = autoCfg.rules.slice();
-                      rules[i] = { ...r, text: e.target.value };
+                      rules[i] = { ...r, auto_approve: e.target.checked };
                       setAutoCfg({ ...autoCfg, rules });
                     }}
-                  />
-                  <select
-                    value={r.effect}
-                    onChange={(e) => {
-                      const rules = autoCfg.rules.slice();
-                      const effect = e.target.value as AutoReviewEffect;
-                      rules[i] = {
-                        ...r,
-                        effect,
-                        auto_approve: effect === "allow" ? r.auto_approve : false,
-                      };
-                      setAutoCfg({ ...autoCfg, rules });
-                    }}
-                  >
-                    <option value="ask">{t("approvals.effectAsk")}</option>
-                    <option value="allow">{t("approvals.effectAllow")}</option>
-                    <option value="deny">{t("approvals.effectDeny")}</option>
-                  </select>
-                  {r.effect === "allow" && (
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={r.auto_approve}
-                        onChange={(e) => {
-                          const rules = autoCfg.rules.slice();
-                          rules[i] = { ...r, auto_approve: e.target.checked };
-                          setAutoCfg({ ...autoCfg, rules });
-                        }}
-                      />{" "}
-                      {t("approvals.autoApprove")}
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAutoCfg({
-                        ...autoCfg,
-                        rules: autoCfg.rules.filter((_, j) => j !== i),
-                      })
-                    }
-                  >
-                    {t("approvals.deleteRule")}
-                  </button>
-                </div>
-              ))}
+                  />{" "}
+                  {t("approvals.autoApprove")}
+                </label>
+              )}
               <button
                 type="button"
                 onClick={() =>
                   setAutoCfg({
                     ...autoCfg,
-                    rules: [
-                      ...autoCfg.rules,
-                      { id: "", text: "", effect: "ask", auto_approve: false },
-                    ],
+                    rules: autoCfg.rules.filter((_, j) => j !== i),
                   })
                 }
               >
-                {t("approvals.addRule")}
-              </button>{" "}
-              <button type="button" onClick={() => void saveAuto()}>
-                {t("approvals.autoReviewSave")}
+                {t("approvals.deleteRule")}
               </button>
-              {autoNotice !== null && <div role="status">{autoNotice}</div>}
-              <div className="approval-autoreview-note">
-                {t("approvals.autoReviewNote")}
-              </div>
             </div>
-          )}
-        </div>
-      )}
-      {grants.length > 0 && (
-        <div className="approval-grants">
+          ))}
           <button
             type="button"
-            className="approval-grants-toggle"
-            aria-expanded={grantsOpen}
-            onClick={() => setGrantsOpen((v) => !v)}
+            onClick={() =>
+              setAutoCfg({
+                ...autoCfg,
+                rules: [
+                  ...autoCfg.rules,
+                  { id: "", text: "", effect: "ask", auto_approve: false },
+                ],
+              })
+            }
           >
-            {grantsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            {t("approvals.savedTitle")} ({grants.length})
+            {t("approvals.addRule")}
+          </button>{" "}
+          <button type="button" onClick={() => void saveAuto()}>
+            {t("approvals.autoReviewSave")}
           </button>
-          {grantsOpen && (
-            <ul className="approval-grants-list">
-              {grants.map((g) => (
-                <li key={g.id} className="approval-grants-item">
-                  <span className="approval-grants-text">
-                    {botLabel(g.bot_id) !== null && (
-                      <span className="approval-grants-bot">{botLabel(g.bot_id)} · </span>
-                    )}
-                    <span className="approval-prompt-tool">{g.tool}</span>{" "}
-                    <span className="approval-grants-summary">{g.summary}</span>{" "}
-                    <span className="approval-grants-date">
-                      {t("approvals.grantSavedOn", {
-                        date: new Date(g.created_at * 1000).toLocaleString(),
-                      })}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    className="approval-grants-revoke"
-                    disabled={busyId === g.id}
-                    onClick={() => void revoke(g)}
-                  >
-                    {t("approvals.revoke")}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          {autoNotice !== null && <div role="status">{autoNotice}</div>}
+          <div className="approval-autoreview-note">
+            {t("approvals.autoReviewNote")}
+          </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Saved exact grants, collapsed — part of the end approvals area. */
+export function SavedGrantsSection({
+  grants,
+  botNames,
+  busyId,
+  onRevoke,
+}: {
+  grants: ApprovalGrant[];
+  botNames?: ReadonlyMap<string, string>;
+  busyId: string | null;
+  onRevoke: (g: ApprovalGrant) => void;
+}) {
+  const { t } = useLanguage();
+  const botLabel = useBotLabel(botNames);
+  const [grantsOpen, setGrantsOpen] = useState(false);
+  if (grants.length === 0) return null;
+  return (
+    <div className="approval-grants">
+      <button
+        type="button"
+        className="approval-grants-toggle"
+        aria-expanded={grantsOpen}
+        onClick={() => setGrantsOpen((v) => !v)}
+      >
+        {grantsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {t("approvals.savedTitle")} ({grants.length})
+      </button>
+      {grantsOpen && (
+        <ul className="approval-grants-list">
+          {grants.map((g) => (
+            <li key={g.id} className="approval-grants-item">
+              <span className="approval-grants-text">
+                {botLabel(g.bot_id) !== null && (
+                  <span className="approval-grants-bot">{botLabel(g.bot_id)} · </span>
+                )}
+                <span className="approval-prompt-tool">{g.tool}</span>{" "}
+                <span className="approval-grants-summary">{g.summary}</span>{" "}
+                <span className="approval-grants-date">
+                  {t("approvals.grantSavedOn", {
+                    date: new Date(g.created_at * 1000).toLocaleString(),
+                  })}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="approval-grants-revoke"
+                disabled={busyId === g.id}
+                onClick={() => onRevoke(g)}
+              >
+                {t("approvals.revoke")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The approvals area at the end of the DM transcript: the failure
+ * note (when a decision could not be recorded), the Auto Review
+ * entry (the first-enable surface — always present once its config
+ * loads, even with zero pendings), and saved grants. This is what
+ * remains of the old throat stack: chrome, not cards.
+ */
+export function ApprovalsEndArea({
+  notice,
+  grants,
+  botNames,
+  busyId,
+  onRevoke,
+}: {
+  notice: string | null;
+  grants: ApprovalGrant[];
+  botNames?: ReadonlyMap<string, string>;
+  busyId: string | null;
+  onRevoke: (g: ApprovalGrant) => void;
+}) {
+  return (
+    <div className="approval-prompt approval-prompt--flow">
+      {notice !== null && (
+        <div className="approval-prompt-note" role="status">
+          {notice}
+        </div>
+      )}
+      <AutoReviewSection />
+      <SavedGrantsSection
+        grants={grants}
+        botNames={botNames}
+        busyId={busyId}
+        onRevoke={onRevoke}
+      />
     </div>
   );
 }

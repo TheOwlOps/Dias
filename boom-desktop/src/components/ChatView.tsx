@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Monitor, Pencil, X, Square } from "lucide-react";
 import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
@@ -33,7 +33,13 @@ import { MessageBubble } from "./MessageParts";
 import { BoomiAvatar } from "./BoomiAvatar";
 import { BotAvatar } from "./BotAvatar";
 import BackendStatus from "./BackendStatus";
-import { ApprovalCard } from "./ApprovalCard";
+import {
+  ApprovalPendingCardView,
+  ApprovalsEndArea,
+  NeedsHumanTicketCardView,
+  useApprovalsSurface,
+} from "./ApprovalCard";
+import { placePendings } from "../lib/approvalPlacement";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
@@ -371,6 +377,23 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   const sessionIdForBot = activeBotId
     ? `botmsg_${activeBotId}${sessionSuffix ? `_${sessionSuffix}` : ""}`
     : "";
+
+  // Wave 4: approval/consent cards live IN this transcript. The hook
+  // polls the server's pending state scoped to this bot; placement is
+  // re-derived on every render (placePendings) — a card anchors right
+  // after the user message that opened its turn, or renders in-flow
+  // at the transcript end when its turn is not in this session
+  // (channel-/routine-/ticket-born). No placement state is kept here.
+  const approvals = useApprovalsSurface(activeBotId);
+  const botNames = useMemo(
+    () => new Map(bots.map((b) => [b.id, b.name])),
+    [bots],
+  );
+  const pendingPlacement = useMemo(
+    () => placePendings(messages, sessionIdForBot, approvals.pending),
+    [messages, sessionIdForBot, approvals.pending],
+  );
+
 
   // Load persisted chat history for the active bot (P1). Session IDs are
   // namespaced per bot (`botmsg_<bot_id>`), so this only ever loads the
@@ -1633,7 +1656,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             };
           }
           return (
-            <div key={msg.id} data-mid={msg.id} className={`gc-row ${isUser ? "gc-row-user" : "gc-row-bot"}`}>
+            <Fragment key={msg.id}>
+            <div data-mid={msg.id} className={`gc-row ${isUser ? "gc-row-user" : "gc-row-bot"}`}>
               {/* Bot avatar on the left (iMessage/Grok style). */}
               {!isUser && (
                 <div
@@ -1844,6 +1868,21 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 </div>
               </div>
             </div>
+            {/* Wave 4: approval/consent cards anchored to THIS
+                message's turn render in the flow right after it
+                (placement re-derived per render — see
+                lib/approvalPlacement). */}
+            {pendingPlacement.byMessage.get(msg.id)?.map((p) => (
+              <div key={p.id} className="approval-prompt approval-prompt--flow">
+                <ApprovalPendingCardView
+                  pending={p}
+                  botNames={botNames}
+                  busy={approvals.busyId === p.id}
+                  onDecide={(pend, d) => void approvals.decide(pend, d)}
+                />
+              </div>
+            ))}
+            </Fragment>
           );
         })}
 
@@ -1884,6 +1923,45 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             </button>
           </div>
         )}
+
+        {/* Wave 4: pendings whose turn is not in this transcript
+            (channel-/routine-/ticket-born, legacy) render in-flow at
+            the current end of the transcript, still inside the
+            scroll flow and associated with this bot — never stacked
+            at the composer. Needs-human tickets live here too. */}
+        {(pendingPlacement.atEnd.length > 0 || approvals.tickets.length > 0) && (
+          <div className="approval-prompt approval-prompt--flow">
+            {pendingPlacement.atEnd.map((p) => (
+              <ApprovalPendingCardView
+                key={p.id}
+                pending={p}
+                botNames={botNames}
+                busy={approvals.busyId === p.id}
+                onDecide={(pend, d) => void approvals.decide(pend, d)}
+              />
+            ))}
+            {approvals.tickets.map((tk) => (
+              <NeedsHumanTicketCardView
+                key={tk.id}
+                ticket={tk}
+                botNames={botNames}
+                busy={approvals.busyId === tk.id}
+                onAction={(ticket, a) => void approvals.actOnTicket(ticket, a)}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* The approvals area: failure note + Auto Review entry
+            (first-enable surface — present even with zero pendings)
+            + saved grants. */}
+        <ApprovalsEndArea
+          notice={approvals.notice}
+          grants={approvals.grants}
+          botNames={botNames}
+          busyId={approvals.busyId}
+          onRevoke={(g) => void approvals.revoke(g)}
+        />
 
         {/* Bottom sentinel: the scroll machine's pinned signal
             (IntersectionObserver, 120px rootMargin — see useChatScroll). */}
@@ -1942,10 +2020,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         </div>
       )}
 
-
-      {/* Broker/consent decision cards: a bot parked in this chat is
-          decidable here (renders nothing when no pendings/grants). */}
-      <ApprovalCard />
 
       <div className="gc-composer-wrap">
         <div className="gc-composer-inner">
