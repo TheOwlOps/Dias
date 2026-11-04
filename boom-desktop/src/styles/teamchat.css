@@ -878,17 +878,9 @@
   margin-top: 3px;
 }
 
-.group-add-bot select {
+.group-add-bot .group-menu-select {
   flex: 1;
   min-width: 0;
-  height: 36px;
-  padding: 0 9px;
-  border: 1px solid var(--border-input);
-  border-radius: 11px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-caption-size);
 }
 
 .group-add-bot button {
@@ -1102,29 +1094,6 @@
   color: var(--text);
 }
 
-/* Native <select> restyle: without appearance:none the OS chrome
- * ignores the theme and paints a glaring white pill next to the
- * composer in dark mode (Son flagged it 2026-10-26). A themed
- * surface + a drawn chevron keeps it inside the design system. */
-.tc-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background-color: var(--surface-2);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239a9a97' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  border: 1px solid var(--border-input);
-  color: var(--text);
-  padding-right: 26px;
-}
-.tc-select option {
-  background: var(--surface);
-  color: var(--text);
-}
-.group-add-bot select.tc-select {
-  padding-right: 26px;
-}
-
 /* ==================================================================
  * P3.3 unified chrome — OS reservation rules for the chat headers.
  *
@@ -1220,4 +1189,114 @@
   color: var(--text-2);
   font-size: var(--text-caption-size);
   line-height: 1.5;
+}
+
+/* Wave 2, item 4 — GroupMenuSelect: the app's own menu pattern
+ * (ComposerMenu) standing in for the group surface's two native
+ * <select> elements (composer Send-as, inspector add-bot). Same
+ * values and labels as the selects they replaced; the native-select
+ * restyle (.tc-select) is retired with them. */
+.group-menu-select {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.group-menu-select-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border-input);
+  border-radius: 11px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-caption-size);
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.group-menu-select-btn:hover {
+  background: var(--fill-hover);
+  border-color: var(--border-strong, var(--border-input));
+}
+
+.group-send-as .group-menu-select-btn {
+  height: 32px;
+  max-width: 128px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  padding: 0 10px;
+  font-size: var(--text-caption-size);
+}
+
+.group-menu-select-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.group-menu-select-chevron {
+  flex-shrink: 0;
+  color: var(--icon-inactive);
+}
+
+.group-add-bot .group-menu-select-btn {
+  width: 100%;
+}
+
+.group-menu-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 180px;
+  max-width: 260px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-3, var(--surface));
+  box-shadow: var(--shadow-float);
+}
+
+.group-menu-popover.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.group-menu-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-caption-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-menu-option:hover,
+.group-menu-option:focus-visible {
+  background: var(--fill-hover);
+}
+
+.group-menu-option.is-selected {
+  font-weight: 600;
+}
+
+.group-menu-option-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

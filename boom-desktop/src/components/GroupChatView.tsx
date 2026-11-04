@@ -78,6 +78,7 @@ import {
 import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
+import { GroupMenuSelect } from "./GroupMenuSelect";
 import type { ThoughtStep } from "../lib/types";
 import { deriveWhisper } from "./statusWhisper";
 import { StatusWhisperLine } from "./StatusWhisper";
@@ -1873,20 +1874,21 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           <ImagePlus size={18} aria-hidden="true" />
         </button>
         {members.length > 0 && (
-          <select
+          <GroupMenuSelect
             value={fromBotId}
-            onChange={(e) => setFromBotId(e.target.value)}
-            aria-label={t("group.sendAs")}
+            onChange={setFromBotId}
+            ariaLabel={t("group.sendAs")}
             title={t("group.sendAsTitle")}
-            className="tc-select max-w-28 shrink-0 rounded-full px-2.5 py-1.5 text-[13px]"
-          >
-            <option value="">{t("group.everyone")}</option>
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {t("group.sendAsOptionNamed", { name: m.name })}
-              </option>
-            ))}
-          </select>
+            placement="up"
+            className="group-send-as"
+            options={[
+              { value: "", label: t("group.everyone") },
+              ...members.map((m) => ({
+                value: m.id,
+                label: t("group.sendAsOptionNamed", { name: m.name }),
+              })),
+            ]}
+          />
         )}
         <div className="tc-input-wrap">
           <textarea
@@ -2125,19 +2127,13 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
               )}
               {addableBots.length > 0 && (
                 <div className="group-add-bot">
-                  <select
+                  <GroupMenuSelect
                     value={addBotId}
-                    onChange={(e) => setAddBotId(e.target.value)}
-                    aria-label={t("group.botToAdd")}
-                    className="tc-select"
-                  >
-                    <option value="">{t("group.addABot")}</option>
-                    {addableBots.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setAddBotId}
+                    ariaLabel={t("group.botToAdd")}
+                    placeholder={t("group.addABot")}
+                    options={addableBots.map((b) => ({ value: b.id, label: b.name }))}
+                  />
                   <button type="button" onClick={() => void addBot()} disabled={!addBotId || adding}>
                     {adding ? t("group.adding") : (
                       <>
