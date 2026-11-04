@@ -124,7 +124,7 @@ export function BotTemplatePicker({
 
         <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-5 py-4">
           {loadError && (
-            <p className="px-2 py-6 text-center text-sm text-red-400">{loadError}</p>
+            <p className="px-2 py-6 text-center text-sm text-[var(--danger)]">{loadError}</p>
           )}
           {!templates && !loadError && (
             <div className="flex items-center justify-center gap-2 px-2 py-10 text-sm text-[var(--muted)]">
@@ -182,7 +182,7 @@ export function BotTemplatePicker({
         </div>
 
         {error && (
-          <p className="border-t border-[var(--border)] px-5 pt-2 text-[13px] text-red-400">
+          <p className="border-t border-[var(--border)] px-5 pt-2 text-[13px] text-[var(--danger)]">
             {error}
           </p>
         )}

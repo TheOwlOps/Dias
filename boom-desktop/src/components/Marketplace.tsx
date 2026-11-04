@@ -343,7 +343,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
         {state.message && (
           <span
             className={`block text-xs leading-snug ${
-              state.phase === "error" ? "text-red-300" : "text-[var(--muted)]"
+              state.phase === "error" ? "text-[var(--danger)]" : "text-[var(--muted)]"
             }`}
           >
             {state.message}
@@ -524,7 +524,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
       <span className="flex items-center gap-1 text-xs text-[var(--muted)]">
         {t("marketplace.by")} {entry.publisher}
         {entry.verified && (
-          <BadgeCheck className="h-3.5 w-3.5 flex-none text-sky-400" aria-label={t("mcp.verified")} />
+          <BadgeCheck className="h-3.5 w-3.5 flex-none text-[var(--link)]" aria-label={t("mcp.verified")} />
         )}
       </span>
       <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
@@ -542,7 +542,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
         </span>
       </span>
       {entry.license_note && (
-        <span className="block rounded-lg bg-amber-500/10 px-2.5 py-2 text-xs font-medium leading-snug text-amber-300">
+        <span className="block rounded-lg bg-[rgb(var(--warning-rgb)/0.1)] px-2.5 py-2 text-xs font-medium leading-snug text-[var(--warning)]">
           {entry.license_note}
         </span>
       )}
@@ -572,7 +572,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
             href={entry.source_url}
             target="_blank"
             rel="noreferrer"
-            className="text-[13px] break-all text-sky-400 underline decoration-sky-400/40 underline-offset-2 hover:decoration-sky-400"
+            className="text-[13px] break-all text-[var(--link)] underline underline-offset-2"
           >
             {entry.source_url}
           </a>
@@ -901,7 +901,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
               <h2 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("mcp.catalog.communityTitle")}
               </h2>
-              <p className="mt-1 text-[13px] text-amber-300">{t("mcp.catalog.communityWarning")}</p>
+              <p className="mt-1 text-[13px] text-[var(--warning)]">{t("mcp.catalog.communityWarning")}</p>
               {communityEntries.length === 0 ? (
                 <p className="py-6 text-sm text-[var(--muted)]">
                   {catalogQ ? t("marketplace.noPlugins") : t("mcp.catalog.empty")}
@@ -929,13 +929,13 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
                 className="mt-3 w-full rounded-xl bg-[var(--surface-2)] p-3 font-mono text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
               />
               {importError !== null && (
-                <p className="mt-2 rounded-xl bg-red-500/10 px-3.5 py-2.5 text-[13px] whitespace-pre-wrap text-red-300">
+                <p className="mt-2 rounded-xl bg-[rgb(var(--danger-rgb)/0.1)] px-3.5 py-2.5 text-[13px] whitespace-pre-wrap text-[var(--danger)]">
                   {importError}
                 </p>
               )}
               {importBlocked.length > 0 && (
-                <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/5 px-3.5 py-3">
-                  <p className="text-[13px] font-semibold text-red-300">
+                <div className="mt-3 rounded-xl border border-[rgb(var(--danger-rgb)/0.3)] bg-[rgb(var(--danger-rgb)/0.05)] px-3.5 py-3">
+                  <p className="text-[13px] font-semibold text-[var(--danger)]">
                     {t("mcp.import.blockedTitle")}
                   </p>
                   <ul className="mt-1.5 space-y-1 text-[13px] text-[var(--text)]">
@@ -1028,7 +1028,7 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
               </div>
 
               {addedKeys.has(detail.key) && (
-                <p className="mt-4 rounded-xl bg-emerald-500/10 px-4 py-2.5 text-[13px] text-emerald-400">
+                <p className="mt-4 rounded-xl bg-[rgb(var(--success-rgb)/0.1)] px-4 py-2.5 text-[13px] text-[var(--success)]">
                   {t("marketplace.detail.addedOk")}
                 </p>
               )}
