@@ -49,6 +49,7 @@
     "emptyTitle": "Hallo, ich bin Boomi",
     "placeholder": "Nachricht an Boom …",
     "replying": "Boom antwortet …",
+    "whisperWorking": "Ich arbeite daran…",
     "agentBusy": "Der Bot arbeitet noch an der vorherigen Nachricht.",
     "retry": "Erneut versuchen",
     "send": "Senden",

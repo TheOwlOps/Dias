@@ -77,6 +77,9 @@ import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
 import { ThinkingDots } from "./ThinkingDots";
+import type { ThoughtStep } from "../lib/types";
+import { deriveWhisper } from "./statusWhisper";
+import { StatusWhisperLine } from "./StatusWhisper";
 import { useDraft } from "../lib/drafts";
 import {
   QUICK_EMOJIS,
@@ -232,13 +235,14 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
   const [mention, setMention] = useState<{ query: string; start: number; index: number } | null>(null);
   // Names of bots currently replying (for the typing indicator).
   const [replyingNames, setReplyingNames] = useState<string[]>([]);
-  // Live per-bot streaming bubbles for the in-flight turn: the bot's
-  // tokens fill its bubble as they arrive; sealed pre-tool narration
-  // sits above the live text. `done` is the bubble's own lifecycle flag
-  // (set by the bot_done phase): a finished bot stops showing the
-  // streaming caret even while teammates are still working.
+  // Live per-bot stream rows for the in-flight turn (Wave 1): while a
+  // bot works, its row shows ONLY the status whisper derived from its
+  // real activity (`activity` = its latest phase step; plan lives in
+  // `plan`) — its tokens are buffered, never rendered live, and land
+  // as one block when the bot's own turn ends (`done`, set by the
+  // bot_done phase) while teammates keep working.
   const [streamBots, setStreamBots] = useState<
-    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean }[]
+    { bot_id: string; bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean; activity: ThoughtStep | null }[]
   >([]);
   // Reply/quote target.
   const [replyTo, setReplyTo] = useState<{ id: string; botName: string; text: string } | null>(null);
@@ -669,7 +673,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     // Live per-bot buffers for this turn, flushed to state per frame.
     const buffers = new Map<
       string,
-      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean }
+      { bot_name: string; text: string; narration: string; thought: string; plan: { text: string; status: string; error?: string }[]; mood: string; done: boolean; activity: ThoughtStep | null }
     >();
     let streamRaf: number | null = null;
     const flushStreams = () => {
@@ -686,7 +690,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
       const id = st.bot_id ?? "unknown";
       let b = buffers.get(id);
       if (!b) {
-        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", thought: "", plan: [], mood: "thinking", done: false };
+        b = { bot_name: st.bot_name ?? "Bot", text: "", narration: "", thought: "", plan: [], mood: "thinking", done: false, activity: null };
         buffers.set(id, b);
         setReplyingNames((prev) =>
           prev.includes(b!.bot_name) ? prev : [...prev, b!.bot_name],
@@ -730,7 +734,12 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         scheduleFlush();
       } else if (st.phase === "token" && st.detail) {
         b.text += st.detail;
-        b.mood = "speaking";
+        if (b.mood !== "speaking") {
+          b.mood = "speaking";
+          // Tokens flowing = the bot is writing its answer (the text
+          // itself stays hidden until its block lands at bot_done).
+          b.activity = { phase: "writing", atMs: 0 };
+        }
         scheduleFlush();
       } else if (st.phase === "segment_end") {
         const said = b.text.trim();
@@ -739,9 +748,15 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         scheduleFlush();
       } else if (st.phase === "tool_call" || st.phase === "searching") {
         b.mood = "working";
+        // The whisper's tier-2 source: the tool phase + its detail
+        // (tool name at the head — statusWhisper.toolNameFromDetail).
+        b.activity = { phase: st.phase, atMs: 0, detail: st.detail };
         scheduleFlush();
       } else if (st.phase === "thinking" || st.phase === "reasoning") {
-        if (b.mood !== "speaking") b.mood = "thinking";
+        if (b.mood !== "speaking") {
+          b.mood = "thinking";
+          b.activity = { phase: st.phase, atMs: 0 };
+        }
         scheduleFlush();
       } else if (st.phase === "bot_done") {
         b.mood = "happy";
@@ -1590,63 +1605,48 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
                   </div>
                   <div className="tc-msg-body">
                     {(() => {
-                      // Grok-style live row: ONE whisper status line
-                      // (the current plan step), then the answer itself
-                      // streaming AS MARKDOWN through the same renderer
-                      // as the settled message — no stacked
-                      // thought/narration blocks, no plain-text blob
-                      // that snaps into formatting at the end. Thought
-                      // + narration remain on the persisted message as
-                      // stream extras.
-                      //
-                      // The body is the bot's FULL reply so far —
-                      // sealed segments (narration) plus the segment
-                      // currently streaming. Rendering only the current
-                      // segment would collapse the row at every segment
-                      // boundary (the visible text teleports into the
-                      // narration buffer), which reads as stutter;
-                      // the combined text grows monotonically, exactly
-                      // like the persisted reply it settles into.
+                      // Wave 1 live row: while the bot works, the row
+                      // shows ONLY its status whisper (plan step →
+                      // current tool → generic-delayed, the shared
+                      // statusWhisper derivation) — no live text, no
+                      // caret. Its buffered answer (sealed narration +
+                      // final text) lands as ONE block when the bot's
+                      // own turn ends (bot_done); the persisted reply
+                      // replaces the row at group settle, as before.
+                      // Thought stays off the live row entirely (it
+                      // remains on the persisted message as an extra).
                       const full = [b.narration, b.text]
-                        .filter((s) => s.trim())
+                        .filter((s2) => s2.trim())
                         .join("\n\n");
                       const clean = full.replace(/\[HANDOFF:@[^\]]+\]\s*/g, "");
-                      const current =
-                        b.plan.length > 0
-                          ? ([...b.plan]
-                              .reverse()
-                              .find((s2) => s2.status === "in_progress") ??
-                            b.plan[b.plan.length - 1])
-                          : undefined;
-                      const statusText = current?.text;
-                      const doneCount = b.plan.filter((s2) => s2.status === "done").length;
+                      if (b.done) {
+                        return clean ? (
+                          <GroupMessageBody
+                            text={closePartialMarkdown(clean)}
+                            members={members}
+                            markdown
+                          />
+                        ) : null;
+                      }
+                      const whisper = deriveWhisper(
+                        {
+                          plan: b.plan,
+                          steps: b.activity ? [b.activity] : [],
+                        },
+                        t,
+                      );
+                      const doneCount = b.plan.filter(
+                        (s2) => s2.status === "done",
+                      ).length;
                       return (
-                        <>
-                          {statusText && (
-                            <div className="gc-stream-doing" aria-live="polite">
-                              <span className="gc-stream-doing-text">{statusText}</span>
-                              {current && (
-                                <span className="gc-stream-doing-count">
-                                  {doneCount}/{b.plan.length}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          {clean ? (
-                            <div className={b.done ? undefined : "gc-streaming"}>
-                              <GroupMessageBody
-                                text={closePartialMarkdown(clean)}
-                                members={members}
-                                markdown
-                              />
-                            </div>
-                          ) : (
-                            !b.done &&
-                            !statusText && (
-                              <span className="gc-stream-caret" aria-hidden="true" />
-                            )
-                          )}
-                        </>
+                        <StatusWhisperLine
+                          whisper={whisper}
+                          count={
+                            b.plan.length > 0
+                              ? `${doneCount}/${b.plan.length}`
+                              : undefined
+                          }
+                        />
                       );
                     })()}
                   </div>

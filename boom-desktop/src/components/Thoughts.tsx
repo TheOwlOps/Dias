@@ -1,14 +1,19 @@
 /**
- * Thoughts — the bot's reasoning, presented the way Grok does: one
- * quiet line while it works, the model's own words if you open it.
+ * Thoughts — the bot's reasoning as a DRILL-IN under the status
+ * whisper (Wave 1). While a turn runs, the header line IS the
+ * whisper: one plain-language sentence about the bot's real current
+ * activity (derived by `deriveWhisper` in statusWhisper.ts — specific
+ * statuses immediately, the generic phrase delayed a beat). The
+ * narration/reasoning prose is NOT the default face anymore: the
+ * panel starts collapsed during the turn too, and the user opens it
+ * on demand. Afterwards it collapses to the familiar one-line
+ * summary ("Thought for 12s") with the same drill-in.
  *
  * Deliberately NOT an execution log (Son's call, 2026-10-23): tool
- * calls, their arguments and per-step timestamps are never rendered.
- * While a turn runs, the header shows the current phase as a
- * shimmering label with dancing dots; afterwards it collapses to a
- * one-line summary ("Thought for 12s") that expands to the narration
- * and reasoning prose — and to a plain error line when a step failed.
- * Turns with no prose render nothing at all.
+ * calls, their arguments and per-step timestamps are never rendered —
+ * the expanded body holds only the model's own words, plus a plain
+ * error line when a step failed. Turns with no prose render nothing
+ * at all once settled.
  *
  * Monochrome, respects prefers-reduced-motion.
  */
@@ -16,6 +21,8 @@ import { useState } from "react";
 import { Brain, ChevronDown } from "lucide-react";
 import type { ThoughtStep } from "../lib/types";
 import { useLanguage } from "../lib/language";
+import { useWhisperVisible } from "./StatusWhisper";
+import type { Whisper } from "./statusWhisper";
 
 interface ThoughtsProps {
   /** Phase steps collected during the turn (chronological). */
@@ -24,8 +31,13 @@ interface ThoughtsProps {
   turnMs?: number;
   /** True while the turn is still running — shows the live header. */
   live?: boolean;
-  /** Currently active phase label (for the live header). */
-  liveLabel?: string | null;
+  /**
+   * The status whisper for the live header (see statusWhisper.ts).
+   * Specific text shows immediately; generic text is delayed by
+   * `WHISPER_GENERIC_DELAY_MS` (the line stays blank — avatar only —
+   * until then, per GrokBot's 1:1 rule).
+   */
+  liveWhisper?: Whisper | null;
   /** The model's reasoning text, streaming in while `live`. */
   thoughtText?: string;
   /**
@@ -103,25 +115,36 @@ function isProseStep(s: ThoughtStep): boolean {
   return s.phase === "narration" || s.phase === "thought";
 }
 
-export function Thoughts({ steps, turnMs, live = false, liveLabel = null, thoughtText, narration }: ThoughtsProps) {
+export function Thoughts({ steps, turnMs, live = false, liveWhisper = null, thoughtText, narration }: ThoughtsProps) {
   const { t } = useLanguage();
   const [userOpen, setOpen] = useState(false);
-  // While the turn runs, the panel stays expanded — watching the bot
-  // think is the point. It collapses to the summary when done.
-  const open = live || userOpen;
+  // Wave 1: the panel is a drill-in in BOTH states — collapsed while
+  // the turn runs (the whisper line is the working face) and collapsed
+  // once settled; the user opens it when they want the model's words.
+  const open = userOpen;
 
   const proseSteps = steps.filter(isProseStep);
   const failed = steps.some(isErrorStep);
   const hasBody =
     proseSteps.length > 0 || failed || (live && !!thoughtText) || (live && !!narration);
 
+  // Generic whispers wait a beat before showing (specific ones are
+  // immediate). Without a caller-supplied whisper the live header
+  // falls back to the generic "Thinking" — also delayed.
+  const whisper: Whisper = liveWhisper ?? {
+    text: t("chat.thinking"),
+    specific: false,
+  };
+  const whisperVisible = useWhisperVisible(live ? whisper.specific : true);
+
   // Nothing of the model's own to show (e.g. a pure tool turn): render
   // nothing rather than a log of what ran.
   if (!live && !hasBody) return null;
 
-  const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined;
   const summary = live
-    ? (liveLabel ?? (lastStep ? narrationLabel(lastStep, t) : t("chat.thinking")))
+    ? whisperVisible
+      ? whisper.text
+      : ""
     : turnMs != null
       ? t("chat.thoughtsDoneIn").replace("{d}", formatDuration(turnMs, t))
       : t("chat.thoughts");
@@ -131,26 +154,16 @@ export function Thoughts({ steps, turnMs, live = false, liveLabel = null, though
       <button
         type="button"
         className="thoughts-toggle"
-        // While live the panel is forced open (`open = live || userOpen`),
-        // so a toggle click could never do anything — make that explicit
-        // instead of leaving a dead affordance: no handler, default
-        // cursor, aria-expanded stays true. Non-live keeps the toggle.
-        onClick={live ? undefined : () => setOpen((o) => !o)}
+        onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        aria-disabled={live || undefined}
-        style={live ? { cursor: "default" } : undefined}
       >
-        {live ? (
-          <span className="gc-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-        ) : (
-          <Brain size={13} aria-hidden="true" />
-        )}
-        <span className={`thoughts-summary${live ? " is-live" : ""}`}>{summary}</span>
-        {!live && (
+        <Brain size={13} aria-hidden="true" />
+        <span
+          className={`thoughts-summary${live ? " is-live" : ""} status-whisper-text`}
+        >
+          {summary}
+        </span>
+        {hasBody && (
           <ChevronDown
             size={13}
             aria-hidden="true"

@@ -37,7 +37,8 @@ import { ApprovalCard } from "./ApprovalCard";
 import { BrowserViewPanel } from "./BrowserViewPanel";
 import { BoomiEmptyState } from "./BoomiEmptyState";
 import { OnboardingCards } from "./OnboardingCards";
-import { Thoughts, narrationObjectLabel } from "./Thoughts";
+import { Thoughts } from "./Thoughts";
+import { deriveWhisper, type Whisper } from "./statusWhisper";
 import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
 import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
@@ -48,7 +49,7 @@ import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
 import "../styles/grokchat.css";
-import { uid, animatedSegmentIndex, closePartialMarkdown, guardedSegments, splitRevealedSegments } from "./chatHelpers";
+import { uid, animatedSegmentIndex, closePartialMarkdown, splitRevealedSegments } from "./chatHelpers";
 
 // TEXT REVEAL (Grok-style block reveal): the client does NOT render
 // text character-by-character. Both paths buffer the reply and reveal
@@ -58,13 +59,15 @@ import { uid, animatedSegmentIndex, closePartialMarkdown, guardedSegments, split
 // and each landed segment animates in once with .gc-seg / gc-rise.
 //  - Live (token) path: tokens are buffered into one state write per
 //    animation frame (see the token branch in `send`), but the live
-//    bubble renders ONLY the revealed segments; the unrevealed rest
-//    stays hidden while the phase/Thoughts whisper communicates
-//    progress (it is suppressed once a segment has landed).
-//  - Whole-reply path: agent (ReAct) replies arrive whole and are
-//    revealed one additional segment per tick until every segment
-//    (including the final, unterminated rest) has landed, then the
-//    settled MessageBubble renders the full text.
+//    bubble renders NOTHING — the status whisper (statusWhisper.ts)
+//    is the turn's only working face, and the buffered text lands as
+//    ONE block when the turn settles. (Wave 1: the pre-Wave-1 live
+//    path revealed completed segments mid-turn; the first-paint
+//    guard that switched it to sentence-boundary reveal after ~2s
+//    went with it — there is no live text left to guard.)
+//  - Whole-reply path: agent (ReAct) replies arrive whole; the
+//    reveal lands every segment in a single state write (one block),
+//    then the settled MessageBubble renders the full text.
 // At settle the streaming message is replaced with the full reply,
 // so no text is ever lost to the reveal. A slim caret rides the last
 // revealed segment (grokchat.css .gc-streaming).
@@ -268,15 +271,12 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // Phase 2 chat behavior (P2.1/P2.2/P2.4/P2.8/P2.13):
   // - reducedMotion: the JS-side signal (OS media query + the in-app
   //   Settings toggle) driving reveal ticks and programmatic scroll.
-  // - guardActive: the first-paint guard — trips ~2s into a turn whose
-  //   first block has not completed, switching the live bubble to
-  //   sentence-boundary reveal (chatHelpers.guardedSegments).
+  // - (removed in Wave 1: the first-paint guard — the live bubble no
+  //   longer renders text mid-turn, so there is nothing to guard.)
   // - turnStart/lastActivity + a 500ms tick while sending drive the
   //   narration ladder: plan-card elapsed (>10s) and the stall rules
   //   (Thoughts stall line at 15s without activity, plan flag at 60s).
   const reducedMotion = usePrefersReducedMotion();
-  const [guardActive, setGuardActive] = useState(false);
-  const guardTimer = useRef<number | null>(null);
   const turnStartRef = useRef(0);
   const lastActivityRef = useRef(0);
   // Turn generation guard (A4-H5): the history effect bumps this on
@@ -305,10 +305,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // Burst-coalescing bookkeeping (P2.8): per reveal path, the segment
   // count at the last commit and which index animated for it. Mutated
   // during render but idempotently — same inputs, same result.
-  const liveAnimRef = useRef<{ count: number; idx: number }>({
-    count: 0,
-    idx: -1,
-  });
   const typingAnimRef = useRef<{ count: number; idx: number }>({
     count: 0,
     idx: -1,
@@ -413,11 +409,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     setLiveThought("");
     setLiveStreamId(null);
     setTypingId(null);
-    setGuardActive(false);
-    if (guardTimer.current !== null) {
-      window.clearTimeout(guardTimer.current);
-      guardTimer.current = null;
-    }
     // Scroll restore (P2.12): stash the OUTGOING conversation's
     // position first (the DOM still shows it), then arm the incoming
     // conversation's saved position for the post-render restore.
@@ -816,20 +807,23 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     setTypingId(null);
   }, [sessionId]);
 
-  // Live segment count for the "replying…" whisper suppression: the
-  // answer itself becomes the progress signal once a segment lands.
-  // Guard-aware, matching the split the live bubble renders.
+  // Live segment count for the "replying…" strip suppression (the
+  // strip retires in the next commit of this wave; the count still
+  // keys off the buffered reply's completed segments).
   const liveSegCount = useMemo(() => {
     if (!liveStreamId) return 0;
     const liveMsg = messages.find((m) => m.id === liveStreamId);
     if (!liveMsg) return 0;
-    return (guardActive ? guardedSegments(liveMsg.text) : splitRevealedSegments(liveMsg.text))
-      .revealed.length;
-  }, [messages, liveStreamId, guardActive]);
+    return splitRevealedSegments(liveMsg.text).revealed.length;
+  }, [messages, liveStreamId]);
 
   // CLIENT-SIDE block reveal for whole replies: see the comment block
   // at the top of file. This is NOT live token streaming — the full
-  // reply already arrived; reveal one additional segment per tick.
+  // reply already arrived. Wave 1: the reveal lands as ONE block —
+  // every segment becomes visible in a single state write (the
+  // pre-Wave-1 stepper added one segment per 150ms tick, which still
+  // read as streaming). The typing state lasts a single render: the
+  // settle effect below clears it once the count covers the reply.
   useEffect(() => {
     if (!typingId) return;
     const typingMsg = messages.find((m) => m.id === typingId);
@@ -842,22 +836,7 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       setTypingId(null);
       return;
     }
-    if (
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      setRevealedSegCount(totalSegs); // motion off → show instantly
-      setTypingId(null);
-      return;
-    }
-    setRevealedSegCount(0);
-    let count = 0;
-    const timer = window.setInterval(() => {
-      count += 1;
-      setRevealedSegCount(count);
-      if (count >= totalSegs) window.clearInterval(timer);
-    }, 150);
-    return () => window.clearInterval(timer);
+    setRevealedSegCount(totalSegs);
     // Only (re)start when the typing target changes; `messages` is read
     // for the target's text but a new array identity must not restart
     // the reveal mid-flight.
@@ -1057,16 +1036,8 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       const turnStart = Date.now();
       turnStartRef.current = turnStart;
       lastActivityRef.current = turnStart;
-      // First-paint guard (P2.2): if ~2s pass with no completed block,
-      // the live bubble switches to sentence-boundary reveal.
-      setGuardActive(false);
-      if (guardTimer.current !== null) window.clearTimeout(guardTimer.current);
-      guardTimer.current = window.setTimeout(() => {
-        guardTimer.current = null;
-        if (splitRevealedSegments(tokenBuf.current).revealed.length === 0) {
-          setGuardActive(true);
-        }
-      }, 2000);
+      // (Wave 1: the P2.2 first-paint guard is gone — the live bubble
+      // renders no text, so there is no first paint to guard.)
       const steps: ThoughtStep[] = [];
       const seenPhases = new Set<string>();
       const onStatus = (st: { phase: string; detail?: string; kind?: string; object?: string }) => {
@@ -1379,11 +1350,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
         // conversation owns all of this state now — a stale cleanup
         // would kill a fresh turn's sending flag/timers/versions.
         if (gen === turnGenRef.current) {
-          if (guardTimer.current !== null) {
-            window.clearTimeout(guardTimer.current);
-            guardTimer.current = null;
-          }
-          setGuardActive(false);
           pendingVersionsRef.current = null;
           setSending(false);
           setPhase(null);
@@ -1549,6 +1515,20 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
       ? t(specialtyKey)
       : null;
 
+  // Wave 1 status whisper for the in-flight turn: derived from the
+  // bot's real current activity (plan step → current tool → generic,
+  // see statusWhisper.ts). A stall (>15s without any backend
+  // activity) is itself the honest specific status and wins.
+  const liveWhisper: Whisper =
+    stallMs > 15000
+      ? {
+          text: t("chat.stallWaiting", {
+            elapsed: formatElapsedClock(stallMs),
+          }),
+          specific: true,
+        }
+      : deriveWhisper({ plan: sessionPlan, steps: liveSteps, phase }, t);
+
   return (
     <section className="chat-view relative" aria-label={t("chat.chatLabel")}>
       {/* Team-chat header: avatar + bot name + Online status.
@@ -1649,22 +1629,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           const isUser = msg.role === "user";
           const ts = formatSmartTime(msg.ts);
           const fullTs = formatFullTime(msg.ts);
-          // Live split (guard-aware) + burst-coalescing bookkeeping:
-          // only the newest segment of a batch keeps the rise.
-          const liveSplit = isLive
-            ? guardActive
-              ? guardedSegments(msg.text)
-              : splitRevealedSegments(msg.text)
-            : null;
-          if (liveSplit && liveAnimRef.current.count !== liveSplit.revealed.length) {
-            liveAnimRef.current = {
-              count: liveSplit.revealed.length,
-              idx: animatedSegmentIndex(
-                liveAnimRef.current.count,
-                liveSplit.revealed.length,
-              ),
-            };
-          }
           const typingSegs = isTyping
             ? allSegments(msg.text).slice(0, revealedSegCount)
             : null;
@@ -1719,31 +1683,20 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                 {!isUser && msg.thoughts && msg.thoughts.length > 0 && !isTyping && (
                   <Thoughts steps={msg.thoughts} turnMs={msg.turnMs} />
                 )}
-                {/* Live activity while this turn runs: phases + the
-                    bot's reasoning streaming in — what it is doing
-                    and how, as it happens. */}
                 {!isUser && msg.plan && msg.plan.length > 0 && !isTyping && (
                   <PlanCard steps={msg.plan} compact collapsibleSummary turnMs={msg.turnMs} />
                 )}
+                {/* Live turn face (Wave 1): ONE status whisper —
+                    the Thoughts header carries it, with the
+                    narration/reasoning prose as a collapsed drill-in
+                    under it. The bubble below renders no live text;
+                    the answer lands as one block at settle. */}
                 {isLive && (liveSteps.length > 0 || liveThought) && (
                   <Thoughts
                     live
                     steps={liveSteps}
                     thoughtText={liveThought}
-                    liveLabel={
-                      stallMs > 15000
-                        ? t("chat.stallWaiting", {
-                            elapsed: formatElapsedClock(stallMs),
-                          })
-                        : (liveSteps.length > 0
-                            ? narrationObjectLabel(liveSteps[liveSteps.length - 1], t)
-                            : null) ??
-                          (phase === "tool_call" || phase === "tool_result"
-                            ? t("chat.phase_working")
-                            : phase && t(`chat.phase_${phase}`) !== `chat.phase_${phase}`
-                              ? t(`chat.phase_${phase}`)
-                              : null)
-                    }
+                    liveWhisper={liveWhisper}
                   />
                 )}
                 {msg.images && msg.images.length > 0 && (
@@ -1764,13 +1717,10 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
                         ))}
                     </div>
                   ) : isLive ? (
-                    <div className="gc-streaming">
-                      {(liveSplit?.revealed ?? []).map((seg, i) => (
-                        <div key={i} className={`gc-seg${i === liveAnimRef.current.idx ? "" : " gc-seg-still"}`}>
-                          <MessageBubble message={{ ...msg, text: closePartialMarkdown(seg) }} streaming />
-                        </div>
-                      ))}
-                    </div>
+                    // Wave 1 block reveal: no live text at all — the
+                    // buffered reply replaces this empty bubble as one
+                    // block when the turn settles (see `send`).
+                    null
                   ) : (
                     <MessageBubble message={msg} />
                   )}

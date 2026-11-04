@@ -49,6 +49,7 @@
     "emptyTitle": "こんにちは、Boomi です",
     "placeholder": "Boom にメッセージ…",
     "replying": "Boom が返信中…",
+    "whisperWorking": "対応しています…",
     "agentBusy": "ボットはまだ前のメッセージを処理しています。",
     "retry": "再試行",
     "send": "送信",

@@ -745,6 +745,46 @@
   animation: gc-thoughts-in var(--motion-reveal);
 }
 
+/* Wave 1 status whisper: THE one working indicator in the transcript
+   (DM live Thoughts header reuses .status-whisper-text; group stream
+   rows and the remote-busy row render .status-whisper). One
+   plain-language sentence about the bot's real current activity,
+   shimmering, with an optional quiet n/m plan counter. No dots, no
+   caret, no execution log. */
+.status-whisper {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--text-caption-size);
+  min-width: 0;
+}
+.status-whisper-text {
+  background: linear-gradient(
+    100deg,
+    var(--muted) 35%,
+    var(--text) 50%,
+    var(--muted) 65%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: gc-shimmer 1.8s linear infinite;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-whisper-count {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+  flex: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-whisper-text { animation: none; }
+}
+
 /* One-line "what the bot is doing right now" whisper that replaces the
    plan checklist in the live bubble: the current step, shimmering,
    with a quiet n/m counter. The bot says how it works in one line —
