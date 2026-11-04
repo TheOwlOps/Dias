@@ -420,17 +420,10 @@ pub async fn webhook_receive(
     });
     // Wave 3: a PAUSED job answers the same uniform 404 as a
     // disabled/unknown one (no existence leak), but the drop is
-    // logged so the owner can see why deliveries stopped. Disabled
-    // jobs keep the silent behavior.
-    if let Some(job) = &job {
-        if job.enabled && job.paused {
-            state.api_log(format!(
-                "routine trigger: job {} webhook dropped — routine is paused",
-                job.id
-            ));
-            return not_found();
-        }
-    }
+    // logged so the owner can see why deliveries stopped. The paused
+    // check itself sits after the secret comparison below, so a
+    // caller who knows only the token (it travels in URLs) cannot
+    // spam the owner's log. Disabled jobs keep the silent behavior.
     let Some(job) = job.filter(|j| j.enabled) else {
         return not_found();
     };
@@ -459,6 +452,16 @@ pub async fn webhook_receive(
     };
     let presented_hash = sha256_hex(presented.as_bytes());
     if !super::auth::constant_time_eq(presented_hash.as_bytes(), secret_hash.as_bytes()) {
+        return not_found();
+    }
+    // Paused drop (see the note at the enabled filter above): the
+    // secret is proven, so logging this drop cannot be spammed by
+    // token-only callers.
+    if job.paused {
+        state.api_log(format!(
+            "routine trigger: job {} webhook dropped — routine is paused",
+            job.id
+        ));
         return not_found();
     }
     // Deterministic ticket key (IDEA 1): the caller's idempotency
