@@ -37,7 +37,7 @@
 use std::time::{Duration, Instant};
 
 use super::channel_runner;
-use super::routes::bots::{run_bot_message_turn, BotTurnError};
+use super::routes::bots::{run_bot_message_turn_full, BotTurnError};
 use super::state::{now_epoch, AppState};
 use super::tickets::{
     cap_reply, DeliveryStatus, NewTicket, Ticket, TicketState,
@@ -201,8 +201,39 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
     } else {
         prompt
     };
-    match run_bot_message_turn(state, &bot, &prompt, "scheduler", &session_id, None, Vec::new()).await {
-        Ok(reply) => {
+    match run_bot_message_turn_full(state, &bot, &prompt, "scheduler", &session_id, None, Vec::new()).await {
+        Ok(outcome) => {
+            // Watchdog cut (BITE 1): the turn was cut mid-work by
+            // the harness watchdog — the execution HAS ended (this
+            // segment's live-execution registration drops on
+            // return), so the ticket resolves HERE, by the watchdog
+            // path: needs_human with the cut reason, outcome
+            // recorded once as an error. It is never left `running`
+            // for zombie recovery to re-drive, and the cut notice
+            // is not delivered as if it were the routine's result.
+            if let Some(cut) = &outcome.watchdog_cut {
+                let reason = format!("turn cut by watchdog: {cut}");
+                state.api_log(format!("cron {}: {reason}", job.id));
+                record(
+                    state,
+                    job,
+                    CronOutcomeStatus::Error,
+                    started,
+                    Some(cron_tools::reply_excerpt(&outcome.reply)),
+                    Some(reason.clone()),
+                    None,
+                    &trigger_source,
+                    Some(&ticket.id),
+                );
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("watchdog_cut".to_string());
+                    t.last_error = Some(reason);
+                    t.next_attempt_at = None;
+                });
+                return;
+            }
+            let reply = outcome.reply;
             state.api_log(format!(
                 "cron {}: ran job for bot '{}'",
                 job.id, job.bot_id
@@ -722,5 +753,181 @@ mod tests {
         let (status, err, _) = terminal_outcome_for(&t).expect("reconstructable");
         assert_eq!(status, CronOutcomeStatus::Error);
         assert_eq!(err.as_deref(), Some("boom"));
+    }
+
+    // -- watchdog-cut routine turns (BITE 1) --------------------------
+
+    use std::sync::Arc;
+
+    /// RAII guard: point `$BOOM_HOME` at a fresh temp dir (restored
+    /// on drop), serialized through the process-global env lock —
+    /// the same pattern as the routes::bots tests.
+    struct TempHome {
+        _guard: tokio::sync::MutexGuard<'static, ()>,
+        dir: tempfile::TempDir,
+        prev: Option<String>,
+    }
+
+    impl TempHome {
+        async fn set() -> Self {
+            let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let prev = std::env::var("BOOM_HOME").ok();
+            std::env::set_var("BOOM_HOME", dir.path());
+            Self { _guard: guard, dir, prev }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("BOOM_HOME", v),
+                None => std::env::remove_var("BOOM_HOME"),
+            }
+        }
+    }
+
+    /// Harness double whose every turn ends watchdog-cut (the
+    /// wiring layer stamps the stop reason into the errors map —
+    /// this is exactly the shape `run_bot_message_turn` reads).
+    struct WatchdogCutHarness;
+
+    impl crate::server::Harness for WatchdogCutHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _req: crate::server::state::TurnRequest,
+        ) -> crate::server::BoxFuture<
+            '_,
+            Result<crate::server::state::TurnResult, crate::server::state::TurnError>,
+        > {
+            Box::pin(async move {
+                let mut errors = serde_json::Map::new();
+                errors.insert(
+                    "watchdog".to_string(),
+                    serde_json::Value::String("watchdog:no_progress".to_string()),
+                );
+                Ok(crate::server::state::TurnResult {
+                    reply: "Lượt này đã bị cắt bởi watchdog của Boom: no progress for 150s while in tool_call:shell_run.".to_string(),
+                    strategy: "react".to_string(),
+                    errors,
+                })
+            })
+        }
+    }
+
+    fn watchdog_test_state() -> AppState {
+        use std::sync::Mutex as StdMutex;
+        AppState {
+            harness: Arc::new(WatchdogCutHarness),
+            tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
+            providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
+            storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
+            updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
+            channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+            channel_adapters: Arc::new(crate::server::channels::adapter::AdapterRegistry::default()),
+            version: "test".to_string(),
+            start: std::time::Instant::now(),
+            skills_dir: None,
+            log: Arc::new(StdMutex::new(std::collections::VecDeque::new())),
+            turn: Arc::new(crate::server::state::TurnLocks::new()),
+            daemon_wired: false,
+            api_port: 18081,
+            instance_id: "test-instance".to_string(),
+            mcp: boom_mcp::McpManager::new(),
+            tickets: Arc::new(crate::server::tickets::TicketStore::in_memory()),
+        }
+    }
+
+    #[tokio::test]
+    async fn watchdog_cut_routine_turn_lands_needs_human_with_reason() {
+        let home = TempHome::set().await;
+        let state = watchdog_test_state();
+        let bot = state
+            .storage
+            .create_bot(crate::server::state::NewBot {
+                name: "RoutineBot".to_string(),
+                description: String::new(),
+                system_prompt: "You are RoutineBot.".to_string(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: None,
+                denied_tools: None,
+                channel_bindings: None,
+                skill_names: Vec::new(),
+                provider_id: None,
+                model: None,
+                template_key: None,
+            })
+            .expect("create bot");
+        // Seed the job file directly (add_job_at validates the bot
+        // against the on-disk store; this test's bot lives in the
+        // in-memory store). crons.json wraps the jobs in an object.
+        let job = CronJob {
+            id: "job_watchdog_1".to_string(),
+            bot_id: bot.id.clone(),
+            name: None,
+            prompt: "do the routine thing".to_string(),
+            schedule: Some(cron_tools::CronSchedule::EveryMinutes { minutes: 60 }),
+            trigger: None,
+            accept_mode: cron_tools::AcceptMode::Auto,
+            enabled: true,
+            created_at: 1_700_000_000,
+            last_run_at: None,
+            next_run_at: 0,
+            deliver_to: None,
+            consecutive_failures: 0,
+            disabled_reason: None,
+            history: Vec::new(),
+        };
+        std::fs::write(
+            home.dir.path().join("crons.json"),
+            serde_json::to_string(&serde_json::json!({ "jobs": [job.clone()] })).unwrap(),
+        )
+        .expect("seed crons.json");
+        // Claim + run the ticket exactly as the fire path does.
+        let intake = state
+            .tickets
+            .intake(NewTicket::routine_schedule(&bot.id, &job.id, 100, job.prompt.clone()));
+        let ticket = intake.ticket;
+        assert!(state.tickets.claim_one(&ticket.id, 100).is_some());
+        let _ = state.tickets.transition(
+            &ticket.id,
+            &[TicketState::Claimed],
+            TicketState::Running,
+            "fire",
+        );
+        let ticket = state.tickets.get(&ticket.id).expect("ticket stored");
+
+        execute_ticket(&state, &job, &ticket).await;
+
+        // The ticket reflects the cut: needs-human with the reason,
+        // NOT still running (zombie recovery never gets a say — the
+        // watchdog path resolved it) and no re-drive scheduled.
+        let after = state.tickets.get(&ticket.id).expect("ticket stored");
+        assert_eq!(after.state, TicketState::NeedsHuman);
+        assert_eq!(after.blocked_reason.as_deref(), Some("watchdog_cut"));
+        let last_error = after.last_error.clone().unwrap_or_default();
+        assert!(last_error.contains("watchdog:no_progress"), "last_error: {last_error}");
+        assert!(after.next_attempt_at.is_none());
+        // The run's CronOutcome was recorded once, as an error
+        // carrying the cut — the routine's visible record.
+        let jobs = cron_tools::list_jobs_at(home.dir.path(), None);
+        let job_after = jobs.iter().find(|j| j.id == job.id).expect("job listed");
+        let outcomes: Vec<_> = job_after
+            .history
+            .iter()
+            .filter(|o| o.ticket_id.as_deref() == Some(ticket.id.as_str()))
+            .collect();
+        assert_eq!(outcomes.len(), 1, "exactly one outcome for the ticket");
+        assert_eq!(outcomes[0].status, CronOutcomeStatus::Error);
+        assert!(
+            outcomes[0].error.clone().unwrap_or_default().contains("watchdog"),
+            "outcome error: {:?}",
+            outcomes[0].error
+        );
     }
 }

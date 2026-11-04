@@ -1160,13 +1160,13 @@ pub(crate) async fn dispatch_claimed(
         ticket_needs_human(state, ticket_id, "not_configured");
         return Outcome::NotConfigured;
     }
-    let reply = match tokio::time::timeout(
+    let (reply, watchdog_cut) = match tokio::time::timeout(
         Duration::from_secs(TURN_TIMEOUT_SECS),
         dispatch_turn(state, &bot, channel, &msg, redrive),
     )
     .await
     {
-        Ok(Ok(reply)) => reply,
+        Ok(Ok(pair)) => pair,
         Ok(Err(e)) => {
             state.api_log(format!(
                 "channel runner: {channel}/{}: turn failed: {e}",
@@ -1198,10 +1198,16 @@ pub(crate) async fn dispatch_claimed(
         return Outcome::NoReply;
     }
     // Delivery (DESIGN.md §4): persist the reply on the ticket
-    // with delivery=pending BEFORE any send, then attempt.
+    // with delivery=pending BEFORE any send, then attempt. A
+    // watchdog-cut turn (BITE 1) stamps its outcome on the ticket
+    // in the same write: the delivered text is the cut notice, and
+    // the record must not read as a clean completion.
     let _ = state.tickets.update(ticket_id, |t| {
         t.delivery.status = DeliveryStatus::Pending;
         t.delivery.reply_text = Some(cap_reply(&reply));
+        if let Some(cut) = &watchdog_cut {
+            t.outcome_note = Some(format!("watchdog_cut:{cut}"));
+        }
     });
     deliver_ticket_reply(state, ticket_id, channel, &msg.chat_id).await
 }
@@ -1363,13 +1369,18 @@ pub(crate) fn pick_session_id(legacy_exists: bool, channel: &str, chat_id: &str)
 /// chat. Session id: see [`pick_session_id`] (legacy
 /// `chan_<channel>_<chat_id>` when that session already has
 /// history, else the BBP routing string).
+/// Run one channel turn; returns the reply plus, when the turn
+/// watchdog cut the turn (BITE 1), the cut's stop reason. The
+/// reply of a cut turn IS the visible cut notice — it is delivered
+/// like any other reply; the caller stamps the reason on the
+/// ticket so the record shows the turn was cut, not completed.
 async fn dispatch_turn(
     state: &AppState,
     bot: &Bot,
     channel: &str,
     msg: &InboundMessage,
     redrive: bool,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     // Dual-read probe (§10.4 / Amendment A): the conversation
     // "exists" under its legacy key when that session has any
     // stored messages — the same storage read side the turn itself
@@ -1470,7 +1481,14 @@ async fn dispatch_turn(
     state
         .storage
         .append_session_message(&session_id, "assistant", &reply);
-    Ok(reply)
+    // Watchdog cut (BITE 1): the wiring layer stamps the stop
+    // reason into the turn's errors map; pass it to the caller.
+    let watchdog_cut = result
+        .errors
+        .get("watchdog")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Ok((reply, watchdog_cut))
 }
 
 /// The fixed notice substituted for a withheld channel reply. It

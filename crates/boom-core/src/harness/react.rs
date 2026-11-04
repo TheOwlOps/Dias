@@ -22,6 +22,7 @@ use tokio::task::JoinSet;
 use super::council;
 use super::subagent;
 use super::trajectory::{TokenLedger, Trajectory};
+use super::watchdog::{CutReason, TurnWatchdog};
 use super::types::{
     AgentError, LlmClient, LlmResponse, Message, ParsedToolCall, ReactStep, ToolCall,
     ToolExecutor, ToolSchema, TurnPhase, TurnResult,
@@ -218,6 +219,13 @@ struct Shared {
     /// Subagent nesting depth of this turn: 0 = normal turn, 1 = subagent,
     /// 2 = sub-subagent. Caps how deep `spawn_subagent` may recurse.
     subagent_depth: u8,
+    /// Park oracle for the turn watchdog (BITE 1): `true` while this
+    /// turn is parked on a broker approval — parked time is frozen
+    /// out of the watchdog's clocks, never counted as a stall.
+    /// Installed by the wiring layer via
+    /// [`ReActLoop::with_park_check`]; `None` = the turn can never
+    /// park (bare harness use, tests without a broker policy).
+    park_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// The nudge sent (once per turn) when the model's "final answer" is
@@ -288,6 +296,104 @@ fn abort_reason_plain(stop_reason: &str, vietnamese: bool) -> &'static str {
         }
         (_, true) => "lượt đã hết số bước cho phép trước khi công việc hoàn thành",
         (_, false) => "the turn ran out of steps before the task finished",
+    }
+}
+
+/// Outcome of a watchdog-supervised await (BITE 1).
+enum StepOutcome<T> {
+    Done(T),
+    WatchdogCut(CutReason),
+}
+
+/// Await `fut` under the turn watchdog: `Done` with the future's
+/// output, or `WatchdogCut` when the watchdog fires first — the
+/// future is then dropped (for the LLM stream that closes the
+/// provider connection, exactly like a user Stop; for a tool batch
+/// it aborts the in-flight calls, which is the point: the batch is
+/// presumed wedged). Deliberately NOT raced against the user Stop
+/// signal for tool batches — Stop keeps its documented semantics
+/// (polite, lands at the next step boundary); the watchdog is the
+/// hard bound for a turn that can no longer be trusted to finish.
+async fn await_supervised<T>(
+    fut: impl std::future::Future<Output = T>,
+    watchdog: &TurnWatchdog,
+    parked: &(dyn Fn() -> bool + Send + Sync),
+) -> StepOutcome<T> {
+    tokio::pin!(fut);
+    tokio::select! {
+        biased;
+        cut = watchdog.wait(parked) => StepOutcome::WatchdogCut(cut),
+        out = &mut fut => StepOutcome::Done(out),
+    }
+}
+
+/// The visible outcome of a watchdog-cut turn (BITE 1): the cut is
+/// stated plainly, with the activity/tool the turn died in, how
+/// many tool steps it completed, the last completed step, and the
+/// plan steps still open. Composed locally — a wedged turn gets no
+/// synthesis LLM call — in the abort notices' bilingual style.
+fn watchdog_cut_reply(
+    cut: &CutReason,
+    trace: &[ReactStep],
+    prompt: &str,
+    shared: &Shared,
+) -> String {
+    let vi = prompt_looks_vietnamese(prompt);
+    let reason = cut.describe();
+    // Only genuinely completed steps count: the trace also holds
+    // the cut batch's own synthetic observations (they say the call
+    // "was cut by the turn watchdog"), which are not completions.
+    let completed: Vec<&ReactStep> = trace
+        .iter()
+        .filter(|s| {
+            !s.observation
+                .as_deref()
+                .unwrap_or("")
+                .contains("was cut by the turn watchdog")
+        })
+        .collect();
+    let steps = completed.len();
+    let last_block = match completed.last() {
+        Some(s) => {
+            let tool = s
+                .action
+                .as_ref()
+                .map(|a| a.name.as_str())
+                .unwrap_or("?");
+            let obs = s.observation.as_deref().unwrap_or("");
+            let excerpt: String = obs.chars().take(200).collect();
+            if vi {
+                format!("\nBước hoàn thành cuối: {tool} → {excerpt}")
+            } else {
+                format!("\nLast completed step: {tool} → {excerpt}")
+            }
+        }
+        None => String::new(),
+    };
+    // Open plan steps, from the same source the abort notices use.
+    let open_steps: Vec<String> = plan_gate_note_for_turn(shared)
+        .map(|note| {
+            note.lines()
+                .filter(|l| l.starts_with("- ["))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let open_block = if open_steps.is_empty() {
+        String::new()
+    } else if vi {
+        format!("\nCác bước chưa xong:\n{}", open_steps.join("\n"))
+    } else {
+        format!("\nUnfinished steps:\n{}", open_steps.join("\n"))
+    };
+    if vi {
+        format!(
+            "Lượt này đã bị cắt bởi watchdog của Boom: {reason}. Việc CHƯA hoàn thành — chưa có kết quả cuối nào được xác nhận.\nTiến độ trước khi cắt: {steps} bước công cụ đã hoàn thành.{last_block}{open_block}\nBạn nhắn mình làm tiếp hoặc thử cách khác nhé."
+        )
+    } else {
+        format!(
+            "This turn was cut by Boom's turn watchdog: {reason}. The task is NOT complete — no final result was confirmed.\nProgress before the cut: {steps} tool step(s) completed.{last_block}{open_block}\nPlease ask me to continue or try a different approach."
+        )
     }
 }
 
@@ -414,7 +520,7 @@ impl ReActLoop {
         let controller = TurnController::new(config.max_turns);
         let session_id = config.session_id.clone();
         Self {
-            shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0 },
+            shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0, park_check: None },
             messages: Vec::new(),
             trajectory: Trajectory::new(session_id),
             controller,
@@ -437,6 +543,16 @@ impl ReActLoop {
 
     pub fn with_policy(mut self, policy: Arc<dyn ToolPolicy>) -> Self {
         self.shared.policy = Some(policy);
+        self
+    }
+
+    /// Install the turn watchdog's park oracle (BITE 1): a probe
+    /// reporting whether this turn is currently parked on a broker
+    /// approval. While it reports true, the watchdog freezes both
+    /// of its clocks — a parked turn is waiting on a human by
+    /// design, not stalling.
+    pub fn with_park_check(mut self, check: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.shared.park_check = Some(check);
         self
     }
 
@@ -484,6 +600,35 @@ impl ReActLoop {
         self.ledger = TokenLedger::default();
         self.budget_exceeded = false;
 
+        // Turn watchdog (BITE 1, `harness::watchdog`): supervises
+        // the loop's two long awaits below (the LLM stream and each
+        // tool batch). Progress = the events the harness already
+        // emits. When a progress sink exists, tap it: every phase
+        // (streamed tokens included) feeds the clock on its way to
+        // the real sink. The loop additionally notes its own step
+        // boundaries directly, so silent turns (progress = None —
+        // cron, channels) are supervised identically. The original
+        // sender is restored before every return out of this fn.
+        let watchdog = TurnWatchdog::new(self.shared.config.watchdog);
+        let park_check: Arc<dyn Fn() -> bool + Send + Sync> =
+            self.shared.park_check.clone().unwrap_or_else(|| Arc::new(|| false));
+        let saved_progress = self.shared.config.progress.take();
+        if let Some(orig) = saved_progress.clone() {
+            let (tap_tx, mut tap_rx) =
+                tokio::sync::mpsc::unbounded_channel::<TurnPhase>();
+            let tap_wd = watchdog.clone();
+            tokio::spawn(async move {
+                while let Some(p) = tap_rx.recv().await {
+                    tap_wd.note_phase(&p);
+                    if orig.send(p).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.shared.config.progress = Some(tap_tx);
+        }
+        let mut wd_cut: Option<CutReason> = None;
+
         let max_turns = self.shared.config.max_turns;
         let mut echo_nudged = false;
         let mut plan_gate_fired = false;
@@ -529,17 +674,42 @@ impl ReActLoop {
             compact_stale_tool_outputs(&mut self.messages);
             // Real phase: the model is now reasoning / deciding the next step.
             emit_phase(&self.shared.config.progress, TurnPhase::new("reasoning"));
-            let resp: LlmResponse = match crate::harness::cancel::await_cancellable(
-                self.shared.llm.stream_with_tools(
-                    &self.messages,
-                    &schemas,
-                    self.shared.config.progress.as_ref(),
+            watchdog.set_activity("reasoning");
+            let resp: LlmResponse = match await_supervised(
+                crate::harness::cancel::await_cancellable(
+                    self.shared.llm.stream_with_tools(
+                        &self.messages,
+                        &schemas,
+                        self.shared.config.progress.as_ref(),
+                    ),
                 ),
+                &watchdog,
+                &*park_check,
             )
             .await
             {
-                Some(r) => r.map_err(|e| AgentError::Llm(e.to_string()))?,
-                None => {
+                StepOutcome::Done(Some(r)) => match r {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.shared.config.progress = saved_progress.clone();
+                        return Err(AgentError::Llm(e.to_string()));
+                    }
+                },
+                StepOutcome::WatchdogCut(cut) => {
+                    // The model stream wedged (or the turn hit its
+                    // total cap) before answering: cut it. The
+                    // trace's completed steps feed the cut notice
+                    // composed at the end of the turn.
+                    emit_phase(
+                        &self.shared.config.progress,
+                        TurnPhase::with_detail("watchdog_cut", &cut.describe()),
+                    );
+                    stop_reason = cut.stop_reason().to_string();
+                    wd_cut = Some(cut);
+                    broke = true;
+                    break;
+                }
+                StepOutcome::Done(None) => {
                     // Stopped mid-generation: the partial stream is
                     // dropped; the trace's last observation stands
                     // as the (possibly empty) answer.
@@ -552,6 +722,10 @@ impl ReActLoop {
                     break;
                 }
             };
+
+            // The model answered: that is progress, whatever it
+            // decided (more tools, or the final answer).
+            watchdog.note("reasoning");
 
             if let Some(usage) = &resp.usage {
                 self.ledger.record(usage.input_tokens, usage.output_tokens);
@@ -635,7 +809,66 @@ impl ReActLoop {
                     TurnPhase::with_detail(phase, &detail),
                 );
             }
-            let outcomes = execute_calls(&self.shared, &resp.tool_calls).await;
+            // The batch starts now: it gets a full no-progress
+            // window from here, and the watchdog activity names the
+            // tools it would die in.
+            watchdog.note(&format!(
+                "tool_call:{}",
+                resp.tool_calls
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            let outcomes = match await_supervised(
+                execute_calls(&self.shared, &resp.tool_calls),
+                &watchdog,
+                &*park_check,
+            )
+            .await
+            {
+                StepOutcome::Done(outcomes) => outcomes,
+                StepOutcome::WatchdogCut(cut) => {
+                    // A tool in this batch never returned (H1's
+                    // disease). The batch future is dropped — the
+                    // in-flight calls are aborted — and every call
+                    // in the batch is recorded with a cut
+                    // observation instead: the transcript stays
+                    // paired (one tool message per call) and the
+                    // turn resolves visibly below instead of
+                    // hanging. Results of any calls that did finish
+                    // inside the batch are discarded with it; the
+                    // observation says exactly that.
+                    let desc = cut.describe();
+                    emit_phase(
+                        &self.shared.config.progress,
+                        TurnPhase::with_detail("watchdog_cut", &desc),
+                    );
+                    stop_reason = cut.stop_reason().to_string();
+                    wd_cut = Some(cut);
+                    resp.tool_calls
+                        .iter()
+                        .map(|pc| {
+                            (
+                                ToolCall {
+                                    id: pc.id.clone(),
+                                    name: pc.name.clone(),
+                                    arguments: pc.arguments.clone(),
+                                    thought_signature: pc.thought_signature.clone(),
+                                },
+                                format!(
+                                    "Error: tool '{}' was cut by the turn watchdog ({desc}) before it completed; its result, if any, was discarded.",
+                                    pc.name
+                                ),
+                                true,
+                            )
+                        })
+                        .collect()
+                }
+            };
+            // The batch landed (or was cut): progress either way —
+            // the turn now moves on with what it has.
+            watchdog.note("reasoning");
             // Real phase: each tool's result just landed (success or failure).
             for (call, _observation, is_error) in &outcomes {
                 let detail = if *is_error {
@@ -672,6 +905,16 @@ impl ReActLoop {
                     Some(observation.clone()),
                 );
                 self.messages.push(Message::tool(&call.id, &observation));
+            }
+
+            // Watchdog cut (BITE 1): the batch just recorded was
+            // the cut one — the turn ends here with the cut notice
+            // composed at the end of the turn; it does not continue
+            // to another model step and does not pass through the
+            // smart-exit guard (the cut already named the outcome).
+            if wd_cut.is_some() {
+                broke = true;
+                break;
             }
 
             // --- smart early exit -------------------------------------
@@ -722,20 +965,27 @@ impl ReActLoop {
                     }
                 }
                 self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
+                watchdog.note("writing");
                 // Race the synthesis call against Stop exactly like
                 // the main-loop call, and record its usage in the
                 // ledger exactly like the main loop does — synthesis
                 // spend must not be invisible to cost recording.
-                match crate::harness::cancel::await_cancellable(
-                    self.shared.llm.stream_with_tools(
-                        &self.messages,
-                        &[],
-                        self.shared.config.progress.as_ref(),
+                // The watchdog supervises it too (BITE 1): a wedged
+                // synthesis stream is cut like any other step.
+                match await_supervised(
+                    crate::harness::cancel::await_cancellable(
+                        self.shared.llm.stream_with_tools(
+                            &self.messages,
+                            &[],
+                            self.shared.config.progress.as_ref(),
+                        ),
                     ),
+                    &watchdog,
+                    &*park_check,
                 )
                 .await
                 {
-                    Some(Ok(resp)) => {
+                    StepOutcome::Done(Some(Ok(resp))) => {
                         if let Some(usage) = &resp.usage {
                             self.ledger.record(usage.input_tokens, usage.output_tokens);
                         }
@@ -745,13 +995,25 @@ impl ReActLoop {
                             synthesized = true;
                         }
                     }
-                    Some(Err(_)) => {}
-                    None => {
+                    StepOutcome::Done(Some(Err(_))) => {}
+                    StepOutcome::Done(None) => {
                         synthesis_cancelled = true;
+                    }
+                    StepOutcome::WatchdogCut(cut) => {
+                        emit_phase(
+                            &self.shared.config.progress,
+                            TurnPhase::with_detail("watchdog_cut", &cut.describe()),
+                        );
+                        stop_reason = cut.stop_reason().to_string();
+                        wd_cut = Some(cut);
                     }
                 }
             }
-            if synthesis_cancelled {
+            if wd_cut.is_some() {
+                // Watchdog cut during synthesis (BITE 1): the cut
+                // notice composed below is the answer; neither the
+                // cancelled nor the max_turns fallback may mask it.
+            } else if synthesis_cancelled {
                 // Cancelled outcome, mirroring a main-loop stop:
                 // no error, no synthesized answer — the trace's
                 // last observation stands as the answer.
@@ -788,10 +1050,28 @@ impl ReActLoop {
             final_text = truthful_abort_reply(&stop_reason, prompt, &self.shared);
         }
 
+        // Watchdog cut (BITE 1): the turn's visible outcome is the
+        // cut notice — what phase/tool it died in, the steps it
+        // completed, the plan steps still open — and the turn is
+        // unsuccessful, like the other truthful aborts. The
+        // stop_reason was set at the cut site ("watchdog:…") and is
+        // deliberately outside `aborted_without_answer` above: the
+        // cut reply is composed here, not by the abort pass.
+        if let Some(cut) = &wd_cut {
+            if error.is_none() {
+                error = Some(format!("Turn cut by watchdog: {}", cut.describe()));
+            }
+            final_text = watchdog_cut_reply(cut, &trace, prompt, &self.shared);
+        }
+
         // The Python loop appends a per-prompt summary to self.history; the
         // trajectory already carries every step, so nothing extra is needed.
         // Real phase: the turn is complete (the route's `done` SSE event follows).
         emit_phase(&self.shared.config.progress, TurnPhase::new("done"));
+        // Restore the caller's progress sender (the watchdog tap
+        // installed at turn start drops with this assignment, which
+        // ends the tap forwarder once the loop's other clones go).
+        self.shared.config.progress = saved_progress;
         Ok(TurnResult {
             success: error.is_none(),
             final_answer: if final_text.is_empty() && stop_reason != "cancelled" {
@@ -1716,6 +1996,9 @@ async fn run_subagent_turn(
     }
     if let Some(policy) = &shared.policy {
         sub_loop = sub_loop.with_policy(policy.clone());
+    }
+    if let Some(park_check) = &shared.park_check {
+        sub_loop = sub_loop.with_park_check(park_check.clone());
     }
 
     let context_block = if context.trim().is_empty() {

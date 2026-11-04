@@ -903,12 +903,24 @@ impl WiredHarness {
         // server::approvals. The policy is built per turn with the
         // identity this layer already holds (bot + session), which
         // is how the broker keys grants, pendings and consent.
-        let mut react_loop = ReActLoop::new(llm, executor, config, schemas).with_policy(
-            Arc::new(crate::server::approvals::ApprovalGatePolicy::for_turn(
-                req.bot_id.clone(),
-                req.session_id.clone(),
-            )),
-        );
+        // Turn watchdog park oracle (BITE 1): the broker's live
+        // pendings are the ground truth for "this turn is parked on
+        // an approval" — the same source the ticket pump reconciles
+        // blocked tickets against. While this session has a live
+        // pending, the watchdog freezes its clocks.
+        let park_session = req.session_id.clone();
+        let mut react_loop = ReActLoop::new(llm, executor, config, schemas)
+            .with_policy(Arc::new(
+                crate::server::approvals::ApprovalGatePolicy::for_turn(
+                    req.bot_id.clone(),
+                    req.session_id.clone(),
+                ),
+            ))
+            .with_park_check(Arc::new(move || {
+                crate::server::approvals::pending_session_ids()
+                    .iter()
+                    .any(|s| s == &park_session)
+            }));
         let outcome = react_loop.run_turn(&req.prompt).await;
         // Turn end: any broker request still parked for this turn
         // (e.g. inside a detached background subagent that outlived
@@ -973,6 +985,16 @@ impl WiredHarness {
                     errors.insert(
                         "cancelled".to_string(),
                         serde_json::Value::String("cancelled".to_string()),
+                    );
+                }
+                // Watchdog cut (BITE 1): the reply IS the visible
+                // cut notice; the errors map carries the stop reason
+                // so ticket-born callers (cron, channel runner) can
+                // stamp the outcome on their records.
+                if turn.stop_reason.starts_with("watchdog") {
+                    errors.insert(
+                        "watchdog".to_string(),
+                        serde_json::Value::String(turn.stop_reason.clone()),
                     );
                 }
                 Ok(sstate::TurnResult {

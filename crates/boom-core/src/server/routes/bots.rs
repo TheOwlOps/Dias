@@ -337,6 +337,32 @@ pub(crate) enum BotTurnError {
     Failed(String),
 }
 
+/// The full outcome of one bot-message turn: the reply text plus,
+/// when the turn watchdog cut the turn (BITE 1), the cut's stop
+/// reason (`watchdog:no_progress` / `watchdog:total_cap`). The
+/// reply of a cut turn IS the visible cut notice; ticket-born
+/// callers (cron) additionally stamp the cut on their records.
+#[derive(Debug)]
+pub(crate) struct BotTurnOutcome {
+    pub reply: String,
+    pub watchdog_cut: Option<String>,
+}
+
+/// [`run_bot_message_turn`] with the watchdog outcome attached —
+/// the cron scheduler consumes this variant so a cut routine turn
+/// lands on its ticket as a needs-human outcome, not a fake success.
+pub(crate) async fn run_bot_message_turn_full(
+    state: &AppState,
+    bot: &Bot,
+    text: &str,
+    from_name: &str,
+    session_id: &str,
+    mode: Option<String>,
+    images: Vec<MessageImage>,
+) -> Result<BotTurnOutcome, BotTurnError> {
+    run_bot_message_turn_inner(state, bot, text, from_name, session_id, mode, images).await
+}
+
 /// Run ONE real harness turn as `bot` with `text` as the incoming
 /// message, on session `session_id`, persisting both sides of the
 /// exchange. This is the shared dispatch behind
@@ -360,6 +386,22 @@ pub(crate) async fn run_bot_message_turn(
     mode: Option<String>,
     images: Vec<MessageImage>,
 ) -> Result<String, BotTurnError> {
+    Ok(run_bot_message_turn_inner(state, bot, text, from_name, session_id, mode, images)
+        .await?
+        .reply)
+}
+
+/// The shared body behind [`run_bot_message_turn`] and
+/// [`run_bot_message_turn_full`].
+async fn run_bot_message_turn_inner(
+    state: &AppState,
+    bot: &Bot,
+    text: &str,
+    from_name: &str,
+    session_id: &str,
+    mode: Option<String>,
+    images: Vec<MessageImage>,
+) -> Result<BotTurnOutcome, BotTurnError> {
     if !state.harness.is_configured() {
         return Err(BotTurnError::NotConfigured);
     }
@@ -450,7 +492,15 @@ pub(crate) async fn run_bot_message_turn(
             .storage
             .append_session_message(session_id, "assistant", &reply);
     }
-    Ok(reply)
+    // Watchdog cut (BITE 1): the wiring layer stamps the stop
+    // reason into the turn's errors map; surface it so ticket-born
+    // callers can record the cut instead of a clean success.
+    let watchdog_cut = result
+        .errors
+        .get("watchdog")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Ok(BotTurnOutcome { reply, watchdog_cut })
 }
 
 /// Build the conversation-history block for prompt injection (sliding

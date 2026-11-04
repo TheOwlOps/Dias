@@ -975,6 +975,7 @@ async fn subagent_depth_limit_enforced() {
         policy: None,
         tool_schemas: vec![schema("spawn_subagent")],
         subagent_depth: subagent::MAX_SUBAGENT_DEPTH,
+        park_check: None,
     };
     let parsed = ParsedToolCall {
         id: "c1".into(),
@@ -1100,6 +1101,7 @@ async fn subagent_background_depth_limit_refused_synchronously() {
         policy: None,
         tool_schemas: vec![schema("spawn_subagent")],
         subagent_depth: subagent::MAX_SUBAGENT_DEPTH,
+        park_check: None,
     };
     let parsed = ParsedToolCall {
         id: "c1".into(),
@@ -1129,6 +1131,7 @@ async fn subagent_background_vague_task_refused_without_job() {
         policy: None,
         tool_schemas: vec![schema("spawn_subagent")],
         subagent_depth: 0,
+        park_check: None,
     };
     let parsed = ParsedToolCall {
         id: "c1".into(),
@@ -2579,4 +2582,250 @@ async fn subagent_with_secret_in_task_is_refused_at_intercept() {
         None => std::env::remove_var("BOOM_HOME"),
     }
     crate::security::refresh_shield();
+}
+
+
+// -- turn watchdog (BITE 1) -------------------------------------------
+
+use crate::harness::watchdog::WatchdogBounds;
+
+fn wd_config(no_progress_ms: u64, total_cap_ms: u64) -> HarnessConfig {
+    HarnessConfig {
+        watchdog: WatchdogBounds {
+            no_progress: Duration::from_millis(no_progress_ms),
+            total_cap: Duration::from_millis(total_cap_ms),
+        },
+        ..HarnessConfig::default()
+    }
+}
+
+/// Tool executor that answers from a map, except for the tools in
+/// `hang`, whose calls never return (the H1 disease: a tool call
+/// that wedges the whole turn inside `execute_calls`).
+struct StallTools {
+    outputs: HashMap<String, String>,
+    hang: Vec<String>,
+}
+
+#[async_trait]
+impl ToolExecutor for StallTools {
+    async fn execute(&self, call: &ToolCall) -> Result<ToolResult, AgentError> {
+        if self.hang.iter().any(|n| n == &call.name) {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+        Ok(ToolResult {
+            tool_call_id: call.id.clone(),
+            name: call.name.clone(),
+            output: self
+                .outputs
+                .get(&call.name)
+                .cloned()
+                .unwrap_or_else(|| format!("ran {}", call.name)),
+            is_error: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn watchdog_cuts_hung_tool_and_seals_visible_outcome() {
+    // Step 1 completes (partial state), step 2's tool never
+    // returns. On the unmodified mechanism this turn hangs
+    // forever — not even the user Stop can interrupt
+    // `execute_calls` (fail-first demo, removed: it timed out at
+    // 3 s with the cancel signal fired).
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))]),
+            resp("", vec![tc("c2", "shell_run", json!({"command": "python3 -c pass"}))]),
+        ]),
+        Arc::new(StallTools {
+            outputs: tools_map(&[("read_file", "file body")]),
+            hang: vec!["shell_run".to_string()],
+        }),
+        wd_config(300, 30_000),
+        vec![schema("read_file"), schema("shell_run")],
+    );
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(Duration::from_secs(15), h.run_turn("làm giúp anh việc này"))
+        .await
+        .expect("watchdog must return the turn, not hang")
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "cut must land promptly, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(r.stop_reason, "watchdog:no_progress");
+    assert!(!r.success, "a cut turn is not a success");
+    assert!(r.error.is_some(), "a cut turn carries an error");
+    // The visible outcome: names the watchdog and the tool it died
+    // in, and reports the completed step as partial state.
+    assert!(r.final_answer.contains("watchdog"), "answer: {}", r.final_answer);
+    assert!(r.final_answer.contains("shell_run"), "answer: {}", r.final_answer);
+    assert!(r.final_answer.contains("read_file"), "answer: {}", r.final_answer);
+    // Trace: step 1 completed for real; step 2 recorded as cut.
+    assert_eq!(r.steps.len(), 2);
+    assert_eq!(r.steps[0].observation.as_deref(), Some("file body"));
+    let cut_obs = r.steps[1].observation.as_deref().unwrap();
+    assert!(cut_obs.contains("was cut by the turn watchdog"), "obs: {cut_obs}");
+    // Transcript pairing holds: one tool message per call.
+    let tool_ids: Vec<&str> = h
+        .messages()
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.tool_call_id.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(tool_ids, vec!["c1", "c2"]);
+}
+
+/// LLM that always asks for one more (distinct) tool call — a turn
+/// that progresses steadily and would run to its step budget.
+struct LoopLlm {
+    n: AtomicUsize,
+}
+
+#[async_trait]
+impl LlmClient for LoopLlm {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    async fn complete_with_tools(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+    ) -> Result<LlmResponse, AgentError> {
+        let i = self.n.fetch_add(1, Ordering::SeqCst);
+        Ok(resp(
+            "",
+            vec![tc(&format!("c{i}"), "read_file", json!({ "i": i }))],
+        ))
+    }
+}
+
+#[tokio::test]
+async fn watchdog_total_cap_bounds_a_busy_turn() {
+    // Steps land every ~40 ms — the 30 s no-progress window can
+    // never fire — but the 500 ms total cap must still bound the
+    // turn. Only the cap may cut a progressing turn.
+    let mut config = wd_config(30_000, 500);
+    config.max_turns = 10_000;
+    config.smart_exit = false;
+    let mut h = ReActLoop::new(
+        Arc::new(LoopLlm { n: AtomicUsize::new(0) }),
+        Arc::new(MapTools { outputs: HashMap::new(), delay_ms: 40 }),
+        config,
+        vec![schema("read_file")],
+    );
+    let r = tokio::time::timeout(Duration::from_secs(15), h.run_turn("keep going"))
+        .await
+        .expect("total cap must return the turn")
+        .unwrap();
+    assert_eq!(r.stop_reason, "watchdog:total_cap");
+    assert!(!r.success);
+    assert!(
+        r.steps.len() >= 5,
+        "the turn really progressed before the cap: {} steps",
+        r.steps.len()
+    );
+    assert!(r.final_answer.contains("watchdog"), "answer: {}", r.final_answer);
+}
+
+#[tokio::test]
+async fn watchdog_leaves_progressing_turn_alone() {
+    // Slow but steady: every tool takes 120 ms, steps keep landing
+    // well inside the 600 ms window. The turn must complete
+    // untouched — the watchdog never fires on real progress.
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![tc("c1", "read_file", json!({"path": "a.txt"}))]),
+            resp("", vec![tc("c2", "read_file", json!({"path": "b.txt"}))]),
+            resp("", vec![tc("c3", "shell_run", json!({"command": "ls"}))]),
+            resp("all done", vec![]),
+        ]),
+        Arc::new(MapTools {
+            outputs: tools_map(&[("read_file", "data"), ("shell_run", "ok")]),
+            delay_ms: 120,
+        }),
+        wd_config(600, 30_000),
+        vec![schema("read_file"), schema("shell_run")],
+    );
+    let r = tokio::time::timeout(Duration::from_secs(15), h.run_turn("work"))
+        .await
+        .expect("progressing turn must complete")
+        .unwrap();
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert_eq!(r.final_answer, "all done");
+    assert_eq!(r.steps.len(), 3);
+}
+
+/// Policy that parks every call on a human decision until the
+/// test releases it — the broker-approval shape.
+struct ParkingPolicy {
+    parked: Arc<std::sync::atomic::AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl ToolPolicy for ParkingPolicy {
+    async fn check(&self, _call: &ToolCall) -> Result<(), String> {
+        self.parked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.release.notified().await;
+        self.parked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn watchdog_never_cuts_a_parked_turn() {
+    use std::sync::atomic::AtomicBool;
+    // Window 250 ms; the park lasts ~1 s (4 windows). Parked is
+    // frozen-by-design: the watchdog must not fire, and once the
+    // approval resolves the turn completes normally.
+    let parked = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut h = ReActLoop::new(
+        ScriptLlm::new(vec![
+            resp("", vec![tc("c1", "shell_run", json!({}))]),
+            resp("after approval", vec![]),
+        ]),
+        Arc::new(MapTools { outputs: tools_map(&[("shell_run", "ran")]), delay_ms: 0 }),
+        wd_config(250, 30_000),
+        vec![schema("shell_run")],
+    )
+    .with_policy(Arc::new(ParkingPolicy {
+        parked: parked.clone(),
+        release: release.clone(),
+    }))
+    .with_park_check({
+        let parked = parked.clone();
+        Arc::new(move || parked.load(std::sync::atomic::Ordering::SeqCst))
+    });
+    let started = std::time::Instant::now();
+    let turn = tokio::spawn(async move { h.run_turn("do the thing").await });
+    // Wait for the park to begin, hold it well past the window,
+    // then approve.
+    for _ in 0..100 {
+        if parked.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(parked.load(std::sync::atomic::Ordering::SeqCst), "turn must reach the park");
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert!(!turn.is_finished(), "parked turn must not be cut by the watchdog");
+    release.notify_waiters();
+    let r = tokio::time::timeout(Duration::from_secs(15), turn)
+        .await
+        .expect("turn must complete after approval")
+        .expect("turn task")
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(1_000), "the park really lasted");
+    assert!(r.success);
+    assert_eq!(r.stop_reason, "ok");
+    assert_eq!(r.final_answer, "after approval");
+    assert_eq!(r.steps[0].observation.as_deref(), Some("ran"));
 }

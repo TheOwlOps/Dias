@@ -19,6 +19,7 @@ pub mod react;
 pub mod subagent;
 pub mod trajectory;
 pub mod types;
+pub mod watchdog;
 
 pub use types::{AgentError, LlmClient, Message, ToolCall, ToolExecutor, ToolResult, TurnPhase, TurnResult};
 
@@ -56,6 +57,11 @@ pub struct HarnessConfig {
     /// Images attached to the turn's opening user message (vision
     /// input). Empty for text-only turns.
     pub initial_images: Vec<crate::harness::types::MessageImage>,
+    /// Turn watchdog bounds (BITE 1, [`watchdog`]): the
+    /// no-progress window and the total wall-clock cap the ReAct
+    /// loop races its long awaits against. Defaults are the
+    /// production bounds; tests shrink them.
+    pub watchdog: watchdog::WatchdogBounds,
 }
 
 impl Default for HarnessConfig {
@@ -70,6 +76,7 @@ impl Default for HarnessConfig {
             session_id: "default".to_string(),
             progress: None,
             initial_images: Vec::new(),
+            watchdog: watchdog::WatchdogBounds::default(),
         }
     }
 }

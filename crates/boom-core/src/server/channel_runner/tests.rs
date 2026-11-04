@@ -592,7 +592,7 @@ async fn channel_turn_reply_is_cleaned_before_persist_and_return() {
 
     // The returned text is exactly what `handle_message` sends back
     // out over the channel — it must already be clean here.
-    let reply = dispatch_turn(&state, &bot, "telegram", &incoming, false)
+    let (reply, _watchdog_cut) = dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_cleaned(&reply);
@@ -621,7 +621,7 @@ async fn channel_turn_dump_only_reply_becomes_placeholder() {
 
     // A reply that is nothing but a dump degrades to the same
     // one-line placeholder the UI DM/group paths produce.
-    let reply = dispatch_turn(&state, &bot, "telegram", &incoming, false)
+    let (reply, _watchdog_cut) = dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_eq!(reply, "Đã xử lý xong phần việc này.");
@@ -992,7 +992,7 @@ async fn legacy_session_history_keeps_resolving_to_legacy_key() {
     let state = make_state(Arc::new(registry), storage, harness);
     let incoming = msg("21", "4242", Some("@an_dev"), "follow up");
 
-    let reply = dispatch_turn(&state, &bot, "telegram", &incoming, false)
+    let (reply, _watchdog_cut) = dispatch_turn(&state, &bot, "telegram", &incoming, false)
         .await
         .expect("turn runs");
     assert_eq!(reply, "pong from bot");
