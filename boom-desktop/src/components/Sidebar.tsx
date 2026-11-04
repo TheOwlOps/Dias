@@ -950,7 +950,11 @@ export default function Sidebar({
         <div className="sidebar-collapsed-spacer" />
         <UserProfilePopover collapsed />
         {onOpenMarketplace && (
-          <button className="icon-btn" onClick={onOpenMarketplace} title={t("marketplace.open")} aria-label={t("marketplace.open")}>
+          // Wrapped in an arrow on purpose: passing the handler
+          // directly would hand it the click MouseEvent as its first
+          // argument (the blank-Marketplace defect — App's opener
+          // also validates, this keeps the call shape honest).
+          <button className="icon-btn" onClick={() => onOpenMarketplace()} title={t("marketplace.open")} aria-label={t("marketplace.open")}>
             <Store size={18} />
           </button>
         )}
@@ -1133,7 +1137,7 @@ export default function Sidebar({
       <footer className="sidebar-footer">
         <UserProfilePopover />
         {onOpenMarketplace && (
-          <button type="button" className="settings-btn" onClick={onOpenMarketplace} aria-label={t("marketplace.open")}>
+          <button type="button" className="settings-btn" onClick={() => onOpenMarketplace()} aria-label={t("marketplace.open")}>
             <Store size={18} aria-hidden="true" />
             <span>{t("marketplace.title")}</span>
           </button>

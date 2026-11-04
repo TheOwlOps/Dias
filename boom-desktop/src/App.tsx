@@ -456,8 +456,16 @@ function AppContent() {
   }, []);
   const handleOpenMarketplace = useCallback(
     (tab: MarketplaceTab = "bots", focus: MarketplaceFocus | null = null) => {
-      setMarketplaceTab(tab);
-      setMarketplaceFocus(focus);
+      // Validate both arguments instead of trusting them: a caller
+      // wired straight into a DOM onClick (the Sidebar's Marketplace
+      // buttons did exactly this) hands us the click EVENT as `tab`,
+      // and a default parameter only covers `undefined` — the event
+      // object landed in marketplaceTab and the dialog opened with no
+      // tab selected and an empty body. Only the exact known values
+      // pass; anything else falls back to the plain-open defaults, so
+      // every present and future caller lands on a valid tab.
+      setMarketplaceTab(tab === "connections" ? "connections" : "bots");
+      setMarketplaceFocus(focus === "mcp" ? "mcp" : null);
       setMarketplaceOpen(true);
     },
     [],
