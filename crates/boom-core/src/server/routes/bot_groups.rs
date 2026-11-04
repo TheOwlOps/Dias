@@ -667,6 +667,78 @@ fn followup_shape(text: &str) -> bool {
         && words.iter().any(|w| REVISIONS.contains(w))
 }
 
+/// Minimum size (chars) for a single specialist's sealed answer to
+/// count as a SUBSTANTIAL deliverable already on record — the
+/// structural signal for the pointer-closing gate below. The
+/// reviewer's battery-(a) baseline: Bình's sealed answer was 1,875
+/// chars (the actual code) and the chief's "synthesis" re-presented
+/// it at 2,136 chars. A short reply (an ack, a one-line slogan) is
+/// not a deliverable the user can simply be pointed at, so below
+/// this size the chief keeps the full synthesis, which may still
+/// need to expand, check coverage and fill gaps itself.
+const POINTER_MIN_SPECIALIST_CHARS: usize = 400;
+
+/// Which closing the chief writes after specialists ran (Bite 2,
+/// synthesis dedup on FRESH delegations). The follow-up gate
+/// (`skip_synthesis` in the chief flow) removes the chief closing
+/// entirely for a single LIGHT follow-up; a fresh delegation keeps
+/// its chief closing — the protected (a)/(j) shape — but when
+/// exactly ONE specialist already delivered a substantial sealed
+/// answer, a full "consolidated final answer" can only re-present
+/// that deliverable (the measured duplication). In that shape the
+/// closing shrinks to a pointer: confirm completion, credit the
+/// specialist, name what was delivered, at most one highlight.
+/// Multi-contributor turns keep the full synthesis — integrating
+/// several contributions is genuine chief work, not an echo — as do
+/// failures (the chief must account for them) and explicit
+/// chốt/tổng hợp asks (the user asked for the consolidation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SynthesisShape {
+    Full,
+    Pointer,
+}
+
+fn synthesis_shape(
+    specialist_results: &[(String, String)],
+    has_failure: bool,
+    explicit_ask: bool,
+) -> SynthesisShape {
+    if specialist_results.len() == 1
+        && !has_failure
+        && !explicit_ask
+        && specialist_results[0].1.chars().count() >= POINTER_MIN_SPECIALIST_CHARS
+    {
+        SynthesisShape::Pointer
+    } else {
+        SynthesisShape::Full
+    }
+}
+
+/// The chief's closing-turn prompt for a given [`SynthesisShape`].
+/// Full is the historical consolidated-answer prompt, verbatim.
+/// Pointer is a prompt-level discipline, not a post-hoc text
+/// filter: the closing turn is told the deliverable is already on
+/// record above and is given a hard size bound, so the model never
+/// generates the duplicate in the first place (a filter could only
+/// truncate a duplicate it had already produced, mid-thought).
+fn synthesis_prompt(
+    group_name: &str,
+    user_text: &str,
+    results_text: &str,
+    shape: SynthesisShape,
+) -> String {
+    match shape {
+        SynthesisShape::Full => format!(
+            "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing. COVERAGE CHECK: before writing, go through the USER REQUEST part by part and confirm each part is covered by a specialist result above. If a part is missing, research and answer it YOURSELF with your tools during this turn and include it — never write that a part is still pending, being collected, or will be updated later: this synthesis is the final answer, there is no later turn.",
+            group_name, user_text, results_text
+        ),
+        SynthesisShape::Pointer => format!(
+            "You are the CHIEF OF STAFF of \"{}\". You delegated the user's request to ONE specialist, whose sealed answer below is already the complete deliverable, posted in this group thread directly above your closing.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULT (already delivered — do NOT repeat it):\n{}\n\nWrite a SHORT POINTER CLOSING only — at most 2 short sentences and 350 characters in total. Confirm that the work is done, credit the specialist by name, name what was delivered (and where, if the result says where), and add at most ONE brief highlight. Do NOT re-present the deliverable: no code, no lists re-listing its content, no re-explanation, no summary that restates its substance — the user can read it directly above. Do not mention handoffs or internal routing.",
+            group_name, user_text, results_text
+        ),
+    }
+}
+
 /// A handoff marker whose target is not on the roster is stripped
 /// from the persisted reply (see `strip_handoff_lines`) and never
 /// executed — but the drop must not be silent: log it server-side
@@ -2272,6 +2344,12 @@ async fn chief_triage_flow(
     //    something: ≥2 contributions to consolidate, an explicit
     //    chốt/tổng hợp/kết luận ask, a failure to account for, or any
     //    ordinary (non-follow-up) delegation — the (e)/(j) paths.
+    //    A fresh delegation that is NOT skipped still gets its chief
+    //    closing, but its SHAPE is chosen by `synthesis_shape`
+    //    (Bite 2): a single specialist's substantial sealed answer
+    //    earns a short pointer closing instead of a full
+    //    re-presentation; multi-contributor turns, failures and
+    //    explicit asks keep the full synthesis.
     //    Trace rule (persist-design §3.4 #6):
     //    no delegation → the triage trace alone, `synthesis = false`;
     //    delegation → `merge(triage, synthesis)` with
@@ -2280,10 +2358,11 @@ async fn chief_triage_flow(
     let has_failure = specialist_results
         .iter()
         .any(|(_, reply)| reply.starts_with("(failed to reply:"));
+    let explicit_ask = explicit_synthesis_ask(text);
     let skip_synthesis = specialist_results.len() == 1
         && light_targets.len() == 1
         && !has_failure
-        && !explicit_synthesis_ask(text);
+        && !explicit_ask;
     if skip_synthesis {
         // The specialist's persisted reply is the answer; no chief
         // message is persisted for this dispatch at all (the triage
@@ -2311,10 +2390,9 @@ async fn chief_triage_flow(
         match resolve_bot_context(state, Some(&chief.id), None) {
             Err(_) => (chief_visible.clone(), triage_trace.finish()),
             Ok((base_prompt, _)) => {
-                let synth_prompt = format!(
-                    "You are the CHIEF OF STAFF of \"{}\". You delegated parts of the user's request to specialists and now have their results.\n\nUSER REQUEST:\n{}\n\nSPECIALIST RESULTS:\n{}\n\nWrite ONE consolidated final answer for the user, in your own words: merge the results, resolve conflicts, keep it concise and in character. Credit the specialists by name for their parts — it should read like a team wrapping up together. NEVER copy raw data from the results (no JSON, search dumps, logs or file contents): distill the facts that matter. Do not mention handoffs or internal routing. COVERAGE CHECK: before writing, go through the USER REQUEST part by part and confirm each part is covered by a specialist result above. If a part is missing, research and answer it YOURSELF with your tools during this turn and include it — never write that a part is still pending, being collected, or will be updated later: this synthesis is the final answer, there is no later turn.",
-                    group.name, text, results_text
-                );
+                let shape = synthesis_shape(&specialist_results, has_failure, explicit_ask);
+                let synth_prompt =
+                    synthesis_prompt(&group.name, text, &results_text, shape);
                 match with_dm_scope(state, group, &chief.id, &chief.name, None, async {
                     run_group_bot_turn(
                         state,

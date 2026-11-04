@@ -3052,6 +3052,236 @@ fn followup_shape_and_synthesis_ask_classifiers() {
     assert!(!explicit_synthesis_ask("đổi cái đó sang trẻ trung hơn đi"));
 }
 
+#[test]
+fn synthesis_shape_and_pointer_prompt_classifiers() {
+    // Bite 2: a fresh delegation to exactly ONE specialist whose
+    // sealed answer is a substantial deliverable (the reviewer's
+    // battery-(a) shape: 1,875-char code answer) earns a pointer
+    // closing, not a full re-presentation.
+    let long = "x".repeat(POINTER_MIN_SPECIALIST_CHARS);
+    let one_long = vec![("Bình".to_string(), long.clone())];
+    assert_eq!(
+        synthesis_shape(&one_long, false, false),
+        SynthesisShape::Pointer
+    );
+    // Just under the substantial threshold — and ordinary short
+    // replies — keep the full synthesis: there is no deliverable on
+    // record to point at yet.
+    let just_under = vec![(
+        "Bình".to_string(),
+        "x".repeat(POINTER_MIN_SPECIALIST_CHARS - 1),
+    )];
+    assert_eq!(
+        synthesis_shape(&just_under, false, false),
+        SynthesisShape::Full
+    );
+    let one_short = vec![("Chi".to_string(), "Slogan ngắn đây anh".to_string())];
+    assert_eq!(
+        synthesis_shape(&one_short, false, false),
+        SynthesisShape::Full
+    );
+    // A failure must be accounted for by the chief, not pointed at.
+    assert_eq!(
+        synthesis_shape(&one_long, true, false),
+        SynthesisShape::Full
+    );
+    // An explicit chốt/tổng hợp ask earns the full consolidation.
+    assert_eq!(
+        synthesis_shape(&one_long, false, true),
+        SynthesisShape::Full
+    );
+    // Multi-contributor turns are genuine integration, not echo.
+    let two_long = vec![
+        ("An".to_string(), long.clone()),
+        ("Bình".to_string(), long),
+    ];
+    assert_eq!(
+        synthesis_shape(&two_long, false, false),
+        SynthesisShape::Full
+    );
+    assert_eq!(synthesis_shape(&[], false, false), SynthesisShape::Full);
+
+    // Prompt contracts: Full is the historical consolidated-answer
+    // prompt; Pointer carries the no-re-presentation discipline and
+    // a hard size bound, and must NOT read as the full prompt (test
+    // harnesses dispatch on these markers).
+    let full = synthesis_prompt("Team", "req", "results", SynthesisShape::Full);
+    assert!(full.contains("consolidated final answer"));
+    assert!(full.contains("COVERAGE CHECK"));
+    let ptr = synthesis_prompt("Team", "req", "results", SynthesisShape::Pointer);
+    assert!(ptr.contains("SHORT POINTER CLOSING"));
+    assert!(ptr.contains("350 characters"));
+    assert!(ptr.contains("Do NOT re-present"));
+    assert!(!ptr.contains("consolidated final answer"));
+}
+
+/// Harness for the Bite-2 pointer-closing flow tests: the chief's
+/// triage delegates to @Two (or to @Two + @Three when the user text
+/// carries the "hai chuyên gia" marker); every delegated specialist
+/// answers with a LONG deliverable (well over the pointer
+/// threshold); the chief's closing turn answers the pointer text on
+/// a pointer prompt and the full text on the historical prompt.
+/// All prompts are recorded so tests can prove which shape fired.
+struct PointerHarness {
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+const POINTER_CLOSING_REPLY: &str =
+    "Xong rồi anh — @Two đã giao bản đầy đủ ở ngay trên nhé.";
+
+fn long_deliverable() -> String {
+    let mut s = String::from(
+        "Đây là bản đầy đủ:\n\n```python\ndef is_prime(n):\n    if n < 2:\n        return False\n    return all(n % i for i in range(2, int(n ** 0.5) + 1))\n```\n",
+    );
+    for i in 0..24 {
+        s.push_str(&format!(
+            "Giải thích chi tiết phần {i}: hàm xử lý đúng mọi trường hợp biên và chạy nhanh.\n"
+        ));
+    }
+    s
+}
+
+impl Harness for PointerHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(&self, req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+        self.seen.lock().unwrap().push(req.prompt.clone());
+        let reply = if req.prompt.contains("Triage this now") {
+            if req.prompt.contains("hai chuyên gia") {
+                "Mình nhờ hai bạn nhé.\n[HANDOFF:@Two] làm phần một\n[HANDOFF:@Three] làm phần hai"
+                    .to_string()
+            } else {
+                "Mình nhờ Two xử lý nhé.\n[HANDOFF:@Two] xử lý yêu cầu này".to_string()
+            }
+        } else if req.prompt.contains("SHORT POINTER CLOSING") {
+            POINTER_CLOSING_REPLY.to_string()
+        } else if req.prompt.contains("consolidated final answer") {
+            "Final synthesis.".to_string()
+        } else if req.prompt.contains("via chief delegation") {
+            long_deliverable()
+        } else {
+            "phần việc đây anh".to_string()
+        };
+        Box::pin(async move {
+            Ok(TurnResult {
+                reply,
+                strategy: "auto".to_string(),
+                errors: Map::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn chief_fresh_single_specialist_substantial_gets_pointer_closing() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _ids, gid) = named_group_state(
+        Arc::new(PointerHarness { seen: seen.clone() }),
+        &["Chief", "Two"],
+    );
+    // Fresh (non-follow-up) untagged task → chief delegates to the
+    // one specialist, who seals a substantial deliverable.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("viết giúp anh hàm kiểm tra số nguyên tố thật chi tiết nhé"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    let replies = resp["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 1);
+    let specialist_reply = replies[0]["reply"].as_str().unwrap();
+    assert!(
+        specialist_reply.chars().count() >= POINTER_MIN_SPECIALIST_CHARS,
+        "specialist deliverable is substantial: {} chars",
+        specialist_reply.chars().count()
+    );
+    // The protected (a)/(j) shape is preserved: a chief closing IS
+    // persisted (synthesis-flagged) — it is just a short pointer,
+    // dramatically shorter than the deliverable it points at.
+    assert_eq!(resp["chief_reply"], json!(POINTER_CLOSING_REPLY));
+    assert!(
+        POINTER_CLOSING_REPLY.chars().count() * 4 < specialist_reply.chars().count(),
+        "pointer closing must be dramatically shorter than the deliverable"
+    );
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert_eq!(messages.len(), 3, "user + specialist + chief: {messages:?}");
+    assert!(messages[2].synthesis, "chief closing stays synthesis-shaped");
+    assert_eq!(messages[2].text, POINTER_CLOSING_REPLY);
+    // The closing turn ran on the POINTER prompt — no-re-presentation
+    // discipline + size bound — and no full synthesis prompt ran.
+    let seen = seen.lock().unwrap();
+    let closing: Vec<&String> = seen
+        .iter()
+        .filter(|p| p.contains("POINTER CLOSING") || p.contains("consolidated final answer"))
+        .collect();
+    assert_eq!(closing.len(), 1, "exactly one closing turn: {seen:?}");
+    assert!(closing[0].contains("SHORT POINTER CLOSING"));
+    assert!(closing[0].contains("Do NOT re-present"));
+    assert!(closing[0].contains("350 characters"));
+}
+
+#[tokio::test]
+async fn chief_fresh_multi_specialist_still_gets_full_synthesis() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _ids, gid) = named_group_state(
+        Arc::new(PointerHarness { seen: seen.clone() }),
+        &["Chief", "Two", "Three"],
+    );
+    // Two specialists each seal a substantial contribution: the
+    // chief genuinely integrates them — full synthesis, no pointer.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("nhờ hai chuyên gia cùng làm bản kế hoạch thật chi tiết nhé"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    assert_eq!(resp["replies"].as_array().unwrap().len(), 2);
+    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|p| p.contains("consolidated final answer")),
+        "full synthesis prompt ran: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|p| p.contains("SHORT POINTER CLOSING")),
+        "no pointer closing on a multi-contributor turn: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn chief_fresh_single_specialist_explicit_ask_still_gets_full_synthesis() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (state, _ids, gid) = named_group_state(
+        Arc::new(PointerHarness { seen: seen.clone() }),
+        &["Chief", "Two"],
+    );
+    // Single substantial contribution, but the user explicitly asked
+    // for the consolidation — the full synthesis is what was asked.
+    let resp = post_msg(
+        &state,
+        &gid,
+        body(&[("text", json!("chốt lại cho anh bản hàm số nguyên tố thật chi tiết nhé"))]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["delegated"], json!(true));
+    assert_eq!(resp["chief_reply"], json!("Final synthesis."));
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|p| p.contains("consolidated final answer")),
+        "full synthesis prompt ran: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|p| p.contains("SHORT POINTER CLOSING")),
+        "explicit ask must not shrink to a pointer: {seen:?}"
+    );
+}
+
 /// Harness for the light-follow-up flow test: turn 1 is a mention
 /// turn for Chi; the chief's triage always delegates to Chi; the
 /// delegated turn's system prompt and any synthesis turn are
@@ -3153,6 +3383,14 @@ async fn chief_light_followup_skips_synthesis_but_fresh_task_synthesizes() {
 
     // Contrast: a FRESH task in a fresh group (same harness) still
     // gets the full chief synthesis — the gate is follow-up-scoped.
+    // (Bite 2 note: this contrast deliberately keeps asserting the
+    // FULL synthesis. Chi's fresh-task reply in this harness is a
+    // one-liner, far below the pointer gate's substantial-deliverable
+    // threshold, so there is no deliverable on record to point at
+    // and the full closing remains the correct contract here. The
+    // pointer contract for a substantial single-specialist fresh
+    // delegation is asserted separately in
+    // `chief_fresh_single_specialist_substantial_gets_pointer_closing`.)
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (state, _ids, gid) = named_group_state(
         Arc::new(LightFollowupHarness {
