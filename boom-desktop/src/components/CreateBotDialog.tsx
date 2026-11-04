@@ -5,7 +5,11 @@ import type { Bot, BotDraft, BotTemplate } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import {
   BotAvatar,
+  botColor,
+  botFace,
   isAvatarVariant,
+  parseAvatarVariant,
+  resolveAvatarLook,
 } from "./BotAvatar";
 
 /**
@@ -14,12 +18,57 @@ import {
  * grid of starter templates, and a full-width black pill submit.
  *
  * There is NO avatar picker (Son, 2026-10-26): a new bot's look
- * is assigned automatically — with no stored variant the renderer
- * derives a stable shape / face / colour from the bot id hash.
- * Picking a suggestion fills name / description / instructions
- * and carries the template's bundled look + tools + skills into
- * the draft, exactly like BotTemplatePicker creates them.
+ * is assigned automatically. Preview seed = saved look (Wave 0
+ * item 7): the preview renders the look derived from the typed
+ * name's seed, and on submit that exact look is pinned into the
+ * draft as an explicit avatar_variant ("<shape>.<face>") +
+ * avatar_color, which the server stores verbatim — so the created
+ * bot wears the face the user just saw, whatever id the server
+ * assigns. Bots that already exist keep deriving from their id
+ * hash (their stored variant is null and nothing rewrites it), so
+ * no existing face changes. Picking a suggestion fills name /
+ * description / instructions and carries the template's bundled
+ * look + tools + skills into the draft, exactly like
+ * BotTemplatePicker creates them.
  */
+
+/** The seed the create preview derives its look from. */
+export function createBotPreviewSeed(name: string): string {
+  return name.trim() ? `new-${name.trim().toLowerCase()}` : "new-preview";
+}
+
+/**
+ * The avatar fields for a create draft: exactly the look the
+ * preview is showing for (name, variant, color).
+ *  - a full "<shape>.<face>" variant (every bundled template) is
+ *    carried verbatim;
+ *  - a bare "<shape>" variant keeps the bundled shape and pins the
+ *    face the preview derived for it (a bare shape's face comes
+ *    from the seed hash in the renderer);
+ *  - no variant (manual creation) pins the seed-derived look.
+ * Colour: the explicit colour wins, else the seed-derived colour.
+ * Exported for tests.
+ */
+export function resolveCreateDraftLook(
+  name: string,
+  avatarVariant: string | null,
+  avatarColor: string | null,
+): { avatar_variant: string; avatar_color: string } {
+  const seed = createBotPreviewSeed(name);
+  const parsed = parseAvatarVariant(avatarVariant);
+  let variant: string;
+  if (parsed && typeof avatarVariant === "string" && avatarVariant.includes(".")) {
+    variant = avatarVariant;
+  } else if (parsed) {
+    variant = `${parsed.shape}.${botFace(seed)}`;
+  } else {
+    const look = resolveAvatarLook(seed);
+    variant = `${look.shape}.${look.face}`;
+  }
+  const color =
+    avatarColor && /^#[0-9a-fA-F]{6}$/.test(avatarColor) ? avatarColor : botColor(seed);
+  return { avatar_variant: variant, avatar_color: color };
+}
 
 export function CreateBotDialog({
   onCreated,
@@ -101,13 +150,17 @@ export function CreateBotDialog({
     setSaving(true);
     setError(null);
     try {
+      // Pin the previewed look into the draft (item 7): without
+      // this the saved bot's look would be re-derived from its
+      // server id and could differ from the preview.
+      const look = resolveCreateDraftLook(trimmed, avatarVariant, avatarColor);
       const draft: BotDraft = {
         name: trimmed,
         description: description.trim(),
         system_prompt: instructions.trim(),
         avatar_emoji: "",
-        avatar_variant: avatarVariant,
-        avatar_color: avatarColor,
+        avatar_variant: look.avatar_variant,
+        avatar_color: look.avatar_color,
         allowed_tools: templateExtras?.allowed_tools ?? [],
         denied_tools: [],
         channel_bindings: [],
@@ -155,14 +208,15 @@ export function CreateBotDialog({
         </div>
 
         {/* Avatar preview — the auto-assigned look, seeded from
-            the name being typed (the same id-hash mechanism a
-            saved bot's look derives from), or the picked
-            template's bundled look. Alive: at hero size the
-            engine breathes, blinks, follows the pointer and
-            performs idle antics. Not editable. */}
+            the name being typed, or the picked template's bundled
+            look. On submit this exact look is pinned into the
+            draft (resolveCreateDraftLook), so the saved bot wears
+            this face. Alive: at hero size the engine breathes,
+            blinks, follows the pointer and performs idle antics.
+            Not editable. */}
         <div className="mb-4 flex justify-center">
           <BotAvatar
-            botId={name.trim() ? `new-${name.trim().toLowerCase()}` : "new-preview"}
+            botId={createBotPreviewSeed(name)}
             avatarVariant={avatarVariant}
             name={name || "?"}
             size={76}
