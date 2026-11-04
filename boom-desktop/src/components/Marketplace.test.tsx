@@ -107,9 +107,14 @@ const CATALOG = {
   ],
 };
 
+/** Bot-template fixture served by the mocked /api/bot-templates
+ *  route; empty for the catalog/Connections suites, populated by the
+ *  Wave 5 includes-line suite below. */
+let botTemplatesFixture: Record<string, unknown>[] = [];
+
 const fetchMock = vi.fn(async (input: unknown) => {
   const url = String(input);
-  if (url.includes("/api/bot-templates")) return jsonRes({ templates: [] });
+  if (url.includes("/api/bot-templates")) return jsonRes({ templates: botTemplatesFixture });
   if (url.includes("/api/skills/marketplace")) {
     return jsonRes({
       skills: [
@@ -149,6 +154,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  botTemplatesFixture = [];
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   container = document.createElement("div");
@@ -456,5 +462,76 @@ describe("Marketplace Connections tab (moved from Settings → Plugins)", () => 
     expect(
       container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
     ).toBeNull();
+  });
+});
+
+describe("Marketplace Bots tab — template card includes line (Wave 5 item 4)", () => {
+  function template(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      key: "tpl",
+      name: "Template Bot",
+      description: "A template.",
+      system_prompt: "You are a template.",
+      avatar_variant: "bloub",
+      avatar_color: "#888888",
+      allowed_tools: [],
+      skill_names: [],
+      author: "Boom",
+      category: "General",
+      featured: false,
+      instructions: "Do template things.",
+      install_count: 4242,
+      source: "builtin",
+      ...overrides,
+    };
+  }
+
+  async function mountBotsTab() {
+    await act(async () => {
+      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
+    });
+    await act(async () => {});
+    await act(async () => {});
+  }
+
+  it("renders both counts joined by ' · ' from the record, and never the install count", async () => {
+    botTemplatesFixture = [
+      template({
+        key: "both",
+        name: "Both Counts",
+        skill_names: ["a", "b", "c"],
+        allowed_tools: ["t1", "t2", "t3", "t4", "t5"],
+      }),
+    ];
+    await mountBotsTab();
+    expect(dialogText()).toContain("3 templates.skills · 5 templates.tools");
+    // Settled design: install counts stay off the cards.
+    expect(dialogText()).not.toContain("4242");
+  });
+
+  it("omits the skills part when the template has no skills", async () => {
+    botTemplatesFixture = [
+      template({ key: "tools-only", name: "Tools Only", allowed_tools: ["t1", "t2"] }),
+    ];
+    await mountBotsTab();
+    expect(dialogText()).toContain("2 templates.tools");
+    expect(dialogText()).not.toContain("templates.skills");
+  });
+
+  it("omits the tools part when the template has no allowed tools", async () => {
+    botTemplatesFixture = [
+      template({ key: "skills-only", name: "Skills Only", skill_names: ["a"] }),
+    ];
+    await mountBotsTab();
+    expect(dialogText()).toContain("1 templates.skills");
+    expect(dialogText()).not.toContain("templates.tools");
+  });
+
+  it("renders no includes line at all when both counts are zero", async () => {
+    botTemplatesFixture = [template({ key: "bare", name: "Bare Template" })];
+    await mountBotsTab();
+    expect(dialogText()).toContain("Bare Template");
+    expect(dialogText()).not.toContain("templates.skills");
+    expect(dialogText()).not.toContain("templates.tools");
   });
 });

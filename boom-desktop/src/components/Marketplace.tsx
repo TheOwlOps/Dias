@@ -21,7 +21,10 @@
  *     goes through the mandatory McpInstallReview modal first;
  *     nothing here installs directly.
  *   - Cards stay deliberately thin: blob avatar, name, "by
- *     <author>", a 2-line description, and a footer with the
+ *     <author>", a 2-line description, an includes line composed
+ *     only from the template record ("N skills · N tools", each
+ *     part omitted when its count is zero and the whole line
+ *     omitted when both are), and a footer with the
  *     category label + an Add button (black pill; after a successful
  *     add it becomes a disabled "Added" state with a check). NO
  *     ratings, NO reviews, NO prices on cards — install counts stay
@@ -672,7 +675,20 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
     );
   };
 
-  const card = (tpl: BotTemplate) => (
+  const card = (tpl: BotTemplate) => {
+    // Includes line: real record data only (skill/tool counts from
+    // the template itself). Each part drops out at zero; the whole
+    // line drops out when both are zero. Install counts deliberately
+    // stay off the cards (see the header comment).
+    const includes = [
+      ...(tpl.skill_names.length > 0
+        ? [`${tpl.skill_names.length} ${t("templates.skills")}`]
+        : []),
+      ...(tpl.allowed_tools.length > 0
+        ? [`${tpl.allowed_tools.length} ${t("templates.tools")}`]
+        : []),
+    ].join(" · ");
+    return (
     <div
       key={tpl.key}
       role="button"
@@ -705,6 +721,9 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
       <span className="line-clamp-2 block text-[13px] leading-snug text-[var(--muted)]">
         {tpl.description}
       </span>
+      {includes && (
+        <span className="block text-xs text-[var(--muted)]">{includes}</span>
+      )}
       <span className="mt-auto flex items-center justify-between gap-2 pt-1">
         <span className="min-w-0 truncate text-xs text-[var(--muted)]">
           {tpl.category}
@@ -712,7 +731,8 @@ export function Marketplace({ onClose, onBotAdded, initialTab, initialFocus }: P
         {addButton(tpl)}
       </span>
     </div>
-  );
+    );
+  };
 
   return (
     <div

@@ -134,6 +134,17 @@ export function BotTemplatePicker({
           )}
           {templates?.map((tpl) => {
             const checked = selected.has(tpl.key);
+            // Same includes composition as the Marketplace cards:
+            // real record counts only, each part omitted at zero,
+            // the whole line omitted when both are zero.
+            const includes = [
+              ...(tpl.skill_names.length > 0
+                ? [`${tpl.skill_names.length} ${t("templates.skills")}`]
+                : []),
+              ...(tpl.allowed_tools.length > 0
+                ? [`${tpl.allowed_tools.length} ${t("templates.tools")}`]
+                : []),
+            ].join(" · ");
             return (
               <button
                 key={tpl.key}
@@ -170,9 +181,9 @@ export function BotTemplatePicker({
                   <span className="block truncate text-[13px] text-[var(--muted)]">
                     {tpl.description}
                   </span>
-                  {tpl.skill_names.length > 0 && (
+                  {includes && (
                     <span className="mt-0.5 block truncate text-xs text-[var(--muted)]">
-                      {`${tpl.skill_names.length} ${t("templates.skills")}`}
+                      {includes}
                     </span>
                   )}
                 </span>
