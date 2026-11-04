@@ -30,6 +30,7 @@ import { AllowedSendersEditor } from "./AllowedSendersEditor";
 import type { AllowedSender } from "../lib/types";
 import { useLanguage } from "../lib/language";
 import { formatSmartTime, formatFullTime } from "../lib/formatTime";
+import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
 import ShareTemplateDialog from "./ShareTemplateDialog";
 import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
 import { BotAvatar } from "./BotAvatar";
@@ -603,16 +604,15 @@ function BotScreenCard({ bot }: { bot: Bot }) {
     };
   }, [bot.id, open]);
 
-  const tierLabel =
-    status == null
-      ? ""
-      : status.tier === "hot"
-        ? t("browserView.tierHot")
-        : status.tier === "warm"
-          ? t("browserView.tierWarm")
-          : t("browserView.tierCold");
+  // Wave 6: the card speaks the same tier vocabulary as the
+  // panel (shared mapping — cold can never read "Ready" here).
+  const tierLabel = status == null ? "" : t(tierLocaleKey(status.tier));
 
   const screen = botScreenState(status);
+  /** Wave 6: the card shows the same readable URL form as the
+   *  panel header (host + decoded path); the raw URL stays in the
+   *  title tooltip. */
+  const readableUrl = formatReadableUrl(screen.url);
   const lastActive =
     screen.lastActiveMs != null ? formatSmartTime(screen.lastActiveMs) : "";
 
@@ -641,17 +641,19 @@ function BotScreenCard({ bot }: { bot: Bot }) {
             <Monitor size={26} aria-hidden="true" />
             {screen.kind === "live-page" ? (
               <>
-                <span className="botpanel-screen-url">
-                  {screen.title ?? screen.url ?? t("browserView.urlNone")}
+                <span className="botpanel-screen-url" title={screen.url ?? undefined}>
+                  {screen.title ?? readableUrl ?? t("browserView.urlNone")}
                 </span>
                 {screen.title && screen.url && (
-                  <span className="botpanel-screen-url">{screen.url}</span>
+                  <span className="botpanel-screen-url" title={screen.url}>
+                    {readableUrl}
+                  </span>
                 )}
               </>
             ) : screen.kind === "cold" ? (
               <>
-                <span className="botpanel-screen-url">
-                  {screen.url ?? t("browserView.urlNone")}
+                <span className="botpanel-screen-url" title={screen.url ?? undefined}>
+                  {readableUrl ?? t("browserView.urlNone")}
                 </span>
                 <span className="botpanel-note">{t("browserView.savedProfile")}</span>
               </>
