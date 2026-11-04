@@ -26,11 +26,15 @@ import { interpolate } from "../lib/language";
 import {
   BotRoutines,
   buildRoutineCreateBody,
+  routineDisplayState,
+  routineDraftToForm,
+  routineHistorySourceLabel,
   routineRateLimitText,
   routineTriggerSummary,
   routineWebhookUrl,
   type CronJobView,
   type RoutineCreateInput,
+  type RoutineDraft,
 } from "./BotPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -236,15 +240,79 @@ interface PostedBody {
 let listFixture: CronJobView[] = [];
 let createResponseJob: CronJobView | null = null;
 let posted: PostedBody[] = [];
+/* Wave 3 harness state. */
+let draftsFixture: RoutineDraft[] = [];
+let ticketsFixture: Array<{ id: string; state: string; job_id?: string }> = [];
+let patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+let deleteCalls: string[] = [];
+let testCalls: string[] = [];
+let draftDeleteCalls: string[] = [];
+let callOrder: string[] = [];
+let testResponse: { status: number; body: Record<string, unknown> } = {
+  status: 202,
+  body: { ok: true, ticket_id: "tkt-test" },
+};
 
 function installFetch() {
   posted = [];
+  patchCalls = [];
+  deleteCalls = [];
+  testCalls = [];
+  draftDeleteCalls = [];
+  callOrder = [];
+  testResponse = { status: 202, body: { ok: true, ticket_id: "tkt-test" } };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: unknown, opts?: { method?: string; body?: string }) => {
       const u = String(url);
+      const method = opts?.method ?? "GET";
+      // Wave 3: test run — checked before the plain create POST.
+      if (u.includes("/crons/") && u.endsWith("/test") && method === "POST") {
+        testCalls.push(u);
+        callOrder.push("test");
+        return {
+          ok: testResponse.status < 300,
+          status: testResponse.status,
+          json: async () => testResponse.body,
+        };
+      }
+      if (u.includes("/crons/") && method === "PATCH") {
+        const body = JSON.parse(opts?.body ?? "{}") as Record<string, unknown>;
+        patchCalls.push({ url: u, body });
+        callOrder.push("patch");
+        const id = decodeURIComponent(u.split("/crons/")[1] ?? "");
+        listFixture = listFixture.map((j) =>
+          j.id === id ? ({ ...j, ...body } as CronJobView) : j,
+        );
+        const updated = listFixture.find((j) => j.id === id);
+        return { ok: true, status: 200, json: async () => ({ cron: updated }) };
+      }
+      if (u.includes("/crons/") && method === "DELETE") {
+        deleteCalls.push(u);
+        callOrder.push("delete-job");
+        const id = decodeURIComponent(u.split("/crons/")[1] ?? "");
+        listFixture = listFixture.filter((j) => j.id !== id);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (u.includes("/crons/") && u.includes("/accept-mode")) {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (u.includes("/routine-drafts/") && method === "DELETE") {
+        draftDeleteCalls.push(u);
+        callOrder.push("delete-draft");
+        const id = decodeURIComponent(u.split("/routine-drafts/")[1] ?? "");
+        draftsFixture = draftsFixture.filter((d) => d.id !== id);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (u.includes("/routine-drafts")) {
+        return { ok: true, status: 200, json: async () => ({ drafts: draftsFixture }) };
+      }
+      if (u.includes("/api/tickets")) {
+        return { ok: true, status: 200, json: async () => ({ tickets: ticketsFixture }) };
+      }
       if (u.includes("/crons") && opts?.method === "POST") {
         posted.push(JSON.parse(opts.body ?? "{}") as PostedBody);
+        callOrder.push("create");
         const job = createResponseJob;
         if (job) listFixture = [...listFixture, { ...job, webhook_secret: undefined }];
         // The real core wraps the created view as {bot_id, cron}.
@@ -261,12 +329,14 @@ function installFetch() {
 let container: HTMLDivElement;
 let root: Root;
 
-async function renderRoutines(channels: string[] = []) {
+async function renderRoutines(channels: string[] = [], routineDraftSignal?: string | null) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root.render(<BotRoutines botId="bot-1" channels={channels} />);
+    root.render(
+      <BotRoutines botId="bot-1" channels={channels} routineDraftSignal={routineDraftSignal} />,
+    );
   });
 }
 
@@ -299,6 +369,8 @@ async function click(el: HTMLElement) {
 beforeEach(async () => {
   listFixture = [];
   createResponseJob = null;
+  draftsFixture = [];
+  ticketsFixture = [];
   installFetch();
   // The routine-create POST now attaches the API token (IDEA 2
   // review F1: admission-config writes are token-mandatory), which
@@ -421,5 +493,371 @@ describe("BotRoutines rendering (contract fixtures)", () => {
     expect(container.querySelector('input[type="checkbox"]')).not.toBeNull();
     await click(buttonByText("botPanel.routine.triggerSchedule"));
     expect(container.querySelector('input[type="time"]')).not.toBeNull();
+  });
+});
+
+/* ================= Wave 3: status model, drill-in, drafts ================= */
+
+const NOW_S = Math.floor(Date.now() / 1000);
+
+const PAUSED_JOB: CronJobView = {
+  ...SCHEDULE_JOB,
+  id: "job-paused",
+  name: "Paused one",
+  paused: true,
+};
+
+const DISABLED_JOB: CronJobView = {
+  ...SCHEDULE_JOB,
+  id: "job-disabled",
+  name: "Disabled one",
+  enabled: false,
+  disabled_reason: "Too many failures",
+};
+
+const FAILING_JOB: CronJobView = {
+  ...SCHEDULE_JOB,
+  id: "job-failing",
+  name: "Failing one",
+  consecutive_failures: 3,
+  history: [
+    { at: NOW_S - 7200, status: "error", duration_ms: 900, error: "Boom", trigger_source: "schedule" },
+    { at: NOW_S - 3600, status: "error", duration_ms: 800, error: "Boom again", trigger_source: "schedule" },
+  ],
+};
+
+const NEEDSYOU_JOB: CronJobView = {
+  ...SCHEDULE_JOB,
+  id: "job-needs",
+  name: "Needs you one",
+  consecutive_failures: 3,
+  history: [
+    { at: NOW_S - 3600, status: "error", duration_ms: 500, error: "Blocked", trigger_source: "test", ticket_id: "tkt-1" },
+  ],
+};
+
+describe("routineDisplayState (Wave 3)", () => {
+  it("W3-S1: disabled beats paused; paused beats the rest", () => {
+    expect(routineDisplayState(DISABLED_JOB, new Set())).toBe("disabled");
+    expect(routineDisplayState({ ...PAUSED_JOB, enabled: false }, new Set())).toBe("disabled");
+    expect(routineDisplayState(PAUSED_JOB, new Set())).toBe("paused");
+    expect(routineDisplayState(SCHEDULE_JOB, new Set())).toBe("active");
+  });
+
+  it("W3-S2: needs-you from a last-3 outcome ticket in the needs_human set; beats failing", () => {
+    expect(routineDisplayState(NEEDSYOU_JOB, new Set(["tkt-1"]))).toBe("needs-you");
+    // Ticket not in the set → not needs-you (falls to failing here).
+    expect(routineDisplayState(NEEDSYOU_JOB, new Set(["other"]))).toBe("failing");
+    // Ticket older than the last 3 outcomes does not count.
+    const stale: CronJobView = {
+      ...SCHEDULE_JOB,
+      consecutive_failures: 0,
+      history: [
+        { at: NOW_S - 9000, status: "error", duration_ms: 1, ticket_id: "tkt-1" },
+        { at: NOW_S - 8000, status: "ok", duration_ms: 1 },
+        { at: NOW_S - 7000, status: "ok", duration_ms: 1 },
+        { at: NOW_S - 6000, status: "ok", duration_ms: 1 },
+      ],
+    };
+    expect(routineDisplayState(stale, new Set(["tkt-1"]))).toBe("active");
+  });
+
+  it("W3-S3: failing at consecutive_failures >= 2", () => {
+    expect(routineDisplayState(FAILING_JOB, new Set())).toBe("failing");
+    expect(
+      routineDisplayState({ ...SCHEDULE_JOB, consecutive_failures: 1 }, new Set()),
+    ).toBe("active");
+    expect(
+      routineDisplayState({ ...SCHEDULE_JOB, consecutive_failures: 2 }, new Set()),
+    ).toBe("failing");
+  });
+});
+
+describe("routineHistorySourceLabel + routineDraftToForm (Wave 3)", () => {
+  it("W3-H1: source badges incl. channel_message:<channel>", () => {
+    expect(routineHistorySourceLabel({ at: 0, status: "ok", trigger_source: "schedule" }, enT)).toBe("Schedule");
+    expect(routineHistorySourceLabel({ at: 0, status: "ok", trigger_source: "test" }, enT)).toBe("Test");
+    expect(routineHistorySourceLabel({ at: 0, status: "ok", trigger_source: "webhook" }, enT)).toBe("Webhook");
+    expect(
+      routineHistorySourceLabel({ at: 0, status: "ok", trigger_source: "channel_message:telegram" }, enT),
+    ).toBe("Channel · telegram");
+    expect(routineHistorySourceLabel({ at: 0, status: "ok" }, enT)).toBeNull();
+  });
+
+  it("W3-D1: draft schedule shapes invert onto the presets", () => {
+    const base: RoutineDraft = { id: "d", bot_id: "bot-1", prompt: "P" };
+    expect(routineDraftToForm({ ...base, schedule: { kind: "daily_at", time: "18:30" } }))
+      .toMatchObject({ preset: "daily", time: "18:30", unmapped: false });
+    expect(
+      routineDraftToForm({ ...base, schedule: { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time: "08:00" } }).preset,
+    ).toBe("weekdays");
+    expect(
+      routineDraftToForm({ ...base, schedule: { kind: "weekly_at", weekdays: [4, 2], time: "08:00" } }),
+    ).toMatchObject({ preset: "weekly", weekdays: [4, 2] });
+    expect(
+      routineDraftToForm({ ...base, schedule: { kind: "every_minutes", minutes: 45 } }),
+    ).toMatchObject({ preset: "every", minutes: 45 });
+    expect(
+      routineDraftToForm({ ...base, schedule: { kind: "monthly" } }).unmapped,
+    ).toBe(true);
+  });
+
+  it("W3-D2: draft trigger shapes map; webhook token + deliver_to flag unmapped", () => {
+    const base: RoutineDraft = { id: "d", bot_id: "bot-1", prompt: "P" };
+    const chan = routineDraftToForm({
+      ...base,
+      trigger: {
+        kind: "channel_message", channel: "telegram", chat_id: "-1",
+        sender: "@a", keyword: "go", allow_bot_messages: true,
+      },
+    });
+    expect(chan).toMatchObject({
+      triggerKind: "channel", channel: "telegram", chatId: "-1",
+      sender: "@a", keyword: "go", allowBotMessages: true, unmapped: false,
+    });
+    expect(
+      routineDraftToForm({ ...base, trigger: { kind: "webhook", token: "tok" } }),
+    ).toMatchObject({ triggerKind: "webhook", unmapped: true });
+    expect(
+      routineDraftToForm({ ...base, trigger: { kind: "webhook" } }).unmapped,
+    ).toBe(false);
+    expect(routineDraftToForm({ ...base, deliver_to: "telegram:-1" }).unmapped).toBe(true);
+  });
+});
+
+async function openDrill(name: string) {
+  const row = [...container.querySelectorAll<HTMLElement>(".botpanel-routine")].find(
+    (r) => r.textContent?.includes(name),
+  );
+  if (!row) throw new Error(`row not found: ${name}`);
+  await click(row);
+}
+
+describe("BotRoutines Wave 3 rendering", () => {
+  it("W3-01: list shows paused/failing/needs-you/disabled states with health badges only when unhealthy", async () => {
+    listFixture = [SCHEDULE_JOB, PAUSED_JOB, FAILING_JOB, NEEDSYOU_JOB, DISABLED_JOB];
+    ticketsFixture = [{ id: "tkt-1", state: "needs_human", job_id: "job-needs" }];
+    await renderRoutines();
+    const text = container.textContent ?? "";
+    expect(text).toContain("botPanel.routine.statusFailing");
+    expect(text).toContain("sidebar.waitingForYou");
+    expect(text).toContain("botPanel.routine.statusDisabled");
+    expect(text).toContain("bot.routines.paused");
+    const dots = [...container.querySelectorAll(".botpanel-routine-dot")];
+    expect(dots).toHaveLength(5);
+    // Order: active, paused, failing, needs-you, disabled.
+    expect(dots[0].className).toContain("is-on");
+    expect(dots[1].className).not.toContain("is-on");
+    expect(dots[1].className).not.toContain("is-attention");
+    expect(dots[2].className).toContain("is-attention");
+    expect(dots[3].className).toContain("is-attention");
+    expect(dots[4].className).toContain("is-attention");
+  });
+
+  it("W3-02: drill-in Pause sends PATCH {paused:true} and flips to Resume", async () => {
+    listFixture = [SCHEDULE_JOB];
+    await renderRoutines();
+    await openDrill("Morning check");
+    expect(container.textContent).toContain("botPanel.routine.historyEmpty");
+    await click(buttonByText("botPanel.routine.pause"));
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0].url).toContain("/crons/job-sched");
+    expect(patchCalls[0].body).toEqual({ paused: true });
+    // The reload shows the stored state: the toggle is now Resume.
+    expect(buttonByText("botPanel.routine.resume")).toBeTruthy();
+  });
+
+  it("W3-03: Save is dirty-gated and PATCHes name/prompt/deliver_to", async () => {
+    listFixture = [SCHEDULE_JOB];
+    await renderRoutines();
+    await openDrill("Morning check");
+    const save = buttonByText("common.save");
+    expect(save.disabled).toBe(true);
+    const promptArea = container.querySelector<HTMLTextAreaElement>(
+      ".botpanel-drill-head + * ~ label textarea, .botpanel-section textarea",
+    );
+    expect(promptArea).not.toBeNull();
+    setValue(promptArea!, "Check prices twice");
+    expect(buttonByText("common.save").disabled).toBe(false);
+    await click(buttonByText("common.save"));
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0].body).toEqual({
+      name: "Morning check",
+      prompt: "Check prices twice",
+      deliver_to: null,
+    });
+  });
+
+  it("W3-04: Delete is two-step — confirm calls DELETE and returns to the list", async () => {
+    listFixture = [SCHEDULE_JOB];
+    await renderRoutines();
+    await openDrill("Morning check");
+    await click(buttonByText("common.delete"));
+    expect(deleteCalls).toHaveLength(0);
+    expect(container.textContent).toContain("botPanel.routine.deleteConfirm");
+    await click(buttonByText("common.confirm"));
+    expect(deleteCalls).toHaveLength(1);
+    expect(deleteCalls[0]).toContain("/crons/job-sched");
+    // Back at the list, and the job is gone.
+    expect(container.querySelector(".botpanel-drill-head")).toBeNull();
+    expect(container.textContent).not.toContain("Morning check");
+  });
+
+  it("W3-05: Test POSTs and shows the busy state", async () => {
+    listFixture = [SCHEDULE_JOB];
+    await renderRoutines();
+    await openDrill("Morning check");
+    await click(buttonByText("botPanel.routine.test"));
+    expect(testCalls).toHaveLength(1);
+    expect(testCalls[0]).toContain("/crons/job-sched/test");
+    const btn = buttonByText("botPanel.routine.testRunning");
+    expect(btn.disabled).toBe(true);
+  });
+
+  it("W3-06: Test 409 surfaces the disabled_reason", async () => {
+    listFixture = [SCHEDULE_JOB];
+    await renderRoutines();
+    // testResponse is reset by installFetch in beforeEach — set it now.
+    testResponse = {
+      status: 409,
+      body: { error: "routine disabled", disabled_reason: "Auto-disabled after 5 failures" },
+    };
+    await openDrill("Morning check");
+    await click(buttonByText("botPanel.routine.test"));
+    expect(container.textContent).toContain("Auto-disabled after 5 failures");
+  });
+
+  it("W3-07: a disabled job shows the reason, the no-resume note, and disabled toggles", async () => {
+    listFixture = [DISABLED_JOB];
+    await renderRoutines();
+    await openDrill("Disabled one");
+    const text = container.textContent ?? "";
+    expect(text).toContain("Too many failures");
+    expect(text).toContain("botPanel.routine.pauseDisabledNote");
+    expect(buttonByText("botPanel.routine.pause").disabled).toBe(true);
+    expect(buttonByText("botPanel.routine.test").disabled).toBe(true);
+  });
+
+  it("W3-08: history renders newest first with source badges, delivery and needs-you marker", async () => {
+    const job: CronJobView = {
+      ...SCHEDULE_JOB,
+      id: "job-hist",
+      name: "History one",
+      history: [
+        {
+          at: NOW_S - 7200, status: "ok", duration_ms: 1200,
+          reply_excerpt: "All good", trigger_source: "schedule", delivery: "telegram",
+        },
+        {
+          at: NOW_S - 3600, status: "error", duration_ms: 300,
+          error: "Provider blew up", trigger_source: "test", ticket_id: "tkt-1",
+        },
+        {
+          at: NOW_S - 1800, status: "ok", duration_ms: 700,
+          reply_excerpt: "Recovered nicely", trigger_source: "channel_message:telegram",
+        },
+      ],
+    };
+    listFixture = [job];
+    ticketsFixture = [{ id: "tkt-1", state: "needs_human", job_id: "job-hist" }];
+    await renderRoutines();
+    await openDrill("History one");
+    const text = container.textContent ?? "";
+    const iNew = text.indexOf("Recovered nicely");
+    const iMid = text.indexOf("Provider blew up");
+    const iOld = text.indexOf("All good");
+    expect(iNew).toBeGreaterThanOrEqual(0);
+    expect(iNew).toBeLessThan(iMid);
+    expect(iMid).toBeLessThan(iOld);
+    expect(text).toContain("botPanel.routine.historyOk");
+    expect(text).toContain("botPanel.routine.historyError");
+    expect(text).toContain("botPanel.routine.sourceTest");
+    expect(text).toContain("botPanel.routine.sourceChannel");
+    expect(text).toContain("botPanel.routine.sourceSchedule");
+    expect(text).toContain("botPanel.routine.historyDelivery");
+    // Needs-you marker inside history (and the row state behind us).
+    expect(text).toContain("sidebar.waitingForYou");
+    const rows = container.querySelectorAll(".botpanel-history-row");
+    expect(rows).toHaveLength(3);
+  });
+
+  it("W3-09: draft card renders; Review prefills; Save creates then deletes the draft", async () => {
+    draftsFixture = [
+      {
+        id: "draft-1", bot_id: "bot-1", name: "Evening digest",
+        prompt: "Summarize the news", schedule: { kind: "daily_at", time: "18:30" },
+        created_at: NOW_S - 600,
+      },
+    ];
+    createResponseJob = { ...SCHEDULE_JOB, id: "job-new", name: "Evening digest" };
+    await renderRoutines();
+    const text = container.textContent ?? "";
+    expect(text).toContain("botPanel.routine.draftFromChat");
+    expect(text).toContain("Evening digest");
+    await click(buttonByText("botPanel.routine.draftReview"));
+    expect(container.textContent).toContain("botPanel.routine.draftBanner");
+    const nameInput = [...container.querySelectorAll<HTMLInputElement>("input")].find(
+      (i) => i.placeholder === "botPanel.routine.namePlaceholder",
+    );
+    expect(nameInput?.value).toBe("Evening digest");
+    const timeInput = container.querySelector<HTMLInputElement>('input[type="time"]');
+    expect(timeInput?.value).toBe("18:30");
+    await click(buttonByText("common.save"));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      name: "Evening digest",
+      prompt: "Summarize the news",
+      schedule: { kind: "daily_at", time: "18:30" },
+    });
+    expect(draftDeleteCalls).toHaveLength(1);
+    expect(draftDeleteCalls[0]).toContain("/routine-drafts/draft-1");
+    expect(callOrder.indexOf("create")).toBeLessThan(callOrder.indexOf("delete-draft"));
+    // Draft consumed: the card is gone after the refresh.
+    expect(container.textContent).not.toContain("botPanel.routine.draftFromChat");
+  });
+
+  it("W3-10: Discard deletes the draft without creating anything", async () => {
+    draftsFixture = [
+      { id: "draft-9", bot_id: "bot-1", name: "Throwaway", prompt: "Do x", created_at: NOW_S - 60 },
+    ];
+    await renderRoutines();
+    await click(buttonByText("botPanel.routine.draftDiscard"));
+    expect(draftDeleteCalls).toHaveLength(1);
+    expect(draftDeleteCalls[0]).toContain("/routine-drafts/draft-9");
+    expect(posted).toHaveLength(0);
+    expect(container.textContent).not.toContain("botPanel.routine.draftFromChat");
+  });
+
+  it("W3-11: an unmappable draft field is noted in the form banner", async () => {
+    draftsFixture = [
+      {
+        id: "draft-2", bot_id: "bot-1", name: "Odd draft", prompt: "Do y",
+        deliver_to: "telegram:-100", created_at: NOW_S - 60,
+      },
+    ];
+    await renderRoutines();
+    await click(buttonByText("botPanel.routine.draftReview"));
+    expect(container.textContent).toContain("botPanel.routine.draftBanner");
+    expect(container.textContent).toContain("botPanel.routine.draftUnmapped");
+    // Cancel leaves the draft untouched.
+    await click(buttonByText("common.cancel"));
+    expect(draftDeleteCalls).toHaveLength(0);
+    expect(container.textContent).toContain("botPanel.routine.draftFromChat");
+  });
+
+  it("W3-12: routineDraftSignal auto-opens the draft's prefilled form once", async () => {
+    draftsFixture = [
+      {
+        id: "draft-1", bot_id: "bot-1", name: "Evening digest",
+        prompt: "Summarize the news", schedule: { kind: "daily_at", time: "18:30" },
+        created_at: NOW_S - 600,
+      },
+    ];
+    await renderRoutines([], "draft-1");
+    expect(container.textContent).toContain("botPanel.routine.draftBanner");
+    const nameInput = [...container.querySelectorAll<HTMLInputElement>("input")].find(
+      (i) => i.placeholder === "botPanel.routine.namePlaceholder",
+    );
+    expect(nameInput?.value).toBe("Evening digest");
   });
 });
