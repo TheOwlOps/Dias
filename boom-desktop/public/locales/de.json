@@ -570,7 +570,10 @@
     "mentionNoResults": "Keine übereinstimmenden Bots.",
     "thread": "Thread",
     "backToGroup": "Zurück zur Gruppe",
-    "botsWorkingLine": "{working} Bots arbeiten · {done} fertig"
+    "botsWorkingLine": "{working} Bots arbeiten · {done} fertig",
+    "coordinationMessaged": "{from} hat {to} eine Nachricht gesendet",
+    "newCoordination": "Neue Koordination",
+    "relayCoordination": "{count} neue Koordination"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Anhang hinzufügen oder Modell wechseln",

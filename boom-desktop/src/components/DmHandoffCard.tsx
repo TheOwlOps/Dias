@@ -14,9 +14,10 @@ import { DmStatusPill } from "./DmStatusPill";
 import "./DmHandoffCard.css";
 
 /**
- * Collapsed card for a bot-to-bot DM handoff event in the group transcript
- * (`bot_id === "__dm__"`). Renders as "A → B are coordinating..." and
- * expands on click to show the task, reply and status.
+ * Quiet coordination row for a bot-to-bot DM handoff event in the group
+ * transcript (`bot_id === "__dm__"`). Wave 2: no longer a card — it reads
+ * as a muted transcript citizen ("<From> messaged <To>") and expands on
+ * click to show the task, reply and status.
  *
  * The DM id is embedded in the message text as `[dm:<id>]` by the backend;
  * we parse it out and fetch the full DM record on expand.
@@ -177,7 +178,12 @@ export function DmHandoffCard({
       >
         <MessagesSquare size={14} aria-hidden="true" />
         <span className="dm-handoff-title">
-          {routeLabel} {t("dm.collaborating")}
+          {routeParts.length >= 2
+            ? t("group.coordinationMessaged", {
+                from: routeParts[0],
+                to: routeParts.slice(1).join(" → "),
+              })
+            : `${routeLabel} ${t("dm.collaborating")}`}
         </span>
         {/* Only after a real fetch — never a guessed Pending. The record
             is kept while collapsed, so the pill survives close/re-open. */}

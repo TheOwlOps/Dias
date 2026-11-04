@@ -570,7 +570,10 @@
     "mentionNoResults": "Ningún bot coincide.",
     "thread": "Hilo",
     "backToGroup": "Volver al grupo",
-    "botsWorkingLine": "{working} bots trabajando · {done} listos"
+    "botsWorkingLine": "{working} bots trabajando · {done} listos",
+    "coordinationMessaged": "{from} envió un mensaje a {to}",
+    "newCoordination": "Coordinación nueva",
+    "relayCoordination": "{count} coordinación nueva"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Añadir un adjunto o cambiar de modelo",

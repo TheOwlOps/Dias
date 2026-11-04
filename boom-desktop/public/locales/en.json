@@ -570,7 +570,10 @@
     "mentionNoResults": "No bots match.",
     "thread": "Thread",
     "backToGroup": "Back to group",
-    "botsWorkingLine": "{working} bots working · {done} done"
+    "botsWorkingLine": "{working} bots working · {done} done",
+    "coordinationMessaged": "{from} messaged {to}",
+    "newCoordination": "New coordination",
+    "relayCoordination": "{count} new coordination"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Add attachment or change model",

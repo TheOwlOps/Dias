@@ -1229,3 +1229,52 @@
 @media (max-width: 640px) {
   .group-doc-list { padding: 14px 12px 12px; }
 }
+
+/* Coordination citizens (Wave 2, item 2): bot-to-bot traffic lives in
+ * the transcript as quiet rows — muted, caption-size, no card chrome.
+ * The live handoff notice ("<From> messaged <To>") is one line; the
+ * persisted DM row (DmHandoffCard) shares the same register and
+ * expands in place. The NEW divider for unseen inter-bot traffic
+ * reuses the unread hairline with a coordination label; the relay
+ * pill floats above the jump-to-latest button for detached readers. */
+.group-coord-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--text-3);
+  font-size: var(--text-caption-size);
+  min-width: 0;
+}
+.group-coord-row > svg { flex: none; }
+.group-coord-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.group-coord-row .group-time { margin-left: auto; }
+
+.group-coord-divider {
+  color: var(--text-2);
+}
+
+.group-relay-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 56px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback, 100ms) cubic-bezier(0.23, 1, 0.32, 1);
+}
+.group-relay-pill:hover { background: var(--surface-3, #242424); }

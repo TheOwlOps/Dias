@@ -597,3 +597,39 @@ export function MentionDropdown({
     </>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Coordination rows (Wave 2)                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Parse a live handoff notice into its route. Core emits the SSE
+ * `handoff` phase with detail `"{from} -> {to}"` (bot_groups.rs), and
+ * GroupChatView persists that event client-side as a system message
+ * whose text is `"🤝 {from} -> {to}"`. Anything else returns null —
+ * no other system text is ever dressed up as coordination.
+ */
+export function parseHandoffNotice(text: string): { from: string; to: string } | null {
+  const m = /^🤝\s*(.+?)\s*->\s*(.+)$/.exec(text.trim());
+  if (!m) return null;
+  const from = m[1].trim();
+  const to = m[2].trim();
+  return from && to ? { from, to } : null;
+}
+
+/**
+ * True when a persisted group message IS inter-bot coordination
+ * traffic: a bot-to-bot DM record (`__dm__` marker or its persisted
+ * `dm_id`) or a live handoff notice (system row carrying the 🤝
+ * route). Sourced only from records that already exist — the unread
+ * machinery's coordination divider and relay pill key off this.
+ */
+export function isCoordinationMessage(m: {
+  bot_id: string;
+  dm_id?: string;
+  text: string;
+}): boolean {
+  if (m.bot_id === "__dm__" || m.dm_id) return true;
+  if (m.bot_id === "system") return parseHandoffNotice(m.text) !== null;
+  return false;
+}

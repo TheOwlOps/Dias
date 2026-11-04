@@ -90,6 +90,8 @@ import {
   getMentionQuery,
   filterMentionMembers,
   clampMentionIndex,
+  isCoordinationMessage,
+  parseHandoffNotice,
 } from "./GroupMessageParts";
 import "../styles/effects.css";
 import "../styles/teamchat.css";
@@ -316,6 +318,30 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
     conversationKey: `group:${groupId}`,
     reducedMotion,
   });
+
+  // Wave 2, item 2: unseen INTER-BOT traffic, derived from the same
+  // unread machinery as the plain "Unread" hairline (useChatScroll's
+  // firstUnreadId): every coordination record (bot-to-bot DM rows,
+  // live handoff notices) at or after the first unread message. The
+  // first one earns the NEW-coordination divider; the count feeds the
+  // relay pill that jumps a detached reader straight to it.
+  const unseenCoordination = useMemo(() => {
+    if (!firstUnreadId) return { firstId: null as string | null, count: 0 };
+    const start = messages.findIndex((m) => m.id === firstUnreadId);
+    if (start < 0) return { firstId: null as string | null, count: 0 };
+    const unseen = messages.slice(start).filter(isCoordinationMessage);
+    return { firstId: unseen[0]?.id ?? null, count: unseen.length };
+  }, [messages, firstUnreadId]);
+  const jumpToCoordination = useCallback(() => {
+    const id = unseenCoordination.firstId;
+    if (!id || !listRef.current) return;
+    listRef.current
+      .querySelector(`[data-mid="${CSS.escape(id)}"]`)
+      ?.scrollIntoView({
+        block: "center",
+        behavior: reducedMotion ? "auto" : "smooth",
+      });
+  }, [unseenCoordination.firstId, reducedMotion]);
 
   useEffect(() => {
     notifyAppended(messages.map((m) => m.id));
@@ -1384,10 +1410,16 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           if (m.bot_id === "__dm__" || m.dm_id) {
             return (
               <div key={m.id} data-mid={m.id} className="msg-row">
-                {m.id === firstUnreadId && (
-                  <div className="chat-unread-divider" role="separator">
-                    {t("chat.unreadDivider")}
+                {m.id === unseenCoordination.firstId ? (
+                  <div className="chat-unread-divider group-coord-divider" role="separator">
+                    {t("group.newCoordination")}
                   </div>
+                ) : (
+                  m.id === firstUnreadId && (
+                    <div className="chat-unread-divider" role="separator">
+                      {t("chat.unreadDivider")}
+                    </div>
+                  )
                 )}
                 <DmHandoffCard
                   groupId={groupId}
@@ -1404,16 +1436,37 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
           // output) are notices, not a bot speaking: no avatar, no name
           // header, no reply/reaction toolbar (streamfe-design §3.2).
           if (m.bot_id === "system") {
+            const handoff = parseHandoffNotice(m.text);
             return (
               <div key={m.id} data-mid={m.id} className="msg-row">
-                {m.id === firstUnreadId && (
-                  <div className="chat-unread-divider" role="separator">
-                    {t("chat.unreadDivider")}
+                {m.id === unseenCoordination.firstId ? (
+                  <div className="chat-unread-divider group-coord-divider" role="separator">
+                    {t("group.newCoordination")}
+                  </div>
+                ) : (
+                  m.id === firstUnreadId && (
+                    <div className="chat-unread-divider" role="separator">
+                      {t("chat.unreadDivider")}
+                    </div>
+                  )
+                )}
+                {handoff ? (
+                  <div className="group-coord-row" role="note">
+                    <MessagesSquare size={13} aria-hidden="true" />
+                    <span className="group-coord-text">
+                      {t("group.coordinationMessaged", handoff)}
+                    </span>
+                    {formatSmartTime(m.created_at) && (
+                      <span className="group-time" title={formatFullTime(m.created_at)}>
+                        {formatSmartTime(m.created_at)}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="group-notice-row" role="note">
+                    <GroupMessageBody text={m.text} members={members} markdown />
                   </div>
                 )}
-                <div className="group-notice-row" role="note">
-                  <GroupMessageBody text={m.text} members={members} markdown />
-                </div>
               </div>
             );
           }
@@ -1691,6 +1744,18 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged }
         <div ref={bottomRef} aria-hidden="true" />
         </div>
       </div>
+      {!scrollPinned && unseenCoordination.count > 0 && (
+        <button
+          type="button"
+          className="group-relay-pill"
+          onClick={jumpToCoordination}
+          aria-label={t("group.relayCoordination", { count: unseenCoordination.count })}
+          title={t("group.relayCoordination", { count: unseenCoordination.count })}
+        >
+          <MessagesSquare size={13} aria-hidden="true" />
+          <span>{t("group.relayCoordination", { count: unseenCoordination.count })}</span>
+        </button>
+      )}
       {!scrollPinned && (
         <button
           type="button"

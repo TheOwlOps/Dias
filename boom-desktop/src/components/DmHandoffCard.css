@@ -13,22 +13,13 @@
  * must still be imported AFTER teamchat.css (see REPORT-dm-css.md).
  * ------------------------------------------------------------------ */
 
-/* ---- Card shell ---- */
+/* ---- Row shell (Wave 2: a quiet transcript citizen, not a card) ---- */
 .dm-handoff-card {
-  margin: 6px 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card, 12px);
-  background: var(--surface);
-  color: var(--text);
+  margin: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
   overflow: hidden;
-  transition:
-    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.dm-handoff-card:hover {
-  background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
-  border-color: color-mix(in srgb, var(--text) 18%, var(--border));
 }
 
 /* ---- Toggle header (the whole header is a <button>) ---- */
@@ -37,7 +28,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 9px 12px;
+  padding: 5px 2px;
   background: transparent;
   border: none;
   border-radius: inherit;
@@ -77,9 +68,9 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 10px 12px 12px 34px;
-  border-top: 1px solid var(--border-soft);
-  background: color-mix(in srgb, var(--bg) 26%, var(--surface));
+  padding: 6px 12px 10px 26px;
+  border-top: none;
+  background: transparent;
   color: var(--text);
   font-size: 13px;
   line-height: 1.55;

@@ -570,7 +570,10 @@
     "mentionNoResults": "没有匹配的机器人。",
     "thread": "话题",
     "backToGroup": "返回群组",
-    "botsWorkingLine": "{working} 个机器人工作中 · {done} 个已完成"
+    "botsWorkingLine": "{working} 个机器人工作中 · {done} 个已完成",
+    "coordinationMessaged": "{from} 给 {to} 发了消息",
+    "newCoordination": "新协调",
+    "relayCoordination": "{count} 条新协调"
   },
   "composer": {
     "addAttachmentOrChangeModel": "添加附件或更改模型",

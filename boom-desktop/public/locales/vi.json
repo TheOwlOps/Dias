@@ -570,7 +570,10 @@
     "mentionNoResults": "Không có bot nào khớp.",
     "thread": "Luồng",
     "backToGroup": "Quay lại nhóm",
-    "botsWorkingLine": "{working} bot đang làm · {done} xong"
+    "botsWorkingLine": "{working} bot đang làm · {done} xong",
+    "coordinationMessaged": "{from} đã nhắn cho {to}",
+    "newCoordination": "Điều phối mới",
+    "relayCoordination": "{count} điều phối mới"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Thêm file đính kèm hoặc đổi model",

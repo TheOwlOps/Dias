@@ -570,7 +570,10 @@
     "mentionNoResults": "Aucun bot correspondant.",
     "thread": "Fil",
     "backToGroup": "Retour au groupe",
-    "botsWorkingLine": "{working} bots au travail · {done} terminés"
+    "botsWorkingLine": "{working} bots au travail · {done} terminés",
+    "coordinationMessaged": "{from} a envoyé un message à {to}",
+    "newCoordination": "Nouvelle coordination",
+    "relayCoordination": "{count} nouvelle coordination"
   },
   "composer": {
     "addAttachmentOrChangeModel": "Ajouter une pièce jointe ou changer de modèle",

@@ -13,7 +13,7 @@
  *    token texts does NOT always reproduce the input (see "@ala" case).
  */
 import { describe, expect, it } from "vitest";
-import { getMentionQuery, planStepGlyph, tokenizeMentions } from "./GroupMessageParts";
+import { getMentionQuery, isCoordinationMessage, parseHandoffNotice, planStepGlyph, tokenizeMentions } from "./GroupMessageParts";
 import type { MentionToken } from "./GroupMessageParts";
 import type { BotRef } from "../lib/botGroups";
 
@@ -225,5 +225,33 @@ describe("tokenizeMentions", () => {
         .join("");
       expect(joined).toBe(input);
     }
+  });
+});
+
+describe("parseHandoffNotice / isCoordinationMessage (Wave 2)", () => {
+  it("parses the live handoff route core emits ({from} -> {to})", () => {
+    expect(parseHandoffNotice("🤝 Alpha -> Beta")).toEqual({ from: "Alpha", to: "Beta" });
+    expect(parseHandoffNotice("🤝 Chief Bot -> Ala List")).toEqual({
+      from: "Chief Bot",
+      to: "Ala List",
+    });
+  });
+
+  it("rejects system text that is not a handoff notice", () => {
+    expect(parseHandoffNotice("🤝 no route here")).toBeNull();
+    expect(parseHandoffNotice("/help output")).toBeNull();
+    expect(parseHandoffNotice("Alpha -> Beta")).toBeNull();
+  });
+
+  it("classifies DM records and handoff notices as coordination", () => {
+    expect(isCoordinationMessage({ bot_id: "__dm__", text: "x" })).toBe(true);
+    expect(isCoordinationMessage({ bot_id: "bot-1", dm_id: "dm_1", text: "x" })).toBe(true);
+    expect(isCoordinationMessage({ bot_id: "system", text: "🤝 A -> B" })).toBe(true);
+  });
+
+  it("does not classify ordinary or slash system rows as coordination", () => {
+    expect(isCoordinationMessage({ bot_id: "system", text: "help text" })).toBe(false);
+    expect(isCoordinationMessage({ bot_id: "bot-1", text: "hello" })).toBe(false);
+    expect(isCoordinationMessage({ bot_id: "", text: "hi" })).toBe(false);
   });
 });
