@@ -197,6 +197,33 @@
   color: var(--status-working);
 }
 
+/* Needs-attention presence (Wave 0 item 5): a bot parked on a pending
+   approval or a needs_human ticket outranks both idle and working.
+   The treatment reuses the existing --warning token — the presence
+   dot turns warning and the second line reads "Waiting for you" in
+   warning, semibold so it scans differently from a plain preview. */
+.teammate-presence.attention {
+  background: var(--warning);
+}
+
+.teammate-preview-attention {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+/* Collapsed rail: avatar-only rows get the same warning signal as a
+   dot pinned to the rail item's corner. */
+.teammate-rail-attention {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--surface);
+  background: var(--warning);
+}
+
 /* Collapsed (68px) rail: avatar-only teammates stack. */
 .teammate-rail {
   flex: 1;

@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useState, useRef, useEffect } from "react";
 import { PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Store, Bot as BotIcon, Users, X, Pencil, Crown } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
-import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder } from "../lib/api";
+import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getApprovals, getNeedsHumanTickets } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
 import { BotTemplatePicker } from "./BotTemplatePicker";
 import { type BotGroup, type BotRef, type GroupPreview } from "../lib/botGroups";
@@ -39,6 +39,29 @@ const EMPTY_MEMBERS: BotRef[] = [];
 type SidebarEntry =
   | { key: string; kind: "group"; group: BotGroup }
   | { key: string; kind: "bot"; bot: Bot };
+
+/**
+ * Wave 0 trust sweep (item 5): the roster's NEEDS-ATTENTION set —
+ * bots with a pending approval (GET /api/approvals, the same snapshot
+ * the ApprovalCard polls) or a needs_human ticket (GET /api/tickets,
+ * the same surface ApprovalCard renders). No new core endpoint: the
+ * sidebar polls the two existing ones and reduces them to bot ids.
+ * Exported for tests.
+ */
+export function buildAttentionBotIds(
+  pending: ReadonlyArray<{ bot_id: string | null }>,
+  tickets: ReadonlyArray<{ bot_id: string }>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const p of pending) if (p.bot_id) out.add(p.bot_id);
+  for (const tk of tickets) if (tk.bot_id) out.add(tk.bot_id);
+  return out;
+}
+
+const EMPTY_ATTENTION: ReadonlySet<string> = new Set();
+/** Roster attention poll cadence — slower than the ApprovalCard's own
+ *  2s card poll; a roster badge does not need card-level freshness. */
+const ATTENTION_POLL_MS = 4000;
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -192,6 +215,7 @@ const TeammateRow = memo(function TeammateRow({
   onBotsChanged,
   working: workingProp = false,
   celebrating = false,
+  attention = false,
 }: {
   bot: Bot;
   active: boolean;
@@ -201,6 +225,10 @@ const TeammateRow = memo(function TeammateRow({
   working?: boolean;
   /** True for one short beat right after the bot is created. */
   celebrating?: boolean;
+  /** True when the bot is parked waiting on the user (pending
+   *  approval or needs_human ticket) — the roster's top-priority
+   *  second-line state, ahead of working and the preview. */
+  attention?: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -322,13 +350,19 @@ const TeammateRow = memo(function TeammateRow({
           status={celebrating ? "happy" : working ? "working" : online ? "online" : "offline"}
         />
         <span
-          className={`teammate-presence${online ? " online" : ""}${working ? " working" : ""}`}
+          className={`teammate-presence${online ? " online" : ""}${working && !attention ? " working" : ""}${attention ? " attention" : ""}`}
           aria-hidden="true"
         />
       </span>
       <span className="teammate-meta">
         <span className="teammate-name">{bot.name}</span>
-        {working ? (
+        {/* Second-line priority (Wave 0 item 5): (1) needs attention
+            — the bot is parked on the user; (2) working; (3) the
+            default description preview. A waiting bot must never
+            read as merely idle or working. */}
+        {attention ? (
+          <span className="teammate-preview teammate-preview-attention">{t("sidebar.waitingForYou")}</span>
+        ) : working ? (
           <span className="teammate-preview teammate-preview-working">{t("sidebar.working")}</span>
         ) : (
           <span className="teammate-preview">{preview}</span>
@@ -401,6 +435,7 @@ const GroupRow = memo(function GroupRow({
   preview,
   active,
   unread = false,
+  attention = false,
   onSelect,
 }: {
   group: BotGroup;
@@ -409,6 +444,8 @@ const GroupRow = memo(function GroupRow({
   preview?: GroupPreview;
   active: boolean;
   unread?: boolean;
+  /** True when any member bot is parked waiting on the user. */
+  attention?: boolean;
   onSelect(id: string): void;
 }) {
   const { t } = useLanguage();
@@ -447,7 +484,11 @@ const GroupRow = memo(function GroupRow({
           )}
           {time && <span className="teammate-time">{time}</span>}
         </span>
-        <span className="teammate-preview">{previewText}</span>
+        {attention ? (
+          <span className="teammate-preview teammate-preview-attention">{t("sidebar.waitingForYou")}</span>
+        ) : (
+          <span className="teammate-preview">{previewText}</span>
+        )}
       </span>
       {unread && <span className="teammate-unread-dot" aria-hidden="true" />}
     </button>
@@ -494,6 +535,41 @@ export default function Sidebar({
     [],
   );
   const [showTemplates, setShowTemplates] = useState(false);
+
+  // Needs-attention poll (Wave 0 item 5): reuse the exact signals the
+  // ApprovalCard surface already polls — GET /api/approvals pendings
+  // and GET /api/tickets?state=needs_human — reduced to a bot-id set.
+  // Fetched independently so one failing endpoint never hides the
+  // other; state only updates when the set actually changes.
+  const [attentionBotIds, setAttentionBotIds] = useState<ReadonlySet<string>>(EMPTY_ATTENTION);
+  const attentionSigRef = useRef("");
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      let pending: { bot_id: string | null }[] = [];
+      let tickets: { bot_id: string }[] = [];
+      try {
+        pending = (await getApprovals()).pending;
+      } catch { /* server not up yet — next poll retries */ }
+      try {
+        tickets = await getNeedsHumanTickets();
+      } catch { /* same */ }
+      if (cancelled) return;
+      const next = buildAttentionBotIds(pending, tickets);
+      const sig = [...next].sort().join(",");
+      if (sig !== attentionSigRef.current) {
+        attentionSigRef.current = sig;
+        setAttentionBotIds(next);
+      }
+    };
+    void poll();
+    const iv = window.setInterval(() => void poll(), ATTENTION_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(iv);
+    };
+  }, []);
 
   // Unread tracking for groups (Grok Bot's blue unread dot): a group is
   // unread when its latest preview is newer than the last time it was
@@ -815,6 +891,9 @@ export default function Sidebar({
                 size={36}
                 status={celebratingId === b.id ? "happy" : workingBotIds?.has(b.id) ? "working" : b.is_active ? "online" : "offline"}
               />
+              {attentionBotIds.has(b.id) && (
+                <span className="teammate-rail-attention" aria-hidden="true" />
+              )}
             </button>
           ))}
         </div>
@@ -936,6 +1015,7 @@ export default function Sidebar({
                   preview={groupPreviews[e.group.id]}
                   active={e.group.id === activeGroupId}
                   unread={isGroupUnread(e.group.id)}
+                  attention={e.group.bot_ids.some((id) => attentionBotIds.has(id))}
                   onSelect={onSelectGroup}
                 />
               ) : (
@@ -946,6 +1026,7 @@ export default function Sidebar({
                   onBotsChanged={onBotsChanged}
                   working={workingBotIds?.has(e.bot.id) ?? false}
                   celebrating={celebratingId === e.bot.id}
+                  attention={attentionBotIds.has(e.bot.id)}
                 />
               )}
             </div>
