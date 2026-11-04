@@ -194,6 +194,18 @@ pub async fn delete_bot(
     if !state.storage.delete_bot(&bot_id) {
         return Err(ApiError::not_found(format!("bot not found: '{bot_id}'")));
     }
+    // Release any decisions this bot was parked on: resolve them to
+    // Deny so the parked turns end NOW instead of hanging until the
+    // broker timeout (their DM — the only surface that could decide
+    // them under their own bot id — is gone). The desktop also
+    // renders such orphans in any open DM, so this is belt-and-braces
+    // for the common case, not the only path.
+    let denied = crate::server::approvals::deny_bot_pendings(&bot_id);
+    if denied > 0 {
+        eprintln!(
+            "[boom-core] deleted bot '{bot_id}': denied {denied} parked approval pending(s)"
+        );
+    }
     // The bot's computer dies with it: purge its browser profile so
     // saved logins neither linger on disk nor can be resurrected by a
     // later call naming this id. Best-effort — a purge failure must

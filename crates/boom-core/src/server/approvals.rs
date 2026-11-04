@@ -1464,6 +1464,15 @@ pub fn deny_turn_pendings(bot_id: &str, session_id: &str) -> usize {
     global_broker().deny_turn_pendings(bot_id, session_id)
 }
 
+/// Resolve every parked pending of a bot that is being deleted to
+/// Deny (see `Broker::deny_bot_pendings`). Belt-and-braces alongside
+/// the desktop's orphan rendering: a pending that somehow outlives
+/// this (e.g. parked between the roster read and the delete) still
+/// renders in any open DM under its now-unknown bot id.
+pub fn deny_bot_pendings(bot_id: &str) -> usize {
+    global_broker().deny_bot_pendings(bot_id)
+}
+
 /// Session ids with a live parked pending on the production broker
 /// (the ticket pump's blocked-reconciliation input).
 pub fn pending_session_ids() -> Vec<String> {
@@ -2451,6 +2460,15 @@ impl Broker {
     /// turn to Deny. Returns how many were resolved.
     pub fn deny_turn_pendings(&self, bot_id: &str, session_id: &str) -> usize {
         self.deny_pendings_matching(|p| p.bot_id == bot_id && p.session_id == session_id)
+    }
+
+    /// Resolve every parked pending of one bot to Deny, across all
+    /// of its sessions. Used when the bot is deleted: its parked
+    /// turns can never be decided from that bot's (now gone) DM, so
+    /// they are released immediately instead of lingering until the
+    /// broker timeout. Returns how many were resolved.
+    pub fn deny_bot_pendings(&self, bot_id: &str) -> usize {
+        self.deny_pendings_matching(|p| p.bot_id == bot_id)
     }
 
     /// Resolve every parked pending to Deny (broker teardown).

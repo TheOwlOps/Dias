@@ -955,6 +955,50 @@ async fn broker_turn_end_denies_open_pending() {
 }
 
 #[tokio::test]
+async fn broker_bot_delete_denies_only_that_bots_pendings() {
+    // Bot deletion (routes/bots.rs delete_bot) resolves the deleted
+    // bot's parked pendings to Deny across ALL its sessions, and
+    // leaves other bots' pendings parked.
+    let dir = tempfile::tempdir().unwrap();
+    let broker = std::sync::Arc::new(broker_in(dir.path()));
+    let mut handles = Vec::new();
+    for (bot, sess) in [("bot_del", "sess_1"), ("bot_del", "sess_2"), ("bot_keep", "sess_3")] {
+        let b2 = broker.clone();
+        handles.push(tokio::spawn(async move {
+            let args = json!({"cmd": "echo parked"});
+            let classified = b2.classify_call("shell_run", &args).unwrap();
+            b2.evaluate(&ident(bot, sess, "t"), "shell_run", &args, &classified, None)
+                .await
+        }));
+    }
+    // Wait until all three are parked.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let snap = broker.snapshot();
+        if snap["pending"].as_array().map(|a| a.len()) == Some(3) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "pendings never parked");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(broker.deny_bot_pendings("bot_del"), 2);
+    // The other bot's pending is untouched and still decidable.
+    let snap = broker.snapshot();
+    let left = snap["pending"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["bot_id"], "bot_keep");
+    assert!(matches!(
+        broker.decide(left[0]["id"].as_str().unwrap(), "deny"),
+        DecideOutcome::Denied
+    ));
+    let mut errs = Vec::new();
+    for h in handles {
+        errs.push(h.await.unwrap().unwrap_err());
+    }
+    assert!(errs.iter().all(|e| e.contains("turn ended")), "{errs:?}");
+}
+
+#[tokio::test]
 async fn broker_dropped_parked_turn_denies_and_audits() {
     // The Stop/teardown path: when the parked turn's future is
     // DROPPED (task aborted), the ParkGuard must resolve the
