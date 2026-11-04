@@ -233,6 +233,7 @@ fn cors_layer() -> CorsLayer {
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
@@ -1809,6 +1810,37 @@ mod tests {
         assert!(
             allow_headers.contains("x-boom-token"),
             "preflight must allow x-boom-token, got: {allow_headers}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_allows_patch_for_cron_route() {
+        // Wave 3 added the API's first PATCH route (cron job update) and the
+        // desktop's first PATCH fetch (pause/resume + drill-in save). A PATCH
+        // with Authorization + JSON content-type is not a CORS simple
+        // request, so without PATCH in allow_methods the webview preflight
+        // blocks the call before it ever reaches the router.
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/bots/b1/crons/j1")
+            .header("origin", "https://tauri.localhost")
+            .header("access-control-request-method", "PATCH")
+            .header("access-control-request-headers", "content-type,authorization")
+            .body(Body::empty())
+            .unwrap();
+        let res = test_router().oneshot(req).await.unwrap();
+        assert_eq!(
+            res.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()),
+            Some("https://tauri.localhost"),
+        );
+        let allow_methods = res
+            .headers()
+            .get("access-control-allow-methods")
+            .map(|v| v.to_str().unwrap().to_ascii_uppercase())
+            .unwrap_or_default();
+        assert!(
+            allow_methods.contains("PATCH"),
+            "preflight must allow PATCH, got: {allow_methods}"
         );
     }
 
