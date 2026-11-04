@@ -49,12 +49,6 @@
  * Chat bubbles: cap line length, never overflow, code scrolls.
  * ------------------------------------------------------------------ */
 
-/* Readability cap: long messages stay comfortable on wide windows,
- * short/narrow windows are unaffected. */
-.tc-msg-main {
-  max-width: min(100%, 80ch);
-}
-
 /* Message text always wraps — belts-and-braces for user-typed
  * long tokens. */
 .tc-user-text,
@@ -263,12 +257,6 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
     padding: 8px 14px;
     font-size: 14px;
   }
-
-  /* Message rows breathe a bit less on narrow windows. */
-  .tc-msg {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
 }
 
 /* ==================================================================
@@ -317,12 +305,6 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
  * <560px — mini: chrome gets minimal.
  * ================================================================== */
 @media (max-width: 560px) {
-  .tc-msg {
-    gap: 8px;
-    padding-left: 10px;
-    padding-right: 10px;
-  }
-
   .tc-header {
     padding: 6px 10px;
   }

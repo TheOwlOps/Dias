@@ -139,7 +139,6 @@ button.teammate-rail-item:active {
 /* ---------- 10. Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .tc-msg,
   .mi-press,
   .mi-press-btn,
   .mi-market-card,

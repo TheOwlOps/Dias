@@ -668,11 +668,6 @@
   position: relative;
 }
 
-.tc-msg-avatar.gc-avatar-working,
-.tc-msg-avatar.gc-avatar-speaking {
-  align-self: flex-start;
-}
-
 /* -- Responsive ---------------------------------------------------------- */
 
 @media (max-width: 640px) {
