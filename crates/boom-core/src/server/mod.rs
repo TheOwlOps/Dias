@@ -45,6 +45,7 @@ pub mod file_providers;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
+pub mod routine_drafts;
 pub mod routine_triggers;
 pub mod tickets;
 pub mod routes;
@@ -489,6 +490,24 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/bots/{id}/crons/{job_id}/accept-mode",
             axum::routing::put(bots::set_cron_accept_mode),
+        )
+        // Wave 3 Routines completeness: owner edit / delete /
+        // test-run + staged routine drafts.
+        .route(
+            "/api/bots/{id}/crons/{job_id}",
+            axum::routing::patch(bots::patch_bot_cron).delete(bots::delete_bot_cron),
+        )
+        .route(
+            "/api/bots/{id}/crons/{job_id}/test",
+            post(bots::test_bot_cron),
+        )
+        .route(
+            "/api/bots/{id}/routine-drafts",
+            get(routine_drafts::list_bot_routine_drafts),
+        )
+        .route(
+            "/api/bots/{id}/routine-drafts/{draft_id}",
+            axum::routing::delete(routine_drafts::delete_bot_routine_draft),
         )
         .route(
             "/api/admission/decisions",
@@ -1602,6 +1621,11 @@ mod tests {
             ("POST", "/api/chat", r#"{"message":"hi"}"#),
             ("PUT", "/api/bots/b1", r#"{"name":"renamed"}"#),
             ("POST", "/api/bots/b1/crons", r#"{"prompt":"p"}"#),
+            ("PATCH", "/api/bots/b1/crons/cron_x", r#"{"paused":true}"#),
+            ("DELETE", "/api/bots/b1/crons/cron_x", ""),
+            ("POST", "/api/bots/b1/crons/cron_x/test", ""),
+            ("GET", "/api/bots/b1/routine-drafts", ""),
+            ("DELETE", "/api/bots/b1/routine-drafts/draft_x", ""),
             ("PUT", "/api/mcp/servers", r#"{"servers":{}}"#),
             ("POST", "/api/mcp/install", r#"{"name":"x"}"#),
             ("POST", "/api/marketplace/install", r#"{"id":"x"}"#),

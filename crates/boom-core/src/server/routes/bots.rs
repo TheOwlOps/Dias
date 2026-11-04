@@ -1370,6 +1370,164 @@ pub async fn set_cron_accept_mode(
     })))
 }
 
+/// `PATCH /api/bots/{id}/crons/{job_id}` — owner edits to a routine
+/// (Wave 3). The body may contain any of `paused` (bool), `name`
+/// (string|null — null clears), `prompt` (string, non-empty) and
+/// `deliver_to` (string|null — null clears). Schedule / trigger /
+/// accept_mode are NOT accepted here (accept mode keeps its
+/// dedicated route). Applies atomically under the crons file lock
+/// and returns the updated `job_view`. Unknown job — or a job that
+/// belongs to another bot — is a 404; an invalid body is a 400.
+pub async fn patch_bot_cron(
+    Path((bot_id, job_id)): Path<(String, String)>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    // Bot-scoped lookup first: a job id that exists under ANOTHER
+    // bot is a 404 here, exactly like an unknown id.
+    let scoped = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+        .into_iter()
+        .any(|j| j.id == job_id);
+    if !scoped {
+        return Err(ApiError::not_found(format!(
+            "unknown cron job: {job_id}"
+        )));
+    }
+    let mut patch = crate::tools::cron::CronJobPatch::default();
+    if let Some(v) = body.get("paused") {
+        patch.paused = Some(
+            v.as_bool()
+                .ok_or_else(|| ApiError::bad_request("paused must be a boolean"))?,
+        );
+    }
+    if let Some(v) = body.get("name") {
+        patch.name = Some(match v {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => return Err(ApiError::bad_request("name must be a string or null")),
+        });
+    }
+    if let Some(v) = body.get("prompt") {
+        let s = v
+            .as_str()
+            .ok_or_else(|| ApiError::bad_request("prompt must be a string"))?;
+        if s.trim().is_empty() {
+            return Err(ApiError::bad_request("prompt must not be empty"));
+        }
+        patch.prompt = Some(s.to_string());
+    }
+    if let Some(v) = body.get("deliver_to") {
+        patch.deliver_to = Some(match v {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => {
+                return Err(ApiError::bad_request(
+                    "deliver_to must be a string or null",
+                ))
+            }
+        });
+    }
+    let updated = crate::tools::cron::update_job_at(&home, &job_id, &patch)
+        .map_err(|e| match e {
+            crate::tools::ToolError::NotFound(m) => ApiError::not_found(m),
+            other => ApiError::bad_request(other.to_string()),
+        })?
+        .ok_or_else(|| ApiError::not_found(format!("unknown cron job: {job_id}")))?;
+    Ok(Json(json!({
+        "bot_id": bot_id,
+        "cron": crate::tools::cron::job_view(&updated),
+    })))
+}
+
+/// `DELETE /api/bots/{id}/crons/{job_id}` — durable removal of a
+/// routine (Wave 3). The job's webhook token dies with it: later
+/// webhook POSTs hit the lookup failure and get the uniform 404.
+/// The job's in-memory rate-guard state is dropped too.
+pub async fn delete_bot_cron(
+    Path((bot_id, job_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    let scoped = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+        .into_iter()
+        .any(|j| j.id == job_id);
+    if !scoped {
+        return Err(ApiError::not_found(format!(
+            "unknown cron job: {job_id}"
+        )));
+    }
+    let removed = crate::tools::cron::remove_job_at(&home, &job_id)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if !removed {
+        return Err(ApiError::not_found(format!(
+            "unknown cron job: {job_id}"
+        )));
+    }
+    crate::server::routine_triggers::forget_rate_state(&job_id);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `POST /api/bots/{id}/crons/{job_id}/test` — owner test-run
+/// (Wave 3): fire the routine once, right now, through the SAME
+/// ticketed path as a real fire (`fire_event` → `fire_with` →
+/// `execute_ticket`), so the outcome records exactly like a real
+/// run — history + consecutive-failure bookkeeping — with
+/// `trigger_source = "test"`. One code path on purpose.
+///
+/// * An auto-disabled job (`enabled == false`) refuses with 409
+///   and its recorded `disabled_reason`.
+/// * A PAUSED job may be tested — testing while paused is the
+///   point of the button; pause only gates automatic fires.
+/// * The test-run claims NO schedule slot: the fire path never
+///   writes `last_run_at` / `next_run_at` (only the scheduler's
+///   `take_due_jobs_at` claim does), so the routine's schedule is
+///   undisturbed.
+/// * Every click is its own ticket: the id keys on a per-click
+///   unique key, never deduped against a real fire.
+pub async fn test_bot_cron(
+    State(state): State<AppState>,
+    Path((bot_id, job_id)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let home = crate::server::state::boom_home_dir();
+    let job = crate::tools::cron::list_jobs_at(&home, Some(&bot_id))
+        .into_iter()
+        .find(|j| j.id == job_id)
+        .ok_or_else(|| ApiError::not_found(format!("unknown cron job: {job_id}")))?;
+    if !job.enabled {
+        let reason = job
+            .disabled_reason
+            .clone()
+            .unwrap_or_else(|| "routine is disabled".to_string());
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": reason, "disabled_reason": job.disabled_reason })),
+        ));
+    }
+    let unique_key = format!(
+        "{}-{}",
+        crate::server::state::now_epoch(),
+        crate::server::auth::generate_token()
+            .map(|t| t[..8].to_string())
+            .unwrap_or_else(|_| uuid::Uuid::new_v4().simple().to_string()[..8].to_string())
+    );
+    let ticket = crate::server::tickets::NewTicket::routine_test(
+        &job.bot_id,
+        &job.id,
+        job.prompt.clone(),
+        &unique_key,
+    );
+    let ticket_id = ticket.id.clone();
+    // Event routines fire their stored prompt verbatim; the
+    // test-run does the same (no trigger context appended).
+    let prompt = job.prompt.clone();
+    tokio::spawn(async move {
+        crate::server::cron::fire_event(&state, &job, prompt, "test".to_string(), ticket).await;
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "ok": true, "ticket_id": ticket_id })),
+    ))
+}
+
 /// `PUT /api/bots/{id}/machine-grants` `{paths: [...]}` — replace the
 /// bot's granted-folder list. Every path must be an absolute path to
 /// an existing directory.
