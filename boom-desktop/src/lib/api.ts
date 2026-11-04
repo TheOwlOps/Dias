@@ -1886,6 +1886,15 @@ export interface BrowserBotStatus {
   control_held?: boolean;
   /** Pending help request (e.g. a login wall or 2FA the bot cannot pass alone). */
   help?: { reason: string; since_ms: number } | null;
+  /** Wave 6: how the last help request ended when the user handed
+   *  control back with an explicit outcome. Absent/null when no
+   *  marked hand-back has happened (unmarked releases record
+   *  nothing, exactly as before). */
+  last_help_resolution?: {
+    outcome: "done" | "skipped";
+    reason: string;
+    at_ms: number;
+  } | null;
 }
 
 /** One cold bot's detail row from the sidecar's `cold_details`. */
@@ -1906,6 +1915,22 @@ export interface BrowserPoolStatus {
   downloads?: unknown;
   help_requests?: unknown;
   control_held_bots?: unknown;
+  last_help_resolutions?: unknown;
+}
+
+/** Parse one `last_help_resolution` record (Wave 6), defensively:
+ *  an outcome that is not exactly "done"/"skipped" is not a
+ *  resolution — it parses to null rather than being trusted. */
+export function parseHelpResolution(
+  raw: unknown,
+): { outcome: "done" | "skipped"; reason: string; at_ms: number } | null {
+  if (!isRecord(raw)) return null;
+  if (raw.outcome !== "done" && raw.outcome !== "skipped") return null;
+  return {
+    outcome: raw.outcome,
+    reason: typeof raw.reason === "string" ? raw.reason : "",
+    at_ms: typeof raw.at_ms === "number" ? raw.at_ms : 0,
+  };
 }
 
 export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
@@ -1930,6 +1955,11 @@ export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
         ...(typeof raw.used_at_ms === 'number' ? { used_at_ms: raw.used_at_ms } : {}),
         ...(typeof raw.control_held === 'boolean' ? { control_held: raw.control_held } : {}),
         help,
+        // Only present when a marked hand-back actually happened —
+        // entries without one keep their pre-Wave-6 shape exactly.
+        ...(parseHelpResolution(raw.last_help_resolution)
+          ? { last_help_resolution: parseHelpResolution(raw.last_help_resolution) }
+          : {}),
       });
     }
   }
@@ -1975,8 +2005,25 @@ export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
       if (typeof raw === 'string') heldBots.add(raw);
     }
   }
+  // Wave 6: hand-back resolutions are also pool-wide state (they
+  // survive cooling in the sidecar), so merge them into the
+  // synthesized cold entries the same way.
+  const resolutionByBot = new Map<
+    string,
+    { outcome: "done" | "skipped"; reason: string; at_ms: number }
+  >();
+  if (Array.isArray(v.last_help_resolutions)) {
+    for (const raw of v.last_help_resolutions) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      const parsed = parseHelpResolution(raw);
+      if (parsed) resolutionByBot.set(raw.bot_id, parsed);
+    }
+  }
   const coldHelpControl = (botId: string) => ({
     help: helpByBot.get(botId) ?? null,
+    ...(resolutionByBot.has(botId)
+      ? { last_help_resolution: resolutionByBot.get(botId) }
+      : {}),
     ...(heldBots.has(botId) ? { control_held: true } : {}),
   });
   const liveIds = new Set(bots.map((b) => b.bot_id));
@@ -2017,6 +2064,9 @@ export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
     ...(v.downloads !== undefined ? { downloads: v.downloads } : {}),
     ...(v.help_requests !== undefined ? { help_requests: v.help_requests } : {}),
     ...(v.control_held_bots !== undefined ? { control_held_bots: v.control_held_bots } : {}),
+    ...(v.last_help_resolutions !== undefined
+      ? { last_help_resolutions: v.last_help_resolutions }
+      : {}),
   };
 }
 
@@ -2052,7 +2102,13 @@ export type BrowserViewInput =
     }
   | { bot_id: string; type: 'input'; kind: 'key'; key: string; text?: string }
   | { bot_id: string; type: 'take' }
-  | { bot_id: string; type: 'release' };
+  | {
+      bot_id: string;
+      type: 'release';
+      /** Wave 6 hand-back outcome: present only from the hand-back
+       *  window's two buttons; a plain release omits it entirely. */
+      help_outcome?: 'done' | 'skipped';
+    };
 
 /** POST /api/browser/view/input — one viewer input or control message. */
 export function postBrowserViewInput(input: BrowserViewInput): Promise<void> {

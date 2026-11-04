@@ -228,6 +228,46 @@ describe("parseBrowserStatus — cold merge + retained live fields", () => {
     expect(bare?.control_held).toBe(true);
   });
 
+  it("Wave 6: parses last_help_resolution on live entries and merges it into cold ones", () => {
+    const s = parseBrowserStatus({
+      bots: [
+        {
+          bot_id: "b-live",
+          tier: "hot",
+          has_page: true,
+          help: null,
+          last_help_resolution: { outcome: "skipped", reason: "sign in task", at_ms: 99 },
+        },
+        {
+          bot_id: "b-bad",
+          tier: "hot",
+          has_page: true,
+          help: null,
+          last_help_resolution: { outcome: "maybe", reason: "bogus", at_ms: 1 },
+        },
+      ],
+      cold_bots: ["b-cold"],
+      last_help_resolutions: [
+        { bot_id: "b-cold", outcome: "done", reason: "cold task", at_ms: 5 },
+      ],
+    });
+    const live = s.bots.find((b) => b.bot_id === "b-live");
+    expect(live?.last_help_resolution).toEqual({
+      outcome: "skipped",
+      reason: "sign in task",
+      at_ms: 99,
+    });
+    // An outcome that is not done/skipped is not trusted.
+    const bad = s.bots.find((b) => b.bot_id === "b-bad");
+    expect(bad?.last_help_resolution).toBeUndefined();
+    const cold = s.bots.find((b) => b.bot_id === "b-cold");
+    expect(cold?.last_help_resolution).toEqual({
+      outcome: "done",
+      reason: "cold task",
+      at_ms: 5,
+    });
+  });
+
   it("live entries keep their own help/control (top-level does not override)", () => {
     const s = parseBrowserStatus({
       bots: [

@@ -14,11 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
   postBrowserViewInput: vi.fn(async (_input: unknown) => ({})),
-}));
-vi.mock("../lib/api", () => ({
-  browserViewUrl: (botId: string) => `http://test/browser/view?bot_id=${botId}`,
-  getApiToken: async () => "test-token",
-  getBrowserStatus: async () => ({
+  status: {
     bots: [
       {
         bot_id: "bot-1",
@@ -28,7 +24,12 @@ vi.mock("../lib/api", () => ({
         control_held: false,
       },
     ],
-  }),
+  } as { bots: Array<Record<string, unknown>> },
+}));
+vi.mock("../lib/api", () => ({
+  browserViewUrl: (botId: string) => `http://test/browser/view?bot_id=${botId}`,
+  getApiToken: async () => "test-token",
+  getBrowserStatus: async () => apiMocks.status,
   postBrowserViewInput: apiMocks.postBrowserViewInput,
 }));
 
@@ -95,6 +96,17 @@ let root: Root;
 
 beforeEach(() => {
   apiMocks.postBrowserViewInput.mockClear();
+  apiMocks.status = {
+    bots: [
+      {
+        bot_id: "bot-1",
+        tier: "hot",
+        has_page: true,
+        last_url: "https://example.com",
+        control_held: false,
+      },
+    ],
+  };
   FakeEventSource.latest = null;
   FakeEventSource.instances = [];
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -319,6 +331,195 @@ describe("BrowserViewPanel stream failure (view_start error)", () => {
     expect(container.querySelector("img")!.style.opacity).toBe("");
   });
 
+});
+
+describe("BrowserViewPanel hand-back window (Wave 6 Item 3)", () => {
+  const HELP_REASON = "Sign in to Example, then hand back";
+
+  function setHelpStatus() {
+    apiMocks.status = {
+      bots: [
+        {
+          bot_id: "bot-1",
+          tier: "hot",
+          has_page: true,
+          last_url: "https://example.com/login",
+          control_held: false,
+          help: { reason: HELP_REASON, since_ms: 123 },
+        },
+      ],
+    };
+  }
+
+  async function mountAndTake() {
+    await mountWithFrame();
+    await act(async () => {
+      buttonByText("browserView.takeControl").click();
+    });
+    expect(apiMocks.postBrowserViewInput).toHaveBeenCalledWith({
+      bot_id: "bot-1",
+      type: "take",
+    });
+    apiMocks.postBrowserViewInput.mockClear();
+  }
+
+  it("help pending but NOT held: no hand-back window — the banner offers Take control", async () => {
+    setHelpStatus();
+    await mountWithFrame();
+    expect(container.querySelector("[data-handback-window]")).toBeNull();
+    expect(container.textContent).toContain(HELP_REASON);
+    expect(buttonByText("browserView.takeControl")).toBeDefined();
+  });
+
+  it("help && held && takeover: the footer is the hand-back window — task title + EXACTLY two buttons", async () => {
+    setHelpStatus();
+    await mountAndTake();
+    const win = container.querySelector("[data-handback-window]");
+    expect(win, "hand-back window").not.toBeNull();
+    // Title = the bot's help reason, verbatim.
+    expect(win!.textContent).toContain(HELP_REASON);
+    // Exactly two buttons inside the window, with the settled labels.
+    const buttons = [...win!.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      "browserView.handBackSkip",
+      "browserView.handBackDone",
+    ]);
+    // The standard held footer is gone while the window is up.
+    expect(container.textContent).not.toContain("browserView.release");
+    expect(container.textContent).not.toContain("browserView.heldByYou");
+  });
+
+  it("«Skip this step» releases with help_outcome=skipped, then the standard footer returns", async () => {
+    setHelpStatus();
+    await mountAndTake();
+    await act(async () => {
+      buttonByText("browserView.handBackSkip").click();
+    });
+    expect(apiMocks.postBrowserViewInput).toHaveBeenCalledWith({
+      bot_id: "bot-1",
+      type: "release",
+      help_outcome: "skipped",
+    });
+    // Not held anymore: the window closes and the not-held footer
+    // (Take control) is back.
+    expect(container.querySelector("[data-handback-window]")).toBeNull();
+    expect(buttonByText("browserView.takeControl")).toBeDefined();
+  });
+
+  it("«I'm done, continue» releases with help_outcome=done — a different signal from Skip", async () => {
+    setHelpStatus();
+    await mountAndTake();
+    await act(async () => {
+      buttonByText("browserView.handBackDone").click();
+    });
+    expect(apiMocks.postBrowserViewInput).toHaveBeenCalledWith({
+      bot_id: "bot-1",
+      type: "release",
+      help_outcome: "done",
+    });
+    expect(apiMocks.postBrowserViewInput).not.toHaveBeenCalledWith(
+      expect.objectContaining({ help_outcome: "skipped" }),
+    );
+  });
+
+  it("no help pending: taking control shows the standard You're-driving + Release footer, and plain Release sends NO outcome", async () => {
+    await mountAndTake();
+    expect(container.querySelector("[data-handback-window]")).toBeNull();
+    expect(container.textContent).toContain("browserView.heldByYou");
+    await act(async () => {
+      buttonByText("browserView.release").click();
+    });
+    expect(apiMocks.postBrowserViewInput).toHaveBeenCalledWith({
+      bot_id: "bot-1",
+      type: "release",
+    });
+    expect(apiMocks.postBrowserViewInput).not.toHaveBeenCalledWith(
+      expect.objectContaining({ help_outcome: expect.anything() }),
+    );
+  });
+});
+
+describe("BrowserViewPanel header URL (Wave 6 Items 2 + 4)", () => {
+  it("shows the readable URL (host + decoded path, no query) and the Ready word for a hot bot", async () => {
+    apiMocks.status = {
+      bots: [
+        {
+          bot_id: "bot-1",
+          tier: "hot",
+          has_page: true,
+          last_url:
+            "https://shop.example.com/some%20deep/item%2F42?session=SECRETQUERY#frag",
+          control_held: false,
+        },
+      ],
+    };
+    await mountWithFrame();
+    expect(container.textContent).toContain("shop.example.com/some deep/item/42");
+    expect(container.textContent).not.toContain("SECRETQUERY");
+    expect(container.textContent).not.toContain("%20");
+    // The full raw URL survives only in the title tooltip.
+    const titled = [...container.querySelectorAll("[title]")].find((el) =>
+      (el.getAttribute("title") ?? "").includes("SECRETQUERY"),
+    );
+    expect(titled).toBeDefined();
+  });
+
+  it("the copy button copies the FULL raw URL and flips to the copied confirmation", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const raw = "https://example.com/a%20b?token=full-raw-url";
+    apiMocks.status = {
+      bots: [
+        {
+          bot_id: "bot-1",
+          tier: "hot",
+          has_page: true,
+          last_url: raw,
+          control_held: false,
+        },
+      ],
+    };
+    await mountWithFrame();
+    await act(async () => {
+      buttonByLabel("chat.copy").click();
+    });
+    expect(writeText).toHaveBeenCalledWith(raw);
+    expect(buttonByLabel("chat.copied")).toBeDefined();
+  });
+
+  it("a cold bot's panel never reads Ready: the tier word is the cold one, and pre-frame it is Waking up…", async () => {
+    apiMocks.status = {
+      bots: [
+        {
+          bot_id: "bot-1",
+          tier: "cold",
+          has_page: false,
+          last_url: "https://example.com/old",
+          control_held: false,
+        },
+      ],
+    };
+    await mountPanel();
+    // First observed tier is cold and no frame yet: the panel is
+    // in the view_start wake window — "Waking up…", never "Ready".
+    expect(container.textContent).toContain("browserView.waking");
+    expect(container.textContent).not.toContain("browserView.tierHot");
+    // Once a frame lands, the waking word is gone and the live
+    // tier word takes over (the status mock still says cold, so
+    // the word shown is the cold one — still never Ready).
+    await act(async () => {
+      FakeEventSource.latest!.emitFrame();
+    });
+    expect(container.textContent).not.toContain("browserView.waking");
+    expect(container.textContent).toContain("browserView.tierCold");
+    expect(container.textContent).not.toContain("browserView.tierHot");
+  });
+});
+
+describe("BrowserViewPanel stream failure (view_start error)", () => {
   it("marks an existing frame stale (not live) when the stream dies", async () => {
     await mountWithFrame();
     const es = FakeEventSource.latest!;

@@ -23,6 +23,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
+  Copy,
   Hand,
   Loader2,
   Maximize2,
@@ -49,6 +51,11 @@ import {
   ZOOM_MAX_PERCENT,
   ZOOM_MIN_PERCENT,
 } from "../lib/browserZoom";
+import {
+  formatReadableUrl,
+  isWakingUp,
+  tierLocaleKey,
+} from "../lib/browserDisplay";
 import { useLanguage } from "../lib/language";
 import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
 
@@ -106,6 +113,11 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
    *  visible but is STALE (dimmed + banner), never presented as live. */
   const [streamStale, setStreamStale] = useState(false);
   const [botStatus, setBotStatus] = useState<BrowserBotStatus | null>(null);
+  /** Tier from the FIRST status poll that found this bot (Wave 6):
+   *  the honest basis for "Waking up…" — see isWakingUp. */
+  const [firstObservedTier, setFirstObservedTier] = useState<string | null>(null);
+  /** Transient "copied" confirmation for the header URL copy button. */
+  const [urlCopied, setUrlCopied] = useState(false);
   const [heldByMe, setHeldByMe] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -230,6 +242,8 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     frameRef.current = null;
     setStreamError(false);
     setStreamStale(false);
+    setFirstObservedTier(null);
+    setUrlCopied(false);
     setZoom(ZOOM_FIT_PERCENT);
     prevZoomRef.current = ZOOM_FIT_PERCENT;
     // EventSource cannot set headers, so the stream opens only
@@ -330,6 +344,9 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
         if (cancelled) return;
         const entry = status.bots.find((b) => b.bot_id === botId) ?? null;
         setBotStatus(entry);
+        if (entry) {
+          setFirstObservedTier((prev) => prev ?? entry.tier);
+        }
         // The server dropped our hold (bot navigated, pool reset, …): sync.
         if (entry && entry.control_held === false && heldRef.current) {
           setHeld(false);
@@ -364,27 +381,56 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
     }
   }, [botId, controlBusy, setHeld, t]);
 
-  const releaseControl = useCallback(async () => {
-    if (controlBusy || !heldRef.current) return;
-    setControlBusy(true);
-    setControlError(null);
-    try {
-      await postBrowserViewInput({ bot_id: botId, type: "release" });
-      setHeld(false);
-    } catch (err) {
-      setControlError(
-        err instanceof Error ? err.message : t("browserView.controlError"),
-      );
-    } finally {
-      setControlBusy(false);
-    }
-  }, [botId, controlBusy, setHeld, t]);
+  /**
+   * Hand the wheel back. With no argument this is the plain
+   * release (no outcome on the wire — the sidecar records
+   * nothing). The hand-back window (Wave 6) passes its outcome:
+   * "done" for «I'm done, continue», "skipped" for «Skip this
+   * step» — genuinely different server-side records, not two
+   * labels for one action.
+   */
+  const releaseControl = useCallback(
+    async (helpOutcome?: "done" | "skipped") => {
+      if (controlBusy || !heldRef.current) return;
+      setControlBusy(true);
+      setControlError(null);
+      try {
+        await postBrowserViewInput({
+          bot_id: botId,
+          type: "release",
+          ...(helpOutcome ? { help_outcome: helpOutcome } : {}),
+        });
+        setHeld(false);
+      } catch (err) {
+        setControlError(
+          err instanceof Error ? err.message : t("browserView.controlError"),
+        );
+      } finally {
+        setControlBusy(false);
+      }
+    },
+    [botId, controlBusy, setHeld, t],
+  );
 
   /** Back to the side panel: hand the wheel back first if we hold it. */
   const collapseToSide = useCallback(async () => {
     if (heldRef.current) await releaseControl();
     onModeChange("side");
   }, [releaseControl, onModeChange]);
+
+  /** Copy the FULL raw URL (the header displays the readable form). */
+  const copyUrl = useCallback(async () => {
+    const raw = botStatus?.last_url;
+    if (!raw) return;
+    try {
+      await navigator.clipboard.writeText(raw);
+      setUrlCopied(true);
+      setTimeout(() => setUrlCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable (permissions/webview) — the full URL
+      // stays available in the header's title tooltip.
+    }
+  }, [botStatus?.last_url]);
 
   /* ---- Input forwarding (only while this panel holds control) ------- */
   /**
@@ -557,14 +603,24 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
   /* ---- Derived display state ---------------------------------------- */
   const help = botStatus?.help ?? null;
   const heldElsewhere = botStatus?.control_held === true && !heldByMe;
-  const tierLabel =
-    botStatus?.tier === "hot"
-      ? t("browserView.tierHot")
-      : botStatus?.tier === "warm"
-        ? t("browserView.tierWarm")
-        : botStatus?.tier === "cold"
-          ? t("browserView.tierCold")
-          : (botStatus?.tier ?? "—");
+  /** Wave 6 hand-back window condition: takeover + help pending +
+   *  THIS panel holds control. Exactly then, the footer becomes
+   *  the two-button hand-back window titled by the task. */
+  const handBackActive = mode === "takeover" && help !== null && heldByMe;
+  const waking = isWakingUp({
+    firstObservedTier,
+    hasFrame: frame !== null,
+  });
+  const knownTier =
+    botStatus && ["hot", "warm", "cold"].includes(botStatus.tier)
+      ? botStatus.tier
+      : null;
+  const tierLabel = waking
+    ? t("browserView.waking")
+    : knownTier
+      ? t(tierLocaleKey(knownTier))
+      : (botStatus?.tier ?? "—");
+  const readableUrl = formatReadableUrl(botStatus?.last_url);
   /** On-screen size of the frame at the current zoom (100% = fit). */
   const displaySize =
     frame && viewportSize ? displayedFrameSize(frame, viewportSize, zoom) : null;
@@ -589,8 +645,28 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
           <div className="truncate text-sm font-semibold text-[var(--text)]">
             {botName ?? botId}
           </div>
-          <div className="truncate font-mono text-[11px] text-[var(--muted)]" title={botStatus?.last_url}>
-            {botStatus?.last_url ?? t("browserView.urlNone")} · {tierLabel}
+          <div className="flex items-start gap-1">
+            <div
+              className="line-clamp-2 min-w-0 text-[13px] leading-snug text-[var(--muted)] [overflow-wrap:anywhere]"
+              title={botStatus?.last_url}
+            >
+              {readableUrl ?? t("browserView.urlNone")} · {tierLabel}
+            </div>
+            {botStatus?.last_url && (
+              <button
+                type="button"
+                onClick={() => void copyUrl()}
+                aria-label={urlCopied ? t("chat.copied") : t("chat.copy")}
+                title={urlCopied ? t("chat.copied") : t("chat.copy")}
+                className="shrink-0 rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+              >
+                {urlCopied ? (
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
           </div>
         </div>
         {mode === "side" ? (
@@ -799,6 +875,38 @@ export function BrowserViewPanel({ botId, botName, onClose, mode, onModeChange }
             <Maximize2 size={13} aria-hidden="true" />
             {t("browserView.expand")}
           </button>
+        </div>
+      ) : handBackActive ? (
+        /* Hand-back window (Wave 6): while a help request is
+         * pending and this panel holds control, the footer IS the
+         * window GrokBot titles by the task — the bot's help
+         * reason verbatim — with EXACTLY two buttons. Skip and
+         * Done are different server-side outcomes, not two labels
+         * for one release. */
+        <div className="px-4 py-3" data-handback-window="true">
+          <div className="break-words text-sm font-semibold text-[var(--text)]">
+            {help.reason}
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void releaseControl("skipped")}
+              disabled={controlBusy}
+              className="btn-hover flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {controlBusy && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+              {t("browserView.handBackSkip")}
+            </button>
+            <button
+              type="button"
+              onClick={() => void releaseControl("done")}
+              disabled={controlBusy}
+              className="btn-hover ml-auto flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--bg)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {controlBusy && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+              {t("browserView.handBackDone")}
+            </button>
+          </div>
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2 px-4 py-3">
