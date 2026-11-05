@@ -38,9 +38,11 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1488 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1516 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
-    expect(sets[0].length).toBe(1488);
+    // 1488 at the Wave 1 mark; +28 in the 2026-11-05 bughunt (3 app.*
+    // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*).
+    expect(sets[0].length).toBe(1516);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }
