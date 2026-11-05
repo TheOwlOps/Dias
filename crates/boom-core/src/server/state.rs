@@ -1566,6 +1566,37 @@ pub(crate) fn atomic_write_secret(
     Ok(final_path)
 }
 
+/// Move a state file that exists but cannot be parsed aside to
+/// `<name>.corrupt-<unix secs>` and log it loudly — the tickets.json
+/// pattern (F6). Callers invoke this at the moment they would
+/// otherwise overwrite the file with a default/empty state, so the
+/// corrupt original (often the only evidence of a torn write, and
+/// sometimes recoverable by hand) is never silently destroyed.
+/// A failed rename is logged and otherwise ignored: the caller still
+/// proceeds with its save.
+pub(crate) fn quarantine_corrupt_file(path: &std::path::Path, store: &str) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "state.json".to_string());
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let aside = path.with_file_name(format!("{name}.corrupt-{ts}"));
+    match std::fs::rename(path, &aside) {
+        Ok(()) => eprintln!(
+            "{store}: {} is corrupt — moving it aside to {} and starting empty",
+            path.display(),
+            aside.display()
+        ),
+        Err(e) => eprintln!(
+            "{store}: {} is corrupt but could not be moved aside ({e}); overwriting it",
+            path.display()
+        ),
+    }
+}
+
 /// Write a file that is owner-only from the very first byte. On Unix the
 /// file is created with mode 0600 via `OpenOptionsExt::mode` (same pattern
 /// as `crate::connectors::write_secret_file_public`); elsewhere this falls

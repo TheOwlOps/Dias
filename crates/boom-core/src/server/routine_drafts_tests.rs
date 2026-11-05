@@ -296,3 +296,22 @@ async fn draft_endpoints_list_discard_and_scope_by_bot() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     std::fs::remove_dir_all(&home).ok();
 }
+
+// Bughunt 2026-11-05 lane 4: a torn routine-drafts.json must not be
+// silently destroyed by the next save — quarantine before overwrite.
+#[test]
+fn save_quarantines_unparseable_existing_drafts_file() {
+    let home = tmp_home("quarantine");
+    let path = home.join("routine-drafts.json");
+    let torn = "{\"drafts\":[{\"id\":\"d1\"";
+    std::fs::write(&path, torn).unwrap();
+    save_drafts_at(&path, &[]).expect("save over torn file");
+    assert_eq!(load_drafts_at(&path).len(), 0);
+    let asides: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+        .collect();
+    assert_eq!(asides.len(), 1, "expected exactly one quarantined file in {home:?}");
+    assert_eq!(std::fs::read_to_string(asides[0].path()).unwrap(), torn);
+}

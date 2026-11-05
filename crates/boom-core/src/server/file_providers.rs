@@ -103,6 +103,16 @@ impl FileProviderRegistry {
 
     /// Atomic write with 0600 permissions (Python `_save`).
     fn save(&self, data: &ProvidersFile) -> Result<(), ProviderConfigError> {
+        // A torn/corrupt providers.json loads as empty (see `load`);
+        // quarantine the corrupt original BEFORE this save overwrites
+        // it (tickets.json F6 pattern) — the file holds every
+        // provider API key, so silently destroying it on the next
+        // save would lose them all without a trace.
+        if let Ok(existing) = fs::read_to_string(&self.path) {
+            if serde_json::from_str::<ProvidersFile>(&existing).is_err() {
+                super::state::quarantine_corrupt_file(&self.path, "providers");
+            }
+        }
         let text = serde_json::to_string_pretty(data).map_err(|e| {
             ProviderConfigError::Internal(format!("failed to serialize provider config: {e}"))
         })?;
@@ -1125,5 +1135,24 @@ mod tests {
         let resolved = boom_home_dir();
         std::env::remove_var("BOOM_HOME");
         assert_eq!(resolved, dir.path());
+    }
+
+    // Bughunt 2026-11-05 lane 4: a torn providers.json (holds every
+    // provider API key) must not be silently destroyed by the next
+    // save — quarantine the corrupt original before overwriting.
+    #[test]
+    fn save_quarantines_unparseable_existing_providers_file() {
+        let (dir, reg) = test_registry();
+        let path = dir.path().join("providers.json");
+        let torn = "{\"active\":\"openai\",\"providers\":{\"openai\":{\"api_key\":\"sk-";
+        fs::write(&path, torn).unwrap();
+        reg.save(&ProvidersFile::default()).expect("save over torn file");
+        let asides: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(asides.len(), 1, "expected exactly one quarantined file");
+        assert_eq!(fs::read_to_string(asides[0].path()).unwrap(), torn);
     }
 }

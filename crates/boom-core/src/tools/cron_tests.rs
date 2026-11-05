@@ -1236,3 +1236,26 @@ fn outcome_trigger_source_round_trips() {
     let v = serde_json::to_value(err_outcome(now, "x")).unwrap();
     assert!(v.get("trigger_source").is_none(), "view: {v}");
 }
+
+// Bughunt 2026-11-05 lane 4: a torn/corrupt crons.json must not be
+// silently destroyed by the next save — the corrupt original is
+// quarantined aside (tickets.json pattern) before the new file lands.
+#[test]
+fn save_quarantines_unparseable_existing_crons_file() {
+    let home = tmp_home("quarantine");
+    let path = home.join("crons.json");
+    let torn = "{\"jobs\":[{\"id\":\"j1\"";
+    std::fs::write(&path, torn).unwrap();
+    save_jobs_at(&path, &[]).expect("save over torn file");
+    // The new file is a valid empty store...
+    assert_eq!(load_jobs_at(&path).len(), 0);
+    // ...and the torn original survives byte-identical under a
+    // .corrupt- sibling.
+    let asides: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+        .collect();
+    assert_eq!(asides.len(), 1, "expected exactly one quarantined file in {home:?}");
+    assert_eq!(std::fs::read_to_string(asides[0].path()).unwrap(), torn);
+}

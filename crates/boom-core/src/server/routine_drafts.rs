@@ -78,6 +78,14 @@ fn load_drafts_at(path: &Path) -> Vec<RoutineDraft> {
 /// Owner-only atomic save (drafts carry routine prompts; keep the
 /// file 0600 like the other BOOM_HOME stores).
 fn save_drafts_at(path: &Path, drafts: &[RoutineDraft]) -> Result<(), ToolError> {
+    // A torn/corrupt drafts file loads as empty; quarantine the
+    // corrupt original BEFORE this save overwrites it (tickets.json
+    // F6 pattern) instead of silently destroying it.
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if serde_json::from_str::<DraftFile>(&existing).is_err() {
+            super::state::quarantine_corrupt_file(path, "routine-drafts");
+        }
+    }
     let body = serde_json::to_string_pretty(&DraftFile {
         drafts: drafts.to_vec(),
     })

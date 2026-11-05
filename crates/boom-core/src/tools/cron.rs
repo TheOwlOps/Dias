@@ -308,6 +308,15 @@ fn load_jobs_at(path: &Path) -> Vec<CronJob> {
 /// Atomic save: write a sibling temp file, then rename over the
 /// target, so a crash mid-write never leaves a torn `crons.json`.
 fn save_jobs_at(path: &Path, jobs: &[CronJob]) -> Result<(), ToolError> {
+    // If the file on disk is torn/corrupt, load_jobs_at silently
+    // degraded to empty — quarantine the corrupt original BEFORE
+    // overwriting it (tickets.json F6 pattern), so a crash-torn
+    // crons.json is never silently destroyed by the next save.
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if serde_json::from_str::<CronFile>(&existing).is_err() {
+            crate::server::state::quarantine_corrupt_file(path, "crons");
+        }
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
