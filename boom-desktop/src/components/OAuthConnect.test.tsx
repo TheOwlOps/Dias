@@ -106,6 +106,18 @@ async function mount(providerId = "codex-oauth", providerName = "Codex (OAuth)")
       />,
     );
   });
+  // Await the initial status probe settling (the `loading` phase
+  // ending) before any assertion. The probe is async, and the FIRST
+  // mount in this file also pays the one-time dynamic
+  // import("@tauri-apps/api/core") inside lib/api's getApiToken()
+  // (its promise is module-level cached, so later mounts settle
+  // within render's own act flush) — a single act() flush does not
+  // drain that first probe, so the first test to run used to assert
+  // against a still-loading component. Bounded loop: if a probe
+  // never settled, the test's own assertions fail as before.
+  for (let i = 0; i < 50 && text().includes("common.loading"); i++) {
+    await flush();
+  }
 }
 
 /** Flush pending microtasks (fetch resolutions) without moving time. */
