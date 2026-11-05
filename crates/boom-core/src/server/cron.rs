@@ -163,6 +163,7 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
     // and be recovered as genuinely dead.
     let _live_execution = super::tickets::register_live_execution(&ticket.id);
     let started = Instant::now();
+    let started_epoch = now_epoch();
     let trigger_source = ticket
         .trigger_source
         .clone()
@@ -238,6 +239,54 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
                 });
                 return;
             }
+            // Unsuccessful turn (bug hunt 2026-11-05, Bug B): the
+            // harness flagged the turn unsuccessful (truthful
+            // abort — early_exit / budget / max_turns without an
+            // answer) or it was cancelled, but the reply text reads
+            // like an answer. Recording Ok/done here was a fake
+            // success: the job history claimed a completion the
+            // harness itself disowned (the digest has always said
+            // `success: false` for these). Resolve exactly like
+            // the watchdog path above: outcome recorded once as an
+            // error, ticket to needs_human, no delivery of the
+            // abort text as if it were the routine's result.
+            if let Some(failure) = &outcome.failure {
+                let reason = format!("turn ended without completing ({failure})");
+                state.api_log(format!("cron {}: {reason}", job.id));
+                record(
+                    state,
+                    job,
+                    CronOutcomeStatus::Error,
+                    started,
+                    Some(cron_tools::reply_excerpt(&outcome.reply)),
+                    Some(reason.clone()),
+                    None,
+                    &trigger_source,
+                    Some(&ticket.id),
+                );
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::NeedsHuman;
+                    t.blocked_reason = Some("turn_unsuccessful".to_string());
+                    t.last_error = Some(reason);
+                    t.next_attempt_at = None;
+                });
+                return;
+            }
+            // The no-tool-call FACT (Bug B, recording only): the
+            // turn's own digest — written by the wiring layer
+            // during the turn, joined to this ticket — shows
+            // whether the model attempted any tool work at all.
+            // A completion with zero tool calls is stamped on the
+            // ticket as evidence; it does NOT change the outcome
+            // (pure-text routines legitimately call no tools).
+            // Best-effort: a missing/stale digest stamps nothing.
+            let no_tool_calls = super::digests::last_turn_digest(&session_id)
+                .filter(|d| {
+                    d.ticket_id.as_deref() == Some(ticket.id.as_str())
+                        || d.ts >= started_epoch - 2
+                })
+                .map(|d| d.tools_used.is_empty())
+                .unwrap_or(false);
             let reply = outcome.reply;
             state.api_log(format!(
                 "cron {}: ran job for bot '{}'",
@@ -259,6 +308,10 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
                 );
                 let _ = state.tickets.update(&ticket.id, |t| {
                     t.state = TicketState::Done;
+                    if no_tool_calls {
+                        t.outcome_note =
+                            Some("completed_without_tool_calls".to_string());
+                    }
                 });
                 return;
             };
@@ -272,6 +325,10 @@ pub(crate) async fn execute_ticket(state: &AppState, job: &CronJob, ticket: &Tic
             let _ = state.tickets.update(&ticket.id, |t| {
                 t.delivery.status = DeliveryStatus::Pending;
                 t.delivery.reply_text = Some(cap_reply(&reply));
+                if no_tool_calls {
+                    t.outcome_note =
+                        Some("completed_without_tool_calls".to_string());
+                }
             });
             let Some((channel, chat_id)) = cron_tools::parse_deliver_target(&target) else {
                 let delivery = format!("failed: malformed deliver_to '{target}'");
@@ -824,10 +881,48 @@ mod tests {
         }
     }
 
+    /// Harness double whose turn ends UNSUCCESSFUL in the shape
+    /// the wiring layer produces for a truthful abort (bug hunt
+    /// 2026-11-05, Bug B): the reply is the abort text and the
+    /// errors map carries the `unsuccessful` stop reason — the
+    /// harness flagged the turn failed, so the cron record must
+    /// not read Ok.
+    struct UnsuccessfulHarness;
+
+    impl crate::server::Harness for UnsuccessfulHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(
+            &self,
+            _req: crate::server::state::TurnRequest,
+        ) -> crate::server::BoxFuture<
+            '_,
+            Result<crate::server::state::TurnResult, crate::server::state::TurnError>,
+        > {
+            Box::pin(async move {
+                let mut errors = serde_json::Map::new();
+                errors.insert(
+                    "unsuccessful".to_string(),
+                    serde_json::Value::String("early_exit:repeated_tool_calls".to_string()),
+                );
+                Ok(crate::server::state::TurnResult {
+                    reply: "Turn stopped early (early_exit:repeated_tool_calls) before the task completed.".to_string(),
+                    strategy: "react".to_string(),
+                    errors,
+                })
+            })
+        }
+    }
+
     fn watchdog_test_state() -> AppState {
+        test_state_with(Arc::new(WatchdogCutHarness))
+    }
+
+    fn test_state_with(harness: Arc<dyn crate::server::Harness>) -> AppState {
         use std::sync::Mutex as StdMutex;
         AppState {
-            harness: Arc::new(WatchdogCutHarness),
+            harness,
             tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
             providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
             storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
@@ -936,5 +1031,91 @@ mod tests {
             "outcome error: {:?}",
             outcomes[0].error
         );
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_routine_turn_is_not_recorded_ok() {
+        // Bug hunt 2026-11-05, Bug B (fake success): the harness
+        // flagged this turn unsuccessful (truthful abort), but
+        // pre-fix the cron path only special-cased watchdog cuts —
+        // the ticket went Done and the job recorded Ok.
+        let home = TempHome::set().await;
+        let state = test_state_with(Arc::new(UnsuccessfulHarness));
+        let bot = state
+            .storage
+            .create_bot(crate::server::state::NewBot {
+                name: "RoutineBot".to_string(),
+                description: String::new(),
+                system_prompt: "You are RoutineBot.".to_string(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: None,
+                avatar_color: None,
+                allowed_tools: None,
+                denied_tools: None,
+                channel_bindings: None,
+                skill_names: Vec::new(),
+                provider_id: None,
+                model: None,
+                template_key: None,
+            })
+            .expect("create bot");
+        let job = CronJob {
+            id: "job_unsuccessful_1".to_string(),
+            bot_id: bot.id.clone(),
+            name: None,
+            prompt: "do the routine thing".to_string(),
+            schedule: Some(cron_tools::CronSchedule::EveryMinutes { minutes: 60 }),
+            trigger: None,
+            accept_mode: cron_tools::AcceptMode::Auto,
+            enabled: true,
+            paused: false,
+            created_at: 1_700_000_000,
+            last_run_at: None,
+            next_run_at: 0,
+            deliver_to: None,
+            consecutive_failures: 0,
+            disabled_reason: None,
+            history: Vec::new(),
+        };
+        std::fs::write(
+            home.dir.path().join("crons.json"),
+            serde_json::to_string(&serde_json::json!({ "jobs": [job.clone()] })).unwrap(),
+        )
+        .expect("seed crons.json");
+        let intake = state
+            .tickets
+            .intake(NewTicket::routine_schedule(&bot.id, &job.id, 100, job.prompt.clone()));
+        let ticket = intake.ticket;
+        assert!(state.tickets.claim_one(&ticket.id, 100).is_some());
+        let _ = state.tickets.transition(
+            &ticket.id,
+            &[TicketState::Claimed],
+            TicketState::Running,
+            "fire",
+        );
+        let ticket = state.tickets.get(&ticket.id).expect("ticket stored");
+
+        execute_ticket(&state, &job, &ticket).await;
+
+        // The ticket resolves like a watchdog cut: needs-human
+        // with the unsuccessful reason recorded — never Done/Ok.
+        let after = state.tickets.get(&ticket.id).expect("ticket stored");
+        assert_eq!(after.state, TicketState::NeedsHuman);
+        assert_eq!(after.blocked_reason.as_deref(), Some("turn_unsuccessful"));
+        let last_error = after.last_error.clone().unwrap_or_default();
+        assert!(
+            last_error.contains("early_exit:repeated_tool_calls"),
+            "last_error: {last_error}"
+        );
+        assert!(after.next_attempt_at.is_none());
+        let jobs = cron_tools::list_jobs_at(home.dir.path(), None);
+        let job_after = jobs.iter().find(|j| j.id == job.id).expect("job listed");
+        let outcomes: Vec<_> = job_after
+            .history
+            .iter()
+            .filter(|o| o.ticket_id.as_deref() == Some(ticket.id.as_str()))
+            .collect();
+        assert_eq!(outcomes.len(), 1, "exactly one outcome for the ticket");
+        assert_eq!(outcomes[0].status, CronOutcomeStatus::Error);
     }
 }

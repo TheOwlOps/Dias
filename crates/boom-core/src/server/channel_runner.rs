@@ -1160,7 +1160,7 @@ pub(crate) async fn dispatch_claimed(
         ticket_needs_human(state, ticket_id, "not_configured");
         return Outcome::NotConfigured;
     }
-    let (reply, watchdog_cut) = match tokio::time::timeout(
+    let (reply, watchdog_cut, failure) = match tokio::time::timeout(
         Duration::from_secs(TURN_TIMEOUT_SECS),
         dispatch_turn(state, &bot, channel, &msg, redrive),
     )
@@ -1207,6 +1207,12 @@ pub(crate) async fn dispatch_claimed(
         t.delivery.reply_text = Some(cap_reply(&reply));
         if let Some(cut) = &watchdog_cut {
             t.outcome_note = Some(format!("watchdog_cut:{cut}"));
+        } else if let Some(f) = &failure {
+            // Bug B: the delivered text is the truthful-abort
+            // notice (the user sees the turn did not complete),
+            // and the ticket record says so too — it must not
+            // read as a clean completion.
+            t.outcome_note = Some(format!("turn_unsuccessful:{f}"));
         }
     });
     deliver_ticket_reply(state, ticket_id, channel, &msg.chat_id).await
@@ -1370,17 +1376,20 @@ pub(crate) fn pick_session_id(legacy_exists: bool, channel: &str, chat_id: &str)
 /// `chan_<channel>_<chat_id>` when that session already has
 /// history, else the BBP routing string).
 /// Run one channel turn; returns the reply plus, when the turn
-/// watchdog cut the turn (BITE 1), the cut's stop reason. The
-/// reply of a cut turn IS the visible cut notice — it is delivered
-/// like any other reply; the caller stamps the reason on the
-/// ticket so the record shows the turn was cut, not completed.
+/// watchdog cut the turn (BITE 1), the cut's stop reason, and —
+/// when the harness flagged the turn unsuccessful or it was
+/// cancelled (bug hunt 2026-11-05, Bug B) — that failure reason.
+/// The reply of a cut/aborted turn IS the visible notice — it is
+/// delivered like any other reply; the caller stamps the reason
+/// on the ticket so the record shows the turn was cut / did not
+/// complete, not a clean completion.
 async fn dispatch_turn(
     state: &AppState,
     bot: &Bot,
     channel: &str,
     msg: &InboundMessage,
     redrive: bool,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>, Option<String>), String> {
     // Dual-read probe (§10.4 / Amendment A): the conversation
     // "exists" under its legacy key when that session has any
     // stored messages — the same storage read side the turn itself
@@ -1488,7 +1497,19 @@ async fn dispatch_turn(
         .get("watchdog")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    Ok((reply, watchdog_cut))
+    // Unsuccessful / cancelled turn (Bug B): same treatment.
+    let failure = result
+        .errors
+        .get("unsuccessful")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            result
+                .errors
+                .contains_key("cancelled")
+                .then(|| "cancelled".to_string())
+        });
+    Ok((reply, watchdog_cut, failure))
 }
 
 /// The fixed notice substituted for a withheld channel reply. It

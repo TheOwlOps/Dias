@@ -997,6 +997,20 @@ impl WiredHarness {
                         serde_json::Value::String(turn.stop_reason.clone()),
                     );
                 }
+                // Unsuccessful turn (bug hunt 2026-11-05, Bug B):
+                // the loop flagged the turn unsuccessful (truthful
+                // abort: early_exit / budget_exhausted / max_turns
+                // without a synthesized answer). The digest already
+                // records `success: false`, but the outcome itself
+                // dropped the flag — cron recorded such a routine
+                // turn as Ok/done (fake success). Stamp the stop
+                // reason so ticket-born callers record the truth.
+                if !turn.success {
+                    errors.insert(
+                        "unsuccessful".to_string(),
+                        serde_json::Value::String(turn.stop_reason.clone()),
+                    );
+                }
                 Ok(sstate::TurnResult {
                     reply: turn.final_answer,
                     strategy: "react".to_string(),

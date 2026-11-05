@@ -358,6 +358,14 @@ pub(crate) enum BotTurnError {
 pub(crate) struct BotTurnOutcome {
     pub reply: String,
     pub watchdog_cut: Option<String>,
+    /// The turn ended WITHOUT completing (bug hunt 2026-11-05,
+    /// Bug B): the harness flagged it unsuccessful (the wiring
+    /// layer stamps the stop reason under `unsuccessful`:
+    /// early_exit / budget_exhausted / max_turns-without-answer),
+    /// or the turn was cancelled. The reply is the truthful-abort
+    /// text; ticket-born callers (cron) must record the failure,
+    /// not a clean success.
+    pub failure: Option<String>,
 }
 
 /// [`run_bot_message_turn`] with the watchdog outcome attached —
@@ -512,7 +520,24 @@ async fn run_bot_message_turn_inner(
         .get("watchdog")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    Ok(BotTurnOutcome { reply, watchdog_cut })
+    // Unsuccessful / cancelled turn (Bug B): surface it next to
+    // the watchdog cut so the cron caller records the truth.
+    let failure = result
+        .errors
+        .get("unsuccessful")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            result
+                .errors
+                .contains_key("cancelled")
+                .then(|| "cancelled".to_string())
+        });
+    Ok(BotTurnOutcome {
+        reply,
+        watchdog_cut,
+        failure,
+    })
 }
 
 /// Build the conversation-history block for prompt injection (sliding
