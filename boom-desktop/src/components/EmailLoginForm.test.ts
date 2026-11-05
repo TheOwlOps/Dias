@@ -18,7 +18,15 @@ describe("EmailLoginForm connect URL", () => {
   });
 
   it("imports API_BASE from ../lib/api", () => {
-    expect(source).toContain('import { API_BASE } from "../lib/api";');
+    // The pinned contract is that API_BASE is imported from
+    // ../lib/api — NOT that it is the only named import on the line.
+    // The exact-line assertion broke when apiAuthHeaders legitimately
+    // joined the same import (the global token gate); the import
+    // statement must still name API_BASE among its imports from
+    // exactly "../lib/api".
+    expect(source).toMatch(
+      /import\s*\{[^}]*\bAPI_BASE\b[^}]*\}\s*from\s*"\.\.\/lib\/api";/,
+    );
   });
 
   it("has no bare relative /api fetch", () => {
