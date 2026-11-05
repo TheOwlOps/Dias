@@ -275,8 +275,37 @@ fn harness_with_progress(
     (h, rx)
 }
 
-fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<TurnPhase>) -> Vec<TurnPhase> {
+/// Collect every phase a finished turn emitted.
+///
+/// Since the turn watchdog (BITE 1, `d336f80f`) the harness sends
+/// phases through a tap: `run_turn` swaps the caller's sender for a
+/// tap channel and a spawned task forwards each phase to the real
+/// sink after noting it for the watchdog clock. Delivery is
+/// therefore asynchronous — when `run_turn` returns, the tail of the
+/// stream may still be in flight through the forwarder, and a bare
+/// `try_recv` drain races it (the phase tests read `[]` that way).
+/// The turn's terminal `done` phase is the last one emitted into the
+/// tap and the forwarder relays FIFO, so once `done` arrives every
+/// earlier phase has been delivered. Await it (bounded, so a missing
+/// `done` fails the assertions instead of hanging), then sweep
+/// whatever is already queued behind it.
+async fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<TurnPhase>) -> Vec<TurnPhase> {
     let mut out = Vec::new();
+    let collect = async {
+        loop {
+            match rx.recv().await {
+                Some(ph) => {
+                    let terminal = ph.phase == "done";
+                    out.push(ph);
+                    if terminal {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), collect).await;
     while let Ok(ph) = rx.try_recv() {
         out.push(ph);
     }
@@ -298,7 +327,7 @@ async fn phases_cover_tool_call_with_tool_name() {
     );
     let r = h.run_turn("read a.txt").await.unwrap();
     assert!(r.success);
-    let phases = drain(&mut rx);
+    let phases = drain(&mut rx).await;
     // reasoning → tool_call(read_file) → tool_result(read_file) →
     // reasoning → writing → done. Every phase corresponds to a step
     // that really ran — nothing is faked.
@@ -326,7 +355,7 @@ async fn phases_skip_tool_phases_when_no_tools_run() {
         harness_with_progress(vec![resp("hello there", vec![])], tools_map(&[]));
     let r = h.run_turn("hi").await.unwrap();
     assert!(r.success);
-    let phases = drain(&mut rx);
+    let phases = drain(&mut rx).await;
     // No tool ran, so no tool_call / tool_result / searching phases.
     assert_eq!(phase_names(&phases), vec!["reasoning", "writing", "done"]);
 }
@@ -342,7 +371,7 @@ async fn search_tool_emits_searching_phase() {
     );
     let r = h.run_turn("search rust").await.unwrap();
     assert!(r.success);
-    let phases = drain(&mut rx);
+    let phases = drain(&mut rx).await;
     let searching = phases.iter().find(|p| p.phase == "searching").unwrap();
     // The scripted call passes {"q": "rust"} — the summary falls back
     // to the first string argument and shows it.
@@ -380,7 +409,7 @@ async fn failed_tool_result_marks_error_in_detail() {
         vec![schema("shell_run")],
     );
     h.run_turn("run it").await.unwrap();
-    let phases = drain(&mut rx);
+    let phases = drain(&mut rx).await;
     let tool_result = phases.iter().find(|p| p.phase == "tool_result").unwrap();
     assert_eq!(tool_result.detail.as_deref(), Some("shell_run:error"));
 }
@@ -1287,13 +1316,16 @@ async fn streamed_preamble_seals_segment_before_tools() {
     assert!(r.success);
     assert_eq!(r.final_answer, "the file says hello");
     drop(h);
+    // Token/segment phases travel through the same watchdog tap as
+    // every other phase, so collect them with the same awaited drain.
+    let collected = drain(&mut rx).await;
     let mut phases: Vec<String> = Vec::new();
     let mut tokens = String::new();
-    while let Ok(p) = rx.try_recv() {
+    for p in &collected {
         if p.phase == "token" {
             tokens.push_str(p.detail.as_deref().unwrap_or(""));
         }
-        phases.push(p.phase);
+        phases.push(p.phase.clone());
     }
     // Both iterations streamed their text live...
     assert_eq!(tokens, "De em tra cuu ngay.the file says hello");
