@@ -23,30 +23,7 @@
 
 /* ---------- 2. Button press feedback ---------- */
 
-/* Generic pressable utility: 120ms ease-out, scale(0.97) on :active. */
-.mi-press {
-  transition: transform var(--motion-press);
-}
 
-.mi-press:active {
-  transform: scale(0.97);
-}
-
-/* Press feedback for Tailwind-styled buttons (e.g. marketplace
-   actions): keeps the color transitions smooth while adding the
-   120ms press scale. Unlayered so it wins over Tailwind v3's
-   layered `transition-colors` utility without removing it. */
-.mi-press-btn {
-  transition:
-    transform var(--motion-press),
-    color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.mi-press-btn:active {
-  transform: scale(0.97);
-}
 
 /* ---------- 3. Icon buttons: hover + press ---------- */
 
@@ -112,17 +89,6 @@ button.teammate-rail-item:active {
 
 /* ---------- 7. Marketplace cards ---------- */
 
-.mi-market-card {
-  transition:
-    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
-    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-/* No hover lift / decorative shadow (DO-NOT): border + fill only. */
-.mi-market-card:hover {
-  border-color: var(--border-strong);
-  background: var(--fill-hover);
-}
 
 /* ---------- 8. Smooth scrolling: chat message list ---------- */
 
@@ -139,9 +105,6 @@ button.teammate-rail-item:active {
 /* ---------- 10. Reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .mi-press,
-  .mi-press-btn,
-  .mi-market-card,
   .icon-btn,
   button.teammate-item,
   button.teammate-rail-item,
@@ -151,10 +114,7 @@ button.teammate-rail-item:active {
     transition: none !important;
   }
 
-  .mi-market-card:hover,
   .icon-btn:active,
-  .mi-press:active,
-  .mi-press-btn:active,
   button.teammate-rail-item:active,
   .msg-action-btn:active,
   .tc-composer .tc-send:active:not(:disabled) {

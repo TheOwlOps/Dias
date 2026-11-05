@@ -127,7 +127,6 @@ vi.mock("./components/WelcomeGate", () => ({
 vi.mock("./components/CommandPalette", () => ({ default: () => null }));
 vi.mock("./components/Tooltip", () => ({ Tooltip: () => null }));
 vi.mock("./components/CreateBotDialog", () => ({ CreateBotDialog: () => null }));
-vi.mock("./components/BotTemplatePicker", () => ({ BotTemplatePicker: () => null }));
 vi.mock("./components/ChannelMonitor", () => ({ ChannelMonitor: () => null }));
 vi.mock("./components/UserProfilePopover", () => ({ default: () => null }));
 vi.mock("./components/BotAvatar", () => ({ BotAvatar: () => null }));

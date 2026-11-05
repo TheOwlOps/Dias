@@ -13,13 +13,11 @@
  * Sections:
  *   1. Streaming text       (grokchat.css .gc-streaming)
  *   2. Gradient mesh bg     (.mesh-bg)
- *   3. Message entrance     (.msg-enter)
- *   4. Thinking indicator   (.thinking-dots)
- *   5. Hover glow           (.glow-hover)
- *   6. Tab transitions      (.tab-fade)
- *   7. Skeleton shimmer     (.skeleton-shimmer)
- *   8. Custom scrollbar     (global)
- *   9. Reduced motion       (@media)
+ *   3. Hover glow           (.glow-hover)
+ *   4. Tab transition       (.tab-fade--once)
+ *   5. Skeleton shimmer     (.skeleton-shimmer)
+ *   6. Custom scrollbar     (global)
+ *   7. Reduced motion       (@media)
  * ========================================================================== */
 
 
@@ -102,84 +100,7 @@
 }
 
 /* ==========================================================================
- * 3. MESSAGE ENTRANCE — slide-up + fade-in when a message appears.
- *
- *    Usage: add .msg-enter to a message bubble when it mounts.
- * ========================================================================== */
-
-.msg-enter {
-  opacity: 0;
-  animation: msg-enter-in var(--motion-reveal) forwards;
-}
-
-@keyframes msg-enter-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* Directional entrances unified onto the standard rise (P1.2): one
-   entrance vocabulary for every message, no sideways travel. */
-.msg-enter--user   { animation-name: msg-enter-in; }
-.msg-enter--ai     { animation-name: msg-enter-in; }
-
-/* ==========================================================================
- * 4. THINKING INDICATOR — three staggered pulsing dots.
- *
- *    Each dot rises/fades with a stagger delay (0 / 140ms / 280ms),
- *    which reads as a smooth "breathing wave" instead of a blunt blink.
- *
- *    Usage:
- *      <span class="thinking-dots" role="status" aria-label="Thinking">
- *        <i></i><i></i><i></i>
- *      </span>
- * ========================================================================== */
-
-.thinking-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 2px;
-}
-
-.thinking-dots > i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.25;
-  transform: translateY(0) scale(0.9);
-  animation: thinking-pulse 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-
-.thinking-dots > i:nth-child(2) { animation-delay: 0.14s; }
-.thinking-dots > i:nth-child(3) { animation-delay: 0.28s; }
-
-@keyframes thinking-pulse {
-  0%, 100% {
-    opacity: 0.25;
-    transform: translateY(0) scale(0.9);
-  }
-  50% {
-    opacity: 1;
-    transform: translateY(-4px) scale(1.1);
-  }
-}
-
-/* Optional waveform variant: bars instead of dots */
-.thinking-dots--bars > i {
-  border-radius: 2px;
-  width: 4px;
-  height: 12px;
-}
-
-/* ==========================================================================
- * 5. HOVER GLOW — subtle elevation + glow for buttons and cards.
+ * 3. HOVER GLOW — subtle elevation + glow for buttons and cards.
  *
  *    Only box-shadow/transform/opacity transitions: no repaint-heavy
  *    properties. Glow color follows a CSS variable so themes can override.
@@ -200,26 +121,11 @@
 }
 
 /* ==========================================================================
- * 6. TAB TRANSITIONS — gentle fade + rise when switching tabs.
+ * 4. TAB TRANSITION — one-shot fade + rise when a tab panel mounts.
  *
- *    Apply .tab-fade to the tab panel container; re-trigger the animation
- *    on switch by re-adding the class or toggling .tab-fade--active.
+ *    Apply .tab-fade--once to the tab panel container; the animation
+ *    plays once when the class is added, then holds.
  * ========================================================================== */
-
-.tab-fade {
-  opacity: 0;
-  transform: translateY(8px);
-  transition:
-    opacity var(--motion-enter),
-    transform var(--motion-enter);
-}
-
-.tab-fade--active {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-/* One-shot variant: plays once when the class is added, then holds. */
 .tab-fade--once {
   opacity: 0;
   animation: tab-fade-in var(--motion-enter) forwards;
@@ -230,7 +136,7 @@
 }
 
 /* ==========================================================================
- * 7. SKELETON SHIMMER — loading placeholder shimmer.
+ * 5. SKELETON SHIMMER — loading placeholder shimmer.
  *
  *    A diagonal highlight sweeps across the element via a background
  *    gradient animated with `background-position` ... NOTE: animating
@@ -272,7 +178,7 @@
 }
 
 /* ==========================================================================
- * 8. CUSTOM SCROLLBAR — thin dark scrollbars for the whole app.
+ * 6. CUSTOM SCROLLBAR — thin dark scrollbars for the whole app.
  *
  *    Uses ::-webkit-scrollbar (Chrome/Edge/Safari) and the standard
  *    `scrollbar-width` / `scrollbar-color` (Firefox).
@@ -310,32 +216,20 @@
 }
 
 /* ==========================================================================
- * 9. REDUCED MOTION — respect the user's OS accessibility setting.
+ * 7. REDUCED MOTION — respect the user's OS accessibility setting.
  *    Everything animation/transition becomes instant.
  * ========================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
   .mesh-blob,
-  .msg-enter,
-  .msg-enter--user,
-  .msg-enter--ai,
-  .thinking-dots > i,
-  .tab-fade,
   .tab-fade--once,
   .skeleton-shimmer::after {
     animation: none !important;
     transition: none !important;
   }
 
-  .msg-enter,
-  .tab-fade,
   .tab-fade--once {
     opacity: 1;
-    transform: none;
-  }
-
-  .thinking-dots > i {
-    opacity: 0.7;
     transform: none;
   }
 
@@ -709,14 +603,6 @@
 }
 [data-reduce-motion="true"] .gc-scroll {
   scroll-behavior: auto;
-}
-
-/* Group aggregation line (P2.4): shown only when ≥3 bots have been
-   working for >10s. */
-.group-working-line {
-  padding: 4px 16px 0;
-  font-size: 12px;
-  color: var(--muted);
 }
 
 /* Version pager in the message meta row (P2.10). */

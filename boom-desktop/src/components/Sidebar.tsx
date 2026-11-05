@@ -4,7 +4,6 @@ import { isOrphanBotId } from "../lib/approvalPlacement";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, deleteBot, getSidebarOrder, setSidebarOrder, getApprovals, getNeedsHumanTickets } from "../lib/api";
 import { CreateBotDialog } from "./CreateBotDialog";
-import { BotTemplatePicker } from "./BotTemplatePicker";
 import { type BotGroup, type BotRef, type GroupPreview } from "../lib/botGroups";
 import { formatSmartTime } from "../lib/formatTime";
 import { MemberAvatarStack } from "./BotGroupManager";
@@ -554,8 +553,6 @@ export default function Sidebar({
     },
     [],
   );
-  const [showTemplates, setShowTemplates] = useState(false);
-
   // Needs-attention poll (Wave 0 item 5): reuse the exact signals the
   // ApprovalCard surface already polls — GET /api/approvals pendings
   // and GET /api/tickets?state=needs_human — reduced to a bot-id set.
@@ -875,15 +872,6 @@ export default function Sidebar({
     [onBotsChanged],
   );
   const handleCreateBotCancel = useCallback(() => setCreatingBot(false), []);
-  const handleTemplatesDone = useCallback(
-    (created: Bot[]) => {
-      setShowTemplates(false);
-      if (created.length > 0) onBotsChanged(created[0].id);
-      else onBotsChanged();
-    },
-    [onBotsChanged],
-  );
-  const handleTemplatesCancel = useCallback(() => setShowTemplates(false), []);
 
   if (collapsed) {
     return (
@@ -1122,12 +1110,6 @@ export default function Sidebar({
           <CreateBotDialog
             onCreated={handleBotCreated}
             onCancel={handleCreateBotCancel}
-          />
-        )}
-        {showTemplates && (
-          <BotTemplatePicker
-            onDone={handleTemplatesDone}
-            onCancel={handleTemplatesCancel}
           />
         )}
 

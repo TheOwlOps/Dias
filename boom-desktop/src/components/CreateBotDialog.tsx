@@ -28,8 +28,7 @@ import {
  * hash (their stored variant is null and nothing rewrites it), so
  * no existing face changes. Picking a suggestion fills name /
  * description / instructions and carries the template's bundled
- * look + tools + skills into the draft, exactly like
- * BotTemplatePicker creates them.
+ * look + tools + skills into the draft.
  */
 
 /** The seed the create preview derives its look from. */
@@ -114,7 +113,7 @@ export function CreateBotDialog({
     inputRef.current?.focus();
   }, []);
 
-  // Suggestions data — the same template list BotTemplatePicker loads.
+  // Suggestions data — the starter template list from the API.
   // Optional enhancement: if it fails, the dialog stays fully usable.
   useEffect(() => {
     let cancelled = false;

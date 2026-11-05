@@ -272,11 +272,6 @@
   background: var(--fill-active);
 }
 
-.icon-btn-sm {
-  width: 26px;
-  height: 26px;
-}
-
 .teammate-name-row {
   display: flex;
   align-items: baseline;

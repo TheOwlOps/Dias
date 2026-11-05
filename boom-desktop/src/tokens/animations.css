@@ -39,17 +39,6 @@
   }
 }
 
-@keyframes anim-panel-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
 @keyframes anim-panel-slide-in-left {
   from {
     opacity: 0;
@@ -70,19 +59,6 @@
   }
 }
 
-@keyframes anim-dot-bounce {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.45;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-
 /* ---------- message appear ---------- */
 
 /* fade + rise 4px on the reveal token (P1.1/P1.2) */
@@ -99,10 +75,6 @@
 
 /* ---------- panels ---------- */
 
-/* slide + fade on the enter-sm token (right panel opens from right) */
-.panel-slide-in {
-  animation: anim-panel-slide-in var(--motion-enter-sm) both;
-}
 
 .panel-slide-in-left {
   animation: anim-panel-slide-in-left var(--motion-enter-sm) both;
@@ -149,11 +121,6 @@
   user-select: none;
 }
 
-.skeleton-row {
-  height: 14px;
-  width: 100%;
-}
-
 /* ---------- tool call running pulse ---------- */
 
 /* gentle 1.5s opacity pulse for the Loader2 icon in a running ToolCallCard */
@@ -184,31 +151,6 @@
   animation: anim-spin 1s linear infinite;
 }
 
-/* ---------- typing / thinking dots ---------- */
-
-/* 1.2s loop, stagger via inline animationDelay or nth-child */
-.dot-bounce {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--accent);
-  animation: anim-dot-bounce 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-
-.dot-bounce:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.dot-bounce:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-.dot-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 /* ---------- menus & dialogs (Grok-smooth, Son 2026-10-26) ----------
  * Small surfaces appear fast and quiet: fade + a few px of rise,
@@ -295,14 +237,11 @@
   .dialog-pop-out,
   .fade-out,
   .stagger-item,
-  .panel-slide-in,
   .panel-slide-in-left,
   .fade-in,
   .btn-hover,
-  .node-pulse,
   .toolcall-pulse,
   .spin,
-  .dot-bounce,
   .skeleton-shimmer {
     animation: none !important;
     opacity: 1 !important;

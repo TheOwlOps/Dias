@@ -158,7 +158,6 @@
      shadow edges in this mode; give them an explicit system border. */
   button,
   .dm-handoff-card,
-  .group-mission-card,
   .plan-card,
   .gc-card {
     border: 1px solid ButtonText;
