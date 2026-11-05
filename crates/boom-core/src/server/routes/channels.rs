@@ -776,7 +776,14 @@ fn verify_meta_webhook(
     let provided = q.hub_verify_token.as_deref().unwrap_or("");
     let expected = registry.webhook_verify_token(id);
     match (mode_ok, challenge, expected) {
-        (true, Some(c), Some(exp)) if provided == exp => Ok(c.to_string()),
+        // The verify token is a shared secret: compare in constant
+        // time, like every other secret comparison in the server
+        // (auth::constant_time_eq), not with `==`.
+        (true, Some(c), Some(exp))
+            if crate::server::auth::constant_time_eq(provided.as_bytes(), exp.as_bytes()) =>
+        {
+            Ok(c.to_string())
+        }
         (true, Some(_), Some(_)) => Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "webhook verify_token mismatch",
@@ -1248,7 +1255,12 @@ pub async fn feishu_webhook_receive(
                 "feishu verification token chưa được cấu hình — webhook đóng (fail-closed)",
             )
         })?;
-    if feishu::webhook_token(&payload).as_deref() != Some(expected.as_str()) {
+    // Constant-time compare: the verification token is a shared
+    // secret (same rule as the Meta verify token above).
+    let token_ok = feishu::webhook_token(&payload)
+        .map(|t| crate::server::auth::constant_time_eq(t.as_bytes(), expected.as_bytes()))
+        .unwrap_or(false);
+    if !token_ok {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "feishu webhook verification token mismatch",
