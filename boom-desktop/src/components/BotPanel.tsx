@@ -901,13 +901,37 @@ export function BotRoutines({
   }, [load]);
 
   // Switching bots must not leak the previous bot's one-time secret,
-  // drill-in, or loaded draft.
+  // drill-in, loaded draft, or half-typed form values (bughunt
+  // 2026-11-05: the create form's fields survived the switch, so a
+  // routine typed for bot A could be saved under bot B).
   useEffect(() => {
     setWebhookCreated(null);
     setSelectedJobId(null);
     setLoadedDraft(null);
     setDraftUnmapped(false);
     setFormOpen(false);
+    setCreated(false);
+    setName("");
+    setPrompt("");
+    setPreset("daily");
+    setTime("09:00");
+    setWeekdaySel([1]);
+    setMinutes("30");
+    setTriggerKind("schedule");
+    setChannel("");
+    setChatId("");
+    setSender("");
+    setKeyword("");
+    setAllowBotMessages(false);
+    setAcceptMode("auto");
+    setFormError(null);
+    setEditName("");
+    setEditPrompt("");
+    setEditDeliver("");
+    setDrillError(null);
+    setTestError(null);
+    setSavedFlash(false);
+    setConfirmDelete(false);
   }, [botId]);
 
   /* ---------------- Chat drafts ---------------- */
@@ -2326,6 +2350,27 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+
+  // Switching bots must not leak the previous bot's edit session
+  // (bughunt 2026-11-05): the panel stays mounted while App swaps
+  // the `bot` prop, and the edit fields were seeded only once from
+  // the initial bot — a mid-edit switch showed bot A's unsaved
+  // name/prompt/provider on bot B, and Save would have written
+  // A's identity onto B. Reset the whole edit session per bot.
+  useEffect(() => {
+    setEditing(false);
+    setName(bot.name);
+    setDescription(bot.description ?? "");
+    setSystemPrompt(bot.system_prompt ?? "");
+    setProviderId(bot.provider_id ?? "");
+    setModel(bot.model ?? "");
+    setError(null);
+    setShareOpen(false);
+    // Only the bot identity drives the reset; the field values are
+    // re-seeded FROM the new bot, not tracked as deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot.id]);
+
   // Grok-style panel (Son, 2026-10-26): one content area under three
   // small tabs — Details | Library | Computer.
   const [tab, setTab] = useState<"details" | "library" | "computer">("details");
