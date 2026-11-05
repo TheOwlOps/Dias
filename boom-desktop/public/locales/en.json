@@ -40,7 +40,10 @@
     "windowMinimize": "Minimize",
     "windowMaximize": "Maximize",
     "windowRestore": "Restore",
-    "windowClose": "Close"
+    "windowClose": "Close",
+    "chatView": "Chat view",
+    "sessions": "Sessions",
+    "openSessions": "Open sessions"
   },
   "chat": {
     "backendDown": "Backend is not running",

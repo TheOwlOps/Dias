@@ -40,7 +40,10 @@
     "windowMinimize": "Thu nhỏ",
     "windowMaximize": "Phóng to",
     "windowRestore": "Khôi phục",
-    "windowClose": "Đóng"
+    "windowClose": "Đóng",
+    "chatView": "Khung trò chuyện",
+    "sessions": "Các phiên",
+    "openSessions": "Mở danh sách phiên"
   },
   "chat": {
     "backendDown": "Backend không chạy",

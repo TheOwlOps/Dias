@@ -40,7 +40,10 @@
     "windowMinimize": "최소화",
     "windowMaximize": "최대화",
     "windowRestore": "복원",
-    "windowClose": "닫기"
+    "windowClose": "닫기",
+    "chatView": "채팅 보기",
+    "sessions": "세션",
+    "openSessions": "세션 열기"
   },
   "chat": {
     "backendDown": "백엔드가 실행 중이 아닙니다",

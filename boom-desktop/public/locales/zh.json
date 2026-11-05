@@ -40,7 +40,10 @@
     "windowMinimize": "最小化",
     "windowMaximize": "最大化",
     "windowRestore": "还原",
-    "windowClose": "关闭"
+    "windowClose": "关闭",
+    "chatView": "聊天视图",
+    "sessions": "会话",
+    "openSessions": "打开会话"
   },
   "chat": {
     "backendDown": "后端未运行",

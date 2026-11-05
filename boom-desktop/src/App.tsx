@@ -662,7 +662,7 @@ function AppContent() {
       {/* Center column — slim header, chat view */}
       <main id="boom-main" className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
         {/* Chat is the main view; group chat takes over when a group is selected. */}
-        <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel" aria-label="Chat view">
+        <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel" aria-label={t("app.chatView")}>
           {/* Full backend health panel — only visible while disconnected. */}
           <BackendStatus />
           {activeGroupId ? (
@@ -708,7 +708,7 @@ function AppContent() {
 
       {/* Sidebar as overlay drawer on <768px */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label="Sessions">
+        <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label={t("app.sessions")}>
           <div
             className="fade-in absolute inset-0 bg-black/60"
             onClick={() => setMobileNavOpen(false)}
@@ -729,8 +729,8 @@ function AppContent() {
         <button
           type="button"
           onClick={() => setMobileNavOpen(true)}
-          title="Open sessions"
-          aria-label="Open sessions"
+          title={t("app.openSessions")}
+          aria-label={t("app.openSessions")}
           className="btn-hover fixed bottom-5 left-5 z-30 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-lg md:hidden"
         >
           <Menu className="h-5 w-5" aria-hidden="true" />

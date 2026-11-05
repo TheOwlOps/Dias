@@ -40,7 +40,10 @@
     "windowMinimize": "最小化",
     "windowMaximize": "最大化",
     "windowRestore": "元に戻す",
-    "windowClose": "閉じる"
+    "windowClose": "閉じる",
+    "chatView": "チャットビュー",
+    "sessions": "セッション",
+    "openSessions": "セッションを開く"
   },
   "chat": {
     "backendDown": "バックエンドが起動していません",
