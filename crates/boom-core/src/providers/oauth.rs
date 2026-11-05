@@ -84,16 +84,21 @@ impl OAuthTokens {
 
     pub fn save(&self, provider_id: &str) -> std::io::Result<()> {
         let path = token_path(provider_id);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let data = serde_json::to_string_pretty(self).unwrap_or_default();
-        std::fs::write(&path, data)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
+        // Atomic + owner-only via the shared helper (tmp + rename,
+        // 0600 from creation): a truncate-write torn by a crash would
+        // destroy the stored refresh token, and chmod-after-write
+        // leaves a world-readable window for a live credential.
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| std::io::Error::other("oauth token path has no file name"))?;
+        crate::server::state::atomic_write_secret(&dir, &name, &data)?;
         Ok(())
     }
 
@@ -745,5 +750,49 @@ mod tests {
             a.verifier.len()
         );
         assert_eq!(a.challenge, pkce_challenge(&a.verifier));
+    }
+}
+
+#[cfg(test)]
+mod data_integrity_tests {
+    use super::*;
+
+    /// Bughunt 2026-11-05 lane 4: OAuth refresh tokens must be written
+    /// atomically (tmp+rename) at 0600. A truncate-write torn by a
+    /// crash destroys the stored login; following a symlink proves
+    /// the write is NOT rename-based today.
+    #[tokio::test]
+    async fn token_save_is_atomic_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        let oauth_dir = dir.path().join("oauth");
+        std::fs::create_dir_all(&oauth_dir).unwrap();
+        let victim = dir.path().join("victim.json");
+        std::fs::write(&victim, "ORIGINAL").unwrap();
+        let target = oauth_dir.join("testprov.json");
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        let toks = OAuthTokens {
+            refresh_token: format!("sample-rt-{}", 7),
+            access_token: format!("sample-at-{}", 7),
+            expires_at: 42,
+            ..Default::default()
+        };
+        toks.save("testprov").expect("save tokens");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+        assert!(!target.is_symlink());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // Roundtrip via the file itself (not load(), whose path is
+        // re-derived from BOOM_HOME and can race other env tests).
+        let on_disk: OAuthTokens =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(on_disk.refresh_token, format!("sample-rt-{}", 7));
+        match old {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
     }
 }

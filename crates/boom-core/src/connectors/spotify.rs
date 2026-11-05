@@ -109,7 +109,14 @@ pub fn save_token(id: &str, tok: &SpotifyToken) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("create token dir: {e}"))?;
     }
     let raw = serde_json::to_string_pretty(tok).map_err(|e| format!("encode token: {e}"))?;
-    std::fs::write(&path, raw).map_err(|e| format!("write token file: {e}"))?;
+    // Atomic write: owner-only temp (0600 from creation via the
+    // connectors' secret-file helper), then rename over the target —
+    // a truncate-write torn by a crash would destroy the stored
+    // refresh token, and chmod-after-write leaves a readable window.
+    let tmp = path.with_extension("json.tmp");
+    super::write_secret_file_public(&tmp, raw.as_bytes())
+        .map_err(|e| format!("write token file: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("write token file: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -984,5 +991,42 @@ mod tests {
 
     fn dummy() -> Shared {
         Arc::new(Mutex::new(SpotifyConnector::with_token(None)))
+    }
+}
+
+#[cfg(test)]
+mod data_integrity_tests {
+    use super::*;
+
+    /// Bughunt 2026-11-05 lane 4: the Spotify token file must be
+    /// written atomically (tmp+rename) at 0600, not truncate-written.
+    #[tokio::test]
+    async fn token_save_is_atomic_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env_guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        let conn_dir = dir.path().join("connectors");
+        std::fs::create_dir_all(&conn_dir).unwrap();
+        let victim = dir.path().join("victim.json");
+        std::fs::write(&victim, "ORIGINAL").unwrap();
+        let target = conn_dir.join("spotify.json");
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        let tok = SpotifyToken {
+            access_token: "a1".to_string(),
+            refresh_token: Some("refresh-1".to_string()),
+            expires_at: 42,
+            extra: None,
+        };
+        save_token("spotify", &tok).expect("save token");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+        assert!(!target.is_symlink());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        match old {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
     }
 }

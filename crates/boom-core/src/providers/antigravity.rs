@@ -68,16 +68,20 @@ impl AntigravityTokens {
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = token_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let data = serde_json::to_string_pretty(self).unwrap_or_default();
-        std::fs::write(&path, data)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
+        // Atomic + owner-only via the shared helper (tmp + rename,
+        // 0600 from creation) — same reasoning as
+        // `providers::oauth::OAuthTokens::save`.
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| std::io::Error::other("antigravity token path has no file name"))?;
+        crate::server::state::atomic_write_secret(&dir, &name, &data)?;
         Ok(())
     }
 
@@ -1066,5 +1070,39 @@ mod tests {
         disk.refresh_token = "rotated-refresh".to_string();
         assert!(!should_clear_on_refresh_failure("old-refresh", Some(&disk)));
         assert!(!should_clear_on_refresh_failure("old-refresh", None));
+    }
+}
+
+#[cfg(test)]
+mod data_integrity_tests {
+    use super::*;
+
+    /// Bughunt 2026-11-05 lane 4: the Antigravity refresh token file
+    /// must be written atomically (tmp+rename) at 0600, not by a
+    /// truncate-write that a crash can tear.
+    #[tokio::test]
+    async fn token_save_is_atomic_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        let victim = dir.path().join("victim.json");
+        std::fs::write(&victim, "ORIGINAL").unwrap();
+        let target = dir.path().join("antigravity.json");
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        let toks = AntigravityTokens {
+            refresh_token: "<redacted>".to_string(),
+            ..Default::default()
+        };
+        toks.save().expect("save tokens");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+        assert!(!target.is_symlink());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        match old {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
     }
 }
