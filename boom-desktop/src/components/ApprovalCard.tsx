@@ -447,12 +447,13 @@ export function NeedsHumanTicketCardView({
             {t("approvals.needsHumanTitle")} ·{" "}
             <span className="approval-prompt-tool">{ticketKindLabel(t, tk.kind)}</span>
           </span>
-          {/* The bot must be identifiable for the human to decide: a
-              resolved display name when the host view knows it,
-              otherwise the ticket's own bot id (the owner's work
-              item, served by their own API). */}
+          {/* The bot line shows a resolved display name when the
+              host view knows it; otherwise a generic unknown-bot
+              label. The raw bot_id is NEVER rendered (same rule as
+              the pending cards above): it is an internal identifier,
+              not a name the human can act on. */}
           <span className="approval-prompt-bot">
-            {botLabel(tk.bot_id) ?? t("approvals.botLabel", { bot: tk.bot_id })}
+            {botLabel(tk.bot_id) ?? t("approvals.ticketBotUnknown")}
           </span>
           <span className="approval-prompt-exp">
             {t("approvals.ticketAge", {
@@ -461,9 +462,9 @@ export function NeedsHumanTicketCardView({
           </span>
         </div>
         <div className="approval-prompt-hint">{t("approvals.needsHumanHint")}</div>
-        {(tk.reason ?? tk.last_error) && (
-          <div className="approval-prompt-args" title={tk.reason ?? tk.last_error ?? ""}>
-            {t("approvals.ticketReason", { reason: tk.reason ?? tk.last_error ?? "" })}
+        {ticketReasonText(t, tk) && (
+          <div className="approval-prompt-args" title={ticketReasonText(t, tk) ?? ""}>
+            {t("approvals.ticketReason", { reason: ticketReasonText(t, tk) ?? "" })}
           </div>
         )}
         {tk.channel && (
@@ -884,8 +885,55 @@ function ticketKindLabel(
     case "routine_webhook":
       return t("approvals.ticketKindRoutineWebhook");
     default:
-      return kind;
+      return t("approvals.ticketKindOther");
   }
+}
+
+/**
+ * Plain-language reason for a needs-human ticket. The server's
+ * `blocked_reason` is a snake_case CODE (see the writers in
+ * crates/boom-core: tickets.rs, cron.rs, channel_runner.rs) — it is
+ * mapped through the locale table and NEVER rendered raw; an
+ * unmapped code degrades to the generic phrase rather than leaking
+ * the code. Only when no code is present does the free-text
+ * `last_error` (a human-readable error message, e.g. a provider
+ * failure) render, verbatim.
+ */
+function ticketReasonText(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  tk: TicketSummary,
+): string | null {
+  if (tk.reason) {
+    switch (tk.reason) {
+      case "turn_failed_exhausted":
+        return t("approvals.ticketReasonTurnFailed");
+      case "busy_exhausted":
+        return t("approvals.ticketReasonBusy");
+      case "bot_missing":
+        return t("approvals.ticketReasonBotMissing");
+      case "not_configured":
+        return t("approvals.ticketReasonNotConfigured");
+      case "watchdog_cut":
+        return t("approvals.ticketReasonWatchdogCut");
+      case "job_missing":
+        return t("approvals.ticketReasonJobMissing");
+      case "delivery_failed":
+        return t("approvals.ticketReasonDeliveryFailed");
+      case "delivery_unconfirmed":
+        return t("approvals.ticketReasonDeliveryUnconfirmed");
+      case "awaiting_approval":
+        return t("approvals.ticketReasonAwaitingApproval");
+      case "payload_missing":
+        return t("approvals.ticketReasonPayloadMissing");
+      case "binding_missing":
+        return t("approvals.ticketReasonBindingMissing");
+      case "binding_changed":
+        return t("approvals.ticketReasonBindingChanged");
+      default:
+        return t("approvals.ticketReasonUnknown");
+    }
+  }
+  return tk.last_error ?? null;
 }
 
 function ExpiryLabel({ expiresAt, nowSecs }: { expiresAt: number; nowSecs: number }) {

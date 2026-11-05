@@ -666,7 +666,8 @@ describe("ApprovalCard needs-human tickets (IDEA 1)", () => {
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain("approvals.needsHumanTitle");
     expect(card!.textContent).toContain("approvals.ticketKindChannelMessage");
-    expect(card!.textContent).toContain("approvals.ticketReason|turn_failed_exhausted");
+    expect(card!.textContent).toContain("approvals.ticketReason|approvals.ticketReasonTurnFailed");
+    expect(card!.textContent).not.toContain("turn_failed_exhausted");
     expect(card!.textContent).toContain("approvals.ticketChannel|telegram");
     expect(card!.textContent).toContain("approvals.ticketAge|");
     expect(card!.textContent).toContain("approvals.botLabel|RigBot Seven");
@@ -674,12 +675,45 @@ describe("ApprovalCard needs-human tickets (IDEA 1)", () => {
     expect(buttonByText("approvals.ticketDiscard")).toBeDefined();
   });
 
-  it("falls back to the ticket's bot id when no display name resolves (the human must know which bot)", async () => {
+  it("labels the bot with a generic unknown-bot string when no display name resolves — never the raw bot id", async () => {
     needsHuman = [needsHumanTicket()];
     await mount();
     const card = container.querySelector('[data-kind="needs-human"]');
     expect(card).not.toBeNull();
-    expect(card!.textContent).toContain("approvals.botLabel|bot-7");
+    expect(card!.textContent).toContain("approvals.ticketBotUnknown");
+    expect(card!.textContent).not.toContain("bot-7");
+    expect(card!.getAttribute("title") ?? "").not.toContain("bot-7");
+  });
+
+  it("never renders a raw snake_case reason code or an unknown raw ticket kind", async () => {
+    needsHuman = [
+      {
+        ...needsHumanTicket(),
+        kind: "mystery_kind",
+        reason: "some_new_snake_code",
+        last_error: null,
+      },
+    ];
+    await mount(new Map([["bot-7", "RigBot Seven"]]));
+    const card = container.querySelector('[data-kind="needs-human"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.ticketKindOther");
+    expect(card!.textContent).toContain(
+      "approvals.ticketReason|approvals.ticketReasonUnknown",
+    );
+    expect(card!.textContent).not.toContain("mystery_kind");
+    expect(card!.textContent).not.toContain("some_new_snake_code");
+    expect(card!.innerHTML).not.toContain("some_new_snake_code");
+  });
+
+  it("renders the free-text last_error when the ticket carries no reason code", async () => {
+    needsHuman = [
+      { ...needsHumanTicket(), reason: null, last_error: "provider timeout" },
+    ];
+    await mount(new Map([["bot-7", "RigBot Seven"]]));
+    const card = container.querySelector('[data-kind="needs-human"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain("approvals.ticketReason|provider timeout");
   });
 
   it("requeue and discard call the ticket routes with the ticket id", async () => {
