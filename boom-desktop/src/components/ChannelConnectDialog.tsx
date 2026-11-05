@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, KeyRound, Loader2, X } from "lucide-react";
 import { connectChannel } from "../lib/api";
 import { useLanguage } from "../lib/language";
@@ -46,6 +46,31 @@ export default function ChannelConnectDialog({
       setBusy(false);
       setError(null);
     }
+  }, [channelId]);
+
+  // Escape closes the dialog through the same wipe-and-close path
+  // as the backdrop / X (bughunt 2026-11-05). This dialog also
+  // renders in the Sidebar (ChannelMonitor), where the Marketplace's
+  // nested-overlay Escape machinery does not exist and App's global
+  // Escape only closes settings/the mobile drawer — Escape used to
+  // do nothing there. Capture phase + stopPropagation (the
+  // CommandPalette C6 pattern): this dialog is the topmost layer
+  // while open, so outer layers must not also react to the key.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (channelId === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setToken(""); // wipe the credential from state, as handleClose does
+      setShowToken(false);
+      setError(null);
+      onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [channelId]);
 
   if (channelId === null) return null;
