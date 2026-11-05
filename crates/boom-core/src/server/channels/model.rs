@@ -2009,7 +2009,27 @@ impl ChannelMessage {
         InboundMessage {
             id: self.message_id.clone(),
             chat_id: self.address.conversation_id.clone(),
-            sender: self.author.display_name.clone(),
+            // Sender identity for admission / routine filters /
+            // self-echo: the display name when the adapter supplied
+            // one (Discord gateway, Slack — prompts render it), else
+            // the stable platform user id. Bridges that wire actors
+            // with ONLY a platform id (facebook-personal,
+            // whatsapp-personal, zalo-personal without a name)
+            // previously projected `sender: None` for every message,
+            // which admission classifies as SenderKind::Unknown —
+            // allowlists and sender filters could never match them.
+            sender: self
+                .author
+                .display_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    if self.author.platform_user_id.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.author.platform_user_id.clone())
+                    }
+                }),
             text: self.content.plain_text(),
             ts: if self.ts.is_empty() { None } else { Some(self.ts.clone()) },
             language_code: None,
@@ -2438,6 +2458,36 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn to_inbound_falls_back_to_platform_user_id_when_no_display_name() {
+        // Bridges whose actors carry only a platform id (no display
+        // name — facebook-personal and whatsapp-personal wire their
+        // actors exactly that way) must still yield a sender
+        // identity: `sender: None` classifies as SenderKind::Unknown
+        // in admission and can never match an allowlist or a routine
+        // sender filter.
+        let mut channel = message(
+            "whatsapp-personal",
+            "12345@s.whatsapp.net",
+            ConversationKind::Direct,
+            vec![MessageSegment::Text {
+                text: "hi".to_string(),
+            }],
+        );
+        channel.author = Actor {
+            platform_user_id: "12345".to_string(),
+            display_name: None,
+            avatar_url: None,
+            is_bot: false,
+        };
+        assert_eq!(channel.to_inbound().sender.as_deref(), Some("12345"));
+
+        // A present display name still wins (existing behaviour for
+        // Discord gateway / Slack, whose prompts render the name).
+        channel.author.display_name = Some("Alice".to_string());
+        assert_eq!(channel.to_inbound().sender.as_deref(), Some("Alice"));
     }
 
     #[test]
