@@ -87,6 +87,27 @@ fn emit_phase(
     }
 }
 
+/// The watchdog tap's flush handle: the seal the turn sends when
+/// it is done emitting, plus the forwarder task that drains the
+/// tap on seal (see the tap setup in `run_turn`).
+type TapFlush = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+);
+
+/// Seal the tap and wait until the forwarder has delivered every
+/// queued phase to the caller's sink. Post-seal the forwarder only
+/// drains a finite queue through unbounded (never-blocking) sends,
+/// so this await is bounded by the queue length, never by another
+/// task's lifetime. A forwarder that already exited (sink gone /
+/// tap closed) makes the await a no-op.
+async fn flush_tap(tap: Option<TapFlush>) {
+    if let Some((seal, handle)) = tap {
+        let _ = seal.send(());
+        let _ = handle.await;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tool policy (guardrail + approval gate seam)
 // ---------------------------------------------------------------------------
@@ -613,18 +634,58 @@ impl ReActLoop {
         let park_check: Arc<dyn Fn() -> bool + Send + Sync> =
             self.shared.park_check.clone().unwrap_or_else(|| Arc::new(|| false));
         let saved_progress = self.shared.config.progress.take();
+        // Delivery guarantee (bug hunt 2026-11-05): the tap's
+        // forwarder is SEALED and AWAITED before every return out
+        // of this fn (see `flush_tap`), so when `run_turn` returns,
+        // every phase the turn emitted has been delivered to the
+        // caller's sink (or the sink is gone) — consumers that
+        // drain the sink synchronously at turn end (the DM SSE
+        // path's `try_recv` drain before its terminal events) rely
+        // on exactly that. The seal — not tap-channel close — is
+        // the drain trigger: a detached background subagent holds
+        // a `Shared` clone whose config still carries a tap sender
+        // clone (`spawn_subagent_background`), so waiting for all
+        // senders to drop could stall the turn for the subagent's
+        // whole budget. A phase emitted into the tap after the
+        // seal (only possible from such a detached holder) is
+        // dropped with the tap — it was never ordered against the
+        // turn's own phases.
+        let mut tap_flush: Option<TapFlush> = None;
         if let Some(orig) = saved_progress.clone() {
             let (tap_tx, mut tap_rx) =
                 tokio::sync::mpsc::unbounded_channel::<TurnPhase>();
+            let (seal_tx, mut seal_rx) = tokio::sync::oneshot::channel::<()>();
             let tap_wd = watchdog.clone();
-            tokio::spawn(async move {
-                while let Some(p) = tap_rx.recv().await {
-                    tap_wd.note_phase(&p);
-                    if orig.send(p).is_err() {
-                        break;
+            let handle = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut seal_rx => {
+                            // Sealed: every send the turn itself
+                            // made happened-before the seal, so the
+                            // remainder is already queued — drain it
+                            // and finish.
+                            while let Ok(p) = tap_rx.try_recv() {
+                                tap_wd.note_phase(&p);
+                                if orig.send(p).is_err() {
+                                    return;
+                                }
+                            }
+                            break;
+                        }
+                        p = tap_rx.recv() => match p {
+                            Some(p) => {
+                                tap_wd.note_phase(&p);
+                                if orig.send(p).is_err() {
+                                    break;
+                                }
+                            }
+                            None => break,
+                        },
                     }
                 }
             });
+            tap_flush = Some((seal_tx, handle));
             self.shared.config.progress = Some(tap_tx);
         }
         let mut wd_cut: Option<CutReason> = None;
@@ -691,7 +752,8 @@ impl ReActLoop {
                 StepOutcome::Done(Some(r)) => match r {
                     Ok(r) => r,
                     Err(e) => {
-                        self.shared.config.progress = saved_progress.clone();
+                        self.shared.config.progress = saved_progress;
+                        flush_tap(tap_flush).await;
                         return Err(AgentError::Llm(e.to_string()));
                     }
                 },
@@ -1068,10 +1130,13 @@ impl ReActLoop {
         // trajectory already carries every step, so nothing extra is needed.
         // Real phase: the turn is complete (the route's `done` SSE event follows).
         emit_phase(&self.shared.config.progress, TurnPhase::new("done"));
-        // Restore the caller's progress sender (the watchdog tap
-        // installed at turn start drops with this assignment, which
-        // ends the tap forwarder once the loop's other clones go).
+        // Restore the caller's progress sender, then seal + flush
+        // the watchdog tap: `done` (and every phase before it) is
+        // delivered to the caller's sink before this return, so a
+        // consumer draining the sink at turn end sees the whole
+        // ordered stream, terminal phase included.
         self.shared.config.progress = saved_progress;
+        flush_tap(tap_flush).await;
         Ok(TurnResult {
             success: error.is_none(),
             final_answer: if final_text.is_empty() && stop_reason != "cancelled" {

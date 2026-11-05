@@ -289,6 +289,32 @@ fn harness_with_progress(
 /// earlier phase has been delivered. Await it (bounded, so a missing
 /// `done` fails the assertions instead of hanging), then sweep
 /// whatever is already queued behind it.
+/// Regression (bug hunt 2026-11-05): `run_turn` must not return
+/// while any phase it emitted is still in flight through the
+/// watchdog tap. Production consumers rely on that guarantee —
+/// `routes::chat::execute_dm_turn` breaks its forward loop when
+/// the turn future lands and then drains with a bare `try_recv`
+/// before queueing the terminal SSE events, so a tail still in
+/// the tap (the `writing`/`done` phases are emitted after the
+/// turn's last await, with no yield in between) was lost or
+/// delivered after `done`. On the current-thread test runtime
+/// the forwarder cannot run between the final emission and the
+/// return, so this is deterministic: pre-fix the sink holds only
+/// the phases forwarded during earlier awaits.
+#[tokio::test]
+async fn phases_fully_delivered_when_run_turn_returns() {
+    let (mut h, mut rx) =
+        harness_with_progress(vec![resp("hello there", vec![])], tools_map(&[]));
+    let r = h.run_turn("hi").await.unwrap();
+    assert!(r.success);
+    // NO awaited drain: everything must already be in the sink.
+    let mut names = Vec::new();
+    while let Ok(p) = rx.try_recv() {
+        names.push(p.phase);
+    }
+    assert_eq!(names, vec!["reasoning", "writing", "done"]);
+}
+
 async fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<TurnPhase>) -> Vec<TurnPhase> {
     let mut out = Vec::new();
     let collect = async {
