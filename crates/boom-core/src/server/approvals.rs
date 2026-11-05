@@ -132,15 +132,30 @@ pub fn load_rules() -> ApprovalRules {
     }
 }
 
+/// Atomic, owner-only write of an approvals-store file at an
+/// arbitrary path (production: `$BOOM_HOME/approvals.json`), routed
+/// through the shared [`super::state::atomic_write_secret`] helper
+/// (tmp + rename, 0600 from creation). approvals.json carries
+/// security state — broker grants and the Auto Review config — so a
+/// truncate-write torn by a crash must never be able to corrupt it.
+fn atomic_write_at(path: &std::path::Path, body: &str) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("approvals path has no file name: {}", path.display()))?;
+    super::state::atomic_write_secret(&dir, &name, body)
+        .map(|_| ())
+        .map_err(|e| format!("cannot write approvals file {}: {e}", path.display()))
+}
+
 pub fn save_rules_at(path: &std::path::Path, rules: &ApprovalRules) -> std::io::Result<()> {
     let body = serde_json::to_string_pretty(rules).unwrap_or_else(|_| "{}".to_string());
-    std::fs::write(path, body)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    atomic_write_at(path, &body).map_err(std::io::Error::other)
 }
 
 pub fn save_rules(rules: &ApprovalRules) -> std::io::Result<()> {
@@ -1130,22 +1145,17 @@ fn load_approvals_file(path: &std::path::Path) -> Result<ApprovalsFile, String> 
 fn write_approvals_file(path: &std::path::Path, file: &ApprovalsFile) -> Result<(), String> {
     let body = serde_json::to_string_pretty(file)
         .map_err(|e| format!("cannot encode approvals file: {e}"))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, body)
-        .map_err(|e| format!("cannot write approvals file {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    atomic_write_at(path, &body)
 }
 
 fn save_approvals_file(path: &std::path::Path, grants: &[BrokerGrant]) -> Result<(), String> {
-    let mut file = load_approvals_file(path).unwrap_or_default();
+    // Fail closed, mirroring load_approvals_file's contract: a file
+    // that exists but cannot be parsed must NOT be silently replaced
+    // with defaults + the new grants — that would destroy the rule
+    // fields and Auto Review config it carries (and the evidence
+    // needed to recover them). The broker already treats unreadable
+    // state as a floor deny; persisting over it stays an error.
+    let mut file = load_approvals_file(path)?;
     file.grants = grants.to_vec();
     write_approvals_file(path, &file)
 }

@@ -2441,3 +2441,73 @@ async fn pending_for_session_reports_park_details_and_clears() {
     handle.await.unwrap().unwrap();
     assert!(broker.pending_for_session("sess_park_details_unique").is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Data-integrity (bughunt 2026-11-05, lane 4): approvals.json holds
+// security state (broker grants + auto-review config). Its writes must
+// be atomic (tmp+rename via state::atomic_write_secret) — a direct
+// truncate-write torn by a crash corrupts the grant store — and a
+// save must NEVER silently overwrite a file it cannot parse (that
+// would destroy the rule fields / auto-review config it failed to
+// read, exactly the evidence needed to recover).
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn approvals_write_replaces_symlink_instead_of_following_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let victim = dir.path().join("victim.json");
+    std::fs::write(&victim, "ORIGINAL").unwrap();
+    let target = dir.path().join("approvals.json");
+    std::os::unix::fs::symlink(&victim, &target).unwrap();
+    let file = ApprovalsFile::default();
+    write_approvals_file(&target, &file).expect("write approvals");
+    // Rename semantics: the symlink itself is replaced, the victim is
+    // untouched. A truncate-write would have clobbered the victim.
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+    assert!(!target.is_symlink());
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "approvals.json must land owner-only");
+}
+
+#[test]
+fn save_approvals_file_refuses_to_overwrite_unparseable_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("approvals.json");
+    // Valid JSON, wrong shape for `grants`, but carrying an
+    // auto_review config a default-overwrite would silently destroy.
+    let original = r#"{"enabled":true,"grants":"BROKEN","auto_review":{"enabled":true,"rules":[]}}"#;
+    std::fs::write(&path, original).unwrap();
+    let grant = BrokerGrant {
+        id: "g1".to_string(),
+        bot_id: "b1".to_string(),
+        tool: "shell_run".to_string(),
+        args_sha256: "abc".to_string(),
+        summary: "s".to_string(),
+        created_at: 1,
+    };
+    let res = save_approvals_file(&path, &[grant]);
+    assert!(res.is_err(), "saving over an unparseable approvals file must fail closed, got {res:?}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        original,
+        "the unparseable file must be left byte-identical"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_rules_at_replaces_symlink_instead_of_following_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let victim = dir.path().join("victim.json");
+    std::fs::write(&victim, "ORIGINAL").unwrap();
+    let target = dir.path().join("approvals.json");
+    std::os::unix::fs::symlink(&victim, &target).unwrap();
+    save_rules_at(&target, &ApprovalRules::default()).expect("save rules");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+    assert!(!target.is_symlink());
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
