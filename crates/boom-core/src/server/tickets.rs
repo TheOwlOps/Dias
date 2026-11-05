@@ -1421,6 +1421,32 @@ async fn redrive(state: &super::state::AppState, ticket: Ticket) {
                 });
                 return;
             };
+            // Pause / disabled gate (bug hunt 2026-11-05, Bug C):
+            // every other automatic fire path refuses a paused or
+            // disabled job — the scheduler claim (`take_due_jobs_at`
+            // checks `enabled && !paused`), the channel matcher and
+            // the webhook route (paused → uniform 404) — and the
+            // job's own contract is "no automatic path fires it"
+            // while paused. The pump is an automatic path too: a
+            // ticket intaked just before the owner paused/disabled
+            // the routine (or a retry left outstanding when the
+            // failure guardrail auto-disabled it) must not fire.
+            // Defer WITHOUT dropping the work and WITHOUT burning
+            // the attempt this claim just counted: back to `failed`,
+            // due again in 5 minutes, so resuming the routine lets
+            // a later pump pass pick it up. (Delivery-only retries
+            // returned above, before this gate: sending an
+            // already-produced reply is not a fire.)
+            if !job.enabled || job.paused {
+                let now = now_epoch();
+                let _ = state.tickets.update(&ticket.id, |t| {
+                    t.state = TicketState::Failed;
+                    t.attempts = t.attempts.saturating_sub(1);
+                    t.next_attempt_at = Some(now + 300);
+                    t.note(now, "deferred_routine_inactive", None);
+                });
+                return;
+            }
             let _ = state.tickets.transition(
                 &ticket.id,
                 &[TicketState::Claimed],

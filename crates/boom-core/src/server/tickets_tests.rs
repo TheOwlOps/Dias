@@ -1045,3 +1045,216 @@ fn boot_recovery_unstrands_blocked_tickets() {
     assert_eq!(back.state, TicketState::Pending, "blocked must not strand across a restart");
     assert_eq!(back.blocked_reason, None);
 }
+
+// ---------------------------------------------------------------------------
+// Pump re-drive pause gate (bug hunt 2026-11-05, Bug C)
+// ---------------------------------------------------------------------------
+
+/// Counting harness: records how many turns it ran, answers Ok.
+struct CountingHarness {
+    turns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl crate::server::Harness for CountingHarness {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    fn run_turn(
+        &self,
+        _req: crate::server::state::TurnRequest,
+    ) -> crate::server::BoxFuture<
+        '_,
+        Result<crate::server::state::TurnResult, crate::server::state::TurnError>,
+    > {
+        self.turns
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(crate::server::state::TurnResult {
+                reply: "done".to_string(),
+                strategy: "react".to_string(),
+                errors: serde_json::Map::new(),
+            })
+        })
+    }
+}
+
+struct PumpTempHome {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    prev: Option<String>,
+}
+
+impl PumpTempHome {
+    async fn set() -> Self {
+        let guard = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        Self {
+            _guard: guard,
+            dir,
+            prev,
+        }
+    }
+}
+
+impl Drop for PumpTempHome {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
+    }
+}
+
+fn pump_test_state(
+    harness: std::sync::Arc<dyn crate::server::Harness>,
+    tickets: std::sync::Arc<TicketStore>,
+) -> crate::server::state::AppState {
+    use std::sync::{Arc, Mutex as StdMutex};
+    crate::server::state::AppState {
+        harness,
+        tools: Arc::new(crate::server::defaults::EmptyToolRegistry),
+        providers: Arc::new(crate::server::defaults::StaticProviderRegistry::default()),
+        storage: Arc::new(crate::server::defaults::MemoryStorage::new()),
+        updater: Arc::new(crate::server::defaults::GithubUpdater::new("test")),
+        channels: Arc::new(crate::server::channels::FileChannelRegistry::new()),
+        channel_adapters: Arc::new(
+            crate::server::channels::adapter::AdapterRegistry::default(),
+        ),
+        version: "test".to_string(),
+        start: std::time::Instant::now(),
+        skills_dir: None,
+        log: Arc::new(StdMutex::new(std::collections::VecDeque::new())),
+        turn: Arc::new(crate::server::state::TurnLocks::new()),
+        daemon_wired: false,
+        api_port: 18082,
+        instance_id: "test-instance".to_string(),
+        mcp: boom_mcp::McpManager::new(),
+        tickets,
+    }
+}
+
+#[tokio::test]
+async fn pump_redrive_defers_paused_routine_and_fires_after_resume() {
+    use crate::tools::cron as cron_tools;
+    let home = PumpTempHome::set().await;
+    let turns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tickets = std::sync::Arc::new(TicketStore::in_memory());
+    let state = pump_test_state(
+        std::sync::Arc::new(CountingHarness {
+            turns: turns.clone(),
+        }),
+        tickets.clone(),
+    );
+    let bot = state
+        .storage
+        .create_bot(crate::server::state::NewBot {
+            name: "PumpBot".to_string(),
+            description: String::new(),
+            system_prompt: "You are PumpBot.".to_string(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: None,
+            avatar_color: None,
+            allowed_tools: None,
+            denied_tools: None,
+            channel_bindings: None,
+            skill_names: Vec::new(),
+            provider_id: None,
+            model: None,
+            template_key: None,
+        })
+        .expect("create bot");
+    let job = cron_tools::CronJob {
+        id: "job_pump_pause".to_string(),
+        bot_id: bot.id.clone(),
+        name: None,
+        prompt: "do the routine thing".to_string(),
+        schedule: Some(cron_tools::CronSchedule::EveryMinutes { minutes: 60 }),
+        trigger: None,
+        accept_mode: cron_tools::AcceptMode::Auto,
+        enabled: true,
+        paused: true,
+        created_at: 1_700_000_000,
+        last_run_at: None,
+        next_run_at: 0,
+        deliver_to: None,
+        consecutive_failures: 0,
+        disabled_reason: None,
+        history: Vec::new(),
+    };
+    let write_job = |j: &cron_tools::CronJob| {
+        std::fs::write(
+            home.dir.path().join("crons.json"),
+            serde_json::to_string(&serde_json::json!({ "jobs": [j] })).unwrap(),
+        )
+        .expect("seed crons.json");
+    };
+    write_job(&job);
+    // A routine ticket that already failed once and is due for
+    // its pump retry (intaked before the owner paused the job).
+    let intake = tickets.intake(NewTicket::routine_schedule(
+        &bot.id,
+        &job.id,
+        100,
+        job.prompt.clone(),
+    ));
+    let ticket = intake.ticket;
+    assert!(tickets.claim_one(&ticket.id, 100).is_some());
+    let failed = tickets
+        .fail_attempt_at(&ticket.id, "boom", "turn_failed_exhausted", 100)
+        .expect("fail attempt");
+    assert_eq!(failed.state, TicketState::Failed);
+    let _ = tickets.update_at(&ticket.id, 101, |t| {
+        t.next_attempt_at = Some(1);
+    });
+
+    pump_once(&state).await;
+    // The pump spawns re-drives; give them a bounded window.
+    let mut settled = None;
+    for _ in 0..40 {
+        let t = tickets.get(&ticket.id).expect("ticket stored");
+        if t.state == TicketState::Done
+            || (t.state == TicketState::Failed
+                && t.next_attempt_at.is_some_and(|at| at > 10_000))
+        {
+            settled = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let settled = settled.expect("pump settled the ticket one way or another");
+    assert_eq!(
+        turns.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a paused routine must not be fired by the pump"
+    );
+    assert_eq!(settled.state, TicketState::Failed, "deferred, not dropped or done");
+    assert!(
+        settled.next_attempt_at.is_some_and(|at| at > 10_000),
+        "deferral schedules a later re-check: {:?}",
+        settled.next_attempt_at
+    );
+    assert_eq!(settled.attempts, 1, "the deferral refunds the pump's claim");
+
+    // Resume: unpause the job, make the ticket due again — the
+    // pump now fires it and the ticket completes.
+    let mut resumed = job.clone();
+    resumed.paused = false;
+    write_job(&resumed);
+    let _ = tickets.update(&ticket.id, |t| {
+        t.next_attempt_at = Some(1);
+    });
+    pump_once(&state).await;
+    let mut done = None;
+    for _ in 0..40 {
+        let t = tickets.get(&ticket.id).expect("ticket stored");
+        if t.state == TicketState::Done {
+            done = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(done.is_some(), "resumed routine fires via the pump");
+    assert_eq!(turns.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
