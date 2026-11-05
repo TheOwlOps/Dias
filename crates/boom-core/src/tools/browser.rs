@@ -1498,12 +1498,20 @@ fn write_logins_index(entries: &[(String, String)]) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&Value::Array(body))
         .map_err(|e| format!("cannot encode logins index: {e}"))?;
     let path = logins_index_path();
-    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    // Atomic + owner-only via the shared helper (tmp + rename, 0600
+    // from creation): the index names every host the user has a saved
+    // login for, and a torn truncate-write would lose the whole index.
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("logins index path has no file name: {}", path.display()))?;
+    crate::server::state::atomic_write_secret(&dir, &name, &text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(())
 }
 
@@ -3704,5 +3712,36 @@ rl.on("line", (line) => {
             None => std::env::remove_var("BOOM_HOME"),
         }
         crate::security::refresh_shield();
+    }
+}
+
+#[cfg(test)]
+mod data_integrity_tests {
+    use super::*;
+
+    /// Bughunt 2026-11-05 lane 4: browser-logins.json (the vault
+    /// index of saved-login hosts/usernames) must be written
+    /// atomically (tmp+rename) at 0600, not truncate-written.
+    #[tokio::test]
+    async fn logins_index_write_is_atomic_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::connectors::TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var("BOOM_HOME").ok();
+        std::env::set_var("BOOM_HOME", dir.path());
+        let victim = dir.path().join("victim.json");
+        std::fs::write(&victim, "ORIGINAL").unwrap();
+        let target = dir.path().join("browser-logins.json");
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        write_logins_index(&[("example.com".to_string(), "alice".to_string())])
+            .expect("write logins index");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+        assert!(!target.is_symlink());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        match old {
+            Some(v) => std::env::set_var("BOOM_HOME", v),
+            None => std::env::remove_var("BOOM_HOME"),
+        }
     }
 }
