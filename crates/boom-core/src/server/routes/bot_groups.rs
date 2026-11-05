@@ -1543,6 +1543,21 @@ impl GroupDmExecutor {
                 // directives AND raw tool/JSON dumps before the reply
                 // is persisted via `resolve_bot_dm` or handed back.
                 let visible = sanitize_group_text(&strip_handoff_lines(&reply));
+                // Secret-egress: DM replies were the one bot-reply
+                // surface with NO shield scan (group replies shield
+                // at `persist_reply`, channel replies in the runner).
+                // A known-secret hit must be withheld HERE — before
+                // `resolve_bot_dm` persists it, before the sync
+                // return hands it to the sender bot (which may quote
+                // it into the group), and before the coordination
+                // segment renders it into the group transcript — with
+                // the exact channel/group semantics: fixed notice
+                // substituted, interception audited label-only.
+                let visible = crate::server::channel_runner::shield_dm_reply(
+                    &visible,
+                    &prepared.to_bot.id,
+                    &prepared.session_id,
+                );
                 let _ = self.state.storage.resolve_bot_dm(
                     &prepared.dm_id,
                     Some(&visible),

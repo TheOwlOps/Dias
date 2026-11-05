@@ -1332,6 +1332,182 @@ async fn dm_async_reply_is_sanitized_before_persist() {
     assert_cleaned(&persisted);
 }
 
+// ---------------------------------------------------------------------------
+// Secret-egress — bot-to-bot DM replies must pass the known-secret
+// shield at the `run_prepared_dm` chokepoint (sync AND async), exactly
+// like group replies at `persist_reply` and channel replies in the
+// runner: a known-value hit is withheld (fixed notice persisted in
+// the DM record AND returned / coordinated, `secret_egress` audit
+// with the store label only, surface `dm_reply`); a clean reply is
+// delivered unchanged. Before this fix `run_prepared_dm` applied
+// only sanitize/strip helpers — a planted provider key in a DM reply
+// persisted and returned raw.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dm_replies_with_known_secret_are_withheld_sync_and_async() {
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "sk-DMTESTa1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ1234567890";
+    const NOTICE: &str = crate::server::channel_runner::SECRET_WITHHELD_NOTICE;
+
+    // Plant the secret in a fake home and rebuild the global shield.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", home.path()) };
+    crate::security::refresh_shield();
+    assert_eq!(
+        crate::security::shield().first_hit(SECRET),
+        Some(crate::security::StoreClass::ProviderKey),
+        "fixture shield must track the planted provider key"
+    );
+    let audit_path = home.path().join("approval-decisions.jsonl");
+    let audit_lines = |path: &std::path::Path| -> usize {
+        std::fs::read_to_string(path)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    };
+
+    struct SecretHarness;
+    impl Harness for SecretHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply: format!("Here is the code you asked for: {SECRET} — done."),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+
+    // (a) Sync DM: the reply returned to the sender bot AND the
+    // persisted DM record carry the notice, never the secret; the
+    // group coordination marker is clean too.
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(SecretHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Share the access code with me please",
+                "context": "Need it for the deploy",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true), "DM completes normally: {out}");
+    assert_eq!(out["reply"], json!(NOTICE), "sync return: {out}");
+    assert!(
+        !out.to_string().contains(SECRET),
+        "sync DM return leaked the secret: {out}"
+    );
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms.len(), 1);
+    assert_eq!(dms[0].status.as_str(), "replied");
+    assert_eq!(dms[0].reply.as_deref(), Some(NOTICE));
+    let messages = state.storage.list_bot_group_messages(&gid);
+    assert!(
+        messages.iter().all(|m| !m.text.contains(SECRET)),
+        "group coordination marker leaked the secret: {messages:?}"
+    );
+    assert_eq!(audit_lines(&audit_path), 1);
+    let audit = std::fs::read_to_string(&audit_path).unwrap();
+    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
+    assert!(audit.contains("\"dm_reply\""), "audit: {audit}");
+    assert!(audit.contains("provider_key"), "audit: {audit}");
+    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
+
+    // (b) Async DM: the reply that lands in the DM thread is the
+    // notice too (async shares the `run_prepared_dm` chokepoint).
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(SecretHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Share the access code with me please",
+                "context": "Need it for the deploy",
+                "async": true,
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true));
+    let dm_id = out["dm_id"].as_str().unwrap().to_string();
+    let mut persisted: Option<String> = None;
+    for _ in 0..50 {
+        let dms = state.storage.list_bot_dms(&gid);
+        if let Some(dm) = dms.iter().find(|d| d.id == dm_id) {
+            if dm.status.as_str() == "replied" {
+                persisted = dm.reply.clone();
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        persisted.as_deref(),
+        Some(NOTICE),
+        "async DM record must carry the withheld notice"
+    );
+    assert_eq!(audit_lines(&audit_path), 2);
+
+    // (c) Clean DM reply: delivered and persisted unchanged, no
+    // further audit line.
+    struct BenignHarness;
+    impl Harness for BenignHarness {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        fn run_turn(&self, _req: TurnRequest) -> BoxFuture<'_, Result<TurnResult, TurnError>> {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    reply: "dinner at 7 works for me".to_string(),
+                    strategy: "auto".to_string(),
+                    errors: Map::new(),
+                })
+            })
+        }
+    }
+    let (state, b1, _b2, gid) = state_with_group(Arc::new(BenignHarness));
+    let group = state.storage.get_bot_group(&gid).unwrap();
+    let out = with_dm_scope(&state, &group, &b1, "One", None, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Ask about dinner plans tonight",
+                "context": "Team dinner",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["reply"], json!("dinner at 7 works for me"));
+    let dms = state.storage.list_bot_dms(&gid);
+    assert_eq!(dms[0].reply.as_deref(), Some("dinner at 7 works for me"));
+    assert_eq!(audit_lines(&audit_path), 2);
+
+    match prev_home {
+        Some(v) => unsafe { std::env::set_var("BOOM_HOME", v) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+    crate::security::refresh_shield();
+}
+
 #[tokio::test]
 async fn message_bot_reply_is_sanitized_before_persist_and_return() {
     let state = test_state(Arc::new(DumpHarness));

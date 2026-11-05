@@ -2903,6 +2903,49 @@ fn group_reply_with_known_secret_is_withheld_and_audited() {
 }
 
 // ---------------------------------------------------------------------------
+// Secret-egress — final bot-to-bot DM replies get the exact channel
+// semantics too (surface labelled `dm_reply`): a known-value hit
+// withholds the reply; near-miss and benign text pass unchanged.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dm_reply_with_known_secret_is_withheld_and_audited() {
+    const SECRET: &str = "sk-DMUNITa1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ98765432";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let shield = crate::security::SecretShield::build_from_home(home.path());
+    let audit_dir = tempfile::tempdir().unwrap();
+    let audit_path = audit_dir.path().join("approval-decisions.jsonl");
+
+    let out = shield_dm_reply_with(
+        &format!("here is that access code: {SECRET} — done"),
+        &shield,
+        "bot_dm",
+        "botmsg_dm_bot_dm",
+        &audit_path,
+    );
+    assert_eq!(out, SECRET_WITHHELD_NOTICE);
+    assert!(!out.contains(SECRET));
+    let audit = std::fs::read_to_string(&audit_path).unwrap();
+    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
+    assert!(audit.contains("provider_key"), "audit: {audit}");
+    assert!(audit.contains("\"dm_reply\""), "audit: {audit}");
+    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
+
+    let benign = "dinner at 7 works for me";
+    assert_eq!(
+        shield_dm_reply_with(benign, &shield, "bot_dm", "botmsg_dm_bot_dm", &audit_path),
+        benign
+    );
+    let lines = std::fs::read_to_string(&audit_path).unwrap().lines().count();
+    assert_eq!(lines, 1, "only the real hit is audited");
+}
+
+// ---------------------------------------------------------------------------
 // Integration: Feishu webhook queue → dispatch → reply to mock Feishu
 // ---------------------------------------------------------------------------
 

@@ -1571,6 +1571,37 @@ pub(crate) fn shield_group_reply_with(
     shield_reply_with(text, shield, bot_id, session_id, audit_path, "group_reply")
 }
 
+/// Production entry for bot-to-bot DM replies: same shield, same
+/// notice, same audit shape as channel/group replies, with the
+/// audit event's surface labelled `dm_reply`.
+pub(crate) fn shield_dm_reply(text: &str, bot_id: &str, session_id: &str) -> String {
+    shield_dm_reply_with(
+        text,
+        &crate::security::shield(),
+        bot_id,
+        session_id,
+        &crate::server::state::boom_home_dir().join("approval-decisions.jsonl"),
+    )
+}
+
+/// Shield one final bot-to-bot DM reply: a DM reply is quoted back
+/// to the sender bot (sync) and persisted in the DM thread (sync AND
+/// async), and the sender may relay it into a group — so a
+/// known-secret hit is withheld exactly like a channel/group reply:
+/// notice substituted, interception audited with the store label
+/// only. Without this scan the `run_prepared_dm` chokepoint applied
+/// only sanitize/strip helpers and a known secret persisted and
+/// delivered raw.
+pub(crate) fn shield_dm_reply_with(
+    text: &str,
+    shield: &crate::security::SecretShield,
+    bot_id: &str,
+    session_id: &str,
+    audit_path: &std::path::Path,
+) -> String {
+    shield_reply_with(text, shield, bot_id, session_id, audit_path, "dm_reply")
+}
+
 /// Shared reply shield for the channel (`channel_reply`) and group
 /// (`group_reply`) surfaces: `surface` is the audit event's tool
 /// label; every other field of the event is identical.
