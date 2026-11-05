@@ -2077,6 +2077,59 @@ pub struct McpManager {
 }
 
 /// Path of the approvals file: same directory as the MCP config.
+/// Atomic, owner-only write for the MCP state files (`mcp.json`,
+/// `mcp_approvals.json`): the temp file is created 0600 *at creation*
+/// on Unix (no world-readable window — `mcp.json` can carry server
+/// env secrets, and the approvals file is security state), then
+/// renamed over the target, then the mode is re-applied. Mirrors
+/// boom-core's `state::atomic_write_secret` (a separate crate, so the
+/// pattern is re-implemented here like `catalog_remote`'s cache
+/// persist) — a truncate-write torn by a crash must never corrupt
+/// either file: a torn approvals file loads as "no baselines", which
+/// silently re-grandfathers every MCP server.
+fn atomic_write_0600(path: &Path, text: &str) -> Result<(), McpError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                McpError::Other(format!("mcp: failed to create dir {}: {e}", parent.display()))
+            })?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| McpError::Other(format!("mcp: path has no file name: {}", path.display())))?;
+    let tmp = path.with_file_name(format!("{file_name}.tmp"));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| McpError::Other(format!("mcp: failed to write {}: {e}", path.display())))?;
+        f.write_all(text.as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| McpError::Other(format!("mcp: failed to write {}: {e}", path.display())))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, text)
+            .map_err(|e| McpError::Other(format!("mcp: failed to write {}: {e}", path.display())))?;
+    }
+    std::fs::rename(&tmp, path)
+        .map_err(|e| McpError::Other(format!("mcp: failed to write {}: {e}", path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 fn approvals_path_for(config_path: &Path) -> PathBuf {
     match config_path.parent() {
         Some(parent) => parent.join("mcp_approvals.json"),
@@ -2278,50 +2331,19 @@ impl McpManager {
         }
     }
 
-    /// Persist `cfg` to `mcp.json` (0600 on unix).
+    /// Persist `cfg` to `mcp.json` (atomic, 0600 on unix).
     fn persist_config(&self, cfg: &McpConfig) -> Result<(), McpError> {
         let text = serde_json::to_string_pretty(cfg)
             .map_err(|e| McpError::Other(format!("mcp: failed to encode config: {e}")))?;
-        if let Some(parent) = self.config_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| McpError::Other(format!("mcp: failed to create config dir: {e}")))?;
-        }
-        std::fs::write(&self.config_path, text)
-            .map_err(|e| McpError::Other(format!("mcp: failed to write config: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                &self.config_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
-        }
-        Ok(())
+        atomic_write_0600(&self.config_path, &text)
     }
 
     /// Persist the approval baselines to `mcp_approvals.json`
-    /// (0600 on unix, mirroring [`Self::persist_config`]).
+    /// (atomic, 0600 on unix, mirroring [`Self::persist_config`]).
     fn persist_approvals(&self, map: &HashMap<String, ApprovalRecord>) -> Result<(), McpError> {
         let text = serde_json::to_string_pretty(map)
             .map_err(|e| McpError::Other(format!("mcp: failed to encode approvals: {e}")))?;
-        if let Some(parent) = self.approvals_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    McpError::Other(format!("mcp: failed to create approvals dir: {e}"))
-                })?;
-            }
-        }
-        std::fs::write(&self.approvals_path, text)
-            .map_err(|e| McpError::Other(format!("mcp: failed to write approvals: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                &self.approvals_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
-        }
-        Ok(())
+        atomic_write_0600(&self.approvals_path, &text)
     }
 
     /// Hash-bound approval evaluation — THE choke point, called from
@@ -5745,5 +5767,33 @@ for line in sys.stdin:
         // The server itself was never blocked by its own chatter.
         let v = mgr.call_tool("s", "alpha", json!({})).await.unwrap();
         assert_eq!(v, json!("alpha:called"));
+    }
+
+    // Bughunt 2026-11-05 lane 4: mcp.json can carry server env
+    // secrets and mcp_approvals.json is security state (approval
+    // baselines); both must be written atomically (tmp+rename) at
+    // 0600, not by truncate-write.
+    #[cfg(unix)]
+    #[test]
+    fn persist_config_and_approvals_are_atomic_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = McpManager::with_config_path(dir.path().join("mcp.json"));
+        let victim = dir.path().join("victim.json");
+        std::fs::write(&victim, "ORIGINAL").unwrap();
+        let cfg_target = dir.path().join("mcp.json");
+        std::os::unix::fs::symlink(&victim, &cfg_target).unwrap();
+        mgr.persist_config(&McpConfig::default()).expect("persist config");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+        assert!(!cfg_target.is_symlink());
+        let mode = std::fs::metadata(&cfg_target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let appr_target = dir.path().join("mcp_approvals.json");
+        std::os::unix::fs::symlink(&victim, &appr_target).unwrap();
+        mgr.persist_approvals(&HashMap::new()).expect("persist approvals");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+        assert!(!appr_target.is_symlink());
+        let mode = std::fs::metadata(&appr_target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
