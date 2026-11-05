@@ -191,8 +191,20 @@ pub fn parse_webhook(body: &Value) -> Vec<InboundMessage> {
         .map(|s| s.to_string());
     out.push(InboundMessage {
         id,
+        // The sender id IS the conversation id for a Zalo OA 1:1
+        // chat — but it must ALSO land in `sender`: admission
+        // (`handle_message` classifies `sender: None` as
+        // SenderKind::Unknown, so per-bot/per-binding allowlists and
+        // routine exact-sender filters could never match a Zalo
+        // sender) and the self-echo gate both key on it. It was
+        // hardcoded `None`, silently dropping an identity the parse
+        // already held.
+        sender: if chat_id.is_empty() {
+            None
+        } else {
+            Some(chat_id.clone())
+        },
         chat_id,
-        sender: None,
         text,
         ts,
         language_code: None,
@@ -254,6 +266,10 @@ mod tests {
         let msgs = parse_webhook(&body);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].chat_id, "user42");
+        // The sender identity must survive parsing: admission and
+        // routine sender filters match on `InboundMessage.sender`;
+        // `None` here made every Zalo sender unmatchable (Unknown).
+        assert_eq!(msgs[0].sender.as_deref(), Some("user42"));
         assert_eq!(msgs[0].text, "xin chào");
         assert_eq!(msgs[0].id, "m99");
     }
