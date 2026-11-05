@@ -1673,6 +1673,18 @@
       "modeHint": "Observar registra lo que se habría aceptado sin ejecutarlo; Apagado descarta los eventos (quedan auditados).",
       "decisionsTitle": "Decisiones de admisión",
       "decisionsEmpty": "Aún no hay decisiones de admisión.",
+      "reason": {
+        "admitted": "admitido",
+        "allowlistPass": "el remitente está en la lista de permitidos",
+        "botMessageOptIn": "los mensajes de bots están permitidos",
+        "botOptInObserve": "mensaje de bot, registrado en modo observación",
+        "botSender": "el remitente es un bot",
+        "modeObserve": "modo de observación",
+        "modeOff": "el modo de aceptación está desactivado",
+        "notOnAllowlist": "el remitente no está en la lista de permitidos",
+        "senderFilterMismatch": "el remitente no coincidió con el filtro de la rutina",
+        "unknown": "sin motivo registrado"
+      },
       "decision": {
         "admitted": "Admitido",
         "observed": "Observado",

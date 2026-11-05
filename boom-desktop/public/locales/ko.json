@@ -1673,6 +1673,18 @@
       "modeHint": "관찰은 실행하지 않고 수락됐을 내용을 기록합니다. 끔은 이벤트를 버립니다(감사 기록은 남음).",
       "decisionsTitle": "수락 결정",
       "decisionsEmpty": "아직 수락 결정이 없습니다.",
+      "reason": {
+        "admitted": "수락됨",
+        "allowlistPass": "발신자가 허용 목록에 있습니다",
+        "botMessageOptIn": "봇 메시지가 허용되어 있습니다",
+        "botOptInObserve": "봇 메시지, 관찰 모드로 기록됨",
+        "botSender": "발신자가 봇입니다",
+        "modeObserve": "관찰 모드",
+        "modeOff": "수락 모드가 꺼져 있습니다",
+        "notOnAllowlist": "발신자가 허용 목록에 없습니다",
+        "senderFilterMismatch": "발신자가 루틴 필터와 일치하지 않았습니다",
+        "unknown": "기록된 이유 없음"
+      },
       "decision": {
         "admitted": "수락됨",
         "observed": "관찰됨",

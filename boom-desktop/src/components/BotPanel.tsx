@@ -2279,6 +2279,39 @@ export function BotAllowedSenders({
 }
 
 /**
+ * Locale key for an admission reason CODE. The server's reason is a
+ * snake_case code from the closed set in crates/boom-core
+ * admission.rs — it is mapped to a plain-language phrase and NEVER
+ * rendered raw (bughunt 2026-11-05); an unmapped code degrades to
+ * the generic phrase. The raw ticket_id is likewise never rendered:
+ * it is an internal identifier with no meaning to the owner.
+ */
+function admissionReasonKey(reason: string): string {
+  switch (reason) {
+    case "admitted":
+      return "botPanel.admission.reason.admitted";
+    case "allowlist_pass":
+      return "botPanel.admission.reason.allowlistPass";
+    case "bot_message_opt_in":
+      return "botPanel.admission.reason.botMessageOptIn";
+    case "bot_opt_in_observe":
+      return "botPanel.admission.reason.botOptInObserve";
+    case "bot_sender":
+      return "botPanel.admission.reason.botSender";
+    case "mode_observe":
+      return "botPanel.admission.reason.modeObserve";
+    case "mode_off":
+      return "botPanel.admission.reason.modeOff";
+    case "not_on_allowlist":
+      return "botPanel.admission.reason.notOnAllowlist";
+    case "sender_filter_mismatch":
+      return "botPanel.admission.reason.senderFilterMismatch";
+    default:
+      return "botPanel.admission.reason.unknown";
+  }
+}
+
+/**
  * Recent admission decisions for this bot (IDEA 2): the management
  * surface for observe mode — what WOULD have been accepted, what
  * was dropped, and why. Simple list, newest first.
@@ -2322,10 +2355,10 @@ export function BotAdmissionDecisions({ botId }: { botId: string }) {
                 {t(`botPanel.admission.decision.${d.decision}`)}
               </span>
               <span>
-                {d.sender ?? "—"} · {d.channel}
+                {d.sender ?? "—"} · {CHANNEL_LABELS[d.channel.toLowerCase()] ?? d.channel}
               </span>
               <span className="botpanel-decision-meta">
-                {d.reason} · {formatSmartTime(d.ts * 1000)} · {d.ticket_id.slice(0, 12)}…
+                {t(admissionReasonKey(d.reason))} · {formatSmartTime(d.ts * 1000)}
               </span>
             </div>
           ))}

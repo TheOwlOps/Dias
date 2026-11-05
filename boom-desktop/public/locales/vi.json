@@ -1673,6 +1673,18 @@
       "modeHint": "Quan sát chỉ ghi lại những gì sẽ được nhận mà không chạy; Tắt thì bỏ sự kiện (vẫn ghi audit).",
       "decisionsTitle": "Quyết định tiếp nhận",
       "decisionsEmpty": "Chưa có quyết định tiếp nhận nào.",
+      "reason": {
+        "admitted": "đã được nhận",
+        "allowlistPass": "người gửi nằm trong danh sách cho phép",
+        "botMessageOptIn": "tin nhắn từ bot đã được chọn cho phép",
+        "botOptInObserve": "tin nhắn từ bot, ghi lại ở chế độ quan sát",
+        "botSender": "người gửi là bot",
+        "modeObserve": "chế độ quan sát",
+        "modeOff": "chế độ nhận đang tắt",
+        "notOnAllowlist": "người gửi không nằm trong danh sách cho phép",
+        "senderFilterMismatch": "người gửi không khớp bộ lọc của routine",
+        "unknown": "không ghi lý do"
+      },
       "decision": {
         "admitted": "Đã nhận",
         "observed": "Quan sát",

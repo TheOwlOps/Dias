@@ -1673,6 +1673,18 @@
       "modeHint": "观察只记录本会被接受的内容而不执行；关闭会丢弃事件（仍会记录审计）。",
       "decisionsTitle": "接受决定",
       "decisionsEmpty": "暂无接受决定。",
+      "reason": {
+        "admitted": "已接受",
+        "allowlistPass": "发件人在允许列表中",
+        "botMessageOptIn": "已允许机器人消息",
+        "botOptInObserve": "机器人消息，已在观察模式下记录",
+        "botSender": "发件人是机器人",
+        "modeObserve": "观察模式",
+        "modeOff": "接受模式已关闭",
+        "notOnAllowlist": "发件人不在允许列表中",
+        "senderFilterMismatch": "发件人与例程的过滤条件不匹配",
+        "unknown": "未记录原因"
+      },
       "decision": {
         "admitted": "已接受",
         "observed": "已观察",

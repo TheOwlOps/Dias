@@ -1673,6 +1673,18 @@
       "modeHint": "Beobachten protokolliert, was angenommen worden wäre, ohne es auszuführen; Aus verwirft Ereignisse (wird trotzdem auditiert).",
       "decisionsTitle": "Annahmeentscheidungen",
       "decisionsEmpty": "Noch keine Annahmeentscheidungen.",
+      "reason": {
+        "admitted": "zugelassen",
+        "allowlistPass": "Absender steht auf der Zulassungsliste",
+        "botMessageOptIn": "Bot-Nachrichten sind erlaubt",
+        "botOptInObserve": "Bot-Nachricht, im Beobachtungsmodus aufgezeichnet",
+        "botSender": "Absender ist ein Bot",
+        "modeObserve": "Beobachtungsmodus",
+        "modeOff": "Annahmemodus ist aus",
+        "notOnAllowlist": "Absender steht nicht auf der Zulassungsliste",
+        "senderFilterMismatch": "Absender entsprach nicht dem Routine-Filter",
+        "unknown": "kein Grund aufgezeichnet"
+      },
       "decision": {
         "admitted": "Angenommen",
         "observed": "Beobachtet",

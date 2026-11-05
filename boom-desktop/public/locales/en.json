@@ -1673,6 +1673,18 @@
       "modeHint": "Observe records what would have been accepted without running it; Off drops events silently (still audited).",
       "decisionsTitle": "Admission decisions",
       "decisionsEmpty": "No admission decisions yet.",
+      "reason": {
+        "admitted": "admitted",
+        "allowlistPass": "sender is on the allowlist",
+        "botMessageOptIn": "bot messages are opted in",
+        "botOptInObserve": "bot message, recorded in observe mode",
+        "botSender": "sender is a bot",
+        "modeObserve": "observe mode",
+        "modeOff": "accept mode is off",
+        "notOnAllowlist": "sender is not on the allowlist",
+        "senderFilterMismatch": "sender did not match the routine's filter",
+        "unknown": "no reason recorded"
+      },
       "decision": {
         "admitted": "Admitted",
         "observed": "Observed",

@@ -1673,6 +1673,18 @@
       "modeHint": "観察は実行せずに「受け付けたはずのもの」を記録します。オフはイベントを破棄します（監査には残ります）。",
       "decisionsTitle": "受付の判断",
       "decisionsEmpty": "まだ受付の判断はありません。",
+      "reason": {
+        "admitted": "受け入れ済み",
+        "allowlistPass": "送信者が許可リストにあります",
+        "botMessageOptIn": "ボットメッセージが許可されています",
+        "botOptInObserve": "ボットメッセージ（観察モードで記録）",
+        "botSender": "送信者はボットです",
+        "modeObserve": "観察モード",
+        "modeOff": "受け入れモードがオフです",
+        "notOnAllowlist": "送信者が許可リストにありません",
+        "senderFilterMismatch": "送信者がルーティンのフィルターと一致しませんでした",
+        "unknown": "理由は記録されていません"
+      },
       "decision": {
         "admitted": "受付",
         "observed": "観察",

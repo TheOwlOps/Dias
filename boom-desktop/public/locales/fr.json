@@ -1673,6 +1673,18 @@
       "modeHint": "Observer enregistre ce qui aurait été accepté sans l'exécuter ; Désactivé ignore les événements (toujours audités).",
       "decisionsTitle": "Décisions d'admission",
       "decisionsEmpty": "Aucune décision d'admission pour le moment.",
+      "reason": {
+        "admitted": "admis",
+        "allowlistPass": "l'expéditeur est sur la liste d'autorisation",
+        "botMessageOptIn": "les messages de bots sont autorisés",
+        "botOptInObserve": "message de bot, enregistré en mode observation",
+        "botSender": "l'expéditeur est un bot",
+        "modeObserve": "mode observation",
+        "modeOff": "le mode d'acceptation est désactivé",
+        "notOnAllowlist": "l'expéditeur n'est pas sur la liste d'autorisation",
+        "senderFilterMismatch": "l'expéditeur ne correspondait pas au filtre de la routine",
+        "unknown": "aucun motif enregistré"
+      },
       "decision": {
         "admitted": "Admis",
         "observed": "Observé",
