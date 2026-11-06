@@ -5,19 +5,30 @@
  * route is the server's per-conversation turn lock saying "agent
  * busy" — it must surface as the typed AgentBusyError, NEVER as
  * BackendUnreachableError (whose copy tells the user the backend is
- * dead and to restart the app). Genuine connectivity failures (fetch
- * throwing) and other HTTP failures keep the BackendUnreachableError
- * mapping. On the pre-fix tree AgentBusyError/getTurnStatus do not
- * exist, so this suite fails there at import time.
+ * dead and to restart the app).
+ *
+ * The taxonomy was completed after the v0.4.0 field incident (a 400
+ * session-guard rejection rendered as "backend is not running —
+ * restart the app"): ANY HTTP response proves the backend is up, so
+ * non-2xx responses now surface as the typed ApiHttpError (status +
+ * the server's message + its machine-readable code when present),
+ * and BackendUnreachableError is reserved for genuine transport
+ * failures (fetch throwing, timeouts). On the pre-fix tree
+ * ApiHttpError does not exist, so this suite fails there at import
+ * time.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AgentBusyError,
+  ApiHttpError,
   BackendUnreachableError,
+  getSessionMessages,
   getTurnStatus,
   isAgentBusyError,
+  isApiHttpError,
   isBackendUnreachableError,
+  isProviderNotConfiguredError,
   parseBrowserStatus,
   parseTurnStatus,
   postChat,
@@ -68,7 +79,7 @@ describe("postChat error mapping", () => {
     expect(isAgentBusyError(err)).toBe(false);
   });
 
-  it("still maps HTTP 500 to BackendUnreachableError, not AgentBusyError", async () => {
+  it("maps HTTP 500 to ApiHttpError — the backend answered, so it is not an outage", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => jsonResponse(500, { error: "chat turn failed" })),
@@ -77,8 +88,72 @@ describe("postChat error mapping", () => {
       () => null,
       (e: unknown) => e,
     );
-    expect(err).toBeInstanceOf(BackendUnreachableError);
+    expect(err).toBeInstanceOf(ApiHttpError);
+    expect(isApiHttpError(err)).toBe(true);
+    expect(isBackendUnreachableError(err)).toBe(false);
     expect(isAgentBusyError(err)).toBe(false);
+    expect((err as ApiHttpError).status).toBe(500);
+    expect((err as ApiHttpError).serverMessage).toBe("chat turn failed");
+    expect((err as ApiHttpError).code).toBeUndefined();
+  });
+
+  it("maps the session-guard 400 to ApiHttpError carrying the machine-readable code", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(400, {
+          error: "session_id must belong to this bot",
+          code: "session_bot_mismatch",
+        }),
+      ),
+    );
+    const err: unknown = await postChat({
+      prompt: "xin chào",
+      session_id: "botmsg_bot-gone",
+    }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ApiHttpError);
+    expect(isBackendUnreachableError(err)).toBe(false);
+    expect((err as ApiHttpError).status).toBe(400);
+    expect((err as ApiHttpError).code).toBe("session_bot_mismatch");
+    expect((err as ApiHttpError).serverMessage).toBe(
+      "session_id must belong to this bot",
+    );
+    // The server's message stays available on `detail` for the
+    // consumers that deliberately surface it (ShareTemplateDialog).
+    expect((err as ApiHttpError).detail).toBe(
+      "session_id must belong to this bot",
+    );
+  });
+
+  it("maps HTTP 503 'agent brain not configured' to a provider-not-configured ApiHttpError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(503, { error: "agent brain not configured" })),
+    );
+    const err: unknown = await postChat({ prompt: "hi" }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ApiHttpError);
+    expect(isProviderNotConfiguredError(err)).toBe(true);
+    expect(isBackendUnreachableError(err)).toBe(false);
+  });
+
+  it("maps non-chat HTTP failures (GET 404) to ApiHttpError too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(404, { error: "not found" })),
+    );
+    const err: unknown = await getSessionMessages("botmsg_nope").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ApiHttpError);
+    expect((err as ApiHttpError).status).toBe(404);
+    expect(isBackendUnreachableError(err)).toBe(false);
   });
 });
 

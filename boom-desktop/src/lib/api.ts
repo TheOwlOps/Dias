@@ -3,9 +3,13 @@
  * Thin HTTP client for the Boom gateway API (`crates/boom-core (Rust)`, see API_CONTRACT.md).
  * No retries, no caching — failures surface honestly.
  * Every response is validated at runtime (unknown + narrowing); wrong shapes throw.
- * Transport failures (network errors, timeouts) and non-2xx responses throw
- * `BackendUnreachableError` — components should detect it with
- * `isBackendUnreachableError()` and render a fallback instead of crashing.
+ * Failure taxonomy: transport failures (network errors, timeouts — the
+ * backend never answered) throw `BackendUnreachableError`; non-2xx HTTP
+ * responses (the backend DID answer) throw `ApiHttpError` carrying the
+ * status, the server's message and its machine-readable code when one
+ * is present. Components should detect them with
+ * `isBackendUnreachableError()` / `isApiHttpError()` and render a
+ * fallback instead of crashing.
  */
 import type {
   Bot, BotDraft, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
@@ -98,9 +102,10 @@ export function getBackendHelpText(): string {
 }
 
 /**
- * Thrown for every failure to get a usable response from the backend:
- * network errors (connection refused, DNS), request timeouts, and
- * non-2xx HTTP responses. Catch it with `isBackendUnreachableError()`.
+ * Thrown when the backend never produced a response at all: network
+ * errors (connection refused, DNS) and request timeouts. An HTTP
+ * error response is NOT this — the backend is up, so it surfaces as
+ * `ApiHttpError` instead. Catch it with `isBackendUnreachableError()`.
  */
 export class BackendUnreachableError extends Error {
   /** Extra context (HTTP status line, timeout length) — informational only. */
@@ -142,6 +147,35 @@ export class AgentBusyError extends Error {
 /** Type guard so components can react to busy rejections specifically. */
 export function isAgentBusyError(err: unknown): err is AgentBusyError {
   return err instanceof AgentBusyError;
+}
+
+/**
+ * Thrown for a non-2xx HTTP response: the backend answered, so this is
+ * never an outage. Carries the HTTP `status`, the server's `{"error"}`
+ * message (`serverMessage`, also the Error's `message` and the `detail`
+ * slot existing consumers read to surface it deliberately), and the
+ * server's machine-readable `code` when the body carries one — views
+ * map known codes to localized copy instead of showing the raw string.
+ */
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly serverMessage: string;
+  readonly code?: string;
+  readonly detail: string;
+
+  constructor(status: number, serverMessage: string, code?: string) {
+    super(serverMessage || `HTTP ${status}`);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.serverMessage = serverMessage;
+    this.code = code;
+    this.detail = serverMessage;
+  }
+}
+
+/** Type guard so components can react to HTTP error responses specifically. */
+export function isApiHttpError(err: unknown): err is ApiHttpError {
+  return err instanceof ApiHttpError;
 }
 
 /**
@@ -188,19 +222,37 @@ async function readErrorMessage(res: Response): Promise<string> {
   return `HTTP ${res.status} ${res.statusText}`.trim();
 }
 
+/** Extract the server's error body: the `{"error"}` message plus the
+ * machine-readable `{"code"}` when the server sends one. */
+async function readErrorBody(res: Response): Promise<{ message: string; code?: string }> {
+  try {
+    const body: unknown = await res.json();
+    if (isRecord(body) && typeof body.error === 'string') {
+      return {
+        message: body.error,
+        code: typeof body.code === 'string' ? body.code : undefined,
+      };
+    }
+  } catch { /* body was not JSON */ }
+  return { message: `HTTP ${res.status} ${res.statusText}`.trim() };
+}
+
 /**
  * Throw the right error for a failed response: HTTP 429 is the
  * server's per-conversation turn lock refusing a second turn —
- * an AgentBusyError, never a backend outage. Every other status
- * keeps the BackendUnreachableError mapping.
+ * an AgentBusyError, never a backend outage. Every other non-2xx
+ * status is an ApiHttpError: the backend answered, so presenting it
+ * as "backend is not running" would be a misdiagnosis (the v0.4.0
+ * incident: a 400 session-guard rejection rendered as an outage).
  */
 async function throwForFailedResponse(res: Response): Promise<never> {
-  const message = await readErrorMessage(res);
+  const { message, code } = await readErrorBody(res);
   if (res.status === 429) throw new AgentBusyError(message);
-  throw new BackendUnreachableError(message);
+  throw new ApiHttpError(res.status, message, code);
 }
 
-/** GET `path`, validate the JSON body with `parse`. Failures throw BackendUnreachableError. */
+/** GET `path`, validate the JSON body with `parse`. Transport failures
+ * throw BackendUnreachableError; HTTP error responses throw ApiHttpError. */
 async function getJson<T>(path: string, parse: (v: unknown) => T): Promise<T> {
   const res = await fetchWithTimeout(
     `${API_BASE}${path}`,
@@ -567,7 +619,7 @@ export async function getChannels(): Promise<ChannelStatus[]> {
 /**
  * Save credentials and connect a channel.
  * Backend contract: POST /api/channels/:id/connect, body { token? }.
- * Non-2xx responses throw BackendUnreachableError carrying the server's
+ * Non-2xx responses throw ApiHttpError carrying the server's
  * real `{"error"}` message — callers should display it verbatim.
  */
 export function connectChannel(id: string, token?: string): Promise<void> {
@@ -796,7 +848,8 @@ function parseBotBody(v: unknown, path: string): Bot {
 
 /**
  * JSON request with a body (POST/PUT/DELETE). Validates the response with
- * `parse`. Failures throw BackendUnreachableError. Mirrors getJson conventions.
+ * `parse`. Transport failures throw BackendUnreachableError; HTTP error
+ * responses throw ApiHttpError. Mirrors getJson conventions.
  */
 async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, parse: (v: unknown) => T, payload?: unknown, opts?: { auth?: boolean }): Promise<T> {
   // The gate is global (auth-tighten): the token rides on EVERY
@@ -1381,7 +1434,7 @@ function parseMcpImportPreview(v: unknown): McpImportPreview {
  * Preview a pasted MCP config (any supported dialect, or a
  * boom://mcp/install deeplink — the backend accepts the deeplink text
  * directly): POST /api/mcp/import/preview. Malformed input rejects with
- * the backend's `{error}` message verbatim (via BackendUnreachableError),
+ * the backend's `{error}` message verbatim (via ApiHttpError),
  * exactly like every other sendJson failure in this file.
  */
 export function previewMcpImport(text: string): Promise<McpImportPreview> {
@@ -1594,8 +1647,8 @@ export function testProviderConnection(providerId: string): Promise<ProviderTest
  * Exact `error` string the gateway returns from POST /api/chat when the
  * backend runs degraded because no AI provider key is configured
  * (`self._error(503, "agent brain not configured")` in crates/boom-core (Rust) —
- * see `build_real_api`). `readErrorMessage()` keeps it intact on
- * `BackendUnreachableError.detail`.
+ * see `build_real_api`). The error-body reader keeps it intact on
+ * `ApiHttpError.serverMessage`.
  */
 export const PROVIDER_NOT_CONFIGURED_ERROR = 'agent brain not configured';
 
@@ -1605,10 +1658,11 @@ export const PROVIDER_NOT_CONFIGURED_ERROR = 'agent brain not configured';
  * to show a gentle "open Settings" prompt instead of the generic
  * backend-unreachable error.
  */
-export function isProviderNotConfiguredError(err: unknown): err is BackendUnreachableError {
+export function isProviderNotConfiguredError(err: unknown): err is ApiHttpError {
   return (
-    isBackendUnreachableError(err) &&
-    err.detail === PROVIDER_NOT_CONFIGURED_ERROR
+    isApiHttpError(err) &&
+    err.status === 503 &&
+    err.serverMessage === PROVIDER_NOT_CONFIGURED_ERROR
   );
 }
 
@@ -1726,8 +1780,9 @@ async function readSseReply(res: Response, req: ChatRequest, onStatus?: (s: Chat
 
 /**
  * POST /api/chat (SSE stream). Chat keeps its own 120s budget — a 10s default
- * would kill legitimate long model responses. Network/timeout/HTTP failures
- * throw BackendUnreachableError (the timeout detail says "after 120s").
+ * would kill legitimate long model responses. Network/timeout failures throw
+ * BackendUnreachableError (the timeout detail says "after 120s"); HTTP error
+ * responses throw ApiHttpError.
  */
 export async function postChat(req: ChatRequest, onStatus?: (s: ChatStatus) => void): Promise<ChatReply> {
   const res = await fetchWithTimeout(`${API_BASE}/api/chat`, {
