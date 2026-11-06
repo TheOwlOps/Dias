@@ -11,10 +11,14 @@ type Props = {
 };
 
 /**
- * Grok Bot-style first-chat onboarding card: shown in a 1:1 bot chat while
- * it still has zero messages. One question + five option rows; picking a
- * concrete option sends its `onboarding.msg.*` text as the first user
+ * Grok Bot-style first-chat onboarding: shown in a 1:1 bot chat while
+ * it still has zero messages. One question + five option rows; picking
+ * a concrete option sends its `onboarding.msg.*` text as the first user
  * message, "other" only focuses the composer so the user can type freely.
+ *
+ * UI Slim S3 (G12): the options render as borderless flat rows on the
+ * canvas with hairline separators — no card surface, border or radius
+ * (the block measures ~326px tall, was a 560x410 bordered card).
  */
 const OPTIONS = [
   { key: "work", Icon: Briefcase },
@@ -27,16 +31,16 @@ const OPTIONS = [
 export function OnboardingCards({ onPick }: Props) {
   const { t } = useLanguage();
   return (
-    <div className="w-full max-w-[560px] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-[18px]">
+    <div className="w-full max-w-[560px]" data-onboarding>
       <p className="text-[15px] font-semibold text-[var(--text)]">
         {t("onboarding.question")}
       </p>
-      <div className="mt-3 flex flex-col gap-1">
+      <div className="mt-3 flex flex-col">
         {OPTIONS.map(({ key, Icon }) => (
           <button
             key={key}
             type="button"
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]"
+            className="flex w-full items-center gap-3 border-b border-[var(--border-soft)] px-1 py-2.5 text-left transition-colors last:border-b-0 hover:bg-[var(--fill-hover)]"
             onClick={() =>
               onPick(key === "other" ? null : t(`onboarding.msg.${key}`))
             }
@@ -49,7 +53,7 @@ export function OnboardingCards({ onPick }: Props) {
               <span className="text-sm font-semibold text-[var(--text)]">
                 {t(`onboarding.opt.${key}.label`)}
               </span>
-              <span className="text-[13px] text-[var(--muted)]">
+              <span className="text-[13px] leading-[18px] text-[var(--muted)]">
                 {t(`onboarding.opt.${key}.desc`)}
               </span>
             </span>
