@@ -26,10 +26,10 @@
   padding: 16px 20px;
 }
 
-/* Chat column max-width 720px, centered (P1.8 — matches the grokchat
-   reading column and composer). */
+/* Chat column max-width 960px, centered (Wave S2/G7 — the shared
+   --chat-column-max token; matches the grokchat reading column). */
 .chat-messages > * {
-  max-width: 720px;
+  max-width: var(--chat-column-max);
   margin-inline: auto;
 }
 

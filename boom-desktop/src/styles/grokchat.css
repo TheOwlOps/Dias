@@ -24,7 +24,8 @@
 }
 
 .gc-column {
-  max-width: 720px;
+  /* Wave S2 (G7, addendum #1): fixed 960px cap (was 720px). */
+  max-width: var(--chat-column-max);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -134,6 +135,12 @@
   border: none;
   box-shadow: none;
   padding: 2px 0;
+  /* Wave S2 (G7, addendum #4): the document measure caps at 704px
+     inside the 960px column — the column widened, the reading line
+     did not. (Cards inside the reply keep the column width; only
+     the prose block is capped, via its own max-width here on the
+     bubble that wraps the markdown.) */
+  max-width: var(--chat-prose-max);
 }
 
 .gc-bubble-bot:hover {
@@ -321,7 +328,10 @@
 /* (Wave 1: .gc-sending retired — folded into the status whisper,
    see the gc-whisper-row in ChatView.) */
 .gc-whisper-row {
-  max-width: 720px;
+  /* Wave S2 (G7): dock math — the row carries the same 20px gutters
+     as the scroller, so its cap is the column cap + 2x20px and its
+     text starts exactly at the column's left edge. */
+  max-width: calc(var(--chat-column-max) + 40px);
   margin: 0 auto;
   width: 100%;
   padding: 8px 20px 0;
@@ -337,10 +347,13 @@
    left edge structurally (the wrap lives in the chat flex column,
    left of the panel column). The pill itself keeps Boom's settled
    contents and order, shadow-lift removed so it reads anchored, not
-   floating. The approval stack and plan bar above it keep the 720px
-   document column (recorded divergence: transcript stays a document
-   column; only the composer bar goes full width).
-   (Was: floating centered 720px pill.) */
+   floating.
+   Wave S2 (G7, MausBot addendum #1/#2): the dock rule — the wrap
+   stays full-width (the hairline keeps spanning the pane) and
+   carries the scroller's 20px horizontal padding; the inner is
+   capped at the 960px transcript column and centered, so the
+   pill's edges meet the column's edges exactly (edge delta 0).
+   The plan bar and approval stack above follow the same column. */
 .gc-composer-wrap {
   padding: 10px 20px 14px;
   flex-shrink: 0;
@@ -349,8 +362,9 @@
 }
 
 .gc-composer-inner {
-  max-width: none;
-  margin: 0;
+  max-width: var(--chat-column-max);
+  margin: 0 auto;
+  width: 100%;
 }
 
 .gc-composer {
@@ -443,7 +457,9 @@
 /* -- Status cards (error / provider prompt) ---------------------------- */
 
 .gc-card {
-  max-width: 720px;
+  /* Wave S2 (G7): status cards are transcript content — they follow
+     the 960px column. */
+  max-width: var(--chat-column-max);
   margin: 0 auto;
   width: 100%;
   display: flex;
@@ -867,11 +883,11 @@
 .gc-planbar {
   padding: 8px 20px 0;
 }
-/* The pinned card shares the message column's geometry (720px
+/* The pinned card shares the message column's geometry (960px
    centered inside the same 20px gutters as the composer) — it must
    never bleed wider than the bubbles it belongs to. */
 .gc-planbar .plan-card {
-  max-width: 720px;
+  max-width: var(--chat-column-max);
   margin-left: auto;
   margin-right: auto;
 }
@@ -1093,7 +1109,7 @@
 
 /* In-chat approval card (gate decisions live in the chat, not Settings).
    Slim layout: every child shares the message column's geometry —
-   720px max, centered inside the same 20px gutters as the composer
+   960px max, centered inside the same 20px gutters as the composer
    and the pinned Plan card (.gc-planbar) — never full pane width.
    The surface is the standard card surface with a neutral border;
    the only danger/amber cues are the tinted icon and a 3px left
@@ -1102,7 +1118,7 @@
    the composer send button), Remember a quiet outline button, Deny
    a ghost. No wash, no full colored border, no stacked giants. */
 .approval-prompt { padding: 8px 20px 0; display: flex; flex-direction: column; gap: 6px; }
-.approval-prompt > * { width: 100%; max-width: 720px; margin-left: auto; margin-right: auto; box-sizing: border-box; }
+.approval-prompt > * { width: 100%; max-width: var(--chat-column-max); margin-left: auto; margin-right: auto; box-sizing: border-box; }
 /* Wave 4: in-transcript variant — the .gc-column already caps and
    centers the flow, so the throat padding/max-width come off. */
 .approval-prompt--flow { padding: 2px 0 8px; }
@@ -1174,7 +1190,7 @@
 
 /* -- Group document skin (Wave 2) --------------------------------------
  * The group transcript rides this same document system: the scroll
- * list keeps the DM gutters, messages sit in the shared 720px
+ * list keeps the DM gutters, messages sit in the shared 960px
  * .gc-column, bot replies are borderless .gc-bubble-bot documents and
  * user messages are .gc-bubble-user bubbles. What a group adds on top
  * of the DM base is only the speaker attribution a multi-author
@@ -1188,7 +1204,7 @@
 }
 
 .group-doc-column {
-  /* .gc-column already caps at 720px and centers; group rows carry a
+  /* .gc-column already caps at 960px and centers; group rows carry a
      speaker header, so the rhythm opens up one step. */
   gap: 22px;
   width: 100%;
@@ -1303,7 +1319,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  max-width: 720px;
+  max-width: var(--chat-column-max);
   background: transparent;
   border: none;
   padding: 4px 8px;

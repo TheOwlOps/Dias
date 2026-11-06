@@ -105,6 +105,15 @@
   --radius-control: 10px;
   --radius-pill: 999px;
 
+  /* Chat geometry (Wave S2/G7, MausBot addendum #1/#4): the
+     transcript column is a fixed 960px cap, centered — wider
+     windows only grow the gutters. Bot reply prose keeps a 704px
+     reading measure inside that column. The composer dock carries
+     the scroller's 20px horizontal padding on top of the column
+     cap, so the pill's edges meet the column's edges exactly. */
+  --chat-column-max: 960px;
+  --chat-prose-max: 704px;
+
   /* Motion scale (P1.1): ONE scale for the whole app — combined
      `<duration> <easing>` shorthands for transition/animation. No
      ad-hoc durations or easings anywhere else. Default entrance curve
