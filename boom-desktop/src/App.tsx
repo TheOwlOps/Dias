@@ -93,18 +93,6 @@ function usePersistedState<T>(
  * var(--text), var(--muted)). Icon buttons are ghost circles with a gray
  * hover background.
  */
-/**
- * The old 320px inspector panel was merged into the main navigation — all
- * eight views now render in the center column. ChatView still declares a
- * required onTogglePanel prop (owned by the ui-chat worker), so a no-op is
- * passed until that toggle button is removed or repurposed there.
- * NOTE for coordinator: see REPORT.md — do NOT make the prop optional here;
- * that edit belongs to the ui-chat worker in components/ChatView.tsx.
- */
-function noop(): void {
-  /* intentionally empty — see comment above */
-}
-
 /** Shared empty set for the working-bot prop — a fresh Set() every render would defeat row memoization. */
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
@@ -240,8 +228,39 @@ function AppContent() {
       cancelled = true;
     };
   }, []);
-  /** Right-side bot info panel — open by default when a bot is selected. */
-  const [botPanelOpen, setBotPanelOpen] = useState(true);
+  /**
+   * Right-side bot info panel (Wave S1, G3): selecting a bot opens
+   * its DM ONLY — the panel no longer auto-opens. It opens from the
+   * chat header's bot identity (ChatView's onTogglePanel), the
+   * palette's bot-settings command, a routine-draft open, or the
+   * group decision pointer, and its open/closed state is persisted
+   * PER BOT (`boom.botPanelOpenByBot`); a bot with no stored state
+   * starts with the panel closed.
+   */
+  const [botPanelOpenByBot, setBotPanelOpenByBot] = usePersistedState<
+    Record<string, boolean>
+  >(
+    "boom.botPanelOpenByBot",
+    {},
+    (v): v is Record<string, boolean> =>
+      typeof v === "object" && v !== null && !Array.isArray(v),
+  );
+  const botPanelOpen =
+    activeBotId !== null && botPanelOpenByBot[activeBotId] === true;
+  const activeBotIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeBotIdRef.current = activeBotId;
+  }, [activeBotId]);
+  const setBotPanelOpen = useCallback(
+    (open: boolean, botId?: string) => {
+      const id = botId ?? activeBotIdRef.current;
+      if (!id) return;
+      setBotPanelOpenByBot((prev) =>
+        prev[id] === open ? prev : { ...prev, [id]: open },
+      );
+    },
+    [setBotPanelOpenByBot],
+  );
   /**
    * Wave 3 routines auto-open: when a chat-created routine draft
    * exists for the active bot while the BotPanel is CLOSED, open the
@@ -269,7 +288,10 @@ function AppContent() {
       if (!d || typeof d.draftId !== "string" || d.draftId === "") return;
       setRoutineDraftSignal(d.draftId);
       setRoutineDraftSignalNonce((n) => n + 1);
-      setBotPanelOpen(true);
+      setBotPanelOpen(
+        true,
+        typeof d.botId === "string" && d.botId !== "" ? d.botId : undefined,
+      );
     };
     window.addEventListener("boom:open-routine-draft", open);
     return () => window.removeEventListener("boom:open-routine-draft", open);
@@ -445,7 +467,7 @@ function AppContent() {
   }, []);
   const handleOpenBotSettings = useCallback((id: string) => {
     void botApiRef.current?.switchBot(id);
-    setBotPanelOpen(true);
+    setBotPanelOpen(true, id);
     setActiveGroupId(null);
     setMobileNavOpen(false);
   }, []);
@@ -499,21 +521,19 @@ function AppContent() {
     () => setSidebarCollapsed((v) => !v),
     [],
   );
-  const handleSelectBot = useCallback(
-    (id: string) => {
-      // Clicking the already-active bot toggles its info panel.
-      if (id === activeBotId) {
-        setBotPanelOpen((v) => !v);
-      } else {
-        // ChatView owns bot switching (API + localStorage); call through.
-        void botApiRef.current?.switchBot(id);
-        setBotPanelOpen(true);
-      }
-      setActiveGroupId(null);
-      setMobileNavOpen(false);
-    },
-    [activeBotId],
-  );
+  const handleSelectBot = useCallback((id: string) => {
+    // Wave S1 (G3): selecting a bot opens its DM only. The BotPanel
+    // keeps whatever open/closed state is persisted for that bot —
+    // the roster never opens or closes it.
+    // ChatView owns bot switching (API + localStorage); call through.
+    void botApiRef.current?.switchBot(id);
+    setActiveGroupId(null);
+    setMobileNavOpen(false);
+  }, []);
+  /** Chat-header bot identity click: toggle the active bot's panel. */
+  const handleToggleBotPanel = useCallback(() => {
+    if (activeBotId) setBotPanelOpen(!botPanelOpen, activeBotId);
+  }, [activeBotId, botPanelOpen, setBotPanelOpen]);
   const handleSelectGroup = useCallback((id: string) => {
     setActiveGroupId(id);
     setMobileNavOpen(false);
@@ -530,9 +550,11 @@ function AppContent() {
         .then((list) => {
           setBots(list);
           if (selectBotId && list.some((b) => b.id === selectBotId)) {
-            // Newly created bot — switch to it straight away.
+            // Newly created bot — switch to it straight away, with
+            // its panel open for first edits (a creation action,
+            // not a roster select — Wave S1 G3 leaves this as-is).
             void botApiRef.current?.switchBot(selectBotId);
-            setBotPanelOpen(true);
+            setBotPanelOpen(true, selectBotId);
           } else {
             // The active bot may have been deleted — clear a stale selection.
             setActiveBotId((prev) =>
@@ -598,10 +620,10 @@ function AppContent() {
       /* navigation already landed on the bot; a failed server switch
          leaves the server-side active bot stale, not the wrong DM open */
     });
-    setBotPanelOpen(true);
+    setBotPanelOpen(true, id);
     setActiveGroupId(null);
     setMobileNavOpen(false);
-  }, []);
+  }, [setBotPanelOpen]);
 
   const sidebarProps = {
     collapsed: sidebarCollapsed,
@@ -676,7 +698,7 @@ function AppContent() {
           ) : (
             <ChatView
               sessionId={activeSession}
-              onTogglePanel={noop}
+              onTogglePanel={handleToggleBotPanel}
               onOpenSettings={handleOpenSettings}
               onBotApi={handleBotApi}
               bots={bots}

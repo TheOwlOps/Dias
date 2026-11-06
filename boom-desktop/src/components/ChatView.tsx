@@ -114,9 +114,9 @@ export interface BotApi {
 type Props = {
   sessionId: string | null;
   /**
-   * Kept for API compatibility with older callers (App.tsx passes it).
-   * The team-chat header no longer renders a panel toggle button; the prop
-   * is accepted and ignored.
+   * Toggles the active bot's BotPanel (Wave S1, G3): fired by clicking
+   * the bot's avatar/name in the chat header. App owns the panel state
+   * (persisted per bot); ChatView only reports the click.
    */
   onTogglePanel(): void;
   /**
@@ -1565,9 +1565,6 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
   // header is minimal — no strategy badge rendered. Read here to keep the
   // state intentionally alive for future use / debugging.
   void lastStrategy;
-  // `onTogglePanel` kept for prop compatibility only (no toggle button in
-  // the team-chat header); `botMenuOpen` state is driven by switchBot only.
-  void onTogglePanel;
 
   const canSend = !busy && (input.trim().length > 0 || attachments.length > 0);
 
@@ -1615,26 +1612,37 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           drag-enabled; interactive children opt out with "false").
           Double-click toggles maximize natively — no manual handler. */}
       <header className="tc-header" data-tauri-drag-region="deep">
-        {activeBot ? (
-          <BotAvatar
-            botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
-            name={activeBot.name}
-            emoji={activeBot.avatar_emoji}
-            size={32}
-            status={sending ? avatarMood : remoteBusy ? "thinking" : input.trim() ? "listening" : "online"}
-            followGaze
-          />
-        ) : (
-          <BoomiAvatar size={32} alt={t("chat.boomiAvatarAlt")} />
-        )}
-        <div className="tc-header-meta">
-          <div className="tc-header-name">{activeBot ? activeBot.name : "Boomi"}</div>
-          {botError && (
-            <span className="tc-header-note" role="alert" title={botError}>
-              · {t("chat.botsUnavailable")}
-            </span>
+        {/* Wave S1 (G3): the bot identity IS the BotPanel toggle —
+            clicking the avatar/name opens or closes the panel
+            (App owns the per-bot persisted state). */}
+        <button
+          type="button"
+          data-tauri-drag-region="false"
+          className="tc-header-identity"
+          onClick={onTogglePanel}
+          title={t("bot.panelAria")}
+        >
+          {activeBot ? (
+            <BotAvatar
+              botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
+              name={activeBot.name}
+              emoji={activeBot.avatar_emoji}
+              size={32}
+              status={sending ? avatarMood : remoteBusy ? "thinking" : input.trim() ? "listening" : "online"}
+              followGaze
+            />
+          ) : (
+            <BoomiAvatar size={32} alt={t("chat.boomiAvatarAlt")} />
           )}
-        </div>
+          <span className="tc-header-meta">
+            <span className="tc-header-name">{activeBot ? activeBot.name : "Boomi"}</span>
+            {botError && (
+              <span className="tc-header-note" role="alert" title={botError}>
+                · {t("chat.botsUnavailable")}
+              </span>
+            )}
+          </span>
+        </button>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {activeBot && (
             <button

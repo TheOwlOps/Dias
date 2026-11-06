@@ -55,6 +55,24 @@
   min-width: 0;
 }
 
+/* Wave S1 (G3): the header identity (avatar + name) is a real button —
+   the BotPanel toggle. Reset the button chrome so the header renders
+   exactly as the old static identity did. */
+.tc-header-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
 .tc-header-name {
   font-family: var(--font-display, "Outfit", system-ui, sans-serif);
   font-weight: 600;
