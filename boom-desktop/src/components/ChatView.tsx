@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Monitor, Pencil, X, Square } from "lucide-react";
-import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
+import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, isApiHttpError, isBackendUnreachableError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
+import { humanizeTurnError } from "../lib/turnErrors";
 import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
 import { PlanCard } from "./PlanCard";
 import {
@@ -1197,9 +1198,19 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           }));
         }
         // Send the active session variant (for /new and /resume) so the
-        // backend persists history to the right session.
-        if (sessionIdForBot) req.session_id = sessionIdForBot;
-        if (activeBot) req.bot_id = activeBot.id;
+        // backend persists history to the right session. Session id and
+        // bot_id go out as a PAIR from the same source: the server
+        // rejects a `botmsg_<bot>` session sent without (or with a
+        // different) bot_id, and a stale selection — the bot was
+        // deleted or the roster is empty, so `activeBot` is null while
+        // `sessionIdForBot` still names it — must degrade to a plain
+        // bot-less turn instead of bricking the DM on that rejection
+        // (the v0.4.0 incident: every send 400'd, rendered as a fake
+        // "backend is not running" outage).
+        if (activeBot) {
+          if (sessionIdForBot) req.session_id = sessionIdForBot;
+          req.bot_id = activeBot.id;
+        }
         const res = await postChat(req, onStatus);
 
         // A4-H5: the user switched bots while this turn was in
@@ -1376,8 +1387,39 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
             // "agent brain not configured"). Show the gentle inline prompt
             // instead of the scary backend-unreachable error card.
             setNoProvider(true);
+          } else if (isApiHttpError(err)) {
+            // The backend ANSWERED with an HTTP error — not an outage,
+            // and its raw message is an internal string, not user copy.
+            // Map the known codes to localized human sentences (the
+            // message match covers servers too old to send the code);
+            // anything else gets the generic sentence. The raw message
+            // goes to the console for debugging, never to the card.
+            console.error(
+              "[boom] chat request failed:",
+              err.status,
+              err.serverMessage,
+            );
+            if (
+              err.code === "session_bot_mismatch" ||
+              err.serverMessage === "session_id must belong to this bot"
+            ) {
+              setError(t("chat.errorSessionMismatch"));
+            } else {
+              setError(t("chat.errorRequestFailed"));
+            }
+          } else if (isBackendUnreachableError(err)) {
+            // Genuine transport failure: the composed outage copy
+            // (base message + detail) IS the user-facing text.
+            setError(err.message);
+          } else if (err instanceof Error) {
+            // A failed TURN (the provider died mid-answer): postChat
+            // surfaces the server's flattened error string — classify
+            // it into a human message with the next step; the raw
+            // nested dump never renders.
+            console.error("[boom] chat turn failed:", err.message);
+            setError(humanizeTurnError(err.message, t));
           } else {
-            setError(err instanceof Error ? err.message : "Request failed");
+            setError("Request failed");
           }
         }
       } finally {
