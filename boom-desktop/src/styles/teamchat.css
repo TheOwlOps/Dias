@@ -566,28 +566,8 @@
   flex-shrink: 0;
 }
 
-.group-mission-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 320px;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: var(--text-caption-size);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.group-mission-pill.is-live {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
-}
+/* The .group-mission-pill rules were removed with the pill itself
+   (UI Slim S3/G11) — the inspector's Live status keeps the copy. */
 
 .group-header-button,
 .group-header-icon-button,
@@ -989,8 +969,7 @@
   }
 
   .group-command-avatar,
-  .group-chief-pill,
-  .group-mission-pill {
+  .group-chief-pill {
     display: none;
   }
 

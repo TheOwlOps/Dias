@@ -96,17 +96,6 @@ div[class*="max-w-5xl"] /* SettingsModal panel (Tailwind-only classes) */ {
 }
 
 /* ==================================================================
- * <1180px — group header relief (1 of 2): hide the mission pill.
- * Only shedding chrome, no layout change: the header keeps its
- * identity block and action buttons.
- * ================================================================== */
-@media (max-width: 1180px) {
-  .group-mission-pill {
-    display: none;
-  }
-}
-
-/* ==================================================================
  * <1100px — narrow: sidebar auto-collapses to the 68px rail.
  *
  * The collapse toggle is JS-driven, so below 1100px we force the

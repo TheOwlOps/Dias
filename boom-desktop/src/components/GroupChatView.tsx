@@ -11,7 +11,6 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   AtSign,
   ChevronDown,
   Crown,
@@ -1323,10 +1322,11 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           </div>
         </div>
         <div className="group-command-actions">
-          <span className={`group-mission-pill${busy || streamBots.length > 0 ? " is-live" : ""}`}>
-            <Activity size={13} aria-hidden="true" />
-            {busy || streamBots.length > 0 ? t("group.missionWorking") : t("group.missionReady")}
-          </span>
+          {/* UI Slim S3 (G11): the mission status pill is gone from the
+              header — it duplicated the inspector's Live status
+              verbatim. Live status now lives in the inspector (opened
+              via Members below); the header keeps avatar stack + name
+              + chief pill + Monitor/Members/trash (+ the model pill). */}
           <button data-tauri-drag-region="false"
             type="button"
             onClick={() => {
