@@ -1098,7 +1098,11 @@
    as an anchored popover above it — an overlay, so the transcript
    never grows when the editor opens. */
 .approvals-end-area--compact { padding: 1px 0; gap: 0; }
-.approvals-compact-anchor { position: relative; }
+/* The anchor deliberately does NOT carry .approval-grants: its 0.85
+   group opacity would fade the popover surface too. The quiet fade
+   lives on the compact toggle alone; the popover renders solid. */
+.approvals-compact-anchor { position: relative; font-size: var(--text-caption-size); }
+.approvals-compact-toggle { opacity: 0.85; }
 .approvals-compact-toggle { height: 26px; padding-top: 0; padding-bottom: 0; white-space: nowrap; }
 .approval-autoreview-popover { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(560px, 100%); max-height: min(60vh, 480px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); padding: 12px; z-index: 40; }
 .approval-autoreview-body { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }

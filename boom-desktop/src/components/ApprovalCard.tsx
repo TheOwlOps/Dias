@@ -749,7 +749,7 @@ export function AutoReviewSection() {
   return (
     <div
       ref={anchorRef}
-      className="approval-grants approval-autoreview approvals-compact-anchor"
+      className="approval-autoreview approvals-compact-anchor"
     >
       <button
         ref={toggleRef}
