@@ -10,8 +10,8 @@
      light value. */
   --danger-action: var(--danger);
   /* Grok clone: sidebar surface with a hairline right border. The light
-     theme's #f7f7f5 tint ([data-theme="light"] .sidebar in theme.css)
-     out-specifies this and still applies. */
+     theme's #f5f5f5 tint ([data-theme="light"] .sidebar in theme.css,
+     S3/G9) out-specifies this and still applies. */
   background: var(--surface);
   border-right: 1px solid var(--border);
 }
@@ -468,13 +468,13 @@
 
 /* ---- Light theme parity ----
    The Grok-clone base rules above are token-driven and read correctly
-   on the light sidebar (#f7f7f5 per [data-theme="light"] .sidebar in
+   on the light sidebar (#f5f5f5 per [data-theme="light"] .sidebar in
    tokens/theme.css, against --surface-2 #f0f0ef), so no hover/active
    overrides remain here. Only the presence-dot ring still needs the
    literal sidebar tint: it must match the sidebar background, not
    --surface, which is white in the light theme. */
 [data-theme="light"] .teammate-presence {
-  border-color: #f7f7f5;
+  border-color: #f5f5f5;
 }
 
 /* Darker danger for contrast on light backgrounds. This targets

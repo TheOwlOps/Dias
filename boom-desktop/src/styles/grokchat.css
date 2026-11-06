@@ -147,12 +147,17 @@
   box-shadow: none;
 }
 
-/* User: white bubble, hairline border, 24px radius with one small
-   bottom-right corner (aisdkagents chat-grok pattern). */
+/* User bubble (UI Slim S3/G9, MausBot addendum #17/#19): the fill is
+   the dedicated --bubble-user tone (dark #5a5a5a / light inverted
+   #1c1c1c, light ink in both themes) and the border is GONE — the
+   fill step alone separates the bubble from the canvas. The 24px
+   radius with one small bottom-right corner (aisdkagents chat-grok
+   pattern) still applies in the group transcript; the DM scroller
+   overrides the radius to the 18px token below (S2/G5). */
 .gc-bubble-user {
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
+  background: var(--bubble-user);
+  color: var(--bubble-user-ink);
+  border: none;
   border-radius: 24px;
   border-bottom-right-radius: 6px;
   box-shadow: none;
@@ -162,8 +167,9 @@
    padding 12px horizontal / 7px vertical (was 14/20) and the
    radius returns to the 18px --radius-bubble token (the 24px +
    6px-corner override above is removed in the DM). With Boom's
-   15/24 text a 1-line bubble is now 38px tall (was 54px). Fill and
-   border colors are unchanged (fills are S3/G9). Scoped to the DM
+   15/24 text a 1-line bubble is now 38px tall (was 54px). (S3/G9
+   later replaced the fill with the --bubble-user tone and removed
+   the border — see .gc-bubble-user above.) Scoped to the DM
    scroller: group bubbles keep today's shape until S4/G13. */
 .gc-scroll .gc-bubble-user {
   padding: 7px 12px;
