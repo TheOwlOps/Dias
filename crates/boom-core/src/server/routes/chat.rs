@@ -421,6 +421,9 @@ fn claim_legacy_session(state: &AppState, client_session_id: &str, scoped_sessio
 ///   client-generated ids) is allowed unchanged — the desktop client
 ///   uses its own ids.
 fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), ApiError> {
+    // Every rejection carries the same machine-readable code so the
+    // desktop can map it to localized copy; the human message stays
+    // byte-identical to what the guard has always returned.
     if session_id.starts_with("botmsg_") {
         let own = bot_id.filter(|b| !b.is_empty()).is_some_and(|b| {
             session_id == format!("botmsg_{b}")
@@ -429,7 +432,8 @@ fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), A
         if !own {
             return Err(ApiError::bad_request(
                 "session_id must belong to this bot",
-            ));
+            )
+            .with_code("session_bot_mismatch"));
         }
     } else if session_id.starts_with("botchat_") {
         let own = bot_id.filter(|b| !b.is_empty()).is_some_and(|b| {
@@ -438,7 +442,8 @@ fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), A
         if !own {
             return Err(ApiError::bad_request(
                 "session_id must belong to this bot",
-            ));
+            )
+            .with_code("session_bot_mismatch"));
         }
     } else if ["cron_", "chan_", "chan:", "compact_", "memextract_"]
         .iter()
@@ -446,7 +451,8 @@ fn validate_chat_session(session_id: &str, bot_id: Option<&str>) -> Result<(), A
     {
         return Err(ApiError::bad_request(
             "session_id must belong to this bot",
-        ));
+        )
+        .with_code("session_bot_mismatch"));
     }
     Ok(())
 }
@@ -1893,6 +1899,20 @@ mod tests {
     fn validate_chat_session_rejects_botmsg_without_bot_id() {
         assert_session_rejected("botmsg_bot-a", None);
         assert_session_rejected("botmsg_bot-a", Some(""));
+    }
+
+    #[test]
+    fn validate_chat_session_rejection_carries_machine_readable_code() {
+        // The desktop maps this code to a localized human message
+        // instead of showing the raw string (the v0.4.0 incident: the
+        // guard's 400 rendered as a "backend is not running" banner).
+        // The human `message()` asserted above stays exactly as-is.
+        let err = validate_chat_session("botmsg_bot-b", Some("bot-a")).unwrap_err();
+        assert_eq!(err.code(), Some("session_bot_mismatch"));
+        let err = validate_chat_session("botmsg_bot-a", None).unwrap_err();
+        assert_eq!(err.code(), Some("session_bot_mismatch"));
+        let err = validate_chat_session("cron_job-1", None).unwrap_err();
+        assert_eq!(err.code(), Some("session_bot_mismatch"));
     }
 
     #[test]

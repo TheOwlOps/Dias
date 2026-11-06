@@ -89,17 +89,21 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 // ApiError: every error answers {"error": "..."} with the right status code.
 // ---------------------------------------------------------------------------
 
-/// API error: always serializes as `{"error": message}` — the contract shape
-/// Python's `_error` / `send_error` produce for every failure.
+/// API error: serializes as `{"error": message}` — the contract shape
+/// Python's `_error` / `send_error` produce for every failure. An error
+/// carrying a machine-readable `code` (see [`ApiError::with_code`])
+/// serializes one extra sibling field, `{"error": ..., "code": ...}`;
+/// errors without a code keep the exact legacy shape.
 #[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     message: String,
+    code: Option<String>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into() }
+        Self { status, message: message.into(), code: None }
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -110,6 +114,15 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, message)
     }
 
+    /// Attach a stable machine-readable error code so clients can map
+    /// this failure to localized copy instead of showing the raw
+    /// message (the v0.4.0 chat incident: the session guard's 400 was
+    /// rendered verbatim inside a "backend is not running" banner).
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
     pub fn status(&self) -> StatusCode {
         self.status
     }
@@ -118,11 +131,19 @@ impl ApiError {
     pub fn message(&self) -> &str {
         &self.message
     }
+
+    /// The machine-readable error code, when one was attached.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = serde_json::json!({ "error": self.message });
+        let body = match self.code {
+            Some(code) => serde_json::json!({ "error": self.message, "code": code }),
+            None => serde_json::json!({ "error": self.message }),
+        };
         (self.status, Json(body)).into_response()
     }
 }
@@ -1020,6 +1041,32 @@ mod tests {
 
     fn evil() -> (&'static str, &'static str) {
         ("origin", "https://evil.com")
+    }
+
+    #[tokio::test]
+    async fn api_error_serializes_code_only_when_present() {
+        // The `{"error": ...}` contract shape is unchanged for the
+        // errors that carry no code; a coded error adds exactly one
+        // sibling field the desktop maps to localized copy.
+        async fn body_of(err: ApiError) -> Value {
+            let res = err.into_response();
+            let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+        let v = body_of(
+            ApiError::bad_request("session_id must belong to this bot")
+                .with_code("session_bot_mismatch"),
+        )
+        .await;
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "error": "session_id must belong to this bot",
+                "code": "session_bot_mismatch"
+            })
+        );
+        let v = body_of(ApiError::bad_request("plain failure")).await;
+        assert_eq!(v, serde_json::json!({"error": "plain failure"}));
     }
 
     #[tokio::test]
