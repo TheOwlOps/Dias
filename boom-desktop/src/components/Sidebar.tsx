@@ -961,9 +961,13 @@ export default function Sidebar({
       <div className="sidebar-header" data-tauri-drag-region="deep">
         <div className="sidebar-header-actions">
           <div className="relative sidebar-create-wrap" ref={menuRef}>
-            <button type="button" data-tauri-drag-region="false" className="sidebar-create-btn" onClick={toggleMenu} title={t("sidebar.create")} aria-label={t("sidebar.createNew")} aria-haspopup="menu" aria-expanded={menuOpen}>
+            {/* UI Slim S3 (G10, owner override): the create affordance is
+                a bare "+" ghost icon button — no slab, no label on the
+                face. It opens the SAME create menu (bot / group) as
+                before; the tooltip + aria-label carry the "Create bot"
+                copy for discoverability. */}
+            <button type="button" data-tauri-drag-region="false" className="sidebar-create-plus-btn" onClick={toggleMenu} title={t("sidebar.createBot")} aria-label={t("sidebar.createBot")} aria-haspopup="menu" aria-expanded={menuOpen}>
               <Plus size={16} aria-hidden="true" />
-              <span>{t("sidebar.createBot")}</span>
             </button>
             {menuOpen && (
               <div role="menu" data-tauri-drag-region="false" className="menu-pop-in absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl">

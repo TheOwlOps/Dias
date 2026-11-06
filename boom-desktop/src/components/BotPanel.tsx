@@ -1835,7 +1835,7 @@ export function BotRoutines({
         <>
           <button
             type="button"
-            className="botpanel-pill-btn"
+            className="botpanel-pill-btn botpanel-create-routine-btn"
             onClick={() => {
               setFormOpen(true);
               setCreated(false);

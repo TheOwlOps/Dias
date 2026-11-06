@@ -471,6 +471,23 @@
   cursor: default;
 }
 
+/* UI Slim S3 (G10 black-slab audit): Create routine drops the solid
+   primary fill for the secondary treatment — surface-2 fill + a
+   hairline border, same 42px height, panel-only. (The other
+   .botpanel-pill-btn users — open screen, saves — keep the primary
+   style; only the routine create entry point flattens.) */
+.botpanel-create-routine-btn {
+  height: 42px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.botpanel-create-routine-btn:hover {
+  opacity: 1;
+  background: var(--surface-3);
+}
+
 .botpanel-ghost-btn {
   display: inline-flex;
   align-items: center;

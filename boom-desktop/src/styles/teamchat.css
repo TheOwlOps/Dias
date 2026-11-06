@@ -941,22 +941,30 @@
   min-width: 0;
 }
 
-.group-add-bot button {
+/* UI Slim S3 (G10 black-slab audit): this rule used to target EVERY
+   button inside .group-add-bot — including the GroupMenuSelect toggle
+   and its popover options — and its specificity (0,1,1) beat the
+   select's own rule (0,1,0), so "Add a bot…" rendered as a black
+   slab instead of the W2 GroupMenuSelect styling. Scoped to the
+   direct-child Add button only, which also drops to the secondary
+   treatment (surface-2 fill + border); the select now shows its own
+   W2 styling (surface fill + input border) untouched. */
+.group-add-bot > button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 36px;
   padding: 0 11px;
-  border: none;
+  border: 1px solid var(--border);
   border-radius: 11px;
-  background: var(--text);
-  color: var(--bg);
+  background: var(--surface-2);
+  color: var(--text);
   font: inherit;
   font-size: var(--text-caption-size);
   font-weight: 600;
 }
 
-.group-add-bot button:disabled {
+.group-add-bot > button:disabled {
   opacity: 0.45;
   cursor: default;
 }
