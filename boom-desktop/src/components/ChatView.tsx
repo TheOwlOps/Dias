@@ -57,7 +57,7 @@ import { isPersistedDmMessageId } from "../lib/feedback";
 import { notifyTaskComplete } from "../lib/notifications";
 import { useLanguage } from "../lib/language";
 import { useDraft } from "../lib/drafts";
-import { ComposerMenuWithPill, ComposerVoiceButton, MessageSpeakButton } from "./ComposerMenu";
+import { ComposerMenuWithPill, ComposerVoiceButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
 import { Skeleton } from "./Skeleton";
 import "../styles/effects.css";
 import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
@@ -1644,6 +1644,9 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
           </span>
         </button>
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {/* UI Slim S3 (G14): the header model pill — top-right, the
+              one model switcher in the header (see ComposerMenu). */}
+          <HeaderModelPill bot={activeBot} />
           {activeBot && (
             <button
               type="button"

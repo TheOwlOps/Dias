@@ -8,6 +8,7 @@ import {
 } from "../lib/api";
 import { buildComposerCommands } from "../lib/commands";
 import { useLanguage } from "../lib/language";
+import ProviderLogo from "./ProviderLogo";
 import { speakText, transcribeAudio, useSpeechStatus } from "../lib/speech";
 
 type Effort = "low" | "medium" | "high";
@@ -555,17 +556,30 @@ export function MessageSpeakButton({ text }: { text: string }) {
 }
 
 /**
- * Standalone model/effort pill for the chat header (Grok-style).
- * Clicking opens the same menu as the composer + button.
+ * Header model pill (UI Slim S3/G14) — the ONE model element in the
+ * chat headers, converged from the previous dead-code pill (it was
+ * exported but never rendered; the S2 study's "model pill when
+ * configured" was this component's earlier life).
+ *
+ * Construction (MausBot addendum #10, ModelPicker metrics): 32px
+ * height, 13px/18px text, 14px provider glyph in a rounded-full
+ * frame, pl-2.5 pr-2, gap-1.5, rounded-full, flat fill + hairline —
+ * never a black slab. It shows the ACTIVE BOT's current model (the
+ * bot's own pin when it has one, else the global active provider's
+ * saved model) and its menu is the same configured-model list the
+ * composer "+" menu offers: switching goes through the shared
+ * lib/api `setProviderModel` — the exact call the "+" menu makes,
+ * one source of truth, no second switch path. Models come only from
+ * the Settings-configured provider list; there is no free-text entry.
  */
-export function HeaderModelPill() {
+export function HeaderModelPill({
+  bot,
+}: {
+  bot?: { provider_id?: string | null; model?: string | null } | null;
+}) {
   const [open, setOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [activeProvider, setActiveProvider] = useState<string | null>(null);
-  const [activeModel, setActiveModel] = useState<string | null>(null);
-  const [providerName, setProviderName] = useState<string | null>(null);
-  /** Provider-configured effort (Settings → Providers). Read-only here. */
-  const [providerEffort, setProviderEffort] = useState<string | null>(null);
   const { t } = useLanguage();
   const [switching, setSwitching] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -574,15 +588,8 @@ export function HeaderModelPill() {
     const load = () => {
       getProvidersState()
         .then((body) => {
-          const activeId = body.active;
-          setActiveProvider(activeId);
-          if (activeId) {
-            const p = body.providers.find((x) => x.id === activeId);
-            setProviders(body.providers);
-            setActiveModel(p?.saved_model ?? p?.models[0] ?? null);
-            setProviderName(p?.name ?? null);
-            setProviderEffort(p?.effort ?? null);
-          }
+          setProviders(body.providers);
+          setActiveProvider(body.active);
         })
         .catch(() => {});
     };
@@ -604,40 +611,41 @@ export function HeaderModelPill() {
     if (switching) return;
     setSwitching(true);
     try {
-      const ok = await setProviderModel(providerId, model);
-      if (ok) {
-        setActiveProvider(providerId);
-        setActiveModel(model);
-        const p = providers.find((x) => x.id === providerId);
-        setProviderName(p?.name ?? null);
-      }
+      await setProviderModel(providerId, model);
     } catch { /* ignore */ } finally { setSwitching(false); }
   };
 
-  if (!activeModel) return null;
+  // The bot's effective model: its own pin wins; otherwise the global
+  // active provider's saved model (or its first configured model).
+  const effectiveProviderId = bot?.provider_id ?? activeProvider;
+  const effectiveProvider = providers.find((p) => p.id === effectiveProviderId) ?? null;
+  const effectiveModel =
+    bot?.model ?? effectiveProvider?.saved_model ?? effectiveProvider?.models[0] ?? null;
+
+  if (!effectiveModel || !effectiveProviderId) return null;
+
+  const label = `${t("providers.model")}: ${effectiveModel}`;
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative shrink-0">
       <button
         type="button"
+        data-model-pill
+        data-tauri-drag-region="false"
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs text-[var(--text)] transition-colors hover:border-[var(--text)]"
-        title={providerEffort ? `${providerName ?? ""} · ${t("composer.effortLevel")}: ${t(effortLabelKey(providerEffort as Effort))}` : (providerName ?? "")}
+        className="flex h-8 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] pl-2.5 pr-2 text-[13px] leading-[18px] text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
+        title={label}
+        aria-label={label}
+        aria-haspopup="menu"
         aria-expanded={open}
       >
-        <span className="max-w-[120px] truncate font-mono font-medium">{activeModel}</span>
-        {providerName && providerName.toLowerCase() !== activeModel.toLowerCase() && (
-          <span className="rounded bg-[var(--text)] px-1 py-px text-[10px] font-semibold text-[var(--bg)]">
-            {providerName.split(" ")[0]}
-          </span>
-        )}
-        {providerEffort && (
-          <span className="capitalize text-[var(--muted)]">{t(effortLabelKey(providerEffort as Effort))}</span>
-        )}
+        <ProviderLogo providerId={effectiveProviderId} size={14} className="shrink-0 rounded-full" />
+        <span className="max-w-[160px] truncate font-medium">{effectiveModel}</span>
+        <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
+        <div data-model-pill-menu className="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xl">
           <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
             {t("providers.model")}
           </div>
@@ -647,10 +655,10 @@ export function HeaderModelPill() {
                 <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-[var(--muted)]">{p.name}</div>
                 {p.models.length === 0 ? (
                   <div className="px-2.5 py-1.5 text-sm text-[var(--muted)]">
-                    {p.id === activeProvider && activeModel ? <span className="font-mono text-[13px] text-[var(--text)]">{activeModel}</span> : t("composer.notConfigured")}
+                    {p.id === effectiveProviderId && effectiveModel ? <span className="font-mono text-[13px] text-[var(--text)]">{effectiveModel}</span> : t("composer.notConfigured")}
                   </div>
                 ) : p.models.map((m) => {
-                  const isActive = p.id === activeProvider && m === activeModel;
+                  const isActive = p.id === effectiveProviderId && m === effectiveModel;
                   return (
                     <button
                       key={`${p.id}-${m}`}

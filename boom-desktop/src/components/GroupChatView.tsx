@@ -77,6 +77,7 @@ import { GroupOnboardingEmpty } from "./GroupOnboardingEmpty";
 import { DeleteGroupModal, MemberAvatarStack } from "./BotGroupManager";
 import { DmHandoffCard } from "./DmHandoffCard";
 import { GroupMenuSelect } from "./GroupMenuSelect";
+import { HeaderModelPill } from "./ComposerMenu";
 import type { ThoughtStep } from "../lib/types";
 import { deriveWhisper } from "./statusWhisper";
 import { StatusWhisperLine } from "./StatusWhisper";
@@ -1322,6 +1323,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           </div>
         </div>
         <div className="group-command-actions">
+          {/* UI Slim S3 (G14): the header model pill — the group's
+              acting model is the active provider's (the group view's
+              BotRef carries no per-bot pin), same switcher as the DM. */}
+          <HeaderModelPill />
           {/* UI Slim S3 (G11): the mission status pill is gone from the
               header — it duplicated the inspector's Live status
               verbatim. Live status now lives in the inspector (opened
