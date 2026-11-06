@@ -1215,10 +1215,23 @@
 }
 
 .group-doc-column {
-  /* .gc-column already caps at 960px and centers; group rows carry a
-     speaker header, so the rhythm opens up one step. */
-  gap: 22px;
+  /* .gc-column already caps at 960px and centers. Wave S4 (G13):
+     the inter-row gap lands on the DM's 16px rect value (DM builds
+     its 16 from a 12px column gap + the rows' 4px bottom margin;
+     group .msg-row wrappers carry no outer margin, so the column
+     gap here is the full 16px). Same-sender runs tighten to 4px via
+     .msg-row--stacked below. */
+  gap: 16px;
   width: 100%;
+}
+
+/* Wave S4 (G13): consecutive rows from the same sender (marked in
+   GroupChatView with .msg-row--stacked) sit 4px apart — the DM's
+   in-stack value (MausBot addendum #8, group half). 16px column
+   gap − 12px pull-up = 4px effective. Bot attribution is NOT
+   affected: every bot row keeps its in-flow speaker head below. */
+.group-doc-column > .msg-row--stacked {
+  margin-top: -12px;
 }
 
 .group-speaker-head {

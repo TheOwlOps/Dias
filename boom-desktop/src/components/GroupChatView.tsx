@@ -1447,7 +1447,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           />
         )}
 
-        {!loading && !error && visibleMessages.map((m) => {
+        {!loading && !error && visibleMessages.map((m, msgIdx) => {
           // DM handoff events render as a collapsed card, not a chat
           // bubble. Discriminator: the persisted `dm_id` field, or the
           // legacy "__dm__" marker row (persist-design §5). The card is
@@ -1522,8 +1522,21 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
           const ts = formatSmartTime(m.created_at);
           const fullTs = formatFullTime(m.created_at);
           const targetName = isYou ? t("group.you") : m.bot_name;
+          // Wave S4 (G13): a row continuing the previous row's sender
+          // (no card/system row and no unread divider between) joins
+          // its same-sender stack — CSS pulls it up to the 4px
+          // in-stack gap. Attribution is untouched: bot rows keep
+          // their speaker head either way.
+          const prevMsg = msgIdx > 0 ? visibleMessages[msgIdx - 1] : undefined;
+          const stacked =
+            !!prevMsg &&
+            prevMsg.bot_id === m.bot_id &&
+            prevMsg.bot_id !== "__dm__" &&
+            !prevMsg.dm_id &&
+            m.id !== firstUnreadId &&
+            m.id !== unseenCoordination.firstId;
           return (
-            <div key={m.id} data-mid={m.id} className={`msg-row${isYou ? " msg-row--you" : ""}`}>
+            <div key={m.id} data-mid={m.id} className={`msg-row${isYou ? " msg-row--you" : ""}${stacked ? " msg-row--stacked" : ""}`}>
               {m.id === firstUnreadId && (
                 <div className="chat-unread-divider" role="separator">
                   {t("chat.unreadDivider")}
