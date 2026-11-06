@@ -150,10 +150,11 @@
 /* User bubble (UI Slim S3/G9, MausBot addendum #17/#19): the fill is
    the dedicated --bubble-user tone (dark #5a5a5a / light inverted
    #1c1c1c, light ink in both themes) and the border is GONE — the
-   fill step alone separates the bubble from the canvas. The 24px
-   radius with one small bottom-right corner (aisdkagents chat-grok
-   pattern) still applies in the group transcript; the DM scroller
-   overrides the radius to the 18px token below (S2/G5). */
+   fill step alone separates the bubble from the canvas. The base
+   shape below (24px radius, one small bottom-right corner) is the
+   fallback only: both transcripts override it with the slim shape —
+   the DM scroller since S2/G5, the group column since S4/G13 (see
+   the scoped rule below). */
 .gc-bubble-user {
   background: var(--bubble-user);
   color: var(--bubble-user-ink);
@@ -169,9 +170,11 @@
    6px-corner override above is removed in the DM). With Boom's
    15/24 text a 1-line bubble is now 38px tall (was 54px). (S3/G9
    later replaced the fill with the --bubble-user tone and removed
-   the border — see .gc-bubble-user above.) Scoped to the DM
-   scroller: group bubbles keep today's shape until S4/G13. */
-.gc-scroll .gc-bubble-user {
+   the border — see .gc-bubble-user above.) Wave S4 (G13) extends
+   the same slim shape to the group transcript, so a user bubble is
+   identical in DM and group. */
+.gc-scroll .gc-bubble-user,
+.group-doc-column .gc-bubble-user {
   padding: 7px 12px;
   border-radius: var(--radius-bubble);
 }
@@ -1240,6 +1243,38 @@
   gap: 8px;
   min-width: 0;
   margin-bottom: 3px;
+}
+
+/* Wave S4 (G13): the USER's own speaker head leaves the flow — the
+   same overhead trim S2/G4 applied to DM rows. "You" attribution on
+   your own right-aligned bubble is redundant; the head (name + time)
+   becomes a hover/focus overlay hanging below the bubble, anchored
+   to .gc-main (position: relative), exactly like the DM .gc-meta.
+   Bot rows are NOT touched: their in-flow head is the multi-author
+   attribution the group transcript exists to show. */
+.group-doc-column .msg-row--you .group-speaker-head {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  max-width: 320px;
+  margin-bottom: 0;
+  padding-top: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-feedback);
+  z-index: 2;
+}
+
+.group-doc-column .msg-row--you:hover .group-speaker-head,
+.group-doc-column .msg-row--you:focus-within .group-speaker-head {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .group-doc-column .msg-row--you .group-speaker-head {
+    transition: none;
+  }
 }
 
 .group-speaker-name {
