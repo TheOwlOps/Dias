@@ -140,3 +140,57 @@ test("error response also carries CORS for allowlisted origin", async () => {
   assert.equal(r.status, 404);
   assert.equal(r.headers["access-control-allow-origin"], "tauri://localhost");
 });
+
+// --- Windows WebView2 origin -------------------------------------------------
+// Tauri v2 on Windows serves the app from `http://tauri.localhost` (plain
+// http, no port) — NOT `tauri://localhost` (macOS/Linux) and NOT
+// `https://tauri.localhost`. The core backend's own origin check accepts
+// it (crates/boom-core/src/server/auth.rs); the bridge must too, or every
+// webview fetch is CORS-blocked on Windows and the connect panel reports
+// "offline" / spins on "Starting…" while the bridge is up (owner report
+// 2026-11-06, v0.4.0).
+
+test("GET /status with Windows WebView2 origin reflects ACAO", async () => {
+  const r = await request("GET", "/status", {
+    headers: { Origin: "http://tauri.localhost" },
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers["access-control-allow-origin"], "http://tauri.localhost");
+  assert.equal(r.headers["vary"], "Origin");
+});
+
+test("GET /status with Windows WebView2 origin + port reflects ACAO", async () => {
+  const r = await request("GET", "/status", {
+    headers: { Origin: "http://tauri.localhost:18080" },
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers["access-control-allow-origin"], "http://tauri.localhost:18080");
+});
+
+test("OPTIONS preflight from Windows WebView2 origin is granted", async () => {
+  const r = await request("OPTIONS", "/status", {
+    headers: {
+      Origin: "http://tauri.localhost",
+      "Access-Control-Request-Method": "GET",
+      "Access-Control-Request-Headers": "X-Bridge-Token, Content-Type",
+    },
+  });
+  assert.equal(r.status, 204);
+  assert.equal(r.headers["access-control-allow-origin"], "http://tauri.localhost");
+});
+
+test("GET /qr error carries CORS for Windows WebView2 origin", async () => {
+  const r = await request("GET", "/qr", {
+    headers: { Origin: "http://tauri.localhost" },
+  });
+  assert.equal(r.status, 404);
+  assert.equal(r.headers["access-control-allow-origin"], "http://tauri.localhost");
+});
+
+test("lookalike subdomain of tauri.localhost gets no ACAO", async () => {
+  const r = await request("GET", "/status", {
+    headers: { Origin: "http://tauri.localhost.evil.com" },
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers["access-control-allow-origin"], undefined);
+});

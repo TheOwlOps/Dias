@@ -86,7 +86,15 @@ function errJson(res, msg, code, zaloCode) {
  *  token remain the primary auth; CORS only lets the browser read the
  *  response / pass preflight. */
 function isAllowedCorsOrigin(origin) {
-    if (origin === "tauri://localhost" || origin === "https://tauri.localhost") {
+    if (origin === "tauri://localhost") {
+        return true;
+    }
+    // Tauri v2 WebView2 on Windows serves the app from
+    // `http://tauri.localhost` (plain http — the core backend's origin
+    // check in crates/boom-core/src/server/auth.rs accepts the same
+    // host); https + optional port kept for parity. The host part is
+    // anchored, so lookalikes (`tauri.localhost.evil.com`) never match.
+    if (/^https?:\/\/tauri\.localhost(?::\d+)?$/.test(origin)) {
         return true;
     }
     return /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin);
