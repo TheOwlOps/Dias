@@ -648,10 +648,19 @@
 /* Wave 1, item 3: the group composer docks like the DM one — a
    full-width bottom bar of the conversation column (hairline top
    rule, no floating card margin/radius/shadow). Contents unchanged:
-   quote bar, .tc-composer pill, hint row. */
+   quote bar, .tc-composer pill, hint row.
+   Wave S2 (G7/G8, MausBot addendum #2/#9): ONE composer geometry
+   with the DM — the dock carries the scroller's 20px horizontal
+   padding and 16px bottom padding; the pill and its dock-mates
+   (quote bar, audience hint, attachment chips) cap at the 960px
+   transcript column so the pill's edges meet the column's edges;
+   the pill itself takes the DM construction: surface + border,
+   radius 22px single-line / 18px wrapped (.is-multi, toggled by
+   the group autoresize), inner padding p-2 (8px), input min-height
+   28px. The audience selector stays inside the pill row. */
 .group-conversation .tc-composer-wrap {
   margin: 0;
-  padding: 10px 16px 12px;
+  padding: 0 20px 16px;
   border: none;
   border-top: 1px solid var(--border-soft);
   border-radius: 0;
@@ -660,12 +669,43 @@
 }
 
 .group-conversation .tc-composer {
-  padding: 2px 0;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  padding: 8px;
   gap: 6px;
+  width: 100%;
+  max-width: var(--chat-column-max);
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+.group-conversation .tc-composer.is-multi {
+  border-radius: 18px;
 }
 
 .group-conversation .tc-input {
   background: transparent;
+  min-height: 28px;
+  padding: 3px 4px;
+  box-sizing: border-box;
+}
+
+.group-conversation .group-quote-bar {
+  max-width: var(--chat-column-max);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.group-conversation .group-audience-hint {
+  max-width: var(--chat-column-max);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.group-conversation .tc-composer-wrap .gc-attachments {
+  max-width: var(--chat-column-max);
+  margin-inline: auto;
 }
 
 /* ---------------- Inspector ---------------- */
@@ -1007,9 +1047,12 @@
  * float shadow; the input intentionally keeps its base var(--bg) —
  * #f7f7f7 recessed inside the #ffffff wrap, held by the wrap's border
  * + shadow. (Design's stronger inversion — input var(--surface) on a
- * var(--bg) wrap — is deferred to screenshot review.) */
+ * var(--bg) wrap — is deferred to screenshot review.)
+ * Wave S2 (G8): superseded — the group dock now matches the DM dock
+ * in light too: wrap on the canvas (--bg), the pill carries the
+ * --surface fill + border, exactly like .gc-composer. */
 [data-theme="light"] .group-conversation .tc-composer-wrap {
-  background: var(--surface);
+  background: var(--bg);
 }
 
 /* T2 — Raised surfaces (L-04/L-05): the avatar chip becomes the

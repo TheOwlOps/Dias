@@ -602,6 +602,10 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
   const autoresize = useCallback((el: HTMLTextAreaElement) => {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+    // Wave S2 (G8): same pill geometry as the DM composer — one line
+    // keeps the 22px radius; once the text wraps, the pill squares
+    // off to the 18px multi-line radius (.tc-composer.is-multi).
+    el.closest(".tc-composer")?.classList.toggle("is-multi", el.scrollHeight > 34);
   }, []);
 
   // Re-measure AFTER React commits the current value. The direct
