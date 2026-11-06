@@ -100,6 +100,12 @@
 
 .gc-row-user .gc-main { align-items: flex-end; }
 .gc-row-bot .gc-main { align-items: flex-start; }
+/* Wave S2 (G5, MausBot addendum #5): the DM user column caps at
+   min(560px, 80%) of the reading column (was min(78%, 640px)).
+   Scoped to the DM scroller (.gc-scroll); the bot override below
+   (max-width: 100%, later, equal specificity) still wins for bot
+   rows, and group rows keep the base cap until S4. */
+.gc-scroll .gc-main { max-width: min(560px, 80%); }
 /* Grok clone: bot replies are documents that flow across the whole
    reading column, not narrow bubbles. */
 .gc-row-bot .gc-main { max-width: 100%; }
@@ -142,6 +148,18 @@
   border-radius: 24px;
   border-bottom-right-radius: 6px;
   box-shadow: none;
+}
+
+/* Wave S2 (G5, MausBot addendum #6): the DM user bubble slims —
+   padding 12px horizontal / 7px vertical (was 14/20) and the
+   radius returns to the 18px --radius-bubble token (the 24px +
+   6px-corner override above is removed in the DM). With Boom's
+   15/24 text a 1-line bubble is now 38px tall (was 54px). Fill and
+   border colors are unchanged (fills are S3/G9). Scoped to the DM
+   scroller: group bubbles keep today's shape until S4/G13. */
+.gc-scroll .gc-bubble-user {
+  padding: 7px 12px;
+  border-radius: var(--radius-bubble);
 }
 
 /* Plain-text user content keeps newlines. */
