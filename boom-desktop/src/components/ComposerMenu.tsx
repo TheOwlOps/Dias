@@ -607,20 +607,33 @@ export function HeaderModelPill({
     return () => document.removeEventListener("mousedown", onClick);
   }, [open ]);
 
+  // A switch lands immediately in the label via this local pick; the
+  // 5s providers poll (shared with the "+" menu) confirms it and the
+  // pick is dropped once the polled state agrees.
+  const [localPick, setLocalPick] = useState<{ providerId: string; model: string } | null>(null);
+
   const switchModel = async (providerId: string, model: string) => {
     if (switching) return;
     setSwitching(true);
     try {
-      await setProviderModel(providerId, model);
+      const ok = await setProviderModel(providerId, model);
+      if (ok) setLocalPick({ providerId, model });
     } catch { /* ignore */ } finally { setSwitching(false); }
   };
 
   // The bot's effective model: its own pin wins; otherwise the global
   // active provider's saved model (or its first configured model).
-  const effectiveProviderId = bot?.provider_id ?? activeProvider;
-  const effectiveProvider = providers.find((p) => p.id === effectiveProviderId) ?? null;
-  const effectiveModel =
-    bot?.model ?? effectiveProvider?.saved_model ?? effectiveProvider?.models[0] ?? null;
+  const polledProviderId = bot?.provider_id ?? activeProvider;
+  const polledProvider = providers.find((p) => p.id === polledProviderId) ?? null;
+  const polledModel =
+    bot?.model ?? polledProvider?.saved_model ?? polledProvider?.models[0] ?? null;
+  useEffect(() => {
+    if (localPick && polledModel === localPick.model && polledProviderId === localPick.providerId) {
+      setLocalPick(null);
+    }
+  }, [localPick, polledModel, polledProviderId]);
+  const effectiveProviderId = localPick?.providerId ?? polledProviderId;
+  const effectiveModel = localPick?.model ?? polledModel;
 
   if (!effectiveModel || !effectiveProviderId) return null;
 
