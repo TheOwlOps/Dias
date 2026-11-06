@@ -7,7 +7,7 @@
    text rounds up), 11.5px -> micro (nearest; mono meta rows). */
 
 .botpanel {
-  width: 300px;
+  width: 320px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -81,20 +81,24 @@
   user-select: none;
 }
 
+/* MausBot panel language (2026-11-06): the header strip carries
+   quiet 34px ROUND filled buttons, not ghost icons. */
 .botpanel-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   border: none;
-  border-radius: var(--radius-control, 10px);
-  background: transparent;
+  border-radius: 50%;
+  background: var(--surface-2);
   color: var(--icon-inactive);
   transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .botpanel-close:hover {
-  background: var(--fill-hover);
+  background: var(--surface-3);
   color: var(--text);
 }
 
@@ -109,12 +113,14 @@
   gap: 6px;
 }
 
+/* MausBot hero scale: the name is a quiet 17px-class medium line,
+   not a page heading (was 26px/600). Nearest type token: subhead. */
 .botpanel-name {
-  margin: 4px 0 0;
-  font-size: var(--text-heading-size);
-  line-height: var(--text-heading-lh);
-  letter-spacing: var(--text-heading-ls);
-  font-weight: 600;
+  margin: 2px 0 0;
+  font-size: var(--text-subhead-size);
+  line-height: var(--text-subhead-lh);
+  letter-spacing: var(--text-subhead-ls);
+  font-weight: 500;
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -140,10 +146,12 @@
   gap: 4px;
 }
 
+/* MausBot tab metrics: 26px-tall text pills, regular weight — the
+   active pill is a soft fill, never semibold chrome. */
 .botpanel-tab {
-  padding: 6px 14px;
+  padding: 4px 8px;
   font-size: var(--text-caption-size);
-  font-weight: 600;
+  font-weight: 400;
   color: var(--text-2);
   background: transparent;
   border: none;
@@ -900,9 +908,11 @@
  *   (user-resizable, persisted). The sub-1024px drawer rule lives
  *   in the media block above, NOT here, so it wins over this width.
  * ================================================================== */
-.botpanel {
-  background: var(--surface);
-}
+/* MausBot panel language (2026-11-06): the panel melts into the
+   app canvas — NO surface step (the Wave 3 override that painted it
+   var(--surface) is gone; the base rule's var(--bg) stands). The
+   sub-1024px drawer keeps its own var(--surface) background in the
+   media block above, since a floating drawer needs the step. */
 
 /* Wide layouts only: the resizable width + the positioning context
    for the resize handle. Scoped so these can never override the
@@ -910,7 +920,7 @@
 @media (min-width: 1024px) {
   .botpanel {
     position: relative;
-    width: var(--botpanel-width, 300px);
+    width: var(--botpanel-width, 320px);
   }
 }
 

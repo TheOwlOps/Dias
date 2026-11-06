@@ -143,7 +143,7 @@ export function groupResults(
 export const PANEL_WIDTH_KEY = "boom.botPanelWidth";
 export const PANEL_WIDTH_MIN = 260;
 export const PANEL_WIDTH_MAX = 520;
-export const PANEL_WIDTH_DEFAULT = 300;
+export const PANEL_WIDTH_DEFAULT = 320;
 
 export function clampPanelWidth(w: number): number {
   if (!Number.isFinite(w)) return PANEL_WIDTH_DEFAULT;

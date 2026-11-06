@@ -2569,7 +2569,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
           botId={bot.id} avatarVariant={bot.avatar_variant}
           name={bot.name}
           emoji={bot.avatar_emoji}
-          size={88}
+          size={64}
           status="online"
           color={bot.avatar_color ?? undefined}
         />
