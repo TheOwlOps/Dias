@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, QrCode, RefreshCw, Smartphone, Unplug } from "lucide-react";
+import { ChevronDown, Loader2, QrCode, RefreshCw, Smartphone, Unplug } from "lucide-react";
 import {
   checkBridgeRunning,
   getZaloPersonalQR,
@@ -45,6 +45,7 @@ export default function ZaloPersonalConnect({
   const [qrError, setQrError] = useState("");
   const [starting, setStarting] = useState(false);
   const [startMsg, setStartMsg] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const qrUrlRef = useRef<string | null>(null);
   const timersRef = useRef<number[]>([]);
   const notifiedRef = useRef(false);
@@ -162,7 +163,20 @@ export default function ZaloPersonalConnect({
         }
       });
       const msg = await invoke<string>("start_zalo_bridge");
-      setStartMsg(msg);
+      // The command's return string is a diagnostic for the app log —
+      // it is NOT user copy (it can name host:ports, env vars and file
+      // paths, e.g. the adopted-listener line) and must never render
+      // verbatim. The only user-actionable outcome is the port being
+      // held by a non-bridge process: fail fast with the localized
+      // conflict message instead of polling a bridge that can never
+      // answer. Every other outcome (started / starting / adopted)
+      // just means "wait for the bridge to answer" below.
+      if (msg.includes("already in use by another process")) {
+        setPhase("offline");
+        setStartMsg(t("zalo.portConflict"));
+        return;
+      }
+      setStartMsg("");
       // The bridge may need to download ~30MB on first use — poll until it
       // answers (up to ~5 minutes), the progress event keeps the UI alive.
       let cameUp = false;
@@ -274,12 +288,24 @@ export default function ZaloPersonalConnect({
         {startMsg && (
           <p className="text-[11px] text-[var(--muted)]">{startMsg}</p>
         )}
-        <p className="text-[11px] text-[var(--muted)]">
-          {t("zalo.manualRun")}
-        </p>
-        <code className="block rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 font-mono text-[11px] text-[var(--text)]">
-          node channels/zalo-node/server.js
-        </code>
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            aria-expanded={showAdvanced}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--text)]"
+          >
+            <ChevronDown
+              className={`h-3 w-3 transition-transform ${showAdvanced ? "rotate-180" : ""}`}
+            />
+            {t("zalo.advanced")}
+          </button>
+          {showAdvanced && (
+            <p className="pt-1 text-[11px] text-[var(--muted)]">
+              {t("zalo.manualRunAdvanced")}
+            </p>
+          )}
+        </div>
         <p className="text-[11px] text-[var(--muted)]">
           {t("zalo.unofficialWarning")}
         </p>
