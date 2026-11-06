@@ -117,6 +117,27 @@ function uid(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+
+/** Wave S1 (G2): the group inspector is CLOSED by default at every
+ * width; its open state is persisted per group (same localStorage
+ * pattern as the per-group scroll snapshot, `boom.scrollpos.group:`).
+ * No stored value — or an unreadable one — means closed. */
+const INSPECTOR_OPEN_PREFIX = "boom.groupInspectorOpen:";
+function readInspectorOpen(groupId: string): boolean {
+  try {
+    return window.localStorage.getItem(INSPECTOR_OPEN_PREFIX + groupId) === "true";
+  } catch {
+    return false;
+  }
+}
+function writeInspectorOpen(groupId: string, open: boolean): void {
+  try {
+    window.localStorage.setItem(INSPECTOR_OPEN_PREFIX + groupId, open ? "true" : "false");
+  } catch {
+    /* storage unavailable — state still works in memory */
+  }
+}
+
 export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, onOpenBot }: Props) {
   const { t } = useLanguage();
   const [group, setGroup] = useState<BotGroup | null>(null);
@@ -193,8 +214,23 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     !sending && input.trim() === "",
   );
   const [sendError, setSendError] = useState<string | null>(null);
-  const [membersOpen, setMembersOpen] = useState(
-    () => typeof window !== "undefined" && window.innerWidth >= 1180,
+  const [membersOpen, setMembersOpenState] = useState(() =>
+    readInspectorOpen(groupId),
+  );
+  /** Every inspector open/close goes through here so the per-group
+   * persisted state (Wave S1, G2) always matches what's on screen. */
+  const setMembersOpen = useCallback(
+    (update: boolean | ((prev: boolean) => boolean)) => {
+      setMembersOpenState((prev) => {
+        const next =
+          typeof update === "function"
+            ? (update as (prev: boolean) => boolean)(prev)
+            : update;
+        writeInspectorOpen(groupId, next);
+        return next;
+      });
+    },
+    [groupId],
   );
   // Drawer-mode accessibility (wave-2 I3): at <=1180px the inspector
   // becomes an overlay drawer. When it opens, focus moves to its close
@@ -506,7 +542,7 @@ export default function GroupChatView({ groupId, onClose, onDeleted, onChanged, 
     setError(null);
     setInput("");
     setFromBotId("");
-    setMembersOpen(typeof window !== "undefined" && window.innerWidth >= 1180);
+    setMembersOpenState(readInspectorOpen(groupId));
     void load();
     // saveScrollSnapshot is a stable useCallback declared with the
     // scroll wiring above; listed deps stay as the original effect's.
