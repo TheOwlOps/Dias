@@ -102,8 +102,10 @@
   color: var(--text);
 }
 
-/* No stacked cards (Son, 2026-10-26): one flat content column with
-   generous whitespace, straight on the panel background. */
+/* Content layout (MausBot language, owner directive 2026-11-06,
+   superseding the 2026-10-26 flat-column rule for this panel):
+   sections are a quiet label OUTSIDE, above one subtle grouped
+   surface (see .botpanel-card) — never per-row boxes. */
 .botpanel-hero {
   display: flex;
   flex-direction: column;
@@ -171,21 +173,38 @@
 .botpanel-tabbody {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 20px;
 }
 
 .botpanel-section {
   padding: 0;
 }
 
+/* Section label — MausBot CardLabel: 13px regular secondary, set
+   OUTSIDE and above the section's card, inset 4px like the card's
+   own text column. */
 .botpanel-section-title {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin: 0 0 10px;
+  margin: 0 4px 8px;
   font-size: var(--text-caption-size);
-  font-weight: 600;
+  font-weight: 400;
   color: var(--text-2);
+}
+
+/* The grouped surface: one subtle card per section — rounded 12,
+   surface-2 fill, an inset hairline ring instead of a border.
+   Rows inside divide with --border-soft hairlines. */
+.botpanel-card {
+  background: var(--surface-2);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.botpanel-card-padded {
+  padding: 12px 14px;
 }
 
 .botpanel-chips {
@@ -527,6 +546,26 @@
   gap: 10px;
 }
 
+/* Inside the routines card the rows take MausBot row metrics:
+   14px row padding, hairline dividers, no per-row boxes. */
+.botpanel-routines-card .botpanel-routines {
+  gap: 0;
+}
+
+.botpanel-routines-card .botpanel-routine {
+  padding: 11px 14px;
+  border-radius: 0;
+}
+
+.botpanel-routines-card .botpanel-routine + .botpanel-routine {
+  border-top: 1px solid var(--border-soft);
+}
+
+.botpanel-routines-card .botpanel-note {
+  padding: 14px;
+  text-align: center;
+}
+
 .botpanel-routine {
   display: flex;
   align-items: flex-start;
@@ -553,8 +592,8 @@
 
 .botpanel-routine-name {
   margin: 0;
-  font-size: var(--text-caption-size);
-  font-weight: 600;
+  font-size: var(--text-body-compact-size);
+  font-weight: 500;
   color: var(--text);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1013,6 +1052,16 @@
   gap: 6px;
   padding: 7px 0;
   border-top: 1px solid var(--border-soft);
+}
+
+/* Library rows inside their group card: MausBot row padding, and
+   the card edge replaces the first row's top hairline. */
+.botpanel-card .botpanel-lib-item {
+  padding: 11px 14px;
+}
+
+.botpanel-card .botpanel-lib-item:first-child {
+  border-top: none;
 }
 
 .botpanel-lib-main {

@@ -1516,6 +1516,7 @@ export function BotRoutines({
         </div>
       ))}
 
+      <div className="botpanel-card botpanel-routines-card">
       {jobs.length === 0 ? (
         <p className="botpanel-note">{t("bot.routines.empty")}</p>
       ) : (
@@ -1591,6 +1592,7 @@ export function BotRoutines({
           })}
         </div>
       )}
+      </div>
 
       {formOpen ? (
         <form
@@ -1945,6 +1947,7 @@ export function BotRoutines({
           {t("bot.grants.workspace")}: <span className="botpanel-mono">{workspace}</span>
         </p>
       )}
+      <div className="botpanel-card botpanel-card-padded">
       {grants.length === 0 ? (
         <p className="botpanel-note">{t("bot.grants.empty")}</p>
       ) : (
@@ -1982,6 +1985,7 @@ export function BotRoutines({
         >
           {t("bot.grants.add")}
         </button>
+      </div>
       </div>
       {err && (
         <p className="botpanel-error" role="alert">
@@ -2109,6 +2113,7 @@ export function BotLibrary({ bot }: { bot: Bot }) {
                 <h4 className="botpanel-lib-group-title">
                   {t(`botPanel.library.group${group.id.charAt(0).toUpperCase()}${group.id.slice(1)}`)}
                 </h4>
+                <div className="botpanel-card">
                 {group.items.map((item) => {
                   const key = `${item.kind}:${item.id}`;
                   const expanded = expandedKey === key;
@@ -2165,6 +2170,7 @@ export function BotLibrary({ bot }: { bot: Bot }) {
                     </div>
                   );
                 })}
+                </div>
               </div>
             ))}
           </>
@@ -2173,6 +2179,7 @@ export function BotLibrary({ bot }: { bot: Bot }) {
 
       <div className="botpanel-section">
         <h3 className="botpanel-section-title">{t("botPanel.library.capabilities")}</h3>
+        <div className="botpanel-card botpanel-card-padded">
         <div className="botpanel-lib-caps">
           <div>
             <h4 className="botpanel-lib-cap-title">{t("botPanel.skills")}</h4>
@@ -2198,6 +2205,7 @@ export function BotLibrary({ bot }: { bot: Bot }) {
               </div>
             )}
           </div>
+        </div>
         </div>
       </div>
 
@@ -2627,13 +2635,15 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                       <Radio size={14} aria-hidden="true" />
                       {t("bot.connectedChannels")}
                     </h3>
-                    <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
-                      {channels.map((c) => (
-                        <span key={c} className="botpanel-chip botpanel-chip-channel" role="listitem">
-                          <ChannelLogo channelId={c} size={16} />
-                          {CHANNEL_LABELS[c.toLowerCase()] ?? c}
-                        </span>
-                      ))}
+                    <div className="botpanel-card botpanel-card-padded">
+                      <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
+                        {channels.map((c) => (
+                          <span key={c} className="botpanel-chip botpanel-chip-channel" role="listitem">
+                            <ChannelLogo channelId={c} size={16} />
+                            {CHANNEL_LABELS[c.toLowerCase()] ?? c}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
