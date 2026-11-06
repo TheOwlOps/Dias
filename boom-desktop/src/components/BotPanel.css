@@ -213,6 +213,8 @@
   gap: 6px;
 }
 
+/* MausBot chips: borderless fills, never outlined pills. Inside a
+   card the chip takes the surface tone so it reads on surface-2. */
 .botpanel-chip {
   display: inline-block;
   padding: 4px 11px;
@@ -220,12 +222,16 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--radius-pill);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.botpanel-card .botpanel-chip {
+  background: var(--surface);
 }
 
 /* Connected-channel chips carry the channel's brand logo + human
@@ -256,24 +262,29 @@
   overflow-wrap: anywhere;
 }
 
+/* MausBot button treatment: no full-width footer slab — quiet
+   32px buttons, right-aligned (Save keeps its accent fill). */
 .botpanel-footer {
   margin-top: auto;
   padding: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .botpanel-edit-btn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  width: 100%;
-  padding: 9px 12px;
+  height: 32px;
+  padding: 0 12px;
   font-size: var(--text-caption-size);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control, 10px);
+  border: none;
+  border-radius: 9px;
   transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
@@ -427,7 +438,8 @@
   text-align: center;
   color: var(--text-2);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: none;
+  box-shadow: inset 0 0 0 1px var(--border);
   border-radius: 12px;
 }
 
@@ -450,7 +462,7 @@
   font-weight: 600;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--radius-pill);
   padding: 1px 8px;
 }
@@ -498,21 +510,24 @@
   cursor: default;
 }
 
-/* UI Slim S3 (G10 black-slab audit): Create routine drops the solid
-   primary fill for the secondary treatment — surface-2 fill + a
-   hairline border, same 42px height, panel-only. (The other
-   .botpanel-pill-btn users — open screen, saves — keep the primary
-   style; only the routine create entry point flattens.) */
+/* MausBot seating (2026-11-06): "Add a routine" is a centered TEXT
+   link, not a button slab — the Routines section already explains
+   itself in words, so the entry point stays a quiet line of text.
+   (Was: 42px surface-2 slab after the S3 flattening.) */
 .botpanel-create-routine-btn {
-  height: 42px;
-  background: var(--surface-2);
+  height: auto;
+  margin-top: 2px;
+  padding: 8px 14px;
+  background: transparent;
   color: var(--text);
-  border: 1px solid var(--border);
+  border: none;
+  font-weight: 500;
 }
 
 .botpanel-create-routine-btn:hover {
   opacity: 1;
-  background: var(--surface-3);
+  background: transparent;
+  color: var(--text-2);
 }
 
 .botpanel-ghost-btn {
@@ -678,13 +693,15 @@
   gap: 6px;
 }
 
+/* Preset/segmented chips: borderless fills; the active one is a
+   soft ink fill, not an accent slab (MausBot segmented control). */
 .botpanel-preset-chip {
   padding: 5px 11px;
   font-size: var(--text-caption-size);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--radius-pill);
   transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
@@ -694,9 +711,8 @@
 }
 
 .botpanel-preset-chip.is-active {
-  background: var(--accent, #0f0f0f);
-  color: var(--accent-fg, #ffffff);
-  border-color: transparent;
+  background: var(--fill-active);
+  color: var(--text);
 }
 
 .botpanel-preset-chip:disabled {
@@ -870,12 +886,12 @@
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  border: 1px solid var(--border, #333);
+  border: none;
   font-size: var(--text-micro-size);
 }
-.botpanel-decision-badge.is-admitted { color: #4ade80; }
-.botpanel-decision-badge.is-observed { color: #facc15; }
-.botpanel-decision-badge.is-ignored { color: #f87171; }
+.botpanel-decision-badge.is-admitted { color: #4ade80; background: color-mix(in srgb, #4ade80 14%, transparent); }
+.botpanel-decision-badge.is-observed { color: #facc15; background: color-mix(in srgb, #facc15 14%, transparent); }
+.botpanel-decision-badge.is-ignored { color: #f87171; background: color-mix(in srgb, #f87171 14%, transparent); }
 .botpanel-decision-meta { color: var(--muted, #999); }
 
 /* ==================================================================
@@ -1037,13 +1053,13 @@
   margin-top: 4px;
 }
 
+/* Group titles are section labels (MausBot CardLabel), not
+   uppercase micro eyebrows. */
 .botpanel-lib-group-title {
-  margin: 0 0 6px;
-  font-size: var(--text-micro-size);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-3, var(--text-2));
+  margin: 0 4px 8px;
+  font-size: var(--text-caption-size);
+  font-weight: 400;
+  color: var(--text-2);
 }
 
 .botpanel-lib-item {
@@ -1127,12 +1143,14 @@
 .botpanel-section .botpanel-field { margin-top: 12px; }
 
 /* Run history */
-.botpanel-history { display: flex; flex-direction: column; gap: 8px; }
+/* Run history: flat hairline rows (MausBot drill-in pages), not a
+   stack of bordered boxes. */
+.botpanel-history { display: flex; flex-direction: column; gap: 0; }
 .botpanel-history-row {
-  padding: 8px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-control, 10px);
-  background: var(--surface-2);
+  padding: 10px 2px;
+}
+.botpanel-history-row + .botpanel-history-row {
+  border-top: 1px solid var(--border-soft);
 }
 .botpanel-history-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .botpanel-history-status { font-size: var(--text-caption-size); font-weight: 700; color: var(--text); }
@@ -1143,7 +1161,8 @@
 .botpanel-history-source {
   padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: none;
+  background: var(--surface-2);
   font-size: var(--text-micro-size);
   font-weight: 600;
   color: var(--text-2);
@@ -1193,8 +1212,8 @@
   font-size: var(--text-micro-size);
   font-weight: 600;
   color: var(--text-2);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  background: var(--surface);
+  border: none;
   border-radius: var(--radius-pill);
   padding: 1px 8px;
 }
