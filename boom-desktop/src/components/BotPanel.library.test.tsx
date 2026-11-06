@@ -231,12 +231,12 @@ describe("BotPanel shell — drawer + resize (Wave 3)", () => {
     const sep = container.querySelector(".botpanel-resize") as HTMLElement;
     expect(sep).not.toBeNull();
     expect(sep.getAttribute("role")).toBe("separator");
-    expect(sep.getAttribute("aria-valuenow")).toBe("300");
+    expect(sep.getAttribute("aria-valuenow")).toBe("320");
     await act(async () => {
       sep.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     });
-    expect(sep.getAttribute("aria-valuenow")).toBe("310");
-    expect(localStorage.getItem("boom.botPanelWidth")).toBe("310");
+    expect(sep.getAttribute("aria-valuenow")).toBe("330");
+    expect(localStorage.getItem("boom.botPanelWidth")).toBe("330");
     // ArrowRight shrinks; clamping holds at the max via End.
     await act(async () => {
       sep.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
