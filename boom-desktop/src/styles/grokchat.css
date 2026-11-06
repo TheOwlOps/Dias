@@ -27,8 +27,22 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  /* Wave S2 (G4, MausBot addendum #8): DM rows sit 16px apart rect
+     (this 12px gap + the rows' 4px bottom margin). The group column
+     overrides the gap back to 22px in .group-doc-column below —
+     group density is S4/G13, untouched here. */
+  gap: 12px;
   padding-bottom: 12px;
+}
+
+/* Wave S2 (G4, addendum #8): consecutive same-sender DM rows stack
+   tight — a -12px top margin over the 12px gap + 4px row margin
+   leaves a 4px effective gap. Pure CSS adjacency: an approval card
+   or any other column child between two rows breaks the stack, as
+   it should. Group rows are excluded (S4 owns group density). */
+.gc-column:not(.group-doc-column) > .gc-row-user + .gc-row-user,
+.gc-column:not(.group-doc-column) > .gc-row-bot + .gc-row-bot {
+  margin-top: -12px;
 }
 
 /* -- Message rows -------------------------------------------------- */
@@ -80,6 +94,8 @@
   flex-direction: column;
   min-width: 0;
   max-width: min(78%, 640px);
+  /* Anchor for the overlay .gc-meta (Wave S2/G4). */
+  position: relative;
 }
 
 .gc-row-user .gc-main { align-items: flex-end; }
@@ -194,14 +210,31 @@
 
 /* -- Timestamp + hover actions -------------------------------------- */
 
+/* Wave S2 (G4): the timestamp + hover actions are an absolutely
+   positioned OVERLAY hanging below the bubble/document — they no
+   longer reserve ~30px of in-flow height in every row. The row's
+   own height is exactly its content; the overlay paints into the
+   inter-row gap (and, on the last row, into the column's bottom
+   padding). The time/actions still fade in on row hover/focus via
+   the opacity rules below, unchanged. Alignment: user rows anchor
+   to the bubble's right edge, bot rows to the document's left edge
+   (.gc-main shrink-wraps the bubble for user rows and spans the
+   reply for bot rows, so edge 0 is the content edge in both). */
 .gc-meta {
+  position: absolute;
+  top: 100%;
+  margin-top: 0;
+  height: 24px;
+  min-height: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
-  min-height: 18px;
   padding: 0 4px;
+  z-index: 5;
 }
+
+.gc-row-user .gc-meta { right: 0; }
+.gc-row-bot .gc-meta { left: 0; }
 
 .gc-time {
   font-size: var(--text-micro-size);
