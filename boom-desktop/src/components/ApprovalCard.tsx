@@ -22,14 +22,18 @@
  *   derives (lib/approvalPlacement.ts): anchored after the user
  *   message that opened the turn, or in-flow at the transcript end
  *   for channel-/routine-/ticket-born pendings.
- * - `AutoReviewSection` — the Auto Review rules editor (enable toggle
- *   + rules + the fixed honest note), a standalone component used by
- *   the transcript-end approvals area; the same section backs the
- *   first-enable flow (item 3) — one component, every surface.
- * - `ApprovalsEndArea` — notice + AutoReviewSection + saved grants:
- *   the approvals area at the end of the transcript. It renders (with
- *   the Auto Review entry) even when nothing is pending, so an owner
- *   with no pendings can always reach first-enable from the DM.
+ * - `AutoReviewSection` — the Auto Review entry at the end of the
+ *   transcript (Wave S1, G1): at rest ONE compact row ("Tool
+ *   approvals · Auto Review: On/Off" + chevron); the full rules
+ *   editor (enable toggle + rules + the fixed honest note) opens
+ *   from it as an anchored popover, never in-flow, so the
+ *   transcript never grows. The same row backs the first-enable
+ *   flow (item 3) — one component, every surface.
+ * - `ApprovalsEndArea` — notice + saved grants + AutoReviewSection:
+ *   the approvals area at the end of the transcript. It renders
+ *   (with the compact Auto Review row) even when nothing is
+ *   pending, so an owner with no pendings can always reach
+ *   first-enable from the DM in one click.
  *
  * Card invariants (unchanged from the throat era):
  * - kind "consent" (credential fill): VISIBLY DISTINCT card, exactly
@@ -496,25 +500,20 @@ export function NeedsHumanTicketCardView({
 }
 
 /**
- * The Auto Review rules section — ONE component for every surface:
- * the transcript-end approvals area (first-enable entry) renders
- * exactly this. Self-contained: loads GET /api/approvals/auto-review
- * on mount, saves via PUT, and always shows the fixed honest note
- * (rules are model-interpreted at review time) when expanded.
- * Renders nothing until its config has loaded — before that there is
- * nothing truthful to show.
+ * Auto Review editor state — loads GET /api/approvals/auto-review
+ * on mount, saves via PUT. Until the config has loaded there is
+ * nothing truthful to show (`cfg` stays null).
  */
-export function AutoReviewSection() {
+function useAutoReviewEditor() {
   const { t } = useLanguage();
-  const [autoCfg, setAutoCfg] = useState<AutoReviewConfig | null>(null);
-  const [autoOpen, setAutoOpen] = useState(false);
-  const [autoNotice, setAutoNotice] = useState<string | null>(null);
+  const [cfg, setCfg] = useState<AutoReviewConfig | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     getAutoReview()
-      .then((cfg) => {
-        if (alive) setAutoCfg(cfg);
+      .then((loaded) => {
+        if (alive) setCfg(loaded);
       })
       .catch(() => {});
     return () => {
@@ -522,157 +521,270 @@ export function AutoReviewSection() {
     };
   }, []);
 
-  const saveAuto = useCallback(async () => {
-    if (!autoCfg) return;
+  const save = useCallback(async () => {
+    if (!cfg) return;
     try {
       const saved = await saveAutoReview({
-        enabled: autoCfg.enabled,
-        provider_id: autoCfg.provider_id,
-        model: autoCfg.model,
-        timeout_secs: autoCfg.timeout_secs,
-        rules: autoCfg.rules,
+        enabled: cfg.enabled,
+        provider_id: cfg.provider_id,
+        model: cfg.model,
+        timeout_secs: cfg.timeout_secs,
+        rules: cfg.rules,
       });
-      setAutoCfg(saved);
-      setAutoNotice(t("approvals.autoReviewSaved"));
+      setCfg(saved);
+      setNotice(t("approvals.autoReviewSaved"));
     } catch {
-      setAutoNotice(t("approvals.autoReviewSaveFailed"));
+      setNotice(t("approvals.autoReviewSaveFailed"));
     }
-  }, [autoCfg, t]);
+  }, [cfg, t]);
 
-  if (!autoCfg) return null;
+  return { cfg, setCfg, notice, save };
+}
 
+/**
+ * The full Auto Review editor form: enable toggle, provider/model,
+ * rules CRUD, and the fixed honest note (rules are model-interpreted
+ * at review time). Rendered ONLY inside the anchored popover —
+ * never in the transcript flow.
+ */
+function AutoReviewEditorBody({
+  cfg,
+  onChange,
+  notice,
+  onSave,
+}: {
+  cfg: AutoReviewConfig;
+  onChange: (cfg: AutoReviewConfig) => void;
+  notice: string | null;
+  onSave: () => void;
+}) {
+  const { t } = useLanguage();
   return (
-    <div className="approval-grants approval-autoreview">
-      <button
-        type="button"
-        className="approval-grants-toggle"
-        aria-expanded={autoOpen}
-        onClick={() => setAutoOpen((v) => !v)}
-      >
-        {autoOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        {t("approvals.autoReviewTitle")}
-      </button>
-      {autoOpen && (
-        <div className="approval-autoreview-body">
-          <label>
-            <input
-              type="checkbox"
-              checked={autoCfg.enabled}
-              onChange={(e) =>
-                setAutoCfg({ ...autoCfg, enabled: e.target.checked })
-              }
-            />{" "}
-            {t("approvals.autoReviewEnabled")}
-          </label>
-          <div className="approval-autoreview-effective">
-            {t("approvals.autoReviewEffective", {
-              provider: autoCfg.effective_provider ?? autoCfg.provider_id ?? "",
-              model: autoCfg.effective_model ?? autoCfg.model ?? "",
-            })}
-          </div>
-          <label>
-            {t("approvals.autoReviewProvider")}
-            <input
-              type="text"
-              value={autoCfg.provider_id ?? ""}
-              onChange={(e) =>
-                setAutoCfg({
-                  ...autoCfg,
-                  provider_id: e.target.value === "" ? null : e.target.value,
-                })
-              }
-            />
-          </label>
-          <label>
-            {t("approvals.autoReviewModel")}
-            <input
-              type="text"
-              value={autoCfg.model ?? ""}
-              onChange={(e) =>
-                setAutoCfg({
-                  ...autoCfg,
-                  model: e.target.value === "" ? null : e.target.value,
-                })
-              }
-            />
-          </label>
-          {autoCfg.rules.map((r, i) => (
-            <div key={r.id || i} className="approval-autoreview-rule">
+    <div className="approval-autoreview-body">
+      <label>
+        <input
+          type="checkbox"
+          checked={cfg.enabled}
+          onChange={(e) => onChange({ ...cfg, enabled: e.target.checked })}
+        />{" "}
+        {t("approvals.autoReviewEnabled")}
+      </label>
+      <div className="approval-autoreview-effective">
+        {t("approvals.autoReviewEffective", {
+          provider: cfg.effective_provider ?? cfg.provider_id ?? "",
+          model: cfg.effective_model ?? cfg.model ?? "",
+        })}
+      </div>
+      <label>
+        {t("approvals.autoReviewProvider")}
+        <input
+          type="text"
+          value={cfg.provider_id ?? ""}
+          onChange={(e) =>
+            onChange({
+              ...cfg,
+              provider_id: e.target.value === "" ? null : e.target.value,
+            })
+          }
+        />
+      </label>
+      <label>
+        {t("approvals.autoReviewModel")}
+        <input
+          type="text"
+          value={cfg.model ?? ""}
+          onChange={(e) =>
+            onChange({
+              ...cfg,
+              model: e.target.value === "" ? null : e.target.value,
+            })
+          }
+        />
+      </label>
+      {cfg.rules.map((r, i) => (
+        <div key={r.id || i} className="approval-autoreview-rule">
+          <input
+            type="text"
+            value={r.text}
+            placeholder={t("approvals.autoReviewRuleText")}
+            onChange={(e) => {
+              const rules = cfg.rules.slice();
+              rules[i] = { ...r, text: e.target.value };
+              onChange({ ...cfg, rules });
+            }}
+          />
+          <select
+            value={r.effect}
+            onChange={(e) => {
+              const rules = cfg.rules.slice();
+              const effect = e.target.value as AutoReviewEffect;
+              rules[i] = {
+                ...r,
+                effect,
+                auto_approve: effect === "allow" ? r.auto_approve : false,
+              };
+              onChange({ ...cfg, rules });
+            }}
+          >
+            <option value="ask">{t("approvals.effectAsk")}</option>
+            <option value="allow">{t("approvals.effectAllow")}</option>
+            <option value="deny">{t("approvals.effectDeny")}</option>
+          </select>
+          {r.effect === "allow" && (
+            <label>
               <input
-                type="text"
-                value={r.text}
-                placeholder={t("approvals.autoReviewRuleText")}
+                type="checkbox"
+                checked={r.auto_approve}
                 onChange={(e) => {
-                  const rules = autoCfg.rules.slice();
-                  rules[i] = { ...r, text: e.target.value };
-                  setAutoCfg({ ...autoCfg, rules });
+                  const rules = cfg.rules.slice();
+                  rules[i] = { ...r, auto_approve: e.target.checked };
+                  onChange({ ...cfg, rules });
                 }}
-              />
-              <select
-                value={r.effect}
-                onChange={(e) => {
-                  const rules = autoCfg.rules.slice();
-                  const effect = e.target.value as AutoReviewEffect;
-                  rules[i] = {
-                    ...r,
-                    effect,
-                    auto_approve: effect === "allow" ? r.auto_approve : false,
-                  };
-                  setAutoCfg({ ...autoCfg, rules });
-                }}
-              >
-                <option value="ask">{t("approvals.effectAsk")}</option>
-                <option value="allow">{t("approvals.effectAllow")}</option>
-                <option value="deny">{t("approvals.effectDeny")}</option>
-              </select>
-              {r.effect === "allow" && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={r.auto_approve}
-                    onChange={(e) => {
-                      const rules = autoCfg.rules.slice();
-                      rules[i] = { ...r, auto_approve: e.target.checked };
-                      setAutoCfg({ ...autoCfg, rules });
-                    }}
-                  />{" "}
-                  {t("approvals.autoApprove")}
-                </label>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  setAutoCfg({
-                    ...autoCfg,
-                    rules: autoCfg.rules.filter((_, j) => j !== i),
-                  })
-                }
-              >
-                {t("approvals.deleteRule")}
-              </button>
-            </div>
-          ))}
+              />{" "}
+              {t("approvals.autoApprove")}
+            </label>
+          )}
           <button
             type="button"
             onClick={() =>
-              setAutoCfg({
-                ...autoCfg,
-                rules: [
-                  ...autoCfg.rules,
-                  { id: "", text: "", effect: "ask", auto_approve: false },
-                ],
+              onChange({
+                ...cfg,
+                rules: cfg.rules.filter((_, j) => j !== i),
               })
             }
           >
-            {t("approvals.addRule")}
-          </button>{" "}
-          <button type="button" onClick={() => void saveAuto()}>
-            {t("approvals.autoReviewSave")}
+            {t("approvals.deleteRule")}
           </button>
-          {autoNotice !== null && <div role="status">{autoNotice}</div>}
-          <div className="approval-autoreview-note">
-            {t("approvals.autoReviewNote")}
-          </div>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={() =>
+          onChange({
+            ...cfg,
+            rules: [
+              ...cfg.rules,
+              { id: "", text: "", effect: "ask", auto_approve: false },
+            ],
+          })
+        }
+      >
+        {t("approvals.addRule")}
+      </button>{" "}
+      <button type="button" onClick={onSave}>
+        {t("approvals.autoReviewSave")}
+      </button>
+      {notice !== null && <div role="status">{notice}</div>}
+      <div className="approval-autoreview-note">
+        {t("approvals.autoReviewNote")}
+      </div>
+    </div>
+  );
+}
+
+/** Focusable elements inside the Auto Review popover (focus trap). */
+const POPOVER_FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * The Auto Review entry on the chat face (Wave S1, G1; owner rule:
+ * Auto Review stays here, NOT in Settings). At rest it is ONE
+ * compact row — "Tool approvals · Auto Review: On/Off" + chevron —
+ * so a fresh DM carries a single ≤30px line instead of a settings
+ * block. The editor opens as an ANCHORED POPOVER above the row:
+ * an overlay with the app's dialog keyboard contract (focus lands
+ * inside on open, Tab cycles within, Escape closes and returns
+ * focus to the toggle, an outside mousedown closes). Opening it
+ * never changes the transcript's layout. First-enable stays one
+ * click from any DM, even with zero pendings (Wave 4).
+ */
+export function AutoReviewSection() {
+  const { t } = useLanguage();
+  const { cfg, setCfg, notice, save } = useAutoReviewEditor();
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const pop = popRef.current;
+    if (!pop) return;
+    pop.querySelector<HTMLElement>(POPOVER_FOCUSABLE)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        toggleRef.current?.focus();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = Array.from(
+        pop.querySelectorAll<HTMLElement>(POPOVER_FOCUSABLE),
+      );
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      if (anchorRef.current && !anchorRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [open, cfg]);
+
+  return (
+    <div
+      ref={anchorRef}
+      className="approval-grants approval-autoreview approvals-compact-anchor"
+    >
+      <button
+        ref={toggleRef}
+        type="button"
+        className="approval-grants-toggle approvals-compact-toggle"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {t("approvals.title")} · {t("approvals.autoReviewTitle")}
+        {cfg ? (
+          <>: {t(cfg.enabled ? "appearance.on" : "appearance.off")}</>
+        ) : null}
+      </button>
+      {open && (
+        <div
+          ref={popRef}
+          className="approval-autoreview-popover"
+          role="dialog"
+          aria-label={t("approvals.autoReviewTitle")}
+          tabIndex={-1}
+        >
+          {cfg ? (
+            <AutoReviewEditorBody
+              cfg={cfg}
+              onChange={setCfg}
+              notice={notice}
+              onSave={() => void save()}
+            />
+          ) : (
+            <div className="approval-autoreview-note">
+              {t("approvals.reviewUnavailable")}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -740,10 +852,11 @@ export function SavedGrantsSection({
 
 /**
  * The approvals area at the end of the DM transcript: the failure
- * note (when a decision could not be recorded), the Auto Review
- * entry (the first-enable surface — always present once its config
- * loads, even with zero pendings), and saved grants. This is what
- * remains of the old throat stack: chrome, not cards.
+ * note (when a decision could not be recorded) and saved grants
+ * render in-flow, above the ONE compact row that is the Auto
+ * Review entry (first-enable surface — present even with zero
+ * pendings). At rest (no notice, no grants) the whole area is
+ * that single ≤30px row (Wave S1, G1).
  */
 export function ApprovalsEndArea({
   notice,
@@ -758,27 +871,23 @@ export function ApprovalsEndArea({
   busyId: string | null;
   onRevoke: (g: ApprovalGrant) => void;
 }) {
-  const { t } = useLanguage();
+  const atRest = notice === null && grants.length === 0;
   return (
-    <div className="approval-prompt approval-prompt--flow">
+    <div
+      className={`approval-prompt approval-prompt--flow approvals-end-area${atRest ? " approvals-end-area--compact" : ""}`}
+    >
       {notice !== null && (
         <div className="approval-prompt-note" role="status">
           {notice}
         </div>
       )}
-      {/* Wave 4, item 3 — the approvals area is labeled, so the Auto
-          Review entry below it is findable in a totally fresh chat
-          (no pendings ever): this header + the Auto Review toggle
-          are the first-enable entry on the chat surface. NOT in
-          Settings (owner rule). */}
-      <div className="approvals-area-title">{t("approvals.title")}</div>
-      <AutoReviewSection />
       <SavedGrantsSection
         grants={grants}
         botNames={botNames}
         busyId={busyId}
         onRevoke={onRevoke}
       />
+      <AutoReviewSection />
     </div>
   );
 }

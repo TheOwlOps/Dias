@@ -273,6 +273,12 @@ function buttonByText(text: string): HTMLButtonElement {
   return el as HTMLButtonElement;
 }
 
+function buttonContaining(text: string): HTMLButtonElement {
+  const el = buttons().find((b) => (b.textContent ?? "").includes(text));
+  expect(el, `button containing "${text}"`).toBeDefined();
+  return el as HTMLButtonElement;
+}
+
 describe("ApprovalCard broker pending", () => {
   it("renders the server summary and all three decision buttons — and never the raw bot id", async () => {
     snapshot = { pending: [brokerPending()], grants: [] };
@@ -379,7 +385,7 @@ describe("ApprovalCard broker pending", () => {
     expect(mocks.decideApproval).toHaveBeenCalledWith("brok_1", "deny");
   });
 
-  it("renders no decision cards when the snapshot is empty — only the collapsed Auto Review section (Fix 4)", async () => {
+  it("renders no decision cards when the snapshot is empty — only the compact Auto Review row (Fix 4 + Wave S1 G1)", async () => {
     snapshot = { pending: [], grants: [] };
     await mount();
     expect(container.querySelector('[data-kind="broker"]')).toBeNull();
@@ -387,9 +393,10 @@ describe("ApprovalCard broker pending", () => {
     expect(
       buttons().find((b) => b.textContent === "approvals.savedTitle (0)"),
     ).toBeUndefined();
-    // The one thing that DOES render: the collapsed Auto Review
-    // section, so the feature can be enabled from an empty chat.
-    expect(buttonByText("approvals.autoReviewTitle")).toBeDefined();
+    // The one thing that DOES render: the compact Auto Review row
+    // (Wave S1, G1 — "Tool approvals · Auto Review: On/Off"), so the
+    // feature can be enabled from an empty chat in one click.
+    expect(buttonContaining("approvals.autoReviewTitle")).toBeDefined();
   });
 
   it("a pending that vanishes from the snapshot disappears from the UI", async () => {
@@ -399,7 +406,7 @@ describe("ApprovalCard broker pending", () => {
     snapshot = { pending: [], grants: [] };
     await poll();
     expect(container.querySelector('[data-kind="broker"]')).toBeNull();
-    // The card is gone; the collapsed Auto Review section remains
+    // The card is gone; the compact Auto Review row remains
     // (it renders in the empty state too — Fix 4).
     expect(container.textContent).toContain("approvals.autoReviewTitle");
     expect(container.querySelector('[data-kind="consent"]')).toBeNull();
@@ -619,7 +626,7 @@ describe("ApprovalCard auto review annotation + editor", () => {
     expect(container.textContent).toContain("approvals.autoReviewTitle");
   });
 
-  it("renders the collapsed Auto Review section in the totally empty state, and enabling it saves through the existing PUT", async () => {
+  it("renders the compact Auto Review row in the totally empty state, and enabling it from the popover saves through the existing PUT", async () => {
     // Fix 4 (2026-11-03) first-enable discoverability: no pendings,
     // no grants, feature disabled, no rules — the section shell and
     // its toggle must still render, or there is no way to ever
@@ -627,17 +634,23 @@ describe("ApprovalCard auto review annotation + editor", () => {
     snapshot = { pending: [], grants: [] };
     mocks.saveAutoReview.mockClear();
     await mount();
-    const toggle = buttonByText("approvals.autoReviewTitle");
-    // Collapsed and quiet: the editor body is not shown yet.
+    const toggle = buttonContaining("approvals.autoReviewTitle");
+    // At rest the row names the area AND the Auto Review state, and
+    // the editor popover is not shown yet.
+    expect(toggle.textContent).toContain("approvals.title");
+    expect(toggle.textContent).toContain("appearance.off");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".approval-autoreview-popover")).toBeNull();
     expect(
       buttons().find((b) => b.textContent === "approvals.autoReviewSave"),
     ).toBeUndefined();
-    // Expanding shows the editor exactly as it does today.
+    // Expanding opens the editor in the anchored popover (overlay —
+    // the form is NOT in the transcript flow).
     await act(async () => {
       toggle.click();
     });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector(".approval-autoreview-popover")).not.toBeNull();
     const enableBox = container.querySelector(
       'input[type="checkbox"]',
     ) as HTMLInputElement | null;
