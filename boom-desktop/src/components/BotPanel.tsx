@@ -1,16 +1,20 @@
 /**
  * BotPanel — right-side info panel shown when chatting with a bot.
  *
- * Grok-style layout (Son, 2026-10-26): share + close icons top-right,
- * a big centred avatar with the bot's name and label under it, then
- * three small tabs — Details (instructions, model, channels,
- * routines), Library (skills, allowed tools) and Computer (screen,
- * machine folders). One content area, no stacked cards. Inline
- * editing lives in Details; a bot's avatar look is NOT editable
- * here — it is the bot's stored identity.
+ * MausBot panel language (owner directive, 2026-11-06; design
+ * studied from OpenMausBot, Apache-2.0, values re-implemented in
+ * Boom's token CSS): round header buttons top-right, a centred
+ * avatar with the bot's name and label under it, then three quiet
+ * text tabs — Details (channels, routines, and the heavy blocks
+ * seated behind nav rows: system prompt, allowed senders,
+ * admission decisions — each opens in a dialog), Library (results,
+ * skills, allowed tools) and Computer (screen, machine folders).
+ * Sections are a quiet label above one subtle grouped card.
+ * Inline editing lives in Details; a bot's avatar look is NOT
+ * editable here — it is the bot's stored identity.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw } from "lucide-react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity } from "lucide-react";
 import type { Bot, BotDraft } from "../lib/types";
 import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, type BrowserBotStatus } from "../lib/api";
 import {
@@ -2376,6 +2380,84 @@ export function BotAdmissionDecisions({ botId }: { botId: string }) {
   );
 }
 
+/**
+ * One quiet navigation row (MausBot NavRow): a 28px icon tile, a
+ * 14px medium label, an optional right-aligned value, and a
+ * tertiary chevron. Rows stack inside a .botpanel-card with
+ * hairline dividers.
+ */
+function BotPanelNavRow({
+  icon,
+  label,
+  value,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value?: string;
+  onClick(): void;
+}) {
+  return (
+    <button type="button" className="botpanel-navrow" onClick={onClick}>
+      <span className="botpanel-navrow-icon" aria-hidden="true">{icon}</span>
+      <span className="botpanel-navrow-label">{label}</span>
+      {value && <span className="botpanel-navrow-value">{value}</span>}
+      <ChevronRight size={15} className="botpanel-navrow-chevron" aria-hidden="true" />
+    </button>
+  );
+}
+
+/**
+ * Lightweight dialog for the panel's heavy blocks (MausBot seats
+ * this content behind rows/pages; Boom's panel has no page stack,
+ * so a dialog is the equivalent seat). Follows the app's dialog
+ * idiom (ShareTemplateDialog): overlay click and Escape close,
+ * an X in the head, the title carried by the head — inner section
+ * titles are suppressed by CSS inside the body.
+ */
+function BotPanelDialog({
+  label,
+  onClose,
+  children,
+}: {
+  label: string;
+  onClose(): void;
+  children: React.ReactNode;
+}) {
+  const { t } = useLanguage();
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="botpanel-dialog-overlay" onClick={onClose}>
+      <div
+        className="botpanel-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="botpanel-dialog-head">
+          <h3 className="botpanel-dialog-title">{label}</h3>
+          <button
+            type="button"
+            className="botpanel-close"
+            onClick={onClose}
+            aria-label={t("common.close")}
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="botpanel-dialog-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
 export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
   const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
@@ -2391,6 +2473,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  // MausBot seating (2026-11-06): the panel's heavy blocks (system
+  // prompt, allowed senders, admission decisions) sit behind quiet
+  // nav rows and open in a dialog — never as full-height walls.
+  const [panelDialog, setPanelDialog] = useState<null | "prompt" | "senders" | "activity">(null);
 
   // Switching bots must not leak the previous bot's edit session
   // (bughunt 2026-11-05): the panel stays mounted while App swaps
@@ -2407,6 +2493,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
     setModel(bot.model ?? "");
     setError(null);
     setShareOpen(false);
+    setPanelDialog(null);
     // Only the bot identity drives the reset; the field values are
     // re-seeded FROM the new bot, not tracked as deps.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2488,6 +2575,7 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
   }, []);
 
   const channels = bot.channel_bindings ?? [];
+  const senderCount = (bot.sender_allowlist ?? []).length;
 
   const startEdit = () => {
     setTab("details");
@@ -2651,9 +2739,10 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
             {/* Wave 3: Routines sit ABOVE the System prompt section. */}
             <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} routineDraftSignalNonce={routineDraftSignalNonce} />
 
-            {editing ? (
+            {editing && (
               <>
                 <div className="botpanel-section">
+                  <div className="botpanel-card botpanel-card-padded botpanel-edit-fields">
                   <div className="botpanel-field">
                     <span className="botpanel-field-label">{t("bot.providerLabel")}</span>
                     <select
@@ -2686,9 +2775,11 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                       ))}
                     </datalist>
                   </div>
+                  </div>
                 </div>
                 <div className="botpanel-section">
                   <h3 className="botpanel-section-title">{t("bot.systemPrompt")}</h3>
+                  <div className="botpanel-card botpanel-card-padded">
                   <textarea
                     value={systemPrompt}
                     onChange={(e) => setSystemPrompt(e.target.value)}
@@ -2698,21 +2789,34 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
                     disabled={busy}
                     aria-label={t("bot.systemPrompt")}
                   />
-                </div>
-                            </>
-            ) : (
-              <>                {bot.system_prompt?.trim() && (
-                  <div className="botpanel-section">
-                    <h3 className="botpanel-section-title">{t("bot.systemPrompt")}</h3>
-                    <p className="botpanel-prompt">{bot.system_prompt}</p>
                   </div>
-                )}
-                            </>
+                </div>
+              </>
             )}
 
-            <BotAllowedSenders bot={bot} channels={channels} onBotUpdated={onBotUpdated} />
-
-            <BotAdmissionDecisions botId={bot.id} />
+            {/* MausBot seating: the heavy blocks live behind quiet
+                nav rows in one card and open in a dialog — the
+                Details tab stays a short, scannable stack. */}
+            <div className="botpanel-card botpanel-navcard">
+              {!editing && (
+                <BotPanelNavRow
+                  icon={<FileText size={15} />}
+                  label={t("bot.systemPrompt")}
+                  onClick={() => setPanelDialog("prompt")}
+                />
+              )}
+              <BotPanelNavRow
+                icon={<Users size={15} />}
+                label={t("botPanel.admission.title")}
+                value={senderCount > 0 ? String(senderCount) : undefined}
+                onClick={() => setPanelDialog("senders")}
+              />
+              <BotPanelNavRow
+                icon={<Activity size={15} />}
+                label={t("botPanel.admission.decisionsTitle")}
+                onClick={() => setPanelDialog("activity")}
+              />
+            </div>
           </>
         )}
 
@@ -2770,6 +2874,37 @@ export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSigna
         open={shareOpen}
         onClose={() => setShareOpen(false)}
       />
+
+      {panelDialog === "prompt" && (
+        <BotPanelDialog label={t("bot.systemPrompt")} onClose={() => setPanelDialog(null)}>
+          {bot.system_prompt?.trim() ? (
+            <p className="botpanel-prompt">{bot.system_prompt}</p>
+          ) : null}
+          <button
+            type="button"
+            className="botpanel-edit-btn botpanel-dialog-edit"
+            onClick={() => {
+              setPanelDialog(null);
+              startEdit();
+            }}
+          >
+            <Settings2 size={15} aria-hidden="true" />
+            {t("bot.edit")}
+          </button>
+        </BotPanelDialog>
+      )}
+
+      {panelDialog === "senders" && (
+        <BotPanelDialog label={t("botPanel.admission.title")} onClose={() => setPanelDialog(null)}>
+          <BotAllowedSenders bot={bot} channels={channels} onBotUpdated={onBotUpdated} />
+        </BotPanelDialog>
+      )}
+
+      {panelDialog === "activity" && (
+        <BotPanelDialog label={t("botPanel.admission.decisionsTitle")} onClose={() => setPanelDialog(null)}>
+          <BotAdmissionDecisions botId={bot.id} />
+        </BotPanelDialog>
+      )}
       </aside>
     </>
   );
