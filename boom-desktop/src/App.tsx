@@ -672,10 +672,11 @@ function AppContent() {
           outside the Tauri runtime). */}
       <WindowControls />
       <div className="flex min-h-0 w-full flex-1 overflow-hidden">
-      {/* Left column — desktop sidebar (260px, 68px when collapsed) */}
+      {/* Left column — desktop sidebar (320px, 68px when collapsed;
+          UI Slim S3, MausBot addendum #12: the bot-list width) */}
       <div
         className={`hidden shrink-0 overflow-hidden border-r border-[var(--border)] bg-[var(--surface)] md:block ${
-          sidebarCollapsed ? "w-[68px]" : "w-[300px]"
+          sidebarCollapsed ? "w-[68px]" : "w-[320px]"
         }`}
       >
         <Sidebar {...sidebarProps} />
@@ -736,7 +737,7 @@ function AppContent() {
             onClick={() => setMobileNavOpen(false)}
             aria-hidden="true"
           />
-          <div className="panel-slide-in-left absolute inset-y-0 left-0 w-[300px] max-w-[85vw] border-r border-[var(--border)] bg-[var(--surface)]">
+          <div className="panel-slide-in-left absolute inset-y-0 left-0 w-[320px] max-w-[85vw] border-r border-[var(--border)] bg-[var(--surface)]">
             <Sidebar
               {...sidebarProps}
               collapsed={false}
