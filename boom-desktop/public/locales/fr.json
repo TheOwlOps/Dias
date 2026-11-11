@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "Connexions",
+    "subtitle": "Connectez vos bots aux canaux de discussion, aux applications et à d'autres machines.",
+    "connectedLabel": "Connecté",
+    "summaryChannels": "{count} canaux",
+    "summaryServices": "{count} applications",
+    "summaryMcp": "{count} serveurs MCP",
+    "chipServices": "Applications et services",
+    "noServicesConnected": "Aucune application ni aucun service connecté pour le moment.",
+    "stripLabel": "Services connectés",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "Canaux",
     "headerConnected": "connectés",

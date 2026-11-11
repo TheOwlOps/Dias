@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "Kết nối",
+    "subtitle": "Nối bot của bạn với kênh chat, ứng dụng và các máy khác.",
+    "connectedLabel": "Đã kết nối",
+    "summaryChannels": "{count} kênh",
+    "summaryServices": "{count} ứng dụng",
+    "summaryMcp": "{count} MCP",
+    "chipServices": "Ứng dụng & dịch vụ",
+    "noServicesConnected": "Chưa có ứng dụng hay dịch vụ nào được kết nối.",
+    "stripLabel": "Dịch vụ đã kết nối",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "Kênh",
     "headerConnected": "đã kết nối",

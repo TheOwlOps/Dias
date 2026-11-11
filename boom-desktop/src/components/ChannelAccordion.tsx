@@ -472,7 +472,15 @@ const REFRESH_MS = 30_000;
  * section. Each card carries exactly one primary button; everything
  * else lives in the Channel Panel Dialog.
  */
-export default function ChannelAccordion({ query }: { query: string }) {
+export default function ChannelAccordion({
+  query,
+  connectedOnly = false,
+}: {
+  query: string;
+  /** Connections dialog "Connected" view: show only connected rows.
+   *  Header counts follow the visible set, exactly like search. */
+  connectedOnly?: boolean;
+}) {
   const { t } = useLanguage();
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
   const [bots, setBots] = useState<Bot[]>([]);
@@ -674,7 +682,10 @@ export default function ChannelAccordion({ query }: { query: string }) {
     const syntheticRows = [zaloPersonal, facebookPersonal].filter(
       (row) => !backendIds.has(row.id),
     );
-    const all = [...backendRows, ...syntheticRows];
+    let all = [...backendRows, ...syntheticRows];
+    if (connectedOnly) {
+      all = all.filter((c) => c.state === "connected");
+    }
     if (!q) return all;
     // Per-row match on the fields the row actually displays — its
     // pretty display name plus its id/raw name — normalized like
@@ -685,7 +696,7 @@ export default function ChannelAccordion({ query }: { query: string }) {
         normalizeSearchText(c.id).includes(q) ||
         normalizeSearchText(c.name).includes(q),
     );
-  }, [channels, query, zaloPersonalConnected, facebookPersonalConnected]);
+  }, [channels, query, connectedOnly, zaloPersonalConnected, facebookPersonalConnected]);
 
   if (channels === null) {
     if (failed) return null; // stay silent; tools list shows the error state

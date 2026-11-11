@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "연결",
+    "subtitle": "봇을 채팅 채널, 앱 및 다른 기기에 연결하세요.",
+    "connectedLabel": "연결됨",
+    "summaryChannels": "채널 {count}개",
+    "summaryServices": "앱 {count}개",
+    "summaryMcp": "MCP 서버 {count}개",
+    "chipServices": "앱 및 서비스",
+    "noServicesConnected": "아직 연결된 앱이나 서비스가 없습니다.",
+    "stripLabel": "연결된 서비스",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "채널",
     "headerConnected": "개 연결됨",

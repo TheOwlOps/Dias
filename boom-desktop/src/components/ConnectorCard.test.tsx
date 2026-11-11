@@ -143,10 +143,12 @@ describe("ConnectorCard simple cards", () => {
 });
 
 describe("ConnectorCard icon slot (brand marks)", () => {
-  /** First element in the card header: an <svg> for real marks and
-   *  generic icons, a letter <span> only for unknown ids. */
+  /** First element in the connector row: an <svg> for real marks and
+   *  generic icons, a letter <span> only for unknown ids. (The row
+   *  face replaced the card face in Connections Wave 1; the icon
+   *  slot is the first child of the row's flex line.) */
   function headerIcon(id: string): Element | null {
-    return cardEl(id).querySelector(":scope > span:first-child > :first-child");
+    return cardEl(id).querySelector(":scope > div:first-child > :first-child");
   }
 
   it("brand-named connectors render their real mark, not a letter tile", async () => {

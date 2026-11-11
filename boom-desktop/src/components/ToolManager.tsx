@@ -168,10 +168,34 @@ function RunModal({
   );
 }
 
-/** Tool manager: channels subsection first, then connectors as unified cards. */
-export default function ToolManager({ view = "connections" }: { view?: "connections" }) {
+/** Which of ToolManager's two sections render (Connections dialog chips). */
+export type ToolManagerSections = "all" | "channels" | "services";
+
+/** Tool manager: channels subsection first, then connectors as
+ *  full-width rows (Connections Wave 1 replaced the 3-column card
+ *  grid). The component stays the state/handler holder (connect /
+ *  disconnect / OAuth refresh / the tool RunModal host) wherever it
+ *  is mounted — the Marketplace Connections tab (until Wave 3) and
+ *  the ConnectionsDialog. The dialog drives it with a controlled
+ *  `query` (its own search box) plus `sections`/`filter`; the legacy
+ *  mount leaves those unset and keeps the internal search box. */
+export default function ToolManager({
+  view = "connections",
+  query: controlledQuery,
+  onQueryChange,
+  sections = "all",
+  filter = "all",
+}: {
+  view?: "connections";
+  query?: string;
+  onQueryChange?: (query: string) => void;
+  sections?: ToolManagerSections;
+  filter?: "all" | "connected";
+}) {
   const { t, locale } = useLanguage();
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
+  const query = controlledQuery ?? internalQuery;
+  const setQuery = onQueryChange ?? setInternalQuery;
   const [tools, setTools] = useState<ToolDef[] | null>(null);
   const [connectors, setConnectors] = useState<ConnectorSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -362,9 +386,41 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
 
   const connectedCount = (connectors ?? []).filter((c) => c.connected).length;
 
+  // Search filters the rendered rows by connector label / id /
+  // descriptions, OR by a matching tool inside the connector (the
+  // connectorGroups haystack above). The pre-dialog ToolManager only
+  // filtered the tool groups, so its search box never narrowed the
+  // card list at all; DESIGN §5.2 requires the dialog's one search
+  // box to filter channels AND connectors.
+  const searchedConnectorIds = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return allConnectorIds;
+    const groupIds = new Set(connectorGroups.map(([cid]) => cid));
+    return allConnectorIds.filter((cid) => {
+      if (groupIds.has(cid)) return true;
+      const { label, description } = connectorLabel(cid, t);
+      const cs = connectorById(cid);
+      const hay =
+        `${label} ${cid} ${description} ${cs?.name ?? ""} ${cs?.description ?? ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allConnectorIds, connectorGroups, query, connectors, t]);
+
+  // The "Connected" view (Connections dialog chip) renders only the
+  // connectors that are actually connected; totals in the section
+  // header below always describe the full set.
+  const renderedConnectorIds =
+    filter === "connected"
+      ? searchedConnectorIds.filter((cid) => connectorById(cid)?.connected)
+      : searchedConnectorIds;
+
+  const showChannels = view === "connections" && sections !== "services";
+  const showServices = view === "connections" && sections !== "channels";
+
   return (
     <div>
-      {view === "connections" && (
+      {view === "connections" && controlledQuery === undefined && (
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -372,8 +428,10 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
         className="mb-4 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--muted)]"
       />
       )}
-      {view === "connections" && <ChannelAccordion query={query} />}
-      {view === "connections" && (
+      {showChannels && (
+        <ChannelAccordion query={query} connectedOnly={filter === "connected"} />
+      )}
+      {showServices && (
       <>
       {tools === null ? (
         <SkeletonText lines={6} label={t("tools.loadingServices")} />
@@ -403,43 +461,56 @@ export default function ToolManager({ view = "connections" }: { view?: "connecti
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
             {t("tools.servicesConnected")} ({connectedCount}/{allConnectorIds.length} {t("tools.connectedSuffix")})
           </h3>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {allConnectorIds.map((cid) => {
-              const toolsForConnector =
-                connectorGroups.find(([g]) => g === cid)?.[1] ?? [];
-              return (
-                <ConnectorCard
-                  key={cid}
-                  connector={cardData(cid)}
-                  tools={toolsForConnector.map((t) => ({
-                    name: t.name,
-                    description: t.description,
-                  }))}
-                  onRunTool={(name, description) =>
-                    setActive({ name, description, group: cid })
-                  }
-                  onConnect={handleConnect}
-                  onDisconnect={handleDisconnect}
-                  onOAuthConnected={async () => {
-                    // One-click OAuth finished — refresh connector statuses.
-                    try {
-                      const listRes = await fetch(`${API_BASE}/api/connectors`, { headers: { ...(await apiAuthHeaders()) } });
-                      if (listRes.ok) {
-                        const body = (await listRes.json()) as ConnectorsResponse;
-                        if (Array.isArray(body.connectors)) {
-                          setConnectors(body.connectors.filter(isConnectorSummary));
-                        }
-                      }
-                    } catch {
-                      // Best-effort refresh.
+          {renderedConnectorIds.length === 0 ? (
+            filter === "connected" ? (
+              <p className="py-2 text-sm text-[var(--muted)]">
+                {t("connections.noServicesConnected")}
+              </p>
+            ) : (
+              <BoomiEmptyState
+                animation="idle"
+                title={t("tools.noServiceFound")}
+              />
+            )
+          ) : (
+            <div className="divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+              {renderedConnectorIds.map((cid) => {
+                const toolsForConnector =
+                  connectorGroups.find(([g]) => g === cid)?.[1] ?? [];
+                return (
+                  <ConnectorCard
+                    key={cid}
+                    connector={cardData(cid)}
+                    tools={toolsForConnector.map((t) => ({
+                      name: t.name,
+                      description: t.description,
+                    }))}
+                    onRunTool={(name, description) =>
+                      setActive({ name, description, group: cid })
                     }
-                  }}
-                  busy={busyIds.has(cid)}
-                  note={notes[cid] || undefined}
-                />
-              );
-            })}
-          </div>
+                    onConnect={handleConnect}
+                    onDisconnect={handleDisconnect}
+                    onOAuthConnected={async () => {
+                      // One-click OAuth finished — refresh connector statuses.
+                      try {
+                        const listRes = await fetch(`${API_BASE}/api/connectors`, { headers: { ...(await apiAuthHeaders()) } });
+                        if (listRes.ok) {
+                          const body = (await listRes.json()) as ConnectorsResponse;
+                          if (Array.isArray(body.connectors)) {
+                            setConnectors(body.connectors.filter(isConnectorSummary));
+                          }
+                        }
+                      } catch {
+                        // Best-effort refresh.
+                      }
+                    }}
+                    busy={busyIds.has(cid)}
+                    note={notes[cid] || undefined}
+                  />
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
       </>

@@ -256,6 +256,45 @@
   background: var(--warning);
 }
 
+/* Connections footer entry (DESIGN §5.1): the favicon strip of
+   connected services rides at the right end of the expanded pill;
+   the collapsed rail button carries a count badge instead. */
+.connections-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.connections-strip-overflow {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.connections-rail-btn {
+  position: relative;
+}
+
+.connections-count-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--surface);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 /* Collapsed (68px) rail: avatar-only teammates stack. */
 .teammate-rail {
   flex: 1;

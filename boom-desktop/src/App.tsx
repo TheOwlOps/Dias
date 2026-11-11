@@ -7,6 +7,7 @@ import GroupChatView from "./components/GroupChatView";
 import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { Marketplace, type MarketplaceFocus, type MarketplaceTab } from "./components/Marketplace";
+import { ConnectionsDialog, type ConnectionsFocus } from "./components/ConnectionsDialog";
 import {
   type BotGroup,
   type GroupPreview,
@@ -152,6 +153,11 @@ function AppContent() {
    *  "mcp" from the deeplink handler / palette MCP command); plain
    *  opens clear it. */
   const [marketplaceFocus, setMarketplaceFocus] = useState<MarketplaceFocus | null>(null);
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
+  /** Section the Connections dialog should land on; set per opening
+   *  by handleOpenConnections (palette / deeplink). Plain opens —
+   *  including the sidebar pill — pass null ("All"). */
+  const [connectionsFocus, setConnectionsFocus] = useState<ConnectionsFocus | null>(null);
 
   // boom://mcp/install deeplinks (Phase 1): a link never installs
   // anything by itself — it is run through the backend import preview
@@ -492,6 +498,24 @@ function AppContent() {
     },
     [],
   );
+  const handleOpenConnections = useCallback(
+    (focus?: ConnectionsFocus | null) => {
+      // Same defensive validation as handleOpenMarketplace: a caller
+      // wired straight into a DOM onClick hands us the click EVENT,
+      // and a default parameter only covers `undefined`. Only the
+      // exact known focus values pass; anything else is a plain open.
+      setConnectionsFocus(
+        focus === "channels" ||
+          focus === "services" ||
+          focus === "mcp" ||
+          focus === "ssh"
+          ? focus
+          : null,
+      );
+      setConnectionsOpen(true);
+    },
+    [],
+  );
   // Theme setter wired exactly like SettingsPage: persist to
   // localStorage `boom.theme` (JSON), apply the root class/dataset,
   // and broadcast `boom:settings-changed`.
@@ -641,6 +665,8 @@ function AppContent() {
     onCreateGroup: handleCreateGroup,
     onOpenSettings: handleOpenSettings,
     onOpenMarketplace: handleOpenMarketplace,
+    onOpenConnections: handleOpenConnections,
+    connectionsOpen,
     workingBotIds,
   };
 
@@ -766,6 +792,12 @@ function AppContent() {
           onBotAdded={() => handleBotsChanged()}
           initialTab={marketplaceTab}
           initialFocus={marketplaceFocus}
+        />
+      )}
+      {connectionsOpen && (
+        <ConnectionsDialog
+          onClose={() => setConnectionsOpen(false)}
+          initialFocus={connectionsFocus}
         />
       )}
       <SettingsModal

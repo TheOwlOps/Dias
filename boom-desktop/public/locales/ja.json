@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "接続",
+    "subtitle": "ボットをチャットチャンネル、アプリ、他のマシンに接続します。",
+    "connectedLabel": "接続済み",
+    "summaryChannels": "{count} チャンネル",
+    "summaryServices": "{count} アプリ",
+    "summaryMcp": "{count} MCPサーバー",
+    "chipServices": "アプリとサービス",
+    "noServicesConnected": "まだ接続されているアプリやサービスはありません。",
+    "stripLabel": "接続済みサービス",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "チャネル",
     "headerConnected": "接続済み",

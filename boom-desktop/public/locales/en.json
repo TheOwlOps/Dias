@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "Connections",
+    "subtitle": "Connect your bots to chat channels, apps and other machines.",
+    "connectedLabel": "Connected",
+    "summaryChannels": "{count} channels",
+    "summaryServices": "{count} apps",
+    "summaryMcp": "{count} MCP servers",
+    "chipServices": "Apps & services",
+    "noServicesConnected": "No apps or services connected yet.",
+    "stripLabel": "Connected services",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "Channels",
     "headerConnected": "connected",

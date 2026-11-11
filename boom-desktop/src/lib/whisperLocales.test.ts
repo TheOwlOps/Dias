@@ -64,8 +64,10 @@ describe("whisper locale guard", () => {
     // +12 in the subagent visibility wave (chat.phase_subagent,
     // chat.phase_subagent_done, chat.whisperSubagent,
     // chat.whisperSubagentDone, botPanel.subagents.* — the
-    // delegation whisper pair and the BotPanel jobs section).
-    expect(sets[0].length).toBe(1634);
+    // delegation whisper pair and the BotPanel jobs section);
+    // +10 in the Connections wave (the connections.* namespace —
+    // dialog title/subtitle, summary parts, chips, sidebar strip).
+    expect(sets[0].length).toBe(1644);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

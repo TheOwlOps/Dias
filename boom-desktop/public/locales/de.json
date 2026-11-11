@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "Verbindungen",
+    "subtitle": "Verbinden Sie Ihre Bots mit Chat-Kanälen, Apps und anderen Computern.",
+    "connectedLabel": "Verbunden",
+    "summaryChannels": "{count} Kanäle",
+    "summaryServices": "{count} Apps",
+    "summaryMcp": "{count} MCP-Server",
+    "chipServices": "Apps & Dienste",
+    "noServicesConnected": "Noch keine Apps oder Dienste verbunden.",
+    "stripLabel": "Verbundene Dienste",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "Kanäle",
     "headerConnected": "verbunden",

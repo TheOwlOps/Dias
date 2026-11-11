@@ -868,6 +868,18 @@
       }
     }
   },
+  "connections": {
+    "title": "连接",
+    "subtitle": "将您的机器人连接到聊天频道、应用和其他机器。",
+    "connectedLabel": "已连接",
+    "summaryChannels": "{count} 个频道",
+    "summaryServices": "{count} 个应用",
+    "summaryMcp": "{count} 个 MCP 服务器",
+    "chipServices": "应用与服务",
+    "noServicesConnected": "尚未连接任何应用或服务。",
+    "stripLabel": "已连接的服务",
+    "moreCount": "+{count}"
+  },
   "channels": {
     "header": "频道",
     "headerConnected": "已连接",
