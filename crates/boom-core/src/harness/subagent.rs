@@ -364,6 +364,19 @@ pub fn report_value_is_unverified(report: &Value) -> bool {
     )
 }
 
+/// Actionable note attached to poll-tool output while the job is
+/// still RUNNING. Live evidence (Part B re-run, finding N2): parents
+/// chose background spawns and then burned most of their step budget
+/// — 5 of 8 steps in B4, 11 of 18 in the stress variant — polling
+/// `subagent_status` / `subagent_result` in a tight loop, closing at
+/// `max_turns` before the (finished, correct) results were relayed.
+/// A bare `{"status": "running"}` gives the model nothing to act on;
+/// this note names the alternative in the observation itself.
+pub const RUNNING_JOB_POLL_NOTE: &str = "job is still running — polling again right away \
+     returns this same state and costs a full step. Do other work, or end the turn and \
+     fetch the outcome in a later turn: a finished job's contract stays in the job \
+     store. Do not poll in a loop.";
+
 /// The observation text a BLOCKING spawn hands the parent: the wire
 /// contract, banner-first when the run came back unconfirmed. The
 /// stored job record and the wire contract itself stay pure JSON —
@@ -1453,7 +1466,8 @@ impl Tool for SubagentStatus {
          its status — running, done, failed or interrupted (server restarted mid-job; \
          never resumed) — plus start/finish timestamps. \
          Once the job has finished, the result contract is included under `report`. \
-         Cheap: poll this instead of blocking. Use subagent_result for the full outcome."
+         Each poll still costs a turn step: poll once, do other work, then poll \
+         again — never in a tight loop. Use subagent_result for the full outcome."
     }
     fn schema(&self) -> Value {
         schema_of(
@@ -1469,6 +1483,9 @@ impl Tool for SubagentStatus {
         let id = req_str(&args, "id")?;
         let job = job_or_err(&id)?;
         let mut out = job.status_json();
+        if job.status == JobStatus::Running {
+            out["note"] = serde_json::json!(RUNNING_JOB_POLL_NOTE);
+        }
         if let Some(report) = job.report_json() {
             if report_value_is_unverified(&report) {
                 out["warning"] = serde_json::json!(UNVERIFIED_REPORT_WARNING);
@@ -1515,6 +1532,9 @@ impl Tool for SubagentResult {
         let id = req_str(&args, "id")?;
         let job = job_or_err(&id)?;
         let mut out = job.status_json();
+        if job.status == JobStatus::Running {
+            out["note"] = serde_json::json!(RUNNING_JOB_POLL_NOTE);
+        }
         if let Some(result) = &job.result {
             out["result"] = serde_json::json!(result);
         }
@@ -1868,6 +1888,42 @@ mod tests {
             .unwrap();
         assert!(out.get("report").is_none());
         assert_eq!(out["result"], "probe finished cleanly");
+    }
+
+    #[tokio::test]
+    async fn poll_tools_note_a_running_job() {
+        // Finding N2: while a job is running, BOTH poll tools carry
+        // the actionable note (do other work / fetch the outcome in
+        // a later turn — do not poll in a loop). Once the job has
+        // finished, the note is gone: the outcome speaks for itself.
+        let id = register_job("Running note probe for background jobs");
+        let status = SubagentStatus
+            .execute(serde_json::json!({"id": id}))
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "running");
+        assert!(
+            status["note"].as_str().unwrap_or("").contains("Do not poll in a loop"),
+            "status must carry the running note: {status}"
+        );
+        let out = SubagentResult
+            .execute(serde_json::json!({"id": id}))
+            .await
+            .unwrap();
+        assert!(
+            out["note"].as_str().unwrap_or("").contains("still running"),
+            "result must carry the running note: {out}"
+        );
+
+        finish_job(&id, "probe finished".to_string(), false);
+        let status = SubagentStatus
+            .execute(serde_json::json!({"id": id}))
+            .await
+            .unwrap();
+        assert!(
+            status.get("note").is_none(),
+            "a finished job must not carry the running note: {status}"
+        );
     }
 
     #[test]
