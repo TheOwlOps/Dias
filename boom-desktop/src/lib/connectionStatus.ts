@@ -6,7 +6,8 @@
  * carry every field these surfaces need (`connected` on connectors,
  * `state` on channels).
  */
-import { API_BASE, apiAuthHeaders, getChannels } from "./api";
+import { API_BASE, apiAuthHeaders, getChannels, listMcpServers } from "./api";
+import type { McpServerStatus } from "./types";
 
 export interface ConnectorSummaryLite {
   id: string;
@@ -20,6 +21,8 @@ export interface ConnectionStatus {
   connectedChannelIds: string[];
   connectorTotal: number;
   channelTotal: number;
+  /** MCP servers currently enabled (the dialog summary's third leg). */
+  mcpEnabled: number;
 }
 
 function isConnectorSummaryLite(v: unknown): v is ConnectorSummaryLite {
@@ -49,9 +52,10 @@ export async function fetchConnectorSummaries(): Promise<ConnectorSummaryLite[]>
  * whole status (the strip/summary are ambient surfaces).
  */
 export async function fetchConnectionStatus(): Promise<ConnectionStatus> {
-  const [connectors, channels] = await Promise.all([
+  const [connectors, channels, servers] = await Promise.all([
     fetchConnectorSummaries(),
     getChannels().catch(() => []),
+    listMcpServers().catch(() => [] as McpServerStatus[]),
   ]);
   return {
     connectedConnectorIds: connectors
@@ -62,5 +66,6 @@ export async function fetchConnectionStatus(): Promise<ConnectionStatus> {
       .map((c) => c.id.toLowerCase()),
     connectorTotal: connectors.length,
     channelTotal: channels.length,
+    mcpEnabled: servers.filter((srv) => !srv.disabled).length,
   };
 }

@@ -24,6 +24,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Plug, Search, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
 import { fetchConnectionStatus, type ConnectionStatus } from "../lib/connectionStatus";
+import { McpSection } from "./McpSection";
+import { SshHosts } from "./SshHosts";
 import ToolManager from "./ToolManager";
 
 /** A section the opener can ask the dialog to land on. */
@@ -158,6 +160,7 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
         t("connections.summaryServices", {
           count: status.connectedConnectorIds.length,
         }),
+        t("connections.summaryMcp", { count: status.mcpEnabled }),
       ]
     : [];
 
@@ -204,42 +207,77 @@ export function ConnectionsDialog({ onClose, initialFocus }: Props) {
         </header>
 
         <div className="px-7 pb-4">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("tools.searchPlaceholder")}
-              aria-label={t("tools.searchPlaceholder")}
-              className="w-full rounded-xl bg-[var(--surface-2)] py-2.5 pr-3 pl-9 text-sm text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
-            />
-          </div>
+          {/* The dialog search covers channels + services only: the
+              MCP section carries its own catalog search and SSH has
+              none, so the box hides on those two chips (DESIGN §5.2). */}
+          {chip !== "mcp" && chip !== "ssh" && (
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t("tools.searchPlaceholder")}
+                aria-label={t("tools.searchPlaceholder")}
+                className="w-full rounded-xl bg-[var(--surface-2)] py-2.5 pr-3 pl-9 text-sm text-[var(--text)] outline-none placeholder:text-[var(--muted)]"
+              />
+            </div>
+          )}
           <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label={t("connections.title")}>
             {chipButton("all", t("marketplace.all"))}
             {chipButton("connected", t("connections.connectedLabel"))}
             {chipButton("channels", t("channels.header"))}
             {chipButton("services", t("connections.chipServices"))}
+            {chipButton("mcp", t("mcp.title"))}
+            {chipButton("ssh", t("marketplace.ssh.title"))}
           </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
-          <ToolManager
-            view="connections"
-            query={query}
-            onQueryChange={setQuery}
-            sections={
-              chip === "channels"
-                ? "channels"
-                : chip === "services"
-                  ? "services"
-                  : "all"
-            }
-            filter={chip === "connected" ? "connected" : "all"}
-          />
+          {chip !== "mcp" && chip !== "ssh" && (
+            <ToolManager
+              view="connections"
+              query={query}
+              onQueryChange={setQuery}
+              sections={
+                chip === "channels"
+                  ? "channels"
+                  : chip === "services"
+                    ? "services"
+                    : "all"
+              }
+              filter={chip === "connected" ? "connected" : "all"}
+            />
+          )}
+
+          {/* MCP: one mounted instance across the all / connected /
+              mcp chips (variant switches), so a pending install
+              review survives moving between those views. In "all"
+              the section sits below the services and hides while a
+              dialog search is active (the search covers channels +
+              services only). The Connected view shows the installed
+              list only; SSH stays out of that view (DESIGN §5.2). */}
+          {(chip === "mcp" ||
+            chip === "connected" ||
+            (chip === "all" && query.trim() === "")) && (
+            <div className={chip === "all" ? "mt-10" : undefined}>
+              <McpSection variant={chip === "connected" ? "installed" : "full"} />
+            </div>
+          )}
+
+          {(chip === "ssh" || (chip === "all" && query.trim() === "")) && (
+            <div className={chip === "all" ? "mt-10" : undefined}>
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+                {t("marketplace.ssh.title")}
+              </h2>
+              <div className="mt-3">
+                <SshHosts />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

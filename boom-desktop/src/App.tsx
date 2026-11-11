@@ -161,10 +161,14 @@ function AppContent() {
 
   // boom://mcp/install deeplinks (Phase 1): a link never installs
   // anything by itself — it is run through the backend import preview
-  // and queued for the Marketplace's mandatory review modal, exactly
-  // like a paste-import. Cold start: getCurrent() once on mount; warm
-  // start: onOpenUrl for links arriving while the app runs. Tauri-only
-  // (same __TAURI_INTERNALS__ guard as UpdateChecker).
+  // and queued for the mandatory review modal, exactly like a
+  // paste-import. Since the Connections wave, the review lives in
+  // McpSection inside the ConnectionsDialog: the handler queues the
+  // preview on the review bus and opens the dialog on its MCP
+  // section, whose mount drains the queue (no Marketplace detour).
+  // Cold start: getCurrent() once on mount; warm start: onOpenUrl
+  // for links arriving while the app runs. Tauri-only (same
+  // __TAURI_INTERNALS__ guard as UpdateChecker).
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     let cancelled = false;
@@ -176,12 +180,11 @@ function AppContent() {
           const preview = await previewMcpImport(url);
           if (cancelled) return;
           queueMcpReview(preview);
-          setMarketplaceTab("connections");
-          setMarketplaceFocus("mcp");
-          setMarketplaceOpen(true);
+          setConnectionsFocus("mcp");
+          setConnectionsOpen(true);
         } catch {
           /* a bad link must not break startup; the same text can be
-             pasted into the Marketplace import box for a visible error */
+             pasted into the dialog's import box for a visible error */
         }
       }
     };
@@ -844,6 +847,7 @@ function AppContent() {
         onCreateGroup={handleCreateGroup}
         onToggleSidebar={handleToggleSidebar}
         onOpenMarketplace={handleOpenMarketplace}
+        onOpenConnections={handleOpenConnections}
         onSwitchBot={handlePaletteSwitchBot}
         onOpenGroup={handleSelectGroup}
         onOpenSession={handleOpenSession}
@@ -872,6 +876,7 @@ function CommandPaletteHost(props: {
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
   onOpenMarketplace: (tab?: MarketplaceTab, focus?: MarketplaceFocus | null) => void;
+  onOpenConnections: (focus?: ConnectionsFocus | null) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;
   onOpenSession: (sessionId: string) => void;
@@ -892,6 +897,7 @@ function CommandPaletteHost(props: {
         onCreateGroup: props.onCreateGroup,
         onToggleSidebar: props.onToggleSidebar,
         onOpenMarketplace: props.onOpenMarketplace,
+        onOpenConnections: props.onOpenConnections,
         onSwitchBot: props.onSwitchBot,
         onOpenGroup: props.onOpenGroup,
         onOpenSession: props.onOpenSession,

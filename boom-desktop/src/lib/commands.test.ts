@@ -137,6 +137,7 @@ describe("Vietnamese no-diacritic palette search (C7, Hunter C probe)", () => {
     onCreateGroup: () => {},
     onToggleSidebar: () => {},
     onOpenMarketplace: () => {},
+    onOpenConnections: () => {},
     onSwitchBot: () => {},
     onOpenGroup: () => {},
     onOpenSession: () => {},
@@ -213,6 +214,7 @@ describe("buildCommands", () => {
       onCreateGroup: () => calls.push("group"),
       onToggleSidebar: () => calls.push("sidebar"),
       onOpenMarketplace: () => calls.push("market"),
+      onOpenConnections: () => {},
       onSwitchBot: (id) => calls.push(`bot:${id}`),
       onOpenGroup: (id) => calls.push(`group:${id}`),
       onOpenSession: (id) => calls.push(`session:${id}`),
@@ -260,6 +262,7 @@ describe("buildCommands", () => {
       onCreateGroup: () => {},
       onToggleSidebar: () => {},
       onOpenMarketplace: () => {},
+    onOpenConnections: () => {},
       onSwitchBot: () => {},
       onOpenGroup: () => {},
       onOpenSession: () => {},
@@ -272,8 +275,9 @@ describe("buildCommands", () => {
     expect(defs.some((d) => d.id === "theme-light")).toBe(true);
   });
 
-  it("opens the Marketplace on the Connections tab via the dedicated command", () => {
+  it("opens the Connections dialog via the dedicated command", () => {
     const opened: Array<string | undefined> = [];
+    const connOpened: Array<unknown> = [];
     const ctx: CommandContext = {
       t: (k) => k,
       bots: [],
@@ -283,6 +287,7 @@ describe("buildCommands", () => {
       onCreateGroup: () => {},
       onToggleSidebar: () => {},
       onOpenMarketplace: (tab) => opened.push(tab),
+      onOpenConnections: (focus) => connOpened.push(focus),
       onSwitchBot: () => {},
       onOpenGroup: () => {},
       onOpenSession: () => {},
@@ -290,15 +295,17 @@ describe("buildCommands", () => {
       onOpenBotSettings: () => {},
     };
     const defs = buildCommands(ctx);
-    const conn = defs.find((d) => d.id === "open-marketplace-connections");
+    const conn = defs.find((d) => d.id === "open-connections");
     expect(conn).toBeTruthy();
     expect(conn?.title).toBe("settings.sections.connections");
     expect(conn?.section).toBe("actions");
     conn?.run();
-    expect(opened).toEqual(["connections"]);
-    // The plain marketplace command still opens with no tab request.
+    expect(connOpened).toEqual([undefined]);
+    // The plain marketplace command still opens with no tab request
+    // and does NOT route through the Connections dialog.
     defs.find((d) => d.id === "open-marketplace")?.run();
-    expect(opened).toEqual(["connections", undefined]);
+    expect(opened).toEqual([undefined]);
+    expect(connOpened).toEqual([undefined]);
     // No combos marketplace command exists — Combos stayed in Settings.
     expect(defs.some((d) => d.id.includes("combo"))).toBe(false);
     // Settings defs for the Plugins page are untouched.
@@ -306,7 +313,7 @@ describe("buildCommands", () => {
     expect(defs.some((d) => d.id === "settings-providers")).toBe(true);
   });
 
-  it("opens the Marketplace MCP segment via the dedicated command", () => {
+  it("opens the Connections dialog MCP section via the dedicated command", () => {
     const opened: Array<unknown> = [];
     const ctx: CommandContext = {
       t: (k) => k,
@@ -316,7 +323,8 @@ describe("buildCommands", () => {
       onNewChat: () => {},
       onCreateGroup: () => {},
       onToggleSidebar: () => {},
-      onOpenMarketplace: (tab, focus) => opened.push([tab, focus]),
+      onOpenMarketplace: () => {},
+      onOpenConnections: (focus) => opened.push(focus),
       onSwitchBot: () => {},
       onOpenGroup: () => {},
       onOpenSession: () => {},
@@ -324,11 +332,11 @@ describe("buildCommands", () => {
       onOpenBotSettings: () => {},
     };
     const defs = buildCommands(ctx);
-    const mcp = defs.find((d) => d.id === "open-marketplace-mcp");
+    const mcp = defs.find((d) => d.id === "open-connections-mcp");
     expect(mcp).toBeTruthy();
     expect(mcp?.title).toBe("mcp.title");
     expect(mcp?.section).toBe("actions");
     mcp?.run();
-    expect(opened).toEqual([["connections", "mcp"]]);
+    expect(opened).toEqual(["mcp"]);
   });
 });

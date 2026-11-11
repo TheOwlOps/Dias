@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import type { SettingsSection } from "../components/SettingsModal";
 import type { MarketplaceFocus, MarketplaceTab } from "../components/Marketplace";
+import type { ConnectionsFocus } from "../components/ConnectionsDialog";
 import type { Bot, Session } from "./types";
 
 export type CommandSection = "actions" | "bots" | "groups" | "chats" | "settings";
@@ -96,6 +97,9 @@ export interface CommandContext {
   /** Opens the Marketplace, optionally on a specific tab, with an
    *  optional sub-destination (focus) inside that tab. */
   onOpenMarketplace: (tab?: MarketplaceTab, focus?: MarketplaceFocus | null) => void;
+  /** Opens the standalone Connections dialog, optionally on a
+   *  specific section (the palette's Connections / MCP paths). */
+  onOpenConnections: (focus?: ConnectionsFocus | null) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;
   onOpenSession: (sessionId: string) => void;
@@ -449,24 +453,25 @@ export function buildCommands(ctx: CommandContext): CommandDef[] {
       run: ctx.onOpenMarketplace,
     },
     {
-      // Connections moved from Settings → Plugins into the
-      // Marketplace; this command is its palette discovery path.
-      id: "open-marketplace-connections",
+      // Connections live in the standalone ConnectionsDialog (the
+      // old Settings → Plugins / Marketplace-tab homes are gone);
+      // this command is its palette discovery path.
+      id: "open-connections",
       section: "actions",
       title: t("settings.sections.connections"),
       aliases: ["connections", "ket noi", "channels", "kenh", "channel", "telegram", "zalo"],
       icon: Plug,
-      run: () => ctx.onOpenMarketplace("connections"),
+      run: () => ctx.onOpenConnections(),
     },
     {
-      // MCP servers live inside the Marketplace's Connections tab
-      // (its MCP segment); this command is their palette path.
-      id: "open-marketplace-mcp",
+      // MCP servers live in the ConnectionsDialog's MCP section
+      // (McpSection); this command is their palette path.
+      id: "open-connections-mcp",
       section: "actions",
       title: t("mcp.title"),
       aliases: ["mcp", "mcp servers", "plugins", "may chu mcp", "plugin mcp"],
       icon: Plug,
-      run: () => ctx.onOpenMarketplace("connections", "mcp"),
+      run: () => ctx.onOpenConnections("mcp"),
     },
     {
       id: "switch-model",
