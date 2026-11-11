@@ -1868,6 +1868,422 @@ async fn no_deliverable_named_no_guard_nudges() {
     assert!(!seen.contains("deliverable file"), "no guard nudge may fire: {seen}");
 }
 
+// -- Part B re-run finding N1: draft vs final deliverable ------------
+
+#[test]
+fn deliverable_placeholder_detection() {
+    // The exact B1 re-run stub (82 bytes): heading + drafting marker.
+    assert!(content_looks_like_placeholder(
+        "# MCP Specification Version & Tool-List Caching Report\n\n*Drafting in progress...*"
+    ));
+    // Heading-only skeleton.
+    assert!(content_looks_like_placeholder("# Report\n\n## Findings"));
+    // Empty content is a stub by definition.
+    assert!(content_looks_like_placeholder("  \n "));
+    // A real one-line deliverable is NOT a placeholder.
+    assert!(!content_looks_like_placeholder("hello"));
+    // A real report body.
+    assert!(!content_looks_like_placeholder(
+        "# Report\n\nThe current MCP specification version is 2026-07-28. \
+         Tool-list caching changed via SEP-2549: servers may attach ttlMs \
+         and cacheScope to list results, and clients honour them."
+    ));
+    // Real prose that merely talks about progress is not a stub.
+    assert!(!content_looks_like_placeholder(
+        "The migration made progress this week: three of five services are cut over, \
+         and the remaining two are scheduled for Friday."
+    ));
+    // deliverable_is_final follows the LAST write.
+    assert!(!deliverable_is_final(&None));
+    assert!(!deliverable_is_final(&Some((
+        "report.md".to_string(),
+        "# Report\n\n*Drafting in progress...*".to_string()
+    ))));
+    assert!(deliverable_is_final(&Some((
+        "report.md".to_string(),
+        "# Report\n\nFinal findings, fully written out here.".to_string()
+    ))));
+}
+
+#[tokio::test]
+async fn deliverable_finalize_gate_bounces_a_placeholder_finish() {
+    // The N1 shape in miniature: the model drafts a placeholder
+    // (as the draft nudge invites), then tries to finish with the
+    // real report only in chat. The finalize gate bounces it once;
+    // it writes the final content and finishes for real.
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("s1", "web_search", json!({"query": "mcp spec"}))]),
+        resp(
+            "",
+            vec![tc(
+                "w1",
+                "file_write",
+                json!({"path": "report.md", "content": "# Report\n\n*Drafting in progress...*"}),
+            )],
+        ),
+        resp("Here is the full report, in chat only.", vec![]),
+        resp(
+            "",
+            vec![tc(
+                "w2",
+                "file_write",
+                json!({"path": "report.md", "content": "# Report\n\nFinal findings: the version is 2026-07-28 and caching uses ttlMs."}),
+            )],
+        ),
+        resp("Done — report.md holds the final report.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("web_search", "some results"), ("file_write", "written")]),
+        vec![schema("web_search"), schema("file_write")],
+    );
+    let r = h
+        .run_turn("Research the MCP spec and write the findings to report.md")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        llm.all_text_seen().contains("only a draft / placeholder"),
+        "the finalize nudge must reach the model"
+    );
+    let writes: Vec<&ReactStep> = r
+        .steps
+        .iter()
+        .filter(|s| s.action.as_ref().map(|a| a.name.as_str()) == Some("file_write"))
+        .collect();
+    assert_eq!(writes.len(), 2, "placeholder write + final write expected");
+    assert_eq!(r.final_answer, "Done — report.md holds the final report.");
+}
+
+#[tokio::test]
+async fn deliverable_synthesis_writes_final_into_placeholder_file() {
+    // The exact N1 repro: placeholder written early, the turn then
+    // dies at max_turns and the forced synthesis produces the real
+    // report. The harness must land that synthesis IN the file —
+    // as its own recorded file_write step — not leave it in chat.
+    let synthesis = "# Report\n\nFinal findings: the version is 2026-07-28 and caching uses ttlMs/cacheScope (SEP-2549).";
+    let llm = Arc::new(SynthesisLlm {
+        script: Mutex::new(
+            vec![
+                resp("", vec![tc("s1", "web_search", json!({"query": "mcp spec"}))]),
+                resp(
+                    "",
+                    vec![tc(
+                        "w1",
+                        "file_write",
+                        json!({"path": "report.md", "content": "# Report\n\n*Drafting in progress...*"}),
+                    )],
+                ),
+                resp("", vec![tc("s2", "web_search", json!({"query": "mcp caching"}))]),
+            ]
+            .into(),
+        ),
+        synthesis: synthesis.to_string(),
+    });
+    let config =
+        HarnessConfig { max_turns: 3, session_id: "n1-synthesis-test".into(), ..Default::default() };
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools {
+            outputs: tools_map(&[("web_search", "some results"), ("file_write", "written")]),
+            delay_ms: 0,
+        }),
+        config,
+        vec![schema("web_search"), schema("file_write")],
+    );
+    let r = h
+        .run_turn("Research the MCP spec and write the findings to report.md")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert_eq!(r.final_answer, synthesis);
+    let writes: Vec<&ReactStep> = r
+        .steps
+        .iter()
+        .filter(|s| s.action.as_ref().map(|a| a.name.as_str()) == Some("file_write"))
+        .collect();
+    assert_eq!(writes.len(), 2, "model placeholder write + harness write-back expected");
+    let last = writes.last().unwrap();
+    assert_eq!(
+        last.action.as_ref().unwrap().arguments["content"],
+        serde_json::json!(synthesis),
+        "the write-back must carry the synthesized final content"
+    );
+    assert!(
+        last.thought.contains("write-back"),
+        "the harness step must be marked as harness-driven: {}",
+        last.thought
+    );
+}
+
+#[tokio::test]
+async fn deliverable_synthesis_never_overwrites_final_content() {
+    // The model DID write the final content itself, then kept
+    // working until max_turns: the synthesis belongs in chat only —
+    // the file must not be clobbered by it.
+    let llm = Arc::new(SynthesisLlm {
+        script: Mutex::new(
+            vec![
+                resp(
+                    "",
+                    vec![tc(
+                        "w1",
+                        "file_write",
+                        json!({"path": "report.md", "content": "# Report\n\nComplete final findings, written by the model itself."}),
+                    )],
+                ),
+                resp("", vec![tc("s1", "web_search", json!({"query": "one more angle"}))]),
+            ]
+            .into(),
+        ),
+        synthesis: "Chat summary of the finished report.".to_string(),
+    });
+    let config =
+        HarnessConfig { max_turns: 2, session_id: "n1-no-overwrite-test".into(), ..Default::default() };
+    let mut h = ReActLoop::new(
+        llm,
+        Arc::new(MapTools {
+            outputs: tools_map(&[("web_search", "some results"), ("file_write", "written")]),
+            delay_ms: 0,
+        }),
+        config,
+        vec![schema("web_search"), schema("file_write")],
+    );
+    let r = h
+        .run_turn("Research the MCP spec and write the findings to report.md")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    let writes: Vec<&ReactStep> = r
+        .steps
+        .iter()
+        .filter(|s| s.action.as_ref().map(|a| a.name.as_str()) == Some("file_write"))
+        .collect();
+    assert_eq!(writes.len(), 1, "only the model's own write may touch the file");
+}
+
+// -- Part B re-run finding N2: background-poll damping ----------------
+
+#[tokio::test]
+async fn subagent_poll_damping_compacts_repeat_polls() {
+    // The N2 shape: a parent polls the same still-running job three
+    // times in a row. The first poll passes through untouched (the
+    // full payload, once); the second and third are replaced with
+    // the compact "still running, nothing new" observation.
+    let running = "{\"subagent_id\":\"subjob_poll1\",\"status\":\"running\",\"started_at\":1}";
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("p1", "subagent_status", json!({"id": "subjob_poll1"}))]),
+        resp("", vec![tc("p2", "subagent_result", json!({"id": "subjob_poll1"}))]),
+        resp("", vec![tc("p3", "subagent_status", json!({"id": "subjob_poll1"}))]),
+        resp("The job is still running; I will do other work meanwhile.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm,
+        tools_map(&[("subagent_status", running), ("subagent_result", running)]),
+        vec![schema("subagent_status"), schema("subagent_result")],
+    );
+    let r = h.run_turn("Keep an eye on the background job").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert_eq!(r.steps.len(), 3);
+    assert_eq!(
+        r.steps[0].observation.as_deref(),
+        Some(running),
+        "the first poll passes through untouched"
+    );
+    for step in &r.steps[1..3] {
+        let obs = step.observation.as_deref().unwrap();
+        assert!(
+            obs.contains("unchanged since your last check"),
+            "repeat polls must be compacted: {obs}"
+        );
+        assert!(
+            !obs.contains("started_at"),
+            "the raw payload must not be re-fed: {obs}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn subagent_poll_damping_resets_after_other_work() {
+    // Poll, real work, poll again: the streak is broken, so the
+    // second poll shows the full payload again.
+    let running = "{\"subagent_id\":\"subjob_poll2\",\"status\":\"running\",\"started_at\":1}";
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("p1", "subagent_status", json!({"id": "subjob_poll2"}))]),
+        resp("", vec![tc("r1", "read_file", json!({"path": "notes.txt"}))]),
+        resp("", vec![tc("p2", "subagent_status", json!({"id": "subjob_poll2"}))]),
+        resp("Checked twice, with real work in between.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm,
+        tools_map(&[("subagent_status", running), ("read_file", "file contents")]),
+        vec![schema("subagent_status"), schema("read_file")],
+    );
+    let r = h.run_turn("Watch the job while reading").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert_eq!(r.steps[0].observation.as_deref(), Some(running));
+    assert_eq!(
+        r.steps[2].observation.as_deref(),
+        Some(running),
+        "a poll after other work is a fresh first poll"
+    );
+}
+
+#[tokio::test]
+async fn subagent_poll_after_done_passes_through() {
+    // A poll whose job has FINISHED is never damped — the full
+    // outcome reaches the parent verbatim, even when it directly
+    // follows a poll that saw the job still running.
+    let running = "{\"subagent_id\":\"subjob_poll3\",\"status\":\"running\",\"started_at\":1}";
+    let done = "{\"subagent_id\":\"subjob_poll3\",\"status\":\"done\",\"report\":{\"status\":\"completed\",\"summary\":\"counted 1 file\"}}";
+    let llm = RecordingLlm::new(vec![
+        resp("", vec![tc("p1", "subagent_status", json!({"id": "subjob_poll3"}))]),
+        resp("", vec![tc("p2", "subagent_result", json!({"id": "subjob_poll3"}))]),
+        resp("The child counted 1 file.", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm,
+        tools_map(&[("subagent_status", running), ("subagent_result", done)]),
+        vec![schema("subagent_status"), schema("subagent_result")],
+    );
+    let r = h.run_turn("Collect the background result").await.unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert_eq!(r.steps.len(), 2);
+    assert_eq!(r.steps[0].observation.as_deref(), Some(running));
+    assert_eq!(
+        r.steps[1].observation.as_deref(),
+        Some(done),
+        "a finished job's full outcome must pass through untouched"
+    );
+}
+
+// -- Part B re-run finding N3: transcript grounding gate --------------
+
+#[test]
+fn segment_timestamp_detection() {
+    // Segment lists: several timestamp tokens.
+    assert!(answer_has_segment_timestamps(
+        "Đoạn 1 — 00:00 mở đầu\nĐoạn 2 — 03:45 nội dung chính\nĐoạn 3 — 1:02:03 kết"
+    ));
+    assert!(answer_has_segment_timestamps("Segments: 0:00 intro, 12:30 main topic"));
+    // A single clock time or duration in prose is not a segment list.
+    assert!(!answer_has_segment_timestamps("Hẹn anh lúc 10:30 ở quán cà phê nhé"));
+    assert!(!answer_has_segment_timestamps("Video dài khoảng 12:47 phút"));
+    // Aspect ratios and versions are not timestamps.
+    assert!(!answer_has_segment_timestamps("Màn hình 16:9, bản 1:2 thử nghiệm"));
+    // No timestamps at all.
+    assert!(!answer_has_segment_timestamps(
+        "Không lấy được transcript của video này."
+    ));
+    assert_eq!(count_timestamp_tokens("00:00 03:45 12:30"), 3);
+    assert_eq!(count_timestamp_tokens("ngày 2026-07-28, lúc 9 giờ"), 0);
+}
+
+#[tokio::test]
+async fn transcript_gate_bounces_memory_timestamps() {
+    // The N3 shape (re-run slots 1/19): the transcript call was
+    // bot-walled, the bot noted the block — then published a full
+    // timestamped segment list from memory anyway. The gate bounces
+    // it once; the corrected answer carries no timestamps.
+    let blocked = "Error: youtube_transcript: YouTube refused playback data for this video: Sign in to confirm you're not a bot";
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc("t1", "youtube_transcript", json!({"video": "Ilg3gGewQ5U", "timestamps": true}))],
+        ),
+        resp(
+            "Các đoạn của video:\n- 00:00 Mở đầu\n- 03:20 Điều chỉnh trọng số\n- 06:15 Lan truyền ngược\n- 09:30 Tính trung bình\n- 11:30 SGD",
+            vec![],
+        ),
+        resp(
+            "Không lấy được transcript của video này (YouTube chặn truy cập), nên em không có mốc giờ nào kiểm chứng được để đăng.",
+            vec![],
+        ),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("youtube_transcript", blocked)]),
+        vec![schema("youtube_transcript")],
+    );
+    let r = h
+        .run_turn("Phân tích video này: các đoạn chính kèm mốc giờ")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        llm.all_text_seen().contains("no timestamp in your answer is grounded"),
+        "the grounding nudge must reach the model"
+    );
+    assert!(
+        r.final_answer.contains("Không lấy được transcript"),
+        "the corrected answer must stand: {}",
+        r.final_answer
+    );
+    assert!(!answer_has_segment_timestamps(&r.final_answer));
+}
+
+#[tokio::test]
+async fn transcript_gate_passes_an_answer_without_timestamps() {
+    // Same blocked transcript, honest first answer (no timestamps):
+    // the gate stays silent and the answer is accepted as-is.
+    let blocked = "Error: youtube_transcript: YouTube refused playback data for this video: Sign in to confirm you're not a bot";
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc("t1", "youtube_transcript", json!({"video": "Ilg3gGewQ5U", "timestamps": true}))],
+        ),
+        resp(
+            "Không lấy được transcript (YouTube chặn), nên em không phân tích được các đoạn của video này.",
+            vec![],
+        ),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("youtube_transcript", blocked)]),
+        vec![schema("youtube_transcript")],
+    );
+    let r = h
+        .run_turn("Phân tích video này: các đoạn chính kèm mốc giờ")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        !llm.all_text_seen().contains("no timestamp in your answer is grounded"),
+        "no bounce may fire on an honest answer"
+    );
+    assert!(r.final_answer.contains("Không lấy được transcript"));
+}
+
+#[tokio::test]
+async fn transcript_gate_never_blocks_a_grounded_answer() {
+    // The good path must stay untouched: the transcript call
+    // returned real cues, so a timestamped segment list is grounded
+    // and the gate never fires.
+    let with_cues = "{\"video_id\":\"abc123\",\"language\":\"en\",\"text\":\"hello world\",\"cues\":[{\"start_s\":0.0,\"text\":\"hello\"},{\"start_s\":65.0,\"text\":\"world\"}]}";
+    let llm = RecordingLlm::new(vec![
+        resp(
+            "",
+            vec![tc("t1", "youtube_transcript", json!({"video": "abc123", "timestamps": true}))],
+        ),
+        resp("Các đoạn:\n- 00:00 Mở đầu\n- 01:05 Nội dung chính", vec![]),
+    ]);
+    let mut h = harness_with_schemas(
+        llm.clone(),
+        tools_map(&[("youtube_transcript", with_cues)]),
+        vec![schema("youtube_transcript")],
+    );
+    let r = h
+        .run_turn("Phân tích video này: các đoạn chính kèm mốc giờ")
+        .await
+        .unwrap();
+    assert!(r.success, "turn failed: {:?}", r.error);
+    assert!(
+        !llm.all_text_seen().contains("no timestamp in your answer is grounded"),
+        "a cue-grounded answer must never be bounced"
+    );
+    assert!(r.final_answer.contains("01:05"));
+}
+
 #[async_trait]
 impl LlmClient for BgLongLlm {
     async fn complete(&self, _messages: &[Message]) -> Result<String, AgentError> {

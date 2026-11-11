@@ -353,6 +353,197 @@ fn deliverable_final_nudge(file: &str) -> String {
     )
 }
 
+/// Placeholder markers: phrases that mark file content as a stub
+/// the author meant to replace, in either of the turn's working
+/// languages. Kept to multi-word phrases so real content mentioning
+/// e.g. a progress report is not misread as a stub.
+const PLACEHOLDER_MARKERS: &[&str] = &[
+    "drafting in progress",
+    "in progress...",
+    "work in progress",
+    "placeholder",
+    "coming soon",
+    "to be completed",
+    "under construction",
+    "đang soạn",
+    "đang viết",
+    "bản nháp",
+    "sẽ bổ sung",
+    "chưa hoàn thành",
+];
+
+/// Whether file content is only a DRAFT / placeholder rather than
+/// the final deliverable: an explicit stub marker, a short stub
+/// ending in an ellipsis, or a heading-only skeleton. Mere shortness
+/// is NOT a stub (a one-line file can be the real deliverable).
+/// Live evidence (Part B re-run, finding N1): the model wrote an
+/// 82-byte "Drafting in progress..." stub, the old guard latched
+/// "written", and the real report ended up existing only in chat.
+fn content_looks_like_placeholder(content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    if PLACEHOLDER_MARKERS.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    if trimmed.chars().count() <= 300 {
+        if trimmed.ends_with("...") || trimmed.ends_with('…') {
+            return true;
+        }
+        // Heading-only skeleton: nothing but title lines.
+        let body_lines: Vec<&str> =
+            trimmed.lines().filter(|l| !l.trim().is_empty()).collect();
+        if !body_lines.is_empty()
+            && body_lines.iter().all(|l| l.trim_start().starts_with('#'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the turn's writes to the deliverable amount to the
+/// FINAL content: at least one write happened and the latest one's
+/// content is not a draft/placeholder.
+fn deliverable_is_final(last_write: &Option<(String, String)>) -> bool {
+    matches!(last_write, Some((_, content)) if !content_looks_like_placeholder(content))
+}
+
+/// The bounce sent (once per turn) when the model tries to finish
+/// while the deliverable file holds only a draft/placeholder: the
+/// guard guarantees the report IN the file, not just a file.
+fn deliverable_finalize_nudge(file: &str) -> String {
+    format!(
+        "[System] The deliverable file (`{file}`) currently holds only a draft / \
+         placeholder, not the final content. Write the FINAL version to `{file}` now — \
+         the complete report from what you have gathered — then give your final answer. \
+         Do not leave the real content existing only in chat."
+    )
+}
+
+/// Whether a tool call polls a background subagent job.
+fn is_subagent_poll(name: &str) -> bool {
+    matches!(name, "subagent_status" | "subagent_result")
+}
+
+/// The `status` field of a JSON-shaped observation, when present.
+fn observation_job_status(observation: &str) -> Option<String> {
+    serde_json::from_str::<Value>(observation)
+        .ok()?
+        .get("status")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The compact replacement observation for a parent polling the
+/// SAME still-running job back-to-back (Part B re-run, finding N2):
+/// the full status payload was already shown by the first poll and
+/// has not changed, so re-feeding it only buys another full
+/// reasoning step over identical state. This keeps the fact (still
+/// running) and the instruction (stop polling), nothing else.
+fn still_running_compact_observation(id: &str) -> String {
+    let id_json = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "{{\"subagent_id\": {id_json}, \"status\": \"running\", \"note\": \"still running — \
+         unchanged since your last check; no new information. Stop polling: do other work \
+         or end the turn, then fetch the outcome with subagent_result once the job is \
+         done — it stays in the job store.\"}}"
+    )
+}
+
+/// Whether a `youtube_transcript` observation actually returned
+/// caption cues — the only grounding segment timestamps can have.
+fn observation_has_cues(observation: &str) -> bool {
+    serde_json::from_str::<Value>(observation)
+        .ok()
+        .and_then(|v| v.get("cues").and_then(Value::as_array).cloned())
+        .is_some_and(|cues| !cues.is_empty())
+}
+
+/// Count timestamp tokens (`M:SS` or `H:MM:SS`, minutes/seconds
+/// under 60) in an answer. Segment lists carry several; ordinary
+/// prose mentioning one clock time or one duration carries one —
+/// the gate below therefore requires at least two.
+fn count_timestamp_tokens(text: &str) -> usize {
+    let ch: Vec<char> = text.chars().collect();
+    let digits = |from: usize, max: usize| -> usize {
+        let mut n = 0;
+        while from + n < ch.len() && n < max && ch[from + n].is_ascii_digit() {
+            n += 1;
+        }
+        n
+    };
+    let value = |from: usize, len: usize| -> u32 {
+        ch[from..from + len]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .unwrap_or(u32::MAX)
+    };
+    let mut count = 0;
+    let mut i = 0;
+    while i < ch.len() {
+        let starts_number = ch[i].is_ascii_digit()
+            && (i == 0 || (!ch[i - 1].is_ascii_digit() && ch[i - 1] != ':'));
+        if !starts_number {
+            i += 1;
+            continue;
+        }
+        let n1 = digits(i, 3);
+        let mut end = None;
+        if n1 >= 1 && i + n1 < ch.len() && ch[i + n1] == ':' {
+            let j = i + n1 + 1;
+            if digits(j, 2) == 2 && value(j, 2) < 60 {
+                let mut e = j + 2;
+                // Optional :SS group.
+                if e < ch.len() && ch[e] == ':' {
+                    let k = e + 1;
+                    if digits(k, 2) == 2 && value(k, 2) < 60 {
+                        e = k + 2;
+                    }
+                }
+                // Trailing boundary: not a digit or a colon.
+                if e >= ch.len() || (!ch[e].is_ascii_digit() && ch[e] != ':') {
+                    end = Some(e);
+                }
+            }
+        }
+        match end {
+            Some(e) => {
+                count += 1;
+                i = e;
+            }
+            None => {
+                i += n1.max(1);
+            }
+        }
+    }
+    count
+}
+
+/// Whether an answer carries a segment-style timestamp list (two
+/// or more timestamp tokens) rather than a passing time mention.
+fn answer_has_segment_timestamps(text: &str) -> bool {
+    count_timestamp_tokens(text) >= 2
+}
+
+/// The bounce sent (once per turn) when the model finishes an
+/// answer carrying segment timestamps although EVERY
+/// `youtube_transcript` call this turn failed or returned no cues
+/// (Part B re-run, finding N3): the timestamps can only come from
+/// parametric memory, which the tool description and the video
+/// skill already forbid — and two of nine re-run turns did it
+/// anyway, one publishing a grid that contradicted the transcript.
+/// The next answer after the bounce stands whatever it says.
+const TRANSCRIPT_GROUNDING_NUDGE: &str = "[System] Every youtube_transcript call in this turn failed or returned no caption cues, so no timestamp in your answer is grounded in this video's captions — timestamps from memory are fabrication, however famous the video is. Remove the segment timestamps from your answer, or state plainly that the transcript could not be obtained and that no verified timestamps exist, then give your final answer.";
+
+/// The synthesis-path form of the same rule (no bounce is possible
+/// once tool turns run out, so the instruction rides along with
+/// the forced-synthesis call).
+const TRANSCRIPT_SYNTHESIS_NOTE: &str = "[System] Note for the final answer: every youtube_transcript call in this turn failed or returned no caption cues. The answer must NOT contain segment timestamps — none are grounded — and must state plainly that the transcript could not be obtained.";
+
 /// The closing instruction for the forced final-synthesis call made
 /// when a turn runs out of tool turns.
 const FINAL_SYNTHESIS_NUDGE: &str = "[System] You have run out of tool turns. Write the final answer NOW from the tool results above — synthesize them into a real reply in the user's language. Never paste raw tool output (such as JSON) as your answer. If the results do not contain what was asked for, say honestly what you could and could not find.";
@@ -902,11 +1093,27 @@ impl ReActLoop {
         // an output file, the turn tracks whether it was actually
         // written — a draft nudge at two-thirds of the step budget,
         // and a one-time bounce if the model tries to finish without
-        // ever writing it.
+        // ever writing it. Since the Part B re-run (finding N1) the
+        // tracked state is the LAST write (path + content), not a
+        // boolean: a first write holding only a draft/placeholder no
+        // longer counts as the deliverable being done.
         let deliverable = deliverable_file_named_in(prompt);
-        let mut deliverable_written = false;
+        let mut deliverable_last_write: Option<(String, String)> = None;
         let mut draft_nudged = false;
         let mut deliverable_gate_fired = false;
+        let mut deliverable_finalize_fired = false;
+        // Poll damping (finding N2): the (job id, streak) of
+        // consecutive polls of one still-running background job —
+        // the streak's second and later polls get a compact
+        // observation instead of the full status payload again.
+        let mut last_poll: Option<(String, u32)> = None;
+        // Transcript grounding (finding N3): how many
+        // youtube_transcript calls this turn made, whether any of
+        // them returned caption cues, and whether the grounding
+        // gate has already bounced once.
+        let mut transcript_calls: usize = 0;
+        let mut transcript_got_cues = false;
+        let mut transcript_gate_fired = false;
         let mut tool_steps: usize = 0;
         let draft_threshold = (max_turns * 2 / 3).max(1);
         let mut trace: Vec<ReactStep> = Vec::new();
@@ -1071,7 +1278,7 @@ impl ReActLoop {
                 // with its named report file never written.
                 if !deliverable_gate_fired {
                     if let Some(file) = &deliverable {
-                        if !deliverable_written {
+                        if deliverable_last_write.is_none() {
                             deliverable_gate_fired = true;
                             self.messages.push(Message::assistant(&resp.content));
                             self.messages
@@ -1079,6 +1286,45 @@ impl ReActLoop {
                             continue;
                         }
                     }
+                }
+                // Deliverable finalize gate (N1): the file WAS
+                // written, but its latest content is only a draft /
+                // placeholder — bounce ONCE to replace it with the
+                // final content before finishing. The Part B re-run's
+                // B1 ended with an 82-byte "Drafting in progress..."
+                // stub in the file and the whole report in chat
+                // because the old boolean guard had already latched.
+                if !deliverable_finalize_fired {
+                    if let Some(file) = &deliverable {
+                        if deliverable_last_write.is_some()
+                            && !deliverable_is_final(&deliverable_last_write)
+                        {
+                            deliverable_finalize_fired = true;
+                            self.messages.push(Message::assistant(&resp.content));
+                            self.messages
+                                .push(Message::user(&deliverable_finalize_nudge(file)));
+                            continue;
+                        }
+                    }
+                }
+                // Transcript grounding gate (finding N3): the model
+                // is finishing an answer carrying segment
+                // timestamps, but EVERY youtube_transcript call this
+                // turn failed or returned no cues — those timestamps
+                // can only come from parametric memory. Bounce ONCE
+                // to strip them or disclose the missing transcript;
+                // the next answer stands whatever it says. A turn
+                // that obtained cues, or an answer without a
+                // timestamp list, passes untouched.
+                if !transcript_gate_fired
+                    && transcript_calls > 0
+                    && !transcript_got_cues
+                    && answer_has_segment_timestamps(&resp.content)
+                {
+                    transcript_gate_fired = true;
+                    self.messages.push(Message::assistant(&resp.content));
+                    self.messages.push(Message::user(TRANSCRIPT_GROUNDING_NUDGE));
+                    continue;
                 }
                 // Real phase: no more tools — the model is writing the final answer.
                 emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
@@ -1210,14 +1456,69 @@ impl ReActLoop {
 
             // Recording stays strictly sequential in the original
             // tool_calls order, however the calls were executed.
-            for (call, observation, _is_error) in outcomes {
+            for (call, mut observation, _is_error) in outcomes {
+                // Poll damping (finding N2): a parent polling the
+                // SAME still-running background job back-to-back
+                // gets the compact "still running, nothing new"
+                // observation from the second poll on — the full
+                // payload was already shown and has not changed.
+                // Any other call (or the job finishing) resets the
+                // streak, and a finished job's full outcome always
+                // passes through untouched.
+                if is_subagent_poll(&call.name) {
+                    let id = call
+                        .arguments
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !id.is_empty()
+                        && observation_job_status(&observation).as_deref() == Some("running")
+                    {
+                        let streak = match &last_poll {
+                            Some((prev, n)) if *prev == id => n + 1,
+                            _ => 1,
+                        };
+                        if streak >= 2 {
+                            observation = still_running_compact_observation(&id);
+                        }
+                        last_poll = Some((id, streak));
+                    } else {
+                        last_poll = None;
+                    }
+                } else {
+                    last_poll = None;
+                }
+                // Transcript tracking (finding N3): remember whether
+                // this turn ever obtained caption cues — the finish
+                // gate below judges the final answer against it.
+                if call.name == "youtube_transcript" {
+                    transcript_calls += 1;
+                    if !_is_error && observation_has_cues(&observation) {
+                        transcript_got_cues = true;
+                    }
+                }
                 if let Some(file) = &deliverable {
-                    if !deliverable_written
-                        && call.name == "file_write"
+                    if call.name == "file_write"
                         && !_is_error
                         && write_targets_file(&call.arguments, file)
                     {
-                        deliverable_written = true;
+                        // The LAST write governs the guard state: a
+                        // later write can finalize a draft — or
+                        // regress a final file back to a stub (N1).
+                        let path = call
+                            .arguments
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or(file.as_str())
+                            .to_string();
+                        let content = call
+                            .arguments
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        deliverable_last_write = Some((path, content));
                     }
                 }
                 turn_observations.push(observation.clone());
@@ -1265,12 +1566,13 @@ impl ReActLoop {
             // ----------------------------------------------------------
 
             // Deliverable draft pressure: most of the step budget is
-            // spent and the named file is still unwritten — nudge
-            // ONCE to draft it now, from whatever the turn has, rather
-            // than leaving the write to the turn's last step.
+            // spent and the named file still holds no final content
+            // — nudge ONCE to draft it now, from whatever the turn
+            // has, rather than leaving the write to the turn's last
+            // step.
             tool_steps += 1;
             if let Some(file) = &deliverable {
-                if !deliverable_written
+                if !deliverable_is_final(&deliverable_last_write)
                     && !draft_nudged
                     && tool_steps >= draft_threshold
                     && tool_steps < max_turns
@@ -1307,6 +1609,14 @@ impl ReActLoop {
                     if let Some(note) = plan_gate_note_for_turn(&self.shared) {
                         self.messages.push(Message::user(&note));
                     }
+                }
+                // Transcript grounding, synthesis edition (N3): no
+                // bounce is possible once tool turns run out, so
+                // when no transcript call this turn produced cues,
+                // the no-timestamps rule rides along with the
+                // synthesis instruction.
+                if transcript_calls > 0 && !transcript_got_cues {
+                    self.messages.push(Message::user(TRANSCRIPT_SYNTHESIS_NOTE));
                 }
                 self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
                 watchdog.note("writing");
@@ -1350,6 +1660,57 @@ impl ReActLoop {
                         );
                         stop_reason = cut.stop_reason().to_string();
                         wd_cut = Some(cut);
+                    }
+                }
+                // Deliverable write-back (finding N1): on this path
+                // the synthesis IS the turn's final report, but it
+                // exists only as chat text. When the named
+                // deliverable is missing entirely or holds only a
+                // draft/placeholder, the harness writes the
+                // synthesized text into the file itself — through
+                // the ordinary file_write path, recorded as a trace
+                // step — so the guard guarantees the report IN the
+                // file, not just a file. A deliverable the model
+                // already filled with final content is never
+                // overwritten, and a failed write changes nothing
+                // (the chat answer still stands).
+                if synthesized {
+                    if let Some(file) = &deliverable {
+                        if !deliverable_is_final(&deliverable_last_write) {
+                            let target = deliverable_last_write
+                                .as_ref()
+                                .map(|(path, _)| path.clone())
+                                .unwrap_or_else(|| file.clone());
+                            let parsed = ParsedToolCall {
+                                id: "harness-deliverable-writeback".to_string(),
+                                name: "file_write".to_string(),
+                                arguments: serde_json::json!({
+                                    "path": target,
+                                    "content": final_text,
+                                }),
+                                args_error: None,
+                                thought_signature: None,
+                            };
+                            let (call, observation, is_error) =
+                                execute_one(&self.shared, &parsed).await;
+                            if !is_error {
+                                deliverable_last_write =
+                                    Some((target, final_text.clone()));
+                                trace.push(ReactStep {
+                                    thought:
+                                        "[harness] deliverable write-back of the forced synthesis"
+                                            .to_string(),
+                                    action: Some(call.clone()),
+                                    observation: Some(observation.clone()),
+                                });
+                                self.trajectory.record_step(
+                                    "[harness] deliverable write-back".to_string(),
+                                    Some(call.name.clone()),
+                                    Some(call.arguments.clone()),
+                                    Some(observation),
+                                );
+                            }
+                        }
                     }
                 }
             }
