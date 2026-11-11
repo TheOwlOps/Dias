@@ -13,18 +13,21 @@
  * dialog opened with NO tab selected and an EMPTY body.
  *
  * This exercises the REAL wiring end to end:
- *  - the real App (its real handleOpenMarketplace + marketplaceTab
- *    state + the `{marketplaceOpen && <Marketplace initialTab/>}` gate),
+ *  - the real App (its real handleOpenMarketplace + the
+ *    `{marketplaceOpen && <Marketplace/>}` gate),
  *  - the real Sidebar (both call sites: the expanded footer's
  *    settings-btn and the collapsed rail's icon-btn),
  *  - a real click dispatched on the real button, so the handler
  *    receives exactly the MouseEvent-shaped argument production
  *    passes.
- * Only the Marketplace itself is a probe: it records the props App
- * hands it and mirrors the real component's tab contract (a tab is
- * selected iff the seeded tab state equals its name), so a junk
- * initialTab shows up as "no tab selected", exactly like production.
- * The catalog body itself is covered by Marketplace.test.tsx.
+ *
+ * Connections Wave 3 end state: handleOpenMarketplace is now
+ * argument-less (the Marketplace has exactly one tab — Bots — and
+ * connections live in the ConnectionsDialog), so the event-as-tab
+ * corruption is impossible by construction. The probe below pins
+ * what remains of the contract: the dialog mounts on the click,
+ * App hands it an onOpenConnections hand-over, and onClose unmounts
+ * it. The catalog body itself is covered by Marketplace.test.tsx.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -46,7 +49,7 @@ const mocks = vi.hoisted(() => ({
   listBots: vi.fn(),
   setActiveBot: vi.fn(),
   never: () => new Promise<never>(() => {}),
-  marketplaceOpens: [] as Array<{ initialTab: unknown; initialFocus: unknown }>,
+  marketplaceOpens: [] as Array<{ hasOpenConnections: boolean }>,
 }));
 const never = mocks.never;
 
@@ -131,26 +134,19 @@ vi.mock("./components/ChannelMonitor", () => ({ ChannelMonitor: () => null }));
 vi.mock("./components/BotAvatar", () => ({ BotAvatar: () => null }));
 vi.mock("./components/BoomiAvatar", () => ({ BoomiAvatar: () => null }));
 
-// --- Marketplace probe: records the props of every render and mirrors
-// the real component's tab-selection contract. ---
+// --- Marketplace probe: records the props of every render. ---
 vi.mock("./components/Marketplace", () => ({
   Marketplace: (props: {
-    initialTab?: unknown;
-    initialFocus?: unknown;
     onClose: () => void;
+    onOpenConnections: () => void;
   }) => {
     mocks.marketplaceOpens.push({
-      initialTab: props.initialTab,
-      initialFocus: props.initialFocus,
+      hasOpenConnections: typeof props.onOpenConnections === "function",
     });
-    const tab = props.initialTab;
     return (
       <div className="marketplace-dialog">
-        <button type="button" role="tab" aria-selected={tab === "bots"}>
+        <button type="button" role="tab" aria-selected={true}>
           Bots
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "connections"}>
-          Connections
         </button>
         <button type="button" data-testid="mp-close" onClick={props.onClose}>
           Close
@@ -240,26 +236,18 @@ function clickEl(el: Element) {
 const sidebarMarketplaceButton = () =>
   host!.querySelector('aside button[aria-label="marketplace.open"]');
 
-const tabSelected = (name: string) => {
-  const el = [...host!.querySelectorAll('.marketplace-dialog [role="tab"]')].find(
-    (b) => b.textContent === name,
-  );
-  return el?.getAttribute("aria-selected") ?? null;
-};
-
 async function openViaSidebarAndAssertBotsTab() {
   const btn = sidebarMarketplaceButton();
   expect(btn, "sidebar Marketplace button").not.toBeNull();
   clickEl(btn!);
   await flush();
-  // The dialog mounted and App handed it a VALID tab — the Bots tab,
-  // selected, exactly as a plain open should land.
+  // The dialog mounted (the click event reached the argument-less
+  // handler and could not corrupt anything), and App handed it the
+  // Connections hand-over prop.
   expect(host!.querySelector(".marketplace-dialog")).not.toBeNull();
   const last = mocks.marketplaceOpens[mocks.marketplaceOpens.length - 1];
   expect(last, "marketplace props recorded").toBeTruthy();
-  expect(last.initialTab).toBe("bots");
-  expect(tabSelected("Bots")).toBe("true");
-  expect(tabSelected("Connections")).toBe("false");
+  expect(last.hasOpenConnections).toBe(true);
   // Close again for the next open in the same test.
   clickEl(host!.querySelector('[data-testid="mp-close"]')!);
   await flush();

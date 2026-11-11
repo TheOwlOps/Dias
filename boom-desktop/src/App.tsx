@@ -6,7 +6,7 @@ import { ChatView, type BotApi } from "./components/ChatView";
 import GroupChatView from "./components/GroupChatView";
 import { NewGroupModal } from "./components/BotGroupManager";
 import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
-import { Marketplace, type MarketplaceFocus, type MarketplaceTab } from "./components/Marketplace";
+import { Marketplace } from "./components/Marketplace";
 import { ConnectionsDialog, type ConnectionsFocus } from "./components/ConnectionsDialog";
 import {
   type BotGroup,
@@ -146,13 +146,6 @@ function AppContent() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [marketplaceOpen, setMarketplaceOpen] = useState(false);
-  /** Tab the Marketplace should open on; set per opening by
-   *  handleOpenMarketplace / the MCP deeplink handler. */
-  const [marketplaceTab, setMarketplaceTab] = useState<MarketplaceTab>("bots");
-  /** Sub-destination inside the Marketplace's Connections tab (e.g.
-   *  "mcp" from the deeplink handler / palette MCP command); plain
-   *  opens clear it. */
-  const [marketplaceFocus, setMarketplaceFocus] = useState<MarketplaceFocus | null>(null);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   /** Section the Connections dialog should land on; set per opening
    *  by handleOpenConnections (palette / deeplink). Plain opens —
@@ -485,22 +478,17 @@ function AppContent() {
     setActiveGroupId(null);
     setMobileNavOpen(false);
   }, []);
-  const handleOpenMarketplace = useCallback(
-    (tab: MarketplaceTab = "bots", focus: MarketplaceFocus | null = null) => {
-      // Validate both arguments instead of trusting them: a caller
-      // wired straight into a DOM onClick (the Sidebar's Marketplace
-      // buttons did exactly this) hands us the click EVENT as `tab`,
-      // and a default parameter only covers `undefined` — the event
-      // object landed in marketplaceTab and the dialog opened with no
-      // tab selected and an empty body. Only the exact known values
-      // pass; anything else falls back to the plain-open defaults, so
-      // every present and future caller lands on a valid tab.
-      setMarketplaceTab(tab === "connections" ? "connections" : "bots");
-      setMarketplaceFocus(focus === "mcp" ? "mcp" : null);
-      setMarketplaceOpen(true);
-    },
-    [],
-  );
+  const handleOpenMarketplace = useCallback(() => {
+    // Argument-less by design: the blank-first-open defect (a
+    // Sidebar button wired straight into onClick handed the click
+    // EVENT in as the tab argument, and the Marketplace mounted
+    // with no valid tab) cannot recur — there is no tab argument
+    // left to corrupt. The Marketplace has exactly one tab (Bots)
+    // since the Connections wave; connections open through
+    // handleOpenConnections instead.
+    setMarketplaceOpen(true);
+  }, []);
+
   const handleOpenConnections = useCallback(
     (focus?: ConnectionsFocus | null) => {
       // Same defensive validation as handleOpenMarketplace: a caller
@@ -793,8 +781,7 @@ function AppContent() {
         <Marketplace
           onClose={() => setMarketplaceOpen(false)}
           onBotAdded={() => handleBotsChanged()}
-          initialTab={marketplaceTab}
-          initialFocus={marketplaceFocus}
+          onOpenConnections={() => handleOpenConnections()}
         />
       )}
       {connectionsOpen && (
@@ -875,7 +862,7 @@ function CommandPaletteHost(props: {
   onNewChat: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
-  onOpenMarketplace: (tab?: MarketplaceTab, focus?: MarketplaceFocus | null) => void;
+  onOpenMarketplace: () => void;
   onOpenConnections: (focus?: ConnectionsFocus | null) => void;
   onSwitchBot: (botId: string) => void;
   onOpenGroup: (groupId: string) => void;

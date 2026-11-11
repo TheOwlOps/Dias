@@ -1,9 +1,15 @@
 /** @vitest-environment jsdom */
 /**
- * Interactive tests for the Marketplace MCP catalog (C8, C9), mounted
- * in jsdom with fetch mocked per-route, following the
- * OAuthConnect.test.tsx pattern. Rendered without a LanguageProvider:
- * the context default `t` returns the i18n key itself.
+ * Interactive tests for the Marketplace, mounted in jsdom with
+ * fetch mocked per-route, following the OAuthConnect.test.tsx
+ * pattern. Rendered without a LanguageProvider: the context
+ * default `t` returns the i18n key itself.
+ *
+ * Wave 3 note: the MCP catalog suites (C8, C9, WS2) moved to
+ * McpSection.test.tsx when the catalog became McpSection's, and
+ * the old Connections-tab suites were replaced by the hand-over
+ * contract below (the tab is a button now; the surfaces themselves
+ * are covered by ConnectionsDialog.test.tsx).
  *
  * C8: hosted catalog entries legitimately carry version:"" — the UI
  * rendered `v{entry.version}` unconditionally, producing bare "v"
@@ -178,25 +184,21 @@ function tabButton(text: string): HTMLButtonElement {
   return btn;
 }
 
-/** Mount the Marketplace and navigate to the MCP segment of the
- *  Connections tab (Connections tab → MCP segment), flush fetches. */
-async function mountMcpTab() {
-  await act(async () => {
-    root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
-  });
-  await act(async () => {});
-  await act(async () => {
-    tabButton("settings.sections.connections").click();
-  });
-  await act(async () => {});
-  await act(async () => {
-    tabButton("mcp.title").click();
-  });
-  await act(async () => {});
-}
-
 function dialogText(): string {
   return container.querySelector(".marketplace-dialog")?.textContent ?? "";
+}
+
+/** Flush act rounds until `done` holds (fetch chains land at
+ *  different depths depending on how much else the tree mounts;
+ *  fixed flush counts proved brittle across the Wave 3 reshaping). */
+async function flushUntil(done: () => boolean, max = 40): Promise<void> {
+  for (let i = 0; i < max && !done(); i++) {
+    // Yield to the macrotask queue too — microtask-only rounds
+    // proved too shallow for cold module loads under VM load.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
 }
 
 /** Every element whose entire text is exactly the string `text`. */
@@ -206,229 +208,62 @@ function elementsWithExactText(text: string): Element[] {
   );
 }
 
-describe("Marketplace MCP catalog (C8, C9)", () => {
-  it("renders no bare 'v' badge for entries whose version is empty (C8)", async () => {
-    await mountMcpTab();
-    expect(dialogText()).toContain("Hosted Featured");
-    expect(elementsWithExactText("v")).toEqual([]);
-  });
-
-  it("still renders the version badge when a version exists (C8)", async () => {
-    await mountMcpTab();
-    expect(dialogText()).toContain("v1.2.3");
-    expect(dialogText()).toContain("v2.0.0");
-  });
-
-  it("renders an Install button only for community entries with a served template (WS2)", async () => {
-    await mountMcpTab();
-    const buttons = [...container.querySelectorAll("button")].filter(
-      (b) => b.textContent?.includes("mcp.catalog.install"),
-    );
-    // 2 featured + 1 installable community; hint-less community rows have none.
-    expect(buttons.length).toBe(3);
-    expect(dialogText()).toContain("Community Installable");
-  });
-
-  it("filters the MCP catalog client-side via the catalog search box", async () => {
-    await mountMcpTab();
-    // Unfiltered: featured + community entries all render.
-    expect(dialogText()).toContain("Hosted Featured");
-    expect(dialogText()).toContain("Community One");
-    expect(dialogText()).toContain("Community Two");
-    const input = container.querySelector<HTMLInputElement>(
-      'input[placeholder="marketplace.searchPlugins"]',
-    );
-    if (!input) throw new Error("catalog search input not found");
-    const setter = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      "value",
-    )?.set;
-    await act(async () => {
-      setter?.call(input, "Community One");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {});
-    // Only the matching community entry remains; featured and the
-    // other community entry are filtered out of the loaded list.
-    expect(dialogText()).toContain("Community One");
-    expect(dialogText()).not.toContain("Hosted Featured");
-    expect(dialogText()).not.toContain("Community Two");
-    // No new API calls were made for the filtering.
-    const catalogCalls = fetchMock.mock.calls.filter(([u]) =>
-      String(u).includes("/api/mcp/catalog"),
-    );
-    expect(catalogCalls.length).toBe(1);
-  });
-
-  it("renders community entries in the same card grid markup as featured (connections-cards)", async () => {
-    await mountMcpTab();
-    // Locate the card element for a name: the catalogCard root is the
-    // rounded-2xl bordered div that directly wraps the name span.
-    const cardFor = (name: string): HTMLElement => {
-      const span = [...container.querySelectorAll("span")].find(
-        (s) => s.children.length === 0 && s.textContent === name,
-      );
-      if (!span) throw new Error(`name span not found: ${name}`);
-      let el: HTMLElement | null = span as HTMLElement;
-      while (el && !(el.className.includes("rounded-2xl") && el.className.includes("p-4"))) {
-        el = el.parentElement;
-      }
-      if (!el) throw new Error(`card not found for ${name}`);
-      return el;
-    };
-    const featuredCard = cardFor("Hosted Featured");
-    const communityCard = cardFor("Community One");
-    // Same card classes, and both sit directly in a grid container
-    // with the catalog grid classes.
-    expect(communityCard.className).toBe(featuredCard.className);
-    for (const cardEl of [featuredCard, communityCard]) {
-      const parent = cardEl.parentElement;
-      expect(parent?.className).toContain("grid");
-      expect(parent?.className).toContain("sm:grid-cols-2");
-      expect(parent?.className).toContain("lg:grid-cols-3");
-    }
-  });
-
-  it("clicking Install on an installable community card opens the mandatory review", async () => {
-    await mountMcpTab();
-    const card = [...container.querySelectorAll("div")].find((d) =>
-      d.className.includes("rounded-2xl") && d.textContent?.includes("Community Installable") && d.textContent?.includes("mcp.catalog.install"),
-    );
-    if (!card) throw new Error("community installable card not found");
-    const btn = [...card.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-      b.textContent?.includes("mcp.catalog.install"),
-    );
-    if (!btn) throw new Error("community install button not found");
-    await act(async () => { btn.click(); });
-    await act(async () => {});
-    // The McpInstallReview modal is queued (its install action shows).
-    expect(dialogText() + (container.textContent ?? "")).toContain("mcp.review.install");
-  });
-
-  it("exposes each community entry's source_url as a real link (C9)", async () => {
-    await mountMcpTab();
-    const hrefs = [...container.querySelectorAll("a")].map((a) =>
-      a.getAttribute("href"),
-    );
-    expect(hrefs).toContain("https://github.com/example/community-one");
-    expect(hrefs).toContain("https://github.com/example/community-two");
-  });
-});
-
-describe("Marketplace Connections tab (moved from Settings → Plugins)", () => {
-  async function mountConnections(initial = true) {
+describe("Marketplace after the Connections wave (Wave 3)", () => {
+  it("Connections is a button that hands over to the dialog — no tab, no ToolManager inside", async () => {
+    const onOpenConnections = vi.fn();
     await act(async () => {
       root.render(
         <Marketplace
           onClose={() => {}}
           onBotAdded={() => {}}
-          {...(initial ? { initialTab: "connections" as const } : {})}
+          onOpenConnections={onOpenConnections}
         />,
       );
     });
     await act(async () => {});
     await act(async () => {});
-  }
-
-  it("renders ToolManager when opened with initialTab=connections", async () => {
-    await mountConnections();
-    const tab = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(
-      (b) => b.textContent?.includes("settings.sections.connections"),
+    // The only real tab is Bots, selected.
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')];
+    const botsTab = tabs.find((b) => b.textContent?.includes("marketplace.tabBots"));
+    expect(botsTab?.getAttribute("aria-selected")).toBe("true");
+    // The Connections entry is NOT a tab and carries a Plug affordance
+    // by label; clicking it fires the hand-over exactly once.
+    const connBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) =>
+        b.textContent?.includes("settings.sections.connections") &&
+        b.getAttribute("role") !== "tab",
     );
-    expect(tab?.getAttribute("aria-selected")).toBe("true");
-    // ToolManager's own search box is the Connections root UI.
-    expect(
-      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
-    ).toBeTruthy();
-    // The Telegram channel row from ChannelAccordion renders.
-    expect(dialogText()).toContain("Telegram");
-  });
-
-  it("Escape closes a nested channel connect dialog, not the Marketplace", async () => {
-    await mountConnections();
-    // NEW simple-card flow: Telegram is a plain generic channel, so
-    // its card's single Connect button opens the token connect
-    // dialog directly — no prior expand click (OLD flow: expand row,
-    // then Connect = 2 clicks; NEW: 1 click).
-    const card = container.querySelector('[data-testid="channel-card-telegram"]');
-    if (!card) throw new Error("telegram card not found");
-    const connectBtn = [...card.querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => b.textContent?.includes("channels.connect"),
-    );
-    if (!connectBtn) throw new Error("connect button not found");
-    await act(async () => { connectBtn.click(); });
-    await act(async () => {});
-    expect(container.querySelector("#channel-token")).toBeTruthy();
-
-    // Escape must dismiss ONLY the nested dialog.
+    expect(connBtn).toBeTruthy();
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      connBtn!.click();
     });
-    await act(async () => {});
-    expect(container.querySelector("#channel-token")).toBeNull();
-    expect(container.querySelector(".marketplace-dialog")).toBeTruthy();
-    expect(
-      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
-    ).toBeTruthy();
-  });
-
-  it("defaults to the channels segment: ToolManager shown, MCP catalog hidden", async () => {
-    await mountConnections();
-    // Channels segment selected; ToolManager is the visible content.
-    expect(tabButton("channels.header").getAttribute("aria-selected")).toBe("true");
-    expect(tabButton("mcp.title").getAttribute("aria-selected")).toBe("false");
-    expect(
-      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
-    ).toBeTruthy();
-    // The MCP catalog (search box + entries) is NOT rendered.
-    expect(
-      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
-    ).toBeNull();
-    expect(dialogText()).not.toContain("Hosted Featured");
-  });
-
-  it("switching segments swaps ToolManager and the MCP catalog", async () => {
-    await mountConnections();
-    await act(async () => {
-      tabButton("mcp.title").click();
-    });
-    await act(async () => {});
-    expect(tabButton("mcp.title").getAttribute("aria-selected")).toBe("true");
-    expect(
-      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
-    ).toBeTruthy();
-    expect(dialogText()).toContain("Hosted Featured");
+    expect(onOpenConnections).toHaveBeenCalledTimes(1);
+    // Nothing connection-shaped is mounted inside the Marketplace:
+    // no ToolManager search, no channel cards, no MCP catalog.
     expect(
       container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
     ).toBeNull();
-
-    await act(async () => {
-      tabButton("channels.header").click();
-    });
-    await act(async () => {});
-    expect(tabButton("channels.header").getAttribute("aria-selected")).toBe("true");
-    expect(
-      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
-    ).toBeTruthy();
+    expect(container.querySelector('[data-testid^="channel-card-"]')).toBeNull();
     expect(
       container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
     ).toBeNull();
-    expect(dialogText()).not.toContain("Hosted Featured");
   });
 
-  it("Skills segment lists marketplace skills with exactly one primary button per card", async () => {
+  it("Skills segment inside the Bots tab lists marketplace skills with exactly one primary button per card", async () => {
     await act(async () => {
-      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
-    });
-    await act(async () => {});
-    await act(async () => {
-      tabButton("settings.sections.connections").click();
+      root.render(
+        <Marketplace
+          onClose={() => {}}
+          onBotAdded={() => {}}
+          onOpenConnections={() => {}}
+        />,
+      );
     });
     await act(async () => {});
     await act(async () => {
       tabButton("settings.sections.skills").click();
     });
-    await act(async () => {});
+    await flushUntil(() => dialogText().includes("superpowers"));
     expect(dialogText()).toContain("superpowers");
     expect(dialogText()).toContain("Development-workflow skills pack.");
     // One-button card contract: the card's only action button is Install.
@@ -439,29 +274,17 @@ describe("Marketplace Connections tab (moved from Settings → Plugins)", () => 
     const buttons = card!.querySelectorAll("button");
     expect(buttons.length).toBe(1);
     expect(buttons[0].textContent).toContain("skills.install");
-  });
-
-  it("initialTab=connections + initialFocus=mcp lands on the MCP segment directly", async () => {
+    // Switching back to the templates segment unmounts the skills
+    // grid. (The segment toggle is the SECOND "tabBots" tab — the
+    // first is the static Bots tab in the tab bar above it.)
+    const tabButtons = [...container.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
+      .filter((b) => b.textContent?.includes("marketplace.tabBots"));
+    const segmentToggle = tabButtons[tabButtons.length - 1];
     await act(async () => {
-      root.render(
-        <Marketplace
-          onClose={() => {}}
-          onBotAdded={() => {}}
-          initialTab="connections"
-          initialFocus="mcp"
-        />,
-      );
+      segmentToggle!.click();
     });
     await act(async () => {});
-    await act(async () => {});
-    expect(tabButton("mcp.title").getAttribute("aria-selected")).toBe("true");
-    expect(
-      container.querySelector('input[placeholder="marketplace.searchPlugins"]'),
-    ).toBeTruthy();
-    expect(dialogText()).toContain("Hosted Featured");
-    expect(
-      container.querySelector('input[placeholder="tools.searchPlaceholder"]'),
-    ).toBeNull();
+    expect(dialogText()).not.toContain("superpowers");
   });
 });
 
@@ -488,10 +311,9 @@ describe("Marketplace Bots tab — template card includes line (Wave 5 item 4)",
 
   async function mountBotsTab() {
     await act(async () => {
-      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} />);
+      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} onOpenConnections={() => {}} />);
     });
-    await act(async () => {});
-    await act(async () => {});
+    await flushUntil(() => !dialogText().includes("marketplace.loading"));
   }
 
   it("renders both counts joined by ' · ' from the record, and never the install count", async () => {

@@ -276,7 +276,7 @@ describe("buildCommands", () => {
   });
 
   it("opens the Connections dialog via the dedicated command", () => {
-    const opened: Array<string | undefined> = [];
+    const opened: string[] = [];
     const connOpened: Array<unknown> = [];
     const ctx: CommandContext = {
       t: (k) => k,
@@ -286,7 +286,9 @@ describe("buildCommands", () => {
       onNewChat: () => {},
       onCreateGroup: () => {},
       onToggleSidebar: () => {},
-      onOpenMarketplace: (tab) => opened.push(tab),
+      onOpenMarketplace: () => {
+        opened.push("marketplace");
+      },
       onOpenConnections: (focus) => connOpened.push(focus),
       onSwitchBot: () => {},
       onOpenGroup: () => {},
@@ -301,10 +303,10 @@ describe("buildCommands", () => {
     expect(conn?.section).toBe("actions");
     conn?.run();
     expect(connOpened).toEqual([undefined]);
-    // The plain marketplace command still opens with no tab request
-    // and does NOT route through the Connections dialog.
+    // The plain marketplace command still opens the Marketplace and
+    // does NOT route through the Connections dialog.
     defs.find((d) => d.id === "open-marketplace")?.run();
-    expect(opened).toEqual([undefined]);
+    expect(opened).toEqual(["marketplace"]);
     expect(connOpened).toEqual([undefined]);
     // No combos marketplace command exists — Combos stayed in Settings.
     expect(defs.some((d) => d.id.includes("combo"))).toBe(false);

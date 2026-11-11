@@ -31,7 +31,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { SettingsSection } from "../components/SettingsModal";
-import type { MarketplaceFocus, MarketplaceTab } from "../components/Marketplace";
 import type { ConnectionsFocus } from "../components/ConnectionsDialog";
 import type { Bot, Session } from "./types";
 
@@ -94,9 +93,9 @@ export interface CommandContext {
   onNewChat: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
-  /** Opens the Marketplace, optionally on a specific tab, with an
-   *  optional sub-destination (focus) inside that tab. */
-  onOpenMarketplace: (tab?: MarketplaceTab, focus?: MarketplaceFocus | null) => void;
+  /** Opens the Marketplace (its single Bots tab). Argument-less:
+   *  connections live in the ConnectionsDialog since Wave 3. */
+  onOpenMarketplace: () => void;
   /** Opens the standalone Connections dialog, optionally on a
    *  specific section (the palette's Connections / MCP paths). */
   onOpenConnections: (focus?: ConnectionsFocus | null) => void;

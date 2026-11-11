@@ -331,3 +331,38 @@ describe("ConnectionsDialog — MCP & SSH sections (Wave 2)", () => {
     expect(overlays.length).toBe(2);
   });
 });
+
+describe("ConnectionsDialog — nested overlay discipline", () => {
+  it("Escape closes a nested channel connect dialog, not the ConnectionsDialog", async () => {
+    // This suite's shared fixture has telegram connected; the
+    // connect-dialog flow needs it not-configured.
+    vi.mocked(getChannels).mockResolvedValue(
+      CHANNEL_IDS.map((id) => channelRow(id, false)),
+    );
+    await renderDialog();
+    // Telegram is a plain generic channel: its card's single
+    // Connect button opens the token connect dialog directly.
+    const card = container.querySelector('[data-testid="channel-card-telegram"]');
+    if (!card) throw new Error("telegram card not found");
+    const connectBtn = [...card.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.includes("channels.connect"),
+    );
+    if (!connectBtn) throw new Error("connect button not found");
+    await act(async () => {
+      connectBtn.click();
+    });
+    await act(async () => {});
+    expect(container.querySelector("#channel-token")).toBeTruthy();
+
+    // Escape must dismiss ONLY the nested dialog.
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    await act(async () => {});
+    expect(container.querySelector("#channel-token")).toBeNull();
+    expect(container.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
