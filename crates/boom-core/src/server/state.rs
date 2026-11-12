@@ -357,6 +357,15 @@ pub struct Bot {
     /// re-serialize unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_key: Option<String>,
+    /// Initiative-lite per-bot override (see `server::initiative`):
+    /// `Some(true/false)` = this bot explicitly opted in/out;
+    /// `None` = follow the global default (kv `settings.initiative`,
+    /// itself default OFF). Owner-set via the desktop API only.
+    /// Omitted from the serialized form when unset, like
+    /// `template_key`, so legacy bots load and re-serialize
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiative_enabled: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
     pub is_active: bool,
@@ -971,6 +980,21 @@ pub trait Storage: Send + Sync {
     /// config. Default no-op for backends that don't persist
     /// settings.
     fn set_attention_config_raw(&self, _raw: Option<&str>) -> Result<(), StorageError> {
+        Ok(())
+    }
+    /// The raw stored Initiative-lite config (kv key
+    /// `settings.initiative`, JSON — see `server::initiative`), or
+    /// `None` when the owner has never set one. Raw string, parsed
+    /// by the initiative module, mirroring `attention_config_raw`.
+    /// Default `None` (backends that don't persist settings serve
+    /// the defaults).
+    fn initiative_config_raw(&self) -> Option<String> {
+        None
+    }
+    /// Persist (or, with `None`, clear) the raw Initiative-lite
+    /// config. Default no-op for backends that don't persist
+    /// settings.
+    fn set_initiative_config_raw(&self, _raw: Option<&str>) -> Result<(), StorageError> {
         Ok(())
     }
 

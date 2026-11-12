@@ -1,0 +1,553 @@
+//! Initiative-lite: ONE proactive suggestion card per conversation,
+//! grown only from durable, already-recorded trouble signals.
+//!
+//! GrokBot 1.0's Initiative has the primary bot "offer first". Boom's
+//! lite version keeps the offer and drops everything that would make
+//! it noisy or unaccountable:
+//!
+//! - **Signals are facts, not speculation.** A suggestion is
+//!   materialized only from records the system already persists: a
+//!   background subagent job that FAILED, was INTERRUPTED by a
+//!   restart, or finished with a `partial`/`unstructured` report; or
+//!   a routine whose latest recorded run errored (or that
+//!   auto-disabled after repeated failures). No extra model call, no
+//!   transcript scraping, no speculation about what the owner
+//!   "might" want. In-conversation turn-end suggestions are
+//!   deliberately OUT of this slice: they would need either a second
+//!   model call per turn or fragile heuristics over tool results.
+//! - **Lazy materialization.** Nothing is generated in the
+//!   background. When the owner opens (or is sitting in) a bot's
+//!   chat, the suggestions route evaluates the signals for that
+//!   conversation and materializes at most one card.
+//! - **Rate limit.** At most one suggestion is surfaced per
+//!   conversation per day-part (night/morning/afternoon/evening,
+//!   local time). A still-pending card is that conversation's one
+//!   suggestion until it is decided; dismissing or accepting uses
+//!   up the day-part's slot too, so a conversation can never be
+//!   drip-fed cards.
+//! - **Dismiss memory.** A dismissed (or accepted) suggestion's
+//!   `dedupe_key` is remembered forever: the same source event
+//!   never produces a card twice. (A routine failing AGAIN is a
+//!   new event — its dedupe key carries the run time.)
+//! - **Never executes.** The module has no path to running
+//!   anything. Accept only records the decision; the desktop then
+//!   sends the suggestion's `prompt` through the ordinary message
+//!   route, so an accepted suggestion is a completely normal turn
+//!   (payment-shaped work still parks for approval, per the
+//!   standing payments-only policy). Suggestions are never sent
+//!   to channels, other people, or other bots.
+//! - **Off switches that actually switch off.** A global default
+//!   (kv `settings.initiative`) plus a per-bot override on the bot
+//!   record, both settable in the bot's panel — unlike GrokBot,
+//!   where Initiative cannot be fully disabled without contacting
+//!   support. The global default is **OFF** (opt-in): the design
+//!   analysis ranked this feature "later" precisely because noise
+//!   is its hard problem, so a proactive surface earns its way on
+//!   per owner, not by default.
+
+use std::path::{Path, PathBuf};
+
+use chrono::TimeZone;
+use serde::{Deserialize, Serialize};
+
+use crate::harness::subagent::{JobStatus, SubagentJob};
+use crate::tools::cron::{CronJob, CronOutcomeStatus};
+
+// ---------------------------------------------------------------------------
+// Config (kv `settings.initiative`) — the `attention` pattern.
+// ---------------------------------------------------------------------------
+
+/// The pinned config, stored as JSON under the kv key
+/// `settings.initiative`. Absent key = [`InitiativeConfig::default`]:
+/// disabled (opt-in — see the module docs for why).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitiativeConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl Default for InitiativeConfig {
+    fn default() -> Self {
+        Self { enabled: false }
+    }
+}
+
+/// Parse the stored kv value. Returns the config plus whether the
+/// stored value was present-but-unusable (bad JSON): unusable values
+/// are treated as absent (defaults), mirroring `attention`.
+pub fn config_from_raw(raw: Option<&str>) -> (InitiativeConfig, bool) {
+    let Some(raw) = raw else {
+        return (InitiativeConfig::default(), false);
+    };
+    match serde_json::from_str::<InitiativeConfig>(raw) {
+        Ok(config) => (config, false),
+        _ => (InitiativeConfig::default(), true),
+    }
+}
+
+/// Whether suggestions may surface for `bot`: the per-bot override
+/// when the owner set one, else the global default.
+pub fn effective_enabled(config: &InitiativeConfig, bot_override: Option<bool>) -> bool {
+    bot_override.unwrap_or(config.enabled)
+}
+
+// ---------------------------------------------------------------------------
+// Day-parts (rate-limit windows)
+// ---------------------------------------------------------------------------
+
+/// The rate-limit window key for an epoch second: local calendar
+/// date + day-part index (0 = 00–06 night, 1 = 06–12 morning,
+/// 2 = 12–18 afternoon, 3 = 18–24 evening). Two moments share a
+/// window iff their keys are equal.
+pub fn day_part_key(epoch_secs: i64) -> String {
+    use chrono::Timelike;
+    let local = chrono::Local
+        .timestamp_opt(epoch_secs, 0)
+        .single()
+        .unwrap_or_else(|| chrono::Local.timestamp_opt(0, 0).single().unwrap());
+    let part = local.hour() / 6;
+    format!("{}#{part}", local.format("%Y-%m-%d"))
+}
+
+// ---------------------------------------------------------------------------
+// Suggestions + their durable store (`$BOOM_HOME/initiative.json`)
+// ---------------------------------------------------------------------------
+
+/// How old a signal may be and still count as an "obvious next
+/// step" (7 days). Older trouble is history, not a suggestion.
+pub const SIGNAL_MAX_AGE_S: i64 = 7 * 86_400;
+/// Chars of a job/routine excerpt kept on a card.
+const EXCERPT_CHARS: usize = 300;
+
+/// Which durable signal produced a suggestion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionKind {
+    /// A background subagent job reached `failed`.
+    JobFailed,
+    /// A background subagent job was interrupted by a restart.
+    JobInterrupted,
+    /// A background subagent job finished with a partial or
+    /// unstructured report — its result was never confirmed.
+    JobPartial,
+    /// A routine's latest recorded run errored (or the routine
+    /// auto-disabled after consecutive failures).
+    RoutineFailing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionStatus {
+    Pending,
+    Accepted,
+    Dismissed,
+}
+
+/// One suggestion card, as persisted and as served to the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub id: String,
+    pub bot_id: String,
+    pub session_id: String,
+    pub kind: SuggestionKind,
+    /// Identifies the SOURCE EVENT. Remembered forever once
+    /// decided, so the same event never produces a second card.
+    pub dedupe_key: String,
+    pub title: String,
+    pub detail: String,
+    /// The exact user-message text Accept sends as a normal turn.
+    pub prompt: String,
+    pub created_at: i64,
+    pub status: SuggestionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+}
+
+impl Suggestion {
+    /// The wire shape served to the desktop (identity + content;
+    /// internal bookkeeping like `dedupe_key` stays server-side).
+    pub fn view(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "bot_id": self.bot_id,
+            "session_id": self.session_id,
+            "kind": self.kind,
+            "title": self.title,
+            "detail": self.detail,
+            "prompt": self.prompt,
+            "created_at": self.created_at,
+            "status": self.status,
+        })
+    }
+}
+
+/// One "a suggestion was surfaced here in this day-part" mark —
+/// the rate limit's memory. A mark is written when a suggestion is
+/// CREATED for a conversation (the pending card itself keeps the
+/// slot filled while it waits; the mark is what still blocks a
+/// replacement after the card is decided).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfacedMark {
+    pub bot_id: String,
+    pub session_id: String,
+    pub day_part: String,
+    pub at: i64,
+}
+
+/// Everything Initiative-lite persists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitiativeData {
+    #[serde(default)]
+    pub suggestions: Vec<Suggestion>,
+    #[serde(default)]
+    pub surfaced: Vec<SurfacedMark>,
+}
+
+pub fn store_path(home: &Path) -> PathBuf {
+    home.join("initiative.json")
+}
+
+/// Load the store. A missing file is an empty store; a corrupt one
+/// is also treated as empty (the store is advisory — losing it can
+/// at worst re-offer one already-decided suggestion, never lose
+/// user work).
+pub fn load_data(home: &Path) -> InitiativeData {
+    match std::fs::read_to_string(store_path(home)) {
+        Ok(body) => serde_json::from_str(&body).unwrap_or_default(),
+        Err(_) => InitiativeData::default(),
+    }
+}
+
+/// Persist the store (temp file + rename, like the other
+/// BOOM_HOME JSON stores).
+pub fn save_data(home: &Path, data: &InitiativeData) -> std::io::Result<()> {
+    let body = serde_json::to_string_pretty(data)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = home.join("initiative.json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, store_path(home))
+}
+
+// ---------------------------------------------------------------------------
+// Signals — pure projections of durable records
+// ---------------------------------------------------------------------------
+
+/// A candidate suggestion grown from one durable record, before
+/// gating. `at` is the source event's time (signal recency picks
+/// the winner when several are live).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub kind: SuggestionKind,
+    pub dedupe_key: String,
+    pub title: String,
+    pub detail: String,
+    pub prompt: String,
+    pub at: i64,
+}
+
+/// Whitespace-folded, char-boundary-truncated excerpt for cards.
+fn excerpt(text: &str, max_chars: usize) -> String {
+    let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if folded.chars().count() <= max_chars {
+        return folded;
+    }
+    let kept: String = folded.chars().take(max_chars).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// Signals from this bot's background subagent jobs, for one
+/// conversation. A job belongs to the conversation when its
+/// recorded parent session IS this session; a job with no recorded
+/// parent session attaches to whichever of the bot's conversations
+/// asks first (its dedupe key then pins it there).
+pub fn signals_from_subagent_jobs(
+    jobs: &[SubagentJob],
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    let mut out = Vec::new();
+    for job in jobs {
+        if !job.status.is_terminal() {
+            continue;
+        }
+        let at = job.finished_at.unwrap_or(job.updated_at);
+        if now - at > SIGNAL_MAX_AGE_S || at > now {
+            continue;
+        }
+        match &job.parent_session {
+            Some(parent) if parent != session_id => continue,
+            _ => {}
+        }
+        let digest = job.task_digest.clone();
+        let signal = match job.status {
+            JobStatus::Failed => {
+                let why = job
+                    .report_json()
+                    .and_then(|r| {
+                        r.get("summary")
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string)
+                    })
+                    .or_else(|| job.error.clone())
+                    .unwrap_or_default();
+                let why = excerpt(&why, EXCERPT_CHARS);
+                Signal {
+                    kind: SuggestionKind::JobFailed,
+                    dedupe_key: format!("job_failed:{}", job.id),
+                    title: format!("Background job failed: {digest}"),
+                    detail: why.clone(),
+                    prompt: format!(
+                        "The background subagent job \"{digest}\" (id {}) failed. \
+                         Details: {why} Please investigate what went wrong and fix it if you can. \
+                         If the task is still needed, redo it; if something blocks you, tell me \
+                         plainly what it is.",
+                        job.id
+                    ),
+                    at,
+                }
+            }
+            JobStatus::Interrupted => Signal {
+                kind: SuggestionKind::JobInterrupted,
+                dedupe_key: format!("job_interrupted:{}", job.id),
+                title: format!("Background job interrupted: {digest}"),
+                detail: "The server restarted while it was running, so it produced no result."
+                    .to_string(),
+                prompt: format!(
+                    "The background subagent job \"{digest}\" (id {}) was interrupted by a \
+                     server restart before it finished, so it produced no result. Please \
+                     re-run that task now and report the result.",
+                    job.id
+                ),
+                at,
+            },
+            JobStatus::Done => {
+                let report = job.report_json();
+                let report_status = report
+                    .as_ref()
+                    .and_then(|r| r.get("status").and_then(|s| s.as_str()).map(str::to_string));
+                match report_status.as_deref() {
+                    Some("partial") | Some("unstructured") => {
+                        let summary = report
+                            .as_ref()
+                            .and_then(|r| {
+                                r.get("summary")
+                                    .and_then(|s| s.as_str())
+                                    .map(str::to_string)
+                            })
+                            .unwrap_or_default();
+                        let summary = excerpt(&summary, EXCERPT_CHARS);
+                        Signal {
+                            kind: SuggestionKind::JobPartial,
+                            dedupe_key: format!("job_partial:{}", job.id),
+                            title: format!("Background job only partly done: {digest}"),
+                            detail: summary.clone(),
+                            prompt: format!(
+                                "The background subagent job \"{digest}\" (id {}) finished only \
+                                 PARTIALLY — its result was never confirmed. Its report said: \
+                                 \"{summary}\" Please complete the remaining work (or verify \
+                                 what it claimed), and clearly mark anything that is still \
+                                 unverified.",
+                                job.id
+                            ),
+                            at,
+                        }
+                    }
+                    Some("failed") => {
+                        let summary = report
+                            .as_ref()
+                            .and_then(|r| {
+                                r.get("summary")
+                                    .and_then(|s| s.as_str())
+                                    .map(str::to_string)
+                            })
+                            .unwrap_or_default();
+                        let summary = excerpt(&summary, EXCERPT_CHARS);
+                        Signal {
+                            kind: SuggestionKind::JobFailed,
+                            dedupe_key: format!("job_failed:{}", job.id),
+                            title: format!("Background job failed: {digest}"),
+                            detail: summary.clone(),
+                            prompt: format!(
+                                "The background subagent job \"{digest}\" (id {}) failed. \
+                                 Details: {summary} Please investigate what went wrong and fix \
+                                 it if you can. If the task is still needed, redo it; if \
+                                 something blocks you, tell me plainly what it is.",
+                                job.id
+                            ),
+                            at,
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            JobStatus::Running => continue,
+        };
+        out.push(signal);
+    }
+    out
+}
+
+/// Signals from this bot's routines. Routines are bot-level, not
+/// conversation-level, so their signals attach ONLY to the bot's
+/// canonical DM session (`botmsg_<bot_id>`) — the main chat.
+pub fn signals_from_cron_jobs(
+    jobs: &[CronJob],
+    bot_id: &str,
+    session_id: &str,
+    now: i64,
+) -> Vec<Signal> {
+    if session_id != format!("botmsg_{bot_id}") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for job in jobs {
+        let Some(last) = job.history.last() else { continue };
+        let failing = last.status == CronOutcomeStatus::Error || job.disabled_reason.is_some();
+        if !failing {
+            continue;
+        }
+        let at = job.last_run_at.unwrap_or(last.at);
+        if now - at > SIGNAL_MAX_AGE_S || at > now {
+            continue;
+        }
+        let name = job
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| excerpt(&job.prompt, 60));
+        let last_error = excerpt(last.error.as_deref().unwrap_or(""), EXCERPT_CHARS);
+        let failures = job.consecutive_failures.max(1);
+        let mut detail = format!(
+            "{failures} failed run(s) in a row. Last error: {last_error}"
+        );
+        if let Some(reason) = &job.disabled_reason {
+            detail = format!("{detail} Auto-disabled: {}", excerpt(reason, 160));
+        }
+        out.push(Signal {
+            kind: SuggestionKind::RoutineFailing,
+            dedupe_key: format!("routine_failing:{}:{at}", job.id),
+            title: format!("Routine failing: {name}"),
+            detail,
+            prompt: format!(
+                "The routine \"{name}\" (id {}) has failed {failures} run(s) in a row. \
+                 Last error: {last_error} Please investigate the cause and fix what you can. \
+                 If you cannot fix it, explain what is blocking it.",
+                job.id
+            ),
+            at,
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The planner — pure gating over the store
+// ---------------------------------------------------------------------------
+
+/// What evaluating one conversation yields.
+pub enum Plan {
+    /// A pending card already exists — serve it, change nothing.
+    Existing(Suggestion),
+    /// A new card was planned — the caller persists the returned
+    /// suggestion AND its surfaced mark together.
+    Create(Suggestion, SurfacedMark),
+    /// Nothing to surface (no live signal, or the day-part's slot
+    /// is already used).
+    None,
+}
+
+/// Evaluate one conversation against the store. Pure: all state
+/// changes are returned for the caller to persist atomically.
+pub fn plan(
+    data: &InitiativeData,
+    bot_id: &str,
+    session_id: &str,
+    signals: &[Signal],
+    now: i64,
+) -> Plan {
+    // A pending card is this conversation's one suggestion until
+    // the owner decides it — regardless of day-part boundaries.
+    if let Some(pending) = data
+        .suggestions
+        .iter()
+        .find(|s| {
+            s.bot_id == bot_id && s.session_id == session_id && s.status == SuggestionStatus::Pending
+        })
+        .cloned()
+    {
+        return Plan::Existing(pending);
+    }
+    // Rate limit: one surfacing per conversation per day-part.
+    let day_part = day_part_key(now);
+    if data.surfaced.iter().any(|m| {
+        m.bot_id == bot_id && m.session_id == session_id && m.day_part == day_part
+    }) {
+        return Plan::None;
+    }
+    // Dismiss/accept memory: a source event that already produced
+    // a card (in ANY state) never produces another.
+    let mut candidates: Vec<&Signal> = signals
+        .iter()
+        .filter(|sig| {
+            !data
+                .suggestions
+                .iter()
+                .any(|s| s.bot_id == bot_id && s.dedupe_key == sig.dedupe_key)
+        })
+        .collect();
+    // Newest source event wins.
+    candidates.sort_by_key(|sig| std::cmp::Reverse(sig.at));
+    let Some(signal) = candidates.into_iter().next() else {
+        return Plan::None;
+    };
+    let suggestion = Suggestion {
+        id: format!("init_{}", uuid::Uuid::new_v4().simple()),
+        bot_id: bot_id.to_string(),
+        session_id: session_id.to_string(),
+        kind: signal.kind,
+        dedupe_key: signal.dedupe_key.clone(),
+        title: signal.title.clone(),
+        detail: signal.detail.clone(),
+        prompt: signal.prompt.clone(),
+        created_at: now,
+        status: SuggestionStatus::Pending,
+        decided_at: None,
+    };
+    let mark = SurfacedMark {
+        bot_id: bot_id.to_string(),
+        session_id: session_id.to_string(),
+        day_part,
+        at: now,
+    };
+    Plan::Create(suggestion, mark)
+}
+
+/// Record an owner's decision on a suggestion. Returns the updated
+/// suggestion, or `None` when no such pending suggestion exists
+/// for this bot (unknown id, another bot's card, already decided).
+pub fn decide(
+    data: &mut InitiativeData,
+    bot_id: &str,
+    suggestion_id: &str,
+    accept: bool,
+    now: i64,
+) -> Option<Suggestion> {
+    let suggestion = data
+        .suggestions
+        .iter_mut()
+        .find(|s| s.id == suggestion_id && s.bot_id == bot_id)?;
+    if suggestion.status != SuggestionStatus::Pending {
+        return None;
+    }
+    suggestion.status = if accept {
+        SuggestionStatus::Accepted
+    } else {
+        SuggestionStatus::Dismissed
+    };
+    suggestion.decided_at = Some(now);
+    Some(suggestion.clone())
+}
+
+#[cfg(test)]
+#[path = "initiative_tests.rs"]
+mod initiative_tests;

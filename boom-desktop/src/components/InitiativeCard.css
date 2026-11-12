@@ -1,0 +1,76 @@
+/* ------------------------------------------------------------------
+ * InitiativeCard — the one proactive suggestion card in a bot DM.
+ *
+ * Monochrome, token-driven like the rest of the transcript cards
+ * (--surface, --border, --text, --muted, --accent). It reads as a
+ * quiet offer, not an alert: dashed border separates it from real
+ * messages and approval cards.
+ * ------------------------------------------------------------------ */
+
+.initiative-card {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  max-width: 560px;
+}
+
+.initiative-card-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--text-caption-size, 12px);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+
+.initiative-card-title {
+  font-weight: 600;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.initiative-card-detail {
+  margin-top: 4px;
+  color: var(--text-2, var(--muted));
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.initiative-card-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.initiative-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.initiative-card-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+}
+
+.initiative-card-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.initiative-card-btn--accept {
+  border-color: var(--accent, var(--border));
+  font-weight: 600;
+}

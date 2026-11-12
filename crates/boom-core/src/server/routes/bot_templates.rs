@@ -1683,6 +1683,7 @@ mod publish_use_tests {
             model: Some("m".to_string()),
             sender_allowlist: vec![],
             template_key: None,
+            initiative_enabled: None,
             created_at: "t".to_string(),
             updated_at: "t".to_string(),
             is_active: true,

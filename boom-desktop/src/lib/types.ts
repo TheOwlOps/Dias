@@ -52,6 +52,9 @@ export interface Bot {
   model?: string | null;
   /** Sender allowlist for admission at intake (IDEA 2); empty/absent = not enforced. */
   sender_allowlist?: AllowedSender[];
+  /** Initiative-lite per-bot override: true/false = explicit opt-in/out;
+   * null/absent = follow the global default (itself default off). */
+  initiative_enabled?: boolean | null;
   /** SSH host ids (host book) this bot may use; empty/absent = no SSH access. */
   ssh_host_ids?: string[];
   is_active: boolean;

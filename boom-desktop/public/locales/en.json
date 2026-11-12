@@ -1500,6 +1500,11 @@
     "ticketDiscard": "Discard",
     "ticketActionFailed": "Couldn't update that work item. The list has been refreshed."
   },
+  "initiative": {
+    "cardLabel": "Suggested next step",
+    "accept": "Do it",
+    "dismiss": "Dismiss"
+  },
   "browserView": {
     "title": "Bot browser",
     "connectError": "Couldn't connect to the bot's browser",
@@ -1764,6 +1769,14 @@
       "statusFailed": "Failed",
       "statusInterrupted": "Interrupted",
       "evidenceVerified": "verified"
+    },
+    "initiative": {
+      "title": "Proactive suggestions",
+      "note": "When a background job or routine runs into trouble, this bot may offer one next step here in the chat. It never acts on its own — a suggestion runs only if you accept it, and at most one appears per part of the day.",
+      "thisBot": "Suggest next steps for this bot",
+      "allBots": "Default for all bots",
+      "overrideNote": "This bot uses its own setting, different from the default.",
+      "resetDefault": "Use default"
     },
     "screenOf": "{name}'s screen",
     "openScreen": "Open screen",

@@ -38,7 +38,7 @@ describe("whisper locale guard", () => {
     }
   });
 
-  it("flattened key sets are identical across all 8 locale files (1609 keys)", () => {
+  it("flattened key sets are identical across all 8 locale files (1760 keys)", () => {
     const sets = LOCALES.map((loc) => flatten(load(loc)));
     // 1488 at the Wave 1 mark; +28 in the 2026-11-05 bughunt (3 app.*
     // aria labels, 15 approvals.ticket*, 10 botPanel.admission.reason.*);
@@ -72,8 +72,13 @@ describe("whisper locale guard", () => {
     // +7 in the voice-memo wave (composer.voiceMemo,
     // composer.voiceMemoNoTranscript, composer.voiceMemoSttUnavailable,
     // composer.voiceMemoStaged, chat.voiceMemoPlay,
-    // chat.voiceMemoPause, chat.voiceMemoSpeed).
-    expect(sets[0].length).toBe(1718);
+    // chat.voiceMemoPause, chat.voiceMemoSpeed);
+    // +33 drifted in with the meetings / tasks / cold-DM waves
+    // without a guard update — the pre-Initiative total was 1751;
+    // +9 in the Initiative-lite wave (initiative.cardLabel/accept/
+    // dismiss card labels + botPanel.initiative.* panel labels).
+    // Count re-anchored by measurement at 1760.
+    expect(sets[0].length).toBe(1760);
     for (let i = 1; i < LOCALES.length; i++) {
       expect(sets[i], `${LOCALES[i]} vs ${LOCALES[0]}`).toEqual(sets[0]);
     }

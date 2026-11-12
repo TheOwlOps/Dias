@@ -1500,6 +1500,11 @@
     "ticketDiscard": "Verwerfen",
     "ticketActionFailed": "Die Aufgabe konnte nicht aktualisiert werden. Die Liste wurde aktualisiert."
   },
+  "initiative": {
+    "cardLabel": "Vorgeschlagener nächster Schritt",
+    "accept": "Ausführen",
+    "dismiss": "Verwerfen"
+  },
   "browserView": {
     "title": "Bot-Browser",
     "connectError": "Verbindung zum Browser des Bots fehlgeschlagen",
@@ -1764,6 +1769,14 @@
       "statusFailed": "Fehlgeschlagen",
       "statusInterrupted": "Unterbrochen",
       "evidenceVerified": "verifiziert"
+    },
+    "initiative": {
+      "title": "Proaktive Vorschläge",
+      "note": "Wenn ein Hintergrundjob oder eine Routine auf Probleme stößt, kann dieser Bot im Chat einen nächsten Schritt anbieten. Er handelt nie von selbst – ein Vorschlag läuft nur, wenn Sie ihn annehmen, und höchstens einer pro Tagesabschnitt.",
+      "thisBot": "Nächste Schritte für diesen Bot vorschlagen",
+      "allBots": "Standard für alle Bots",
+      "overrideNote": "Dieser Bot nutzt eine eigene Einstellung, abweichend vom Standard.",
+      "resetDefault": "Standard verwenden"
     },
     "screenOf": "Bildschirm von {name}",
     "openScreen": "Bildschirm öffnen",

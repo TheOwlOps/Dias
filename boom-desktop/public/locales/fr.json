@@ -1500,6 +1500,11 @@
     "ticketDiscard": "Ignorer",
     "ticketActionFailed": "Impossible de mettre à jour cet élément. La liste a été actualisée."
   },
+  "initiative": {
+    "cardLabel": "Prochaine étape suggérée",
+    "accept": "Lancer",
+    "dismiss": "Ignorer"
+  },
   "browserView": {
     "title": "Navigateur du bot",
     "connectError": "Connexion au navigateur du bot impossible",
@@ -1764,6 +1769,14 @@
       "statusFailed": "Échoué",
       "statusInterrupted": "Interrompu",
       "evidenceVerified": "vérifié"
+    },
+    "initiative": {
+      "title": "Suggestions proactives",
+      "note": "Quand une tâche en arrière-plan ou une routine rencontre un problème, ce bot peut proposer une prochaine étape dans la discussion. Il n'agit jamais seul : une suggestion ne s'exécute que si vous l'acceptez, au maximum une par partie de journée.",
+      "thisBot": "Suggérer des prochaines étapes pour ce bot",
+      "allBots": "Par défaut pour tous les bots",
+      "overrideNote": "Ce bot utilise un réglage propre, différent du réglage par défaut.",
+      "resetDefault": "Utiliser le défaut"
     },
     "screenOf": "Écran de {name}",
     "openScreen": "Ouvrir l'écran",

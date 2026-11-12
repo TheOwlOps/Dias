@@ -87,6 +87,11 @@ struct BotMeta {
     /// not enforced.
     #[serde(default)]
     sender_allowlist: Vec<crate::server::admission::AllowedSender>,
+    /// Initiative-lite per-bot override (see `server::initiative`).
+    /// Additive exactly like `template_key`: old blobs load as
+    /// `None` = follow the global default.
+    #[serde(default)]
+    initiative_enabled: Option<bool>,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -196,6 +201,7 @@ impl SqliteStorage {
             model: meta.model,
             sender_allowlist: meta.sender_allowlist,
             template_key: meta.template_key,
+            initiative_enabled: meta.initiative_enabled,
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             is_active: row.active,
@@ -459,6 +465,7 @@ impl ApiStorage for SqliteStorage {
             model: input.model,
             sender_allowlist: Vec::new(),
             template_key: input.template_key,
+            initiative_enabled: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -600,6 +607,22 @@ impl ApiStorage for SqliteStorage {
                         meta.sender_allowlist =
                             crate::server::admission::parse_allowed_senders(value)
                                 .map_err(ApiError::Invalid)?;
+                        touched = true;
+                    }
+                    "initiative_enabled" => {
+                        // Initiative-lite per-bot override: JSON
+                        // null clears back to "follow the global
+                        // default"; same rule as MemoryStorage.
+                        if value.is_null() {
+                            meta.initiative_enabled = None;
+                        } else {
+                            meta.initiative_enabled =
+                                Some(value.as_bool().ok_or_else(|| {
+                                    ApiError::Invalid(
+                                        "initiative_enabled must be a boolean".to_string(),
+                                    )
+                                })?);
+                        }
                         touched = true;
                     }
                     // Unknown fields are silently ignored, like Python/MemoryStorage.
@@ -1192,6 +1215,33 @@ impl ApiStorage for SqliteStorage {
                 .db
                 .kv()
                 .delete(crate::storage::ATTENTION_ECONOMY_KEY)
+                .map(|_| ())
+                .map_err(api_error),
+        }
+    }
+
+    fn initiative_config_raw(&self) -> Option<String> {
+        // kv key `settings.initiative`: JSON InitiativeConfig, kept
+        // raw here — `server::initiative` owns parsing.
+        self.db
+            .kv()
+            .get(crate::storage::INITIATIVE_KEY)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    }
+
+    fn set_initiative_config_raw(&self, raw: Option<&str>) -> Result<(), ApiError> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => self
+                .db
+                .kv()
+                .set(crate::storage::INITIATIVE_KEY, value)
+                .map_err(api_error),
+            None => self
+                .db
+                .kv()
+                .delete(crate::storage::INITIATIVE_KEY)
                 .map(|_| ())
                 .map_err(api_error),
         }

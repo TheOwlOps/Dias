@@ -802,6 +802,7 @@ export function parseBot(v: unknown): Bot {
     provider_id: typeof v.provider_id === 'string' ? v.provider_id : null,
     model: typeof v.model === 'string' ? v.model : null,
     sender_allowlist: parseAllowedSenders(v.sender_allowlist),
+    initiative_enabled: typeof v.initiative_enabled === 'boolean' ? v.initiative_enabled : null,
     is_active: v.is_active === true,
   };
 }
@@ -1952,6 +1953,129 @@ export function getBotSubagentJobs(botId: string): Promise<BotSubagentJob[]> {
     }
     return v.jobs.map(parseBotSubagentJob);
   });
+}
+
+/* ---------------- Initiative-lite (proactive suggestion cards) ---------- */
+
+/**
+ * One proactive suggestion card (Initiative-lite), from
+ * GET /api/bots/{id}/initiative. Grown server-side ONLY from durable
+ * trouble signals (a failed/interrupted/partial background job, a
+ * failing routine); at most one per conversation per day-part.
+ * Accepting runs nothing by itself — the client sends `prompt`
+ * through the ordinary message path as a normal turn.
+ */
+export interface InitiativeSuggestion {
+  id: string;
+  bot_id: string;
+  session_id: string;
+  /** job_failed | job_interrupted | job_partial | routine_failing */
+  kind: string;
+  title: string;
+  detail: string;
+  /** The exact user-message text Accept sends as a normal turn. */
+  prompt: string;
+  /** Unix seconds. */
+  created_at: number;
+  status: string;
+}
+
+export interface InitiativeSurface {
+  enabled: boolean;
+  suggestion: InitiativeSuggestion | null;
+}
+
+function parseInitiativeSuggestion(v: unknown): InitiativeSuggestion | null {
+  if (!isRecord(v)) return null;
+  return {
+    id: reqString(v.id, 'initiative.id'),
+    bot_id: typeof v.bot_id === 'string' ? v.bot_id : '',
+    session_id: typeof v.session_id === 'string' ? v.session_id : '',
+    kind: typeof v.kind === 'string' ? v.kind : '',
+    title: typeof v.title === 'string' ? v.title : '',
+    detail: typeof v.detail === 'string' ? v.detail : '',
+    prompt: typeof v.prompt === 'string' ? v.prompt : '',
+    created_at: typeof v.created_at === 'number' ? v.created_at : 0,
+    status: typeof v.status === 'string' ? v.status : '',
+  };
+}
+
+/**
+ * GET /api/bots/{id}/initiative?session=… — the conversation's
+ * current suggestion (the read itself materializes one when the
+ * gates allow). `enabled: false` = suggestions are off for this
+ * bot (global default + per-bot override resolved server-side).
+ */
+export function getInitiativeSuggestion(
+  botId: string,
+  sessionId: string,
+): Promise<InitiativeSurface> {
+  const q = `?session=${encodeURIComponent(sessionId)}`;
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/initiative${q}`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: /initiative');
+    return {
+      enabled: v.enabled === true,
+      suggestion: parseInitiativeSuggestion(v.suggestion),
+    };
+  });
+}
+
+/**
+ * POST …/initiative/{sid}/accept|dismiss — records the decision
+ * ONLY. Accept deliberately has no server-side execution: the
+ * caller sends the suggestion's prompt as a normal chat turn.
+ */
+export function decideInitiativeSuggestion(
+  botId: string,
+  suggestionId: string,
+  decision: 'accept' | 'dismiss',
+): Promise<void> {
+  return sendJson(
+    'POST',
+    `/api/bots/${encodeURIComponent(botId)}/initiative/${encodeURIComponent(suggestionId)}/${decision}`,
+    () => undefined,
+    {},
+    { auth: true },
+  );
+}
+
+/** GET /api/settings/initiative — the global default (default off). */
+export function getInitiativeSettings(): Promise<{ enabled: boolean }> {
+  return getJson('/api/settings/initiative', (v) => {
+    if (!isRecord(v) || !isRecord(v.config)) {
+      throw new Error('malformed response: /settings/initiative');
+    }
+    return { enabled: v.config.enabled === true };
+  });
+}
+
+/** PUT /api/settings/initiative — set the global default. */
+export function setInitiativeSettings(enabled: boolean): Promise<{ enabled: boolean }> {
+  return sendJson('PUT', '/api/settings/initiative', (v) => {
+    if (!isRecord(v) || !isRecord(v.config)) {
+      throw new Error('malformed response: PUT /settings/initiative');
+    }
+    return { enabled: v.config.enabled === true };
+  }, { enabled }, { auth: true });
+}
+
+/**
+ * PUT /api/bots/{id} with ONLY the initiative override — true/false
+ * sets an explicit per-bot choice, null clears back to "follow the
+ * global default". (The update route applies single-field patches;
+ * BotPanel's full-draft save does not carry this field.)
+ */
+export function setBotInitiativeOverride(
+  botId: string,
+  enabled: boolean | null,
+): Promise<Bot> {
+  return sendJson(
+    'PUT',
+    `/api/bots/${encodeURIComponent(botId)}`,
+    (v) => parseBotBody(v, 'PUT /api/bots/:id (initiative)'),
+    { initiative_enabled: enabled },
+    { auth: true },
+  );
 }
 
 /** GET /api/bots/{id}/custom-skills — skills installed on THIS bot only. */

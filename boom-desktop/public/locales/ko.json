@@ -1500,6 +1500,11 @@
     "ticketDiscard": "버리기",
     "ticketActionFailed": "해당 작업을 업데이트하지 못했습니다. 목록을 새로고침했습니다."
   },
+  "initiative": {
+    "cardLabel": "제안하는 다음 단계",
+    "accept": "실행하기",
+    "dismiss": "닫기"
+  },
   "browserView": {
     "title": "봇 브라우저",
     "connectError": "봇의 브라우저에 연결할 수 없습니다",
@@ -1764,6 +1769,14 @@
       "statusFailed": "실패",
       "statusInterrupted": "중단됨",
       "evidenceVerified": "검증됨"
+    },
+    "initiative": {
+      "title": "능동적 제안",
+      "note": "백그라운드 작업이나 루틴에 문제가 생기면 이 봇이 채팅에서 다음 단계 하나를 제안할 수 있습니다. 스스로 행동하지 않으며, 제안은 승인할 때만 실행되고 시간대별로 최대 하나만 표시됩니다.",
+      "thisBot": "이 봇에 다음 단계 제안하기",
+      "allBots": "모든 봇의 기본값",
+      "overrideNote": "이 봇은 기본값과 다른 자체 설정을 사용 중입니다.",
+      "resetDefault": "기본값 사용"
     },
     "screenOf": "{name}의 화면",
     "openScreen": "화면 열기",

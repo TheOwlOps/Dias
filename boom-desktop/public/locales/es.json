@@ -1500,6 +1500,11 @@
     "ticketDiscard": "Descartar",
     "ticketActionFailed": "No se pudo actualizar ese elemento. La lista se ha actualizado."
   },
+  "initiative": {
+    "cardLabel": "Siguiente paso sugerido",
+    "accept": "Hacerlo",
+    "dismiss": "Descartar"
+  },
   "browserView": {
     "title": "Navegador del bot",
     "connectError": "No se pudo conectar con el navegador del bot",
@@ -1764,6 +1769,14 @@
       "statusFailed": "Fallido",
       "statusInterrupted": "Interrumpido",
       "evidenceVerified": "verificado"
+    },
+    "initiative": {
+      "title": "Sugerencias proactivas",
+      "note": "Cuando un trabajo en segundo plano o una rutina tiene problemas, este bot puede ofrecer un siguiente paso en el chat. Nunca actúa por su cuenta: una sugerencia solo se ejecuta si la aceptas, y aparece como máximo una por parte del día.",
+      "thisBot": "Sugerir próximos pasos para este bot",
+      "allBots": "Predeterminado para todos los bots",
+      "overrideNote": "Este bot usa un ajuste propio, distinto del predeterminado.",
+      "resetDefault": "Usar predeterminado"
     },
     "screenOf": "Pantalla de {name}",
     "openScreen": "Abrir pantalla",

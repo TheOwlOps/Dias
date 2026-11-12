@@ -42,6 +42,7 @@ pub mod defaults;
 pub mod digests;
 pub mod provider_defs;
 pub mod file_providers;
+pub mod initiative;
 pub mod landing_page;
 pub mod language;
 pub mod oauth_state;
@@ -501,6 +502,22 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bots/{id}/subagent-jobs",
             get(bots::get_bot_subagent_jobs),
         )
+        // Initiative-lite: the conversation's one suggestion card
+        // (lazy materialization on read) + decision recording.
+        // Accept runs NOTHING server-side — the client sends the
+        // prompt as a normal turn (see routes::initiative).
+        .route(
+            "/api/bots/{id}/initiative",
+            get(routes::initiative::get_bot_initiative),
+        )
+        .route(
+            "/api/bots/{id}/initiative/{sid}/accept",
+            post(routes::initiative::accept_bot_initiative),
+        )
+        .route(
+            "/api/bots/{id}/initiative/{sid}/dismiss",
+            post(routes::initiative::dismiss_bot_initiative),
+        )
         .route(
             "/api/bots/{id}/crons",
             get(bots::get_bot_crons).post(bots::create_bot_cron),
@@ -699,6 +716,12 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route(
             "/api/settings/attention",
             get(misc::get_attention_settings).put(misc::put_attention_settings),
+        )
+        // Initiative-lite: the global default (per-bot overrides
+        // ride the bot record's `initiative_enabled` field).
+        .route(
+            "/api/settings/initiative",
+            get(misc::get_initiative_settings).put(misc::put_initiative_settings),
         )
         .route(
             "/api/settings/user-location-auto",
@@ -1754,6 +1777,9 @@ mod tests {
             ("POST", "/api/tickets/tkt_x/requeue", "{}"),
             ("POST", "/api/tickets/tkt_x/discard", "{}"),
             ("PUT", "/api/settings/attention", r#"{}"#),
+            ("PUT", "/api/settings/initiative", r#"{}"#),
+            ("GET", "/api/bots/b1/initiative?session=botmsg_b1", ""),
+            ("POST", "/api/bots/b1/initiative/init_x/dismiss", ""),
             ("GET", "/api/admission/decisions", ""),
             ("GET", "/api/sessions", ""),
             ("GET", "/api/browser/logins", ""),

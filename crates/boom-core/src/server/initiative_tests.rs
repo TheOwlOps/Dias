@@ -1,0 +1,376 @@
+//! Tests for Initiative-lite: config parsing, day-part windows,
+//! signal projection from durable records, the planner's gates
+//! (pending wins, day-part rate limit, dismiss memory), decisions,
+//! and the file store's round-trip.
+
+use super::*;
+use crate::harness::subagent::JobStatus;
+use crate::tools::cron::{AcceptMode, CronOutcome};
+
+// A fixed "now": 2026-11-12 10:00 UTC. Day-part assertions use
+// relative properties (same instant = same key; +7h crosses at
+// least one 6-hour boundary) so they hold in any local timezone.
+const NOW: i64 = 1_763_596_800;
+
+fn sub_job(
+    id: &str,
+    status: JobStatus,
+    parent_session: Option<&str>,
+    finished_at: i64,
+    result: Option<&str>,
+    error: Option<&str>,
+) -> SubagentJob {
+    SubagentJob {
+        id: id.to_string(),
+        status,
+        task_digest: format!("task {id}"),
+        parent_session: parent_session.map(str::to_string),
+        parent_bot_id: Some("bot_a".to_string()),
+        ticket_id: None,
+        started_at: finished_at - 60,
+        updated_at: finished_at,
+        finished_at: Some(finished_at),
+        result: result.map(str::to_string),
+        error: error.map(str::to_string),
+    }
+}
+
+fn cron_job(
+    id: &str,
+    last_status: CronOutcomeStatus,
+    last_error: Option<&str>,
+    last_run_at: i64,
+    consecutive_failures: u32,
+    disabled_reason: Option<&str>,
+) -> CronJob {
+    CronJob {
+        id: id.to_string(),
+        bot_id: "bot_a".to_string(),
+        name: Some(format!("Routine {id}")),
+        prompt: "do the thing".to_string(),
+        schedule: None,
+        trigger: None,
+        accept_mode: AcceptMode::Auto,
+        enabled: disabled_reason.is_none(),
+        paused: false,
+        created_at: last_run_at - 86_400,
+        last_run_at: Some(last_run_at),
+        next_run_at: 0,
+        deliver_to: None,
+        consecutive_failures,
+        disabled_reason: disabled_reason.map(str::to_string),
+        history: vec![CronOutcome {
+            at: last_run_at,
+            status: last_status,
+            duration_ms: 10,
+            reply_excerpt: None,
+            error: last_error.map(str::to_string),
+            delivery: None,
+            trigger_source: None,
+            ticket_id: None,
+        }],
+    }
+}
+
+fn signal(dedupe_key: &str, at: i64) -> Signal {
+    Signal {
+        kind: SuggestionKind::JobFailed,
+        dedupe_key: dedupe_key.to_string(),
+        title: format!("title {dedupe_key}"),
+        detail: "detail".to_string(),
+        prompt: "prompt".to_string(),
+        at,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+#[test]
+fn config_defaults_to_off_and_parses() {
+    let (cfg, bad) = config_from_raw(None);
+    assert!(!cfg.enabled, "global default must be OFF (opt-in)");
+    assert!(!bad);
+    let (cfg, bad) = config_from_raw(Some(r#"{"enabled":true}"#));
+    assert!(cfg.enabled);
+    assert!(!bad);
+    let (cfg, bad) = config_from_raw(Some("not json"));
+    assert!(!cfg.enabled, "unusable stored value falls back to default OFF");
+    assert!(bad, "unusable value is reported, not swallowed");
+}
+
+#[test]
+fn effective_enabled_prefers_bot_override() {
+    let on = InitiativeConfig { enabled: true };
+    let off = InitiativeConfig { enabled: false };
+    assert!(effective_enabled(&on, None));
+    assert!(!effective_enabled(&off, None));
+    assert!(effective_enabled(&off, Some(true)), "owner may enable one bot");
+    assert!(!effective_enabled(&on, Some(false)), "owner may silence one bot");
+}
+
+// ---------------------------------------------------------------------------
+// Day-parts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn day_part_key_is_stable_within_a_window_and_rolls() {
+    assert_eq!(day_part_key(NOW), day_part_key(NOW + 60));
+    assert_ne!(
+        day_part_key(NOW),
+        day_part_key(NOW + 7 * 3600),
+        "seven hours later is always a different day-part"
+    );
+    assert_ne!(day_part_key(NOW), day_part_key(NOW + 86_400 + 7 * 3600));
+}
+
+// ---------------------------------------------------------------------------
+// Signal projection — subagent jobs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn failed_job_in_this_session_signals() {
+    let jobs = vec![sub_job(
+        "j1",
+        JobStatus::Failed,
+        Some("sess_1"),
+        NOW - 100,
+        None,
+        Some(r#"{"status":"failed","summary":"disk full"}"#),
+    )];
+    let signals = signals_from_subagent_jobs(&jobs, "sess_1", NOW);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::JobFailed);
+    assert_eq!(signals[0].dedupe_key, "job_failed:j1");
+    assert!(signals[0].detail.contains("disk full"));
+    assert!(signals[0].prompt.contains("j1"));
+}
+
+#[test]
+fn job_from_another_session_does_not_signal_here() {
+    let jobs = vec![sub_job(
+        "j1",
+        JobStatus::Failed,
+        Some("sess_other"),
+        NOW - 100,
+        None,
+        Some("boom"),
+    )];
+    assert!(signals_from_subagent_jobs(&jobs, "sess_1", NOW).is_empty());
+    // A session-less job attaches to the asking conversation.
+    let jobs = vec![sub_job("j2", JobStatus::Failed, None, NOW - 100, None, Some("x"))];
+    assert_eq!(signals_from_subagent_jobs(&jobs, "sess_1", NOW).len(), 1);
+}
+
+#[test]
+fn done_completed_is_quiet_partial_and_interrupted_signal() {
+    let done = vec![sub_job(
+        "j1",
+        JobStatus::Done,
+        Some("s"),
+        NOW - 10,
+        Some(r#"{"status":"completed","summary":"all good"}"#),
+        None,
+    )];
+    assert!(signals_from_subagent_jobs(&done, "s", NOW).is_empty());
+
+    let partial = vec![sub_job(
+        "j2",
+        JobStatus::Done,
+        Some("s"),
+        NOW - 10,
+        Some(r#"{"status":"partial","summary":"half the files"}"#),
+        None,
+    )];
+    let signals = signals_from_subagent_jobs(&partial, "s", NOW);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::JobPartial);
+    assert!(signals[0].prompt.contains("PARTIALLY"));
+
+    let interrupted = vec![sub_job("j3", JobStatus::Interrupted, Some("s"), NOW - 10, None, None)];
+    let signals = signals_from_subagent_jobs(&interrupted, "s", NOW);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::JobInterrupted);
+}
+
+#[test]
+fn running_and_stale_jobs_do_not_signal() {
+    let running = vec![sub_job("j1", JobStatus::Running, Some("s"), NOW - 10, None, None)];
+    assert!(signals_from_subagent_jobs(&running, "s", NOW).is_empty());
+    let stale = vec![sub_job(
+        "j2",
+        JobStatus::Failed,
+        Some("s"),
+        NOW - SIGNAL_MAX_AGE_S - 1,
+        None,
+        Some("old"),
+    )];
+    assert!(signals_from_subagent_jobs(&stale, "s", NOW).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Signal projection — routines
+// ---------------------------------------------------------------------------
+
+#[test]
+fn failing_routine_signals_only_in_the_canonical_dm() {
+    let jobs = vec![cron_job(
+        "r1",
+        CronOutcomeStatus::Error,
+        Some("provider 503"),
+        NOW - 50,
+        2,
+        None,
+    )];
+    assert!(signals_from_cron_jobs(&jobs, "bot_a", "botchat_bot_a_x", NOW).is_empty());
+    let signals = signals_from_cron_jobs(&jobs, "bot_a", "botmsg_bot_a", NOW);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].kind, SuggestionKind::RoutineFailing);
+    assert_eq!(
+        signals[0].dedupe_key,
+        format!("routine_failing:r1:{}", NOW - 50),
+        "a NEW failure (new run time) is a new event"
+    );
+    assert!(signals[0].detail.contains("provider 503"));
+    assert!(signals[0].detail.contains('2'));
+}
+
+#[test]
+fn healthy_routine_is_quiet_and_auto_disabled_still_signals() {
+    let ok = vec![cron_job("r1", CronOutcomeStatus::Ok, None, NOW - 50, 0, None)];
+    assert!(signals_from_cron_jobs(&ok, "bot_a", "botmsg_bot_a", NOW).is_empty());
+    let disabled = vec![cron_job(
+        "r2",
+        CronOutcomeStatus::Error,
+        Some("nope"),
+        NOW - 50,
+        5,
+        Some("auto-disabled after 5 consecutive failed runs"),
+    )];
+    let signals = signals_from_cron_jobs(&disabled, "bot_a", "botmsg_bot_a", NOW);
+    assert_eq!(signals.len(), 1);
+    assert!(signals[0].detail.contains("Auto-disabled"));
+}
+
+// ---------------------------------------------------------------------------
+// Planner gates
+// ---------------------------------------------------------------------------
+
+#[test]
+fn plan_creates_from_the_newest_signal_and_marks_the_day_part() {
+    let data = InitiativeData::default();
+    let signals = vec![signal("job_failed:old", NOW - 500), signal("job_failed:new", NOW - 5)];
+    match plan(&data, "bot_a", "sess_1", &signals, NOW) {
+        Plan::Create(suggestion, mark) => {
+            assert_eq!(suggestion.dedupe_key, "job_failed:new");
+            assert_eq!(suggestion.status, SuggestionStatus::Pending);
+            assert_eq!(mark.day_part, day_part_key(NOW));
+            assert_eq!(mark.bot_id, "bot_a");
+        }
+        _ => panic!("expected Create"),
+    }
+}
+
+#[test]
+fn plan_serves_the_pending_card_and_nothing_else() {
+    let mut data = InitiativeData::default();
+    let signals = vec![signal("job_failed:j1", NOW - 5)];
+    let Plan::Create(suggestion, mark) = plan(&data, "bot_a", "sess_1", &signals, NOW) else {
+        panic!("expected Create");
+    };
+    data.suggestions.push(suggestion.clone());
+    data.surfaced.push(mark);
+    // Even in a LATER day-part, the pending card is the one
+    // suggestion until the owner decides it.
+    let later = NOW + 86_400;
+    match plan(&data, "bot_a", "sess_1", &signals, later) {
+        Plan::Existing(existing) => assert_eq!(existing.id, suggestion.id),
+        _ => panic!("expected Existing"),
+    }
+}
+
+#[test]
+fn plan_rate_limits_one_surfacing_per_day_part() {
+    let mut data = InitiativeData::default();
+    let signals = vec![signal("job_failed:j1", NOW - 5)];
+    let Plan::Create(suggestion, mark) = plan(&data, "bot_a", "sess_1", &signals, NOW) else {
+        panic!("expected Create");
+    };
+    data.suggestions.push(suggestion.clone());
+    data.surfaced.push(mark);
+    // Owner dismisses; a brand-new signal in the SAME day-part
+    // must not surface — the slot is used.
+    assert!(decide(&mut data, "bot_a", &suggestion.id, false, NOW + 10).is_some());
+    let more = vec![signal("job_failed:j2", NOW - 1)];
+    assert!(matches!(
+        plan(&data, "bot_a", "sess_1", &more, NOW + 20),
+        Plan::None
+    ));
+    // The next day-part may surface it.
+    assert!(matches!(
+        plan(&data, "bot_a", "sess_1", &more, NOW + 86_400),
+        Plan::Create(..)
+    ));
+}
+
+#[test]
+fn dismissed_source_event_never_resurfaces() {
+    let mut data = InitiativeData::default();
+    let signals = vec![signal("job_failed:j1", NOW - 5)];
+    let Plan::Create(suggestion, mark) = plan(&data, "bot_a", "sess_1", &signals, NOW) else {
+        panic!("expected Create");
+    };
+    data.suggestions.push(suggestion.clone());
+    data.surfaced.push(mark);
+    assert!(decide(&mut data, "bot_a", &suggestion.id, false, NOW + 10).is_some());
+    // Days later, same source event: still no card, ever.
+    assert!(matches!(
+        plan(&data, "bot_a", "sess_1", &signals, NOW + 3 * 86_400),
+        Plan::None
+    ));
+}
+
+#[test]
+fn decide_is_scoped_and_terminal() {
+    let mut data = InitiativeData::default();
+    let signals = vec![signal("job_failed:j1", NOW - 5)];
+    let Plan::Create(suggestion, mark) = plan(&data, "bot_a", "sess_1", &signals, NOW) else {
+        panic!("expected Create");
+    };
+    data.suggestions.push(suggestion);
+    data.surfaced.push(mark);
+    let id = data.suggestions[0].id.clone();
+    // Another bot cannot decide this card.
+    assert!(decide(&mut data, "bot_b", &id, true, NOW).is_none());
+    // Unknown id cannot be decided.
+    assert!(decide(&mut data, "bot_a", "init_nope", true, NOW).is_none());
+    // Accept records Accepted + decided_at…
+    let decided = decide(&mut data, "bot_a", &id, true, NOW + 1).expect("decide");
+    assert_eq!(decided.status, SuggestionStatus::Accepted);
+    assert_eq!(decided.decided_at, Some(NOW + 1));
+    // …and a decided card cannot be decided again.
+    assert!(decide(&mut data, "bot_a", &id, false, NOW + 2).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Store round-trip
+// ---------------------------------------------------------------------------
+
+#[test]
+fn store_round_trips_through_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = InitiativeData::default();
+    let signals = vec![signal("job_failed:j1", NOW - 5)];
+    let Plan::Create(suggestion, mark) = plan(&data, "bot_a", "sess_1", &signals, NOW) else {
+        panic!("expected Create");
+    };
+    data.suggestions.push(suggestion);
+    data.surfaced.push(mark);
+    save_data(dir.path(), &data).unwrap();
+    let loaded = load_data(dir.path());
+    assert_eq!(loaded, data);
+    // Missing file = empty store.
+    let empty_dir = tempfile::tempdir().unwrap();
+    assert_eq!(load_data(empty_dir.path()), InitiativeData::default());
+}

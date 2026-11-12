@@ -35,6 +35,9 @@ pub const USER_LOCATION_KEY: &str = "settings.user_location";
 /// defaults (enabled, 2 000-char cap). Owner-API only
 /// (`GET|PUT /api/settings/attention`); no bot tool names it.
 pub const ATTENTION_ECONOMY_KEY: &str = "settings.attention_economy";
+/// kv key of the Initiative-lite global default (JSON
+/// `server::initiative::InitiativeConfig`).
+pub const INITIATIVE_KEY: &str = "settings.initiative";
 
 /// kv key holding the AUTO-detected user location record (JSON, see
 /// [`UserLocationAuto`]): where the user's machine detected itself —

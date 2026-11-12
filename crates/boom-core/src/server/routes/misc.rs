@@ -1379,6 +1379,52 @@ pub async fn put_attention_settings(
     Ok(Json(attention_payload(&state)))
 }
 
+// ---------------------------------------------------------------------------
+// Initiative-lite settings — kv `settings.initiative`
+// ---------------------------------------------------------------------------
+
+fn initiative_payload(state: &AppState) -> Value {
+    let (config, _bad) = crate::server::initiative::config_from_raw(
+        state.storage.initiative_config_raw().as_deref(),
+    );
+    json!({
+        "ok": true,
+        "config": serde_json::to_value(&config).unwrap_or(Value::Null),
+    })
+}
+
+/// `GET /api/settings/initiative` → `{ok: true, config}` — the
+/// global default for proactive suggestions (OFF until the owner
+/// opts in; per-bot overrides live on the bot record).
+pub async fn get_initiative_settings(State(state): State<AppState>) -> Json<Value> {
+    Json(initiative_payload(&state))
+}
+
+/// `PUT /api/settings/initiative` — body `{enabled}` REPLACES the
+/// config. Responds with the GET shape.
+pub async fn put_initiative_settings(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<Json<Value>, ApiError> {
+    let config: crate::server::initiative::InitiativeConfig =
+        serde_json::from_value(Value::Object(body))
+            .map_err(|e| ApiError::bad_request(format!("invalid initiative config: {e}")))?;
+    let raw = serde_json::to_string(&config)
+        .map_err(|e| ApiError::bad_request(format!("invalid initiative config: {e}")))?;
+    state
+        .storage
+        .set_initiative_config_raw(Some(&raw))
+        .map_err(|e| {
+            let msg = match e {
+                super::super::state::StorageError::NotFound(m)
+                | super::super::state::StorageError::Invalid(m)
+                | super::super::state::StorageError::Internal(m) => m,
+            };
+            ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, msg)
+        })?;
+    Ok(Json(initiative_payload(&state)))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::server::channels::FileChannelRegistry;

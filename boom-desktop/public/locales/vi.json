@@ -1500,6 +1500,11 @@
     "ticketDiscard": "Bỏ qua",
     "ticketActionFailed": "Không cập nhật được việc đó. Danh sách đã được làm mới."
   },
+  "initiative": {
+    "cardLabel": "Bước tiếp theo gợi ý",
+    "accept": "Làm luôn",
+    "dismiss": "Bỏ qua"
+  },
   "browserView": {
     "title": "Trình duyệt của bot",
     "connectError": "Không kết nối được tới trình duyệt của bot",
@@ -1764,6 +1769,14 @@
       "statusFailed": "Thất bại",
       "statusInterrupted": "Bị gián đoạn",
       "evidenceVerified": "đã kiểm chứng"
+    },
+    "initiative": {
+      "title": "Gợi ý chủ động",
+      "note": "Khi một job chạy nền hoặc routine gặp sự cố, bot có thể gợi ý một bước tiếp theo ngay trong cuộc trò chuyện. Bot không bao giờ tự ý hành động — gợi ý chỉ chạy khi bạn chấp nhận, và mỗi buổi tối đa một gợi ý.",
+      "thisBot": "Gợi ý bước tiếp theo cho bot này",
+      "allBots": "Mặc định cho mọi bot",
+      "overrideNote": "Bot này đang dùng cài đặt riêng, khác với mặc định.",
+      "resetDefault": "Dùng mặc định"
     },
     "screenOf": "Màn hình của {name}",
     "openScreen": "Mở màn hình",

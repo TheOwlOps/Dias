@@ -1500,6 +1500,11 @@
     "ticketDiscard": "破棄",
     "ticketActionFailed": "その作業を更新できませんでした。リストを更新しました。"
   },
+  "initiative": {
+    "cardLabel": "おすすめの次のステップ",
+    "accept": "実行する",
+    "dismiss": "却下"
+  },
   "browserView": {
     "title": "ボットのブラウザ",
     "connectError": "ボットのブラウザに接続できませんでした",
@@ -1764,6 +1769,14 @@
       "statusFailed": "失敗",
       "statusInterrupted": "中断",
       "evidenceVerified": "検証済み"
+    },
+    "initiative": {
+      "title": "先回り提案",
+      "note": "バックグラウンドジョブやルーチンに問題が起きたとき、このボットはチャットで次のステップを1つ提案できます。勝手に実行することはありません。提案は承認したときだけ実行され、1日に数回までです。",
+      "thisBot": "このボットで次のステップを提案する",
+      "allBots": "すべてのボットの既定",
+      "overrideNote": "このボットは既定と異なる独自の設定を使っています。",
+      "resetDefault": "既定に戻す"
     },
     "screenOf": "{name}の画面",
     "openScreen": "画面を開く",

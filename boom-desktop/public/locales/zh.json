@@ -1500,6 +1500,11 @@
     "ticketDiscard": "丢弃",
     "ticketActionFailed": "无法更新该工作项。列表已刷新。"
   },
+  "initiative": {
+    "cardLabel": "建议的下一步",
+    "accept": "就这么办",
+    "dismiss": "忽略"
+  },
   "browserView": {
     "title": "机器人浏览器",
     "connectError": "无法连接到机器人的浏览器",
@@ -1764,6 +1769,14 @@
       "statusFailed": "失败",
       "statusInterrupted": "已中断",
       "evidenceVerified": "已验证"
+    },
+    "initiative": {
+      "title": "主动建议",
+      "note": "当后台任务或例程出现问题时，此 Bot 可以在聊天中提供一个下一步建议。它从不自行行动——只有在您接受后才会运行建议，并且每天每个时段最多出现一条。",
+      "thisBot": "为这个 Bot 提供下一步建议",
+      "allBots": "所有 Bot 的默认设置",
+      "overrideNote": "此 Bot 使用了与默认设置不同的单独设置。",
+      "resetDefault": "使用默认设置"
     },
     "screenOf": "{name} 的屏幕",
     "openScreen": "打开屏幕",

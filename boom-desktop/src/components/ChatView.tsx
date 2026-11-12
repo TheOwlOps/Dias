@@ -43,6 +43,10 @@ import {
 } from "./ApprovalCard";
 import { placeByTurnSpan, placePendings } from "../lib/approvalPlacement";
 import {
+  InitiativeSuggestionCard,
+  useInitiativeSuggestion,
+} from "./InitiativeCard";
+import {
   RoutineDraftCard,
   openRoutineDraft,
   useRoutineDrafts,
@@ -1562,6 +1566,14 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Initiative-lite: at most one proactive suggestion card for this
+  // conversation (server-gated: opt-in switches, one per day-part,
+  // dismiss memory). Accepting sends the suggestion's prompt
+  // through THIS send path — a completely normal turn.
+  const initiative = useInitiativeSuggestion(activeBotId, sessionIdForBot, (prompt) => {
+    void send(prompt);
+  });
+
   const retryLast = useCallback(() => {
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     if (lastUser) void send(lastUser.text);
@@ -2184,6 +2196,19 @@ export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, l
               />
             ))}
           </div>
+        )}
+
+        {/* Initiative-lite: the conversation's one proactive
+            suggestion card (when the server surfaces one), in-flow
+            at the transcript end like the other owner cards. */}
+        {initiative.suggestion && (
+          <InitiativeSuggestionCard
+            suggestion={initiative.suggestion}
+            busy={initiative.busy}
+            sendBusy={sending}
+            onAccept={() => void initiative.accept()}
+            onDismiss={() => void initiative.dismiss()}
+          />
         )}
 
         {/* The approvals area (payments-only policy): only the

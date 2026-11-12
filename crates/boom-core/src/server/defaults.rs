@@ -216,6 +216,8 @@ struct MemoryInner {
     user_location_auto_enabled: Option<bool>,
     /// Raw attention-economy config JSON (see `Storage::attention_config_raw`).
     attention_config_raw: Option<String>,
+    /// Raw Initiative-lite config JSON (see `Storage::initiative_config_raw`).
+    initiative_config_raw: Option<String>,
     /// Per-session auto-compact watermarks (newest message id covered
     /// by the last compaction attempt).
     compact_watermarks: HashMap<String, i64>,
@@ -345,6 +347,7 @@ impl Storage for MemoryStorage {
             model: input.model,
             sender_allowlist: Vec::new(),
             template_key: input.template_key,
+            initiative_enabled: None,
             created_at: now.clone(),
             updated_at: now,
             is_active: true,
@@ -446,6 +449,20 @@ impl Storage for MemoryStorage {
                     bot.sender_allowlist =
                         super::admission::parse_allowed_senders(value)
                             .map_err(StorageError::Invalid)?;
+                    touched = true;
+                }
+                "initiative_enabled" => {
+                    // Initiative-lite per-bot override: JSON null
+                    // clears back to "follow the global default".
+                    if value.is_null() {
+                        bot.initiative_enabled = None;
+                    } else {
+                        bot.initiative_enabled = Some(value.as_bool().ok_or_else(|| {
+                            StorageError::Invalid(
+                                "initiative_enabled must be a boolean".to_string(),
+                            )
+                        })?);
+                    }
                     touched = true;
                 }
                 // Unknown fields are silently ignored, like Python.
@@ -1058,6 +1075,22 @@ impl Storage for MemoryStorage {
             .lock()
             .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
         inner.attention_config_raw = raw.map(str::to_string);
+        Ok(())
+    }
+
+    fn initiative_config_raw(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.initiative_config_raw.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_initiative_config_raw(&self, raw: Option<&str>) -> Result<(), StorageError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| StorageError::Internal("memory storage lock poisoned".to_string()))?;
+        inner.initiative_config_raw = raw.map(str::to_string);
         Ok(())
     }
 
