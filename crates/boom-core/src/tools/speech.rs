@@ -36,9 +36,29 @@
 //! subscription token, not an API key, and their backends have no
 //! `/audio/*` surface; Anthropic/Google API-key endpoints are not
 //! OpenAI-shaped; stock Ollama serves no audio endpoints at all.
-//! For all of those the provider route (and `speech_transcribe`,
-//! which is provider-only) returns a clear error instead of
-//! faking a call or silently switching providers.
+//! For all of those the provider route returns a clear error
+//! instead of faking a call or silently switching providers.
+//!
+//! `speech_transcribe` is multi-engine, free-first like
+//! `speech_speak`:
+//!
+//! - **whisper** (primary): local whisper.cpp ([`whisper`]) —
+//!   keyless and offline, used only when a `whisper-cli` binary
+//!   and a `ggml-*.bin` model are discovered on the machine;
+//!   nothing is ever downloaded.
+//! - **provider**: the active provider's OpenAI-compatible
+//!   `POST {base_url}/audio/transcriptions` (the original route).
+//!
+//! `engine: "auto"` (the default) tries whisper, then provider,
+//! and when both tiers fail returns one error naming each tier's
+//! failure plus how to fix it. Every transcribe result carries
+//! `text`, `engine` (`"whisper"` | `"provider"`) and `language`
+//! (the detected language, else the caller's hint, else null).
+//! The `model`/`provider` fields keep their meaning per tier:
+//! on the provider tier they are the requested STT model and the
+//! provider id; on the whisper tier `model` is the ggml model
+//! FILE name (e.g. `ggml-base.bin`) and `provider` is
+//! `"whisper.cpp (local)"`.
 //!
 //! Failure handling on the provider route is status-aware:
 //! 401/403 surface as an authentication error naming the provider
@@ -61,6 +81,7 @@
 pub mod edge;
 pub mod native;
 pub mod piper;
+pub mod whisper;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -180,6 +201,31 @@ pub fn speech_availability() -> (bool, Option<String>, Option<String>) {
     match resolve_audio_provider() {
         Ok(p) => (true, Some(p.id), None),
         Err(e) => (false, None, Some(e.to_string())),
+    }
+}
+
+/// Availability snapshot for `speech_transcribe` specifically
+/// (the `stt` field of `GET /api/speech/status`): whether
+/// transcription can run right now, on which engine (`"whisper"`
+/// when a local whisper.cpp install is discovered, else
+/// `"provider"` when the provider route resolves), and — when it
+/// cannot — one combined honest reason naming both tiers.
+/// `speech_availability` above is unchanged: it still describes
+/// the provider route the speak path gates on.
+pub fn transcribe_availability() -> (bool, Option<String>, Option<String>) {
+    if whisper::discover().is_some() {
+        return (true, Some("whisper".to_string()), None);
+    }
+    match resolve_audio_provider() {
+        Ok(_) => (true, Some("provider".to_string()), None),
+        Err(e) => (
+            false,
+            None,
+            Some(format!(
+                "no speech-to-text engine is available — {}; provider: {e}",
+                whisper::missing_message()
+            )),
+        ),
     }
 }
 
@@ -978,6 +1024,7 @@ fn build_transcription_body(
     boundary: &str,
     model: &str,
     language: Option<&str>,
+    response_format: &str,
     file_name: &str,
     content_type: &str,
     file_bytes: &[u8],
@@ -995,7 +1042,7 @@ fn build_transcription_body(
     if let Some(lang) = language {
         text_field(&mut body, "language", lang);
     }
-    text_field(&mut body, "response_format", "json");
+    text_field(&mut body, "response_format", response_format);
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     body.extend_from_slice(
         format!(
@@ -1009,6 +1056,128 @@ fn build_transcription_body(
     body
 }
 
+/// Local whisper.cpp tier — see [`whisper`]. `model` in the
+/// result is the ggml model file name and `provider` is
+/// `"whisper.cpp (local)"` (see the module docs).
+async fn transcribe_via_whisper(
+    install: &whisper::WhisperInstall,
+    file_path: &std::path::Path,
+    language: Option<&str>,
+) -> Result<Value, ToolError> {
+    let outcome = whisper::transcribe(install, file_path, language).await?;
+    Ok(serde_json::json!({
+        "text": outcome.text,
+        "engine": "whisper",
+        "language": outcome.language,
+        "model": install.model_name(),
+        "provider": "whisper.cpp (local)",
+    }))
+}
+
+/// The original provider route: POST the active API-key
+/// provider's `/audio/transcriptions`. Asks for `verbose_json`
+/// first so the detected `language` comes back; a provider that
+/// rejects it with HTTP 400 gets exactly one retry with plain
+/// `json`.
+async fn transcribe_via_provider(
+    file_path: &std::path::Path,
+    content_type: &str,
+    model: &str,
+    language: Option<&str>,
+) -> Result<Value, ToolError> {
+    let bytes = std::fs::read(file_path).map_err(|e| {
+        ToolError::Other(format!(
+            "read audio file '{}': {e}",
+            file_path.display()
+        ))
+    })?;
+    if bytes.len() > MAX_AUDIO_BYTES {
+        return Err(ToolError::InvalidArgs(format!(
+            "audio file is {} bytes; the transcription endpoint accepts at most {MAX_AUDIO_BYTES}",
+            bytes.len()
+        )));
+    }
+    let provider = resolve_audio_provider()?;
+    let file_name = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("audio.mp3")
+        .replace('"', "_");
+    let client = http_client()?;
+    let url = format!("{}/audio/transcriptions", provider.base_url);
+    for (attempt, response_format) in ["verbose_json", "json"].iter().enumerate() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let boundary = format!("boom-speech-{ts:x}-{attempt}");
+        let body = build_transcription_body(
+            &boundary,
+            model,
+            language,
+            response_format,
+            &file_name,
+            content_type,
+            &bytes,
+        );
+        let res = client
+            .post(&url)
+            .bearer_auth(&provider.api_key)
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| map_send_error(e, "transcription request"))?;
+        if !res.status().is_success() {
+            let status = res.status();
+            // One retry with plain json when verbose_json is
+            // rejected as a bad request.
+            if status.as_u16() == 400 && *response_format == "verbose_json" {
+                continue;
+            }
+            let retry_after = header_str(&res, "retry-after");
+            let text = res.text().await.unwrap_or_default();
+            return Err(map_status_error(
+                "transcription",
+                &provider.id,
+                status,
+                retry_after.as_deref(),
+                &text,
+            ));
+        }
+        let payload: Value = res
+            .json()
+            .await
+            .map_err(|e| ToolError::Other(format!("transcription response parse: {e}")))?;
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ToolError::Other(
+                    "the transcription response had no 'text' field".to_string(),
+                )
+            })?;
+        let detected = payload
+            .get("language")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| language.map(|l| l.to_string()));
+        return Ok(serde_json::json!({
+            "text": text,
+            "engine": "provider",
+            "language": detected,
+            "model": model,
+            "provider": provider.id,
+        }));
+    }
+    unreachable!("the transcription attempt loop always returns")
+}
+
 pub struct SpeechTranscribe;
 
 #[async_trait]
@@ -1017,22 +1186,37 @@ impl Tool for SpeechTranscribe {
         "speech_transcribe"
     }
     fn description(&self) -> &str {
-        "Transcribe a local audio file (mp3/wav/m4a/webm/ogg, max 25 MB) to text \
-         via the active provider's OpenAI-compatible /audio/transcriptions \
-         endpoint; returns the transcript text. Only works when the active \
-         provider is an API-key OpenAI-compatible one (openai/xai/deepseek/custom); \
-         OAuth providers (Codex, Claude, Gemini, Antigravity) have no audio \
-         endpoints and this tool will say so."
+        "Transcribe a local audio file (mp3/wav/m4a/webm/ogg, max 25 MB) to text; \
+         returns {text, engine, language, model, provider} where 'language' is the \
+         detected language (or your hint, or null). Choose with 'engine' (default \
+         'auto'): 'whisper' = local whisper.cpp — free, offline, NO API key — used \
+         when a whisper-cli binary and a ggml model are discovered on the machine \
+         (Boom never downloads either); 'provider' = the active provider's \
+         OpenAI-compatible /audio/transcriptions endpoint (API-key providers only: \
+         openai/xai/deepseek/custom — OAuth providers like Codex, Claude, Gemini, \
+         Antigravity have no audio endpoints and this route says so). 'auto' tries \
+         whisper, then provider, and reports every tier's failure when none can \
+         transcribe. Without a 'language' hint the language is auto-detected; \
+         Vietnamese works as a first-class language on both tiers."
     }
     fn schema(&self) -> Value {
         schema_of(
             &[
                 ("path", "string", "Local audio file (mp3/wav/m4a/webm/ogg)"),
-                ("model", "string", "Transcription model (default whisper-1)"),
+                (
+                    "engine",
+                    "string",
+                    "auto (default) | whisper | provider",
+                ),
+                (
+                    "model",
+                    "string",
+                    "Transcription model for the provider engine (default whisper-1); the whisper engine uses its discovered ggml model file instead",
+                ),
                 (
                     "language",
                     "string",
-                    "Optional ISO-639-1 language hint (e.g. 'vi', 'en')",
+                    "Optional ISO-639-1 language hint (e.g. 'vi', 'en'); omit to auto-detect",
                 ),
             ],
             &["path"],
@@ -1040,6 +1224,12 @@ impl Tool for SpeechTranscribe {
     }
     async fn execute(&self, args: Value) -> Result<Value, ToolError> {
         let path = req_str(&args, "path")?;
+        let engine = opt_str(&args, "engine", "auto").to_ascii_lowercase();
+        if !matches!(engine.as_str(), "auto" | "whisper" | "provider") {
+            return Err(ToolError::InvalidArgs(format!(
+                "unknown engine '{engine}'; use auto, whisper or provider"
+            )));
+        }
         let model = opt_str(&args, "model", DEFAULT_STT_MODEL).to_string();
         let language = args
             .get("language")
@@ -1072,77 +1262,50 @@ impl Tool for SpeechTranscribe {
                 "audio file is {size} bytes; the transcription endpoint accepts at most {MAX_AUDIO_BYTES}"
             )));
         }
-        let bytes = std::fs::read(&file_path)
-            .map_err(|e| ToolError::Other(format!("read audio file '{path}': {e}")))?;
-        if bytes.len() > MAX_AUDIO_BYTES {
-            return Err(ToolError::InvalidArgs(format!(
-                "audio file is {} bytes; the transcription endpoint accepts at most {MAX_AUDIO_BYTES}",
-                bytes.len()
-            )));
-        }
-        let provider = resolve_audio_provider()?;
 
-        let file_name = file_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("audio.mp3")
-            .replace('"', "_");
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let boundary = format!("boom-speech-{ts:x}");
-        let body = build_transcription_body(
-            &boundary,
-            &model,
-            language,
-            &file_name,
-            content_type,
-            &bytes,
-        );
-
-        let client = http_client()?;
-        let url = format!("{}/audio/transcriptions", provider.base_url);
-        let res = client
-            .post(&url)
-            .bearer_auth(&provider.api_key)
-            .header(
-                "Content-Type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| map_send_error(e, "transcription request"))?;
-        if !res.status().is_success() {
-            let status = res.status();
-            let retry_after = header_str(&res, "retry-after");
-            let text = res.text().await.unwrap_or_default();
-            return Err(map_status_error(
-                "transcription",
-                &provider.id,
-                status,
-                retry_after.as_deref(),
-                &text,
-            ));
+        match engine.as_str() {
+            "provider" => {
+                transcribe_via_provider(&file_path, content_type, &model, language).await
+            }
+            "whisper" => {
+                let install = whisper::discover().ok_or_else(|| {
+                    ToolError::Other(format!(
+                        "speech_transcribe engine 'whisper' cannot run: {}",
+                        whisper::missing_message()
+                    ))
+                })?;
+                transcribe_via_whisper(&install, &file_path, language).await
+            }
+            _ => {
+                // auto: whisper (when discovered) → provider, with
+                // one combined honest error when both tiers fail.
+                let mut failures: Vec<String> = Vec::new();
+                if let Some(install) = whisper::discover() {
+                    match transcribe_via_whisper(&install, &file_path, language).await {
+                        Ok(v) => return Ok(v),
+                        Err(e) => failures.push(format!("whisper: {e}")),
+                    }
+                } else {
+                    failures.push(format!("whisper: {}", whisper::missing_message()));
+                }
+                match transcribe_via_provider(&file_path, content_type, &model, language)
+                    .await
+                {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        failures.push(format!("provider: {e}"));
+                        Err(ToolError::Other(format!(
+                            "speech_transcribe could not transcribe with any engine — {}. \
+                             To fix one tier: install whisper.cpp (whisper-cli) and place a \
+                             ggml-*.bin model in $BOOM_HOME/models/, or save an \
+                             OpenAI-compatible provider with an API key in \
+                             Settings → Providers (providers.json)",
+                            failures.join("; ")
+                        )))
+                    }
+                }
+            }
         }
-        let payload: Value = res
-            .json()
-            .await
-            .map_err(|e| ToolError::Other(format!("transcription response parse: {e}")))?;
-        let text = payload
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ToolError::Other(
-                    "the transcription response had no 'text' field".to_string(),
-                )
-            })?;
-        Ok(serde_json::json!({
-            "text": text,
-            "model": model,
-            "provider": provider.id,
-        }))
     }
 }
 

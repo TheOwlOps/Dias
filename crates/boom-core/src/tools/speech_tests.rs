@@ -827,3 +827,337 @@ async fn speech_voices_reports_every_engine_honestly() {
         v["locale"].as_str().unwrap().starts_with("vi")
     }));
 }
+
+// ---------------------------------------------------------------------------
+// whisper.cpp STT tier: discovery with a FAKE whisper-cli shell
+// script (no real whisper.cpp or model anywhere near these tests),
+// the auto engine chain, ffmpeg conversion, and the provider
+// verbose_json upgrade.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_path_buf()
+}
+
+/// Fake `whisper-cli` that answers with a canned `-oj` JSON file:
+/// language = the `-l` value (`vi` when `auto`), two segments.
+#[cfg(unix)]
+const FAKE_WHISPER_OK: &str = r#"#!/bin/sh
+prefix=""
+lang="auto"
+infile=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -of) prefix="$2"; shift 2 ;;
+    -l) lang="$2"; shift 2 ;;
+    -f) infile="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$FAKE_WHISPER_SEEN" ]; then echo "$infile" >> "$FAKE_WHISPER_SEEN"; fi
+detected="$lang"
+if [ "$detected" = "auto" ]; then detected="vi"; fi
+printf '{"result":{"language":"%s"},"transcription":[{"text":" Xin chào,"},{"text":" đây là whisper giả"}]}' "$detected" > "${prefix}.json"
+exit 0
+"#;
+
+#[cfg(unix)]
+const FAKE_WHISPER_FAIL: &str = r#"#!/bin/sh
+echo "fake whisper exploded" >&2
+exit 3
+"#;
+
+/// Fake `ffmpeg` that "converts" by copying the `-i` input to the
+/// last argument (the output path).
+#[cfg(unix)]
+const FAKE_FFMPEG: &str = r#"#!/bin/sh
+in=""
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-i" ]; then in="$a"; fi
+  prev="$a"
+  out="$a"
+done
+cp "$in" "$out"
+exit 0
+"#;
+
+#[cfg(unix)]
+fn place_whisper_model(home: &TestHome, name: &str) -> PathBuf {
+    let model = home.path.join("models").join(name);
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    std::fs::write(&model, b"FAKE-GGML-MODEL").unwrap();
+    model
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn whisper_discovery_via_env_override_and_boom_home_models() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let script = write_executable(&home.path.join("fakebin").join("whisper-cli"), FAKE_WHISPER_OK);
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", &script.to_string_lossy());
+
+    // Binary but no model yet → no install.
+    assert!(whisper::discover_in(&home.path).is_none());
+    // Models land in $BOOM_HOME/models/ → tier order picks medium
+    // over tiny.
+    place_whisper_model(&home, "ggml-tiny.bin");
+    place_whisper_model(&home, "ggml-medium.bin");
+    let install = whisper::discover_in(&home.path).expect("binary + model = install");
+    assert_eq!(install.binary, script);
+    assert_eq!(install.model_name(), "ggml-medium.bin");
+    // An explicit model override wins over the directory search.
+    let alt = home.path.join("elsewhere").join("ggml-small.bin");
+    std::fs::create_dir_all(alt.parent().unwrap()).unwrap();
+    std::fs::write(&alt, b"FAKE-GGML").unwrap();
+    let _model = EnvVar::set("BOOM_WHISPER_MODEL", &alt.to_string_lossy());
+    let install = whisper::discover_in(&home.path).expect("override still discovers");
+    assert_eq!(install.model, alt);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_transcribe_prefers_whisper_when_discovered() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let script = write_executable(&home.path.join("fakebin").join("whisper-cli"), FAKE_WHISPER_OK);
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", &script.to_string_lossy());
+    place_whisper_model(&home, "ggml-tiny.bin");
+    // No providers.json at all: the whisper tier alone must carry
+    // the transcription.
+    let audio = home.path.join("voice.wav");
+    std::fs::write(&audio, b"FAKE-WAV-BYTES").unwrap();
+
+    let out = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect("auto should transcribe via whisper");
+    assert_eq!(out["engine"], "whisper");
+    assert_eq!(out["text"], "Xin chào, đây là whisper giả");
+    assert_eq!(out["language"], "vi");
+    assert_eq!(out["model"], "ggml-tiny.bin");
+    assert_eq!(out["provider"], "whisper.cpp (local)");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn whisper_failure_falls_back_to_provider_in_auto() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let script = write_executable(&home.path.join("fakebin").join("whisper-cli"), FAKE_WHISPER_FAIL);
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", &script.to_string_lossy());
+    place_whisper_model(&home, "ggml-tiny.bin");
+    let mock = start_mock_audio().await;
+    home.write_providers(&providers_doc("custom", "test-key", &mock.base_url));
+    // A .wav input keeps the whisper tier away from ffmpeg entirely:
+    // the fake whisper-cli itself is the tier failure under test.
+    let audio = home.path.join("voice.wav");
+    std::fs::write(&audio, b"FAKE-WAV").unwrap();
+
+    let out = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect("auto should fall back to the provider tier");
+    assert_eq!(out["engine"], "provider");
+    assert_eq!(out["text"], FAKE_TRANSCRIPT);
+    assert_eq!(out["model"], "whisper-1");
+    assert!(out["language"].is_null(), "no detected language, no hint: {out}");
+    let reqs = recorded(&mock);
+    assert_eq!(reqs.len(), 1, "one provider attempt (verbose_json succeeds)");
+    assert!(reqs[0].contains("verbose_json"), "asks for verbose_json first");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_transcribe_combines_errors_when_both_tiers_fail() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let script = write_executable(&home.path.join("fakebin").join("whisper-cli"), FAKE_WHISPER_FAIL);
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", &script.to_string_lossy());
+    place_whisper_model(&home, "ggml-tiny.bin");
+    // No providers.json: the provider tier fails too.
+    let audio = home.path.join("voice.wav");
+    std::fs::write(&audio, b"FAKE-WAV").unwrap();
+
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy() }))
+        .await
+        .expect_err("both tiers failing must error");
+    let msg = err.to_string();
+    assert!(msg.contains("whisper"), "names the whisper tier: {msg}");
+    assert!(msg.contains("fake whisper exploded"), "keeps the whisper failure: {msg}");
+    assert!(msg.contains("provider"), "names the provider tier: {msg}");
+    assert!(msg.contains("providers.json"), "keeps the provider failure: {msg}");
+    assert!(msg.contains("ggml"), "says how to fix the whisper tier: {msg}");
+}
+
+#[tokio::test]
+async fn whisper_engine_without_discovery_names_what_is_missing() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    // Authoritative-but-wrong overrides make discovery fail
+    // deterministically on any machine.
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", "/nonexistent/whisper-cli");
+    let _model = EnvVar::set("BOOM_WHISPER_MODEL", "/nonexistent/ggml-tiny.bin");
+    let audio = home.path.join("voice.wav");
+    std::fs::write(&audio, b"FAKE-WAV").unwrap();
+
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy(), "engine": "whisper" }))
+        .await
+        .expect_err("undiscovered whisper must error");
+    let msg = err.to_string();
+    assert!(msg.contains("whisper-cli"), "names the missing binary: {msg}");
+    assert!(msg.contains("ggml"), "names the missing model: {msg}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn webm_input_is_converted_with_ffmpeg_for_whisper() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let script = write_executable(&home.path.join("fakebin").join("whisper-cli"), FAKE_WHISPER_OK);
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", &script.to_string_lossy());
+    place_whisper_model(&home, "ggml-tiny.bin");
+    let ffmpeg = write_executable(&home.path.join("fakebin").join("ffmpeg"), FAKE_FFMPEG);
+    let _ff = EnvVar::set("BOOM_FFMPEG_BIN", &ffmpeg.to_string_lossy());
+    let seen = home.path.join("seen-input.txt");
+    let _seen = EnvVar::set("FAKE_WHISPER_SEEN", &seen.to_string_lossy());
+    let audio = home.path.join("memo.webm");
+    std::fs::write(&audio, b"FAKE-WEBM-BYTES").unwrap();
+
+    let out = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy(), "engine": "whisper" }))
+        .await
+        .expect("webm should convert then transcribe");
+    assert_eq!(out["engine"], "whisper");
+    let seen_text = std::fs::read_to_string(&seen).unwrap();
+    let seen_path = seen_text.trim();
+    assert!(
+        seen_path.ends_with(".wav"),
+        "whisper must receive the converted WAV, got: {seen_path}"
+    );
+}
+
+#[tokio::test]
+async fn provider_transcribe_verbose_json_returns_detected_language() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let mock = start_mock_audio_with(|raw| {
+        if raw.contains("/audio/transcriptions") {
+            Scripted::new(
+                200,
+                "application/json",
+                serde_json::to_vec(&json!({ "text": FAKE_TRANSCRIPT, "language": "vi" }))
+                    .unwrap(),
+            )
+        } else {
+            happy_responder(raw)
+        }
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", "test-key", &mock.base_url));
+    let audio = home.path.join("voice.mp3");
+    std::fs::write(&audio, b"FAKE-AUDIO").unwrap();
+
+    let out = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy(), "engine": "provider" }))
+        .await
+        .expect("provider transcribe should succeed");
+    assert_eq!(out["engine"], "provider");
+    assert_eq!(out["language"], "vi");
+    let reqs = recorded(&mock);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].contains("verbose_json"), "verbose_json was requested");
+}
+
+#[tokio::test]
+async fn provider_transcribe_retries_plain_json_after_verbose_400() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let mock = start_mock_audio_with(|raw| {
+        if raw.contains("/audio/transcriptions") && raw.contains("verbose_json") {
+            Scripted::new(
+                400,
+                "application/json",
+                openai_error_body("response_format verbose_json is not supported"),
+            )
+        } else {
+            happy_responder(raw)
+        }
+    })
+    .await;
+    home.write_providers(&providers_doc("custom", "test-key", &mock.base_url));
+    let audio = home.path.join("voice.mp3");
+    std::fs::write(&audio, b"FAKE-AUDIO").unwrap();
+
+    let out = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy(), "engine": "provider" }))
+        .await
+        .expect("the plain-json retry should succeed");
+    assert_eq!(out["text"], FAKE_TRANSCRIPT);
+    assert_eq!(out["engine"], "provider");
+    let reqs = recorded(&mock);
+    assert_eq!(reqs.len(), 2, "verbose attempt + one plain retry");
+    assert!(reqs[0].contains("verbose_json"));
+    assert!(!reqs[1].contains("verbose_json"), "retry drops verbose_json");
+    assert!(reqs[1].contains("response_format"), "retry still names a format");
+}
+
+#[tokio::test]
+async fn transcribe_unknown_engine_is_invalid_args() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+    let audio = home.path.join("voice.mp3");
+    std::fs::write(&audio, b"FAKE-AUDIO").unwrap();
+    let err = SpeechTranscribe
+        .execute(json!({ "path": audio.to_string_lossy(), "engine": "bogus" }))
+        .await
+        .expect_err("a bogus engine must error");
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "{err}");
+    assert!(err.to_string().contains("unknown engine"), "{err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn transcribe_availability_prefers_whisper_then_provider() {
+    let _t = TestRoot::new();
+    let home = TestHome::new();
+
+    // Neither tier: unavailable with the combined reason.
+    let _bin = EnvVar::set("BOOM_WHISPER_BIN", "/nonexistent/whisper-cli");
+    let _model = EnvVar::set("BOOM_WHISPER_MODEL", "/nonexistent/ggml-tiny.bin");
+    let (available, engine, reason) = transcribe_availability();
+    assert!(!available);
+    assert!(engine.is_none());
+    let reason = reason.expect("a reason is given");
+    assert!(reason.contains("providers.json"), "reason: {reason}");
+    assert!(reason.contains("whisper-cli"), "reason: {reason}");
+
+    // Provider only: engine = provider.
+    home.write_providers(&providers_doc("custom", "k", "http://127.0.0.1:1/v1"));
+    let (available, engine, reason) = transcribe_availability();
+    assert!(available);
+    assert_eq!(engine.as_deref(), Some("provider"));
+    assert!(reason.is_none());
+    drop(_bin);
+    drop(_model);
+
+    // Whisper discovered: it wins over the provider.
+    let script = write_executable(&home.path.join("fakebin").join("whisper-cli"), FAKE_WHISPER_OK);
+    let _bin2 = EnvVar::set("BOOM_WHISPER_BIN", &script.to_string_lossy());
+    place_whisper_model(&home, "ggml-tiny.bin");
+    let (available, engine, reason) = transcribe_availability();
+    assert!(available);
+    assert_eq!(engine.as_deref(), Some("whisper"));
+    assert!(reason.is_none());
+}
