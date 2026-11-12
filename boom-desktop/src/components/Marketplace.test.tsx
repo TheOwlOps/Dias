@@ -118,8 +118,15 @@ const CATALOG = {
  *  Wave 5 includes-line suite below. */
 let botTemplatesFixture: Record<string, unknown>[] = [];
 
+/** Verified-package fixture for the community detail route
+ *  (Marketplace Đường A W2 suite). */
+let botPackageFixture: Record<string, unknown> | null = null;
+
 const fetchMock = vi.fn(async (input: unknown) => {
   const url = String(input);
+  if (url.includes("/api/bot-templates/package")) {
+    return botPackageFixture ? jsonRes(botPackageFixture) : jsonRes({ error: "not found" }, 404);
+  }
   if (url.includes("/api/bot-templates")) return jsonRes({ templates: botTemplatesFixture });
   if (url.includes("/api/skills/marketplace")) {
     return jsonRes({
@@ -161,6 +168,7 @@ let root: Root;
 
 beforeEach(() => {
   botTemplatesFixture = [];
+  botPackageFixture = null;
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   container = document.createElement("div");
@@ -355,5 +363,107 @@ describe("Marketplace Bots tab — template card includes line (Wave 5 item 4)",
     expect(dialogText()).toContain("Bare Template");
     expect(dialogText()).not.toContain("templates.skills");
     expect(dialogText()).not.toContain("templates.tools");
+  });
+});
+
+describe("Marketplace Bots tab — community listings (Đường A W2)", () => {
+  const communityTemplate = {
+    key: "gh-ryanowlops/scout",
+    name: "Scout",
+    description: "Watches competitor prices daily and reports changes.",
+    system_prompt: "",
+    instructions: "",
+    avatar_variant: "",
+    avatar_color: "",
+    allowed_tools: [],
+    skill_names: [],
+    author: "Son",
+    author_handle: "ryanowlops",
+    author_url: "https://github.com/ryanowlops",
+    category: "Research",
+    featured: false,
+    install_count: 0,
+    source: "community",
+    version: "1.0.0",
+    license: "MIT",
+    price: { amount: 0, currency: "USD" },
+  };
+
+  const communityPackage = {
+    key: "gh-ryanowlops/scout",
+    name: "Scout",
+    description: "Watches competitor prices daily and reports changes.",
+    instructions: "You are Scout. Watch the prices.",
+    example: "",
+    does: "",
+    does_not: "",
+    avatar_variant: "gem",
+    avatar_color: "#3b82f6",
+    denied_tools: [],
+    skill_names: [],
+    skills: [],
+    routines: [],
+    requires: ["gmail"],
+    author: "Son",
+    author_handle: "ryanowlops",
+    author_url: "https://github.com/ryanowlops",
+    category: "Research",
+    version: "1.0.0",
+    license: "MIT",
+    price: { amount: 0, currency: "USD" },
+    source: "community",
+  };
+
+  async function mountBotsTab() {
+    await act(async () => {
+      root.render(<Marketplace onClose={() => {}} onBotAdded={() => {}} onOpenConnections={() => {}} />);
+    });
+    await flushUntil(() => dialogText().includes("Scout"));
+  }
+
+  it("card carries the community tag and no Add button (installs land in a later wave)", async () => {
+    botTemplatesFixture = [communityTemplate];
+    await mountBotsTab();
+    expect(dialogText()).toContain("marketplace.detail.sourceCommunity");
+    const addButtons = [...container.querySelectorAll("button")].filter(
+      (b) => b.textContent === "marketplace.add",
+    );
+    expect(addButtons).toHaveLength(0);
+  });
+
+  it("detail fetches the package and shows instructions, version, license, handle, requires, report", async () => {
+    botTemplatesFixture = [communityTemplate];
+    botPackageFixture = communityPackage;
+    await mountBotsTab();
+    const cardEl = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
+      el.textContent?.includes("Scout"),
+    );
+    expect(cardEl).toBeTruthy();
+    await act(async () => {
+      cardEl!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flushUntil(() => dialogText().includes("You are Scout. Watch the prices."));
+    const text = dialogText();
+    expect(text).toContain("marketplace.detail.installNote");
+    expect(text).toContain("1.0.0");
+    expect(text).toContain("MIT");
+    expect(text).toContain("@ryanowlops");
+    expect(text).toContain("gmail");
+    expect(text).toContain("marketplace.detail.report");
+    expect(text).toContain("marketplace.detail.priceFree");
+  });
+
+  it("detail shows the unavailable note when the package cannot be fetched", async () => {
+    botTemplatesFixture = [communityTemplate];
+    botPackageFixture = null; // route answers 404
+    await mountBotsTab();
+    const cardEl = [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
+      el.textContent?.includes("Scout"),
+    );
+    await act(async () => {
+      cardEl!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flushUntil(() => dialogText().includes("marketplace.detail.packageUnavailable"));
+    expect(dialogText()).toContain("marketplace.detail.packageUnavailable");
   });
 });

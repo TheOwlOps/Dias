@@ -159,6 +159,46 @@ export interface BotTemplate {
   instructions: string;
   install_count: number;
   source: string;
+  /** Community listings only (source === "community"): the
+   * declared package version, license, author GitHub handle +
+   * profile URL, and the (always zero) price. */
+  version?: string;
+  license?: string;
+  author_handle?: string;
+  author_url?: string;
+  price?: { amount: number; currency: string };
+}
+
+/**
+ * The verified package behind a community listing, from
+ * `GET /api/bot-templates/package?key=` — everything the index
+ * doesn't carry: the full instructions, the bundled skills and
+ * routines by name, the `requires` list, and the tools the bot
+ * refuses.
+ */
+export interface BotPackageDetail {
+  key: string;
+  name: string;
+  description: string;
+  instructions: string;
+  example: string;
+  does: string;
+  does_not: string;
+  avatar_variant: string;
+  avatar_color: string;
+  denied_tools: string[];
+  skill_names: string[];
+  skills: { name: string; description: string }[];
+  routines: { name: string; kind: string }[];
+  requires: string[];
+  author: string;
+  author_handle: string;
+  author_url: string;
+  category: string;
+  version: string;
+  license: string;
+  price: { amount: number; currency: string };
+  source: string;
 }
 
 /** MCP server status from `GET /api/mcp/servers` (env values never included). */

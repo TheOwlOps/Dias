@@ -1542,7 +1542,14 @@
       "addedOk": "Bot ajouté — vous le trouverez dans votre liste de bots.",
       "back": "Retour",
       "additionalDetails": "Détails supplémentaires",
-      "priceFree": "Prix : 0 USD"
+      "priceFree": "Prix : 0 USD",
+      "version": "Version",
+      "license": "Licence",
+      "sourceCommunity": "Annonce communautaire",
+      "report": "Signaler cette annonce",
+      "requires": "Nécessite",
+      "packageUnavailable": "Impossible de charger le paquet de cette annonce.",
+      "installNote": "L'installation des bots communautaires arrive avec la prochaine mise à jour."
     },
     "share": {
       "button": "Partager comme modèle",

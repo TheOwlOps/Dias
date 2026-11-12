@@ -1542,7 +1542,14 @@
       "addedOk": "Bot added — you can find it in your bot list.",
       "back": "Back",
       "additionalDetails": "Additional details",
-      "priceFree": "Price: 0 USD"
+      "priceFree": "Price: 0 USD",
+      "version": "Version",
+      "license": "License",
+      "sourceCommunity": "Community listing",
+      "report": "Report this listing",
+      "requires": "Needs",
+      "packageUnavailable": "Couldn't load this listing's package.",
+      "installNote": "Installing community bots arrives in the next update."
     },
     "share": {
       "button": "Share as Template",

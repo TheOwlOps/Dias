@@ -12,7 +12,7 @@
  * fallback instead of crashing.
  */
 import type {
-  Bot, BotDraft, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
+  Bot, BotDraft, BotPackageDetail, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
   ChatReply, ChatRequest, ChatStatus, Health,
   McpApprovalDiff, McpApprovalInfo, McpCatalog, McpCatalogEntry, McpImportPreview, McpServerConfig,
   McpServerStatus, McpServerTool, ReactionSupport, SegmentKind, Session, SupportLevel,
@@ -823,6 +823,13 @@ function parseBotTemplate(v: unknown): BotTemplate {
     instructions: typeof v.instructions === 'string' && v.instructions !== '' ? v.instructions : systemPrompt,
     install_count: typeof v.install_count === 'number' ? v.install_count : 0,
     source: typeof v.source === 'string' && v.source !== '' ? v.source : 'builtin',
+    version: typeof v.version === 'string' ? v.version : undefined,
+    license: typeof v.license === 'string' ? v.license : undefined,
+    author_handle: typeof v.author_handle === 'string' ? v.author_handle : undefined,
+    author_url: typeof v.author_url === 'string' ? v.author_url : undefined,
+    price: isRecord(v.price) && typeof v.price.amount === 'number'
+      ? { amount: v.price.amount, currency: typeof v.price.currency === 'string' ? v.price.currency : 'USD' }
+      : undefined,
   };
 }
 
@@ -1080,6 +1087,50 @@ export function publishBotTemplate(botId: string, name: string, category: string
     parsePublishBotTemplateBody,
     { bot_id: botId, name, category },
   );
+}
+
+function parseBotPackageDetail(v: unknown): BotPackageDetail {
+  if (!isRecord(v)) throw new Error('malformed response: bot package detail');
+  const named = (arr: unknown, withDescription: boolean) =>
+    Array.isArray(arr)
+      ? arr.filter(isRecord).map((r) => ({
+          name: typeof r.name === 'string' ? r.name : '',
+          ...(withDescription
+            ? { description: typeof r.description === 'string' ? r.description : '' }
+            : { kind: typeof r.kind === 'string' ? r.kind : '' }),
+        }))
+      : [];
+  return {
+    key: reqString(v.key, 'package.key'),
+    name: typeof v.name === 'string' ? v.name : '',
+    description: typeof v.description === 'string' ? v.description : '',
+    instructions: typeof v.instructions === 'string' ? v.instructions : '',
+    example: typeof v.example === 'string' ? v.example : '',
+    does: typeof v.does === 'string' ? v.does : '',
+    does_not: typeof v.does_not === 'string' ? v.does_not : '',
+    avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : 'blob',
+    avatar_color: typeof v.avatar_color === 'string' ? v.avatar_color : '#6b7280',
+    denied_tools: isStringArray(v.denied_tools) ? v.denied_tools : [],
+    skill_names: isStringArray(v.skill_names) ? v.skill_names : [],
+    skills: named(v.skills, true) as BotPackageDetail['skills'],
+    routines: named(v.routines, false) as BotPackageDetail['routines'],
+    requires: isStringArray(v.requires) ? v.requires : [],
+    author: typeof v.author === 'string' ? v.author : '',
+    author_handle: typeof v.author_handle === 'string' ? v.author_handle : '',
+    author_url: typeof v.author_url === 'string' ? v.author_url : '',
+    category: typeof v.category === 'string' ? v.category : '',
+    version: typeof v.version === 'string' ? v.version : '',
+    license: typeof v.license === 'string' ? v.license : '',
+    price: isRecord(v.price) && typeof v.price.amount === 'number'
+      ? { amount: v.price.amount, currency: typeof v.price.currency === 'string' ? v.price.currency : 'USD' }
+      : { amount: 0, currency: 'USD' },
+    source: typeof v.source === 'string' ? v.source : 'community',
+  };
+}
+
+/** The verified package behind a community listing: GET /api/bot-templates/package?key= */
+export function getBotTemplatePackage(key: string): Promise<BotPackageDetail> {
+  return getJson(`/api/bot-templates/package?key=${encodeURIComponent(key)}`, parseBotPackageDetail);
 }
 
 /** Add a bot from a marketplace template: POST /api/bot-templates/{key}/use → the created bot. */

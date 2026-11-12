@@ -1542,7 +1542,14 @@
       "addedOk": "Bot añadido: lo encontrarás en tu lista de bots.",
       "back": "Atrás",
       "additionalDetails": "Detalles adicionales",
-      "priceFree": "Precio: 0 USD"
+      "priceFree": "Precio: 0 USD",
+      "version": "Versión",
+      "license": "Licencia",
+      "sourceCommunity": "Publicación de la comunidad",
+      "report": "Denunciar esta publicación",
+      "requires": "Necesita",
+      "packageUnavailable": "No se pudo cargar el paquete de esta publicación.",
+      "installNote": "La instalación de bots de la comunidad llegará en la próxima actualización."
     },
     "share": {
       "button": "Compartir como plantilla",

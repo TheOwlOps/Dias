@@ -31,16 +31,33 @@
  *     regular bot (recipe, not a clone — the backend strips
  *     secrets/memory/bindings at publish time).
  *
- * Data: GET /api/bot-templates (built-in + user-published, merged by
- * the backend); Add = POST /api/bot-templates/{key}/use.
+ * Data: GET /api/bot-templates (built-in + community + user-published,
+ * merged by the backend); Add = POST /api/bot-templates/{key}/use.
+ * Community listings (source "community") come from the public
+ * BoomMarketplace catalog; their detail view fetches the verified
+ * package (GET /api/bot-templates/package?key=) for the instructions,
+ * the declared license/version, the author's GitHub handle, and a
+ * report link — installs for community bots land in the next wave,
+ * so the detail shows a plain note instead of an Add button (never a
+ * dead button).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Plug, Plus, Search, Store, X } from "lucide-react";
 import { useLanguage } from "../lib/language";
-import { listBotTemplates, useBotTemplate } from "../lib/api";
-import type { Bot, BotTemplate } from "../lib/types";
+import { getBotTemplatePackage, listBotTemplates, useBotTemplate } from "../lib/api";
+import type { Bot, BotPackageDetail, BotTemplate } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
 import { SkillsSection } from "./SkillsSection";
+
+/** Open a URL in the system browser (Tauri) or a new tab (web dev). */
+async function openExternal(url: string): Promise<void> {
+  try {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } catch {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
 
 type View = { kind: "home" } | { kind: "detail"; key: string };
 
@@ -150,6 +167,30 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
     view.kind === "detail"
       ? (templates ?? []).find((tpl) => tpl.key === view.key) ?? null
       : null;
+
+  // Community detail: the package (instructions, skills, requires,
+  // license…) is not in the index — fetch the verified package for
+  // the open listing. State resets whenever the detail changes.
+  const [pkgDetail, setPkgDetail] = useState<BotPackageDetail | null>(null);
+  const [pkgFailed, setPkgFailed] = useState(false);
+  const detailKey = detail?.key ?? null;
+  const detailIsCommunity = detail?.source === "community";
+  useEffect(() => {
+    setPkgDetail(null);
+    setPkgFailed(false);
+    if (!detailKey || !detailIsCommunity) return;
+    let live = true;
+    getBotTemplatePackage(detailKey)
+      .then((pkg) => {
+        if (live) setPkgDetail(pkg);
+      })
+      .catch(() => {
+        if (live) setPkgFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [detailKey, detailIsCommunity]);
 
   const add = async (tpl: BotTemplate) => {
     if (addingKey !== null || addedKeys.has(tpl.key)) return;
@@ -265,8 +306,9 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
       <span className="mt-auto flex items-center justify-between gap-2 pt-1">
         <span className="min-w-0 truncate text-xs text-[var(--muted)]">
           {tpl.category}
+          {tpl.source === "community" ? ` · ${t("marketplace.detail.sourceCommunity")}` : ""}
         </span>
-        {addButton(tpl)}
+        {tpl.source === "community" ? null : addButton(tpl)}
       </span>
     </div>
     );
@@ -437,8 +479,8 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
               <div className="flex items-start gap-4">
                 <BotAvatar
                   botId={`template-${detail.key}`}
-                  avatarVariant={detail.avatar_variant}
-                  color={detail.avatar_color}
+                  avatarVariant={pkgDetail?.avatar_variant ?? detail.avatar_variant}
+                  color={pkgDetail?.avatar_color ?? detail.avatar_color}
                   name={detail.name}
                   size={56}
                   status="idle"
@@ -450,12 +492,32 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
                     <span className="ml-2 text-sm font-normal text-[var(--muted)]">
                       {t("marketplace.by")} {detail.author}
                     </span>
+                    {detail.source === "community" && detail.author_handle && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openExternal(
+                            detail.author_url ??
+                              `https://github.com/${detail.author_handle}`,
+                          )
+                        }
+                        className="ml-1.5 text-sm font-normal text-[var(--muted)] underline decoration-dotted underline-offset-2 transition hover:text-[var(--text)]"
+                      >
+                        @{detail.author_handle}
+                      </button>
+                    )}
                   </h2>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--muted)]">
                     {detail.description}
                   </p>
                 </div>
-                {addButton(detail, true, "marketplace.detail.addBot")}
+                {detail.source === "community" ? (
+                  <p className="max-w-[220px] flex-none text-right text-[13px] leading-snug text-[var(--muted)]">
+                    {t("marketplace.detail.installNote")}
+                  </p>
+                ) : (
+                  addButton(detail, true, "marketplace.detail.addBot")
+                )}
               </div>
 
               {addedKeys.has(detail.key) && (
@@ -468,19 +530,35 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
                 {t("marketplace.detail.instructions")}
               </h3>
               <div className="mt-2 whitespace-pre-wrap rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-4 text-sm leading-relaxed text-[var(--text)]">
-                {detail.instructions}
+                {detail.source === "community"
+                  ? pkgFailed
+                    ? t("marketplace.detail.packageUnavailable")
+                    : (pkgDetail?.instructions ?? t("marketplace.loading"))
+                  : detail.instructions}
               </div>
 
               <h3 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("marketplace.detail.skills")}
               </h3>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {detail.skill_names.length === 0 ? (
+                {(detail.source === "community" && pkgDetail
+                  ? [
+                      ...pkgDetail.skill_names,
+                      ...pkgDetail.skills.map((s) => s.name),
+                    ]
+                  : detail.skill_names
+                ).length === 0 ? (
                   <span className="text-sm text-[var(--muted)]">
                     {t("marketplace.detail.noSkills")}
                   </span>
                 ) : (
-                  detail.skill_names.map((s) => (
+                  (detail.source === "community" && pkgDetail
+                    ? [
+                        ...pkgDetail.skill_names,
+                        ...pkgDetail.skills.map((s) => s.name),
+                      ]
+                    : detail.skill_names
+                  ).map((s) => (
                     <span
                       key={s}
                       className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text)]"
@@ -491,12 +569,69 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
                 )}
               </div>
 
+              {detail.source === "community" && pkgDetail && pkgDetail.requires.length > 0 && (
+                <>
+                  <h3 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
+                    {t("marketplace.detail.requires")}
+                  </h3>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {pkgDetail.requires.map((r) => (
+                      <span
+                        key={r}
+                        className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text)]"
+                      >
+                        {r}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
+
               <h3 className="mt-8 text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {t("marketplace.detail.additionalDetails")}
               </h3>
               <p className="mt-2 text-sm text-[var(--text)]">
                 {t("marketplace.detail.priceFree")}
               </p>
+              {detail.source === "community" && (
+                <dl className="mt-2 space-y-1 text-sm text-[var(--text)]">
+                  <div className="flex gap-2">
+                    <dt className="w-28 flex-none text-[var(--muted)]">
+                      {t("marketplace.detail.version")}
+                    </dt>
+                    <dd>{detail.version ?? pkgDetail?.version ?? ""}</dd>
+                  </div>
+                  <div className="flex gap-2">
+                    <dt className="w-28 flex-none text-[var(--muted)]">
+                      {t("marketplace.detail.license")}
+                    </dt>
+                    <dd>{detail.license ?? pkgDetail?.license ?? ""}</dd>
+                  </div>
+                  <div className="flex gap-2">
+                    <dt className="w-28 flex-none text-[var(--muted)]">
+                      {t("marketplace.detail.author")}
+                    </dt>
+                    <dd>{t("marketplace.detail.sourceCommunity")}</dd>
+                  </div>
+                </dl>
+              )}
+              {detail.source === "community" && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openExternal(
+                      `https://github.com/TheOwlOps/BoomMarketplace/issues/new?title=${encodeURIComponent(
+                        `Report listing: ${detail.key}`,
+                      )}&body=${encodeURIComponent(
+                        `Listing: ${detail.key}\nVersion: ${detail.version ?? ""}\n\nWhat is wrong with this listing?\n`,
+                      )}`,
+                    )
+                  }
+                  className="mt-4 text-[13px] text-[var(--muted)] underline decoration-dotted underline-offset-2 transition hover:text-[var(--text)]"
+                >
+                  {t("marketplace.detail.report")}
+                </button>
+              )}
             </article>
           )}
         </div>

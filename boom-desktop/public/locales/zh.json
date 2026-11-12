@@ -1542,7 +1542,14 @@
       "addedOk": "机器人已添加——可以在机器人列表中找到它。",
       "back": "返回",
       "additionalDetails": "其他详情",
-      "priceFree": "价格: 0 USD"
+      "priceFree": "价格: 0 USD",
+      "version": "版本",
+      "license": "许可证",
+      "sourceCommunity": "社区上架",
+      "report": "举报此上架",
+      "requires": "需要",
+      "packageUnavailable": "无法加载此上架的软件包。",
+      "installNote": "社区机器人安装功能将在下一次更新中推出。"
     },
     "share": {
       "button": "分享为模板",

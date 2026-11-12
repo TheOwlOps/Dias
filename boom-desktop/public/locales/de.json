@@ -1542,7 +1542,14 @@
       "addedOk": "Bot hinzugefügt — du findest ihn in deiner Bot-Liste.",
       "back": "Zurück",
       "additionalDetails": "Weitere Details",
-      "priceFree": "Preis: 0 USD"
+      "priceFree": "Preis: 0 USD",
+      "version": "Version",
+      "license": "Lizenz",
+      "sourceCommunity": "Community-Eintrag",
+      "report": "Diesen Eintrag melden",
+      "requires": "Benötigt",
+      "packageUnavailable": "Das Paket dieses Eintrags konnte nicht geladen werden.",
+      "installNote": "Die Installation von Community-Bots kommt mit dem nächsten Update."
     },
     "share": {
       "button": "Als Vorlage teilen",

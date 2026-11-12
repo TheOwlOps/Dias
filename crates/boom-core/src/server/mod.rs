@@ -581,6 +581,13 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bot-templates/{key}/use",
             post(bot_templates::use_bot_template),
         )
+        // Community bot catalog (Marketplace Đường A): the listing
+        // key contains a slash, so package/install endpoints take
+        // the key in the query/body, not the path.
+        .route(
+            "/api/bot-templates/package",
+            get(bot_catalog::get_bot_template_package),
+        )
         // Message feedback (like/dislike per message id)
         .route(
             "/api/messages/{message_id}/feedback",
@@ -857,6 +864,10 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // MCP catalog: last-good cache + background remote refresh —
     // same real-serve-path gating.
     init_mcp_catalog();
+    // Community bot catalog (Marketplace Đường A): background
+    // bots.json refresh — same real-serve-path gating; startup
+    // never blocks on the network.
+    routes::bot_catalog::spawn_initial_refresh(state.storage.clone());
     // Secret-egress shield (GĐ1, known-value SecretSet): build the
     // global set from the on-disk stores once at startup — same
     // real-serve-path gating. Sync + best-effort (a corrupt store is
@@ -982,6 +993,8 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // MCP catalog: last-good cache + background remote refresh —
     // same real-serve-path gating as `serve_on_port`.
     init_mcp_catalog();
+    // Community bot catalog (Marketplace Đường A) — same gating.
+    routes::bot_catalog::spawn_initial_refresh(state.storage.clone());
     // Cron scheduler for bot jobs — same real-serve-path gating as
     // `serve_on_port`.
     crate::server::cron::start_scheduler(state.clone());

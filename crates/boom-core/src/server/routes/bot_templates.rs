@@ -540,16 +540,20 @@ pub fn user_view(t: &UserBotTemplate, install_count: u64) -> Value {
     })
 }
 
-/// Merge builtins (in static order) with user templates (in stored
+/// Merge builtins (in static order), community listings (catalog
+/// order; DESIGN §8.2 — one shelf), and user templates (in stored
 /// order) into unified views, applying per-key install counts.
 pub fn merged_template_views(
     users: Vec<UserBotTemplate>,
+    community: Vec<Value>,
     counts: &std::collections::HashMap<String, u64>,
 ) -> Vec<Value> {
-    let mut views: Vec<Value> = Vec::with_capacity(BOT_TEMPLATES.len() + users.len());
+    let mut views: Vec<Value> =
+        Vec::with_capacity(BOT_TEMPLATES.len() + community.len() + users.len());
     for t in BOT_TEMPLATES {
         views.push(builtin_view(t, counts.get(t.key).copied().unwrap_or(0)));
     }
+    views.extend(community);
     for t in &users {
         views.push(user_view(
             t,
@@ -559,10 +563,16 @@ pub fn merged_template_views(
     views
 }
 
-/// `GET /api/bot-templates` → `{templates, count}`.
-pub async fn list_bot_templates() -> Json<Value> {
+/// `GET /api/bot-templates` → `{templates, count}`. Opening the
+/// Marketplace is one of the two catalog refresh triggers (§8.1);
+/// with a fresh cache the check is a no-op.
+pub async fn list_bot_templates(
+    State(state): State<crate::server::state::AppState>,
+) -> Json<Value> {
+    super::bot_catalog::ensure_fresh(Some(state.storage.clone()));
     let index = super::bot_template_store::load_index();
-    let templates = merged_template_views(index.templates, &index.install_counts);
+    let community = super::bot_catalog::community_views(&index.install_counts);
+    let templates = merged_template_views(index.templates, community, &index.install_counts);
     let count = templates.len();
     Json(json!({ "templates": templates, "count": count }))
 }
@@ -1050,7 +1060,7 @@ mod tests {
         counts.insert("coder".to_string(), 42u64);
         counts.insert("my-custom".to_string(), 5u64);
 
-        let views = merged_template_views(vec![user], &counts);
+        let views = merged_template_views(vec![user], vec![], &counts);
         assert_eq!(views.len(), 13, "12 builtins + 1 user template");
 
         // Builtins keep static order.

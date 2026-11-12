@@ -1542,7 +1542,14 @@
       "addedOk": "ボットを追加しました — ボット一覧で確認できます。",
       "back": "戻る",
       "additionalDetails": "追加の詳細",
-      "priceFree": "価格: 0 USD"
+      "priceFree": "価格: 0 USD",
+      "version": "バージョン",
+      "license": "ライセンス",
+      "sourceCommunity": "コミュニティ掲載",
+      "report": "この掲載を通報",
+      "requires": "必要なもの",
+      "packageUnavailable": "この掲載のパッケージを読み込めませんでした。",
+      "installNote": "コミュニティボットのインストールは次のアップデートで提供されます。"
     },
     "share": {
       "button": "テンプレートとして共有",

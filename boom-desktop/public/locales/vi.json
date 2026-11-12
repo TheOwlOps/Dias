@@ -1542,7 +1542,14 @@
       "addedOk": "Đã thêm bot — bạn có thể tìm thấy trong danh sách bot của mình.",
       "back": "Quay lại",
       "additionalDetails": "Chi tiết thêm",
-      "priceFree": "Giá: 0 USD"
+      "priceFree": "Giá: 0 USD",
+      "version": "Phiên bản",
+      "license": "Giấy phép",
+      "sourceCommunity": "Niêm yết cộng đồng",
+      "report": "Báo cáo niêm yết này",
+      "requires": "Cần có",
+      "packageUnavailable": "Không tải được gói của niêm yết này.",
+      "installNote": "Cài bot cộng đồng sẽ có ở bản cập nhật tiếp theo."
     },
     "share": {
       "button": "Chia sẻ làm mẫu",

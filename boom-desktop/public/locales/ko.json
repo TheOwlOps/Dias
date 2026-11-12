@@ -1542,7 +1542,14 @@
       "addedOk": "봇이 추가되었습니다 — 봇 목록에서 확인할 수 있습니다.",
       "back": "뒤로",
       "additionalDetails": "추가 세부 정보",
-      "priceFree": "가격: 0 USD"
+      "priceFree": "가격: 0 USD",
+      "version": "버전",
+      "license": "라이선스",
+      "sourceCommunity": "커뮤니티 등록",
+      "report": "이 등록 신고하기",
+      "requires": "필요 항목",
+      "packageUnavailable": "이 등록의 패키지를 불러오지 못했습니다.",
+      "installNote": "커뮤니티 봇 설치는 다음 업데이트에서 제공됩니다."
     },
     "share": {
       "button": "템플릿으로 공유",
