@@ -678,6 +678,7 @@ pub fn snapshot_template(
         author,
         category,
         created_at,
+        source_bot_id: Some(bot.id.clone()),
     }
 }
 
@@ -1055,6 +1056,7 @@ mod tests {
             author: "Son".to_string(),
             category: "Personal".to_string(),
             created_at: "2026-10-23T00:00:00Z".to_string(),
+            source_bot_id: None,
         };
         let mut counts = std::collections::HashMap::new();
         counts.insert("coder".to_string(), 42u64);
@@ -1597,6 +1599,7 @@ mod publish_use_tests {
             author: "You".to_string(),
             category: "Personal".to_string(),
             created_at: "999".to_string(),
+            source_bot_id: None,
         })
         .unwrap();
         let recipe = resolve_recipe("user-custom-999").expect("user recipe resolves");

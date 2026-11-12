@@ -12,7 +12,7 @@
  * fallback instead of crashing.
  */
 import type {
-  Bot, BotDraft, BotPackageDetail, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
+  Bot, BotDraft, BotPackageDetail, BotPackageExport, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
   ChatReply, ChatRequest, ChatStatus, Health,
   McpApprovalDiff, McpApprovalInfo, McpCatalog, McpCatalogEntry, McpImportPreview, McpServerConfig,
   McpServerStatus, McpServerTool, ReactionSupport, SegmentKind, Session, SupportLevel,
@@ -1131,6 +1131,57 @@ function parseBotPackageDetail(v: unknown): BotPackageDetail {
 /** The verified package behind a community listing: GET /api/bot-templates/package?key= */
 export function getBotTemplatePackage(key: string): Promise<BotPackageDetail> {
   return getJson(`/api/bot-templates/package?key=${encodeURIComponent(key)}`, parseBotPackageDetail);
+}
+
+function parseBotPackageExport(v: unknown): BotPackageExport {
+  if (!isRecord(v) || !isRecord(v.report)) throw new Error('malformed response: bot package export');
+  const r = v.report;
+  return {
+    package_text: reqString(v.package_text, 'export.package_text'),
+    package_path: reqString(v.package_path, 'export.package_path'),
+    bots_json_entry_text: reqString(v.bots_json_entry_text, 'export.bots_json_entry_text'),
+    sha256: reqString(v.sha256, 'export.sha256'),
+    warnings: isStringArray(v.warnings) ? v.warnings : [],
+    report: {
+      skills_included: typeof r.skills_included === 'number' ? r.skills_included : 0,
+      routines_included: typeof r.routines_included === 'number' ? r.routines_included : 0,
+      memory_facts_stripped: typeof r.memory_facts_stripped === 'number' ? r.memory_facts_stripped : 0,
+      channel_bindings_stripped: typeof r.channel_bindings_stripped === 'number' ? r.channel_bindings_stripped : 0,
+      provider_model_stripped: r.provider_model_stripped === true,
+      ssh_hosts_stripped: typeof r.ssh_hosts_stripped === 'number' ? r.ssh_hosts_stripped : 0,
+      webhook_routines_skipped: isStringArray(r.webhook_routines_skipped) ? r.webhook_routines_skipped : [],
+      routine_delivery_dropped: typeof r.routine_delivery_dropped === 'number' ? r.routine_delivery_dropped : 0,
+      source_bot_missing: r.source_bot_missing === true,
+    },
+  };
+}
+
+/**
+ * Prepare a community package for a locally published template:
+ * POST /api/bot-templates/export-package. The server assembles the
+ * package from the template + its source bot, scans it with the
+ * seller-side shield (a Block finding fails the request with the
+ * finding labels), and returns the package text, the pinned
+ * bots.json entry, and the stripped-items report.
+ */
+export function exportBotPackage(
+  key: string,
+  opts: { handle: string; authorName?: string; slug?: string; version?: string; license?: string; category?: string },
+): Promise<BotPackageExport> {
+  return sendJson(
+    'POST',
+    '/api/bot-templates/export-package',
+    parseBotPackageExport,
+    {
+      key,
+      handle: opts.handle,
+      author_name: opts.authorName,
+      slug: opts.slug,
+      version: opts.version,
+      license: opts.license,
+      category: opts.category,
+    },
+  );
 }
 
 /**

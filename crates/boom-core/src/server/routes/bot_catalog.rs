@@ -1524,6 +1524,418 @@ pub async fn use_community_bot_template(
 }
 
 // ---------------------------------------------------------------------------
+// Export / publish (§6 steps 2–5)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Clone)]
+pub struct ExportOptions {
+    pub handle: String,
+    pub author_name: Option<String>,
+    pub slug: Option<String>,
+    pub version: Option<String>,
+    pub license: Option<String>,
+    pub category: Option<String>,
+}
+
+/// What the Share dialog renders after a successful export —
+/// everything precomputed server-side (package text, the index
+/// entry with its SHA-256 pin, the stripped-items report), so the
+/// desktop copies/downloads rather than derives (§6 step 5).
+#[derive(Debug, Serialize)]
+pub struct ExportOutcome {
+    pub package: BotPackage,
+    pub package_text: String,
+    pub package_path: String,
+    pub bots_json_entry: Value,
+    pub bots_json_entry_text: String,
+    pub sha256: String,
+    /// Scan findings of Warn tier, labels only.
+    pub warnings: Vec<String>,
+    pub report: ExportReport,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportReport {
+    pub skills_included: usize,
+    pub routines_included: usize,
+    /// What was stripped, with counts — the dialog prints these
+    /// as the "what did NOT travel" checklist (§6 step 5).
+    pub memory_facts_stripped: usize,
+    pub channel_bindings_stripped: usize,
+    pub provider_model_stripped: bool,
+    pub ssh_hosts_stripped: usize,
+    /// Webhook routines cannot travel (§5.6); they are left
+    /// behind and named here.
+    pub webhook_routines_skipped: Vec<String>,
+    /// Jobs whose delivery target was dropped (§5.6: a delivery
+    /// target names the author's chats).
+    pub routine_delivery_dropped: usize,
+    /// The source bot was deleted (or never recorded): the
+    /// package carries the template alone.
+    pub source_bot_missing: bool,
+}
+
+fn slugify_for_package(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true; // suppresses a leading dash
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out.chars().take(64).collect()
+}
+
+/// Assemble + scan + pin a community package for one locally
+/// published template (§6 steps 2–5). A Block finding in the
+/// seller-side scan stops the export before anything leaves the
+/// machine. The result is not published anywhere by this call —
+/// the doors (guided/manual) are the user's hands (§3).
+pub fn export_bot_package(
+    storage: &dyn crate::server::state::Storage,
+    template_key: &str,
+    opts: &ExportOptions,
+) -> Result<ExportOutcome, String> {
+    let template = super::bot_template_store::find_user_template(template_key)
+        .ok_or_else(|| format!("local template not found: '{template_key}'"))?;
+    let handle = opts.handle.trim().to_string();
+    if !valid_handle(&handle) {
+        return Err(format!(
+            "'{handle}' is not a GitHub username shape — the listing key is gh-<handle>/<slug>"
+        ));
+    }
+    let slug = opts
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| slugify_for_package(&template.name));
+    if !valid_slug(&slug) {
+        return Err(format!(
+            "slug '{slug}' is not a valid listing slug (lowercase letters, digits, single hyphens)"
+        ));
+    }
+    let category = opts
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&template.category)
+        .to_string();
+    if !BOT_CATEGORIES.contains(&category.as_str()) {
+        return Err(format!(
+            "category '{category}' is not one of the catalog categories"
+        ));
+    }
+    let license = opts
+        .license
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MIT")
+        .to_string();
+    let author_name = opts
+        .author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let a = template.author.trim();
+            if a.is_empty() || a == "You" {
+                None
+            } else {
+                Some(a.to_string())
+            }
+        })
+        .unwrap_or_else(|| handle.clone());
+
+    let home = boom_home_dir();
+    let source_bot = template
+        .source_bot_id
+        .as_deref()
+        .and_then(|id| storage.get_bot(id));
+    let source_bot_missing = source_bot.is_none();
+
+    // Bundled skills: every custom skill of the source bot,
+    // SKILL.md text only (OPEN-5). Routines: the source bot's
+    // non-webhook jobs.
+    let mut bundled: Vec<BundledSkill> = Vec::new();
+    let mut report = ExportReport {
+        skills_included: 0,
+        routines_included: 0,
+        memory_facts_stripped: 0,
+        channel_bindings_stripped: 0,
+        provider_model_stripped: false,
+        ssh_hosts_stripped: 0,
+        webhook_routines_skipped: vec![],
+        routine_delivery_dropped: 0,
+        source_bot_missing,
+    };
+    let mut routines: Vec<PackageRoutine> = Vec::new();
+    let mut requires: Vec<String> = Vec::new();
+    if let Some(bot) = &source_bot {
+        report.memory_facts_stripped = crate::tools::memory::facts_for(&bot.id).len();
+        report.channel_bindings_stripped = bot.channel_bindings.len();
+        report.provider_model_stripped = bot.provider_id.is_some() || bot.model.is_some();
+        report.ssh_hosts_stripped = bot.ssh_host_ids.len();
+        for binding in &bot.channel_bindings {
+            let channel = binding.split(':').next().unwrap_or("").trim().to_string();
+            if !channel.is_empty() && !requires.contains(&channel) {
+                requires.push(channel);
+            }
+        }
+        for skill in crate::tools::bot_skills::list_custom_skills(&bot.id) {
+            let path = crate::tools::bot_skills::bot_skills_root(&bot.id)
+                .join(&skill.name)
+                .join("SKILL.md");
+            match std::fs::read_to_string(&path) {
+                Ok(text) => bundled.push(BundledSkill {
+                    name: skill.name.clone(),
+                    skill_md: text,
+                }),
+                Err(e) => {
+                    return Err(format!(
+                        "cannot read custom skill '{}' for export: {e}",
+                        skill.name
+                    ))
+                }
+            }
+        }
+        for job in crate::tools::cron::list_jobs_at(&home, Some(&bot.id)) {
+            let job_name = job
+                .name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "Routine".to_string());
+            match &job.trigger {
+                Some(crate::tools::cron::CronTrigger::Webhook { .. }) => {
+                    report.webhook_routines_skipped.push(job_name);
+                }
+                Some(crate::tools::cron::CronTrigger::ChannelMessage { channel, .. }) => {
+                    if job.deliver_to.is_some() {
+                        report.routine_delivery_dropped += 1;
+                    }
+                    routines.push(PackageRoutine {
+                        name: job_name,
+                        prompt: job.prompt.clone(),
+                        schedule: None,
+                        trigger: Some(PackageTrigger {
+                            trigger: "channel_message".to_string(),
+                            channel: channel.clone(),
+                        }),
+                    });
+                }
+                None => {
+                    if job.deliver_to.is_some() {
+                        report.routine_delivery_dropped += 1;
+                    }
+                    routines.push(PackageRoutine {
+                        name: job_name,
+                        prompt: job.prompt.clone(),
+                        schedule: job.schedule.clone(),
+                        trigger: None,
+                    });
+                }
+            }
+        }
+    }
+    report.skills_included = bundled.len();
+    report.routines_included = routines.len();
+    if bundled.len() > 10 || routines.len() > 10 {
+        return Err(format!(
+            "the package would carry {} skills and {} routines — the format caps both at 10",
+            bundled.len(),
+            routines.len()
+        ));
+    }
+    let bundled_names: std::collections::HashSet<&str> =
+        bundled.iter().map(|s| s.name.as_str()).collect();
+    let skill_names: Vec<String> = template
+        .skill_names
+        .iter()
+        .filter(|n| !bundled_names.contains(n.as_str()))
+        .cloned()
+        .collect();
+
+    // Version discipline (§6 step 2): an explicit version wins;
+    // otherwise a re-export of the same listing bumps the patch,
+    // and a first export starts at 1.0.0.
+    let version = match opts
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(v) => {
+            if parse_semver(v).is_none() {
+                return Err(format!("version '{v}' is not semver (want e.g. 1.0.0)"));
+            }
+            v.to_string()
+        }
+        None => {
+            let cache = load_cache();
+            match cache.exports.get(template_key) {
+                Some(rec) if rec.handle == handle && rec.slug == slug => {
+                    let (maj, min, pat) = parse_semver(&rec.version).unwrap_or((1, 0, 0));
+                    format!("{maj}.{min}.{}", pat + 1)
+                }
+                _ => "1.0.0".to_string(),
+            }
+        }
+    };
+
+    let pkg = BotPackage {
+        format: "boom.bot-package".to_string(),
+        format_version: 1,
+        key: slug.clone(),
+        version: version.clone(),
+        name: template.name.clone(),
+        description: template.description.clone(),
+        instructions: template.instructions.clone(),
+        avatar_variant: template.avatar_variant.clone(),
+        avatar_color: template.avatar_color.clone(),
+        denied_tools: template.denied_tools.clone(),
+        allowed_tools: vec![],
+        skill_names,
+        skills: bundled,
+        routines,
+        requires,
+        author: PackageAuthor {
+            handle: handle.clone(),
+            name: author_name,
+            url: Some(format!("https://github.com/{handle}")),
+        },
+        category,
+        license: license.clone(),
+        price: PackagePrice {
+            amount: 0,
+            currency: "USD".to_string(),
+        },
+        example: None,
+        does: None,
+        does_not: None,
+    };
+
+    // Local re-validation with the very parser the catalog CI and
+    // receivers run — an export that would fail there fails here.
+    let package_text = serde_json::to_string_pretty(&pkg)
+        .map_err(|e| format!("serialize package: {e}"))?;
+    parse_bot_package(&package_text)?;
+
+    // §6 step 4: the seller-side scan, before anything leaves.
+    let findings = scan_package(&pkg, &package_text);
+    let blocks: Vec<String> = findings
+        .iter()
+        .filter(|f| f.severity == crate::tools::bot_skills::FindingSeverity::Block)
+        .map(|f| f.label.clone())
+        .collect();
+    if !blocks.is_empty() {
+        return Err(format!(
+            "export blocked by the safety scan: {}",
+            blocks.join("; ")
+        ));
+    }
+    let warnings: Vec<String> = findings
+        .iter()
+        .filter(|f| f.severity == crate::tools::bot_skills::FindingSeverity::Warn)
+        .map(|f| f.label.clone())
+        .collect();
+
+    let sha256 = sha256_hex(package_text.as_bytes());
+    let key = listing_key(&handle, &slug);
+    let package_path = format!("packages/{handle}/{slug}.json");
+    let entry = json!({
+        "key": key,
+        "name": pkg.name,
+        "author": { "handle": handle, "name": pkg.author.name },
+        "description": pkg.description,
+        "category": pkg.category,
+        "version": pkg.version,
+        "license": pkg.license,
+        "price": { "amount": 0, "currency": "USD" },
+        "package": package_path,
+        "sha256": sha256,
+        "featured": false,
+    });
+    let bots_json_entry_text = serde_json::to_string_pretty(&entry)
+        .map_err(|e| format!("serialize index entry: {e}"))?;
+
+    // Remember the export so the next one bumps (§6 step 2).
+    {
+        let _guard = cache_lock();
+        let mut cache = load_cache();
+        cache.exports.insert(
+            template_key.to_string(),
+            ExportRecord {
+                slug: slug.clone(),
+                handle: handle.clone(),
+                version: version.clone(),
+            },
+        );
+        let _ = save_cache(&cache);
+    }
+
+    Ok(ExportOutcome {
+        package: pkg,
+        package_text,
+        package_path,
+        bots_json_entry: entry,
+        bots_json_entry_text,
+        sha256,
+        warnings,
+        report,
+    })
+}
+
+/// `POST /api/bot-templates/export-package` — assemble + scan +
+/// pin a community package for a locally published template
+/// (§6). Body: `{key, handle, author_name?, slug?, version?,
+/// license?, category?}` where `key` is the LOCAL template key.
+pub async fn export_bot_template_package(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<AxumJson<Value>, ApiError> {
+    let get = |k: &str| {
+        body.get(k)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let key = get("key")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::bad_request("key (local template key) is required"))?;
+    let handle = get("handle")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::bad_request("handle (your GitHub username) is required"))?;
+    let opts = ExportOptions {
+        handle,
+        author_name: get("author_name"),
+        slug: get("slug"),
+        version: get("version"),
+        license: get("license"),
+        category: get("category"),
+    };
+    let outcome = export_bot_package(state.storage.as_ref(), &key, &opts)
+        .map_err(ApiError::bad_request)?;
+    Ok(AxumJson(
+        serde_json::to_value(&outcome).map_err(|e| {
+            ApiError::new(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("serialize export: {e}"),
+            )
+        })?,
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Withdrawal sweep (§10) — filled in by W5; W2 ships the call site
 // so every refresh path is wired from the start.
 // ---------------------------------------------------------------------------
@@ -2048,6 +2460,200 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("does not resolve"), "{err}");
         assert!(storage.list_bots().is_empty());
+    }
+
+    // -- Export (W4) -------------------------------------------------
+
+    /// A source bot with everything export must strip or carry:
+    /// memory facts, a channel binding, a provider pin, one
+    /// custom skill, one scheduled routine with a delivery
+    /// target, one webhook routine — plus its published template.
+    async fn seed_export_home() -> (
+        CatalogTestHome,
+        crate::storage::server_storage::SqliteStorage,
+        crate::server::state::Bot,
+    ) {
+        let home_guard = CatalogTestHome::set("http://127.0.0.1:9").await;
+        let storage = file_storage();
+        let bot = storage
+            .create_bot(crate::server::state::NewBot {
+                name: "Price Pal".to_string(),
+                description: "Watches prices for you.".to_string(),
+                system_prompt: "You are Price Pal.".to_string(),
+                avatar_emoji: "🤖".to_string(),
+                avatar_variant: Some("gem".to_string()),
+                avatar_color: Some("#3b82f6".to_string()),
+                allowed_tools: Some(vec![]),
+                denied_tools: Some(vec!["shell_run".to_string()]),
+                channel_bindings: Some(vec!["telegram".to_string()]),
+                skill_names: vec![],
+                provider_id: Some("anthropic".to_string()),
+                model: Some("claude-test".to_string()),
+                template_key: None,
+            })
+            .unwrap();
+        let home = boom_home_dir();
+        crate::tools::memory::add_fact_at(
+            &home.join("bot_memory.json"),
+            &bot.id,
+            "User likes tea.",
+        )
+        .unwrap();
+        crate::tools::memory::add_fact_at(
+            &home.join("bot_memory.json"),
+            &bot.id,
+            "User is based in Da Nang.",
+        )
+        .unwrap();
+        // One real custom skill through the staged pipeline.
+        let bundle = crate::tools::bot_skills::SkillBundle {
+            folder_name: Some("price-watch".to_string()),
+            files: vec![crate::tools::bot_skills::BundleFile {
+                path: "SKILL.md".to_string(),
+                content: b"---\nname: price-watch\ndescription: Watches prices and notes changes.\n---\nCheck the price page and note changes.\n".to_vec(),
+            }],
+            skipped: vec![],
+        };
+        let outcome = crate::tools::bot_skills::stage_preview(
+            &bot.id,
+            vec![bundle],
+            "local",
+            &crate::security::secret_shield::shield(),
+        );
+        let preview_id = outcome.preview_id.unwrap();
+        crate::tools::bot_skills::install_staged(&bot.id, &preview_id, "price-watch").unwrap();
+        // One scheduled routine with a delivery target + one
+        // webhook routine (cannot travel).
+        crate::tools::cron::add_job_named_at(
+            &home,
+            &bot.id,
+            Some("Daily check"),
+            "Check prices now.",
+            CronSchedule::DailyAt { time: "09:00".to_string() },
+            Some("telegram:12345"),
+            1_700_000_000_000,
+        )
+        .unwrap();
+        crate::tools::cron::add_triggered_job_at(
+            &home,
+            &bot.id,
+            Some("Hook"),
+            "Hook prompt.",
+            crate::tools::cron::CronTrigger::Webhook {
+                token: "tok".to_string(),
+                secret_hash: "hash".to_string(),
+            },
+            None,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        // The locally published template pointing at the source bot.
+        super::super::bot_template_store::add_user_template(
+            super::super::bot_template_store::UserBotTemplate {
+                key: "user-price-pal-1".to_string(),
+                name: "Price Pal".to_string(),
+                description: "Watches prices for you.".to_string(),
+                instructions: "You are Price Pal.".to_string(),
+                avatar_variant: "gem".to_string(),
+                avatar_color: "#3b82f6".to_string(),
+                allowed_tools: vec![],
+                denied_tools: vec!["shell_run".to_string()],
+                skill_names: vec![],
+                author: "You".to_string(),
+                category: "Research".to_string(),
+                created_at: "1".to_string(),
+                source_bot_id: Some(bot.id.clone()),
+            },
+        )
+        .unwrap();
+        (home_guard, storage, bot)
+    }
+
+    #[tokio::test]
+    async fn export_clean_bot_produces_valid_package_and_report() {
+        let (_home, storage, _bot) = seed_export_home().await;
+        let opts = ExportOptions {
+            handle: "tester".to_string(),
+            ..Default::default()
+        };
+        let outcome = export_bot_package(&storage, "user-price-pal-1", &opts).unwrap();
+        // The package passes the very parser CI + receivers run.
+        let parsed = parse_bot_package(&outcome.package_text).unwrap();
+        assert_eq!(parsed.key, "price-pal");
+        assert_eq!(parsed.version, "1.0.0");
+        assert_eq!(parsed.skills.len(), 1);
+        assert_eq!(parsed.routines.len(), 1);
+        assert_eq!(parsed.requires, vec!["telegram".to_string()]);
+        // The pin agrees with the bytes.
+        assert_eq!(outcome.sha256, sha256_hex(outcome.package_text.as_bytes()));
+        assert_eq!(outcome.bots_json_entry["sha256"], outcome.sha256);
+        assert_eq!(outcome.bots_json_entry["key"], "gh-tester/price-pal");
+        assert_eq!(outcome.package_path, "packages/tester/price-pal.json");
+        // Nothing that cannot travel is in the bytes.
+        for forbidden in [
+            "channel_bindings",
+            "provider_id",
+            "telegram:12345",
+            "User likes tea",
+            "claude-test",
+            "secret_hash",
+        ] {
+            assert!(
+                !outcome.package_text.contains(forbidden),
+                "package must not contain '{forbidden}'"
+            );
+        }
+        // The stripped-items report is honest.
+        assert_eq!(outcome.report.skills_included, 1);
+        assert_eq!(outcome.report.routines_included, 1);
+        assert_eq!(outcome.report.memory_facts_stripped, 2);
+        assert_eq!(outcome.report.channel_bindings_stripped, 1);
+        assert!(outcome.report.provider_model_stripped);
+        assert_eq!(outcome.report.webhook_routines_skipped, vec!["Hook".to_string()]);
+        assert_eq!(outcome.report.routine_delivery_dropped, 1);
+        assert!(!outcome.report.source_bot_missing);
+        // A re-export bumps the patch.
+        let again = export_bot_package(&storage, "user-price-pal-1", &opts).unwrap();
+        assert_eq!(again.package.version, "1.0.1");
+    }
+
+    #[tokio::test]
+    async fn export_blocked_by_planted_credential() {
+        let (_home, storage, _bot) = seed_export_home().await;
+        // Poison the template's instructions with a credential.
+        super::super::bot_template_store::add_user_template(
+            super::super::bot_template_store::UserBotTemplate {
+                key: "user-poisoned-1".to_string(),
+                name: "Poisoned".to_string(),
+                description: "d".to_string(),
+                instructions: format!(
+                    "Use token ghp_{} when needed.",
+                    "B".repeat(36)
+                ),
+                avatar_variant: "gem".to_string(),
+                avatar_color: "#3b82f6".to_string(),
+                allowed_tools: vec![],
+                denied_tools: vec![],
+                skill_names: vec![],
+                author: "You".to_string(),
+                category: "Research".to_string(),
+                created_at: "1".to_string(),
+                source_bot_id: None,
+            },
+        )
+        .unwrap();
+        let opts = ExportOptions {
+            handle: "tester".to_string(),
+            ..Default::default()
+        };
+        let err = export_bot_package(&storage, "user-poisoned-1", &opts).unwrap_err();
+        assert!(err.contains("export blocked"), "{err}");
+        assert!(
+            !err.contains(&"B".repeat(36)),
+            "the block must carry labels only, never the secret value: {err}"
+        );
+        // And no export was recorded for the poisoned template.
+        assert!(!load_cache().exports.contains_key("user-poisoned-1"));
     }
 
     #[tokio::test]

@@ -56,6 +56,14 @@ pub struct UserBotTemplate {
     pub category: String,
     #[serde(default)]
     pub created_at: String,
+    /// The bot this template was snapshotted from (DESIGN §6
+    /// step 2): the community exporter reads the SOURCE bot's
+    /// custom skills and routines, which the template record
+    /// itself does not carry. `None` for templates published
+    /// before the field existed; the exporter then exports the
+    /// template alone and says so in its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_bot_id: Option<String>,
 }
 
 /// On-disk index: user templates + install counts for ALL templates
@@ -190,6 +198,7 @@ mod tests {
             author: "Tester".to_string(),
             category: "Engineering".to_string(),
             created_at: "2026-10-23T00:00:00Z".to_string(),
+            source_bot_id: None,
         }
     }
 

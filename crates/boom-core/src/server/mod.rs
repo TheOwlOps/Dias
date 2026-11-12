@@ -592,6 +592,10 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
             "/api/bot-templates/use-community",
             post(bot_catalog::use_community_bot_template),
         )
+        .route(
+            "/api/bot-templates/export-package",
+            post(bot_catalog::export_bot_template_package),
+        )
         // Message feedback (like/dislike per message id)
         .route(
             "/api/messages/{message_id}/feedback",

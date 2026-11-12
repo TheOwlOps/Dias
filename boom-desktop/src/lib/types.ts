@@ -169,6 +169,35 @@ export interface BotTemplate {
   price?: { amount: number; currency: string };
 }
 
+/** The stripped-items report of a community export (§6 step 5). */
+export interface BotPackageExportReport {
+  skills_included: number;
+  routines_included: number;
+  memory_facts_stripped: number;
+  channel_bindings_stripped: number;
+  provider_model_stripped: boolean;
+  ssh_hosts_stripped: number;
+  webhook_routines_skipped: string[];
+  routine_delivery_dropped: number;
+  source_bot_missing: boolean;
+}
+
+/**
+ * A prepared community package from
+ * `POST /api/bot-templates/export-package` — everything the two
+ * submission doors need, precomputed server-side: the package
+ * text, its repo path, and the ready-to-paste `bots.json` entry
+ * with the SHA-256 pin.
+ */
+export interface BotPackageExport {
+  package_text: string;
+  package_path: string;
+  bots_json_entry_text: string;
+  sha256: string;
+  warnings: string[];
+  report: BotPackageExportReport;
+}
+
 /**
  * The verified package behind a community listing, from
  * `GET /api/bot-templates/package?key=` — everything the index
