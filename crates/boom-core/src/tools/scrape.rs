@@ -556,6 +556,13 @@ impl Tool for WebScrape {
          PDF URLs are read natively too: the result (marked \"via\": \"pdf\") carries the \
          PDF's embedded text plus `pages`/`pdf_bytes` metadata; a scanned PDF with no text \
          layer returns an error saying so (OCR is not supported). \
+         STRUCTURED EXTRACTION: pass `json_schema` (a JSON Schema object) and the result \
+         gains a `json` field — data extracted from the page by ONE model call and \
+         VALIDATED against your schema in code before it is returned (one repair retry; \
+         still invalid = an error, never unvalidated data). The `extraction` field names \
+         the model used. This costs one model call per URL — use it when you need fields, \
+         not prose; it needs the markdown or text format present, and a configured \
+         provider (Settings → Providers). \
          Use `web_fetch` only when you need quick plain text without structure."
     }
     fn schema(&self) -> Value {
@@ -563,7 +570,8 @@ impl Tool for WebScrape {
             &[
                 ("url", "string", "Single URL to scrape"),
                 ("urls", "array", "Batch: up to 10 URLs to scrape"),
-                ("formats", "array", "Any of: markdown (default), text, links"),
+                ("formats", "array", "Any of: markdown (default), text, links, json (json requires `json_schema`)"),
+                ("json_schema", "object", "JSON Schema for structured extraction: the page is scraped, one model call extracts data, and the result's `json` field is validated against this schema in code"),
                 ("only_main_content", "boolean", "Restrict to the main content region (default true)"),
                 ("max_chars", "integer", "Max characters per format (default 30000)"),
                 ("timeout", "integer", "Timeout in seconds per URL (default 20)"),
@@ -598,6 +606,28 @@ impl Tool for WebScrape {
                     .collect()
             })
             .unwrap_or_else(|| vec!["markdown".to_string()]);
+        // Structured extraction: `json_schema` switches it on (and
+        // the `json` format is meaningless without one). The shape
+        // guard runs once here — before any fetch or model call —
+        // so a pathological schema fails as an argument error.
+        let json_schema: Option<Value> = match args.get("json_schema") {
+            None | Some(Value::Null) => None,
+            Some(s) => {
+                if !s.is_object() {
+                    return Err(ToolError::InvalidArgs(
+                        "json_schema must be a JSON Schema object".to_string(),
+                    ));
+                }
+                super::json_schema::check_schema_shape(s).map_err(ToolError::InvalidArgs)?;
+                Some(s.clone())
+            }
+        };
+        if json_schema.is_none() && formats.iter().any(|f| f == "json") {
+            return Err(ToolError::InvalidArgs(
+                "format 'json' requires a `json_schema` argument to extract against"
+                    .to_string(),
+            ));
+        }
         let only_main = opt_bool(&args, "only_main_content", true);
         let max_chars = opt_u64(&args, "max_chars", 30_000).clamp(500, 200_000) as usize;
         let timeout = opt_u64(&args, "timeout", 20).clamp(3, 60);
@@ -606,6 +636,22 @@ impl Tool for WebScrape {
         for url in &urls {
             match scrape_one(url, &formats, only_main, max_chars, timeout).await {
                 Ok(mut v) => {
+                    if let Some(schema) = &json_schema {
+                        match apply_extraction(&mut v, schema).await {
+                            Ok(()) => {}
+                            Err(e) => {
+                                // Single URL: the extraction WAS the
+                                // request — fail the call honestly.
+                                // Batch: keep the good scrape and
+                                // disclose the extraction failure on
+                                // that item instead of dropping it.
+                                if urls.len() == 1 {
+                                    return Err(e);
+                                }
+                                v["extraction_error"] = Value::String(e.to_string());
+                            }
+                        }
+                    }
                     v["url"] = Value::String(url.clone());
                     results.push(v);
                 }
@@ -777,6 +823,55 @@ async fn scrape_one(
     }
     out["truncated"] = Value::Bool(truncated);
     Ok(out)
+}
+
+/// Run structured extraction over one finished scrape result and
+/// attach the validated `json` + `extraction` provenance fields.
+/// The content source is the result's own markdown (preferred) or
+/// text — extraction never re-fetches. A challenge result has no
+/// page content to extract from, and a result with neither format
+/// (e.g. links-only) cannot feed the model: both are honest
+/// errors, never a fabricated `json`.
+async fn apply_extraction(result: &mut Value, schema: &Value) -> Result<(), ToolError> {
+    if result.get("challenge").and_then(Value::as_bool) == Some(true) {
+        return Err(ToolError::Other(
+            "json extraction is not possible: the page is behind a human check \
+             (challenge), so there is no page content to extract from"
+                .to_string(),
+        ));
+    }
+    let content = result
+        .get("markdown")
+        .and_then(Value::as_str)
+        .or_else(|| result.get("text").and_then(Value::as_str))
+        .ok_or_else(|| {
+            ToolError::InvalidArgs(
+                "json extraction needs page content: include \"markdown\" or \"text\" \
+                 in `formats`"
+                    .to_string(),
+            )
+        })?;
+    if content.trim().is_empty() {
+        return Err(ToolError::Other(
+            "json extraction is not possible: the scrape returned no content".to_string(),
+        ));
+    }
+    let url = result
+        .get("final_url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let content = content.to_string();
+    let caller = super::extract::provider_caller()?;
+    let outcome = super::extract::extract_json(&url, &content, schema, &caller).await?;
+    result["json"] = outcome.data;
+    result["extraction"] = serde_json::json!({
+        "model": outcome.model,
+        "attempts": outcome.attempts,
+        "input_truncated": outcome.input_truncated,
+        "schema_validated": true,
+    });
+    Ok(())
 }
 
 /// Download cap for the PDF path: generous for real documents,
