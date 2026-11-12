@@ -882,7 +882,10 @@ impl Storage for MemoryStorage {
             status: DmStatus::Pending,
             depth,
             reply_to_msg_id: reply_to_msg_id.map(|s| s.to_string()),
-            created_at: 0,
+            // Real timestamp (was 0): the cold-DM daily caps count
+            // initiations by `created_at`, and a 0 would make every
+            // memory-backed DM invisible to them.
+            created_at: now_epoch(),
         };
         // Global DMs go under the "" key in the memory store.
         let key = group_id.unwrap_or("").to_string();

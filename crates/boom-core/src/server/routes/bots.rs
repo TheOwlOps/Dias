@@ -482,14 +482,30 @@ async fn run_bot_message_turn_inner(
         bot_id: Some(bot.id.clone()),
         images,
     };
+    // Cold-DM scope: in a 1:1 / routine turn the bot may open a
+    // cold DM to a teammate (`dm_bot`). Scheduler-fired turns carry
+    // session `cron_<job_id>` (scheduled AND event-triggered routine
+    // fires share this dispatch) and are marked Routine so their
+    // cold DMs are recorded through the admission audit.
+    let dm_origin = if session_id.starts_with("cron_") {
+        crate::groups::dm::DmOrigin::Routine
+    } else {
+        crate::groups::dm::DmOrigin::Direct
+    };
     // Cancellable turn scope (desktop Stop button): registers this
     // bot's signal for POST /api/turns/cancel. Nested inside a group
     // turn it passes through — the group owns cancellation there.
     let result = crate::harness::cancel::scope_turn(
         &crate::server::state::bot_turn_key(&bot.id),
-        with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-            state.harness.run_turn(req).await
-        }),
+        super::bot_groups::with_cold_dm_scope(
+            state,
+            &bot.id,
+            &bot.name,
+            dm_origin,
+            with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+                state.harness.run_turn(req).await
+            }),
+        ),
     )
     .await
     .map_err(|e| match e {

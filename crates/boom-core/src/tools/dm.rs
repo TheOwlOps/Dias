@@ -1,17 +1,20 @@
-//! `dm_bot` — private bot-to-bot DM inside a group.
+//! `dm_bot` — private bot-to-bot DM.
 //!
 //! When a specialist genuinely needs a teammate's expertise, it calls
 //! `dm_bot` instead of (or in addition to) a transcript handoff. The tool:
 //!
 //! 1. Reads the [`DmContext`](crate::groups::dm::DmContext) from the tokio
-//!    task-local (set by `bot_groups.rs` around every group turn). Outside
-//!    a group turn the tool refuses to run.
+//!    task-local — set by `bot_groups.rs` around every group turn, and
+//!    by the cold-DM scopes around every other bot turn (1:1 chat,
+//!    channel, routine). Outside a bot turn the tool refuses to run.
 //! 2. Delegates to the [`DmExecutor`](crate::groups::dm::DmExecutor),
 //!    which resolves `to_bot_name` against ALL bots (DMs are bot-to-bot,
 //!    not group-bound), validates (depth cap, no ping-pong, no self-DM,
 //!    task specificity, context cap, admin kill switch), persists the DM
 //!    row, runs the recipient's turn with a 60s timeout, and returns
-//!    the reply.
+//!    the reply. A DM opened from a non-group turn is a *cold* DM and
+//!    passes extra guards in the executor (send-side secret shield,
+//!    daily caps, routine admission audit).
 //! 3. Returns the reply as the tool result so the sender can synthesize it.
 
 use async_trait::async_trait;
@@ -29,13 +32,16 @@ impl Tool for DmBot {
     }
 
     fn description(&self) -> &str {
-        "Send a PRIVATE direct message to a teammate bot in this group and get their reply back. \
+        "Send a PRIVATE direct message to another bot and get their reply back. Works from any \
+         conversation — a group, a 1:1 chat, a channel or a routine: outside a group you are \
+         opening a NEW private thread with that bot (a cold DM; it lands in their DM inbox). \
          Use ONLY when you genuinely need a teammate's expertise to complete your task — \
          not for chit-chat. The teammate replies to YOU (not to the user); you then synthesize \
          their answer into your own reply. \
          Task MUST be concrete: what to do, with what input, what output format (min 10 chars; \
          \"help me\" style vagueness is rejected). \
-         Rules: never DM yourself; a DM chain is max 3 deep; you cannot DM a bot already in this chain."
+         Rules: never DM yourself; a DM chain is max 3 deep; you cannot DM a bot already in this chain; \
+         cold DMs are rate-limited per day (per bot and per pair) and must never carry secrets."
     }
 
     fn schema(&self) -> Value {
@@ -92,7 +98,7 @@ impl Tool for DmBot {
                 })
                 .map_err(|_| {
                     ToolError::InvalidArgs(
-                        "dm_bot is only available inside a group chat turn.".to_string(),
+                        "dm_bot is only available inside a bot turn.".to_string(),
                     )
                 })?;
             return match fut.await {
@@ -109,7 +115,8 @@ impl Tool for DmBot {
             };
         }
 
-        // The DM context is scoped by bot_groups.rs around group turns.
+        // The DM context is scoped around every bot turn (group turns
+        // by bot_groups.rs, other turns by the cold-DM scopes).
         // `try_with` fails outside a scoped task → clear error, not a panic.
         let fut = DM_CONTEXT
             .try_with(|ctx| {
@@ -119,7 +126,7 @@ impl Tool for DmBot {
             })
             .map_err(|_| {
                 ToolError::InvalidArgs(
-                    "dm_bot is only available inside a group chat turn.".to_string(),
+                    "dm_bot is only available inside a bot turn.".to_string(),
                 )
             })?;
 

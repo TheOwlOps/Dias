@@ -869,6 +869,29 @@ pub trait Storage: Send + Sync {
     fn list_global_dms(&self) -> Vec<crate::groups::dm::BotDM> {
         Vec::new()
     }
+    /// How many cold-DM initiations `from_bot_id` has started since
+    /// `since_epoch` (UTC day start, by the caller), optionally only
+    /// those addressed to `to_bot_id`. An initiation is a global DM
+    /// row at depth 1 — both cold DMs proper and DMs a group turn
+    /// opened toward an out-of-group bot count; group-internal DMs
+    /// never do (they carry a `group_id`). Default counts from
+    /// [`Self::list_global_dms`]; backends may override with a query.
+    fn count_cold_dm_initiations(
+        &self,
+        from_bot_id: &str,
+        to_bot_id: Option<&str>,
+        since_epoch: i64,
+    ) -> i64 {
+        self.list_global_dms()
+            .iter()
+            .filter(|dm| {
+                dm.depth == 1
+                    && dm.from_bot_id == from_bot_id
+                    && dm.created_at >= since_epoch
+                    && to_bot_id.map_or(true, |t| dm.to_bot_id == t)
+            })
+            .count() as i64
+    }
     /// Admin kill switch: "Messaging Between Bots" (xAI Grok Bot parity).
     ///
     /// Default ON. When OFF, the `dm_bot` tool is disabled and bots cannot

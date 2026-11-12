@@ -30,8 +30,8 @@ use crate::groups::{
     GROUP_WORK_RULE,
 };
 use crate::groups::dm::{
-    dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor, DmStatus,
-    DM_CONTEXT,
+    check_cold_dm_caps, dm_recipient_prompt, validate_dm_request, DmContext, DmExecutor,
+    DmOrigin, DmStatus, DM_CONTEXT,
 };
 use crate::server::TurnError;
 use std::sync::Arc;
@@ -1387,6 +1387,51 @@ impl GroupDmExecutor {
         let context_capped =
             validate_dm_request(ctx, &to_bot_id, task, context).map_err(|e| e.to_string())?;
 
+        // 2.5. Cold-initiation guards. A DM opened from a non-group
+        //      turn wakes a bot with no owner watching, so before
+        //      anything is persisted: (a) the outgoing task+context
+        //      pass the send-side secret shield — a hit refuses the
+        //      DM outright; (b) the per-bot and per-pair daily caps
+        //      brake bot↔bot volleys; (c) a routine-origin initiation
+        //      is bot-originated proactive work and is recorded
+        //      through the shared admission audit, admitted or
+        //      blocked, exactly like a routine event trigger.
+        let cold = ctx.is_cold_initiation();
+        let day_start = crate::server::state::now_epoch() / 86_400 * 86_400;
+        if cold {
+            let blocked_ticket = format!(
+                "cold_dm:{}:{}:{}",
+                ctx.from_bot_id, to_bot_id, day_start
+            );
+            let send_text = format!("{task}\n{context_capped}");
+            if let Err(reason) = crate::server::channel_runner::shield_dm_send(
+                &send_text,
+                &ctx.from_bot_id,
+                &format!("botmsg_dm_{to_bot_id}"),
+            ) {
+                if ctx.origin == DmOrigin::Routine {
+                    record_cold_dm_admission(ctx, false, &reason, blocked_ticket);
+                }
+                return Err(reason);
+            }
+            let sent_today = self.state.storage.count_cold_dm_initiations(
+                &ctx.from_bot_id,
+                None,
+                day_start,
+            );
+            let pair_today = self.state.storage.count_cold_dm_initiations(
+                &ctx.from_bot_id,
+                Some(&to_bot_id),
+                day_start,
+            );
+            if let Err(reason) = check_cold_dm_caps(sent_today, pair_today) {
+                if ctx.origin == DmOrigin::Routine {
+                    record_cold_dm_admission(ctx, false, &reason, blocked_ticket);
+                }
+                return Err(reason);
+            }
+        }
+
         // 3. Multi-group scoping: does the recipient share the initiating group?
         //    - Yes → group DM: log the handoff to that transcript.
         //    - No  → global DM: group_id = None, inbox only.
@@ -1418,6 +1463,18 @@ impl GroupDmExecutor {
                 ctx.reply_to_msg_id.as_deref(),
             )
             .map_err(|e| format!("failed to persist DM: {e:?}"))?;
+
+        // 4.5. Routine-origin cold DM admitted: complete the
+        //      admission record opened by the guards in step 2.5,
+        //      keyed by the real DM id.
+        if cold && ctx.origin == DmOrigin::Routine {
+            record_cold_dm_admission(
+                ctx,
+                true,
+                "routine-origin cold DM passed send shield + daily caps",
+                dm.id.clone(),
+            );
+        }
 
         // 5. Visible handoff (xAI: "You can see the handoff in the conversation").
         //    Group DMs get a collapsed marker in the transcript; global DMs don't.
@@ -1503,6 +1560,7 @@ impl GroupDmExecutor {
             depth: dm_depth,
             chain,
             reply_to_msg_id: ctx.reply_to_msg_id.clone(),
+            origin: ctx.origin,
             executor: ctx.executor.clone(),
         };
         Ok(PreparedDm {
@@ -1710,6 +1768,7 @@ where
         depth: 0,
         chain: vec![from_bot_id.to_string()],
         reply_to_msg_id,
+        origin: DmOrigin::Group,
         executor,
     };
     let group_id = group.id.clone();
@@ -1725,6 +1784,80 @@ where
             ),
         )
         .await
+}
+
+/// Build the `DmContext` for a COLD DM scope: a non-group bot turn
+/// (1:1 chat, channel, routine). `group_id` is `None` and depth 0, so
+/// a `dm_bot` call from inside is a cold initiation and the executor
+/// applies the cold guards (send shield, daily caps, routine
+/// admission audit). The chain starts with the sender, exactly like
+/// a group scope.
+pub(crate) fn cold_dm_context(
+    state: &AppState,
+    from_bot_id: &str,
+    from_bot_name: &str,
+    origin: DmOrigin,
+) -> DmContext {
+    DmContext {
+        group_id: None,
+        from_bot_id: from_bot_id.to_string(),
+        from_bot_name: from_bot_name.to_string(),
+        depth: 0,
+        chain: vec![from_bot_id.to_string()],
+        reply_to_msg_id: None,
+        origin,
+        executor: Arc::new(GroupDmExecutor {
+            state: state.clone(),
+        }),
+    }
+}
+
+/// Run `f` inside a cold DM scope for bot `from_bot_id`, UNLESS a
+/// `DM_CONTEXT` is already set — an enclosing group/DM scope always
+/// wins (its chain and depth are the real guards for that turn).
+/// This is the entry every non-group bot turn wraps itself in so
+/// `dm_bot` works from 1:1 chats, channels and routines alike.
+pub(crate) async fn with_cold_dm_scope<F, T>(
+    state: &AppState,
+    from_bot_id: &str,
+    from_bot_name: &str,
+    origin: DmOrigin,
+    f: F,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    if DM_CONTEXT.try_with(|_| ()).is_ok() {
+        return f.await;
+    }
+    let ctx = cold_dm_context(state, from_bot_id, from_bot_name, origin);
+    DM_CONTEXT.scope(ctx, f).await
+}
+
+/// Record one routine-origin cold-DM initiation in the shared
+/// admission audit (`admission-decisions.jsonl`, the same log the
+/// management surface reads for routine event triggers). A cold DM
+/// from a routine is bot-originated proactive work — the admission
+/// system's hard rule is that bot-originated work is never silent —
+/// so admitted AND guard-blocked attempts are both recorded.
+/// `ticket_id` is the DM row id when admitted, a deterministic
+/// would-be key when blocked before persistence.
+fn record_cold_dm_admission(ctx: &DmContext, admitted: bool, reason: &str, ticket_id: String) {
+    use crate::server::admission::{AdmissionRecord, SenderKind};
+    let record = AdmissionRecord {
+        ts: crate::server::state::now_epoch(),
+        source: "cold_dm".to_string(),
+        bot_id: ctx.from_bot_id.clone(),
+        channel: "dm".to_string(),
+        chat_id: None,
+        sender: Some(ctx.from_bot_name.clone()),
+        sender_kind: SenderKind::Bot.as_str().to_string(),
+        decision: if admitted { "admitted" } else { "ignored" }.to_string(),
+        reason: reason.to_string(),
+        job_id: None,
+        ticket_id,
+    };
+    crate::server::admission::record_decision(&record);
 }
 
 /// Invoke a handoff target: run the specialist's turn on `task`, persist

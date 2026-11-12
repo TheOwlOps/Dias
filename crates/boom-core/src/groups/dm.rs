@@ -24,9 +24,17 @@
 //!
 //! The `dm_bot` tool (see `crate::tools::dm`) reads a [`DmContext`] from
 //! a tokio task-local. `bot_groups.rs` scopes every group turn inside
-//! `DM_CONTEXT`, carrying an `Arc<dyn DmExecutor>` that actually runs the
-//! recipient's turn. This keeps the global tool registry stateless while
-//! giving the tool everything it needs.
+//! `DM_CONTEXT`, and the cold-DM scopes scope every other bot turn
+//! (1:1, channel, routine), carrying an `Arc<dyn DmExecutor>` that
+//! actually runs the recipient's turn. This keeps the global tool
+//! registry stateless while giving the tool everything it needs.
+//!
+//! A DM opened from a non-group turn is a *cold* DM
+//! ([`DmContext::is_cold_initiation`]): it carries extra guards beyond
+//! the five above — a send-side secret-shield scan, per-bot and
+//! per-pair daily caps, and (for routine-origin initiations) an
+//! admission-audit record — because it wakes a bot with no owner
+//! watching the exchange live.
 
 use std::sync::Arc;
 
@@ -42,6 +50,16 @@ pub const DM_TIMEOUT_SECS: u64 = 60;
 pub const MAX_CONTEXT_CHARS: usize = 2000;
 /// Minimum task length to be considered "specific".
 pub const MIN_TASK_CHARS: usize = 10;
+/// Cold-DM brakes (a DM initiated OUTSIDE any group turn — see
+/// [`DmContext::is_cold_initiation`]): max cold initiations one bot
+/// may start per UTC day, across all recipients. Group DMs are not
+/// counted — the owner is watching the group live; a cold DM wakes a
+/// bot with nobody watching, so it gets a hard budget.
+pub const COLD_DM_DAILY_LIMIT_PER_BOT: i64 = 20;
+/// Cold-DM brakes, per ordered (sender → recipient) pair per UTC
+/// day: stops two bots from volleying cold DMs at each other all day
+/// even under the per-bot budget.
+pub const COLD_DM_DAILY_LIMIT_PER_PAIR: i64 = 5;
 
 /// Lifecycle of one DM.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,11 +114,27 @@ pub struct BotDM {
     pub created_at: i64,
 }
 
+/// Where the turn that may initiate a DM is running. Only consulted
+/// for cold initiations (see [`DmContext::is_cold_initiation`]):
+/// routine-origin cold DMs are bot-originated proactive work, so they
+/// are recorded through the shared admission audit like routine event
+/// triggers; group and direct (owner-present) turns are not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmOrigin {
+    /// Inside a bot-group turn (the original DM surface).
+    Group,
+    /// A 1:1 / channel turn with the owner present.
+    Direct,
+    /// A routine-fired turn (scheduled or event-triggered).
+    Routine,
+}
+
 /// Per-turn DM context, carried in a tokio task-local so the stateless
 /// `dm_bot` tool can reach the executor and the chain guards.
 ///
 /// `group_id` is `Some` inside a group turn, `None` for a global DM chain
-/// (recipient shares no group with the sender).
+/// (recipient shares no group with the sender) and for cold DM scopes
+/// (any non-group bot turn).
 #[derive(Clone)]
 pub struct DmContext {
     pub group_id: Option<String>,
@@ -112,12 +146,29 @@ pub struct DmContext {
     /// Includes the current sender as the last element.
     pub chain: Vec<String>,
     pub reply_to_msg_id: Option<String>,
+    /// The kind of turn this context was opened for.
+    pub origin: DmOrigin,
     pub executor: Arc<dyn DmExecutor>,
 }
 
+impl DmContext {
+    /// A *cold* initiation: this turn is not a group turn and not
+    /// itself a DM turn, so a `dm_bot` call from here opens a brand
+    /// new bot-to-bot thread with nobody watching — the case the
+    /// extra guards (send-side secret shield, per-bot/per-pair daily
+    /// caps, routine admission audit) exist for. A DM chained from a
+    /// group turn to an out-of-group bot is NOT cold (depth ≥ 1 or a
+    /// group context), and neither is a nested DM inside a cold
+    /// thread (depth ≥ 1) — those ride the chain guards.
+    pub fn is_cold_initiation(&self) -> bool {
+        self.group_id.is_none() && self.depth == 0
+    }
+}
+
 tokio::task_local! {
-    /// Set by `bot_groups.rs` around every group turn. Absent outside
-    /// group turns — the tool then refuses to run.
+    /// Set by `bot_groups.rs` around every group turn, and by the
+    /// cold-DM scopes around every other bot turn (1:1, channel,
+    /// routine). Absent outside bot turns — the tool then refuses.
     pub static DM_CONTEXT: DmContext;
 }
 
@@ -234,6 +285,28 @@ pub fn validate_dm_request(
     Ok(context_out)
 }
 
+/// Cold-DM daily-cap check. `sent_today` = the sender's cold
+/// initiations so far today (all recipients); `pair_today` = cold
+/// initiations from this sender to THIS recipient today. Counts come
+/// from storage (`count_cold_dm_initiations`); this function is the
+/// pure decision so the brake is unit-testable without a database.
+pub fn check_cold_dm_caps(sent_today: i64, pair_today: i64) -> Result<(), String> {
+    if pair_today >= COLD_DM_DAILY_LIMIT_PER_PAIR {
+        return Err(format!(
+            "Cold-DM limit reached: you have already opened {pair_today} cold DMs with this bot today \
+             (max {COLD_DM_DAILY_LIMIT_PER_PAIR} per pair per day). Wait until tomorrow or ask in a group \
+             where the owner can see the exchange."
+        ));
+    }
+    if sent_today >= COLD_DM_DAILY_LIMIT_PER_BOT {
+        return Err(format!(
+            "Cold-DM limit reached: you have already opened {sent_today} cold DMs today \
+             (max {COLD_DM_DAILY_LIMIT_PER_BOT} per bot per day). Do the work yourself or wait until tomorrow."
+        ));
+    }
+    Ok(())
+}
+
 /// System prompt for the bot RECEIVING a DM. Strict and narrow: do the
 /// task, be concise, reply to the sender (not the user), never invent.
 pub fn dm_recipient_prompt(
@@ -308,8 +381,48 @@ mod tests {
             depth,
             chain: chain.into_iter().map(|s| s.to_string()).collect(),
             reply_to_msg_id: None,
+            origin: DmOrigin::Group,
             executor: Arc::new(NoopExecutor),
         }
+    }
+
+    fn cold_ctx(depth: u8) -> DmContext {
+        DmContext {
+            group_id: None,
+            origin: DmOrigin::Direct,
+            ..ctx(depth, vec!["a"])
+        }
+    }
+
+    #[test]
+    fn cold_initiation_only_from_plain_nongroup_turns() {
+        // Plain 1:1/channel/routine turn (no group, depth 0) → cold.
+        assert!(cold_ctx(0).is_cold_initiation());
+        // Nested inside a cold thread (depth ≥ 1) → chained, not cold.
+        assert!(!cold_ctx(1).is_cold_initiation());
+        // Group turn → not cold, even at depth 0.
+        assert!(!ctx(0, vec!["a"]).is_cold_initiation());
+        // DM chained out of a group (executor clears group_id for an
+        // out-of-group recipient at depth ≥ 1) → not cold.
+        let mut chained = cold_ctx(1);
+        chained.origin = DmOrigin::Group;
+        assert!(!chained.is_cold_initiation());
+    }
+
+    #[test]
+    fn cold_caps_stop_at_limits() {
+        assert!(check_cold_dm_caps(0, 0).is_ok());
+        assert!(check_cold_dm_caps(
+            COLD_DM_DAILY_LIMIT_PER_BOT - 1,
+            COLD_DM_DAILY_LIMIT_PER_PAIR - 1
+        )
+        .is_ok());
+        // Pair cap trips first and names the pair.
+        let err = check_cold_dm_caps(0, COLD_DM_DAILY_LIMIT_PER_PAIR).unwrap_err();
+        assert!(err.contains("per pair"), "unexpected: {err}");
+        // Per-bot cap trips when the pair is under its own cap.
+        let err = check_cold_dm_caps(COLD_DM_DAILY_LIMIT_PER_BOT, 0).unwrap_err();
+        assert!(err.contains("per bot per day"), "unexpected: {err}");
     }
 
     #[test]

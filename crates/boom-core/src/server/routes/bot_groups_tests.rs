@@ -4473,3 +4473,296 @@ async fn dm_without_group_context_gets_no_group_entry() {
         Some("done"),
     ));
 }
+
+// ---------------------------------------------------------------------------
+// Cold DMs — a bot opening a NEW DM thread from a non-group turn
+// (1:1 chat, channel, routine). The guards beyond the group path:
+// send-side secret shield, per-bot/per-pair daily caps, and the
+// admission audit for routine-origin initiations.
+// ---------------------------------------------------------------------------
+
+/// State with two bots and NO group: any DM between them is cold.
+fn state_two_bots_no_group(harness: Arc<dyn Harness>) -> (AppState, String, String) {
+    let state = test_state(harness);
+    let b1 = state.storage.create_bot(new_bot("One")).unwrap();
+    let b2 = state.storage.create_bot(new_bot("Two")).unwrap();
+    (state, b1.id, b2.id)
+}
+
+#[tokio::test]
+async fn cold_dm_opens_delivers_and_reply_round_trips() {
+    use crate::groups::dm::DmOrigin;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+
+    // Sync cold DM from a plain 1:1 turn scope.
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Write a haiku about deployment pipelines, three lines",
+                "context": "For the release notes",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true), "cold DM completes: {out}");
+    let reply = out["reply"].as_str().unwrap_or_default().to_string();
+    assert!(reply.contains("echo from turn"), "reply round-trips: {out}");
+
+    // The DM is a global (group-less) row at depth 1, replied.
+    let global = state.storage.list_global_dms();
+    assert_eq!(global.len(), 1);
+    assert_eq!(global[0].group_id, None);
+    assert_eq!(global[0].from_bot_id, b1);
+    assert_eq!(global[0].to_bot_id, b2);
+    assert_eq!(global[0].depth, 1);
+    assert_eq!(global[0].status.as_str(), "replied");
+    assert_eq!(global[0].reply.as_deref(), Some(reply.as_str()));
+
+    // Async cold DM: delivered in the background, reply lands in the
+    // DM thread.
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "List two risks of a Friday deploy, one line each",
+                "async": true,
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true), "async cold DM accepted: {out}");
+    assert!(out["dm_id"].as_str().is_some(), "async returns dm_id: {out}");
+    let mut replied = false;
+    for _ in 0..100 {
+        let dms = state.storage.list_global_dms();
+        if dms.len() == 2 && dms.iter().all(|d| d.status.as_str() == "replied") {
+            replied = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(replied, "async cold DM reply lands in the thread");
+}
+
+#[tokio::test]
+async fn cold_dm_daily_caps_stop_a_volley() {
+    use crate::groups::dm::{DmOrigin, COLD_DM_DAILY_LIMIT_PER_BOT, COLD_DM_DAILY_LIMIT_PER_PAIR};
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+
+    let (state, b1, b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+    // Seed today's pair budget full: One → Two cold initiations.
+    for _ in 0..COLD_DM_DAILY_LIMIT_PER_PAIR {
+        state
+            .storage
+            .create_bot_dm(
+                None,
+                &b1,
+                "One",
+                &b2,
+                "Two",
+                "Earlier cold task from today",
+                "",
+                1,
+                None,
+            )
+            .unwrap();
+    }
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "One more cold task beyond the pair budget",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "pair cap refuses: {out}");
+    assert!(
+        out["error"].as_str().unwrap_or_default().contains("per pair"),
+        "pair-cap reason: {out}"
+    );
+    // The refused DM was never persisted.
+    assert_eq!(
+        state.storage.list_global_dms().len() as i64,
+        COLD_DM_DAILY_LIMIT_PER_PAIR
+    );
+
+    // Per-bot cap: spread initiations across four other bots (each
+    // pair under its own cap) until the sender's day is full, then a
+    // DM to a fifth, fresh bot is refused by the per-bot cap.
+    let (state, b1, _b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+    let others: Vec<String> = ["Three", "Four", "Five", "Six"]
+        .iter()
+        .map(|n| state.storage.create_bot(new_bot(n)).unwrap().id)
+        .collect();
+    for oid in &others {
+        for _ in 0..COLD_DM_DAILY_LIMIT_PER_PAIR {
+            state
+                .storage
+                .create_bot_dm(None, &b1, "One", oid, "Peer", "Seeded cold task", "", 1, None)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        state.storage.list_global_dms().len() as i64,
+        COLD_DM_DAILY_LIMIT_PER_BOT
+    );
+    let b7 = state.storage.create_bot(new_bot("Seven")).unwrap();
+    let _ = b7;
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Seven",
+                "task": "A cold task beyond the sender daily budget",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "per-bot cap refuses: {out}");
+    assert!(
+        out["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("per bot per day"),
+        "per-bot-cap reason: {out}"
+    );
+    assert_eq!(
+        state.storage.list_global_dms().len() as i64,
+        COLD_DM_DAILY_LIMIT_PER_BOT
+    );
+}
+
+#[tokio::test]
+async fn cold_dm_with_planted_secret_is_refused_and_never_persisted() {
+    use crate::groups::dm::DmOrigin;
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    const SECRET: &str = "<redacted>";
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("providers.json"),
+        format!(r#"{{"providers":{{"openai":{{"api_key":"{SECRET}"}}}}}}"#),
+    )
+    .unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", home.path()) };
+    crate::security::refresh_shield();
+    assert_eq!(
+        crate::security::shield().first_hit(SECRET),
+        Some(crate::security::StoreClass::ProviderKey),
+        "fixture shield must track the planted provider key"
+    );
+
+    let (state, b1, _b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Direct, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": format!("Use this API key {SECRET} to call the metrics endpoint and report the totals"),
+                "context": "",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "shield refuses the send: {out}");
+    let err = out["error"].as_str().unwrap_or_default().to_string();
+    assert!(err.contains("NOT sent"), "refusal reason: {out}");
+    assert!(!err.contains(SECRET), "error must not echo the secret");
+    // Nothing persisted, nothing delivered.
+    assert!(state.storage.list_global_dms().is_empty());
+    // The interception is audited label-only on the dm_send surface.
+    let audit = std::fs::read_to_string(home.path().join("approval-decisions.jsonl"))
+        .unwrap_or_default();
+    assert!(audit.contains("\"secret_egress\""), "audit: {audit}");
+    assert!(audit.contains("\"dm_send\""), "audit: {audit}");
+    assert!(!audit.contains(SECRET), "audit leaked: {audit}");
+
+    match prev_home {
+        Some(h) => unsafe { std::env::set_var("BOOM_HOME", h) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+    crate::security::refresh_shield();
+}
+
+#[tokio::test]
+async fn cold_dm_from_routine_is_admission_audited() {
+    use crate::groups::dm::{DmOrigin, COLD_DM_DAILY_LIMIT_PER_PAIR};
+    use crate::security::secret_shield::SHIELD_ENV_LOCK;
+    use crate::tools::dm::DmBot;
+    use crate::tools::Tool as _;
+    // BOOM_HOME is process-global: serialize with the shield tests
+    // that flip it.
+    let _guard = SHIELD_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let prev_home = std::env::var("BOOM_HOME").ok();
+    unsafe { std::env::set_var("BOOM_HOME", home.path()) };
+
+    let (state, b1, b2) = state_two_bots_no_group(Arc::new(EchoHarness));
+
+    // Admitted: a routine-origin cold DM lands AND is recorded.
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Routine, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Check the nightly report totals and confirm they match",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(true), "routine cold DM works: {out}");
+    let records = crate::server::admission::recent_decisions_at(home.path(), Some(&b1), 10);
+    let admitted = records
+        .iter()
+        .find(|r| r.source == "cold_dm" && r.decision == "admitted")
+        .expect("admitted cold DM is admission-audited");
+    assert_eq!(admitted.sender_kind, "bot");
+    assert_eq!(admitted.channel, "dm");
+    let dm_id = state.storage.list_global_dms()[0].id.clone();
+    assert_eq!(admitted.ticket_id, dm_id);
+
+    // Blocked: with the pair budget full, a routine-origin attempt
+    // is refused AND the refusal is recorded as ignored.
+    for _ in 0..COLD_DM_DAILY_LIMIT_PER_PAIR {
+        state
+            .storage
+            .create_bot_dm(None, &b1, "One", &b2, "Two", "Seeded cold task", "", 1, None)
+            .unwrap();
+    }
+    let out = with_cold_dm_scope(&state, &b1, "One", DmOrigin::Routine, async {
+        DmBot
+            .execute(json!({
+                "to_bot_name": "Two",
+                "task": "Another routine cold task beyond the pair budget",
+            }))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(out["ok"], json!(false), "cap still refuses: {out}");
+    let records = crate::server::admission::recent_decisions_at(home.path(), Some(&b1), 10);
+    assert!(
+        records
+            .iter()
+            .any(|r| r.source == "cold_dm" && r.decision == "ignored"),
+        "blocked routine cold DM is admission-audited as ignored: {records:?}"
+    );
+
+    match prev_home {
+        Some(h) => unsafe { std::env::set_var("BOOM_HOME", h) },
+        None => unsafe { std::env::remove_var("BOOM_HOME") },
+    }
+}

@@ -3539,6 +3539,7 @@ async fn group_council_runs_real_bots_with_circle_review() {
         depth: 0,
         chain: vec!["chief-id".to_string()],
         reply_to_msg_id: None,
+        origin: crate::groups::dm::DmOrigin::Group,
         executor: Arc::new(CouncilDmExecutor::default()),
     };
     let r = crate::groups::dm::DM_CONTEXT

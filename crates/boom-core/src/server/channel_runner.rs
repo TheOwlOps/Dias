@@ -1463,10 +1463,17 @@ async fn dispatch_turn(
     // original request (there is none) do not exist here, so the
     // bot-factory scope the `create_bot` tool needs is established
     // explicitly — the same re-scoping the group DM executor does
-    // for its background turns.
-    let result = with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
-        state.harness.run_turn(req).await
-    })
+    // for its background turns. The cold-DM scope rides along so a
+    // channel turn can also open a cold DM to a teammate (`dm_bot`).
+    let result = super::routes::bot_groups::with_cold_dm_scope(
+        state,
+        &bot.id,
+        &bot.name,
+        crate::groups::dm::DmOrigin::Direct,
+        with_bot_factory_scope(state, None, &bot.id, &bot.name, async {
+            state.harness.run_turn(req).await
+        }),
+    )
     .await
     .map_err(|e| match e {
         TurnError::NotConfigured => "no LLM provider configured".to_string(),
@@ -1600,6 +1607,55 @@ pub(crate) fn shield_dm_reply_with(
     audit_path: &std::path::Path,
 ) -> String {
     shield_reply_with(text, shield, bot_id, session_id, audit_path, "dm_reply")
+}
+
+/// Production entry for the SEND side of a cold bot-to-bot DM: scan
+/// the outgoing task/context before anything is persisted or
+/// delivered (see [`shield_dm_send_with`]).
+pub(crate) fn shield_dm_send(text: &str, bot_id: &str, session_id: &str) -> Result<(), String> {
+    shield_dm_send_with(
+        text,
+        &crate::security::shield(),
+        bot_id,
+        session_id,
+        &crate::server::state::boom_home_dir().join("approval-decisions.jsonl"),
+    )
+}
+
+/// Shield one outgoing cold-DM body (task + context). Unlike a reply
+/// — where a notice is substituted so the exchange still completes —
+/// a SEND is the sender bot's own composition: on a known-secret hit
+/// the DM is refused outright (nothing persisted, nothing delivered,
+/// interception audited label-only with surface `dm_send`) and the
+/// sender is told to redo it without the secret. Before this scan a
+/// cold DM's task was persisted and handed to the recipient raw; the
+/// reply-side shield could not protect it, because the recipient
+/// might legitimately quote the task back in a clean-looking reply.
+pub(crate) fn shield_dm_send_with(
+    text: &str,
+    shield: &crate::security::SecretShield,
+    bot_id: &str,
+    session_id: &str,
+    audit_path: &std::path::Path,
+) -> Result<(), String> {
+    match shield.first_hit(text) {
+        Some(store) => {
+            crate::security::secret_shield::audit_secret_egress_at(
+                audit_path,
+                "dm_send",
+                bot_id,
+                session_id,
+                store,
+            );
+            Err(
+                "Your DM was NOT sent: it contains a known secret (a stored credential). \
+                 Secrets never travel bot-to-bot. Redo the task without the secret value — \
+                 refer to the credential by name if the teammate needs it."
+                    .to_string(),
+            )
+        }
+        None => Ok(()),
+    }
 }
 
 /// Shared reply shield for the channel (`channel_reply`) and group

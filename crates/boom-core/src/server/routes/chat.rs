@@ -598,6 +598,24 @@ pub async fn chat(
                 .map(|bot| super::bots::bot_factory_context(&state, None, id, &bot.name))
         });
 
+    // Cold-DM context for the turn: with a bot selected, that bot
+    // may also open a cold DM to a teammate (`dm_bot`) from this 1:1
+    // chat. Built here (AppState lives here) and scoped inside
+    // `execute_dm_turn` next to the factory context.
+    let dm_ctx = bot_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .and_then(|id| {
+            state.storage.get_bot(id).map(|bot| {
+                super::bot_groups::cold_dm_context(
+                    &state,
+                    id,
+                    &bot.name,
+                    crate::groups::dm::DmOrigin::Direct,
+                )
+            })
+        });
+
     // -- session + brain ---------------------------------------------------
     state
         .harness
@@ -696,6 +714,7 @@ pub async fn chat(
                 req,
                 task_session.clone(),
                 factory_ctx,
+                dm_ctx,
                 Some(wire_tx.clone()),
             )
             .await;
@@ -761,6 +780,7 @@ pub async fn chat(
                 req,
                 task_session,
                 factory_ctx,
+                dm_ctx,
                 None,
             )
             .await;
@@ -881,6 +901,7 @@ async fn execute_dm_turn(
     mut req: TurnRequest,
     session_id: String,
     factory_ctx: Option<crate::groups::bot_factory::BotFactoryContext>,
+    dm_ctx: Option<crate::groups::dm::DmContext>,
     wire: Option<tokio::sync::mpsc::UnboundedSender<ChatWireEvent>>,
 ) -> DmTurnOutcome {
     // Per-turn retrieval collector: installed ONLY by this route
@@ -901,9 +922,17 @@ async fn execute_dm_turn(
     let scoped = crate::harness::cancel::scope_turn(&cancel_key, async {
         RETRIEVAL_CONTEXT
             .scope(retrieval.clone(), async {
-                match factory_ctx {
-                    Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx, harness.run_turn(req)).await,
-                    None => harness.run_turn(req).await,
+                let turn = async {
+                    match factory_ctx {
+                        Some(ctx) => BOT_FACTORY_CONTEXT.scope(ctx, harness.run_turn(req)).await,
+                        None => harness.run_turn(req).await,
+                    }
+                };
+                // Cold-DM scope: the selected bot may open a cold DM
+                // to a teammate (`dm_bot`) from this 1:1 turn.
+                match dm_ctx {
+                    Some(dctx) => crate::groups::dm::DM_CONTEXT.scope(dctx, turn).await,
+                    None => turn.await,
                 }
             })
             .await
