@@ -1,0 +1,1 @@
+{"compilerOptions":{"allowJs":true,"checkJs":false,"declaration":false,"esModuleInterop":true,"forceConsistentCasingInFileNames":true,"lib":["ES2022"],"module":"NodeNext","moduleResolution":"NodeNext","skipLibCheck":true,"sourceMap":false,"strict":true,"target":"ES2022","types":["node"]},"exclude":["node_modules","dist","test"],"include":["server.ts","src/**/*.ts"]}

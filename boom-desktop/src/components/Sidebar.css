@@ -1,0 +1,680 @@
+/* Teammate rows (Grokbot-style bots list). Monochrome only: theme CSS vars. */
+
+/* File-local danger token: every danger usage in this file lives inside
+   aside.sidebar (Sidebar.tsx), so the token is scoped there instead of
+   :root — no global pollution, no existing rule changed. The light
+   override at the end of this file targets the same element. */
+.sidebar {
+  /* File-local danger alias, now bound to the semantic token (P1.7);
+     the light override at the end of this file keeps its calibrated
+     light value. */
+  --danger-action: var(--danger);
+  /* Grok clone: sidebar surface with a hairline right border. The light
+     theme's #f5f5f5 tint ([data-theme="light"] .sidebar in theme.css,
+     S3/G9) out-specifies this and still applies. */
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.teammate-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+/* ---- Grok clone: header create button, search, unread pill ---- */
+
+/* UI Slim S3 (G10 owner override, MausBot addendum #14): the create
+   affordance is a bare "+" ghost icon button — 26x26, radius 8px, no
+   slab, no label on the face (tooltip/aria-label carry the copy).
+   The collapse toggle keeps its slot at the header's right edge. */
+.sidebar .sidebar-header-actions {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-create-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-create-plus-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.sidebar-create-plus-btn:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+/* Search (Grok clone): rounded 10 on --surface-2, borderless at rest;
+   the focus ring/border from tokens/components.css still applies. */
+.sidebar .sidebar-search input {
+  border-radius: 10px;
+  border-color: transparent;
+  background: var(--surface-2);
+}
+
+.sidebar .sidebar-search input:focus {
+  border-color: var(--accent);
+}
+
+/* "More unread" pill: centered at the top of the roster while any
+   conversation has unread activity. */
+.sidebar-more-unread {
+  align-self: center;
+  margin: 2px auto 4px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+  color: var(--link);
+  font-family: var(--font-body);
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.sidebar-more-unread:hover {
+  background: var(--fill-hover);
+}
+
+/* UI Slim S3 (MausBot addendum #13): roster rows are a fixed 54px box
+   (was ~62-66px), radius 10px, px-2 py-2 — the 40px avatar plus the
+   14/20 name + 13/18 preview meta (40px) fit exactly. One mixed list:
+   bot rows and group rows share this box. */
+.teammate-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 54px;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-body);
+  text-align: left;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* The inline edit / delete-confirm rows carry a second line (error
+   text, confirm buttons) that must never clip: they keep 54px as a
+   floor instead of the fixed box. */
+.teammate-item-editing,
+.teammate-item-danger {
+  height: auto;
+  min-height: 54px;
+}
+
+/* Fill states (addendum #13): hover is the raised step at 50%, the
+   selected row is the solid raised fill — full-row fill, never a
+   left-edge marker. */
+.teammate-item:hover {
+  background: color-mix(in srgb, var(--surface-2) 50%, transparent);
+}
+
+.teammate-item.active {
+  background: var(--surface-2);
+}
+
+.teammate-item.active .teammate-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.teammate-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+/* Grok Bot's unread signal: bold name + an 8px blue dot at the row's
+   right edge, until the conversation is opened. */
+.teammate-unread-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2f7cf6;
+}
+
+.teammate-item.has-unread .teammate-name {
+  font-weight: 600;
+}
+
+.teammate-presence {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--surface);
+  background: var(--muted);
+}
+
+.teammate-presence.online {
+  background: var(--accent);
+}
+
+.teammate-presence.working {
+  background: var(--status-working);
+}
+
+.teammate-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.teammate-name {
+  font-size: var(--text-body-compact-size);
+  line-height: var(--text-body-compact-lh);
+  /* Addendum #13: name is 14px medium at rest; the selected and
+     unread states still raise it to 600 (rules below). */
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teammate-preview {
+  font-size: var(--text-caption-size);
+  /* Addendum #13: preview is 13/18 — it previously inherited the
+     24px body line-height, which is what pushed the row box to 62px. */
+  line-height: var(--text-caption-lh);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Working presence line (Grok clone): replaces the preview while the
+   bot is mid-turn. */
+.teammate-preview-working {
+  color: var(--status-working);
+}
+
+/* Needs-attention presence (Wave 0 item 5): a bot parked on a pending
+   approval or a needs_human ticket outranks both idle and working.
+   The treatment reuses the existing --warning token — the presence
+   dot turns warning and the second line reads "Waiting for you" in
+   warning, semibold so it scans differently from a plain preview. */
+.teammate-presence.attention {
+  background: var(--warning);
+}
+
+.teammate-preview-attention {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+/* Orphan attention (Wave 4 finisher, review F1): a waiting decision
+   no roster row can flag (bot-less "main" turns, deleted bots,
+   legacy) gets one roster-level line in the same warning treatment.
+   The decision card itself renders at the end of any open bot DM. */
+.sidebar-orphan-attention {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px 2px;
+  color: var(--warning);
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+}
+
+/* Collapsed rail: avatar-only rows get the same warning signal as a
+   dot pinned to the rail item's corner. */
+.teammate-rail-attention {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--surface);
+  background: var(--warning);
+}
+
+/* Collapsed (68px) rail: avatar-only teammates stack. */
+.teammate-rail {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  width: 100%;
+}
+
+.teammate-rail-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.teammate-rail-item:hover {
+  background: var(--fill-hover);
+}
+
+.teammate-rail-item.active {
+  background: var(--fill-active);
+}
+
+.teammate-name-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.teammate-name-row .teammate-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.teammate-time {
+  flex-shrink: 0;
+  font-size: var(--text-micro-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+/* Chief (trưởng nhóm) badge — markup contract from the sidebar TSX worker:
+   a pill span inside the teammate row (icon + label). Ellipsis-safe so a
+   long/localised label clips instead of pushing the row layout. */
+.teammate-chief-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  line-height: 1.4;
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.teammate-chief-badge svg {
+  flex-shrink: 0;
+}
+
+/* ---- Inline bot create / rename / delete ---- */
+
+.teammate-item-editing {
+  cursor: default;
+}
+
+.teammate-item-editing:hover {
+  background: transparent;
+}
+
+.teammate-name-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: var(--text-body-compact-size);
+  font-weight: 600;
+  font-family: var(--font-body);
+  color: var(--text);
+  padding: 0;
+  border-bottom: 1.5px solid var(--border-input);
+}
+
+.teammate-name-input::placeholder {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.teammate-name-input:disabled {
+  opacity: 0.6;
+}
+
+.teammate-inline-error {
+  font-size: 12px;
+  color: var(--danger-action);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Hover actions (rename / delete) — hidden until row hover */
+.teammate-item {
+  position: relative;
+}
+
+.teammate-hover-actions {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--motion-feedback);
+  background: var(--surface-3);
+  border-radius: var(--radius-control);
+  padding: 2px;
+}
+
+.teammate-item:hover .teammate-hover-actions,
+.teammate-item:focus-within .teammate-hover-actions {
+  opacity: 1;
+}
+
+.teammate-icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--icon-inactive);
+  transition: color 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.teammate-icon-btn:hover {
+  color: var(--text);
+  background: var(--fill-hover);
+}
+
+.teammate-icon-btn.danger:hover {
+  color: var(--danger-action);
+  background: color-mix(in srgb, var(--danger-action) 12%, transparent);
+}
+
+/* Delete confirmation */
+.teammate-item-danger {
+  cursor: default;
+  background: color-mix(in srgb, var(--danger-action) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger-action) 30%, transparent);
+}
+
+.teammate-item-danger:hover {
+  background: color-mix(in srgb, var(--danger-action) 8%, transparent);
+}
+
+.teammate-row-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.teammate-confirm-btn {
+  padding: 5px 12px;
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--text);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.teammate-confirm-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.teammate-confirm-btn.danger {
+  background: var(--danger-action);
+  border-color: var(--danger-action);
+  color: #fff;
+}
+
+.teammate-confirm-btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger-action) 85%, black);
+}
+
+.teammate-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Drag-to-reorder feedback for the unified sidebar list.
+   The drag row is the [data-sidebar-key] wrapper rendered by Sidebar.tsx
+   (it also carries .sidebar-dragging while a drag is in flight), so the
+   grab/grabbing affordance lives on that wrapper. */
+.teammate-list [data-sidebar-key] {
+  border-radius: 10px;
+  cursor: grab;
+}
+.teammate-list .sidebar-dragging {
+  opacity: 0.55;
+  cursor: grabbing;
+}
+
+/* ---- Light theme parity ----
+   The Grok-clone base rules above are token-driven and read correctly
+   on the light sidebar (#f5f5f5 per [data-theme="light"] .sidebar in
+   tokens/theme.css, against --surface-2 #f0f0ef), so no hover/active
+   overrides remain here. Only the presence-dot ring still needs the
+   literal sidebar tint: it must match the sidebar background, not
+   --surface, which is white in the light theme. */
+[data-theme="light"] .teammate-presence {
+  border-color: #f5f5f5;
+}
+
+/* Darker danger for contrast on light backgrounds. This targets
+   .sidebar itself (where the token is defined above): a value set
+   directly on the element would shadow one inherited from the
+   [data-theme="light"] root. */
+[data-theme="light"] .sidebar {
+  --danger-action: #c62f33;
+}
+
+/* ==================================================================
+ * Responsive / touch — sidebar rows (worker gui-responsive-sidebar).
+ *
+ * Everything below lives inside media queries ONLY, so the desktop
+ * wide-window rules above (and the light-theme block another worker
+ * appends to this file) are untouched. Only existing theme tokens
+ * are used.
+ * ================================================================== */
+
+/* ---- Touch: coarse pointer or no hover --------------------------
+ * Row targets: .teammate-item is already 56px tall in practice
+ * (8px padding + 40px avatar), rail items 52px — the min-heights
+ * below pin that >= 40px guarantee so it cannot regress if the
+ * avatar size or padding is ever reduced. The small icon/confirm
+ * buttons inside a row are 26px / ~27px in the base rules, which
+ * is too small to tap reliably, so they grow to 40px here.
+ * The sidebar header/footer chrome (.icon-btn, .settings-btn —
+ * styled in tokens/components.css, rendered inside aside.sidebar)
+ * is likewise raised to a 40px floor.
+ *
+ * Sticky hover: on touch, :hover sticks after a tap until the next
+ * tap elsewhere, which left rows highlighted and the rename/delete
+ * actions floating over the preview text. Hover-only backgrounds
+ * are therefore neutralised here; tap feedback moves to :active,
+ * the :not() guards on the reset keep the selected row's surface
+ * and the delete-confirm tint intact, and the hover actions are
+ * revealed by :focus-within only (a tapped row is focused, so
+ * rename/delete stay reachable without a mouse). */
+@media (hover: none), (pointer: coarse) {
+  .teammate-item {
+    min-height: 48px;
+  }
+
+  .teammate-rail-item {
+    min-width: 48px;
+    min-height: 48px;
+  }
+
+  .sidebar .icon-btn,
+  .teammate-icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .teammate-confirm-btn {
+    min-height: 40px;
+  }
+
+  .sidebar-footer .settings-btn {
+    min-height: 40px;
+  }
+
+  /* Search field (styled in tokens/components.css): its base
+   * padding puts it just under 40px tall. */
+  .sidebar-search input {
+    min-height: 40px;
+  }
+
+  /* No sticky hover paint on touch. The :not() guards leave the
+   * selected row's surface and the delete-confirm row's danger
+   * tint (both defined in the base rules above) untouched. */
+  .teammate-item:hover:not(.active):not(.teammate-item-danger),
+  .teammate-rail-item:hover:not(.active),
+  .teammate-item-editing:hover {
+    background: transparent;
+  }
+
+  .teammate-icon-btn:hover,
+  .teammate-icon-btn.danger:hover {
+    color: var(--muted);
+    background: transparent;
+  }
+
+  .teammate-confirm-btn:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+
+  /* Tap feedback instead of hover feedback. */
+  .teammate-item:active:not(.teammate-item-danger),
+  .teammate-rail-item:active {
+    background: var(--fill-active);
+  }
+
+  /* Reveal row actions on focus, not on (sticky) hover. The
+   * :focus-within rule is written after the :hover rule so it
+   * wins when a tapped row is both hovered and focused. */
+  .teammate-item:hover .teammate-hover-actions {
+    opacity: 0;
+  }
+
+  .teammate-item:focus-within .teammate-hover-actions {
+    opacity: 1;
+  }
+}
+
+/* ---- Narrow sidebar ---------------------------------------------
+ * The expanded sidebar is only ever 260px wide (App.tsx desktop
+ * column) or 280px / max-85vw (mobile drawer, <768px), and below
+ * 1100px responsive.css already rails the desktop column and hides
+ * .teammate-meta — so the rules here matter for the drawer and for
+ * the 260px column's group rows.
+ *
+ * Group rows are the squeeze point: MemberAvatarStack
+ * (BotGroupManager.tsx, rendered inside .teammate-avatar-wrap)
+ * shows up to 5 avatars at 40px with -8px overlap = 168px wide,
+ * plus 32px more when the "+N" badge renders — against a 240px
+ * row content box that leaves ~60px (or ~28px) for the group name
+ * and preview. The stack's root element is the only <div> child
+ * of .teammate-avatar-wrap (a single bot avatar is a <span>), so
+ * capping the wrap and clipping that div at 104px keeps three
+ * full avatars (40 + 32 + 32) and hands the rest back to the
+ * text column, which can then actually use its ellipsis. */
+@media (max-width: 1100px) {
+  .teammate-list [data-sidebar-key],
+  .teammate-item,
+  .teammate-name-row {
+    min-width: 0;
+  }
+
+  .teammate-item {
+    gap: clamp(8px, 2.5vw, 12px);
+  }
+
+  /* :has(> div) scopes this to group rows only: a single bot
+   * avatar is a <span> and its presence dot (positioned at -1px)
+   * must not be clipped. */
+  .teammate-avatar-wrap:has(> div) {
+    max-width: 104px;
+    overflow: hidden;
+  }
+
+  .teammate-avatar-wrap > div {
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  /* Name + preview + timestamp: every flex child must be allowed
+   * to shrink below its content size or the ellipsis in the base
+   * rules never engages. (.teammate-meta and the name already
+   * carry min-width: 0 in the base rules; the row and the preview
+   * are re-asserted here for the narrow case.) */
+  .teammate-name-row .teammate-name,
+  .teammate-preview {
+    min-width: 0;
+  }
+}
+
+/* ---- Very narrow (mobile drawer at small widths) -----------------
+ * Drawer is at most 85vw here, so reclaim the timestamp and one
+ * avatar slot for the group/bot name instead of truncating the
+ * name to a few characters. */
+@media (max-width: 560px) {
+  .teammate-avatar-wrap:has(> div) {
+    max-width: 72px;
+  }
+
+  .teammate-time {
+    display: none;
+  }
+}
+
+/* ==================================================================
+ * P3.3 unified chrome — macOS traffic-light reserve for the sidebar
+ * header. With the sidebar expanded, the sidebar header is the
+ * top-left-most header, so it keeps ≥84px clear on its left for the
+ * native traffic lights (trafficLightPosition x:16, y:20 in
+ * tauri.macos.conf.json) plus a gap. The mobile-drawer sidebar uses
+ * the same .sidebar-header, so it inherits the reserve. When the
+ * sidebar is collapsed the reserve moves to the chat header instead
+ * (see teamchat.css). The base .sidebar-header rule lives in
+ * tokens/components.css (already 48px, no border-bottom).
+ * ================================================================== */
+:root[data-platform="mac"] .sidebar-header {
+  padding-left: 84px;
+}

@@ -1,0 +1,427 @@
+//! Async bot-to-bot DMs inside a group (Grok Bot style).
+//!
+//! ## Why DMs (not just handoffs)
+//!
+//! `[HANDOFF:@name]` delegates a task and the specialist's reply goes to
+//! the shared transcript. A DM is *private*: bot A asks bot B for help,
+//! B replies to A, and A synthesizes the final answer for the user. The
+//! transcript stays clean — DMs render collapsed in the UI.
+//!
+//! ## Anti-"ngô" guards (bots MUST NOT be dumb here)
+//!
+//! 1. **Max depth 3**: A→B→C→D stops. The bot at depth 3 gets no `dm_bot`
+//!    tool in context (the executor refuses anyway — defense in depth).
+//! 2. **No ping-pong**: a bot may not DM a bot that already appears in the
+//!    current chain. A→B→A is rejected.
+//! 3. **60s timeout**: the recipient's turn is wrapped in
+//!    `tokio::time::timeout`. On timeout the DM is marked `timeout` and
+//!    the sender gets a clear "no reply" result instead of hanging.
+//! 4. **Specific tasks only**: vague asks ("giúp tôi với", "help me",
+//!    "làm giúp", …) are rejected at validation time with guidance.
+//! 5. **Context cap**: 2000 chars max, truncated with a marker when over.
+//!
+//! ## How it plugs in
+//!
+//! The `dm_bot` tool (see `crate::tools::dm`) reads a [`DmContext`] from
+//! a tokio task-local. `bot_groups.rs` scopes every group turn inside
+//! `DM_CONTEXT`, carrying an `Arc<dyn DmExecutor>` that actually runs the
+//! recipient's turn. This keeps the global tool registry stateless while
+//! giving the tool everything it needs.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+/// Hard cap on DM chain depth. A→B is depth 1, B→C depth 2, C→D depth 3 —
+/// D may not DM further.
+pub const MAX_DM_DEPTH: u8 = 3;
+/// How long the sender waits for the recipient's reply before giving up.
+pub const DM_TIMEOUT_SECS: u64 = 60;
+/// Max characters of context forwarded with a DM.
+pub const MAX_CONTEXT_CHARS: usize = 2000;
+/// Minimum task length to be considered "specific".
+pub const MIN_TASK_CHARS: usize = 10;
+
+/// Lifecycle of one DM.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DmStatus {
+    Pending,
+    Replied,
+    Timeout,
+    Failed,
+}
+
+impl DmStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DmStatus::Pending => "pending",
+            DmStatus::Replied => "replied",
+            DmStatus::Timeout => "timeout",
+            DmStatus::Failed => "failed",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "replied" => DmStatus::Replied,
+            "timeout" => DmStatus::Timeout,
+            "failed" => DmStatus::Failed,
+            _ => DmStatus::Pending,
+        }
+    }
+}
+
+/// One bot-to-bot DM.
+///
+/// `group_id` is `Some` when the DM was initiated inside a group both bots
+/// belong to — the handoff is then logged to that group's transcript
+/// (visible by design, per xAI). `None` for global DMs (the bots share no
+/// group): those surface only in the DM inbox, not in any transcript.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BotDM {
+    pub id: String,
+    pub group_id: Option<String>,
+    pub from_bot_id: String,
+    pub from_bot_name: String,
+    pub to_bot_id: String,
+    pub to_bot_name: String,
+    pub task: String,
+    pub context: String,
+    pub reply: Option<String>,
+    pub status: DmStatus,
+    pub depth: u8,
+    pub reply_to_msg_id: Option<String>,
+    pub created_at: i64,
+}
+
+/// Per-turn DM context, carried in a tokio task-local so the stateless
+/// `dm_bot` tool can reach the executor and the chain guards.
+///
+/// `group_id` is `Some` inside a group turn, `None` for a global DM chain
+/// (recipient shares no group with the sender).
+#[derive(Clone)]
+pub struct DmContext {
+    pub group_id: Option<String>,
+    pub from_bot_id: String,
+    pub from_bot_name: String,
+    /// Depth of *this* turn's DM chain (0 = normal group turn).
+    pub depth: u8,
+    /// Bot ids already in this chain, in order (for ping-pong detection).
+    /// Includes the current sender as the last element.
+    pub chain: Vec<String>,
+    pub reply_to_msg_id: Option<String>,
+    pub executor: Arc<dyn DmExecutor>,
+}
+
+tokio::task_local! {
+    /// Set by `bot_groups.rs` around every group turn. Absent outside
+    /// group turns — the tool then refuses to run.
+    pub static DM_CONTEXT: DmContext;
+}
+
+/// Runs the recipient's turn for one DM. Implemented in
+/// `server/routes/bot_groups.rs` where `AppState` is available.
+///
+/// One method does the whole job: resolve `to_bot_name` against the group
+/// roster, validate the request (depth / ping-pong / specificity), persist
+/// the DM row, run the recipient's turn, store the reply, and return the
+/// reply text (or a failure reason).
+#[async_trait]
+pub trait DmExecutor: Send + Sync {
+    async fn send_dm(
+        &self,
+        ctx: &DmContext,
+        to_bot_name: &str,
+        task: &str,
+        context: &str,
+    ) -> Result<String, String>;
+
+    /// Asynchronous variant: validate + persist exactly like
+    /// `send_dm`, but run the recipient's turn in the background and
+    /// return the DM id immediately. The reply lands in the DM thread
+    /// (status pending → replied/failed/timeout) when it is ready.
+    async fn send_dm_async(
+        &self,
+        _ctx: &DmContext,
+        _to_bot_name: &str,
+        _task: &str,
+        _context: &str,
+    ) -> Result<String, String> {
+        Err("async DM is not supported by this executor".to_string())
+    }
+}
+
+/// Vague task phrases that get rejected. The bot must describe WHAT it
+/// needs, not just ask for help. Checked case-insensitively as substrings.
+const VAGUE_PHRASES: &[&str] = &[
+    "giúp tôi",
+    "giup toi",
+    "giúp mình",
+    "làm giúp",
+    "lam giup",
+    "help me",
+    "help pls",
+    "help please",
+    "please help",
+    "làm hộ",
+    "nhờ bạn",
+    "can you help",
+    "giúp với",
+    "giup voi",
+];
+
+/// Validate a DM request before sending. Returns the (possibly truncated)
+/// context on success, or a human-readable rejection reason.
+///
+/// Checks, in order:
+/// 1. depth < MAX_DM_DEPTH
+/// 2. target not already in chain (no ping-pong)
+/// 3. target != sender (no self-DM)
+/// 4. task specific enough (length + not vague)
+pub fn validate_dm_request(
+    ctx: &DmContext,
+    to_bot_id: &str,
+    task: &str,
+    context: &str,
+) -> Result<String, String> {
+    // 1. Depth guard.
+    if ctx.depth >= MAX_DM_DEPTH {
+        return Err(format!(
+            "DM chain too deep (depth {} of max {}). Synthesize what you have and answer instead of delegating further.",
+            ctx.depth, MAX_DM_DEPTH
+        ));
+    }
+    // 2. No self-DM (check before the chain guard, which would also catch
+    //    it but with a less specific message).
+    if to_bot_id == ctx.from_bot_id {
+        return Err("You cannot DM yourself. Do the task yourself or pick a teammate.".to_string());
+    }
+    // 3. No ping-pong: target must not appear earlier in the chain.
+    if ctx.chain.iter().any(|id| id == to_bot_id) {
+        return Err(
+            "That bot is already in this DM chain — DMing them again would loop. \
+             Synthesize what you have and answer."
+                .to_string(),
+        );
+    }
+    // 4. Task must be specific.
+    let task_trimmed = task.trim();
+    if task_trimmed.chars().count() < MIN_TASK_CHARS {
+        return Err(format!(
+            "Task too vague ({} chars, need at least {}). Describe exactly WHAT you need: \
+             the input, the expected output format, and any constraints.",
+            task_trimmed.chars().count(),
+            MIN_TASK_CHARS
+        ));
+    }
+    let task_lower = task_trimmed.to_lowercase();
+    if VAGUE_PHRASES.iter().any(|p| task_lower.contains(p)) {
+        return Err(
+            "Task is too vague (\"help me\" style). Rewrite it as a concrete instruction: \
+             WHAT to do, with WHAT input, and WHAT output format you expect."
+                .to_string(),
+        );
+    }
+    // 5. Context cap (truncate, don't reject — context is optional).
+    let context_out = if context.chars().count() > MAX_CONTEXT_CHARS {
+        let truncated: String = context.chars().take(MAX_CONTEXT_CHARS).collect();
+        format!("{truncated}\n…[truncated to {MAX_CONTEXT_CHARS} chars]")
+    } else {
+        context.trim().to_string()
+    };
+    Ok(context_out)
+}
+
+/// System prompt for the bot RECEIVING a DM. Strict and narrow: do the
+/// task, be concise, reply to the sender (not the user), never invent.
+pub fn dm_recipient_prompt(
+    from_bot_name: &str,
+    task: &str,
+    context: &str,
+    depth: u8,
+) -> String {
+    let context_block = if context.trim().is_empty() {
+        "(no extra context)".to_string()
+    } else {
+        context.trim().to_string()
+    };
+    format!(
+        "Đây là tin nhắn RIÊNG từ bot \"{from_bot_name}\" (không phải từ user).\n\
+         {from_bot_name} cần bạn: {task}\n\
+         Bối cảnh: {context_block}\n\
+         ---\n\
+         Quy tắc:\n\
+         1. Chỉ làm đúng task được giao, không lan man sang việc khác.\n\
+         2. Trả lời NGẮN GỌN, đi thẳng vào kết quả. Không chào hỏi dài dòng.\n\
+         3. KHÔNG chat với user trực tiếp — bạn đang trả lời cho {from_bot_name} thôi.\n\
+         4. Nếu không làm được, nói rõ lý do trong 1-2 câu, đừng bịa kết quả.\n\
+         5. Trả lời cùng ngôn ngữ với task được giao.\n\
+         {}",
+        if depth >= MAX_DM_DEPTH {
+            "QUAN TRỌNG: bạn đang ở độ sâu tối đa của chuỗi DM — KHÔNG được DM tiếp cho bot khác, \
+             hãy tự hoàn thành hoặc báo không làm được."
+        } else {
+            "Nếu thật sự cần chuyên môn của bot khác, bạn có thể dùng tool dm_bot MỘT lần nữa \
+             (ghi task thật cụ thể)."
+        }
+    )
+}
+
+/// Short instruction snippet appended to group prompts so bots know the
+/// `dm_bot` tool exists and when to use it.
+pub fn dm_tool_instructions() -> &'static str {
+    "PRIVATE BOT-TO-BOT DM (tool `dm_bot`): when you genuinely need a teammate's \
+     expertise (not just a handoff to the transcript), call `dm_bot` with:\n\
+     - `to_bot_name`: the teammate's @name from the roster\n\
+     - `task`: a CONCRETE instruction — what to do, with what input, what output format (min 10 chars, no \"help me\" vagueness)\n\
+     - `context`: relevant background (max 2000 chars, optional)\n\
+     Rules: only DM when you really need it; one DM per need (the reply comes back to you, then you synthesize); \
+     never DM yourself; never DM in a circle (A→B→A is blocked)."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct NoopExecutor;
+    #[async_trait]
+    impl DmExecutor for NoopExecutor {
+        async fn send_dm(
+            &self,
+            _ctx: &DmContext,
+            _to_bot_name: &str,
+            _task: &str,
+            _context: &str,
+        ) -> Result<String, String> {
+            Ok("ok".to_string())
+        }
+    }
+
+    fn ctx(depth: u8, chain: Vec<&str>) -> DmContext {
+        DmContext {
+            group_id: Some("g1".to_string()),
+            from_bot_id: "a".to_string(),
+            from_bot_name: "A".to_string(),
+            depth,
+            chain: chain.into_iter().map(|s| s.to_string()).collect(),
+            reply_to_msg_id: None,
+            executor: Arc::new(NoopExecutor),
+        }
+    }
+
+    #[test]
+    fn depth_limit_enforced() {
+        // Depth 3 = max: cannot DM further.
+        let c = ctx(3, vec!["a"]);
+        let err = validate_dm_request(&c, "b", "Write a parser for CSV files", "").unwrap_err();
+        assert!(err.contains("too deep"), "unexpected: {err}");
+        // Depth 2 can still DM once more.
+        let c = ctx(2, vec!["a"]);
+        assert!(validate_dm_request(&c, "b", "Write a parser for CSV files", "").is_ok());
+    }
+
+    #[test]
+    fn ping_pong_blocked() {
+        // A→B→A: A is in the chain, B cannot DM back to A.
+        let c = DmContext {
+            from_bot_id: "b".to_string(),
+            from_bot_name: "B".to_string(),
+            chain: vec!["a".to_string(), "b".to_string()],
+            ..ctx(1, vec![])
+        };
+        let err = validate_dm_request(&c, "a", "Review the code I wrote", "").unwrap_err();
+        assert!(err.contains("already in this DM chain"), "unexpected: {err}");
+        // B→C is fine (C not in chain).
+        assert!(validate_dm_request(&c, "c", "Review the code I wrote", "").is_ok());
+    }
+
+    #[test]
+    fn self_dm_blocked() {
+        let c = ctx(0, vec!["a"]);
+        let err = validate_dm_request(&c, "a", "Do the thing yourself now", "").unwrap_err();
+        assert!(err.contains("yourself"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn vague_tasks_rejected() {
+        let c = ctx(0, vec!["a"]);
+        // Too short.
+        let err = validate_dm_request(&c, "b", "help", "").unwrap_err();
+        assert!(err.contains("too vague") || err.contains("chars"), "unexpected: {err}");
+        // Vague phrase, long enough.
+        let err = validate_dm_request(&c, "b", "giúp tôi với việc này nhé", "").unwrap_err();
+        assert!(err.contains("too vague"), "unexpected: {err}");
+        let err = validate_dm_request(&c, "b", "Can you help me please with this?", "").unwrap_err();
+        assert!(err.contains("too vague"), "unexpected: {err}");
+        // Specific task passes.
+        assert!(validate_dm_request(
+            &c,
+            "b",
+            "Write a Python function parse_csv(path) returning list of dicts",
+            ""
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn context_truncated_not_rejected() {
+        let c = ctx(0, vec!["a"]);
+        let long = "x".repeat(MAX_CONTEXT_CHARS + 100);
+        let out = validate_dm_request(&c, "b", "Summarize this document into 3 bullets", &long)
+            .expect("long context should truncate, not reject");
+        assert!(out.contains("truncated"), "expected truncation marker");
+        assert!(out.chars().count() <= MAX_CONTEXT_CHARS + 100);
+        // Empty context is fine.
+        let out = validate_dm_request(&c, "b", "Summarize this document into 3 bullets", "")
+            .expect("empty context ok");
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn recipient_prompt_has_strict_rules() {
+        let p = dm_recipient_prompt("Coder", "Write the parser", "some ctx", 1);
+        assert!(p.contains("RIÊNG"));
+        assert!(p.contains("Coder"));
+        assert!(p.contains("Write the parser"));
+        assert!(p.contains("NGẮN GỌN"));
+        assert!(p.contains("KHÔNG chat với user"));
+        assert!(p.contains("đừng bịa"));
+        // At max depth the prompt forbids further DMs.
+        let p3 = dm_recipient_prompt("Coder", "Write the parser", "", MAX_DM_DEPTH);
+        assert!(p3.contains("KHÔNG được DM tiếp"));
+    }
+
+    #[test]
+    fn dm_status_round_trip() {
+        assert_eq!(DmStatus::from_str("replied"), DmStatus::Replied);
+        assert_eq!(DmStatus::from_str("timeout"), DmStatus::Timeout);
+        assert_eq!(DmStatus::from_str("failed"), DmStatus::Failed);
+        assert_eq!(DmStatus::from_str("bogus"), DmStatus::Pending);
+        assert_eq!(DmStatus::Replied.as_str(), "replied");
+    }
+
+    #[test]
+    fn bot_dm_serializes() {
+        let dm = BotDM {
+            id: "dm1".to_string(),
+            group_id: Some("g1".to_string()),
+            from_bot_id: "a".to_string(),
+            from_bot_name: "A".to_string(),
+            to_bot_id: "b".to_string(),
+            to_bot_name: "B".to_string(),
+            task: "Do X".to_string(),
+            context: "ctx".to_string(),
+            reply: None,
+            status: DmStatus::Pending,
+            depth: 1,
+            reply_to_msg_id: None,
+            created_at: 123,
+        };
+        let v = serde_json::to_value(&dm).expect("serialize");
+        assert_eq!(v["status"], serde_json::json!("pending"));
+        assert_eq!(v["depth"], serde_json::json!(1));
+    }
+}

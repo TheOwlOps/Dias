@@ -1,0 +1,407 @@
+/**
+ * Tests for the approvals client layer in lib/api.ts.
+ *
+ * Pins the client against the REAL server shapes in
+ * crates/boom-core/src/server/routes/approvals.rs +
+ * server/approvals.rs. After the payments-only policy change
+ * (owner directive 2026-11-07):
+ * - GET /api/approvals: `{pending, grants, broker_timeout_secs, …}`
+ *   where pendings carry {id, tool, bot_id, session_id, class, kind,
+ *   summary, created_at, expires_at} — payment pendings also carry
+ *   `payment` {amount, currency, description} (payment-card polish,
+ *   2026-11-08); the client surfaces pending + timeout only —
+ *   remembered grants retired (the server may still send the legacy
+ *   `grants` field; the client ignores it);
+ * - POST /api/approvals/decide `{id, decision}` with decision ∈
+ *   {allow_once, deny} — there is no allow_remember client anymore;
+ * - decide failures keep their HTTP status (404 expired) via
+ *   ApprovalRequestError.
+ * The Auto Review config client is gone with its chat-UI editor;
+ * the review ANNOTATION parser on pendings stays (it renders on the
+ * payment card).
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  ApprovalRequestError,
+  answerApprovalQuestion,
+  decideApproval,
+  denyApprovalQuestion,
+  getApprovals,
+  parseApprovalsSnapshot,
+} from "./api";
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const NOW = 1_800_000_000;
+
+describe("parseApprovalsSnapshot", () => {
+  it("parses broker + legacy pendings from the real snapshot shape", () => {
+    const snap = parseApprovalsSnapshot({
+      enabled: false,
+      allow_always: [],
+      ask_first: [],
+      window_secs: 600,
+      broker_timeout_secs: 900,
+      pending: [
+        {
+          id: "brok_1",
+          tool: "stripe_create_charge",
+          bot_id: "bot-7",
+          session_id: "s1",
+          class: "payment",
+          kind: "broker",
+          summary: "stripe_create_charge → cus_123",
+          created_at: NOW,
+          expires_at: NOW + 900,
+        },
+        {
+          id: "appr_1",
+          tool: "shell_run",
+          args_digest: "{\"cmd\":\"ls\"} (#1a2b)",
+          created_at: NOW,
+          expires_at: NOW + 600,
+        },
+      ],
+      // The server snapshot may still carry the legacy grants field;
+      // the client must not surface it (surface retired).
+      grants: [
+        {
+          id: "grant_1",
+          bot_id: "bot-7",
+          tool: "shell_run",
+          args_sha256: "ab12",
+          summary: "npm test (cwd: /tmp/x)",
+          created_at: NOW,
+        },
+      ],
+    });
+    expect(snap.broker_timeout_secs).toBe(900);
+    expect(snap.pending).toHaveLength(2);
+    expect(snap.pending[0]).toMatchObject({
+      id: "brok_1",
+      kind: "broker",
+      bot_id: "bot-7",
+      class: "payment",
+      summary: "stripe_create_charge → cus_123",
+    });
+    // Legacy pending: normalized to kind "broker", no summary, and the
+    // raw args digest is NOT carried through as a summary.
+    expect(snap.pending[1]).toMatchObject({ id: "appr_1", kind: "broker", bot_id: null, summary: null });
+    expect(snap.pending[1].summary).toBeNull();
+    expect("grants" in snap).toBe(false);
+  });
+
+  it("tolerates a snapshot with no pending array", () => {
+    const snap = parseApprovalsSnapshot({ enabled: false });
+    expect(snap.pending).toEqual([]);
+    expect(snap.broker_timeout_secs).toBeNull();
+  });
+
+  it("parses the structured payment details; absent or all-empty stays null", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [
+        {
+          id: "brok_rich",
+          tool: "mcp_stripe_create_charge",
+          bot_id: "bot-7",
+          session_id: "s1",
+          class: "payment",
+          kind: "broker",
+          summary: "Charge a card via Stripe — Pro plan (2500 USD)",
+          payment: { amount: "2500", currency: "USD", description: "Pro plan" },
+          created_at: NOW,
+          expires_at: NOW + 900,
+        },
+        {
+          id: "brok_bare",
+          tool: "stripe_create_charge",
+          class: "payment",
+          kind: "broker",
+          summary: "Charge a card via Stripe",
+          payment: { description: "Charge a card via Stripe" },
+          created_at: NOW,
+          expires_at: NOW + 900,
+        },
+        {
+          id: "brok_none",
+          tool: "shell_run",
+          class: "shell",
+          kind: "broker",
+          summary: "ls",
+          created_at: NOW,
+          expires_at: NOW + 900,
+        },
+        {
+          id: "brok_junk",
+          tool: "stripe_create_charge",
+          class: "payment",
+          kind: "broker",
+          payment: { amount: 2500, currency: "" },
+          created_at: NOW,
+          expires_at: NOW + 900,
+        },
+      ],
+    });
+    expect(snap.pending[0].payment).toEqual({
+      amount: "2500",
+      currency: "USD",
+      description: "Pro plan",
+    });
+    // Partial details survive (description-only fallback pendings).
+    expect(snap.pending[1].payment).toEqual({
+      amount: null,
+      currency: null,
+      description: "Charge a card via Stripe",
+    });
+    expect(snap.pending[2].payment).toBeNull();
+    // Non-string / empty fields normalize away; all-empty → null.
+    expect(snap.pending[3].payment).toBeNull();
+  });
+});
+
+describe("approvals requests", () => {
+  it("getApprovals fetches /api/approvals and parses the snapshot", async () => {
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { pending: [], broker_timeout_secs: 900 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const snap = await getApprovals();
+    expect(snap.pending).toEqual([]);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/approvals");
+  });
+
+  it("decideApproval posts {id, decision} to /api/approvals/decide", async () => {
+    const fetchMock = vi.fn(async (..._args: unknown[]) => jsonResponse(200, { ok: true, outcome: "granted_once" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await decideApproval("brok_1", "allow_once");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/approvals/decide");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ id: "brok_1", decision: "allow_once" });
+  });
+
+  it("a 404 decide (expired) rejects with ApprovalRequestError keeping the status", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(404, { error: "approval request not found or expired" })),
+    );
+    const err: unknown = await decideApproval("brok_gone", "allow_once").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ApprovalRequestError);
+    expect((err as ApprovalRequestError).status).toBe(404);
+    expect((err as Error).message).toBe("approval request not found or expired");
+  });
+});
+
+describe("review annotations", () => {
+  it("parses review annotations defensively", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [
+        { id: "b1", tool: "stripe_create_charge", kind: "broker", created_at: NOW, expires_at: NOW + 900, review: { status: "ok", verdict: "deny", reason: "no charges", rules: ["Never charge"] } },
+        { id: "b2", tool: "stripe_create_charge", kind: "broker", created_at: NOW, expires_at: NOW + 900, review: { status: "unavailable" } },
+        { id: "b3", tool: "stripe_create_charge", kind: "broker", created_at: NOW, expires_at: NOW + 900, review: "junk" },
+        { id: "b4", tool: "stripe_create_charge", kind: "broker", created_at: NOW, expires_at: NOW + 900 },
+      ],
+    });
+    expect(snap.pending[0].review).toEqual({ status: "ok", verdict: "deny", reason: "no charges", rules: ["Never charge"] });
+    expect(snap.pending[1].review).toEqual({ status: "unavailable" });
+    expect(snap.pending[2].review).toBeNull();
+    expect(snap.pending[3].review).toBeNull();
+  });
+});
+
+describe("tickets client (IDEA 1 needs-human surface)", () => {
+  it("parseTicketsList maps the real GET /api/tickets shape", async () => {
+    const { parseTicketsList } = await import("./api");
+    const out = parseTicketsList({
+      ok: true,
+      total: 1,
+      tickets: [
+        {
+          id: "tkt_0123456789abcdef",
+          kind: "channel_message",
+          state: "needs_human",
+          bot_id: "bot-7",
+          session_id: "chan_telegram_42",
+          channel: "telegram",
+          chat_id: "42",
+          delivery: { status: "none", attempts: 0 },
+          attempts: 4,
+          last_error: "provider timeout",
+          blocked_reason: "turn_failed_exhausted",
+          created_at: NOW,
+          updated_at: NOW,
+          history: [],
+        },
+      ],
+    });
+    expect(out).toEqual([
+      {
+        id: "tkt_0123456789abcdef",
+        kind: "channel_message",
+        state: "needs_human",
+        bot_id: "bot-7",
+        reason: "turn_failed_exhausted",
+        last_error: "provider timeout",
+        channel: "telegram",
+        attempts: 4,
+        created_at: NOW,
+        updated_at: NOW,
+      },
+    ]);
+  });
+
+  it("getNeedsHumanTickets queries state=needs_human; requeue/discard post to the ticket routes", async () => {
+    const { getNeedsHumanTickets, requeueTicket, discardTicket } = await import("./api");
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { ok: true, total: 0, tickets: [] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await getNeedsHumanTickets();
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/tickets?state=needs_human");
+    await requeueTicket("tkt_abc");
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/api/tickets/tkt_abc/requeue");
+    expect((fetchMock.mock.calls[1][1] as RequestInit).method).toBe("POST");
+    await discardTicket("tkt_abc");
+    expect(String(fetchMock.mock.calls[2][0])).toContain("/api/tickets/tkt_abc/discard");
+  });
+});
+
+describe("owner questions client (MRTR, MCP dual-era Wave 3)", () => {
+  // The exact shape questions_snapshot() serves: one request is an
+  // elicitation with a requestedSchema carrying an enumerated
+  // property (enum + enumNames), the other is a schema-less
+  // free-form request.
+  const QUESTION = {
+    id: "ques_1700000000_1",
+    kind: "question",
+    bot_id: "main",
+    session_id: "default",
+    tool: "mcp_design_ask",
+    messages: ["Which color?", "Anything else?"],
+    input_requests: {
+      color: {
+        method: "elicitation/create",
+        params: {
+          message: "Which color?",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              choice: {
+                type: "string",
+                title: "Color",
+                enum: ["blue", "red"],
+                enumNames: ["Ocean blue", "Sunset red"],
+              },
+            },
+            required: ["choice"],
+          },
+        },
+      },
+      note: {
+        method: "elicitation/create",
+        params: { message: "Anything else?" },
+      },
+    },
+    created_at: NOW,
+    expires_at: NOW + 900,
+  };
+
+  it("parseApprovalsSnapshot maps the questions key into answerable requests", () => {
+    const snap = parseApprovalsSnapshot({ pending: [], questions: [QUESTION] });
+    expect(snap.questions).toEqual([
+      {
+        id: "ques_1700000000_1",
+        bot_id: "main",
+        session_id: "default",
+        tool: "mcp_design_ask",
+        messages: ["Which color?", "Anything else?"],
+        requests: [
+          {
+            key: "color",
+            message: "Which color?",
+            url: null,
+            fields: [
+              {
+                name: "choice",
+                label: "Color",
+                kind: "enum",
+                options: [
+                  { value: "blue", label: "Ocean blue" },
+                  { value: "red", label: "Sunset red" },
+                ],
+                required: true,
+                description: null,
+              },
+            ],
+          },
+          { key: "note", message: "Anything else?", url: null, fields: null },
+        ],
+        created_at: NOW,
+        expires_at: NOW + 900,
+      },
+    ]);
+  });
+
+  it("a snapshot without the questions key (older server) parses to no questions", () => {
+    expect(parseApprovalsSnapshot({ pending: [] }).questions).toEqual([]);
+  });
+
+  it("malformed question entries are skipped, not fatal", () => {
+    const snap = parseApprovalsSnapshot({
+      pending: [],
+      questions: [{ id: 42 }, { ...QUESTION, id: "ques_ok" }],
+    });
+    expect(snap.questions.map((q) => q.id)).toEqual(["ques_ok"]);
+  });
+
+  it("answerApprovalQuestion posts {id, input_responses} to /api/approvals/answer", async () => {
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { ok: true }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await answerApprovalQuestion("ques_1", { color: { answer: "blue" } });
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/approvals/answer");
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      id: "ques_1",
+      input_responses: { color: { answer: "blue" } },
+    });
+  });
+
+  it("denyApprovalQuestion posts {id, deny: true} to the same route", async () => {
+    const fetchMock = vi.fn(async (..._args: unknown[]) =>
+      jsonResponse(200, { ok: true }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await denyApprovalQuestion("ques_1");
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/approvals/answer");
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({ id: "ques_1", deny: true });
+  });
+
+  it("an expired question (404) surfaces as ApprovalRequestError with its status", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(404, { ok: false, error: "not_found" })),
+    );
+    await expect(answerApprovalQuestion("ques_gone", {})).rejects.toMatchObject({
+      name: "ApprovalRequestError",
+      status: 404,
+    });
+  });
+});

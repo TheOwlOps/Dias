@@ -1,0 +1,2226 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SendHorizonal, RotateCcw, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Monitor, Pencil, X, Square } from "lucide-react";
+import { listBots, listBotTemplates, postChat, setActiveBot, isProviderNotConfiguredError, isAgentBusyError, isApiHttpError, isBackendUnreachableError, getTurnStatus, getSessionMessages, getSessionPlan, compactSession, listSessions, API_BASE, getBrowserStatus, cancelTurn, apiAuthHeaders } from "../lib/api";
+import { humanizeTurnError } from "../lib/turnErrors";
+import { TurnRevalidator, reconcilePolledMessages } from "../lib/turnRevalidation";
+import { PlanCard } from "./PlanCard";
+import {
+  applyLoadedPlan,
+  applyPublishedPlan,
+  beginPlanTurn,
+  formatElapsedClock,
+  initialPlanSessionState,
+  parsePlanSteps,
+  planToAttach,
+  switchPlanSession,
+  type PlanSessionState,
+} from "../lib/planState";
+import { useChatScroll } from "../lib/useChatScroll";
+import { usePrefersReducedMotion } from "../lib/usePrefersReducedMotion";
+import {
+  anchorDelta,
+  badgeLabel,
+  captureAnchor,
+  distanceFromBottom,
+  isPinnedDistance,
+  type ScrollSnapshot,
+} from "../lib/scrollMachine";
+import { specialtyPlaceholderKey } from "../lib/specialtyPlaceholder";
+import { useRotatingPlaceholder } from "../lib/rotatingPlaceholder";
+import { parseSlashCommand, SLASH_COMMANDS } from "../lib/slashCommands";
+import type { Bot as BotInfo, BotTemplate, ChatMessage, ChatRequest, Strategy, ThoughtStep } from "../lib/types";
+import { formatSmartTime, formatFullTime } from "../lib/formatTime";
+import { MessageBubble } from "./MessageParts";
+import { BoomiAvatar } from "./BoomiAvatar";
+import { BotAvatar } from "./BotAvatar";
+import BackendStatus from "./BackendStatus";
+import {
+  ApprovalPendingCardView,
+  ApprovalQuestionCardView,
+  ApprovalsEndArea,
+  NeedsHumanTicketCardView,
+  useApprovalsSurface,
+} from "./ApprovalCard";
+import { placeByTurnSpan, placePendings } from "../lib/approvalPlacement";
+import {
+  RoutineDraftCard,
+  openRoutineDraft,
+  useRoutineDrafts,
+} from "./RoutineDraftCard";
+import { BrowserViewPanel } from "./BrowserViewPanel";
+import { BoomiEmptyState } from "./BoomiEmptyState";
+import { OnboardingCards } from "./OnboardingCards";
+import { Thoughts } from "./Thoughts";
+import { deriveWhisper, type Whisper } from "./statusWhisper";
+import { StatusWhisperLine } from "./StatusWhisper";
+import { MessageFeedbackButtons } from "./MessageFeedbackButtons";
+import { isPersistedDmMessageId } from "../lib/feedback";
+import { notifyTaskComplete } from "../lib/notifications";
+import { useLanguage } from "../lib/language";
+import { useDraft } from "../lib/drafts";
+import { ComposerMenuWithPill, ComposerVoiceButton, HeaderModelPill, MessageSpeakButton } from "./ComposerMenu";
+import { Skeleton } from "./Skeleton";
+import "../styles/effects.css";
+import "../styles/teamchat.css"; // tc-header only; messages use grokchat.css
+import "../styles/grokchat.css";
+import { uid, animatedSegmentIndex, closePartialMarkdown, splitRevealedSegments } from "./chatHelpers";
+
+// TEXT REVEAL (Grok-style block reveal): the client does NOT render
+// text character-by-character. Both paths buffer the reply and reveal
+// it as COMPLETE segments (chatHelpers.splitRevealedSegments): a
+// block lands only when safely complete — terminated by a blank line
+// outside any fenced code block, or a completed ATX heading line —
+// and each landed segment animates in once with .gc-seg / gc-rise.
+//  - Live (token) path: tokens are buffered into one state write per
+//    animation frame (see the token branch in `send`), but the live
+//    bubble renders NOTHING — the status whisper (statusWhisper.ts)
+//    is the turn's only working face, and the buffered text lands as
+//    ONE block when the turn settles. (Wave 1: the pre-Wave-1 live
+//    path revealed completed segments mid-turn; the first-paint
+//    guard that switched it to sentence-boundary reveal after ~2s
+//    went with it — there is no live text left to guard.)
+//  - Whole-reply path: agent (ReAct) replies arrive whole; the
+//    reveal lands every segment in a single state write (one block),
+//    then the settled MessageBubble renders the full text.
+// At settle the streaming message is replaced with the full reply,
+// so no text is ever lost to the reveal. A slim caret rides the last
+// revealed segment (grokchat.css .gc-streaming).
+const MAX_INPUT_PX = 200; // composer auto-resize cap
+const COPY_FEEDBACK_MS = 1500;
+
+/**
+ * Skeleton bubble widths for the history-loading state: alternating
+ * bot/user rows with varied widths so the placeholder reads like a
+ * real conversation.
+ */
+const HISTORY_SKELETON_WIDTHS = ["52%", "34%", "61%", "28%", "47%"];
+
+/**
+ * Every segment of a COMPLETE reply: the safely-completed blocks plus
+ * the final rest (a whole reply is finished, so its unterminated tail
+ * is a segment too — unlike the live path, which hides the rest).
+ */
+function allSegments(text: string): string[] {
+  const { revealed, rest } = splitRevealedSegments(text);
+  return rest.trim() ? [...revealed, rest] : revealed;
+}
+
+/** Bot-switching surface exposed to parents (e.g. the sidebar) via onBotApi. */
+export interface BotApi {
+  bots: BotInfo[];
+  activeBotId: string | null;
+  switchBot: (id: string) => Promise<void>;
+}
+
+type Props = {
+  sessionId: string | null;
+  /**
+   * Toggles the active bot's BotPanel (Wave S1, G3): fired by clicking
+   * the bot's avatar/name in the chat header. App owns the panel state
+   * (persisted per bot); ChatView only reports the click.
+   */
+  onTogglePanel(): void;
+  /**
+   * Opens the Settings view (defaults to the Providers section, which holds
+   * the full provider configuration). Optional so older callers keep
+   * compiling — when absent, the provider prompt still renders, just
+   * without the shortcut button.
+   */
+  onOpenSettings?: () => void;
+  /**
+   * Optional hook for parents that own bot selection (e.g. a sidebar):
+   * receives { bots, activeBotId, switchBot } whenever it changes, so the
+   * parent can render its own picker and switch bots without the in-header
+   * dropdown this component used to have.
+   */
+  onBotApi?: (api: BotApi) => void;
+  /**
+   * True while the session's message history is loading — renders
+   * skeleton message bubbles instead of the empty state. Defaults to
+   * false; no history fetch exists yet (see the sessionId effect).
+   */
+  loadingHistory?: boolean;
+  /**
+   * The bot roster, owned by the parent (App). Single source of truth —
+   * ChatView must NOT keep its own copy: a stale private roster used to
+   * overwrite the parent's fresh list via onBotApi, resurrecting deleted
+   * bots and hiding newly created ones.
+   */
+  bots: BotInfo[];
+  /**
+   * Reports the bot currently mid-turn (its id while `sending`, else
+   * null) so the parent can light up the roster row's working presence
+   * and avatar motion. Without this the sidebar never learns a bot is
+   * working — the Bot payload carries no such flag.
+   */
+  onTurnActive?: (botId: string | null) => void;
+};
+
+export function ChatView({ sessionId, onTogglePanel, onOpenSettings, onBotApi, loadingHistory = false, bots, onTurnActive }: Props) {
+  const { t } = useLanguage();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Grok-style per-conversation draft: typing is preserved when switching
+  // conversations and restored on return (localStorage `boom.draft.*`).
+  const { draft: input, setDraft: setInput, clearDraft } = useDraft(sessionId);
+  // Mirror of the draft for the voice-transcript listener (registered
+  // once; the draft setter itself only accepts a plain value).
+  const inputRefText = useRef(input);
+  inputRefText.current = input;
+  const [sending, setSending] = useState(false);
+  // Remote-busy: a turn for the DISPLAYED session is running
+  // server-side but was not started by this view instance (sent from
+  // another session view, a channel, a cron). Discovered and tracked
+  // by the TurnRevalidator effect below; the composer treats
+  // `sending || remoteBusy` as busy so a busy conversation never
+  // presents an idle composer (and a probe send can never 429).
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const remoteBusyRef = useRef(false);
+  const setRemoteBusyBoth = useCallback((v: boolean) => {
+    remoteBusyRef.current = v;
+    setRemoteBusy(v);
+  }, []);
+  const revalidatorRef = useRef<TurnRevalidator | null>(null);
+  const busy = sending || remoteBusy;
+  /** Bot whose live browser panel is open (Bot Browser v2); null = closed. */
+  const [browserBotId, setBrowserBotId] = useState<string | null>(null);
+  /** Grokbot access levels: "side" = pinned preview panel in the chat
+   *  layout, "takeover" = full-screen driving seat. The user opens the
+   *  panel deliberately from the header Monitor button — no auto-pop. */
+  const [browserMode, setBrowserMode] = useState<"side" | "takeover">("side");
+  /** True while the active bot has a live browser page (hot/warm tier) —
+   *  drives the status dot on the Monitor button (Grokbot's Status level). */
+  const [botBrowsing, setBotBrowsing] = useState(false);
+  /** Brief "sent" bounce on the composer (see .gc-sent in micro-interactions.css). */
+  const [sentPulse, setSentPulse] = useState(false);
+  const placeholderIdeas = [
+    t("chat.ph1"),
+    t("chat.ph2"),
+    t("chat.ph3"),
+    t("chat.ph4"),
+  ];
+  const rotatingPh = useRotatingPlaceholder(
+    placeholderIdeas,
+    !sending && input.trim() === "",
+  );
+  const [phase, setPhase] = useState<string | null>(null);
+  // Live "Thoughts" timeline for the in-flight turn: collected from SSE
+  // status events, rendered by <Thoughts live> under the thinking bubble.
+  const [liveSteps, setLiveSteps] = useState<ThoughtStep[]>([]);
+  const [lastStrategy, setLastStrategy] = useState<Strategy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Gentle, non-blocking prompt shown when the user sends a message before
+  // any AI provider is configured (see the catch in `send`). It never blocks
+  // sending — the message still goes through once a key is added in Settings.
+  const [noProvider, setNoProvider] = useState(false);
+
+  // Block-reveal state for whole replies: id of the assistant message
+  // being revealed and how many segments are currently visible.
+  const [typingId, setTypingId] = useState<string | null>(null);
+  const [revealedSegCount, setRevealedSegCount] = useState(0);
+
+  // Copy-to-clipboard feedback: id of the message showing "Copied".
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  // Custom bots (Grok-style): roster + active bot. The in-header dropdown
+  // picker is gone (the sidebar owns selection now) but the roster logic
+  // is unchanged, and switchBot is exposed to parents via onBotApi.
+  // bots comes from props (parent-owned single source of truth).
+  const [activeBotId, setActiveBotId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("boom.activeBotId");
+    } catch {
+      return null;
+    }
+  });
+  const [botMenuOpen, setBotMenuOpen] = useState(false);
+  const [botError, setBotError] = useState<string | null>(null);
+  // Session variant for /new and /resume. Empty = default `botmsg_<bot_id>`.
+  const [sessionSuffix, setSessionSuffix] = useState<string>("");
+  // No composer mode: the bot routes each message itself (fast
+  // chitchat path vs the tool-using agent loop) — nothing to pick.
+  // Tracks the in-progress streaming assistant message for live tokens.
+  const streamingId = useRef<string | null>(null);
+  // The id of the message currently receiving live tokens (state twin
+  // of streamingId so the row avatar/bubble can render its live form).
+  const [liveStreamId, setLiveStreamId] = useState<string | null>(null);
+  // Tokens are buffered here and flushed to state once per animation
+  // frame — per-token setState made the stream visibly jumpy.
+  const tokenBuf = useRef("");
+  const tokenRaf = useRef<number | null>(null);
+  // The model's reasoning, streamed live into the Thoughts panel.
+  const thoughtBuf = useRef("");
+  const thoughtRaf = useRef<number | null>(null);
+  const [liveThought, setLiveThought] = useState("");
+  // The session's current agent plan (update_plan): shown pinned
+  // above the composer and attached to the reply that produced it.
+  // All transitions go through the pure state machine in
+  // lib/planState.ts: a new plan replaces the old one, a session
+  // switch clears the old session's plan synchronously, and only a
+  // plan published during the current turn is attached to its reply
+  // (the previous ad-hoc ref was never reset, so stale plans — blocked
+  // steps included — stacked onto every later reply and session).
+  const [planState, setPlanState] = useState<PlanSessionState>(
+    initialPlanSessionState,
+  );
+  const planStateRef = useRef(planState);
+  // Synchronous dispatch: the ref is updated immediately (the SSE
+  // handler and the turn-end attachment read it within the same turn),
+  // the state twin drives the pinned card's render.
+  const dispatchPlan = useCallback(
+    (fn: (s: PlanSessionState) => PlanSessionState) => {
+      planStateRef.current = fn(planStateRef.current);
+      setPlanState(planStateRef.current);
+    },
+    [],
+  );
+  const sessionPlan = planState.steps;
+
+  // Phase 2 chat behavior (P2.1/P2.2/P2.4/P2.8/P2.13):
+  // - reducedMotion: the JS-side signal (OS media query + the in-app
+  //   Settings toggle) driving reveal ticks and programmatic scroll.
+  // - (removed in Wave 1: the first-paint guard — the live bubble no
+  //   longer renders text mid-turn, so there is nothing to guard.)
+  // - turnStart/lastActivity + a 500ms tick while sending drive the
+  //   narration ladder: plan-card elapsed (>10s) and the stall rules
+  //   (Thoughts stall line at 15s without activity, plan flag at 60s).
+  const reducedMotion = usePrefersReducedMotion();
+  const turnStartRef = useRef(0);
+  const lastActivityRef = useRef(0);
+  // Turn generation guard (A4-H5): the history effect bumps this on
+  // every session change; a turn captures it at start and every late
+  // mutation (status events, settle, error, cleanup) checks it — a
+  // bot switch mid-turn makes the old turn's UI effects no-ops
+  // instead of leaking its plan/reply into the new conversation.
+  const turnGenRef = useRef(0);
+  // Session of the currently in-flight turn (for the history-load
+  // race: a same-session history fetch resolving mid-turn must not
+  // wipe the turn's optimistic messages — it defers instead).
+  const activeTurnSessionRef = useRef<string | null>(null);
+  const deferredHistoryRef = useRef<string | null>(null);
+  const [historyNonce, setHistoryNonce] = useState(0);
+  const [turnNow, setTurnNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!sending) return;
+    const iv = window.setInterval(() => setTurnNow(Date.now()), 500);
+    return () => window.clearInterval(iv);
+  }, [sending]);
+  const turnElapsed = sending ? Math.max(0, turnNow - turnStartRef.current) : 0;
+  const stallMs = sending ? Math.max(0, turnNow - lastActivityRef.current) : 0;
+  // Regenerate version chain (P2.10): texts of the reply being
+  // regenerated, consumed by the next turn's settle.
+  const pendingVersionsRef = useRef<string[] | null>(null);
+  // Burst-coalescing bookkeeping (P2.8): per reveal path, the segment
+  // count at the last commit and which index animated for it. Mutated
+  // during render but idempotently — same inputs, same result.
+  const typingAnimRef = useRef<{ count: number; idx: number }>({
+    count: 0,
+    idx: -1,
+  });
+  // Template catalog for specialty placeholders (P2.13), fetched once.
+  const [templates, setTemplates] = useState<BotTemplate[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    listBotTemplates()
+      .then((ts) => {
+        if (!cancelled) setTemplates(ts);
+      })
+      .catch(() => {
+        // No catalog: placeholders stay generic.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  // Images staged in the composer (vision input), as data URLs.
+  const [attachments, setAttachments] = useState<
+    { id: string; name: string; mime: string; dataUrl: string }[]
+  >([]);
+
+  // The "+" menu's file picker dispatches picked image files here.
+  useEffect(() => {
+    const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+    const onAttach = (e: Event) => {
+      const files = (e as CustomEvent<{ files: File[] }>).detail?.files ?? [];
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) continue;
+        if (file.size > MAX_IMAGE_BYTES) {
+          setError(t("composer.imageTooLarge"));
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          setAttachments((prev) => {
+            if (prev.length >= 4) {
+              setError(t("composer.tooManyImages"));
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                id: uid(),
+                name: file.name,
+                mime: file.type,
+                dataUrl: String(reader.result),
+              },
+            ];
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+    };
+    window.addEventListener("boom:attach-images", onAttach);
+    return () => window.removeEventListener("boom:attach-images", onAttach);
+  }, [t]);
+  // Grokbot-style avatar mood: speaking (streaming), working (tools),
+  // happy (turn just finished), thinking, online.
+  const [avatarMood, setAvatarMood] = useState<"online" | "thinking" | "speaking" | "working" | "happy">("online");
+  const sessionIdForBot = activeBotId
+    ? `botmsg_${activeBotId}${sessionSuffix ? `_${sessionSuffix}` : ""}`
+    : "";
+
+  // Wave 4: approval/consent cards live IN this transcript. The hook
+  // polls the server's pending state scoped to this bot; placement is
+  // re-derived on every render (placePendings) — a card anchors right
+  // after the user message that opened its turn, or renders in-flow
+  // at the transcript end when its turn is not in this session
+  // (channel-/routine-/ticket-born). No placement state is kept here.
+  // Roster for the orphan test (review F1): pendings whose bot_id
+  // is not a live roster bot — "main" (bot-less turns) or a deleted
+  // bot — render at the end of this DM. While the roster has not
+  // loaded (empty), pass null so unknown ids stay strict-scoped.
+  const rosterBotIds = useMemo(() => bots.map((b) => b.id), [bots]);
+  const approvals = useApprovalsSurface(
+    activeBotId,
+    bots.length > 0 ? rosterBotIds : null,
+  );
+  const botNames = useMemo(
+    () => new Map(bots.map((b) => [b.id, b.name])),
+    [bots],
+  );
+  const pendingPlacement = useMemo(
+    () => placePendings(messages, sessionIdForBot, approvals.pending),
+    [messages, sessionIdForBot, approvals.pending],
+  );
+  // Owner questions (MRTR) ride the same placement derivation:
+  // they carry the snapshot's session_id/created_at linkage, so a
+  // question parks right after the user message that opened its
+  // turn, or at the transcript end when its turn is not this one.
+  const questionPlacement = useMemo(
+    () => placePendings(messages, sessionIdForBot, approvals.questions),
+    [messages, sessionIdForBot, approvals.questions],
+  );
+  // Wave 4, item 2: routine drafts staged from chat turns render as
+  // compact cards at their turn (span rule — drafts carry no
+  // session). The card only opens the staged draft in the Routines
+  // editor; it never saves (Wave 3 guards intact).
+  const routineDrafts = useRoutineDrafts(activeBotId);
+  const draftPlacement = useMemo(
+    () => placeByTurnSpan(messages, routineDrafts),
+    [messages, routineDrafts],
+  );
+
+  // Load persisted chat history for the active bot (P1). Session IDs are
+  // namespaced per bot (`botmsg_<bot_id>`), so this only ever loads the
+  // current bot's own history.
+  // Session identity of the previous history-effect run: the
+  // switch-only resets below (error card, remote-busy) must not fire
+  // on the deferred-history re-run (historyNonce), which is the SAME
+  // session settling after a local turn.
+  const prevHistorySessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    // A4-H5: a new session generation begins — any turn still in
+    // flight from the previous session is now stale.
+    turnGenRef.current += 1;
+    if (prevHistorySessionRef.current !== sessionIdForBot) {
+      prevHistorySessionRef.current = sessionIdForBot;
+      // Parity with GroupChatView's switch effect: a fatal error card
+      // from the previous session must not follow the user into this
+      // one (it previously survived every bot switch).
+      setError(null);
+      setRemoteBusyBoth(false);
+      // The no-provider card belongs to the previous bot too: a bot
+      // WITH a provider must not inherit the previous bot's card.
+      setNoProvider(false);
+    }
+    // The stale turn will never clear its in-flight marker (its
+    // finally is generation-guarded), so clear it here; a send in
+    // THIS session sets it again before any fetch can resolve.
+    activeTurnSessionRef.current = null;
+    // Reset the abandoned turn's UI state for the same reason —
+    // otherwise the new conversation sits in "sending" forever with
+    // the old turn's phase/steps/streaming flags. (On the deferred-
+    // history re-run this is a no-op: that turn already settled.)
+    setSending(false);
+    setPhase(null);
+    setLiveSteps([]);
+    setLiveThought("");
+    setLiveStreamId(null);
+    setTypingId(null);
+    // Scroll restore (P2.12): stash the OUTGOING conversation's
+    // position first (the DOM still shows it), then arm the incoming
+    // conversation's saved position for the post-render restore.
+    saveScrollSnapshot(prevScrollKeyRef.current);
+    prevScrollKeyRef.current = sessionIdForBot || null;
+    let snap: ScrollSnapshot | null = null;
+    if (sessionIdForBot) {
+      try {
+        const raw = window.localStorage.getItem(
+          `boom.scrollpos.${sessionIdForBot}`,
+        );
+        if (raw) snap = JSON.parse(raw) as ScrollSnapshot;
+      } catch {
+        /* a corrupt snapshot just means "open at the bottom" */
+      }
+    }
+    pendingSnapRef.current = snap && !snap.pinned ? snap : null;
+    setRestoringScroll(pendingSnapRef.current !== null);
+    // Session switch: drop the previous session's plan synchronously
+    // (before any fetch resolves), so its card — blocked steps
+    // included — never renders in the new session. A failed plan
+    // fetch afterwards simply leaves the bar hidden.
+    dispatchPlan((s) => switchPlanSession(s, sessionIdForBot || null));
+    if (!sessionIdForBot) return;
+    let cancelled = false;
+    getSessionPlan(sessionIdForBot)
+      .then((plan) => {
+        if (cancelled) return;
+        dispatchPlan((s) => applyLoadedPlan(s, sessionIdForBot, plan));
+      })
+      .catch(() => {
+        // No plan endpoint / no plan: the bar simply stays hidden.
+      });
+    getSessionMessages(sessionIdForBot)
+      .then((history) => {
+        if (cancelled) return;
+        if (activeTurnSessionRef.current === sessionIdForBot) {
+          // A4-H5 mirror race: the user sent a message in this
+          // session before its history resolved — replacing the list
+          // would wipe the in-flight turn's messages. Defer the load;
+          // the turn's finally re-runs this effect (historyNonce).
+          deferredHistoryRef.current = sessionIdForBot;
+          return;
+        }
+        setMessages(
+          history.map((m) => ({
+            id: `h-${m.id}`,
+            role: m.role === "assistant" ? "assistant" : "user",
+            text: m.content,
+            ts: m.created_at * 1000,
+          })),
+        );
+      })
+      .catch(() => {
+        // History is a progressive enhancement; chat works without it.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // saveScrollSnapshot is a stable useCallback declared with the
+    // scroll wiring below; the effect body only runs post-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionIdForBot, dispatchPlan, historyNonce]);
+
+  // Turn revalidation (remote-busy): on entry — and lightly while
+  // this view stays open — ask the server whether a turn is running
+  // for the DISPLAYED session. A running turn flips the composer
+  // into its busy presentation (disabled, stop wired to this
+  // session's cancel); while busy, persisted messages are polled so
+  // the remote reply renders in place when it lands; when the turn
+  // clears, a final refetch settles the transcript. Keyed to the
+  // displayed session only: switching stops this revalidator, and
+  // the `alive` flag makes any in-flight refetch a no-op afterwards.
+  useEffect(() => {
+    if (!sessionIdForBot) {
+      revalidatorRef.current = null;
+      return;
+    }
+    const sid = sessionIdForBot;
+    let alive = true;
+    const refetchMessages = async () => {
+      const history = await getSessionMessages(sid);
+      if (!alive) return;
+      const mapped = history.map((m) => ({
+        id: `h-${m.id}`,
+        role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
+        text: m.content,
+        ts: m.created_at * 1000,
+      }));
+      setMessages((prev) => reconcilePolledMessages(prev, mapped));
+      // The remote turn's plan settles with it — refresh the card too.
+      try {
+        const plan = await getSessionPlan(sid);
+        if (alive) dispatchPlan((st) => applyLoadedPlan(st, sid, plan));
+      } catch {
+        /* no plan endpoint / no plan: the bar simply stays as-is */
+      }
+    };
+    const rv = new TurnRevalidator({
+      // Bug A1: query the SESSION lock only. A DM turn via /api/chat
+      // takes only the chat:{session} lock; the bot:{id} lock belongs
+      // to bot-message/cron turns on OTHER sessions, and OR-ing it
+      // here showed a false busy (and armed a Stop that cancelled a
+      // stranger's turn) whenever such a turn ran anywhere.
+      fetchStatus: async () =>
+        (await getTurnStatus({ session_id: sid })).running,
+      refetchMessages,
+      onBusyChange: (b) => {
+        if (alive) setRemoteBusyBoth(b);
+      },
+      isLocalTurnActive: () => activeTurnSessionRef.current === sid,
+    });
+    revalidatorRef.current = rv;
+    rv.start();
+    return () => {
+      alive = false;
+      rv.stop();
+      if (revalidatorRef.current === rv) revalidatorRef.current = null;
+    };
+    // dispatchPlan is a stable useCallback; activeBotId stays a dep
+    // because sessionIdForBot is derived from it (bot switch = new
+    // session = new revalidator).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionIdForBot, activeBotId]);
+
+  // Reset to the default session when switching bots.
+  useEffect(() => {
+    setSessionSuffix("");
+  }, [activeBotId]);
+
+  // The roster comes from the parent prop (single source of truth). Here we
+  // only restore the selected bot: localStorage hint wins, else first bot.
+  // Runs when the roster arrives/changes so a fresh list can repair a stale
+  // activeBotId (e.g. the selected bot was deleted elsewhere).
+  useEffect(() => {
+    if (bots.length === 0) return;
+    let restored: string | null = null;
+    try {
+      restored = localStorage.getItem("boom.activeBotId");
+    } catch {
+      /* storage unavailable — state still works in memory */
+    }
+    const pick =
+      (restored && bots.find((b) => b.id === restored)) ?? bots[0] ?? null;
+    if (pick && pick.id !== activeBotId) {
+      setActiveBotId(pick.id);
+      try {
+        localStorage.setItem("boom.activeBotId", pick.id);
+      } catch {
+        /* storage unavailable — state still works in memory */
+      }
+    } else if (!pick) {
+      setBotError(t("chat.botsUnavailable"));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bots]);
+
+  const activeBot: BotInfo | null = bots.find((b) => b.id === activeBotId) ?? null;
+
+  // Report the working bot to the parent while a turn runs, so the
+  // sidebar row can show its working presence + avatar motion. Clears
+  // when the turn settles or the bot switches.
+  useEffect(() => {
+    onTurnActive?.(busy && activeBot ? activeBot.id : null);
+    return () => onTurnActive?.(null);
+  }, [busy, activeBot, onTurnActive]);
+
+  // The browser panel is per-bot: switching bots closes it (its unmount
+  // releases any control hold and stops that bot's screencast stream).
+  useEffect(() => {
+    if (browserBotId !== null && browserBotId !== activeBotId) {
+      setBrowserBotId(null);
+    }
+  }, [browserBotId, activeBotId]);
+
+  // Status level: poll the pool so the Monitor button can show a dot
+  // while the active bot is browsing. Opening the panel is the user's
+  // call (Grokbot: ambient signal, deliberate access).
+  useEffect(() => {
+    let cancelled = false;
+    const pollBrowser = async () => {
+      if (!activeBotId) {
+        setBotBrowsing(false);
+        return;
+      }
+      try {
+        const status = await getBrowserStatus();
+        if (cancelled) return;
+        const entry = status.bots.find((b) => b.bot_id === activeBotId) ?? null;
+        setBotBrowsing(entry !== null && entry.tier !== "cold" && !!entry.last_url);
+      } catch {
+        // Browser pool is optional; silence is fine.
+      }
+    };
+    void pollBrowser();
+    const browserTimer = setInterval(() => void pollBrowser(), 8000);
+    return () => {
+      cancelled = true;
+      clearInterval(browserTimer);
+    };
+  }, [activeBotId]);
+
+  const switchBot = useCallback(
+    async (id: string) => {
+      if (id === activeBotId) {
+        setBotMenuOpen(false);
+        return;
+      }
+      setBotError(null);
+      try {
+        await setActiveBot(id);
+        setActiveBotId(id);
+        try {
+          localStorage.setItem("boom.activeBotId", id);
+        } catch {
+          /* storage unavailable — state still works in memory */
+        }
+      } catch (err) {
+        setBotError(err instanceof Error ? err.message : "Failed to switch bot");
+      } finally {
+        setBotMenuOpen(false);
+      }
+    },
+    [activeBotId]
+  );
+
+  // Expose bot control to the parent (sidebar picker). onBotApi is optional;
+  // when absent, everything above still works exactly as before.
+  useEffect(() => {
+    onBotApi?.({ bots, activeBotId, switchBot });
+  }, [onBotApi, bots, activeBotId, switchBot]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Pinned/detached scroll machine (P2.1, lib/useChatScroll): while
+  // pinned, a ResizeObserver on the column follows every append and
+  // block-reveal resize to the bottom instantly; while detached the
+  // viewport never moves and arrivals are counted for the
+  // jump-to-latest badge. Replaces the old nearBottomRef checks +
+  // smooth-scroll effects (smooth per segment queued up and lagged,
+  // and a detached reader could still be yanked by phase changes).
+  const {
+    pinned: scrollPinned,
+    unreadCount,
+    onScroll: chatOnScroll,
+    notifyAppended,
+    jumpToLatest,
+    forcePinOnSend,
+    setPinned: setScrollPinned,
+  } = useChatScroll({
+    scrollRef: listRef,
+    sentinelRef: bottomRef,
+    contentRef: columnRef,
+    conversationKey: sessionIdForBot || sessionId || "none",
+    reducedMotion,
+  });
+
+  // Arrivals feed the unread badge (baseline call = history load).
+  useEffect(() => {
+    notifyAppended(messages.map((m) => m.id));
+  }, [messages, notifyAppended]);
+
+  /* Restore-by-identity (P2.12): per conversation, the scroll
+   * position is saved as {anchorMessageId, offsetPx, pinned} and
+   * restored after the history render — never by index or raw
+   * scrollTop. The list stays hidden until the restore lands. */
+  const [restoringScroll, setRestoringScroll] = useState(false);
+  const pendingSnapRef = useRef<ScrollSnapshot | null>(null);
+  const prevScrollKeyRef = useRef<string | null>(null);
+  const saveRafRef = useRef<number | null>(null);
+
+  const saveScrollSnapshot = useCallback((key: string | null) => {
+    const el = listRef.current;
+    if (!el || !key) return;
+    let snap: ScrollSnapshot;
+    if (isPinnedDistance(distanceFromBottom(el))) {
+      snap = { anchorId: null, offsetPx: 0, pinned: true };
+    } else {
+      const listRect = el.getBoundingClientRect();
+      const rows = Array.from(
+        el.querySelectorAll<HTMLElement>("[data-mid]"),
+      ).map((r) => {
+        const rect = r.getBoundingClientRect();
+        return {
+          id: r.dataset.mid ?? "",
+          top: rect.top - listRect.top,
+          bottom: rect.bottom - listRect.top,
+        };
+      });
+      const anchor = captureAnchor(rows);
+      snap = anchor
+        ? { anchorId: anchor.anchorId, offsetPx: anchor.offsetPx, pinned: false }
+        : { anchorId: null, offsetPx: 0, pinned: true };
+    }
+    try {
+      window.localStorage.setItem(
+        `boom.scrollpos.${key}`,
+        JSON.stringify(snap),
+      );
+    } catch {
+      /* storage unavailable — restore is best-effort */
+    }
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    chatOnScroll();
+    // Persist the position (rAF-throttled) for restore-by-identity.
+    if (saveRafRef.current === null) {
+      saveRafRef.current = window.requestAnimationFrame(() => {
+        saveRafRef.current = null;
+        saveScrollSnapshot(prevScrollKeyRef.current);
+      });
+    }
+  }, [chatOnScroll, saveScrollSnapshot]);
+
+  // Apply a pending restore once the restored conversation rendered.
+  useEffect(() => {
+    const snap = pendingSnapRef.current;
+    if (!snap) return;
+    const el = listRef.current;
+    if (!el) return;
+    if (snap.pinned || !snap.anchorId) {
+      pendingSnapRef.current = null;
+      setRestoringScroll(false);
+      return;
+    }
+    const row = el.querySelector<HTMLElement>(
+      `[data-mid="${CSS.escape(snap.anchorId)}"]`,
+    );
+    if (!row) return; // history not rendered yet — a later commit retries
+    const listRect = el.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top - listRect.top;
+    el.scrollTop += anchorDelta(top, snap.offsetPx);
+    setScrollPinned(false);
+    pendingSnapRef.current = null;
+    setRestoringScroll(false);
+  }, [messages, sessionIdForBot, setScrollPinned]);
+
+  const autoresize = useCallback((el: HTMLTextAreaElement) => {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+    // Pill geometry: one line stays fully round; once the text
+    // wraps, the composer squares off to the multi-line radius.
+    el.closest(".gc-composer")?.classList.toggle("is-multi", el.scrollHeight > 34);
+  }, []);
+
+  // Same stale-measure guard as GroupChatView: re-measure after
+  // React commits the current value, so a programmatic clear
+  // (send) shrinks the composer immediately instead of leaving it
+  // pinned at the sent message's height.
+  useEffect(() => {
+    if (inputRef.current) autoresize(inputRef.current);
+  }, [input, autoresize]);
+
+  // When the draft is restored (session switch), resize the textarea to fit.
+  useEffect(() => {
+    if (inputRef.current) autoresize(inputRef.current);
+  }, [sessionId, autoresize]);
+
+  // `/` global shortcut → focus the composer (via boom:focus-composer).
+  useEffect(() => {
+    const focus = () => inputRef.current?.focus();
+    window.addEventListener("boom:focus-composer", focus);
+    return () => window.removeEventListener("boom:focus-composer", focus);
+  }, []);
+
+  // The composer voice button dispatches dictated text here: append
+  // it to the draft (editable — never auto-sent) and focus the input.
+  useEffect(() => {
+    const onTranscript = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text?.trim();
+      if (!text) return;
+      const cur = inputRefText.current;
+      const sep = cur && !/\s$/.test(cur) ? " " : "";
+      setInput(cur + sep + text);
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        requestAnimationFrame(() => autoresize(el));
+      }
+    };
+    window.addEventListener("boom:voice-transcript", onTranscript);
+    return () => window.removeEventListener("boom:voice-transcript", onTranscript);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Load this session's messages whenever the session changes.
+  useEffect(() => {
+    setMessages([]);
+    setError(null);
+    setNoProvider(false);
+    setLastStrategy(null);
+    setTypingId(null);
+  }, [sessionId]);
+
+  // CLIENT-SIDE block reveal for whole replies: see the comment block
+  // at the top of file. This is NOT live token streaming — the full
+  // reply already arrived. Wave 1: the reveal lands as ONE block —
+  // every segment becomes visible in a single state write (the
+  // pre-Wave-1 stepper added one segment per 150ms tick, which still
+  // read as streaming). The typing state lasts a single render: the
+  // settle effect below clears it once the count covers the reply.
+  useEffect(() => {
+    if (!typingId) return;
+    const typingMsg = messages.find((m) => m.id === typingId);
+    if (!typingMsg) {
+      setTypingId(null);
+      return;
+    }
+    const totalSegs = allSegments(typingMsg.text).length;
+    if (totalSegs === 0) {
+      setTypingId(null);
+      return;
+    }
+    setRevealedSegCount(totalSegs);
+    // Only (re)start when the typing target changes; `messages` is read
+    // for the target's text but a new array identity must not restart
+    // the reveal mid-flight.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typingId]);
+
+  useEffect(() => {
+    if (!typingId) return;
+    const typingMsg = messages.find((m) => m.id === typingId);
+    if (typingMsg && revealedSegCount >= allSegments(typingMsg.text).length) {
+      setTypingId(null);
+    }
+  }, [typingId, messages, revealedSegCount]);
+
+  const send = useCallback(
+    async (promptText?: string) => {
+      const prompt = (promptText ?? input).trim();
+      if ((!prompt && attachments.length === 0) || sending || remoteBusyRef.current) {
+        // Bug A8: this send will not run — an armed regenerate version
+        // chain must die with it, or it leaks into the next unrelated
+        // turn and stamps it with a phantom version pager.
+        pendingVersionsRef.current = null;
+        return;
+      }
+      const sentImages = promptText ? [] : attachments;
+      setError(null);
+
+      // Slash commands (/help, /new, /clear, /compact, /resume, ...) are
+      // handled locally and never reach the LLM.
+      const cmd = parseSlashCommand(prompt);
+      if (cmd) {
+        setInput("");
+        clearDraft();
+        if (inputRef.current) autoresize(inputRef.current);
+        const sysMsg = (text: string): ChatMessage => ({
+          id: uid(),
+          role: "assistant",
+          text,
+          ts: Date.now(),
+        });
+        const pushSys = (text: string) =>
+          setMessages((prev) => [...prev, sysMsg(text)]);
+        if (cmd.name === "help") {
+          const lines = SLASH_COMMANDS.map(
+            (c) => "`" + t(c.usageKey) + "` \u2014 " + t(c.descKey),
+          );
+          pushSys(`${t("slash.helpTitle")}\n${lines.join("\n")}`);
+        } else if (cmd.name === "new") {
+          // Fresh session variant for this bot: its plan card starts
+          // empty too (the sessionIdForBot effect also clears on the
+          // suffix change, this covers the render in between).
+          dispatchPlan((s) => switchPlanSession(s, null));
+          setSessionSuffix(String(Date.now()));
+          setMessages([sysMsg(t("slash.newDone"))]);
+        } else if (cmd.name === "clear") {
+          setMessages([]);
+        } else if (cmd.name === "compact") {
+          void (async () => {
+            if (!sessionIdForBot) return;
+            // A4-H5: compact is an LLM call (seconds). If the user
+            // switches bots meanwhile, the generation bump makes the
+            // late list replacement a no-op — it must not overwrite
+            // the new bot's transcript with this session's history.
+            const compactGen = turnGenRef.current;
+            pushSys(t("slash.compacting"));
+            try {
+              const r = await compactSession(sessionIdForBot);
+              if (turnGenRef.current !== compactGen) return;
+              if (r.ok) {
+                const history = await getSessionMessages(sessionIdForBot);
+                if (turnGenRef.current !== compactGen) return;
+                setMessages(
+                  history.map((m) => ({
+                    id: `h-${m.id}`,
+                    role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
+                    text: m.content,
+                    ts: m.created_at * 1000,
+                  })),
+                );
+                pushSys(t("slash.compactDone"));
+              } else {
+                pushSys(r.reason || t("slash.compactShort"));
+              }
+            } catch {
+              if (turnGenRef.current === compactGen) {
+                pushSys(t("slash.compactFailed"));
+              }
+            }
+          })();
+        } else if (cmd.name === "resume") {
+          void (async () => {
+            if (!activeBotId) return;
+            const prefix = `botmsg_${activeBotId}`;
+            if (cmd.args) {
+              // /resume <session_id> — must belong to this bot.
+              const sid = cmd.args.trim();
+              if (sid === prefix || sid.startsWith(prefix + "_")) {
+                pushSys(t("slash.resuming"));
+                const suffix = sid.slice(prefix.length);
+                setSessionSuffix(suffix.startsWith("_") ? suffix.slice(1) : suffix);
+              } else {
+                pushSys(t("slash.unknown"));
+              }
+              return;
+            }
+            try {
+              const all = await listSessions();
+              const mine = all
+                .filter((x) => x.id === prefix || x.id.startsWith(prefix + "_"))
+                .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
+              if (mine.length === 0) {
+                pushSys(t("slash.resumeEmpty"));
+                return;
+              }
+              const lines = mine.map(
+                (x) =>
+                  "`" + x.id + "` — " + x.message_count + " msgs",
+              );
+              pushSys(
+                t("slash.resumeTitle") + "\n" + lines.join("\n") + "\n" + t("slash.resumeHint"),
+              );
+            } catch {
+              pushSys(t("slash.compactFailed"));
+            }
+          })();
+        } else {
+          pushSys(t("slash.unknown"));
+        }
+        return;
+      }
+
+      const userMsg: ChatMessage = {
+        id: uid(),
+        role: "user",
+        text: prompt,
+        ts: Date.now(),
+        images: sentImages.length > 0 ? sentImages.map((a) => a.dataUrl) : undefined,
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      // Sending force-pins (P2.1): the user's own message always
+      // lands in view, and the reply follows from there.
+      forcePinOnSend();
+      if (sentImages.length > 0) setAttachments([]);
+      setSentPulse(true);
+      window.setTimeout(() => setSentPulse(false), 320);
+      clearDraft();
+      if (inputRef.current) autoresize(inputRef.current);
+      // Pre-flight: don't show the thinking avatar if no provider is
+      // actually configured — that was showing a fake "working" state.
+      // A bot with its own provider_id counts as configured when that
+      // provider has a key.
+      try {
+        const h = await fetch(`${API_BASE}/api/health`).then((r) => (r.ok ? r.json() : null));
+        const botPid = activeBot?.provider_id ?? null;
+        let ok = h?.configured === true;
+        if (!ok && botPid) {
+          const p = await fetch(`${API_BASE}/api/providers`, { headers: { ...(await apiAuthHeaders()) } }).then((r) => (r.ok ? r.json() : null));
+          const prov = (p?.providers ?? []).find((x: { id: string }) => x.id === botPid);
+          ok = !!prov?.has_key;
+        }
+        if (!ok) {
+          setNoProvider(true);
+          setError(t("chat.noProvider"));
+          return;
+        }
+      } catch { /* fall through — backend will report the real error */ }
+      setSending(true);
+      // A4-H5: capture the turn generation — a bot switch bumps it
+      // (history effect) and every late mutation from this turn then
+      // becomes a no-op instead of leaking into the new conversation.
+      const gen = turnGenRef.current;
+      activeTurnSessionRef.current = sessionIdForBot;
+      // A4-M4: "the reply streamed" must mean tokens actually
+      // arrived — not "a bubble was pre-created" (that made the
+      // whole-reply block-reveal path unreachable). Set by the token
+      // and segment_end branches of onStatus below.
+      let streamedAny = false;
+      // New turn: only a plan published during THIS turn may be
+      // attached to its reply (see planToAttach at turn end).
+      dispatchPlan(beginPlanTurn);
+      streamingId.current = null;
+      // Create the empty assistant message immediately so its avatar is
+      // visible — spinning gently with eyes on the (soon to stream) text.
+      // No separate "thinking" bubble (Grok style).
+      const streamId = uid();
+      streamingId.current = streamId;
+      setLiveStreamId(streamId);
+      tokenBuf.current = "";
+      thoughtBuf.current = "";
+      setLiveThought("");
+      setMessages((prev) => [...prev, { id: streamId, role: "assistant", text: "", ts: Date.now() }]);
+      setPhase("thinking");
+      // Thoughts timeline: record each distinct backend phase with its
+      // offset from turn start. Attached to the reply when it lands.
+      // Dedupe key includes the detail (e.g. tool name) so two different
+      // tool calls show as two steps instead of collapsing into one.
+      const turnStart = Date.now();
+      turnStartRef.current = turnStart;
+      lastActivityRef.current = turnStart;
+      // (Wave 1: the P2.2 first-paint guard is gone — the live bubble
+      // renders no text, so there is no first paint to guard.)
+      const steps: ThoughtStep[] = [];
+      const seenPhases = new Set<string>();
+      const onStatus = (st: { phase: string; detail?: string; kind?: string; object?: string }) => {
+        // A4-H5: a stale turn (bot switched mid-flight) must not
+        // mutate the new conversation's plan, phase, thoughts or
+        // streaming bubble.
+        if (gen !== turnGenRef.current) return;
+        // Any backend activity resets the stall clock (P2.4).
+        lastActivityRef.current = Date.now();
+        // Avatar mood follows the turn phase.
+        if (st.phase === "token") setAvatarMood("speaking");
+        else if (st.phase === "tool_call" || st.phase === "searching") setAvatarMood("working");
+        else if (st.phase === "thinking" || st.phase === "reasoning") setAvatarMood("thinking");
+        else if (st.phase === "done") {
+          setAvatarMood("happy");
+          window.setTimeout(() => setAvatarMood("online"), 1200);
+        }
+        if (st.phase === "reasoning_token" && st.detail) {
+          // The bot's thinking, streamed: buffer it and flush to the
+          // live Thoughts panel per frame. Kept out of the steps list
+          // (it would spam one step per chunk); the full text is
+          // attached as a single "thought" step when the turn ends.
+          thoughtBuf.current += st.detail;
+          if (thoughtRaf.current === null) {
+            thoughtRaf.current = window.requestAnimationFrame(() => {
+              thoughtRaf.current = null;
+              setLiveThought(thoughtBuf.current);
+            });
+          }
+          return;
+        }
+        if (st.phase === "plan" && st.detail) {
+          // The bot published/updated its step plan (update_plan).
+          // The shared parser normalizes statuses against the full
+          // PlanStep union ("blocked" included); the new plan REPLACES
+          // the previous one wholesale — no stacking, no merging.
+          try {
+            const parsed = parsePlanSteps(JSON.parse(st.detail));
+            if (parsed) dispatchPlan((s) => applyPublishedPlan(s, parsed));
+          } catch {
+            // Malformed plan payload: ignore, the card stays as-is.
+          }
+          return;
+        }
+        if (st.phase === "segment_end") {
+          // The model streamed preamble text, then decided to call
+          // tools: seal the preamble as a narration step in the
+          // Thoughts timeline and clear the live bubble, so the text
+          // relocates instead of vanishing when the final answer
+          // replaces the streamed content.
+          if (tokenBuf.current) streamedAny = true; // A4-M4
+          const narration = tokenBuf.current.trim();
+          if (tokenRaf.current !== null) {
+            window.cancelAnimationFrame(tokenRaf.current);
+            tokenRaf.current = null;
+          }
+          tokenBuf.current = "";
+          const sid = streamingId.current;
+          if (sid) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === sid ? { ...m, text: "" } : m)),
+            );
+          }
+          if (narration) {
+            const step: ThoughtStep = {
+              phase: "narration",
+              atMs: Date.now() - turnStart,
+              detail: narration,
+            };
+            steps.push(step);
+            setLiveSteps((prev) => [...prev, step]);
+          }
+          return;
+        }
+        if (st.phase === "token" && st.detail) {
+          // Buffer the token; a rAF flush writes the accumulated text
+          // to state at most once per frame, so bursts of tokens grow
+          // the bubble continuously instead of in visible jumps.
+          const sid = streamingId.current;
+          if (!sid) return;
+          streamedAny = true; // A4-M4: a token actually arrived
+          tokenBuf.current += st.detail;
+          if (tokenRaf.current === null) {
+            tokenRaf.current = window.requestAnimationFrame(() => {
+              tokenRaf.current = null;
+              const text = tokenBuf.current;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === sid && m.role === "assistant" ? { ...m, text } : m
+                )
+              );
+            });
+          }
+          return;
+        }
+        setPhase(st.phase);
+        const key = `${st.phase} ${st.detail ?? ""} ${st.kind ?? ""} ${st.object ?? ""}`;
+        if (!seenPhases.has(key)) {
+          seenPhases.add(key);
+          const step: ThoughtStep = {
+            phase: st.phase,
+            atMs: Date.now() - turnStart,
+            detail: st.detail,
+            // Structured narration fields, copied ONLY from the SSE
+            // payload's own kind/object — never derived from detail.
+            kind: st.kind,
+            object: st.object,
+          };
+          steps.push(step);
+          setLiveSteps((prev) => [...prev, step]);
+        }
+      };
+      // Seed with the initial thinking phase so the timeline is never empty.
+      onStatus({ phase: "thinking" });
+
+      try {
+        const req: ChatRequest = { prompt };
+        if (sentImages.length > 0) {
+          req.images = sentImages.map((a) => ({
+            mime: a.mime,
+            data_base64: a.dataUrl.split(",")[1] ?? "",
+          }));
+        }
+        // Send the active session variant (for /new and /resume) so the
+        // backend persists history to the right session. Session id and
+        // bot_id go out as a PAIR from the same source: the server
+        // rejects a `botmsg_<bot>` session sent without (or with a
+        // different) bot_id, and a stale selection — the bot was
+        // deleted or the roster is empty, so `activeBot` is null while
+        // `sessionIdForBot` still names it — must degrade to a plain
+        // bot-less turn instead of bricking the DM on that rejection
+        // (the v0.4.0 incident: every send 400'd, rendered as a fake
+        // "backend is not running" outage).
+        if (activeBot) {
+          if (sessionIdForBot) req.session_id = sessionIdForBot;
+          req.bot_id = activeBot.id;
+        }
+        const res = await postChat(req, onStatus);
+
+        // A4-H5: the user switched bots while this turn was in
+        // flight. Its reply belongs to the old conversation — it is
+        // persisted server-side and reappears on switch-back — so
+        // every UI mutation is dropped here (the finally block is
+        // generation-guarded the same way).
+        if (gen !== turnGenRef.current) return;
+
+        // Attach the streamed reasoning as one readable step.
+        if (thoughtBuf.current.trim()) {
+          steps.push({
+            phase: "thought",
+            atMs: Date.now() - turnStart,
+            detail: thoughtBuf.current.trim(),
+          });
+        }
+        if (thoughtRaf.current !== null) {
+          window.cancelAnimationFrame(thoughtRaf.current);
+          thoughtRaf.current = null;
+        }
+        setLiveThought("");
+        // If tokens were streamed live, the message already exists —
+        // just attach the thoughts metadata instead of duplicating.
+        // A4-M4: keyed on tokens actually arriving (streamedAny), so
+        // whole replies (non-streaming provider paths) take the
+        // block-reveal branch below instead of popping in whole.
+        const wasStreaming = streamedAny;
+        if (tokenRaf.current !== null) {
+          window.cancelAnimationFrame(tokenRaf.current);
+          tokenRaf.current = null;
+        }
+        // P2.3: a stopped turn is a first-class state. Whatever text
+        // exists is kept and stamped incomplete — never rendered as a
+        // finished reply, never silently deleted. (The backend marks
+        // a user-stopped turn with errors.cancelled and drops its own
+        // copy of the partial; the streamed tokens here are the only
+        // surviving record.)
+        const wasCancelled = "cancelled" in (res.errors ?? {});
+        // P2.10: a regenerate consumes the pending version chain.
+        const pendingVersions = pendingVersionsRef.current;
+        pendingVersionsRef.current = null;
+        const withVersions = (m: ChatMessage): ChatMessage =>
+          pendingVersions
+            ? {
+                ...m,
+                versions: [...pendingVersions, m.text],
+                versionIdx: pendingVersions.length,
+              }
+            : m;
+        if (wasStreaming) {
+          const sid = streamingId.current;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === sid
+                ? withVersions({
+                    ...m,
+                    text: res.reply,
+                    thoughts: steps,
+                    turnMs: Date.now() - turnStart,
+                    plan: planToAttach(planStateRef.current),
+                    ...(wasCancelled
+                      ? { incomplete: "stopped" as const }
+                      : {}),
+                  })
+                : m,
+            ),
+          );
+          setLiveStreamId(null);
+          // No block-reveal replay: the reply already streamed in live.
+        } else if (wasCancelled) {
+          // Stopped before any token streamed: keep the partial reply
+          // as a stamped message — no reveal animation for a backlog.
+          // The pre-created (still empty) streaming bubble is removed
+          // so the reply doesn't appear twice (A4-M4).
+          const reply: ChatMessage = {
+            id: uid(),
+            role: "assistant",
+            text: res.reply,
+            ts: Date.now(),
+            thoughts: steps,
+            turnMs: Date.now() - turnStart,
+            plan: planToAttach(planStateRef.current),
+            incomplete: "stopped",
+          };
+          streamingId.current = null;
+          setLiveStreamId(null);
+          setMessages((prev) => [
+            ...prev.filter((m) => m.id !== streamId),
+            withVersions(reply),
+          ]);
+        } else {
+          // Whole reply, nothing streamed: drop the empty pre-created
+          // bubble and reveal the answer block by block (A4-M4).
+          const reply: ChatMessage = {
+            id: uid(),
+            role: "assistant",
+            text: res.reply,
+            ts: Date.now(),
+            thoughts: steps,
+            turnMs: Date.now() - turnStart,
+            plan: planToAttach(planStateRef.current),
+          };
+          streamingId.current = null;
+          setLiveStreamId(null);
+          setMessages((prev) => [
+            ...prev.filter((m) => m.id !== streamId),
+            withVersions(reply),
+          ]);
+          setTypingId(reply.id); // start the block-reveal animation
+        }
+        setLastStrategy(
+          (["auto", "react", "dag", "mass"] as const).includes(res.strategy as Strategy)
+            ? (res.strategy as Strategy)
+            : null,
+        );
+        setNoProvider(false); // a reply proves a provider is configured
+        // Notify (sound + browser notification) when the bot finishes.
+        if (!wasCancelled) {
+          notifyTaskComplete(activeBot ? activeBot.name : "Boom", t("chat.replyDoneNotify"));
+        }
+      } catch (err) {
+        // A4-H5: a stale turn's failure must not stamp the new
+        // conversation (its bubble is already gone from the list).
+        const stale = gen !== turnGenRef.current;
+        // Failure mid-stream: if tokens already arrived, settle the
+        // streaming bubble with the FULL buffered text (revealed +
+        // unrevealed — no lost text) instead of deleting it; only an
+        // empty buffer deletes the pre-created bubble, as before.
+        const sid = streamingId.current;
+        if (!stale && sid) {
+          if (tokenRaf.current !== null) {
+            window.cancelAnimationFrame(tokenRaf.current);
+            tokenRaf.current = null;
+          }
+          const buffered = tokenBuf.current;
+          if (buffered.trim()) {
+            // P2.3: the partial is kept AND stamped as interrupted —
+            // it must not read as a completed reply.
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === sid
+                  ? { ...m, text: buffered, incomplete: "error" as const }
+                  : m,
+              ),
+            );
+          } else {
+            setMessages((prev) => prev.filter((m) => m.id !== sid));
+          }
+          streamingId.current = null;
+          setLiveStreamId(null);
+        }
+        if (!stale) {
+          if (isAgentBusyError(err)) {
+            // The server refused this send because a turn is ALREADY
+            // running for this session (429 "agent busy"): the bot is
+            // working, not dead. The optimistic user bubble was never
+            // persisted (the turn lock is taken before the user
+            // message is stored), so it comes back out; the UI enters
+            // remote-busy mode and the revalidator polls the turn to
+            // completion, rendering its reply in place.
+            setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+            // Bug A2: hand the busy state to the revalidator, which
+            // OWNS the flag — setting the view flag directly here left
+            // it stuck when the revalidator itself never transitioned
+            // (429 landing just as the running turn ended).
+            if (revalidatorRef.current) {
+              void revalidatorRef.current.noteExternalBusy();
+            } else {
+              setRemoteBusyBoth(true);
+            }
+          } else if (isProviderNotConfiguredError(err)) {
+            // The backend is up but no AI provider key is configured (HTTP 503
+            // "agent brain not configured"). Show the gentle inline prompt
+            // instead of the scary backend-unreachable error card.
+            setNoProvider(true);
+          } else if (isApiHttpError(err)) {
+            // The backend ANSWERED with an HTTP error — not an outage,
+            // and its raw message is an internal string, not user copy.
+            // Map the known codes to localized human sentences (the
+            // message match covers servers too old to send the code);
+            // anything else gets the generic sentence. The raw message
+            // goes to the console for debugging, never to the card.
+            console.error(
+              "[boom] chat request failed:",
+              err.status,
+              err.serverMessage,
+            );
+            if (
+              err.code === "session_bot_mismatch" ||
+              err.serverMessage === "session_id must belong to this bot"
+            ) {
+              setError(t("chat.errorSessionMismatch"));
+            } else {
+              setError(t("chat.errorRequestFailed"));
+            }
+          } else if (isBackendUnreachableError(err)) {
+            // Genuine transport failure: the composed outage copy
+            // (base message + detail) IS the user-facing text.
+            setError(err.message);
+          } else if (err instanceof Error) {
+            // A failed TURN (the provider died mid-answer): postChat
+            // surfaces the server's flattened error string — classify
+            // it into a human message with the next step; the raw
+            // nested dump never renders.
+            console.error("[boom] chat turn failed:", err.message);
+            setError(humanizeTurnError(err.message, t));
+          } else {
+            setError("Request failed");
+          }
+        }
+      } finally {
+        // A4-H5: when the turn went stale mid-flight, the new
+        // conversation owns all of this state now — a stale cleanup
+        // would kill a fresh turn's sending flag/timers/versions.
+        if (gen === turnGenRef.current) {
+          pendingVersionsRef.current = null;
+          setSending(false);
+          setPhase(null);
+          setLiveSteps([]);
+          activeTurnSessionRef.current = null;
+          // A same-session history load deferred itself while this
+          // turn was in flight (it would have wiped the turn's
+          // messages); run it now that the turn owns nothing.
+          if (deferredHistoryRef.current === sessionIdForBot) {
+            deferredHistoryRef.current = null;
+            setHistoryNonce((n) => n + 1);
+          }
+        }
+      }
+    },
+    [input, sending, sessionId, sessionIdForBot, activeBot, activeBotId, autoresize, clearDraft, t, dispatchPlan, forcePinOnSend]
+  );
+
+  const retryLast = useCallback(() => {
+    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+    if (lastUser) void send(lastUser.text);
+  }, [messages, send]);
+
+  /**
+   * Regenerate the latest assistant reply (P2.10): the old text is
+   * NOT thrown away — it becomes the first entry of the new reply's
+   * version chain, so the pager can bring it back for comparison.
+   * (Session-local: the backend persists every reply and has no
+   * version model; a reload shows only the latest.)
+   */
+  const regenerate = useCallback(() => {
+    // Bug A8: while a REMOTE turn owns this session, regenerating
+    // would truncate the transcript and arm a version chain for a
+    // send that then no-ops on the busy guard — the chain leaked
+    // into the next unrelated turn (phantom version pager).
+    if (sending || remoteBusyRef.current) return;
+    const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
+    if (lastUserIdx < 0) return;
+    const prompt = messages[lastUserIdx].text;
+    const old = [...messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.text.trim());
+    pendingVersionsRef.current = old
+      ? old.versions
+        ? [...old.versions]
+        : [old.text]
+      : null;
+    setMessages((prev) => {
+      const idx = prev.map((m) => m.role).lastIndexOf("user");
+      return idx < 0 ? prev : prev.slice(0, idx + 1);
+    });
+    void send(prompt);
+  }, [messages, sending, send]);
+
+  /** Pager for a versioned reply (P2.10): swap the displayed text. */
+  const setMessageVersion = useCallback(
+    (msg: ChatMessage, dir: -1 | 1) => {
+      if (!msg.versions || msg.versions.length < 2) return;
+      const cur = msg.versionIdx ?? msg.versions.length - 1;
+      const next = Math.min(
+        msg.versions.length - 1,
+        Math.max(0, cur + dir),
+      );
+      if (next === cur) return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? { ...m, versionIdx: next, text: msg.versions![next] }
+            : m,
+        ),
+      );
+    },
+    [],
+  );
+
+  /** Edit & resubmit (P2.10): load a user message back into the
+   * composer. Sending forks a NEW turn — the old turn (and its reply)
+   * stays in the transcript, nothing is silently overwritten. */
+  const editUserMessage = useCallback(
+    (text: string) => {
+      setInput(text);
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        requestAnimationFrame(() => autoresize(el));
+      }
+    },
+    [setInput, autoresize],
+  );
+
+  /** "Sửa prompt" for a stamped partial reply (P2.3): the prompt that
+   * produced it goes back into the composer for editing. */
+  const editPromptFor = useCallback(
+    (assistantMsg: ChatMessage) => {
+      const idx = messages.findIndex((m) => m.id === assistantMsg.id);
+      for (let i = idx - 1; i >= 0; i--) {
+        if (messages[i].role === "user") {
+          editUserMessage(messages[i].text);
+          return;
+        }
+      }
+    },
+    [messages, editUserMessage],
+  );
+
+  const copyText = useCallback(async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback for non-secure contexts (same approach as MessageParts).
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiedId(id);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedId(null), COPY_FEEDBACK_MS);
+  }, []);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInput(e.target.value);
+    autoresize(e.target);
+  };
+
+  // `lastStrategy` is still tracked (set in `send`) but the team-chat
+  // header is minimal — no strategy badge rendered. Read here to keep the
+  // state intentionally alive for future use / debugging.
+  void lastStrategy;
+
+  const canSend = !busy && (input.trim().length > 0 || attachments.length > 0);
+
+  // Id of the newest assistant message — the only one that gets Regenerate.
+  const lastAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") return messages[i].id;
+    }
+    return null;
+  }, [messages]);
+
+  // P2.13: a brand-new bot (no history yet) gets ONE specialty-shaped
+  // example sentence as its composer placeholder, drawn from its
+  // template — never "Ask anything", never a greeting. Established
+  // chats keep the rotating generic ideas.
+  const specialtyKey =
+    activeBot && messages.length === 0
+      ? specialtyPlaceholderKey(activeBot, templates)
+      : null;
+  const specialtyText =
+    specialtyKey && t(specialtyKey) !== specialtyKey
+      ? t(specialtyKey)
+      : null;
+
+  // Wave 1 status whisper for the in-flight turn: derived from the
+  // bot's real current activity (plan step → current tool → generic,
+  // see statusWhisper.ts). A stall (>15s without any backend
+  // activity) is itself the honest specific status and wins.
+  const liveWhisper: Whisper =
+    stallMs > 15000
+      ? {
+          text: t("chat.stallWaiting", {
+            elapsed: formatElapsedClock(stallMs),
+          }),
+          specific: true,
+        }
+      : deriveWhisper({ plan: sessionPlan, steps: liveSteps, phase }, t);
+
+  return (
+    <section className="chat-view relative" aria-label={t("chat.chatLabel")}>
+      {/* Team-chat header: avatar + bot name + Online status.
+          No bot-picker dropdown (sidebar owns selection via onBotApi),
+          no panel toggle button. */}
+      {/* P3.3: Tauri drag region (deep — the 32px avatar + name stay
+          drag-enabled; interactive children opt out with "false").
+          Double-click toggles maximize natively — no manual handler. */}
+      <header className="tc-header" data-tauri-drag-region="deep">
+        {/* Wave S1 (G3): the bot identity IS the BotPanel toggle —
+            clicking the avatar/name opens or closes the panel
+            (App owns the per-bot persisted state). */}
+        <button
+          type="button"
+          data-tauri-drag-region="false"
+          className="tc-header-identity"
+          onClick={onTogglePanel}
+          title={t("bot.panelAria")}
+        >
+          {activeBot ? (
+            <BotAvatar
+              botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
+              name={activeBot.name}
+              emoji={activeBot.avatar_emoji}
+              size={32}
+              status={sending ? avatarMood : remoteBusy ? "thinking" : input.trim() ? "listening" : "online"}
+              followGaze
+            />
+          ) : (
+            <BoomiAvatar size={32} alt={t("chat.boomiAvatarAlt")} />
+          )}
+          <span className="tc-header-meta">
+            <span className="tc-header-name">{activeBot ? activeBot.name : "Boomi"}</span>
+            {botError && (
+              <span className="tc-header-note" role="alert" title={botError}>
+                · {t("chat.botsUnavailable")}
+              </span>
+            )}
+          </span>
+        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {/* UI Slim S3 (G14): the header model pill — top-right, the
+              one model switcher in the header (see ComposerMenu). */}
+          <HeaderModelPill bot={activeBot} />
+          {activeBot && (
+            <button
+              type="button"
+              data-tauri-drag-region="false"
+              onClick={() => {
+                if (browserBotId === activeBot.id) {
+                  setBrowserBotId(null);
+                } else {
+                  setBrowserMode("side");
+                  setBrowserBotId(activeBot.id);
+                }
+              }}
+              aria-pressed={browserBotId === activeBot.id}
+              aria-label={t("browserView.title")}
+              title={t("browserView.title")}
+              className={`rounded-lg p-1.5 transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)] ${
+                browserBotId === activeBot.id
+                  ? "bg-[var(--surface-2)] text-[var(--text)]"
+                  : "text-[var(--muted)]"
+              }`}
+            >
+              <span className="relative inline-flex">
+                <Monitor className="h-4 w-4" aria-hidden="true" />
+                {botBrowsing && browserBotId !== activeBot.id && (
+                  <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+          )}
+          <BackendStatus compact />
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="chat-scroll-anchor">
+      <div className="gc-scroll" ref={listRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label={t("chat.messagesLabel")}>
+      <div className="gc-column" ref={columnRef} style={restoringScroll ? { visibility: "hidden" } : undefined}>
+        {/* History loading: bubble-shaped skeletons. */}
+        { loadingHistory && messages.length === 0 && (
+          <div role="status" aria-busy="true" aria-label={t("chat.loadingHistory")}>
+            {HISTORY_SKELETON_WIDTHS.map((w, i) => (
+              <div key={i} className={`gc-skel-row ${i % 2 ? "gc-skel-row-user" : "gc-skel-row-bot"}`} aria-hidden="true" style={{ marginBottom: 20 }}>
+                <Skeleton width={w} height={i % 3 === 2 ? 72 : 48} style={{ borderRadius: 22 }} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {messages.length === 0 && !sending && !loadingHistory && (
+          <div className="flex flex-1 items-center justify-center">
+            <OnboardingCards
+              onPick={(text) => {
+                if (text === null) {
+                  inputRef.current?.focus();
+                } else {
+                  void send(text);
+                }
+              }}
+            />
+          </div>
+        )}
+
+        {messages.map((msg) => {
+          const isTyping = msg.id === typingId;
+          const isLive = msg.id === liveStreamId;
+          const copied = copiedId === msg.id;
+          const isUser = msg.role === "user";
+          const ts = formatSmartTime(msg.ts);
+          const fullTs = formatFullTime(msg.ts);
+          const typingSegs = isTyping
+            ? allSegments(msg.text).slice(0, revealedSegCount)
+            : null;
+          if (typingSegs && typingAnimRef.current.count !== typingSegs.length) {
+            typingAnimRef.current = {
+              count: typingSegs.length,
+              idx: animatedSegmentIndex(
+                typingAnimRef.current.count,
+                typingSegs.length,
+              ),
+            };
+          }
+          return (
+            <Fragment key={msg.id}>
+            <div data-mid={msg.id} className={`gc-row ${isUser ? "gc-row-user" : "gc-row-bot"}`}>
+              {/* Bot avatar on the left (iMessage/Grok style). */}
+              {!isUser && (
+                <div
+                  className={`gc-avatar${
+                    isLive || isTyping
+                      ? avatarMood === "speaking"
+                        ? " gc-avatar-speaking"
+                        : avatarMood === "working" || avatarMood === "thinking"
+                          ? " gc-avatar-working"
+                          : ""
+                      : ""
+                  }`}
+                  aria-hidden="true"
+                >
+                  {activeBot ? (
+                    <BotAvatar
+                      botId={activeBot.id} avatarVariant={activeBot.avatar_variant} color={activeBot.avatar_color ?? undefined}
+                      name={activeBot.name}
+                      emoji={activeBot.avatar_emoji}
+                      size={34}
+                      status={
+                        isLive || isTyping
+                          ? avatarMood === "speaking"
+                            ? "streaming"
+                            : avatarMood
+                          : "online"
+                      }
+                    />
+                  ) : isTyping || isLive ? (
+                    <BoomiAvatar size={34} status="thinking" alt={t("chat.boomiTypingAlt")} />
+                  ) : (
+                    <BoomiAvatar size={34} alt={t("chat.boomiAvatarAlt")} />
+                  )}
+                </div>
+              )}
+              <div className="gc-main">
+                {/* Grok-style Thoughts: collapsible reasoning timeline. */}
+                {!isUser && msg.thoughts && msg.thoughts.length > 0 && !isTyping && (
+                  <Thoughts steps={msg.thoughts} turnMs={msg.turnMs} />
+                )}
+                {!isUser && msg.plan && msg.plan.length > 0 && !isTyping && (
+                  <PlanCard steps={msg.plan} compact collapsibleSummary turnMs={msg.turnMs} />
+                )}
+                {/* Live turn face (Wave 1): ONE status whisper —
+                    the Thoughts header carries it, with the
+                    narration/reasoning prose as a collapsed drill-in
+                    under it. The bubble below renders no live text;
+                    the answer lands as one block at settle. */}
+                {isLive && (liveSteps.length > 0 || liveThought) && (
+                  <Thoughts
+                    live
+                    steps={liveSteps}
+                    thoughtText={liveThought}
+                    liveWhisper={liveWhisper}
+                  />
+                )}
+                {msg.images && msg.images.length > 0 && (
+                  <div className="gc-msg-images">
+                    {msg.images.map((src, i) => (
+                      <img key={i} src={src} alt="" className="gc-msg-image" />
+                    ))}
+                  </div>
+                )}
+                {!(msg.incomplete && !msg.text.trim()) && (
+                <div className={`gc-bubble ${isUser ? "gc-bubble-user" : "gc-bubble-bot"}`}>
+                  {isTyping ? (
+                    <div className="gc-streaming">
+                      {(typingSegs ?? []).map((seg, i) => (
+                          <div key={i} className={`gc-seg${i === typingAnimRef.current.idx ? "" : " gc-seg-still"}`}>
+                            <MessageBubble message={{ ...msg, text: closePartialMarkdown(seg) }} streaming />
+                          </div>
+                        ))}
+                    </div>
+                  ) : isLive ? (
+                    // Wave 1 block reveal: no live text at all — the
+                    // buffered reply replaces this empty bubble as one
+                    // block when the turn settles (see `send`).
+                    null
+                  ) : (
+                    <MessageBubble message={msg} />
+                  )}
+                </div>
+                )}
+                {/* P2.3: a partial reply is stamped as such, with the
+                    three recovery actions on the latest one. */}
+                {msg.incomplete && (
+                  <div className="gc-incomplete" role="note">
+                    <span>
+                      {t(
+                        msg.incomplete === "stopped"
+                          ? "chat.stoppedIncomplete"
+                          : "chat.errorIncomplete",
+                      )}
+                    </span>
+                    {msg.id === lastAssistantId && (
+                      <span className="gc-incomplete-actions">
+                        <button
+                          type="button"
+                          onClick={() => void send(t("chat.continuePrompt"))}
+                          disabled={sending}
+                        >
+                          {t("chat.continueReply")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={regenerate}
+                          disabled={busy}
+                        >
+                          {t("chat.regenerate")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => editPromptFor(msg)}
+                          disabled={sending}
+                        >
+                          {t("chat.editPromptAction")}
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="gc-meta">
+                  {ts && (
+                    <span className="gc-time" title={fullTs}>
+                      {ts}
+                    </span>
+                  )}
+                  <div className="gc-actions" role="toolbar" aria-label={t("chat.messageActions")}>
+                    <button
+                      type="button"
+                      className={`gc-action-btn${copied ? " is-copied" : ""}`}
+                      onClick={() => void copyText(msg.id, msg.text)}
+                      aria-label={copied ? t("chat.copiedMessage") : t("chat.copyMessage")}
+                      title={copied ? t("chat.copied") : t("chat.copy")}
+                    >
+                      {copied ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                    {/* Feedback (like/dislike): only assistant replies
+                        with a persisted server id (history rows, h-<n>) —
+                        live/local replies have no server identity yet. */}
+                    {!isUser && !isTyping && msg.text.trim() && isPersistedDmMessageId(msg.id) && (
+                      <MessageFeedbackButtons
+                        messageId={msg.id}
+                        buttonClassName="gc-action-btn"
+                        errorClassName="gc-feedback-error"
+                      />
+                    )}
+                    {isUser && !sending && msg.text.trim() && (
+                      <button
+                        type="button"
+                        className="gc-action-btn"
+                        onClick={() => editUserMessage(msg.text)}
+                        aria-label={t("chat.editMessage")}
+                        title={t("chat.editMessage")}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                    )}
+                    {!isUser && !isTyping && msg.text.trim() && (
+                      <MessageSpeakButton text={msg.text} />
+                    )}
+                    {msg.role === "assistant" && msg.id === lastAssistantId && !isTyping && (
+                      <button
+                        type="button"
+                        className="gc-action-btn"
+                        onClick={regenerate}
+                        disabled={busy}
+                        aria-label={t("chat.regenerateReply")}
+                        title={t("chat.regenerate")}
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    )}
+                    {msg.versions && msg.versions.length > 1 && !isTyping && (
+                      <span className="gc-version-pager">
+                        <button
+                          type="button"
+                          className="gc-action-btn"
+                          onClick={() => setMessageVersion(msg, -1)}
+                          disabled={
+                            (msg.versionIdx ?? msg.versions.length - 1) <= 0
+                          }
+                          aria-label={t("chat.prevVersion")}
+                        >
+                          <ChevronLeft size={13} />
+                        </button>
+                        <span aria-live="polite">
+                          {t("chat.versionOf", {
+                            n: (msg.versionIdx ?? msg.versions.length - 1) + 1,
+                            m: msg.versions.length,
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          className="gc-action-btn"
+                          onClick={() => setMessageVersion(msg, 1)}
+                          disabled={
+                            (msg.versionIdx ?? msg.versions.length - 1) >=
+                            msg.versions.length - 1
+                          }
+                          aria-label={t("chat.nextVersion")}
+                        >
+                          <ChevronRight size={13} />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+            {/* Wave 4: approval/consent cards anchored to THIS
+                message's turn render in the flow right after it
+                (placement re-derived per render — see
+                lib/approvalPlacement). */}
+            {pendingPlacement.byMessage.get(msg.id)?.map((p) => (
+              <div key={p.id} className="approval-prompt approval-prompt--flow">
+                <ApprovalPendingCardView
+                  pending={p}
+                  botNames={botNames}
+                  busy={approvals.busyId === p.id}
+                  onDecide={(pend, d) => void approvals.decide(pend, d)}
+                />
+              </div>
+            ))}
+            {questionPlacement.byMessage.get(msg.id)?.map((q) => (
+              <div key={q.id} className="approval-prompt approval-prompt--flow">
+                <ApprovalQuestionCardView
+                  question={q}
+                  botNames={botNames}
+                  busy={approvals.busyId === q.id}
+                  onAnswer={(ques, r) => void approvals.answerQuestion(ques, r)}
+                  onDecline={(ques) => void approvals.declineQuestion(ques)}
+                />
+              </div>
+            ))}
+            {draftPlacement.byMessage.get(msg.id)?.map((d) => (
+              <div key={d.id} className="approval-prompt approval-prompt--flow">
+                <RoutineDraftCard
+                  draft={d}
+                  onOpen={(draft) =>
+                    activeBotId && openRoutineDraft(activeBotId, draft.id)
+                  }
+                />
+              </div>
+            ))}
+            </Fragment>
+          );
+        })}
+
+        {/* No separate thinking row — the streaming message's own avatar
+            spins gently and its eyes track the text (Grok style). */}
+
+        {noProvider && (
+          <div className="gc-card" role="status">
+            <KeyRound size={16} aria-hidden="true" style={{ color: "var(--muted)", flexShrink: 0 }} />
+            <p className="gc-card-text">
+              {t("chat.noProviderDesc")}
+            </p>
+            {onOpenSettings && (
+              <button
+                type="button"
+                className="gc-card-btn"
+                onClick={onOpenSettings}
+              >
+                {t("chat.openSettings")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="gc-card-dismiss"
+              onClick={() => setNoProvider(false)}
+              aria-label={t("chat.dismissNotification")}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="gc-card gc-card-error" role="alert">
+            <p className="gc-card-text">{error}</p>
+            <button type="button" className="gc-card-btn" onClick={retryLast} disabled={sending}>
+              <RotateCcw size={14} /> {t("chat.retry")}
+            </button>
+          </div>
+        )}
+
+        {/* Wave 4: pendings whose turn is not in this transcript
+            (channel-/routine-/ticket-born, legacy) render in-flow at
+            the current end of the transcript, still inside the
+            scroll flow and associated with this bot — never stacked
+            at the composer. Needs-human tickets live here too. */}
+        {(pendingPlacement.atEnd.length > 0 ||
+          questionPlacement.atEnd.length > 0 ||
+          approvals.tickets.length > 0 ||
+          draftPlacement.atEnd.length > 0) && (
+          <div className="approval-prompt approval-prompt--flow">
+            {pendingPlacement.atEnd.map((p) => (
+              <ApprovalPendingCardView
+                key={p.id}
+                pending={p}
+                botNames={botNames}
+                busy={approvals.busyId === p.id}
+                onDecide={(pend, d) => void approvals.decide(pend, d)}
+              />
+            ))}
+            {questionPlacement.atEnd.map((q) => (
+              <ApprovalQuestionCardView
+                key={q.id}
+                question={q}
+                botNames={botNames}
+                busy={approvals.busyId === q.id}
+                onAnswer={(ques, r) => void approvals.answerQuestion(ques, r)}
+                onDecline={(ques) => void approvals.declineQuestion(ques)}
+              />
+            ))}
+            {approvals.tickets.map((tk) => (
+              <NeedsHumanTicketCardView
+                key={tk.id}
+                ticket={tk}
+                botNames={botNames}
+                busy={approvals.busyId === tk.id}
+                onAction={(ticket, a) => void approvals.actOnTicket(ticket, a)}
+              />
+            ))}
+            {draftPlacement.atEnd.map((d) => (
+              <RoutineDraftCard
+                key={d.id}
+                draft={d}
+                onOpen={(draft) =>
+                  activeBotId && openRoutineDraft(activeBotId, draft.id)
+                }
+              />
+            ))}
+          </div>
+        )}
+
+        {/* The approvals area (payments-only policy): only the
+            decision-failure note; renders nothing at rest. */}
+        <ApprovalsEndArea notice={approvals.notice} />
+
+        {/* Bottom sentinel: the scroll machine's pinned signal
+            (IntersectionObserver, 120px rootMargin — see useChatScroll). */}
+        <div ref={bottomRef} aria-hidden="true" />
+      </div>
+      </div>
+      {!scrollPinned && (
+        <button
+          type="button"
+          className="chat-jump-btn"
+          onClick={jumpToLatest}
+          aria-label={
+            unreadCount > 0
+              ? `${t("chat.jumpToLatest")} — ${t("chat.newMessagesAria", { count: unreadCount })}`
+              : t("chat.jumpToLatest")
+          }
+          title={t("chat.jumpToLatest")}
+        >
+          <ChevronDown size={16} aria-hidden="true" />
+          {unreadCount > 0 && (
+            <span className="chat-jump-badge" aria-hidden="true">
+              {badgeLabel(unreadCount)}
+            </span>
+          )}
+        </button>
+      )}
+      </div>
+
+      {/* Wave 1, item 2 — the retired ".gc-sending" strip folded in.
+          Audit: for a LOCAL turn the strip could never render (phase
+          is seeded "thinking" at send start, so `!phase` was never
+          true while busy — 98/98 rig polls showed it absent), but for
+          a REMOTE-busy turn (started from a channel/cron/other
+          client; this view has no stream, no phase, no live steps)
+          it was the only transcript indicator. That case now gets
+          the same single indicator as every other turn: the status
+          whisper — generic here, because a remote turn reports no
+          concrete activity to this view, so it is delayed like every
+          generic whisper. Local turns carry their whisper in the
+          live row's Thoughts header; this row renders only when no
+          local turn is running. */}
+      {remoteBusy && !sending && (
+        <div className="gc-whisper-row">
+          <StatusWhisperLine whisper={deriveWhisper({}, t)} />
+        </div>
+      )}
+
+      {sessionPlan && sessionPlan.length > 0 && (
+        <div className="gc-planbar">
+          <PlanCard
+            steps={sessionPlan}
+            live={sending}
+            elapsedMs={sending ? turnElapsed : undefined}
+            stalled={stallMs > 60000}
+          />
+        </div>
+      )}
+
+
+      <div className="gc-composer-wrap">
+        <div className="gc-composer-inner">
+          {attachments.length > 0 && (
+            <div className="gc-attachments">
+              {attachments.map((a) => (
+                <span key={a.id} className="gc-attachment">
+                  <img src={a.dataUrl} alt="" className="gc-attachment-thumb" />
+                  <span className="gc-attachment-name">{a.name}</span>
+                  <button
+                    type="button"
+                    className="gc-attachment-remove"
+                    aria-label={a.name}
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                    }
+                  >
+                    \u00D7
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <form
+            className={`gc-composer${sentPulse ? " gc-sent" : ""}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            <ComposerMenuWithPill />
+            <div className="gc-input-wrap">
+              <textarea
+              ref={inputRef}
+              className={`gc-input${rotatingPh.fading && !specialtyText ? " ph-fade" : ""}`}
+              rows={1}
+              value={input}
+              onChange={handleInput}
+              onKeyDown={handleKeyDown}
+              placeholder={sending ? t("chat.replying") : remoteBusy ? t("chat.agentBusy") : specialtyText ?? (rotatingPh.text || t("chat.placeholder"))}
+              disabled={busy}
+              aria-label={t("chat.messageInput")}
+            />
+            </div>
+            <ComposerVoiceButton />
+            {busy ? (
+              <button
+                type="button"
+                className="gc-send gc-stop"
+                onClick={() =>
+                  // Bug A1: cancel the SESSION's turn only — adding
+                  // bot_id also signalled the bot:{id} lock, stopping
+                  // bot-message/cron turns on other sessions.
+                  void cancelTurn({
+                    session_id: (sessionIdForBot || sessionId) ?? undefined,
+                  })
+                }
+                aria-label={t("chat.stop")}
+                title={t("chat.stop")}
+              >
+                <Square size={13} aria-hidden="true" />
+              </button>
+            ) : (
+              <button type="submit" className="gc-send" disabled={!canSend} aria-label={t("chat.sendMessage")}>
+                <SendHorizonal size={16} />
+              </button>
+            )}
+          </form>
+        </div>
+      </div>
+      </div>
+      {browserBotId !== null && activeBot && browserBotId === activeBot.id && (
+        <BrowserViewPanel
+          key={activeBot.id}
+          botId={activeBot.id}
+          botName={activeBot.name}
+          mode={browserMode}
+          onModeChange={setBrowserMode}
+          onClose={() => setBrowserBotId(null)}
+        />
+      )}
+      </div>
+    </section>
+  );
+}

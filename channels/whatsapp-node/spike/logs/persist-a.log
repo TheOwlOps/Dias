@@ -1,0 +1,6 @@
+{"mode":"write","dir":"state/persist/auth","phase":"loaded-fresh-state","semantics":{"registered":false,"meId":null,"meName":null,"noiseKeyPresent":true,"identityKeyPresent":true,"signedPreKeyKeyId":1,"registrationId":165}}
+{"check":"creds.json exists after explicit saveCreds()","ok":true}
+{"check":"session key set/get round-trips within process A","ok":true}
+{"check":"app-state-sync-key set/get round-trips within process A","ok":true}
+{"mode":"write","phase":"recorded","dir":"state/persist/auth","files":["app-state-sync-key-spike-sync-key-1.json","creds.json","session-spike-session-1.json"],"credsSha256":"94731f11a403ceeb83a35310d992878e42e14bcd3144042cd8e3cfd9facc57a7","semantics":{"registered":false,"meId":null,"meName":null,"noiseKeyPresent":true,"identityKeyPresent":true,"signedPreKeyKeyId":1,"registrationId":165},"identityFingerprint":"c87816971d575bb4966ecf8a1420a23c0376701ec66c947c7c349a0f2f1d136b","sessionValue":{"spikeMarker":"persist-proof","n":42},"syncKeyBytes":[115,112,105,107,101,45,107,101,121,45,100,97,116,97,45,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102],"nodeVersion":"v24.22.1"}
+PERSIST_A PASS

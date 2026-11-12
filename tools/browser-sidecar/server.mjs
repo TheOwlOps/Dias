@@ -1,0 +1,6069 @@
+#!/usr/bin/env node
+// Boom browser-automation sidecar — Bot Browser v2 (pool).
+//
+// A persistent JSON-RPC 2.0 process over stdio (one JSON object per
+// line, the hand-rolled style of channels/facebook-personal/server.js)
+// spawned lazily by boom-core's browser tools
+// (crates/boom-core/src/tools/browser.rs), which own its lifecycle:
+// the sidecar exits when stdin closes.
+//
+// v1 of this sidecar drove ONE browser with ONE page shared by every
+// caller. v2 is a per-bot pool built on one rule from the Bot Browser
+// v2 design (~/workspace/analysis/boom/bot-browser-v2-design.md):
+// OWNERSHIP IS PERMANENT, LIVENESS IS RENTED. Every bot owns a profile
+// on disk at $BOOM_HOME/bots/<bot_id>/browser/; live Chromium
+// resources are pooled and released when the bot goes idle — closing
+// or evicting a bot never loses its logins, because the profile on
+// disk IS the bot's browser state.
+//
+// Pool shape (v3, persistent profiles):
+//   * one Chromium process per live bot, launched by Playwright as a
+//     PERSISTENT context (chromium.launchPersistentContext) whose
+//     user-data-dir is the bot's own on-disk profile:
+//     $BOOM_HOME/bots/<bot_id>/browser/profile/. Status reports each
+//     bot's process as its "shard" (shards / shard_details), so the
+//     wire shape is unchanged from the shared-process pool era.
+//   * tiers: hot = has an open page, warm = context alive, page
+//     closed, cold = nothing live, profile on disk only. A periodic
+//     sweep cools idle bots (hot -> warm after BOOM_BROWSER_HOT_IDLE_MS,
+//     warm -> cold after BOOM_BROWSER_WARM_IDLE_MS), and `open`
+//     enforces the caps by cooling/evicting the LRU *other* bot — the
+//     requester is most-recently-used by definition, never its own
+//     victim. Caps default from total RAM (<=9GB: hot 2 / warm 6;
+//     <=17GB: hot 4 / warm 12; else hot 8 / warm 24). Cooling/evicting
+//     now closes the bot's context (its Chromium exits); the profile
+//     directory stays on disk and the next ensure relaunches from it.
+//
+// Persistence coverage: a real Chromium user-data-dir persists
+// everything a desktop profile persists — cookies, localStorage,
+// IndexedDB, service-worker state. Two derived artifacts ride along:
+//   * storage-state.json — a storageState() SNAPSHOT of the live
+//     context, still written at the same triggers (debounced saves,
+//     tier-downs, shutdown). It is no longer the source of truth;
+//     it exists so (a) boom-core's awareness reader can report the
+//     bot's saved-session sites from disk, and (b) SESSION cookies
+//     (no expiry) survive a browser close: Chromium drops them when
+//     the process exits even with a persistent profile, so every
+//     launch re-adds the snapshot's session cookies via addCookies
+//     (idempotent overwrite by name/domain/path). Persistent
+//     cookies are NOT re-added — the profile's own cookie store is
+//     authoritative for them, so a site's logout/expiry is never
+//     resurrected from a stale snapshot.
+//   * Legacy migration: a bot whose profile predates persistent
+//     contexts (storage-state.json exists, no profile/ dir yet) is
+//     seeded on its first ensure — every snapshot cookie is added
+//     and each origin's localStorage pairs are written by visiting
+//     the origin (best-effort per origin: a dead origin loses only
+//     its localStorage, never the cookies), then profile.json is
+//     stamped persistent_migrated_ms so it never re-seeds.
+//
+// Methods (every method takes an optional bot_id, default "default"):
+//   open     {bot_id?, url}               navigate, then snapshot
+//   snapshot {bot_id?}                    {title, url, text, elements[]}
+//   click    {bot_id?, ref}               click a snapshot ref, then snapshot
+//   type     {bot_id?, ref, text, submit} fill a field, then snapshot
+//            {bot_id?, fields: [{ref, text}…], submit} batch-fill up
+//            to 12 fields in one call (per-field results ride on the
+//            returned snapshot's `fields`); selects resolve by label,
+//            then value, then numeric index (selectOption)
+//   close    {bot_id?}                    cool the bot fully (profile kept)
+//   purge    {bot_id?}                    PERMANENTLY delete the bot's
+//                                         computer: live context closed
+//                                         WITHOUT saving, in-memory
+//                                         records dropped, on-disk
+//                                         browser profile dir deleted
+//                                         (idempotent; downloads and
+//                                         other bots/<id>/ files kept)
+//   status   {}                           pool observability payload
+//   warmup   {bot_id?}                    launch the bot's persistent
+//                                         context only (warm tier, no
+//                                         page/navigation): turn-start
+//                                         pre-warm so a later open/view
+//                                         skips the Chromium launch;
+//                                         idle-reaped like any warm bot
+//
+// Fast lane (WS-A): `status` (read-only) and `view_start` for an
+// already-hot bot (screencast attach only) are answered OUTSIDE the
+// request queue when the running queue step cannot tear a page
+// down — see tryFastLane. Takeover D2 adds `control_set` and
+// `help_set`: they only mutate their own per-bot maps, so a take
+// lands immediately instead of waiting behind an in-flight bot
+// call. Everything else, and every fast-lane decline, takes the
+// serialized queue exactly as before.
+//
+// v2 (live view + takeover) methods:
+//   view_start  {bot_id?}                 start a CDP screencast of the
+//                                         bot's page; frames arrive as
+//                                         stdio notifications:
+//                                         {"jsonrpc":"2.0","method":"frame",
+//                                          "params":{bot_id, jpeg_base64,
+//                                          width, height}}
+//   view_stop   {bot_id?}                 stop the screencast
+//   input       {bot_id?, kind, ...}      human input on the viewed page:
+//                                         kind "mouse" {action: down|up|
+//                                         move|wheel, x, y, button?,
+//                                         deltaX?, deltaY?} or kind "key"
+//                                         {key, text?}, via CDP Input.*
+//                                         REFUSED with INPUT_NOT_HELD
+//                                         unless the user currently
+//                                         holds control of this bot
+//                                         (control_set held:true) —
+//                                         the gate is server-side,
+//                                         not just the desktop UI.
+//   control_set {bot_id?, held,           action barrier: while held, the
+//                help_outcome?}           BOT methods open/click/type are
+//                                         REFUSED with CONTROL_HELD (never
+//                                         queued) — one driver at a time.
+//                                         Releasing control also clears
+//                                         any help request (release
+//                                         implies resolved). A release
+//                                         may carry help_outcome
+//                                         "done"|"skipped" (Wave 6): with
+//                                         a help request pending it is
+//                                         recorded as the bot's
+//                                         last_help_resolution in
+//                                         status; without one, or
+//                                         without an outcome, nothing
+//                                         is recorded.
+//   help_set    {bot_id?, reason|null}    set/clear a help request (the
+//                                         bot is stuck: 2FA, login wall);
+//                                         surfaced in `status`.
+//   fill_login  {bot_id?, username, password}
+//                                         fill the page's login form.
+//                                         SECRECY RULE: the credential
+//                                         values are never logged, never
+//                                         echoed into results, snapshots
+//                                         or status (snapshots omit
+//                                         password-field values entirely).
+//   geolocation {bot_id?}                Internal plumbing for core's
+//                                         get_current_location cascade —
+//                                         NOT a bot tool: grant the
+//                                         geolocation permission on the
+//                                         bot's live page (CDP
+//                                         Browser.setPermission, context
+//                                         grantPermissions fallback) and
+//                                         read ONE navigator.geolocation
+//                                         fix. NEVER hydrates a cold
+//                                         bot: no live page →
+//                                         {ok:false, code:"NO_PAGE"}.
+//   classify_refs {bot_id?, refs}         Phase 5 typed-password consent
+//                                         probe (internal plumbing for
+//                                         core's approval gate — NOT a
+//                                         bot tool): classify each ref's
+//                                         LIVE field class (password /
+//                                         other / unknown) without ever
+//                                         hydrating a cold bot. Password
+//                                         verdicts are recorded per bot
+//                                         so the `type` handler's
+//                                         dispatch re-check can tell a
+//                                         consented fill from an ungated
+//                                         one (see passwordProbeRecords).
+//
+// Downloads are intercepted per context: each event re-reads
+// $BOOM_HOME/browser-permissions.json. Policy mirrors boom-core's
+// contract in tools/browser.rs: a missing file or missing "download"
+// key allows the download, "download":"deny" cancels it, and a file
+// that exists but is not valid JSON denies gated actions rather
+// than silently allowing. Allowed downloads save into
+// $BOOM_HOME/bots/<bot_id>/downloads/ subject to quotas
+// (BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB / _MAX_TOTAL_MB / _MAX_FILES).
+// Outcomes — saved, denied, failed, quota_exceeded — are recorded
+// and surfaced as `downloads` in `status`.
+//
+// Requests still serialize on one queue, but every call has a
+// deadline (BOOM_BROWSER_CALL_TIMEOUT_MS): a wedged call fails with
+// CALL_TIMEOUT, its bot is recycled, and the queue moves on.
+// Shutdown is deadline-bounded (BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS)
+// and force-kills shard roots, so a wedged call cannot hang exit.
+//
+// Shard launch note: Chromium sandbox flags (--no-sandbox /
+// --disable-setuid-sandbox) are only added when running as root or
+// when BOOM_BROWSER_NO_SANDBOX=1 — on a normal desktop account the
+// Chromium sandbox stays ON.
+//
+// Memory watchdog: Playwright's launch does not expose the browser
+// PID, and without a PID there is no honest memory accounting, so
+// each bot-process root PID is discovered from the process table by
+// matching the --user-data-dir=<profile> argument of the bot's own
+// persistent context. The sweep measures each bot-process tree's
+// RSS (one process-table read per sweep: /proc on Linux, `ps` on
+// macOS, a CIM query on Windows; where measurement is unavailable
+// the watchdog stays inert and status reports rss_mb: null — it
+// never guesses). Caps bound the NUMBER of live bots and idleness
+// reclaims idle memory, but a pathological page or slow Chromium
+// growth inside a long-lived process is only bounded by actually
+// measuring it: a bot process over its RSS cap
+// (BOOM_BROWSER_SHARD_RSS_CAP_MB, default 600 PER HOSTED BOT — a
+// "shard" serving N bots may use N times that; with one bot per
+// process N is 1), a pool over its budget
+// (BOOM_BROWSER_POOL_RSS_BUDGET_MB, default 25% of RAM,
+// floor 800MB), or a process older than BOOM_BROWSER_SHARD_MAX_AGE_MS
+// (default 2h) with no hot bots gets RECYCLED — bot state saved
+// first, process tree killed, entry dropped; bots reopen lazily
+// from profile + last URL, so a recycle is invisible except a page
+// reload. A shard hosting a bot a human is driving (control held)
+// or watching (active view) is never recycled. At most one shard is
+// recycled per sweep. Status carries per-shard details (pid, rss_mb,
+// age, bots), the pool RSS + budget, and the recycle counters.
+//
+// Snapshot refs (e1, e2, ...) are assigned per snapshot and the live
+// element handles are stored page-side on window.__boomRefs, so a ref
+// stays valid until the next snapshot or navigation — per bot, since
+// each bot has its own page. Takeover D3 additionally binds refs to
+// the bot's perception epoch server-side (see perceptionGen): a
+// hold set or release invalidates all previously issued refs with
+// STALE_PERCEPTION until a fresh snapshot is taken.
+//
+// SSRF guard (A3-N28): boom-core validates the URL handed to
+// `open` (and the final URL the sidecar reports) with
+// ssrf_check_url, but Chromium follows redirects internally, so a
+// chain that hops through a private address and exits back to a
+// public final URL was invisible to that layer. Every page of
+// every context therefore carries a TWO-LAYER navigation guard:
+//
+// Layer 1 — the first-request gate (popups included). A
+// Playwright context.route("**/*") handler is registered on every
+// bot context BEFORE any page is created in it. Playwright enables
+// Fetch interception on a page's own session during that page's
+// internal initialization, BEFORE it resumes the new target
+// (Playwright attaches every target with Target.setAutoAttach +
+// waitForDebuggerOnStart and sends Runtime.runIfWaitingForDebugger
+// only as part of that init), so the FIRST navigation request of
+// EVERY page — the tracked page, a window.open popup, a
+// target=_blank page — is paused by Playwright's session and
+// decided by the route handler BEFORE Chromium connects to its
+// target. This layer exists because a popup's first navigation
+// otherwise races any per-page install: an independent CDP client
+// CANNOT gate it — measured live, a second CDP connection's own
+// Target.setAutoAttach(waitForDebuggerOnStart) hold on a popup
+// target is released by Playwright's runIfWaitingForDebugger
+// (the target resumes on the first release, ~450ms in, long
+// before the second client can enable Fetch), so pause-on-start
+// from outside Playwright does not work in this architecture.
+// The route handler applies the SAME guard decision as layer 2
+// (below) to navigation requests and continues everything else
+// unchecked. For navigations of an existing frame it also awaits
+// that page's layer-2 install before continuing, so the hops
+// that follow are covered too. A popup's initial navigation is
+// the special case: its Page object only surfaces in Playwright
+// after that navigation commits and request.frame() throws for
+// it (measured live), so no layer-2 session can exist for its
+// first chain — the handler therefore walks that chain itself
+// with a route.fetch probe (GET/HEAD only), deciding every hop
+// URL before the hop is fetched; the popup's later navigations
+// are layer-2 guarded once the page has surfaced. Routes alone would NOT be enough:
+// Playwright's own docs note a route handler "will only be called
+// for the first url if the response is a redirect", so routing
+// can never see the redirect hops this guard exists to check.
+//
+// Layer 2 — the per-page CDP Fetch guard. A dedicated CDP session
+// per page with the Fetch domain enabled (Fetch.requestPaused,
+// requestStage "Request") pauses every navigation request the
+// route layer did not decide — in practice every redirect hop
+// after the first, and any navigation on a page whose guard was
+// installed before the request was issued — BEFORE Chromium
+// connects to its target. The two layers share ONE decision per
+// first request through a per-(entry, URL) decision registry: the
+// first decider to start (route handler or Fetch handler) becomes
+// primary, runs the full decision, and publishes the verdict; the
+// other mirrors it (bounded wait, then it decides for itself if
+// the primary never publishes — the layers can never disagree
+// silently, and a request is never released by both sides on
+// divergent verdicts in the normal path). What is checked and
+// when: only document navigations (route isNavigationRequest /
+// Fetch resourceType "Document": main frame + iframes) receive
+// the guard decision; every other resource type is continued
+// unchecked. SCOPE DECISION: subresource loads are NOT checked —
+// that remains a documented lesser residual, because the N28
+// residual is about navigation redirect chains. For a guarded
+// navigation, the reference origin
+// is the redirect chain's root origin (all hops of one navigation
+// share its CDP networkId and each hop names its predecessor via
+// redirectedRequestId, so the first paused request registers the
+// chain root and hops are correlated by either key — the
+// Fetch-domain equivalent of walking redirectedFrom() to its
+// root) or, for a chain's first request,
+// the origin of the frame's current committed URL (a fresh
+// subframe uses its parent frame's committed origin; a fresh
+// popup uses its opener's committed origin); about:blank
+// passes, a destination on the reference origin passes, and a
+// non-http(s) scheme is aborted.
+// Any other cross-origin destination mirrors core's blocked_nets()
+// exactly (see SSRF_BLOCK_LIST below): a literal IP is checked
+// directly against the BlockList; a hostname is resolved with
+// dns.promises.lookup and blocked if ANY resolved address is
+// blocked, and a lookup error or an empty result also blocks
+// (fail closed, mirroring core). Proxy behaviour: when the context
+// was created WITH a proxy, the hostname DNS check is skipped (the
+// proxy resolves names — a Node-side lookup would measure the wrong
+// resolver), but the literal-IP check still applies. Entry-URL
+// exemption (one-shot, LOOPBACK ONLY): boom-core's browser_open
+// policy allows a loopback initial target and refuses every other
+// private target, so the goto sites record a LOOPBACK entry URL
+// (RPC `open`, and the rehydration URL in botPageForRead when it
+// is loopback) as a one-shot exemption on the bot entry
+// immediately before their own goto — the first navigation
+// request whose URL exactly equals it consumes the exemption and
+// passes unchecked; it is exact-match, single-use, only ever set
+// for a loopback URL by those goto sites, and cleared when the
+// goto settles if unconsumed. A non-loopback entry URL receives
+// NO exemption: its first hop is decided normally, so this layer
+// independently refuses a direct RPC open to a LAN/metadata
+// address even when core is bypassed. The exemption is scoped to
+// the bot ENTRY, not to the tracked page: a page-initiated
+// navigation to the exact exempted URL racing the same set→goto
+// window could in principle consume it — the impact is negligible
+// (the URL is a loopback entry URL core itself allowed, and only
+// its first hop passes; every hop after it is guarded normally),
+// but the scoping is stated plainly rather than claiming a page
+// can never consume it. All
+// hops of that navigation after the first, and every later
+// navigation, are guarded normally (with the exempted URL's origin
+// as their chain's reference origin). Without the exemption, the
+// sidecar's own loopback test fixtures — which RPC-open 127.0.0.1
+// pages directly, bypassing core by design — would be unusable. A
+// blocked navigation is recorded on the bot entry and failed at
+// the pause (Fetch.failRequest / route abort, BlockedByClient —
+// Chromium
+// never connects to the blocked target); the guarded-goto helper
+// surfaces a MAIN-FRAME
+// block recorded during its attempt as SSRF_BLOCKED, checked
+// BEFORE open's usable-DOM fallback (a blocked hop can leave the
+// previous page's DOM in place, which must never be returned as if
+// the navigation succeeded). The surfacing decision reads a
+// dedicated per-attempt main-frame block slot in addition to the
+// capped block list, so a hostile page spamming blocked iframe
+// navigations during the attempt cannot evict the main-frame
+// record the decision depends on. Subframe (iframe) blocks are aborted
+// and recorded but do not fail the enclosing navigation.
+// Guard-session sends (Fetch.continueRequest / failRequest) run
+// under a short deadline; a send that times out or fails leaves
+// the request unanswered by this layer — the route layer's pause
+// on the same first request, or Chromium's own error surface for
+// hops, keeps the outcome fail-closed, never a silent pass.
+// Installing a page's guard FAILS CLOSED when Page.enable fails:
+// frame attribution (main vs subframe, reference origins, the
+// error-commit settle tracker) is fed exclusively by
+// Page.frameNavigated, so a guard without it would misclassify
+// main-frame blocks as subframe ones — the install rejects, and
+// the page is closed / the navigation aborted instead of being
+// used silently half-guarded. KNOWN TIMING RESIDUALS (fail-closed
+// only): (a) a blocked open's worst case — the 60s navigation
+// timeout plus the ~10.1s error-commit settle tail in the guarded
+// goto, plus the caller's own settle + snapshot — can cross the
+// 75s CALL_TIMEOUT; the call then fails as CALL_TIMEOUT and the
+// bot is recycled, never a false success. (b) The settle wait's
+// quiescence exit (a main-frame commit newer than the attempt's
+// start, then 500ms quiet) can in principle be satisfied by a
+// PRIOR block's late error commit when this attempt's own error
+// commit lags more than 500ms behind it; the next open may then
+// collide with the still-in-flight error navigation and fail
+// NAV_FAILED. That is a spurious failure, never a false success,
+// and it self-clears on the following call.
+// REMAINING RESIDUAL: Node resolves a hostname separately from
+// Chromium (different cache, possibly different resolver/DoH), so
+// a name that resolves public for Node's check but private for
+// Chromium's actual connect (DNS rebinding TOCTOU) is NOT fully
+// excluded; what IS guaranteed is that every literal-IP navigation
+// target is checked exactly, hop by hop, and names are checked
+// against the same system-resolver answers Node receives.
+// LOOPBACK POLICY (core `ssrf_check_browser_open_url`): the
+// INITIAL, bot-instructed navigation of a `browser_open` may target
+// loopback (127.0.0.0/8, ::1, localhost) — the owner's own dev pages
+// are a first-class use of the bot's computer. That allowance is
+// implemented here as the loopback-only entry exemption (see
+// ssrfIsLoopbackUrl): ONLY a loopback entry URL is exempted, for
+// its first hop only; every later hop of that navigation, and
+// every page-initiated navigation (redirect, popup, target=_blank,
+// JS), is decided normally against its chain root / reference
+// origin — so a loopback page hopping to a LAN, metadata or other
+// cross-origin loopback address is refused, exactly like a public
+// page hopping to loopback. Non-loopback private entry URLs get
+// NO exemption at this layer either: a direct RPC open to one is
+// refused here, not only in core.
+// SECOND RESIDUAL (round-3 review): the popup first-chain walk
+// (handleSsrfRoute) releases a chain based on responses to its
+// route.fetch probes, but Chromium's real navigation afterwards
+// is a separate request that nothing binds to the probed
+// responses. A redirector that varies its answers between the
+// probe and the browser (e.g. by hit count) can show the walk a
+// fully vetted benign chain — including a loop or a terminal
+// response through decided URLs — and then hand Chromium an
+// unvetted hop to a blocked address. Same structural class as
+// the DNS-rebinding residual above (check-then-fetch), confirmed
+// live with stateful fixtures at the visited-loop and terminal
+// exits. Layer-2 (CDP) chains are NOT affected: there Chromium's
+// own hops are paused and decided pre-connect. Closing this
+// would require deciding the popup's actual first navigation
+// pre-connect, which no layer can do (the page/frame do not
+// exist yet — see the gatekeeper header); accepted and recorded
+// here rather than silently unlisted.
+//
+// Errors are JSON-RPC error objects: {code, message, data:{code}}
+// where data.code is a stable machine string the Rust side maps to
+// honest tool errors: CHROMIUM_NOT_FOUND, NO_PAGE, BAD_REF,
+// BAD_TARGET, NAV_FAILED, INVALID_PARAMS, INTERNAL, CONTROL_HELD
+// (rpc code -32001, while a human holds the bot's wheel),
+// INPUT_NOT_HELD (rpc code -32001, the mirror image: human `input`
+// refused while NO human holds the wheel), STALE_PERCEPTION
+// (rpc code -32007: the bot's snapshot refs predate a hold cycle —
+// take a fresh snapshot first),
+// NO_SUCH_OPTION (type on a <select> matched no option; the message
+// lists the real options), NO_LOGIN_FORM (fill_login found no
+// login form on the page), and SSRF_BLOCKED (rpc code -32005 —
+// that rpc code is already used for BAD_TARGET in fillFieldValue;
+// the two are distinguished by data.code, the same way rpc -32001
+// is shared by CHROMIUM_NOT_FOUND and CONTROL_HELD).
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import net from "node:net";
+import dns from "node:dns";
+import http from "node:http";
+import readline from "node:readline";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { chromium } from "playwright-core";
+
+const MAX_TEXT_CHARS = 8000;
+const MAX_ELEMENTS = 200;
+const MAX_BATCH_FIELDS = 12;
+const MAX_SNAPSHOT_OPTIONS = 20;
+const NAV_TIMEOUT_MS = envInt("BOOM_BROWSER_NAV_TIMEOUT_MS", 60_000);
+const SAVE_DEBOUNCE_MS = 2_000;
+const MAX_BOT_ID_CHARS = 128;
+const MAX_TRACKED_URLS = 512;
+// Per-call deadline: boom-core's RPC timeout is 90s; the longest
+// legitimate call is open() (NAV_TIMEOUT_MS 60s + settle + snapshot);
+// 75s clears that with headroom and fails a wedged call before core
+// gives up.
+const CALL_TIMEOUT_MS = envInt("BOOM_BROWSER_CALL_TIMEOUT_MS", 75_000);
+const OP_TIMEOUT_MS = envInt("BOOM_BROWSER_OP_TIMEOUT_MS", 15_000);
+// Deadline for the Page.startScreencast CDP send inside
+// attachScreencast (N2): same 3s scale as the SSRF guard's bounded
+// sends (SSRF_SEND_DEADLINE_MS). A send Chromium never answers
+// must fail the attach — and release the shared attach promise —
+// instead of holding it until some unrelated stop path clears it.
+const SCREENCAST_START_DEADLINE_MS = envInt("BOOM_BROWSER_SCREENCAST_DEADLINE_MS", 3_000);
+const SHUTDOWN_TIMEOUT_MS = envInt("BOOM_BROWSER_SHUTDOWN_TIMEOUT_MS", 5_000);
+// Download quotas: 25MB aligns with the project's other attachment caps.
+const DOWNLOAD_MAX_FILE_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILE_MB", 25) * 2 ** 20;
+const DOWNLOAD_MAX_TOTAL_BYTES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_TOTAL_MB", 250) * 2 ** 20;
+const DOWNLOAD_MAX_FILES = envInt("BOOM_BROWSER_DOWNLOAD_MAX_FILES", 50);
+const DOWNLOAD_SAVE_TIMEOUT_MS = envInt("BOOM_BROWSER_DOWNLOAD_SAVE_TIMEOUT_MS", 120_000);
+
+function envInt(name, fallback) {
+  const n = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in stage timing (BOOM_BROWSER_TIMING=1): one stderr line per
+// measured stage of the open/view chain (`[timing] <stage> <ms>ms
+// <detail>`), plus one line per RPC with its queue wait and run
+// time. Default OFF and stderr-only — stdout is the RPC channel and
+// timings must never land on it. Used to attribute cold-start
+// latency to a stage before optimizing it (WS-A, 2026-10-30).
+// ---------------------------------------------------------------------------
+const TIMING = process.env.BOOM_BROWSER_TIMING === "1";
+function tlog(stage, startedAt, detail = "") {
+  if (!TIMING) return;
+  const ms = performance.now() - startedAt;
+  console.error(`[timing] ${stage} ${ms.toFixed(1)}ms${detail ? ` ${detail}` : ""}`);
+}
+
+// Pool caps: how many bots may be hot (page open) / warm (context
+// alive) at once. Derived from total RAM unless the operator (or the
+// Rust manager passing its env through) overrides them.
+function deriveCaps() {
+  const gb = os.totalmem() / 2 ** 30;
+  let hot = 8;
+  let warm = 24;
+  if (gb <= 9) {
+    hot = 2;
+    warm = 6;
+  } else if (gb <= 17) {
+    hot = 4;
+    warm = 12;
+  }
+  hot = envInt("BOOM_BROWSER_HOT_CAP", hot);
+  warm = envInt("BOOM_BROWSER_WARM_CAP", warm);
+  if (warm < hot) warm = hot;
+  return { hot, warm };
+}
+const CAPS = deriveCaps();
+const HOT_IDLE_MS = envInt("BOOM_BROWSER_HOT_IDLE_MS", 2 * 60_000);
+const WARM_IDLE_MS = envInt("BOOM_BROWSER_WARM_IDLE_MS", 5 * 60_000);
+const SWEEP_MS = envInt("BOOM_BROWSER_SWEEP_MS", 20_000);
+
+// Watchdog knobs. The recycle decisions themselves are pure
+// functions (planRecycle below) over per-sweep measurements.
+const SHARD_RSS_CAP_MB = envInt("BOOM_BROWSER_SHARD_RSS_CAP_MB", 600);
+const POOL_RSS_BUDGET_MB = envInt(
+  "BOOM_BROWSER_POOL_RSS_BUDGET_MB",
+  Math.max(800, Math.floor((os.totalmem() / 2 ** 20) * 0.25))
+);
+const SHARD_MAX_AGE_MS = envInt("BOOM_BROWSER_SHARD_MAX_AGE_MS", 2 * 60 * 60_000);
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function withDeadline(promise, ms, label, dataCode) {
+  // Ensure the losing promise's later rejection can't crash the process.
+  Promise.resolve(promise).catch(() => {});
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new RpcError(-32000, dataCode, `${label} did not complete within ${ms}ms`));
+    }, ms);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+class RpcError extends Error {
+  constructor(rpcCode, dataCode, message) {
+    super(message);
+    this.rpcCode = rpcCode;
+    this.dataCode = dataCode;
+  }
+}
+const invalidParams = (m) => new RpcError(-32602, "INVALID_PARAMS", m);
+const internal = (m) => new RpcError(-32000, "INTERNAL", m);
+
+// ---------------------------------------------------------------------------
+// W4 failure taxonomy. Raw Playwright errors ("elementHandle.click:
+// … 30-line call log") teach the model nothing and invite blind
+// retries. Classify the common action failures into coded,
+// one-line, next-step-carrying errors. RpcErrors (already coded:
+// ELEMENT_GONE, NO_SUCH_OPTION, the Phase-5 refusals…) pass
+// through untouched. Core drops the JSON-RPC dataCode on the way
+// to the model, so every message LEADS with its code word.
+// ---------------------------------------------------------------------------
+function actionError(action, e) {
+  if (e instanceof RpcError) return e;
+  const raw = String((e && e.message) || e);
+  const msg = raw.split("\n")[0].slice(0, 200);
+  if (/not attached to the DOM/i.test(raw)) {
+    return new RpcError(-32010, "ELEMENT_GONE",
+      `ELEMENT_GONE: the element was removed from the page while the ${action} was being dispatched — take a fresh browser_snapshot and pick the element again`);
+  }
+  const cover = /<?([a-z][a-z0-9-]*)[^>\n]*>? intercepts pointer events/i.exec(raw);
+  if (cover) {
+    return new RpcError(-32018, "CLICK_COVERED",
+      `CLICK_COVERED: a <${cover[1]}> element covers the target and intercepts the click — deal with what covers it first (a modal, cookie banner or overlay: accept/close it, or click the covering element instead)`);
+  }
+  if (/element is not visible/i.test(raw)) {
+    return new RpcError(-32019, "NOT_VISIBLE",
+      `NOT_VISIBLE: the element exists but is not visible (hidden, collapsed or zero-size) — open the section, tab or menu that reveals it, or pick its visible counterpart from a fresh snapshot`);
+  }
+  if (/element is not enabled/i.test(raw)) {
+    return new RpcError(-32020, "NOT_ENABLED",
+      `NOT_ENABLED: the element is disabled — the form is probably incomplete (required fields empty or invalid); fill those first`);
+  }
+  if ((e && e.name === "TimeoutError") || /Timeout .* exceeded/i.test(raw)) {
+    return new RpcError(-32021, "ACTION_TIMEOUT",
+      `ACTION_TIMEOUT: the ${action} timed out waiting for the page (${msg}) — the page may still be loading; use browser_wait or take a fresh snapshot, then retry`);
+  }
+  return internal(`${action} failed: ${msg}`);
+}
+
+// ---------------------------------------------------------------------------
+// Egress proxy relay (pattern from channels/facebook-personal/login-browser.js)
+//
+// Some egress proxies demand PREEMPTIVE Basic auth on CONNECT (the curl
+// style). Chromium only answers 407 challenges, so its tunnels die with
+// ERR_TUNNEL_CONNECTION_FAILED. This relay accepts plain CONNECTs from
+// the local Chromium and re-issues them upstream with the
+// Proxy-Authorization header attached from the start. One relay serves
+// every shard (the egress proxy env applies process-wide).
+// ---------------------------------------------------------------------------
+async function startAuthRelay(proxyUrl) {
+  const u = new URL(proxyUrl);
+  const upstreamHost = await dns.promises
+    .lookup(u.hostname, { family: 4 })
+    .then((r) => r.address, () => u.hostname);
+  const upstreamPort = Number(u.port || 3128);
+  const auth =
+    "Basic " +
+    Buffer.from(
+      `${decodeURIComponent(u.username || "")}:${decodeURIComponent(u.password || "")}`
+    ).toString("base64");
+  const server = http.createServer((req, res) => {
+    res.writeHead(501);
+    res.end();
+  });
+  server.on("connect", (req, clientSocket, head) => {
+    const target = req.url;
+    const upstream = net.connect(upstreamPort, upstreamHost, () => {
+      upstream.write(
+        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n` +
+          `Proxy-Authorization: ${auth}\r\nProxy-Connection: keep-alive\r\n\r\n`
+      );
+      if (head && head.length) upstream.write(head);
+    });
+    let buf = Buffer.alloc(0);
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf("\r\n\r\n");
+      if (idx === -1) return;
+      upstream.off("data", onData);
+      const statusLine = buf.slice(0, buf.indexOf("\r\n")).toString("latin1");
+      const rest = buf.slice(idx + 4);
+      if (/ 200 /.test(statusLine)) {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (rest.length) clientSocket.write(rest);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      } else {
+        clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+        clientSocket.destroy();
+        upstream.destroy();
+      }
+    };
+    upstream.on("data", onData);
+    upstream.on("error", () => clientSocket.destroy());
+    clientSocket.on("error", () => upstream.destroy());
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { port: server.address().port, close: () => server.close() };
+}
+
+// ---------------------------------------------------------------------------
+// Env proxy: when http_proxy/https_proxy is set, Chromium must go
+// through it. With credentials in the URL the auth relay above is
+// required; without credentials Chromium talks to the proxy directly.
+// Resolved once and shared by every shard.
+// ---------------------------------------------------------------------------
+let proxyOptPromise = null;
+let sharedRelay = null;
+// Loopback destinations must NEVER go through the egress proxy: the
+// proxy cannot reach the user's own loopback services and answers
+// with an empty response (net::ERR_EMPTY_RESPONSE), which silently
+// breaks the bot-instructed loopback navigation boom-core allows.
+// Bypassing the proxy for loopback literals does not widen the SSRF
+// surface — the CDP guard still classifies every request; LAN,
+// link-local and metadata addresses are NOT bypassed. NEVER add
+// "<-loopback>" here: in Chromium's bypass grammar that token REMOVES
+// the loopback bypass and forces loopback through the proxy (the
+// exact failure this list exists to prevent).
+function loopbackProxyBypass() {
+  const parts = ["127.0.0.1", "localhost", "::1"];
+  const noProxy = process.env.NO_PROXY || process.env.no_proxy || "";
+  for (const p of noProxy.split(",")) {
+    const t = p.trim();
+    if (t && !parts.includes(t)) parts.push(t);
+  }
+  return parts.join(",");
+}
+function getProxyOption() {
+  if (!proxyOptPromise) {
+    proxyOptPromise = (async () => {
+      // Boom core hands the sidecar a ready-to-use proxy in
+      // BOOM_EGRESS_PROXY: either the upstream URL (no credentials)
+      // or the core's own credential-free local CONNECT relay
+      // (when the upstream needs preemptive auth). It always wins
+      // over the raw env vars — it is the same egress, resolved by
+      // the core from env AND from Boom's own settings file, which
+      // a GUI-launched app has no shell env to inherit from.
+      const boomEgress = (process.env.BOOM_EGRESS_PROXY || "").trim();
+      if (boomEgress) {
+        try {
+          const u = new URL(boomEgress);
+          return { server: `${u.protocol}//${u.host}`, bypass: loopbackProxyBypass() };
+        } catch {
+          // fall through to the env path below
+        }
+      }
+      const raw =
+        process.env.https_proxy ||
+        process.env.HTTPS_PROXY ||
+        process.env.http_proxy ||
+        process.env.HTTP_PROXY ||
+        "";
+      if (!raw) return null;
+      let u;
+      try {
+        u = new URL(raw);
+      } catch {
+        return null;
+      }
+      if (u.username || u.password) {
+        const relay = await startAuthRelay(raw);
+        sharedRelay = relay;
+        return { server: `http://127.0.0.1:${relay.port}`, bypass: loopbackProxyBypass() };
+      }
+      return { server: `${u.protocol}//${u.host}`, bypass: loopbackProxyBypass() };
+    })();
+  }
+  return proxyOptPromise;
+}
+
+// ---------------------------------------------------------------------------
+// Chromium executable resolution:
+//   1. $BOOM_CHROMIUM_PATH
+//   2. Playwright browser cache (~/.cache/ms-playwright on Linux,
+//      ~/Library/Caches/ms-playwright on macOS,
+//      %LOCALAPPDATA%\ms-playwright on Windows) — headless-shell builds
+//      FIRST (no live view exists yet, and the shell is ~30-40%
+//      lighter than full Chromium), then full chromium-* builds
+//   3. Common system Chrome/Chromium installs
+// Returns null when nothing exists (the caller then lets playwright
+// try its own default resolution before reporting CHROMIUM_NOT_FOUND).
+// ---------------------------------------------------------------------------
+function playwrightCacheDir() {
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(local, "ms-playwright");
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  }
+  return path.join(os.homedir(), ".cache", "ms-playwright");
+}
+
+function shellRelativeBinaries() {
+  // Inside a chromium_headless_shell-<rev> build dir.
+  if (process.platform === "win32") {
+    return [
+      path.join("chrome-headless-shell-win64", "chrome-headless-shell.exe"),
+      path.join("chrome-win", "headless_shell.exe"),
+    ];
+  }
+  if (process.platform === "darwin") {
+    return [
+      path.join("chrome-headless-shell-mac", "chrome-headless-shell"),
+      path.join("chrome-mac", "headless_shell"),
+    ];
+  }
+  return [
+    path.join("chrome-headless-shell-linux64", "chrome-headless-shell"),
+    path.join("chrome-linux", "headless_shell"),
+    path.join("chrome-linux64", "headless_shell"),
+  ];
+}
+
+function fullRelativeBinaries() {
+  // Inside a chromium-<rev> build dir.
+  if (process.platform === "win32") {
+    return [
+      path.join("chrome-win64", "chrome.exe"),
+      path.join("chrome-win", "chrome.exe"),
+    ];
+  }
+  if (process.platform === "darwin") {
+    return [
+      path.join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+    ];
+  }
+  return [
+    path.join("chrome-linux64", "chrome"),
+    path.join("chrome-linux", "chrome"),
+  ];
+}
+
+function systemChromeCandidates() {
+  if (process.platform === "win32") {
+    const pf = process.env.ProgramFiles || "C:\\Program Files";
+    const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const local = process.env.LOCALAPPDATA || "";
+    return [
+      path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(pf, "Chromium", "Application", "chrome.exe"),
+    ];
+  }
+  if (process.platform === "darwin") {
+    return [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      path.join(os.homedir(), "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+    ];
+  }
+  return [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+  ];
+}
+
+function findChromium() {
+  const envPath = process.env.BOOM_CHROMIUM_PATH;
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  const cache = playwrightCacheDir();
+  let entries = [];
+  try {
+    entries = fs.readdirSync(cache);
+  } catch {
+    // No cache dir — fall through to system installs.
+  }
+  const rev = (s) => Number(s.split("-").pop()) || 0;
+  const shells = entries
+    .filter((d) => /^chromium_headless_shell-\d+$/.test(d))
+    .sort((a, b) => rev(b) - rev(a));
+  for (const build of shells) {
+    for (const rel of shellRelativeBinaries()) {
+      const candidate = path.join(cache, build, rel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  const fulls = entries
+    .filter((d) => /^chromium-\d+$/.test(d))
+    .sort((a, b) => rev(b) - rev(a));
+  for (const build of fulls) {
+    for (const rel of fullRelativeBinaries()) {
+      const candidate = path.join(cache, build, rel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  for (const candidate of systemChromeCandidates()) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Per-bot profiles on disk. BOOM_HOME resolution matches the Rust
+// side's boom_home_dir(): $BOOM_HOME, else ~/.boom.
+// ---------------------------------------------------------------------------
+function boomHome() {
+  const h = (process.env.BOOM_HOME || "").trim();
+  return h || path.join(os.homedir(), ".boom");
+}
+
+// Bot ids are model-supplied free text; they must never become a path
+// traversal. Ids that are already filename-safe keep their name (so a
+// human can find a bot's profile); anything else is sanitized and
+// suffixed with a short hash so two different ids never share a dir.
+function sanitizeBotIdParts(botId) {
+  const cleaned = botId.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
+  if (cleaned && cleaned === botId) return { name: cleaned, verbatim: true };
+  const hash = createHash("sha1").update(botId).digest("hex").slice(0, 8);
+  return { name: cleaned ? `${cleaned}-${hash}` : `bot-${hash}`, verbatim: false };
+}
+
+function botDir(botId) {
+  const { name, verbatim } = sanitizeBotIdParts(botId);
+  // Verbatim ids keep bots/<id>/. Sanitised ids live under .sanitized/ —
+  // a leading-dot directory a verbatim id can never produce (leading
+  // dots are stripped during sanitisation, and a verbatim id must equal
+  // its cleaned form) — so a crafted id like "a/b" can never collide
+  // with the literal safe id "a_b-<hash of a/b>" and inherit its profile.
+  // Pre-fix sanitised profiles under bots/<cleaned>-<hash>/ are orphaned
+  // by this move (affected bots log in once more); real Boom bot ids are
+  // filename-safe and unaffected.
+  return verbatim
+    ? path.join(boomHome(), "bots", name)
+    : path.join(boomHome(), "bots", ".sanitized", name);
+}
+
+function profileDir(botId) {
+  return path.join(botDir(botId), "browser");
+}
+function stateFile(botId) {
+  return path.join(profileDir(botId), "storage-state.json");
+}
+// The bot's REAL Chromium user-data-dir (persistent context profile).
+// This directory is the bot's browser state; it is only ever removed
+// by `purge`, never by cooling, eviction, recycling or shutdown.
+function persistentProfileDir(botId) {
+  return path.join(profileDir(botId), "profile");
+}
+
+// The bot's last known URL as persisted in profile.json by
+// saveBotState — the only last-URL record that survives a sidecar
+// restart (the `lastUrls` map is process memory). Null when the bot
+// never saved one (or the file is unreadable / malformed).
+function persistedLastUrl(botId) {
+  try {
+    const meta = JSON.parse(
+      fs.readFileSync(path.join(profileDir(botId), "profile.json"), "utf8")
+    );
+    const url = meta && meta.last_url;
+    return typeof url === "string" && /^https?:\/\//i.test(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pool state. `bots` tracks LIVE bots only (hot/warm); a cold bot has
+// no entry — its profile persists on disk. `lastUrls` survives cooling
+// for the life of the process so a rehydrated bot reopens where it was.
+// ---------------------------------------------------------------------------
+const shards = []; // { botId, browser, context, botIds: Set<botId>, pid, userDataDir, startedAt, rssMb }
+// One shard per live bot: the bot's own Chromium process, reported
+// under the historical "shard" name in status (see the header).
+// Every discovered Chromium root PID, from discovery until the
+// bot's teardown completes. The hard-kill sweeps (shutdown, the
+// process "exit" hook) consult THIS set, not `shards`: a shard
+// leaves `shards` the moment its teardown starts, which is exactly
+// when its process most needs killing if the graceful close failed.
+const liveBrowserPids = new Set();
+const recycleStats = { total: 0, last_at_ms: null, last_reason: null };
+let lastPoolRssMb = null; // pool tree RSS at the last measured sweep
+const bots = new Map(); // botId -> { shard, context, page|null, usedAt, cdp, cdpPage, viewing }
+const lastUrls = new Map(); // botId -> last known http(s) URL
+const saveTimers = new Map(); // botId -> debounce Timeout
+
+function noteLastUrl(botId, url) {
+  lastUrls.set(botId, url);
+  if (lastUrls.size <= MAX_TRACKED_URLS) return;
+  for (const id of lastUrls.keys()) {
+    if (lastUrls.size <= MAX_TRACKED_URLS) break;
+    if (!bots.has(id)) lastUrls.delete(id);
+  }
+}
+
+// v2 state that must survive a bot cooling (its live entry is deleted
+// on cold), so it lives in its own maps, keyed by bot id:
+//   controlHeld  — the action barrier: a human is driving this bot.
+//   helpRequests — the bot asked for help ({reason, since_ms}).
+// Download outcomes are pool-wide observability, newest last, capped.
+const controlHeld = new Map(); // botId -> true
+const helpRequests = new Map(); // botId -> { reason, since_ms }
+// Wave 6 hand-back resolutions: how the most recent help request
+// for a bot ended when the human handed control back WITH an
+// explicit outcome ("done" | "skipped"). Written ONLY by a
+// control_set release that carries help_outcome while a help
+// request is pending; an unmarked release records nothing (the
+// pre-Wave-6 behavior). Surfaced per-bot in status as
+// `last_help_resolution` (and pool-wide, like help_requests, so a
+// cold bot's resolution is not lost with its live entry).
+const lastHelpResolutions = new Map(); // botId -> { outcome, reason, at_ms }
+// Takeover D3 — perception generation (hand-back freshness).
+// Snapshot refs are plain per-snapshot indices ("e1", "e2", …)
+// into the page-side window.__boomRefs table, which every new
+// snapshot overwrites wholesale: the SAME ref string is re-issued
+// by the next snapshot, so a ref carries nothing a handler could
+// bind a generation to. The closest equivalent invalidation for
+// this mechanism is a server-side per-bot perception epoch:
+//   perceptionGen        — the bot's current epoch; bumped on
+//                          every hold SET and every hold RELEASE
+//                          (control_set transitions only).
+//   perceptionIssuedGen  — the epoch at which the bot's current
+//                          refs were issued (stamped by every
+//                          takeSnapshot: open/snapshot/click/type
+//                          all return one).
+// click/type/fill_login refuse with STALE_PERCEPTION whenever the
+// issued epoch differs from the current one (or no snapshot was
+// ever issued in it). Invariant: after a hold→release cycle, NO
+// action driven by pre-hold perception can succeed until the bot
+// takes a fresh snapshot; refs from that snapshot then work. The
+// epoch is internal bookkeeping only — it is never written into
+// status, snapshots or any other bot-visible payload (D4).
+const perceptionGen = new Map(); // botId -> integer (absent = 0)
+const perceptionIssuedGen = new Map(); // botId -> integer
+function currentPerceptionGen(botId) {
+  return perceptionGen.get(botId) || 0;
+}
+function bumpPerceptionGen(botId) {
+  perceptionGen.set(botId, currentPerceptionGen(botId) + 1);
+}
+function assertFreshPerception(botId) {
+  if (perceptionIssuedGen.get(botId) !== currentPerceptionGen(botId)) {
+    throw new RpcError(
+      -32007,
+      "STALE_PERCEPTION",
+      "STALE_PERCEPTION: control of this browser changed hands since your " +
+        "last snapshot, so refs from it are no longer valid — take a fresh " +
+        "browser_snapshot first, then act on its refs"
+    );
+  }
+}
+
+// Browser proficiency (W1) — ref identity + snapshot baselines.
+//
+// refRegistry: botId -> Map(ref -> { frame, fingerprint }). Every
+// snapshot records, per ref, WHERE the element lives (its Playwright
+// Frame — main frame or an iframe) and WHAT it is: a fingerprint of
+// {tag, type, role, label, name, href} captured at snapshot time.
+// window.__boomRefs (per frame) remains the fast path, but pages
+// re-render constantly: frameworks rebuild nodes wholesale, and the
+// stored node goes detached. When that happens resolveRef
+// RE-GROUNDS: it searches the ref's own frame for a live element
+// whose fingerprint matches EXACTLY (every captured field). Only a
+// UNIQUE exact match is acted on — the same criterion the model
+// itself used to pick the element from the snapshot — and the
+// result is flagged `regrounded`. Zero matches -> ELEMENT_GONE,
+// several -> ELEMENT_AMBIGUOUS; the sidecar never guesses between
+// candidates (a wrong-element click is worse than an honest error).
+// The registry is replaced wholesale by every snapshot, like the
+// page-side table it mirrors.
+const refRegistry = new Map(); // botId -> Map(ref -> { frame, fingerprint })
+// snapBaseline: botId -> { url, title, keys: Map(elementKey -> count) }
+// — the compact shape of the last snapshot ISSUED to the model, used
+// to compute the `change` summary attached to action results (what
+// did this click actually change?). Element key = tag|type|label.
+const snapBaseline = new Map();
+
+// Browser proficiency (W3) — dialogs and tabs.
+//
+// pendingDialogs: botId -> { dialog, info: {type, message,
+// default_value}, page }. A JS dialog (alert/confirm/prompt) BLOCKS
+// the page's JS until handled; Playwright's no-listener default
+// silently dismisses it (confirm -> false), which made whole site
+// flows uncompletable and invisible. Boom instead HOLDS the dialog,
+// surfaces it in the action result, and lets the model resolve it
+// with the `dialog` RPC.
+const pendingDialogs = new Map();
+// pageStack: botId -> Page[] — pages the bot was on before a popup
+// adoption (bottom first). pendingTabNotes: botId -> { url } — a
+// one-shot note the next snapshot surfaces as `new_tab`.
+const pageStack = new Map();
+const pendingTabNotes = new Map();
+const wiredPages = new WeakSet(); // pages with dialog/download wiring
+
+function dialogStubSnapshot(botId, page) {
+  const pend = pendingDialogs.get(botId);
+  const base = snapBaseline.get(botId);
+  return {
+    title: base ? base.title : "",
+    url: page ? safeUrl(page) || (base ? base.url : "") : base ? base.url : "",
+    text: "",
+    elements: [],
+    element_count: 0,
+    bot_id: botId,
+    dialog: pend ? pend.info : null,
+    dialog_pending: true,
+  };
+}
+
+function elementKeyOf(item) {
+  return `${item.tag}|${item.type || ""}|${item.label || ""}`;
+}
+
+// Strict identity for the nothing-changed determination: a field's
+// VALUE is part of its visible state (typing changes no label, but
+// the page the model sees did change).
+function elementStrictKeyOf(item) {
+  return (
+    `${elementKeyOf(item)}|${item.value || ""}|${item.selected_label || ""}` +
+    `|${item.disabled ? "d" : ""}${item.checked ? "c" : ""}`
+  );
+}
+
+function keyMultiset(elements, keyFn) {
+  const map = new Map();
+  for (const el of elements || []) {
+    const k = keyFn(el);
+    map.set(k, (map.get(k) || 0) + 1);
+  }
+  return map;
+}
+
+function sameMultiset(a, b) {
+  if (a.size !== b.size) return false;
+  for (const [k, n] of a) if (b.get(k) !== n) return false;
+  return true;
+}
+
+function computeChange(before, snap) {
+  if (!before) return null;
+  const after = keyMultiset(snap.elements, elementKeyOf);
+  const appeared = [];
+  const disappeared = [];
+  for (const [k, n] of after) {
+    const d = n - (before.keys.get(k) || 0);
+    for (let i = 0; i < d && appeared.length < 8; i++) appeared.push(k.split("|")[2] || k);
+  }
+  for (const [k, n] of before.keys) {
+    const d = n - (after.get(k) || 0);
+    for (let i = 0; i < d && disappeared.length < 8; i++) disappeared.push(k.split("|")[2] || k);
+  }
+  const change = {};
+  if (before.url !== snap.url) change.url = { from: before.url, to: snap.url };
+  if (before.title !== snap.title) change.title = { from: before.title, to: snap.title };
+  if (appeared.length) change.appeared = appeared;
+  if (disappeared.length) change.disappeared = disappeared;
+  if (before.text !== snap.text) change.text_changed = true;
+  const strictSame =
+    before.url === snap.url &&
+    before.title === snap.title &&
+    before.text === snap.text &&
+    sameMultiset(before.keys, after) &&
+    sameMultiset(before.strictKeys, keyMultiset(snap.elements, elementStrictKeyOf));
+  if (strictSame) {
+    change.nothing_changed = true;
+    change.note =
+      "the action produced no visible change (same page, same elements) — " +
+      "if the task is not done, try a different element or approach instead of repeating this action";
+  }
+  return change;
+}
+// Phase 5 — typed-password consent records (DESIGN-SIGNAL §1b).
+// `classify_refs` records each PASSWORD verdict here, per bot, keyed
+// by ref: {gen, at, url} where gen is the bot's perception
+// generation at probe time and url is the page URL captured at
+// classify time. The `type` handler's dispatch re-check consults
+// this map: a live password field may only be filled when a record
+// for its ref exists, is unexpired (TTL below), was recorded at the
+// CURRENT perception generation (a hold->release cycle bumps the
+// generation and thereby kills every earlier record), AND was
+// recorded for the page the bot is on NOW (exact URL match against
+// page.url() at dispatch). The URL binding matters because refs are
+// a per-snapshot namespace re-issued identically on every page: a
+// record for "e2 is a password field" on page A must never validate
+// a fill into a DIFFERENT field that happens to be e2 on page B
+// (Phase-5 review N2). The record can only ever REFUSE — allowance
+// comes exclusively from core's consent gate, which always
+// classifies first in the legitimate flow, so a fresh record is
+// present exactly when a consented fill arrives. Records carry no
+// text and no field values, ever.
+const PASSWORD_PROBE_TTL_MS = 300_000;
+const passwordProbeRecords = new Map(); // botId -> Map(ref -> {gen, at, url})
+function recordPasswordVerdict(botId, ref, url) {
+  let perBot = passwordProbeRecords.get(botId);
+  if (!perBot) {
+    perBot = new Map();
+    passwordProbeRecords.set(botId, perBot);
+  }
+  perBot.set(ref, { gen: currentPerceptionGen(botId), at: Date.now(), url });
+}
+function hasValidPasswordRecord(botId, ref, currentUrl) {
+  const perBot = passwordProbeRecords.get(botId);
+  const rec = perBot && perBot.get(ref);
+  if (!rec) return false;
+  if (Date.now() - rec.at > PASSWORD_PROBE_TTL_MS) return false;
+  if (rec.gen !== currentPerceptionGen(botId)) return false;
+  // Cross-page guard (N2): the record only speaks for the page it
+  // was classified on. A missing/non-string URL on either side is a
+  // mismatch — fail closed, exactly like having no record.
+  if (typeof rec.url !== "string" || rec.url !== currentUrl) return false;
+  return true;
+}
+const downloadRecords = []; // { bot_id, filename, url, state, path? }
+const MAX_DOWNLOAD_RECORDS = 20;
+
+function pageOpen(b) {
+  return Boolean(b && b.page && !b.page.isClosed());
+}
+function tierOf(b) {
+  return pageOpen(b) ? "hot" : "warm";
+}
+function safeUrl(page) {
+  try {
+    const u = page.url();
+    return typeof u === "string" ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+// A live entry whose browser died underneath it is dropped lazily;
+// the next ensure recreates it from the on-disk state.
+function liveBot(botId) {
+  const b = bots.get(botId);
+  if (!b) return null;
+  if (!b.shard.browser.isConnected()) {
+    b.shard.botIds.delete(botId);
+    bots.delete(botId);
+    return null;
+  }
+  return b;
+}
+
+// ---------------------------------------------------------------------------
+// Process-table measurement (the watchdog's eyes). One read per sweep
+// serves every shard: pid -> { ppid, rssKb }. Returns null when the
+// platform's table cannot be read — the watchdog then stays inert
+// and status reports rss_mb: null. It never guesses.
+// ---------------------------------------------------------------------------
+async function readProcessTable() {
+  try {
+    if (process.platform === "linux") {
+      const table = new Map();
+      for (const name of await fs.promises.readdir("/proc")) {
+        if (!/^\d+$/.test(name)) continue;
+        const pid = Number(name);
+        try {
+          const stat = await fs.promises.readFile(`/proc/${pid}/stat`, "utf8");
+          // comm (field 2) may contain spaces/parens: fields after
+          // the LAST ')' are state, ppid, ... in order.
+          const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          const ppid = Number(rest[1]);
+          const status = await fs.promises.readFile(`/proc/${pid}/status`, "utf8");
+          const m = /^VmRSS:\s+(\d+)\s*kB/m.exec(status);
+          let cmdline = "";
+          try {
+            cmdline = (await fs.promises.readFile(`/proc/${pid}/cmdline`, "utf8"))
+              .replace(/\0/g, " ");
+          } catch {}
+          table.set(pid, { ppid, rssKb: m ? Number(m[1]) : 0, cmdline });
+        } catch {
+          // The process exited mid-read; skip it.
+        }
+      }
+      return table;
+    }
+    if (process.platform === "darwin") {
+      const out = await new Promise((resolve, reject) => {
+        execFile("ps", ["-axo", "pid=,ppid=,rss=,command="], { maxBuffer: 16 * 2 ** 20, timeout: 10_000 }, (e, stdout) =>
+          e ? reject(e) : resolve(stdout)
+        );
+      });
+      const table = new Map();
+      for (const line of String(out).split("\n")) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 3) continue;
+        const [pid, ppid, rss] = parts.slice(0, 3).map(Number);
+        if (Number.isFinite(pid)) {
+          table.set(pid, { ppid, rssKb: rss || 0, cmdline: parts.slice(3).join(" ") });
+        }
+      }
+      return table;
+    }
+    if (process.platform === "win32") {
+      const out = await new Promise((resolve, reject) => {
+        execFile(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress",
+          ],
+          { maxBuffer: 32 * 2 ** 20, timeout: 10_000 },
+          (e, stdout) => (e ? reject(e) : resolve(stdout))
+        );
+      });
+      const parsed = JSON.parse(String(out));
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      const table = new Map();
+      for (const r of rows) {
+        const pid = Number(r && r.ProcessId);
+        if (!Number.isFinite(pid)) continue;
+        table.set(pid, {
+          ppid: Number(r.ParentProcessId) || 0,
+          rssKb: Math.round((Number(r.WorkingSetSize) || 0) / 1024),
+          cmdline: typeof r.CommandLine === "string" ? r.CommandLine : "",
+        });
+      }
+      return table;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+// Descendant pids of rootPid (root included), from a table snapshot.
+function subtreePids(table, rootPid) {
+  const children = new Map();
+  for (const [pid, info] of table) {
+    const list = children.get(info.ppid);
+    if (list) list.push(pid);
+    else children.set(info.ppid, [pid]);
+  }
+  const out = [];
+  const stack = [rootPid];
+  while (stack.length) {
+    const pid = stack.pop();
+    out.push(pid);
+    for (const c of children.get(pid) || []) stack.push(c);
+  }
+  return out;
+}
+
+// The root PID of the Chromium process tree serving one persistent
+// profile: candidates are processes whose command line carries
+// --user-data-dir=<dir> (the browser root AND its children can carry
+// it); the root is the candidate whose parent is not itself a
+// candidate (preferring a direct child of this sidecar when several
+// qualify). Null when no candidate exists (process already gone, or
+// the platform's table carries no command lines).
+function findProfileRootPid(table, userDataDir) {
+  const needle = `--user-data-dir=${userDataDir}`;
+  const candidates = [];
+  for (const [pid, info] of table) {
+    if (info.cmdline && info.cmdline.includes(needle)) candidates.push(pid);
+  }
+  if (!candidates.length) return null;
+  const candSet = new Set(candidates);
+  const roots = candidates.filter((pid) => !candSet.has(table.get(pid).ppid));
+  if (!roots.length) return candidates[0];
+  const own = roots.find((pid) => table.get(pid).ppid === process.pid);
+  return own !== undefined ? own : roots[0];
+}
+
+// Total RSS (MB, 1 decimal) of rootPid's process tree; null when the
+// root is absent from the table (it already exited — no measurement,
+// not zero).
+function subtreeRssMb(table, rootPid) {
+  if (!table.has(rootPid)) return null;
+  let kb = 0;
+  for (const pid of subtreePids(table, rootPid)) {
+    const info = table.get(pid);
+    if (info) kb += info.rssKb;
+  }
+  return Math.round((kb / 1024) * 10) / 10;
+}
+
+// The watchdog decision, pure like the eviction helpers: given
+// per-shard measurements, pick AT MOST ONE shard to recycle this
+// sweep (plus the reason), or null. Priority: a shard over its own
+// RSS cap (fattest first) -> the pool over budget (fattest shard)
+// -> an over-age shard with no hot bots (oldest). Protected shards
+// (a human is driving or watching one of their bots) are invisible
+// to every rule.
+function planRecycle(infos, cfg) {
+  const open = infos.filter((i) => !i.protected);
+  // The shard cap is a PER-BOT allowance, not a flat per-process
+  // one: it is multiplied by the number of bots the shard serves
+  // (historically up to 6 contexts shared one process, and two
+  // healthy contexts legitimately exceeded a single bot's cap —
+  // two bots measured ~630 MB against the 600 MB default, and the
+  // flat cap recycled the whole shard and cooled BOTH bots for
+  // normal use). With persistent contexts a shard serves exactly
+  // one bot, so the multiplier is 1. The pool budget below still
+  // bounds the aggregate.
+  const over = open.filter(
+    (i) =>
+      i.rssMb != null &&
+      i.rssMb > cfg.shardCapMb * Math.max(1, i.botCount ?? 1),
+  );
+  if (over.length) {
+    return { info: over.reduce((a, b) => (b.rssMb > a.rssMb ? b : a)), reason: "shard_rss_cap" };
+  }
+  const total = infos.reduce((n, i) => n + (i.rssMb || 0), 0);
+  if (total > cfg.poolBudgetMb) {
+    const fat = open.filter((i) => i.rssMb != null);
+    if (fat.length) {
+      return { info: fat.reduce((a, b) => (b.rssMb > a.rssMb ? b : a)), reason: "pool_rss_budget" };
+    }
+  }
+  const stale = open.filter((i) => i.ageMs > cfg.maxAgeMs && i.hotCount === 0);
+  if (stale.length) {
+    return { info: stale.reduce((a, b) => (b.ageMs > a.ageMs ? b : a)), reason: "shard_max_age" };
+  }
+  return null;
+}
+
+function processAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return Boolean(e && e.code === "EPERM");
+  }
+}
+
+// Kill a whole process tree (used for recycles and teardown when the
+// browser does not exit on its own: browser.close() on a CDP-attached
+// browser only disconnects — the spawned process keeps running).
+async function killProcessTree(rootPid) {
+  if (!rootPid) return;
+  if (process.platform === "win32") {
+    await new Promise((resolve) => {
+      execFile("taskkill", ["/PID", String(rootPid), "/T", "/F"], () => resolve());
+    });
+    return;
+  }
+  const table = await readProcessTable();
+  const pids = table ? subtreePids(table, rootPid) : [rootPid];
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  await sleepMs(1_200);
+  for (const pid of pids) {
+    if (processAlive(pid)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bot-process lifecycle. Each bot's Chromium is a Playwright
+// PERSISTENT context over the bot's own on-disk profile
+// (persistentProfileDir): the context owns its process, and closing
+// the context closes the process. The executable resolution is the
+// same findChromium() the pool has always used (playwright-core
+// ships no browser of its own).
+//
+// Playwright's launch does not expose the browser PID, so the root
+// PID is discovered from the process table (findProfileRootPid)
+// shortly after launch and refreshed by the watchdog; it feeds the
+// RSS measurement and the hard-kill fallbacks. A root that cannot
+// be discovered leaves the watchdog inert for that bot (rss null),
+// exactly like an unreadable process table did before.
+// ---------------------------------------------------------------------------
+
+// Defensive SingletonLock sweep (the OpenBot lesson): a sidecar
+// that was SIGKILLed can leave Chromium's profile lock files behind
+// in the user-data-dir, and a stale lock whose owner is gone can
+// wedge the next launch on some Chromium builds. The lock is only
+// removed when its recorded owner PID is not alive (or cannot be
+// determined at all); a lock held by a LIVE process is left alone —
+// the launch then fails honestly instead of two Chromiums sharing
+// one profile.
+function sweepStaleProfileLocks(userDataDir) {
+  const lockPath = path.join(userDataDir, "SingletonLock");
+  let lockPid = null;
+  try {
+    const st = fs.lstatSync(lockPath);
+    let text = "";
+    if (st.isSymbolicLink()) {
+      text = fs.readlinkSync(lockPath); // "<hostname>-<pid>"
+    } else if (st.isFile()) {
+      text = fs.readFileSync(lockPath, "utf8");
+    }
+    const m = /(\d+)\s*$/.exec(text.trim());
+    if (m) lockPid = Number(m[1]);
+  } catch {
+    return; // No lock file — nothing to sweep.
+  }
+  if (lockPid && processAlive(lockPid)) return;
+  for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+    try {
+      fs.rmSync(path.join(userDataDir, name), { force: true });
+    } catch {}
+  }
+}
+
+// Background PID discovery for a freshly launched bot process:
+// the process table is polled briefly until the root shows up.
+// Fire-and-forget — a PID that never appears only means the
+// watchdog cannot measure this bot, never a failed launch.
+function discoverBotPid(shard) {
+  void (async () => {
+    for (let attempt = 0; attempt < 20 && !shard.pid; attempt++) {
+      const table = await readProcessTable();
+      if (table) {
+        const pid = findProfileRootPid(table, shard.userDataDir);
+        if (pid) {
+          shard.pid = pid;
+          liveBrowserPids.add(pid);
+          return;
+        }
+      }
+      await sleepMs(150);
+    }
+  })();
+}
+
+async function launchBotContext(botId) {
+  const executablePath = findChromium();
+  if (!executablePath) {
+    throw new RpcError(
+      -32001,
+      "CHROMIUM_NOT_FOUND",
+      "could not launch a Chromium/Chrome executable " +
+        `(looked at BOOM_CHROMIUM_PATH, the Playwright cache at ${playwrightCacheDir()}, ` +
+        "and system Chrome/Chromium installs)"
+    );
+  }
+  const userDataDir = persistentProfileDir(botId);
+  const profileExisted = fs.existsSync(userDataDir);
+  fs.mkdirSync(userDataDir, { recursive: true });
+  sweepStaleProfileLocks(userDataDir);
+  // On a normal desktop account the Chromium sandbox stays ON; it is
+  // dropped only where Chromium cannot run with it (root) or the
+  // operator explicitly opted in.
+  const runningAsRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  const sandboxDisabled = process.env.BOOM_BROWSER_NO_SANDBOX === "1" || runningAsRoot;
+  if (sandboxDisabled) {
+    console.error(
+      `browser: Chromium sandbox disabled (${runningAsRoot ? "running as root — root cannot run Chromium's sandbox" : "BOOM_BROWSER_NO_SANDBOX=1 explicit opt-in"})`
+    );
+  }
+  const proxyOpt = await getProxyOption();
+  // Cert validation stays ON by default; it is relaxed only when a
+  // proxy is in play (the sandbox egress proxy TLS-intercepts with a
+  // private CA — the documented environment pattern) or the operator
+  // explicitly opted in via BOOM_BROWSER_IGNORE_HTTPS_ERRORS=1.
+  const ignoreHTTPSErrors =
+    process.env.BOOM_BROWSER_IGNORE_HTTPS_ERRORS === "1" || Boolean(proxyOpt && proxyOpt.server);
+  const opts = {
+    executablePath,
+    headless: true,
+    chromiumSandbox: !sandboxDisabled,
+    args: ["--disable-dev-shm-usage", "--no-first-run", "--mute-audio"],
+    ignoreHTTPSErrors,
+    viewport: { width: 1280, height: 900 },
+    locale: "en-US",
+    acceptDownloads: true,
+  };
+  if (proxyOpt && proxyOpt.server) {
+    // The egress-proxy case: the auth relay (or the plain proxy)
+    // serves the context; cert acceptance rides ignoreHTTPSErrors
+    // above, as it did for pool contexts.
+    opts.proxy = { server: proxyOpt.server, bypass: proxyOpt.bypass };
+  }
+  let context;
+  const launchStartedAt = TIMING ? performance.now() : 0;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, opts);
+  } catch (e) {
+    throw new RpcError(
+      -32001,
+      "CHROMIUM_NOT_FOUND",
+      `could not launch a Chromium/Chrome executable (${executablePath}): ${String(e).slice(0, 300)}`
+    );
+  }
+  if (TIMING) tlog("launch.persistent_context", launchStartedAt, `bot=${botId} profile_existed=${profileExisted}`);
+  const shard = {
+    botId,
+    browser: context.browser(),
+    context,
+    botIds: new Set([botId]),
+    pid: null,
+    userDataDir,
+    startedAt: Date.now(),
+    rssMb: null,
+  };
+  shards.push(shard);
+  discoverBotPid(shard);
+  return { context, shard, profileExisted };
+}
+
+// Full teardown of one bot process: close the persistent context
+// (which closes its Chromium), kill the process tree if it lingers,
+// and drop the shard record. The user-data-dir is the bot's PROFILE
+// — it is never deleted here; only `purge` removes it.
+async function destroyShard(shard) {
+  const i = shards.indexOf(shard);
+  if (i !== -1) shards.splice(i, 1);
+  if (shard.context) {
+    try {
+      await withDeadline(shard.context.close(), OP_TIMEOUT_MS, "context.close()", "OP_TIMEOUT");
+    } catch {}
+  }
+  if (shard.pid && processAlive(shard.pid)) {
+    await killProcessTree(shard.pid);
+  }
+  if (shard.pid) liveBrowserPids.delete(shard.pid);
+}
+
+async function maybeCloseShard(shard) {
+  if (!shard || shard.botIds.size > 0) return;
+  await destroyShard(shard);
+}
+
+function countWhere(pred) {
+  let n = 0;
+  for (const b of bots.values()) if (pred(b)) n++;
+  return n;
+}
+
+// Eviction victim among the OTHER bots: warm bots before hot ones
+// (cooling a warm bot frees a whole context, not just a page), then
+// least-recently-used. The requester is excluded — it is by definition
+// the most recently used.
+function lruVictim(exceptBotId, { hotOnly = false } = {}) {
+  let best = null;
+  for (const [id, b] of bots) {
+    if (id === exceptBotId) continue;
+    const rank = pageOpen(b) ? 1 : 0;
+    if (hotOnly && rank === 0) continue;
+    if (
+      !best ||
+      rank < best.rank ||
+      (rank === best.rank && b.usedAt < best.usedAt)
+    ) {
+      best = { id, rank, usedAt: b.usedAt };
+    }
+  }
+  return best ? best.id : null;
+}
+
+// ---------------------------------------------------------------------------
+// Derived snapshot: the bot's real state lives in its persistent
+// profile (user-data-dir) and needs no saving at all. What
+// saveBotState still writes is the DERIVED storage-state.json
+// snapshot (cookies + localStorage), for the two consumers named in
+// the header: session-cookie restore at launch, and boom-core's
+// disk-truth awareness reader. Saves are best-effort: a failed save
+// must never fail the call that triggered it.
+// ---------------------------------------------------------------------------
+
+// Read-modify-write profile.json (the bot's identity note in its
+// browser dir): existing fields survive — the migration stamp and
+// any future markers must not be clobbered by a routine save, and a
+// routine save's fields (bot_id, last_url) must not clobber them.
+function writeProfileJson(botId, patch) {
+  const dir = profileDir(botId);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let meta = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+    if (parsed && typeof parsed === "object") meta = parsed;
+  } catch {}
+  Object.assign(meta, patch);
+  fs.writeFileSync(path.join(dir, "profile.json"), JSON.stringify(meta), { mode: 0o600 });
+  try { fs.chmodSync(path.join(dir, "profile.json"), 0o600); } catch {}
+}
+
+async function saveBotState(botId) {
+  const b = bots.get(botId);
+  if (!b || !b.context) return;
+  try {
+    const dir = profileDir(botId);
+    // storage-state.json is login state (cookies + localStorage) —
+    // same 0600 treatment as the rest of Boom's secrets-bearing
+    // state; chmod is best-effort (no-op-ish on Windows).
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(dir, 0o700); } catch {}
+    await withDeadline(
+      b.context.storageState({ path: stateFile(botId) }),
+      OP_TIMEOUT_MS,
+      "storageState()",
+      "OP_TIMEOUT"
+    );
+    try { fs.chmodSync(stateFile(botId), 0o600); } catch {}
+    // Identity note so `status` can map a profile dir back to its bot
+    // id even when the id had to be sanitized for the filesystem.
+    // It also carries the bot's last known URL: `lastUrls` itself is
+    // process memory, so persisting it here is what lets a bot
+    // reopen where it left off after a sidecar restart (the seed is
+    // read back in persistedLastUrl). This rides the existing save
+    // flow — noteLastUrl fires from snapshots and tier-downs, which
+    // are exactly the paths that schedule or perform a save.
+    try {
+      const patch = { bot_id: botId };
+      const lastUrl = lastUrls.get(botId);
+      if (lastUrl) patch.last_url = lastUrl;
+      writeProfileJson(botId, patch);
+    } catch {}
+  } catch {}
+}
+
+// The parsed derived snapshot for a bot, or null when it does not
+// exist / is unreadable / is malformed (callers treat that as "no
+// snapshot", never as an error).
+function readSnapshot(botId) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(stateFile(botId), "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Session-cookie restore (the OpenBot lesson): Chromium drops
+// cookies with no expiry when the browser process closes, even with
+// a persistent profile — so a bot whose site keeps its session ONLY
+// in a session cookie would be logged out at every cool. The derived
+// snapshot is the countermeasure: at every launch, the snapshot's
+// session cookies (expires <= 0 in storageState form) are re-added
+// to the fresh context. addCookies overwrites by name/domain/path,
+// so this is idempotent. PERSISTENT cookies are deliberately NOT
+// re-added: the profile's own cookie store kept them, and re-adding
+// a stale snapshot copy could resurrect a cookie the site expired
+// on purpose (logout). Best-effort: a failed restore never fails
+// the launch.
+async function restoreSessionCookies(botId, entry) {
+  const state = readSnapshot(botId);
+  if (!state || !Array.isArray(state.cookies)) return;
+  const sessionCookies = state.cookies.filter(
+    (c) => c && typeof c.name === "string" && !(typeof c.expires === "number" && c.expires > 0)
+  );
+  if (!sessionCookies.length) return;
+  try {
+    await entry.context.addCookies(sessionCookies);
+  } catch (e) {
+    console.error(
+      `browser: session-cookie restore for bot "${botId}" failed: ${String(e).slice(0, 200)}`
+    );
+  }
+}
+
+// Legacy migration, run once on a bot's first persistent-context
+// launch when a pre-migration storage-state.json exists but no
+// profile/ dir did: seed the fresh profile from the snapshot —
+// EVERY cookie (the profile is empty; nothing stale can be
+// resurrected) plus each origin's localStorage pairs, written by
+// visiting the origin and setting them in page context. Per-origin
+// best-effort: an unreachable origin loses only its own
+// localStorage, never the cookies and never the migration. The
+// caller stamps profile.json afterwards, so a bot never re-seeds
+// over newer live state.
+async function migrateLegacyState(botId, entry) {
+  const state = readSnapshot(botId);
+  if (!state) return;
+  if (Array.isArray(state.cookies) && state.cookies.length) {
+    try {
+      await entry.context.addCookies(state.cookies);
+    } catch (e) {
+      console.error(
+        `browser: legacy cookie migration for bot "${botId}" failed: ${String(e).slice(0, 200)}`
+      );
+    }
+  }
+  const origins = Array.isArray(state.origins) ? state.origins : [];
+  let seedPage = null;
+  for (const o of origins) {
+    const pairs = (o && Array.isArray(o.localStorage) ? o.localStorage : []).filter(
+      (p) => p && typeof p.name === "string"
+    );
+    if (!o || typeof o.origin !== "string" || !pairs.length) continue;
+    try {
+      // Two attempts per origin: migration runs exactly once in a
+      // bot's life, and a transient failure (a guard install losing
+      // a race under load, a slow origin) must not silently cost
+      // the bot its saved localStorage. A failed attempt drops the
+      // seed page; the retry starts from a fresh one.
+      let seeded = false;
+      let lastError = null;
+      for (let attempt = 0; attempt < 2 && !seeded; attempt++) {
+        try {
+          if (!seedPage || seedPage.isClosed()) {
+            seedPage = await entry.context.newPage();
+          }
+          // The guard install is awaited BEFORE navigating, like
+          // ensureBotPage does for the tracked page: navigating
+          // first would race the context listener, which closes a
+          // page whose guard cannot be installed.
+          await installSsrfGuard(entry, seedPage);
+          // The seed navigation goes through the same SSRF-guarded
+          // goto machinery as every other navigation, with the
+          // origin URL as its one-shot entry exemption (the origin
+          // comes from the bot's OWN saved state — and loopback
+          // test fixtures would otherwise be unseedable, exactly
+          // like RPC opens).
+          const seedUrl = o.origin.endsWith("/") ? o.origin : `${o.origin}/`;
+          // Loopback-only, like every entry exemption (see
+          // ssrfIsLoopbackUrl): a saved origin on a LAN/metadata
+          // address is NOT exempted and its seed navigation goes
+          // through the normal guard decision.
+          entry.ssrfExemption = ssrfIsLoopbackUrl(seedUrl) ? seedUrl : null;
+          try {
+            await seedPage.goto(seedUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: 15_000,
+            });
+          } finally {
+            if (entry.ssrfExemption === seedUrl) entry.ssrfExemption = null;
+          }
+          await seedPage.evaluate(
+            (items) => {
+              for (const it of items) {
+                try {
+                  localStorage.setItem(it.name, it.value);
+                } catch {}
+              }
+            },
+            pairs.map((p) => ({ name: p.name, value: String(p.value ?? "") }))
+          );
+          seeded = true;
+        } catch (e) {
+          lastError = e;
+          if (seedPage) {
+            try {
+              await seedPage.close();
+            } catch {}
+            seedPage = null;
+          }
+        }
+      }
+      if (!seeded) throw lastError || new Error("seed failed");
+    } catch (e) {
+      console.error(
+        `browser: legacy localStorage migration for bot "${botId}" at ${o.origin} failed: ${String(e).slice(0, 200)}`
+      );
+    }
+  }
+  if (seedPage) {
+    try {
+      await seedPage.close();
+    } catch {}
+  }
+}
+
+function scheduleSave(botId) {
+  const existing = saveTimers.get(botId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    saveTimers.delete(botId);
+    enqueue(() => saveBotState(botId), "save", botId);
+  }, SAVE_DEBOUNCE_MS);
+  if (timer.unref) timer.unref();
+  saveTimers.set(botId, timer);
+}
+
+// ---------------------------------------------------------------------------
+// Live view (screencast) + human input, over a per-page CDP session.
+//
+// One CDP session is cached per bot entry and shared by the
+// screencast and by `input`. The screencast frame listener is
+// attached once, when the session is created; it emits ONLY while
+// `b.viewing` is set, and acks every frame (an unacked frame stalls
+// Chromium's screencast). Frames are stdio notifications — they are
+// written straight to stdout from the CDP event, outside the request
+// queue, so a slow request can never delay an ack.
+// ---------------------------------------------------------------------------
+async function stopViewQuiet(b) {
+  if (!b) return;
+  const wasViewing = b.viewing;
+  b.viewing = false;
+  if (wasViewing && b.cdp) {
+    try {
+      await b.cdp.send("Page.stopScreencast");
+    } catch {}
+  }
+  if (b.cdp) {
+    try {
+      await b.cdp.detach();
+    } catch {}
+    b.cdp = null;
+    b.cdpPage = null;
+  }
+  b.cdpPromise = null;
+  b.cdpPromisePage = null;
+  b.attachPromise = null;
+  b.attachPromisePage = null;
+}
+
+async function cdpSessionFor(botId, b) {
+  if (b.cdp && b.cdpPage === b.page && pageOpen(b)) return b.cdp;
+  // Single-flight: concurrent callers (the queued handlers and the
+  // view fast lane) must share ONE session creation — a
+  // check-then-await race would create two sessions, cache one and
+  // leak the other (its screencast listener is suppressed by the
+  // `b.cdp !== session` guard, so its frames would stall unacked).
+  if (b.cdpPromise && b.cdpPromisePage === b.page && pageOpen(b)) return b.cdpPromise;
+  if (b.cdp) {
+    // The cached session belongs to a page this entry no longer
+    // shows (re-navigation replaced it): that session's screencast
+    // is dead with its page, so the view is down before the detach.
+    const stale = b.cdp;
+    b.cdp = null;
+    b.cdpPage = null;
+    b.viewing = false;
+    try {
+      await stale.detach();
+    } catch {}
+  }
+  const page = b.page;
+  const creating = createCdpSession(botId, b, page);
+  b.cdpPromise = creating;
+  b.cdpPromisePage = page;
+  try {
+    return await creating;
+  } finally {
+    if (b.cdpPromise === creating) {
+      b.cdpPromise = null;
+      b.cdpPromisePage = null;
+    }
+  }
+}
+
+async function createCdpSession(botId, b, page) {
+  const cdpStartedAt = TIMING ? performance.now() : 0;
+  const session = await withDeadline(b.context.newCDPSession(page), OP_TIMEOUT_MS, "newCDPSession()", "OP_TIMEOUT");
+  if (TIMING) tlog("view.cdp_session", cdpStartedAt, `bot=${botId}`);
+  // The page moved on while this session was being created (the
+  // entry navigated / the page closed): caching the session would
+  // overwrite a NEWER page's session when this stale creation
+  // finishes late. Detach it and fail — the caller's queued path
+  // re-resolves the current page.
+  if (b.page !== page || page.isClosed()) {
+    try {
+      await session.detach();
+    } catch {}
+    throw internal("page changed during CDP session attach");
+  }
+  session.on("Page.screencastFrame", (ev) => {
+    if (!b.viewing || b.cdp !== session) return;
+    if (TIMING && b.viewStartedAt) {
+      tlog("view.first_frame", b.viewStartedAt, `bot=${botId}`);
+      b.viewStartedAt = 0;
+    }
+    const meta = ev.metadata || {};
+    send({
+      jsonrpc: "2.0",
+      method: "frame",
+      params: {
+        bot_id: botId,
+        jpeg_base64: ev.data,
+        width: Math.round(meta.deviceWidth || 0),
+        height: Math.round(meta.deviceHeight || 0),
+      },
+    });
+    session
+      .send("Page.screencastFrameAck", { sessionId: ev.sessionId })
+      .catch(() => {});
+  });
+  page.once("close", () => {
+    if (b.cdpPage === page) {
+      b.viewing = false;
+      b.cdp = null;
+      b.cdpPage = null;
+    }
+  });
+  b.cdp = session;
+  b.cdpPage = page;
+  return session;
+}
+
+// The Page.startScreencast send, bounded by
+// SCREENCAST_START_DEADLINE_MS via withDeadline (N2): on timeout
+// the send rejects, attachScreencast's catch resets `viewing`, and
+// the shared attach promise settles for every waiter instead of
+// hanging until a stop/close path happens to clear it.
+//
+// Test-only fault injection (default OFF; read once at process
+// start): BOOM_BROWSER_TEST_SCREENCAST=fail rejects every send,
+// =fail-once rejects only the first send of the process, and
+// =hang-once makes the first send never settle (the deadline must
+// fire). It exists so tests/fastlane-attach-reject.test.mjs can
+// drive the shared-rejection and deadline paths deterministically
+// against a real Chromium; production runs never set it.
+const TEST_SCREENCAST_MODE = process.env.BOOM_BROWSER_TEST_SCREENCAST || "";
+let testScreencastSendSeen = false;
+function startScreencastSend(session) {
+  if (TEST_SCREENCAST_MODE === "fail" ||
+      ((TEST_SCREENCAST_MODE === "fail-once" || TEST_SCREENCAST_MODE === "hang-once") &&
+        !testScreencastSendSeen)) {
+    testScreencastSendSeen = true;
+    if (TEST_SCREENCAST_MODE === "hang-once") {
+      return new Promise(() => {}); // never settles — the deadline's job
+    }
+    return Promise.reject(new Error("test-injected screencast failure"));
+  }
+  return session.send("Page.startScreencast", {
+    format: "jpeg",
+    quality: 55,
+    maxWidth: 1280,
+    maxHeight: 800,
+    everyNthFrame: 1,
+  });
+}
+
+// Attach the screencast to a bot entry's open page (idempotent:
+// a bot already viewing keeps its existing stream). Shared by the
+// queued view_start handler and the view fast lane in handleLine.
+//
+// Single-flight at the ATTACH level (Finding 3): session creation
+// was already single-flight (cdpPromise), but two concurrent
+// attachers both passed the `viewing` check before either set it
+// and both sent Page.startScreencast on the shared session.
+// Concurrent callers now share ONE attach promise; a shared failure
+// rejects for all of them (viewing stays false and the session
+// stays cached for the next attempt — nobody detaches it out from
+// under another consumer; see the tryFastLane catch guard).
+async function attachScreencast(botId, b) {
+  if (b.viewing) return;
+  if (b.attachPromise && b.attachPromisePage === b.page && pageOpen(b)) {
+    return b.attachPromise;
+  }
+  const page = b.page;
+  const attaching = (async () => {
+    const session = await cdpSessionFor(botId, b);
+    b.viewing = true;
+    b.viewStartedAt = TIMING ? performance.now() : 0;
+    const castStartedAt = TIMING ? performance.now() : 0;
+    try {
+      await withDeadline(
+        startScreencastSend(session),
+        SCREENCAST_START_DEADLINE_MS,
+        "Page.startScreencast",
+        "OP_TIMEOUT"
+      );
+    } catch (e) {
+      b.viewing = false;
+      throw internal(`could not start screencast: ${String(e).slice(0, 200)}`);
+    }
+    if (TIMING) tlog("view.start_screencast", castStartedAt, `bot=${botId}`);
+  })();
+  b.attachPromise = attaching;
+  b.attachPromisePage = page;
+  try {
+    return await attaching;
+  } finally {
+    if (b.attachPromise === attaching) {
+      b.attachPromise = null;
+      b.attachPromisePage = null;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Action barrier: while a human holds control of a bot's browser, the
+// bot's own actions (open/click/type) are refused immediately — never
+// queued for later. One driver at a time.
+// ---------------------------------------------------------------------------
+function assertNotHeld(botId) {
+  if (controlHeld.get(botId)) {
+    throw new RpcError(
+      -32001,
+      "CONTROL_HELD",
+      "CONTROL_HELD: the user is driving this bot's browser"
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Downloads. The permission file is re-read for EVERY event (an admin
+// flipping a setting takes effect on the next download, no restart):
+//   $BOOM_HOME/browser-permissions.json
+//   {"visit": "allow|ask|deny", "submit": ..., "download": ...,
+//    "fill_login": ...}
+// Only "download" is consulted here. This mirrors boom-core's
+// contract in tools/browser.rs (a missing file or key allows the
+// action; a file that is not valid JSON denies gated actions rather
+// than silently allowing). One deliberate divergence: a file that
+// exists but cannot be READ (permissions, transient I/O) denies
+// here, where core allows — fail closed. fill_login is gated on the
+// Rust side, not here.
+// ---------------------------------------------------------------------------
+function downloadPolicy() {
+  let raw;
+  try {
+    raw = fs.readFileSync(
+      path.join(boomHome(), "browser-permissions.json"),
+      "utf8"
+    );
+  } catch (e) {
+    return e && e.code === "ENOENT" ? "allow" : "deny";
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return "deny";
+  }
+  const v = parsed && parsed.download;
+  return typeof v === "string" ? v.trim().toLowerCase() : "allow";
+}
+
+function downloadDirStats(dir) {
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      try {
+        const st = fs.statSync(path.join(dir, name));
+        if (st.isFile()) {
+          files += 1;
+          bytes += st.size;
+        }
+      } catch {}
+    }
+  } catch {}
+  return { files, bytes };
+}
+
+const reservedDownloadPaths = new Set();
+
+function sanitizeDownloadName(name) {
+  const base = String(name || "download")
+    .split(/[\\/]/)
+    .pop()
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/^\.+/, "")
+    .trim();
+  return (base || "download").slice(0, 200);
+}
+
+function dedupePath(dir, name) {
+  let dest = path.join(dir, name);
+  if (!fs.existsSync(dest) && !reservedDownloadPaths.has(dest)) {
+    reservedDownloadPaths.add(dest);
+    return dest;
+  }
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length) || "download";
+  for (let i = 1; i < 1000; i++) {
+    dest = path.join(dir, `${stem}-${i}${ext}`);
+    if (!fs.existsSync(dest) && !reservedDownloadPaths.has(dest)) {
+      reservedDownloadPaths.add(dest);
+      return dest;
+    }
+  }
+  dest = path.join(dir, `${stem}-${Date.now()}${ext}`);
+  reservedDownloadPaths.add(dest);
+  return dest;
+}
+
+function pushDownloadRecord(rec) {
+  downloadRecords.push(rec);
+  while (downloadRecords.length > MAX_DOWNLOAD_RECORDS) {
+    downloadRecords.shift();
+  }
+}
+
+async function handleDownload(botId, download) {
+  let filename = "download";
+  let url = "";
+  try {
+    filename = sanitizeDownloadName(download.suggestedFilename());
+  } catch {}
+  try {
+    url = download.url();
+  } catch {}
+  try {
+    if (downloadPolicy() === "deny") {
+      try { await download.cancel(); } catch {}
+      pushDownloadRecord({ bot_id: botId, filename, url, state: "denied" });
+      return;
+    }
+    const dir = path.join(botDir(botId), "downloads");
+    fs.mkdirSync(dir, { recursive: true });
+    if (downloadDirStats(dir).files >= DOWNLOAD_MAX_FILES) {
+      try { await download.cancel(); } catch {}
+      pushDownloadRecord({ bot_id: botId, filename, url, state: "quota_exceeded", reason: "file_count" });
+      return;
+    }
+    const dest = dedupePath(dir, filename);
+    try {
+      // Bounded: a wedged saveAs must not pin the reserved name (or
+      // the handler) forever. On timeout the record lands as
+      // "failed" via the outer catch; the file itself may still
+      // arrive later and is then counted by the next event's stats.
+      await withDeadline(download.saveAs(dest), DOWNLOAD_SAVE_TIMEOUT_MS, "download saveAs()", "OP_TIMEOUT");
+      const st = fs.statSync(dest);
+      const stats = downloadDirStats(dir);
+      if (st.size > DOWNLOAD_MAX_FILE_BYTES || stats.bytes > DOWNLOAD_MAX_TOTAL_BYTES) {
+        try { fs.rmSync(dest, { force: true }); } catch {}
+        pushDownloadRecord({
+          bot_id: botId,
+          filename: path.basename(dest),
+          url,
+          state: "quota_exceeded",
+          reason: st.size > DOWNLOAD_MAX_FILE_BYTES ? "file_size" : "total_size",
+        });
+      } else {
+        pushDownloadRecord({
+          bot_id: botId,
+          filename: path.basename(dest),
+          url,
+          state: "saved",
+          path: dest,
+          size_bytes: st.size,
+        });
+      }
+    } finally {
+      reservedDownloadPaths.delete(dest);
+    }
+  } catch (e) {
+    // A failed/cancelled download is recorded, never thrown: the
+    // pool and the request that triggered it carry on.
+    pushDownloadRecord({ bot_id: botId, filename, url, state: "failed" });
+    console.error(
+      `browser: download for bot "${botId}" did not complete: ${String(e).slice(0, 200)}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Login-form finder for fill_login. Runs inside the page and returns
+// handles: the first VISIBLE password input, and the nearest visible
+// text-like input BEFORE it in DOM order (the username field). The
+// values being filled never pass through here — this only locates
+// elements.
+// ---------------------------------------------------------------------------
+function findLoginFieldsInPage() {
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      cs.visibility !== "hidden" &&
+      cs.display !== "none" &&
+      !el.disabled
+    );
+  };
+  const inputs = Array.from(document.querySelectorAll("input"));
+  let password = null;
+  let pwIndex = -1;
+  for (let i = 0; i < inputs.length; i++) {
+    const t = (inputs[i].getAttribute("type") || "").toLowerCase();
+    if (t === "password" && visible(inputs[i])) {
+      password = inputs[i];
+      pwIndex = i;
+      break;
+    }
+  }
+  let username = null;
+  if (password) {
+    for (let i = pwIndex - 1; i >= 0; i--) {
+      const t = (inputs[i].getAttribute("type") || "text").toLowerCase();
+      if (
+        ["text", "email", "tel", "url", "search"].includes(t) &&
+        visible(inputs[i])
+      ) {
+        username = inputs[i];
+        break;
+      }
+    }
+  }
+  return { username, password };
+}
+
+// ---------------------------------------------------------------------------
+// SSRF navigation guard (A3-N28) — the header comment above carries
+// the full policy, scope decision, exemption rationale and the
+// remaining-residual wording. The BlockList below mirrors boom-core's
+// blocked_nets() / ip_is_blocked() (crates/boom-core/src/tools/mod.rs)
+// range for range; keep the two in sync.
+// ---------------------------------------------------------------------------
+const SSRF_BLOCK_LIST = (() => {
+  const bl = new net.BlockList();
+  // IPv4.
+  bl.addSubnet("127.0.0.0", 8, "ipv4"); // loopback
+  bl.addSubnet("10.0.0.0", 8, "ipv4"); // private
+  bl.addSubnet("172.16.0.0", 12, "ipv4"); // private
+  bl.addSubnet("192.168.0.0", 16, "ipv4"); // private
+  bl.addSubnet("100.64.0.0", 10, "ipv4"); // CGNAT (RFC 6598)
+  bl.addSubnet("169.254.0.0", 16, "ipv4"); // link-local
+  bl.addSubnet("0.0.0.0", 8, "ipv4"); // "this network"
+  bl.addSubnet("224.0.0.0", 4, "ipv4"); // multicast
+  // IPv6.
+  bl.addSubnet("::1", 128, "ipv6"); // loopback
+  bl.addSubnet("fc00::", 7, "ipv6"); // unique local
+  bl.addSubnet("fe80::", 10, "ipv6"); // link-local
+  bl.addSubnet("ff00::", 8, "ipv6"); // multicast
+  bl.addSubnet("::", 128, "ipv6"); // unspecified
+  return bl;
+})();
+
+function ssrfIpIsBlocked(ip) {
+  const version = net.isIP(ip);
+  if (!version) return false;
+  return SSRF_BLOCK_LIST.check(ip, version === 6 ? "ipv6" : "ipv4");
+}
+
+// Is `urlStr` an http(s) URL whose host is loopback — a literal IP
+// in 127.0.0.0/8 or ::1, or the name `localhost` (optionally a
+// `*.localhost` subdomain, trailing dot tolerated)? Purely
+// syntactic (WHATWG URL parsing normalizes exotic IPv4 spellings
+// and IPv6 forms first): NO DNS resolution, so a name that merely
+// resolves to a loopback address is NOT loopback here. This mirrors
+// boom-core's `browser_url_is_loopback` and is the ONLY class of
+// entry URL the one-shot entry exemption below may cover — the
+// loopback policy for bot-instructed `browser_open` (core:
+// `ssrf_check_browser_open_url`). Every non-loopback private
+// target (RFC1918, link-local incl. 169.254.169.254, CGNAT, IPv6
+// unique-local, …) must go through the normal guard decision at
+// EVERY layer, including a direct RPC open that bypasses core.
+function ssrfIsLoopbackUrl(urlStr) {
+  let parsed = null;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  // WHATWG URL keeps the brackets on an IPv6 hostname.
+  const host = (parsed.hostname || "").replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  if (!host) return false;
+  const version = net.isIP(host);
+  if (version === 4) return host.split(".")[0] === "127";
+  if (version === 6) return host === "::1";
+  const name = host.replace(/\.$/, "");
+  return name === "localhost" || name.endsWith(".localhost");
+}
+
+// URL.origin for http(s) URLs; null for anything else / unparsable.
+function ssrfOriginOf(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function recordSsrfBlock(entry, url, reason, isMainFrame, page = null) {
+  const rec = { url, reason, isMainFrame: Boolean(isMainFrame), at_ms: Date.now(), page };
+  entry.ssrfBlock = rec;
+  // Dedicated main-frame slot (F2): the guarded goto's SSRF_BLOCKED
+  // decision consults this slot for its own page, and the slot is
+  // never evicted by the FIFO below — a hostile page spamming
+  // blocked iframe navigations during an in-flight open cannot
+  // evict the main-frame record the surfacing decision needs.
+  // Cleared at the start of every guarded goto (see there), so a
+  // stale popup block can never surface as a later open's failure.
+  if (rec.isMainFrame) {
+    // Prefer page-tagged records in the slot: a popup block
+    // recorded without a page handle (route layer, before the
+    // popup page surfaces) must not clobber the tracked page's
+    // main-frame record for the in-flight attempt.
+    const cur = entry.ssrfMainBlock;
+    if (!cur || cur.page === rec.page || (rec.page && !cur.page)) {
+      entry.ssrfMainBlock = rec;
+    }
+  }
+  if (!Array.isArray(entry.ssrfBlocks)) entry.ssrfBlocks = [];
+  entry.ssrfBlocks.push(rec);
+  // Navigations outside a guarded goto (link clicks, self-loading
+  // iframes) can record blocks with no consumer; cap the backlog so
+  // a page that keeps trying cannot grow it without bound. The next
+  // guarded goto clears the list at its start regardless. Eviction
+  // prefers non-main-frame records for the same reason as the slot.
+  while (entry.ssrfBlocks.length > 20) {
+    const idx = entry.ssrfBlocks.findIndex((b) => !b.isMainFrame);
+    if (idx === -1) entry.ssrfBlocks.shift();
+    else entry.ssrfBlocks.splice(idx, 1);
+  }
+  return rec;
+}
+
+// Bounded CDP send for the guard's decision path (F3): a
+// continue/fail send that Chromium never answers must not stall
+// the handler past a few seconds. Returns true when the send
+// completed, false on error or deadline — the caller treats both
+// the same (the pause is simply not answered by this layer; see
+// the header for why that stays fail-closed).
+const SSRF_SEND_DEADLINE_MS = 3_000;
+async function ssrfSendBounded(session, method, params) {
+  let timer = null;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), SSRF_SEND_DEADLINE_MS);
+    if (timer.unref) timer.unref();
+  });
+  try {
+    const sent = Promise.resolve(session.send(method, params)).then(
+      () => true,
+      () => false
+    );
+    const result = await Promise.race([sent, deadline]);
+    return result === true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// First-request decision registry (F1): the route gatekeeper and
+// the CDP Fetch handler can BOTH be delivered the same first
+// navigation request of a page (the route layer pauses it in
+// Playwright's session, the Fetch layer in the guard session).
+// Exactly one of them may run the exemption/reference/DNS decision
+// — the other must mirror the verdict, or the two could race the
+// one-shot exemption and diverge (e.g. the route handler judging
+// an exempted loopback entry URL against the previous page's
+// origin after the Fetch handler already consumed the exemption).
+// The first decider to synchronously BEGIN an (entry, URL)
+// decision is primary; it publishes the verdict with
+// ssrfDecisionFinish BEFORE acting on it. The other waits
+// (bounded) for the verdict and mirrors it. Keying is per bot
+// ENTRY (not per page) because the route handler cannot obtain
+// the page object for a popup's first request at all (the frame
+// does not exist yet — see handleSsrfRoute); the widening is
+// benign because a verdict is a function of the URL, the entry's
+// exemption state and the committing page's origin, and pages of
+// one bot entry that navigate concurrently to the identical URL
+// are judged against materially the same reference. A finished
+// verdict is retained ~1.5s so a decider delivered the same
+// request slightly late still mirrors instead of re-deciding; a
+// genuinely new navigation to the same URL re-decides (document
+// navigations on one frame serialize — a new one cannot be in
+// flight while the previous request still has an unanswered
+// pause in either layer, and after 1.5s the entry is gone
+// regardless).
+// ---------------------------------------------------------------------------
+const ssrfFirstDecisions = new WeakMap(); // entry -> Map<url, decision>
+function ssrfDecisionBegin(entry, url) {
+  if (!entry) return null;
+  let byUrl = ssrfFirstDecisions.get(entry);
+  if (!byUrl) {
+    byUrl = new Map();
+    ssrfFirstDecisions.set(entry, byUrl);
+  }
+  const existing = byUrl.get(url);
+  if (existing) {
+    if (!existing.done) return { decision: existing, primary: false };
+    if (Date.now() - existing.finished_at_ms < 1_500) {
+      return { decision: existing, primary: false };
+    }
+    byUrl.delete(url);
+  }
+  let resolveFn = null;
+  const promise = new Promise((r) => {
+    resolveFn = r;
+  });
+  const decision = {
+    done: false,
+    blocked: false,
+    reason: null,
+    finished_at_ms: 0,
+    promise,
+    resolve: resolveFn,
+  };
+  byUrl.set(url, decision);
+  while (byUrl.size > 32) byUrl.delete(byUrl.keys().next().value);
+  return { decision, primary: true };
+}
+function ssrfDecisionFinish(entry, url, decision, blocked, reason) {
+  if (!decision || decision.done) return;
+  decision.done = true;
+  decision.blocked = Boolean(blocked);
+  decision.reason = reason || null;
+  decision.finished_at_ms = Date.now();
+  decision.resolve(decision);
+  const timer = setTimeout(() => {
+    const byUrl = ssrfFirstDecisions.get(entry);
+    if (byUrl && byUrl.get(url) === decision) byUrl.delete(url);
+  }, 15_000);
+  if (timer.unref) timer.unref();
+}
+async function ssrfDecisionWait(decision, ms) {
+  if (!decision) return null;
+  if (decision.done) return decision;
+  const result = await Promise.race([
+    decision.promise,
+    sleepMs(ms).then(() => null),
+  ]);
+  return result && result.done ? result : null;
+}
+
+// The guard decision for ONE cross-origin navigation destination,
+// shared by every hop: returns a human-readable block reason, or
+// null when the destination may proceed. Mirrors core's
+// ssrf_check_url: about:blank and same-reference-origin destinations
+// pass, non-http(s) schemes are refused, a literal IP is checked
+// against the BlockList directly, and a hostname is resolved and
+// refused if ANY address is blocked (lookup failure / no addresses
+// also refuses — fail closed). With a proxy the hostname check is
+// skipped (the proxy resolves names; a Node-side lookup would
+// measure the wrong resolver) but the literal check still applies.
+async function ssrfNavigationBlockReason(entry, urlStr, referenceOrigin) {
+  if (urlStr === "about:blank") return null;
+  let parsed = null;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return `unparsable navigation URL ${JSON.stringify(urlStr)}`;
+  }
+  if (referenceOrigin && ssrfOriginOf(urlStr) === referenceOrigin) return null;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return `scheme ${JSON.stringify(parsed.protocol.replace(/:$/, ""))} is not allowed (only http/https)`;
+  }
+  // WHATWG URL keeps the brackets on an IPv6 hostname.
+  const host = (parsed.hostname || "").replace(/^\[(.*)\]$/, "$1");
+  if (!host) return "URL has no host";
+  if (net.isIP(host)) {
+    return ssrfIpIsBlocked(host) ? `destination is blocked IP address ${host}` : null;
+  }
+  if (entry.hasProxy) return null;
+  let addresses = null;
+  try {
+    addresses = await dns.promises.lookup(host, { all: true, verbatim: true });
+  } catch (e) {
+    return `DNS resolution failed for '${host}': ${String((e && e.message) || e).slice(0, 200)}`;
+  }
+  if (!addresses || addresses.length === 0) {
+    return `host '${host}' resolved to no addresses`;
+  }
+  for (const addr of addresses) {
+    if (addr && addr.address && ssrfIpIsBlocked(addr.address)) {
+      return `host '${host}' resolves to blocked address ${addr.address}`;
+    }
+  }
+  return null;
+}
+
+// Frame state for reference-origin + main-frame decisions, kept
+// WITHOUT any CDP round-trip at pause time: a session.send() issued
+// while one of its Fetch requests is paused is never answered by
+// this Chromium build (measured: Page.getFrameTree hung past a 30s
+// goto timeout), so the guard session enables the Page domain at
+// install time and mirrors every Page.frameNavigated commit into a
+// per-page map (frameId -> {url, parentId}). At pause time the map
+// still holds each frame's PREVIOUS committed URL — exactly the
+// reference a new navigation must be judged against.
+const ssrfPageFrames = new WeakMap(); // page -> Map<frameId, {url, parentId}>
+// Main-frame commit counter per page ({seq, url, at_ms}), fed by
+// the same Page.frameNavigated mirror. gotoWithSsrfGuard uses it to
+// wait out a blocked navigation's error-page commit (see there):
+// that commit is asynchronous and can lag hundreds of ms behind the
+// Fetch failRequest that caused it under load.
+const ssrfPageMainCommits = new WeakMap(); // page -> {seq, url, at_ms}
+
+function ssrfFrameInfoSync(page, frameId) {
+  const frames = ssrfPageFrames.get(page);
+  if (!frames || !frameId) return null;
+  const self = frames.get(frameId);
+  if (!self) return null;
+  const parent = self.parentId ? frames.get(self.parentId) : null;
+  return {
+    isMainFrame: ssrfPageMainFrameIds.get(page) === frameId,
+    committedUrl: self.url || "",
+    parentUrl: parent ? parent.url || "" : "",
+  };
+}
+
+// The interception handler: one CDP Fetch.requestPaused event. It
+// must never throw and must answer every paused request exactly
+// once (continueRequest / failRequest), or the page hangs.
+// Only Document requests are navigations (main frame + iframes) and
+// get the guard decision; every other resource type is a
+// subresource and continues unchecked (the scope decision).
+async function handleSsrfFetchPaused(entry, page, session, ev) {
+  const requestId = ev && ev.requestId;
+  if (!requestId) return;
+  const continueRequest = async () => {
+    await ssrfSendBounded(session, "Fetch.continueRequest", { requestId });
+  };
+  const urlStr = (ev.request && ev.request.url) || "";
+  if (ev.resourceType !== "Document") {
+    await continueRequest();
+    return;
+  }
+  const failRequest = async (reason, frameInfo) => {
+    let isMainFrame = false;
+    if (frameInfo) {
+      isMainFrame = frameInfo.isMainFrame;
+    } else {
+      try {
+        isMainFrame = ssrfPageMainFrameIds.get(page) === ev.frameId;
+      } catch {}
+    }
+    recordSsrfBlock(entry, urlStr, reason, isMainFrame, page);
+    await ssrfSendBounded(session, "Fetch.failRequest", {
+      requestId,
+      errorReason: "BlockedByClient",
+    });
+  };
+  try {
+    // Redirect hops of one navigation share its networkId, and
+    // each hop also names its predecessor via redirectedRequestId:
+    // the first paused request of a chain registers the chain's
+    // root (URL + origin), and every later hop is judged against
+    // the root's origin — the Fetch-domain equivalent of walking
+    // request.redirectedFrom() to its root. Correlation accepts
+    // EITHER key (a hop is re-registered under its own requestId
+    // and networkId), so the chain survives a Chromium build that
+    // changes one of the two mid-chain.
+    const networkId = ev.networkId || null;
+    let chain = networkId ? entry.ssrfChains.get(networkId) : null;
+    if (!chain && ev.redirectedRequestId) {
+      chain = entry.ssrfChainByRequest.get(ev.redirectedRequestId) || null;
+      if (chain && networkId) entry.ssrfChains.set(networkId, chain);
+    }
+    if (!chain) {
+      // Chain start. First-request decisions are shared with the
+      // route gatekeeper through the decision registry: if the
+      // route handler is already deciding (or just decided) this
+      // exact request, mirror its verdict instead of deciding
+      // again (see ssrfDecisionBegin).
+      const begun = ssrfDecisionBegin(entry, urlStr);
+      if (begun && !begun.primary) {
+        const verdict = await ssrfDecisionWait(begun.decision, 8_000);
+        if (verdict) {
+          if (verdict.blocked) {
+            await failRequest(verdict.reason || "blocked by SSRF guard", null);
+            return;
+          }
+          const mirroredChain = {
+            rootUrl: urlStr,
+            rootOrigin: ssrfOriginOf(urlStr),
+          };
+          if (networkId) entry.ssrfChains.set(networkId, mirroredChain);
+          if (requestId) entry.ssrfChainByRequest.set(requestId, mirroredChain);
+          await continueRequest();
+          return;
+        }
+        // The primary never published: fall through and decide
+        // below; ssrfDecisionFinish is first-writer-wins, so the
+        // late primary cannot overwrite this handler's verdict.
+      }
+      const finishDecision = (blocked, reason) => {
+        if (begun) {
+          ssrfDecisionFinish(entry, urlStr, begun.decision, blocked, reason);
+        }
+      };
+      // Chain start. The entry-URL exemption is exact-match and
+      // single-use, and only ever set by the two RPC goto sites
+      // immediately before their own goto.
+      const exempted = Boolean(entry.ssrfExemption) && urlStr === entry.ssrfExemption;
+      if (exempted) entry.ssrfExemption = null;
+      if (!exempted && urlStr !== "about:blank") {
+        // Reference origin: the frame's own committed origin; a
+        // fresh subframe (about:blank / empty) falls back to its
+        // parent frame's committed origin, then to the page's
+        // current URL (the main frame's committed URL).
+        const frameInfo = ssrfFrameInfoSync(page, ev.frameId);
+        let referenceOrigin = null;
+        if (frameInfo) {
+          if (frameInfo.committedUrl && frameInfo.committedUrl !== "about:blank") {
+            referenceOrigin = ssrfOriginOf(frameInfo.committedUrl);
+          }
+          if (!referenceOrigin && frameInfo.parentUrl && frameInfo.parentUrl !== "about:blank") {
+            referenceOrigin = ssrfOriginOf(frameInfo.parentUrl);
+          }
+        }
+        if (!referenceOrigin) {
+          try {
+            referenceOrigin = ssrfOriginOf(page.url());
+          } catch {}
+        }
+        const reason = await ssrfNavigationBlockReason(entry, urlStr, referenceOrigin);
+        if (reason) {
+          finishDecision(true, reason);
+          await failRequest(reason, frameInfo);
+          return;
+        }
+      }
+      finishDecision(false, null);
+      const newChain = {
+        rootUrl: urlStr,
+        rootOrigin: ssrfOriginOf(urlStr),
+      };
+      if (networkId) entry.ssrfChains.set(networkId, newChain);
+      if (requestId) entry.ssrfChainByRequest.set(requestId, newChain);
+      // Chains are only consulted while their navigation is in
+      // flight; cap the maps so finished chains cannot grow them.
+      while (entry.ssrfChains.size > 128) {
+        entry.ssrfChains.delete(entry.ssrfChains.keys().next().value);
+      }
+      while (entry.ssrfChainByRequest.size > 128) {
+        entry.ssrfChainByRequest.delete(entry.ssrfChainByRequest.keys().next().value);
+      }
+      await continueRequest();
+      return;
+    }
+    // Redirect hop of a known chain: judged against the root origin.
+    // Re-register the chain under THIS hop's ids first, so the next
+    // hop can correlate by redirectedRequestId even if the
+    // networkId changes mid-chain.
+    if (networkId && !entry.ssrfChains.has(networkId)) {
+      entry.ssrfChains.set(networkId, chain);
+    }
+    if (requestId) entry.ssrfChainByRequest.set(requestId, chain);
+    const reason = await ssrfNavigationBlockReason(entry, urlStr, chain.rootOrigin);
+    if (reason) {
+      await failRequest(reason, null);
+      return;
+    }
+    await continueRequest();
+  } catch {
+    // The guard itself failed unexpectedly: fail closed for
+    // navigations rather than letting an unexamined one through.
+    await ssrfSendBounded(session, "Fetch.failRequest", {
+      requestId,
+      errorReason: "BlockedByClient",
+    });
+  }
+}
+
+// Per-page guard installation state: page -> in-flight/done install
+// promise (popup pages and the tracked page share one install), and
+// page -> the CDP id of its main frame (a fallback for telling
+// main-frame blocks from subframe blocks when the frame tree cannot
+// be read at pause time).
+const ssrfInstalls = new WeakMap();
+const ssrfPageMainFrameIds = new WeakMap();
+
+// Install the guard on ONE page: a dedicated CDP session with the
+// Fetch domain enabled for every request. Called for the context's
+// pages as they appear (context "page" event, registered in
+// ensureBot, so popup pages are covered too), awaited by
+// ensureBotPage for the tracked page before any navigation is
+// issued on it, and awaited by the route gatekeeper before a
+// popup's first navigation is continued (the route layer decides
+// that first request itself; this install is what covers every
+// hop and navigation after it). Installs are idempotent per page
+// (the ssrfInstalls WeakMap hands every caller the same promise).
+// Fails closed: if the session, Page.enable or Fetch.enable
+// fails, the install promise rejects and the caller refuses to
+// use the page.
+function installSsrfGuard(entry, page) {
+  const existing = ssrfInstalls.get(page);
+  if (existing) return existing;
+  const install = (async () => {
+    const session = await withDeadline(
+      entry.context.newCDPSession(page),
+      OP_TIMEOUT_MS,
+      "ssrf newCDPSession()",
+      "OP_TIMEOUT"
+    );
+    session.on("Fetch.requestPaused", (ev) => {
+      void handleSsrfFetchPaused(entry, page, session, ev);
+    });
+    // Mirror frame commits into the per-page map the pause handler
+    // reads (see ssrfFrameInfoSync for why this must be event-fed,
+    // never queried at pause time).
+    const frames = new Map();
+    ssrfPageFrames.set(page, frames);
+    session.on("Page.frameNavigated", (ev) => {
+      const f = ev && ev.frame;
+      if (!f || !f.id) return;
+      if (!f.parentId) {
+        // A main-frame commit under a NEW frame id (cross-process
+        // navigation) invalidates every subframe entry.
+        if (ssrfPageMainFrameIds.get(page) !== f.id) frames.clear();
+        ssrfPageMainFrameIds.set(page, f.id);
+        // The entry's most recent main-frame commit, on any of its
+        // pages: the route gatekeeper uses it as the reference
+        // origin for a popup's first request, whose opener is the
+        // page that committed most recently in this entry in the
+        // overwhelmingly common single-active-page case (the
+        // popup's own frame does not exist yet at decision time).
+        if (f.url) entry.ssrfLastMainUrl = f.url;
+        const prevCommit = ssrfPageMainCommits.get(page);
+        ssrfPageMainCommits.set(page, {
+          seq: (prevCommit ? prevCommit.seq : 0) + 1,
+          url: f.url || "",
+          at_ms: Date.now(),
+        });
+      }
+      frames.set(f.id, { url: f.url || "", parentId: f.parentId || null });
+      while (frames.size > 128) {
+        const oldest = frames.keys().next().value;
+        if (oldest === ssrfPageMainFrameIds.get(page)) break;
+        frames.delete(oldest);
+      }
+    });
+    session.on("Page.frameDetached", (ev) => {
+      if (ev && ev.frameId) frames.delete(ev.frameId);
+    });
+    page.once("close", () => {
+      entry.ssrfChains.clear();
+      entry.ssrfChainByRequest.clear();
+      // detach() rejects when the target is already gone (teardown
+      // races); that rejection must be handled, never unhandled.
+      try {
+        const p = session.detach();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {}
+    });
+    // Page.enable feeds the frame events above, and the pause
+    // handler's attribution depends on them EXCLUSIVELY: main vs
+    // subframe classification, the per-frame reference origins and
+    // the error-commit settle tracker all come from the
+    // Page.frameNavigated mirror. Page.enable is therefore NOT
+    // best-effort (F4): if it fails, the install fails closed —
+    // the promise rejects, the session is detached, and callers
+    // close the page / abort the navigation rather than run with
+    // a guard that would misclassify main-frame blocks as
+    // subframe ones. The one-off getFrameTree below stays
+    // best-effort: it only seeds the main-frame id for a page that
+    // already committed a document before this session attached;
+    // with Page.enable live, any later commit corrects the seed
+    // (neither call happens at pause time).
+    try {
+      await withDeadline(
+        session.send("Page.enable"),
+        3_000,
+        "ssrf Page.enable",
+        "OP_TIMEOUT"
+      );
+    } catch (e) {
+      try {
+        const detached = session.detach();
+        if (detached && typeof detached.catch === "function") {
+          detached.catch(() => {});
+        }
+      } catch {}
+      throw e;
+    }
+    try {
+      const { frameTree } = await withDeadline(
+        session.send("Page.getFrameTree"),
+        3_000,
+        "ssrf Page.getFrameTree",
+        "OP_TIMEOUT"
+      );
+      if (frameTree && frameTree.frame && frameTree.frame.id) {
+        ssrfPageMainFrameIds.set(page, frameTree.frame.id);
+        frames.set(frameTree.frame.id, {
+          url: frameTree.frame.url || "",
+          parentId: null,
+        });
+      }
+    } catch {}
+    // Fetch.enable is the guard's interception switch: like
+    // Page.enable above it is NOT best-effort, and its send goes
+    // through the same bounded mechanism as every other guard
+    // send (F3) — a send Chromium never answers must not hang
+    // the install, and a failed or timed-out enable fails the
+    // install closed (detach + reject) rather than returning a
+    // session that pauses nothing.
+    const fetchEnabled = await ssrfSendBounded(session, "Fetch.enable", {
+      patterns: [{ urlPattern: "*", requestStage: "Request" }],
+    });
+    if (!fetchEnabled) {
+      try {
+        const detached = session.detach();
+        if (detached && typeof detached.catch === "function") {
+          detached.catch(() => {});
+        }
+      } catch {}
+      throw new Error("ssrf Fetch.enable failed or timed out");
+    }
+    return session;
+  })();
+  ssrfInstalls.set(page, install);
+  return install;
+}
+
+
+// The route gatekeeper (guard layer 1, F1): one handler per bot
+// context, registered in ensureBot before any page exists there.
+// Playwright pauses every request of every page in the context in
+// its own Fetch session, enabled during the page's initialization
+// BEFORE the new target is resumed — so this handler is the only
+// mechanism that can decide a popup's FIRST navigation before
+// Chromium connects (see the header for the measured failure of
+// external pause-on-start). Non-navigation requests continue
+// unchecked (the scope decision). Navigation requests share the
+// full guard decision with the CDP Fetch layer through the
+// decision registry. Two shapes of navigation request arrive:
+//
+//   * Existing-frame navigations (tracked page, iframes, and any
+//     later navigation of an already-surfaced popup): the frame
+//     and page are available, the page's CDP guard is installed,
+//     and layer 2 covers every redirect hop — this handler decides
+//     (or mirrors) only the first request and releases it.
+//
+//   * New-page initial navigations (window.open / target=_blank
+//     popups): request.frame() THROWS ("the request was issued
+//     before the frame is created") and the popup's Page object
+//     only surfaces in Playwright after its first navigation
+//     commits, so neither the page nor a CDP session for it can
+//     exist yet — measured live. This handler is therefore the
+//     ONLY guard that can act on the popup's first chain at all:
+//     it decides the first URL (reference origin = the entry's
+//     last committed main-frame URL, i.e. the opener's), and for
+//     GET/HEAD it then walks the redirect chain with route.fetch
+//     (maxRedirects 0), deciding every hop URL BEFORE that hop is
+//     fetched, so a cross-origin hop to a blocked address aborts
+//     the navigation without the hop target ever being contacted
+//     by Chromium or by the probe. Non-GET/HEAD popup chains are
+//     decided on their first hop only — a documented residual
+//     (their hops cannot be probed without re-issuing a body, and
+//     the popup's later navigations are fully CDP-guarded once
+//     the page surfaces and its install lands). A probe failure
+//     aborts the navigation (fail closed): the chain could not be
+//     verified, so it is not released. The same applies when the
+//     walk's 10-hop budget runs out while the chain is still
+//     redirecting: Chromium's own redirect limit is higher and no
+//     other layer can see a popup's first chain, so the hops past
+//     the budget are unverifiable and exhaustion aborts rather
+//     than releasing a partially-decided chain. The walk's other
+//     exits — a non-redirect response, a missing Location, a loop
+//     back through already-decided URLs — release only chains
+//     whose every reachable URL was decided.
+//
+// This handler must never throw and must answer every route
+// exactly once.
+async function handleSsrfRoute(entry, route, request) {
+  const safeFallback = async () => {
+    try {
+      await route.fallback();
+    } catch {}
+  };
+  const safeAbort = async () => {
+    try {
+      await route.abort("blockedbyclient");
+    } catch {}
+  };
+  let isNavigation = false;
+  try {
+    isNavigation = request.isNavigationRequest();
+  } catch {
+    isNavigation = false;
+  }
+  if (!isNavigation) {
+    await safeFallback();
+    return;
+  }
+  let urlStr = "";
+  try {
+    urlStr = request.url() || "";
+  } catch {}
+  if (!urlStr || urlStr === "about:blank") {
+    await safeFallback();
+    return;
+  }
+  let page = null;
+  let frame = null;
+  let frameUnavailable = false;
+  try {
+    frame = request.frame();
+    page = frame ? frame.page() : null;
+  } catch {
+    // The popup shape: the request was issued before its frame
+    // was created. page stays null; the navigation is the new
+    // page's main-frame navigation by construction.
+    frameUnavailable = true;
+  }
+  if (!frameUnavailable && (!page || !frame)) {
+    // A navigation that cannot be attributed to a frame cannot be
+    // judged — fail closed rather than releasing it unexamined.
+    await safeAbort();
+    return;
+  }
+  const isMainFrame = frameUnavailable
+    ? true
+    : (() => {
+        try {
+          return frame.parentFrame() == null;
+        } catch {
+          return false;
+        }
+      })();
+  // Arbitrate with the CDP layer FIRST (synchronously, before any
+  // await that could let it start deciding in parallel): if it is
+  // already deciding this exact request, mirror its verdict. (For
+  // the popup shape the CDP layer cannot be deciding — the page
+  // has not surfaced — so this handler is primary there.)
+  const begun = ssrfDecisionBegin(entry, urlStr);
+  if (begun && !begun.primary) {
+    const verdict = await ssrfDecisionWait(begun.decision, 8_000);
+    if (verdict) {
+      if (verdict.blocked) await safeAbort();
+      else await safeFallback();
+      return;
+    }
+    // No verdict within the bound: decide below (first finish
+    // wins, so a late verdict from the CDP layer cannot override
+    // this handler's own decision after the fact).
+  }
+  const finishDecision = (blocked, reason) => {
+    if (begun) ssrfDecisionFinish(entry, urlStr, begun.decision, blocked, reason);
+  };
+  try {
+    if (!frameUnavailable) {
+      // Layer 2 must be live on this page before its navigation
+      // proceeds, or the hops would escape. The install is
+      // idempotent per page; for the tracked page it has already
+      // completed (ensureBotPage awaited it before any goto).
+      const installOk = await Promise.race([
+        installSsrfGuard(entry, page).then(
+          () => true,
+          () => false
+        ),
+        sleepMs(8_000).then(() => false),
+      ]);
+      if (!installOk) {
+        const reason = "SSRF navigation guard could not be installed on this page";
+        finishDecision(true, reason);
+        recordSsrfBlock(entry, urlStr, reason, isMainFrame, page);
+        await safeAbort();
+        return;
+      }
+    }
+    // Entry-URL exemption: exact-match, single-use, consumed
+    // synchronously exactly like the CDP layer does.
+    const exempted = Boolean(entry.ssrfExemption) && urlStr === entry.ssrfExemption;
+    if (exempted) entry.ssrfExemption = null;
+    let reason = null;
+    let blockedUrl = urlStr;
+    if (!exempted && urlStr !== "about:blank") {
+      // Reference origin: the frame's own committed origin; a
+      // fresh subframe falls back to its parent frame's; a popup
+      // (no frame yet) falls back to the entry's last committed
+      // main-frame URL (its opener's); last resort the page's URL.
+      let referenceOrigin = null;
+      if (frameUnavailable) {
+        if (entry.ssrfLastMainUrl && entry.ssrfLastMainUrl !== "about:blank") {
+          referenceOrigin = ssrfOriginOf(entry.ssrfLastMainUrl);
+        }
+      } else {
+        try {
+          const frameUrl = frame.url();
+          if (frameUrl && frameUrl !== "about:blank") {
+            referenceOrigin = ssrfOriginOf(frameUrl);
+          }
+        } catch {}
+        if (!referenceOrigin) {
+          try {
+            const parent = frame.parentFrame();
+            const parentUrl = parent ? parent.url() : "";
+            if (parentUrl && parentUrl !== "about:blank") {
+              referenceOrigin = ssrfOriginOf(parentUrl);
+            }
+          } catch {}
+        }
+        if (!referenceOrigin) {
+          try {
+            const opener = await Promise.race([
+              page.opener(),
+              sleepMs(2_000).then(() => null),
+            ]);
+            if (opener) referenceOrigin = ssrfOriginOf(opener.url());
+          } catch {}
+        }
+        if (!referenceOrigin) {
+          try {
+            referenceOrigin = ssrfOriginOf(page.url());
+          } catch {}
+        }
+      }
+      reason = await ssrfNavigationBlockReason(entry, urlStr, referenceOrigin);
+      if (!reason && frameUnavailable) {
+        // The popup's first chain: no CDP layer can see its hops
+        // (the page has not surfaced), so walk the chain here for
+        // GET/HEAD, deciding each hop before fetching it.
+        let method = "GET";
+        try {
+          method = String(request.method() || "GET").toUpperCase();
+        } catch {}
+        if (method === "GET" || method === "HEAD") {
+          const chainOrigin = ssrfOriginOf(urlStr);
+          const visited = new Set([urlStr]);
+          let currentUrl = urlStr;
+          // True while the last probed response still redirects
+          // onward to a decided URL whose own response has NOT
+          // been probed yet: the chain continues past everything
+          // this walk has seen. Reset at the top of every hop, so
+          // the safe exits below (a non-3xx response, a missing
+          // Location, a loop through already-decided URLs) clear
+          // it — every URL reachable through those exits was
+          // already decided. It stays set only when the loop ends
+          // by exhausting the hop budget with a redirect pending.
+          let chainContinues = false;
+          for (let hop = 0; hop < 10 && !reason; hop++) {
+            chainContinues = false;
+            let resp = null;
+            try {
+              resp = await route.fetch({
+                url: currentUrl,
+                maxRedirects: 0,
+                timeout: 15_000,
+              });
+            } catch (e) {
+              reason = `popup redirect chain could not be verified at ${currentUrl}: ${String(
+                (e && e.message) || e
+              ).slice(0, 200)}`;
+              blockedUrl = currentUrl;
+              break;
+            }
+            let status = 0;
+            try {
+              status = resp.status();
+            } catch {}
+            if (status < 300 || status >= 400) break;
+            let location = null;
+            try {
+              location = resp.headers()["location"] || null;
+            } catch {}
+            if (!location) break;
+            let nextUrl = null;
+            try {
+              nextUrl = new URL(location, currentUrl).toString();
+            } catch {
+              reason = `popup redirect chain has an unparsable redirect target ${JSON.stringify(location)}`;
+              blockedUrl = currentUrl;
+              break;
+            }
+            if (visited.has(nextUrl)) break; // a loop through already-decided URLs
+            visited.add(nextUrl);
+            const hopReason = await ssrfNavigationBlockReason(
+              entry,
+              nextUrl,
+              chainOrigin
+            );
+            if (hopReason) {
+              reason = hopReason;
+              blockedUrl = nextUrl;
+              break;
+            }
+            currentUrl = nextUrl;
+            chainContinues = true;
+          }
+          if (!reason && chainContinues) {
+            // The hop budget ran out while the chain was still
+            // redirecting: the remaining hops are unverifiable —
+            // releasing here would let Chromium follow them with
+            // no guard at all (its own redirect limit is 20, and
+            // no other layer can exist for a popup's first chain).
+            // Fail closed exactly like a probe failure above: set
+            // the reason and let the shared block path below
+            // publish the decision, record the block and abort.
+            reason = `popup redirect chain could not be verified within the 10-hop walk budget: still redirecting at ${currentUrl}`;
+            blockedUrl = currentUrl;
+          }
+        }
+      }
+    }
+    finishDecision(Boolean(reason), reason);
+    if (reason) {
+      recordSsrfBlock(entry, blockedUrl, reason, isMainFrame, page);
+      await safeAbort();
+      return;
+    }
+    await safeFallback();
+  } catch {
+    // The gatekeeper itself failed: fail closed for navigations.
+    finishDecision(true, "SSRF route gatekeeper failed");
+    await safeAbort();
+  }
+}
+
+// Guarded goto, used by BOTH navigation call sites (`open` and the
+// botPageForRead rehydration). Records the target URL as the
+// one-shot entry exemption when it is loopback (and only then),
+// clears any stale block records, runs the
+// goto, and — when the goto throws OR settles — surfaces a
+// main-frame block recorded during the attempt as SSRF_BLOCKED.
+// Subframe blocks recorded during the attempt are consumed silently
+// (they aborted only their own frame). The exemption is always
+// cleared when the goto settles, consumed or not.
+async function gotoWithSsrfGuard(entry, url, gotoOptions) {
+  // The one-shot exemption covers LOOPBACK entry URLs only (see
+  // ssrfIsLoopbackUrl): a non-loopback entry URL gets no exemption
+  // and its first hop goes through the normal guard decision, so a
+  // direct RPC open to a private/LAN/metadata address is refused
+  // by this layer too — not just by boom-core. Public entry URLs
+  // need no exemption (the decision passes them); loopback is the
+  // one class core deliberately allows at open that the guard
+  // decision would otherwise refuse.
+  entry.ssrfExemption = ssrfIsLoopbackUrl(url) ? url : null;
+  entry.ssrfBlock = null;
+  entry.ssrfBlocks = [];
+  entry.ssrfMainBlock = null;
+  // F6(b) tightening: a PREVIOUS attempt's blocked navigation can
+  // still have its error-page commit in flight when the next goto
+  // is issued; starting this goto on top of it can kill it with
+  // an "interrupted by another navigation" NAV_FAILED. If the
+  // page's latest main-frame commit is a very recent error-page
+  // commit, wait briefly for the commit stream to go quiet before
+  // issuing the goto (bounded — a commit that never settles must
+  // not hang the call; the residual beyond this window is the one
+  // documented in the header).
+  if (entry.page) {
+    const drainDeadline = Date.now() + 2_000;
+    for (;;) {
+      const commit = ssrfPageMainCommits.get(entry.page);
+      if (
+        !commit ||
+        !String(commit.url || "").startsWith("chrome-error://") ||
+        Date.now() - commit.at_ms >= 250 ||
+        Date.now() >= drainDeadline
+      ) {
+        break;
+      }
+      await sleepMs(50);
+    }
+  }
+  // Main-frame commit sequence at attempt start: a block below must
+  // wait for a NEWER main-frame commit (the error page) to land and
+  // go quiet before this helper returns — see the block branch.
+  const commitAtStart = entry.page
+    ? (ssrfPageMainCommits.get(entry.page) || {}).seq || 0
+    : 0;
+  let result = null;
+  let gotoError = null;
+  const gotoStartedAt = TIMING ? performance.now() : 0;
+  try {
+    result = await entry.page.goto(url, gotoOptions);
+  } catch (e) {
+    gotoError = e;
+  }
+  if (TIMING) tlog("nav.goto", gotoStartedAt, `url=${url} error=${gotoError ? "yes" : "no"}`);
+  if (entry.ssrfExemption === url) entry.ssrfExemption = null;
+  const blocks = Array.isArray(entry.ssrfBlocks) ? entry.ssrfBlocks : [];
+  // The dedicated main-frame slot is consulted alongside the list
+  // (F2): a main-frame block for THIS page recorded during the
+  // attempt surfaces even if the capped list has since evicted it
+  // under iframe-block spam. Blocks are page-tagged; a popup's
+  // main-frame block (a different page of the same bot entry)
+  // never fails this goto — it was aborted on its own page.
+  const slotBlock =
+    entry.ssrfMainBlock &&
+    entry.ssrfMainBlock.isMainFrame &&
+    (!entry.page || entry.ssrfMainBlock.page === entry.page)
+      ? entry.ssrfMainBlock
+      : null;
+  const mainBlock =
+    slotBlock ||
+    blocks.find(
+      (b) =>
+        b.isMainFrame && (!entry.page || (b.page && b.page === entry.page))
+    );
+  entry.ssrfBlocks = [];
+  entry.ssrfBlock = null;
+  entry.ssrfMainBlock = null;
+  if (mainBlock) {
+    // A blocked main-frame navigation commits an error page, but
+    // that commit is ASYNCHRONOUS: measured on this Chromium, the
+    // chrome-error://chromewebdata/ frame commit can land ~400ms
+    // AFTER the Fetch failRequest that caused it (longer under
+    // load), and a plain waitForLoadState does NOT cover the gap —
+    // it resolves against the PREVIOUS document, which is already
+    // past domcontentloaded, while the error navigation has not
+    // committed yet. Returning then lets the caller's NEXT goto
+    // race the still-in-flight error navigation and die with
+    // `Navigation to "..." is interrupted by another navigation to
+    // "chrome-error://chromewebdata/"` (the A3-N28 case-3 failure:
+    // a same-origin chain whose LANDING HOP WAS NEVER BLOCKED was
+    // killed by the PREVIOUS test case's late error commit — CDP
+    // traces show the hop paused with the chain's networkId /
+    // redirectedRequestId intact and was continued; the reference
+    // -origin logic was not the fault). So wait until a main-frame
+    // commit NEWER than this attempt's start has landed AND no
+    // further main commit has arrived for a quiet window (a prior
+    // block's delayed commit can land inside this attempt, with
+    // this attempt's own error commit following it), bounded so a
+    // commit that never comes cannot hang the call.
+    const settleDeadline = Date.now() + 8_000;
+    while (Date.now() < settleDeadline) {
+      const commit = entry.page ? ssrfPageMainCommits.get(entry.page) : null;
+      if (
+        commit &&
+        commit.seq > commitAtStart &&
+        Date.now() - commit.at_ms >= 500
+      ) {
+        break;
+      }
+      await sleepMs(50);
+    }
+    try {
+      await entry.page.waitForLoadState("domcontentloaded", { timeout: 2000 });
+    } catch {}
+    try {
+      await entry.page.waitForTimeout(100);
+    } catch {}
+    throw new RpcError(
+      -32005,
+      "SSRF_BLOCKED",
+      `navigation blocked by SSRF guard: ${mainBlock.url} (${mainBlock.reason})`
+    );
+  }
+  if (gotoError) throw gotoError;
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Tier transitions
+// ---------------------------------------------------------------------------
+async function coolToWarm(botId) {
+  const b = bots.get(botId);
+  if (!b) return;
+  await stopViewQuiet(b);
+  if (pageOpen(b)) {
+    const url = safeUrl(b.page);
+    if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
+    try {
+      await withDeadline(b.page.close(), OP_TIMEOUT_MS, "page.close()", "OP_TIMEOUT");
+      b.page = null;
+    } catch {
+      // The page did not close within the deadline: keep the entry
+      // honestly hot (the page may still be alive) instead of
+      // reporting warm while a zombie page lingers in the context;
+      // the next sweep retries the cool.
+    }
+  }
+  await saveBotState(botId);
+}
+
+async function coolToCold(botId) {
+  const b = bots.get(botId);
+  if (!b) return;
+  await stopViewQuiet(b);
+  if (pageOpen(b)) {
+    const url = safeUrl(b.page);
+    if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
+  }
+  await saveBotState(botId);
+  const shard = b.shard;
+  bots.delete(botId);
+  shard.botIds.delete(botId);
+  // destroyShard closes the persistent context (its Chromium exits)
+  // and kills the tree if it lingers; the profile dir stays on disk.
+  await destroyShard(shard);
+}
+
+async function ensureBot(botId) {
+  const existing = liveBot(botId);
+  if (existing) return existing;
+  // Enforce the warm cap before creating a context: cold-evict the
+  // LRU other bots until there is room.
+  while (bots.size >= CAPS.warm) {
+    const victim = lruVictim(botId);
+    if (!victim) break;
+    await coolToCold(victim);
+  }
+  const proxyOpt = await getProxyOption();
+  const { context, shard, profileExisted } = await launchBotContext(botId);
+  // A concurrent ensure for the same bot (e.g. an abandoned call
+  // whose handler resumed after its CALL_TIMEOUT) may have registered
+  // an entry while this context was being created: never overwrite
+  // it — destroy the duplicate process and defer to that entry.
+  const raced = liveBot(botId);
+  if (raced) {
+    shard.botIds.delete(botId);
+    try {
+      await destroyShard(shard);
+    } catch {}
+    return raced;
+  }
+  // Seed the in-memory last-URL map from disk: after a sidecar
+  // restart this is what lets botPageForRead reopen the page the
+  // bot left (below) instead of landing on a blank page.
+  if (!lastUrls.has(botId)) {
+    const persisted = persistedLastUrl(botId);
+    if (persisted) lastUrls.set(botId, persisted);
+  }
+  const entry = {
+    shard,
+    context,
+    page: null,
+    freshLaunch: true,
+    usedAt: Date.now(),
+    // SSRF guard state (A3-N28): whether this context was created
+    // with a proxy (its Fetch handler skips the hostname DNS check),
+    // the one-shot entry-URL exemption, the block record(s) from the
+    // Fetch handler, and the in-flight redirect chains, keyed by
+    // networkId and by Fetch requestId (for redirectedRequestId
+    // correlation) -> {rootUrl, rootOrigin}.
+    hasProxy: Boolean(proxyOpt && proxyOpt.server),
+    ssrfExemption: null,
+    ssrfBlock: null,
+    ssrfBlocks: [],
+    ssrfMainBlock: null,
+    ssrfLastMainUrl: null,
+    ssrfChains: new Map(),
+    ssrfChainByRequest: new Map(),
+  };
+  bots.set(botId, entry);
+  // The SSRF route gatekeeper (guard layer 1) must be registered
+  // before ANY page is created in this context — Playwright only
+  // enables its Fetch interception during a page's initialization
+  // for contexts that already have a route, and that interception
+  // is what decides a popup's first navigation before Chromium
+  // connects. Fail closed: a context the gatekeeper cannot be
+  // registered on is closed and the bot is not served from it.
+  const routeStartedAt = TIMING ? performance.now() : 0;
+  try {
+    await context.route("**/*", (route, request) =>
+      handleSsrfRoute(entry, route, request)
+    );
+    if (TIMING) tlog("ensure.route_register", routeStartedAt, `bot=${botId}`);
+  } catch (e) {
+    bots.delete(botId);
+    shard.botIds.delete(botId);
+    try {
+      await context.close();
+    } catch {}
+    throw internal(
+      `could not register SSRF route gatekeeper: ${String(e).slice(0, 300)}`
+    );
+  }
+  // The SSRF guard installs per page (a CDP Fetch session — see
+  // installSsrfGuard). Register for every page this context ever
+  // creates, popups included; ensureBotPage additionally AWAITS the
+  // install for the tracked page before any navigation is issued
+  // on it, and the route gatekeeper awaits it before continuing a
+  // popup's first navigation. A page whose guard cannot be
+  // installed is closed rather than used unguarded (fail closed).
+  context.on("page", (newPage) => {
+    void (async () => {
+      try {
+        await installSsrfGuard(entry, newPage);
+      } catch (e) {
+        console.error(
+          `browser: could not install SSRF navigation guard on a page of bot "${botId}": ${String(e).slice(0, 200)}; closing it`
+        );
+        try {
+          void newPage.close();
+        } catch {}
+        return;
+      }
+      wirePage(botId, entry, newPage);
+      await maybeAdoptPopup(botId, entry, newPage);
+    })();
+  });
+  // Profile seeding, once the entry is fully wired (the migration's
+  // seed navigations ride the guard layers registered above):
+  //   * a bot upgrading from the storage-state era (snapshot exists,
+  //     profile dir did NOT before this launch) is migrated from
+  //     the snapshot and stamped, so it never re-seeds;
+  //   * every other launch re-adds the snapshot's SESSION cookies,
+  //     which Chromium dropped when the previous process closed.
+  const seedStartedAt = TIMING ? performance.now() : 0;
+  if (!profileExisted && fs.existsSync(stateFile(botId))) {
+    await migrateLegacyState(botId, entry);
+    if (TIMING) tlog("ensure.seed_migrate", seedStartedAt, `bot=${botId}`);
+    try {
+      writeProfileJson(botId, { bot_id: botId, persistent_migrated_ms: Date.now() });
+    } catch {}
+    // Land a fresh derived snapshot of the migrated state right
+    // away, so the on-disk snapshot matches the profile even if the
+    // sidecar dies before the first debounced save.
+    await saveBotState(botId);
+  } else {
+    await restoreSessionCookies(botId, entry);
+    if (TIMING) tlog("ensure.seed_restore_cookies", seedStartedAt, `bot=${botId}`);
+  }
+  return entry;
+}
+
+// Per-page wiring (W3): dialog interception + close bookkeeping,
+// attached exactly once per page (tracked pages and popups alike).
+// Downloads stay wired where they were (ensureBotPage for the
+// tracked page, maybeAdoptPopup for adopted popups) because the
+// download handler predates this wiring and its call sites differ.
+function wirePage(botId, b, page) {
+  if (wiredPages.has(page)) return;
+  wiredPages.add(page);
+  page.on("dialog", (dialog) => {
+    // HOLD the dialog: do not accept or dismiss here. The action
+    // that triggered it returns a dialog stub (see
+    // awaitActionOrDialog / the takeSnapshot guard) and the model
+    // resolves it explicitly via the `dialog` RPC.
+    pendingDialogs.set(botId, {
+      dialog,
+      info: {
+        type: dialog.type(),
+        message: dialog.message(),
+        default_value: dialog.defaultValue(),
+      },
+      page,
+    });
+  });
+  page.on("close", () => {
+    const pend = pendingDialogs.get(botId);
+    if (pend && pend.page === page) pendingDialogs.delete(botId);
+    // The bot's working page closed (site closed its own popup, or
+    // the user closed the tab in the live view): fall back to the
+    // page it was adopted from, if any.
+    if (b.page === page) {
+      const stack = pageStack.get(botId) || [];
+      if (stack.length) {
+        b.page = stack.pop();
+        bumpPerceptionGen(botId);
+      }
+    }
+  });
+}
+
+// Popup adoption (W3): a page the site opened FROM the bot's
+// working page (target=_blank, window.open) becomes the working
+// page — before this, such pages were explicitly ignored and any
+// flow continuing in the new tab was stranded. The previous page
+// goes on pageStack; `tab_close` (or the popup closing itself)
+// returns to it. Adoption is surfaced on the next snapshot
+// (`new_tab`) — never silent.
+async function maybeAdoptPopup(botId, b, newPage) {
+  if (!b.page || b.page === newPage || newPage.isClosed()) return;
+  let opener = null;
+  try {
+    opener = await newPage.opener();
+  } catch {
+    return;
+  }
+  if (opener !== b.page) return;
+  const stack = pageStack.get(botId) || [];
+  stack.push(b.page);
+  pageStack.set(botId, stack);
+  b.page = newPage;
+  const adoptedBotId = botId;
+  newPage.on("download", (dl) => {
+    void handleDownload(adoptedBotId, dl);
+  });
+  pendingTabNotes.set(botId, { url: safeUrl(newPage) || "" });
+  bumpPerceptionGen(botId);
+}
+
+// Dispatch a click with one bounded self-healing retry (W4). If
+// the target node dies BEFORE any click is dispatched — Playwright
+// raises "Element is not attached to the DOM" from its
+// actionability/scroll stage, having sent nothing — re-ground the
+// ref against the live DOM and dispatch once more. Any other
+// failure (or a second failure) propagates: a click that may have
+// been dispatched is NEVER retried (double-submit risk).
+async function dispatchClick(botId, page, ref, firstEl) {
+  let el = firstEl;
+  let retried = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await el.scrollIntoViewIfNeeded({ timeout: 5000 });
+      await el.click({ timeout: 10_000 });
+      return { retried };
+    } catch (e) {
+      const detached = /not attached to the DOM/i.test(String(e));
+      if (!detached || attempt === 1) throw e;
+      const again = await resolveRef(botId, page, ref);
+      el = again.el;
+      retried = true;
+    }
+  }
+  return { retried };
+}
+
+// Run a page action that may open a JS dialog. The action's own
+// promise cannot settle while a dialog it triggered is unhandled
+// (the page's JS is suspended), so poll for the pending-dialog
+// state alongside it: dialog -> the caller returns the dialog
+// stub and the action promise is left to complete quietly once
+// the model resolves the dialog; settled -> propagate the outcome
+// (but a dialog that arrived just as the action finished still
+// wins — the page is blocked either way).
+async function awaitActionOrDialog(botId, actionPromise) {
+  actionPromise.catch(() => {});
+  let settled = null;
+  const tracked = actionPromise.then(
+    () => {
+      settled = "done";
+    },
+    (e) => {
+      settled = { error: e };
+    }
+  );
+  while (!settled) {
+    const pend = pendingDialogs.get(botId);
+    if (pend) return { dialog: pend.info };
+    await Promise.race([tracked, sleepMs(200)]);
+  }
+  if (settled !== "done") throw settled.error;
+  const pend = pendingDialogs.get(botId);
+  if (pend) return { dialog: pend.info };
+  return { done: true };
+}
+
+function assertNoPendingDialog(botId) {
+  const pend = pendingDialogs.get(botId);
+  if (pend) {
+    throw new RpcError(
+      -32014,
+      "DIALOG_PENDING",
+      `DIALOG_PENDING: a ${pend.info.type} dialog is waiting on this page (${JSON.stringify(pend.info.message.slice(0, 120))}) — the page cannot do anything until it is answered; resolve it with browser_dialog (accept or dismiss)`
+    );
+  }
+}
+
+// After a click, give a popup the click may have opened a brief
+// window to surface + be adopted, so the returned snapshot is of
+// the NEW page rather than the opener the model just left. Exits
+// early (~200ms) when no new page appears.
+async function waitForPopupAdoption(botId, context, pagesBefore) {
+  const started = Date.now();
+  while (Date.now() - started < 600) {
+    if (pendingTabNotes.has(botId)) return;
+    if (context.pages().length <= pagesBefore && Date.now() - started >= 200) return;
+    await sleepMs(50);
+  }
+}
+
+async function ensureBotPage(botId) {
+  const b = await ensureBot(botId);
+  if (pageOpen(b)) {
+    b.usedAt = Date.now();
+    return b;
+  }
+  // Opening a page makes this bot hot: enforce the hot cap first by
+  // cooling the LRU other hot bots to warm.
+  while (countWhere((x) => pageOpen(x)) >= CAPS.hot) {
+    const victim = lruVictim(botId, { hotOnly: true });
+    if (!victim) break;
+    await coolToWarm(victim);
+  }
+  // A persistent context is born with one page already open; on the
+  // FIRST page request after a launch, adopt that initial page
+  // instead of opening a second one. Later page requests create a
+  // fresh page (any other live page in the context is a popup the
+  // site opened, not the bot's tracked page).
+  if (b.freshLaunch) {
+    b.freshLaunch = false;
+    b.page = b.context.pages().find((p) => !p.isClosed()) || null;
+  }
+  if (!b.page) {
+    b.page = await b.context.newPage();
+  }
+  // Downloads belong to the page: intercept every one for this bot
+  // (policy check + save + record). The handler is fire-and-forget —
+  // a download problem must never break the pool or the request that
+  // happened to trigger it.
+  const pageBotId = botId;
+  b.page.on("download", (dl) => {
+    void handleDownload(pageBotId, dl);
+  });
+  wirePage(botId, b, b.page);
+  // The SSRF navigation guard must be live on this page before any
+  // navigation is issued on it (the context "page" listener in
+  // ensureBot started the same install for popup coverage; this
+  // await is what orders it ahead of the first goto). Fail closed:
+  // a page the guard cannot be installed on is dropped, not used.
+  const ssrfStartedAt = TIMING ? performance.now() : 0;
+  try {
+    await installSsrfGuard(b, b.page);
+    if (TIMING) tlog("page.ssrf_guard_install", ssrfStartedAt, `bot=${botId}`);
+  } catch (e) {
+    const dead = b.page;
+    b.page = null;
+    try {
+      await dead.close();
+    } catch {}
+    throw internal(
+      `could not install SSRF navigation guard: ${String(e).slice(0, 300)}`
+    );
+  }
+  b.cdp = null;
+  b.cdpPage = null;
+  b.viewing = false;
+  b.usedAt = Date.now();
+  return b;
+}
+
+function botHasHistory(botId) {
+  return (
+    bots.has(botId) ||
+    lastUrls.has(botId) ||
+    fs.existsSync(stateFile(botId)) ||
+    // A persistent profile with no derived snapshot yet (the
+    // sidecar was hard-killed before the first save landed) is
+    // still this bot's history — its logins live in the profile.
+    fs.existsSync(persistentProfileDir(botId)) ||
+    persistedLastUrl(botId) !== null
+  );
+}
+
+// The page for snapshot/click/type. A bot with history but no live
+// page is rehydrated: context restored from its saved state, page
+// reopened at its last URL. A bot that never opened anything is an
+// honest NO_PAGE (the wave-4 semantics).
+async function botPageForRead(botId) {
+  const live = liveBot(botId);
+  if (live && pageOpen(live)) return live;
+  if (!botHasHistory(botId)) {
+    throw new RpcError(
+      -32004,
+      "NO_PAGE",
+      `bot "${botId}" has no page open — call browser_open first`
+    );
+  }
+  const b = await ensureBotPage(botId);
+  const url = lastUrls.get(botId);
+  if (url) {
+    try {
+      // Through the SSRF-guarded goto like `open` (the rehydration
+      // URL gets the same one-shot entry exemption); a block raised
+      // here lands in the same catch-all as any other rehydration
+      // failure and is swallowed by design — the snapshot will
+      // honestly show wherever the fresh page actually is.
+      await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+    } catch (e) {
+      // The last page may be gone; the snapshot will honestly show
+      // wherever the fresh page actually is. A failed seed/restore
+      // navigation is logged and swallowed — never fatal to the
+      // read that triggered the rehydration.
+      console.error(
+        `browser: restore navigation for bot "${botId}" to ${url} failed (${String(e).slice(0, 200)}); continuing with the fresh page`
+      );
+    }
+    await settle(botId, b.page);
+  }
+  b.usedAt = Date.now();
+  return b;
+}
+
+function coldBotIds() {
+  return scanColdBots().map((c) => c.bot_id);
+}
+
+// One disk scan of the cold (on-disk profile, not live) bots,
+// shared by coldBotIds() and the status payload's cold_details.
+// Each entry carries the bot's profile dir so detail readers do
+// not re-derive the (possibly sanitized) path.
+function scanColdBots() {
+  const out = [];
+  const seen = new Set();
+  const checkDir = (baseDir, d) => {
+    const dir = path.join(baseDir, d, "browser");
+    // A bot is cold-with-a-profile when either artifact exists: the
+    // persistent profile dir (the real state) or the derived
+    // snapshot (covers pre-migration profiles not yet relaunched).
+    if (
+      !fs.existsSync(path.join(dir, "storage-state.json")) &&
+      !fs.existsSync(path.join(dir, "profile"))
+    ) {
+      return;
+    }
+    let id = d;
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(dir, "profile.json"), "utf8"));
+      if (meta && typeof meta.bot_id === "string") id = meta.bot_id;
+    } catch {}
+    if (!bots.has(id) && !seen.has(id)) {
+      // Dedupe by real bot id: a pre-namespace-migration orphan dir
+      // and its .sanitized successor describe the same bot.
+      seen.add(id);
+      out.push({ bot_id: id, dir });
+    }
+  };
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(path.join(boomHome(), "bots"));
+  } catch {
+    return out;
+  }
+  for (const d of dirs) {
+    if (d === ".sanitized") continue;
+    checkDir(path.join(boomHome(), "bots"), d);
+  }
+  // Sanitised ids live under bots/.sanitized/ (see botDir).
+  try {
+    const sub = fs.readdirSync(path.join(boomHome(), "bots", ".sanitized"));
+    for (const d of sub) checkDir(path.join(boomHome(), "bots", ".sanitized"), d);
+  } catch {}
+  return out;
+}
+
+// Per-cold-bot detail for status: the persisted last URL (from
+// profile.json, same record persistedLastUrl reads — http(s) only)
+// and when the saved session was last written (storage-state.json
+// mtime, falling back to the persistent profile dir's mtime when no
+// snapshot exists yet; null when neither can be stat'ed). Pure disk
+// reads; a bot whose profile.json is missing/malformed simply has
+// no last_url.
+function coldBotDetails() {
+  return scanColdBots().map(({ bot_id, dir }) => {
+    let last_url = null;
+    try {
+      const meta = JSON.parse(
+        fs.readFileSync(path.join(dir, "profile.json"), "utf8")
+      );
+      if (
+        meta &&
+        typeof meta.last_url === "string" &&
+        /^https?:\/\//i.test(meta.last_url)
+      ) {
+        last_url = meta.last_url;
+      }
+    } catch {}
+    let last_active_ms = null;
+    try {
+      last_active_ms = fs.statSync(path.join(dir, "storage-state.json")).mtimeMs;
+    } catch {
+      try {
+        last_active_ms = fs.statSync(path.join(dir, "profile")).mtimeMs;
+      } catch {}
+    }
+    return { bot_id, last_url, last_active_ms };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Shard recycling (the watchdog's hands). A shard is PROTECTED while
+// any of its bots is being driven by a human (control held) or
+// watched (active view): recycling would yank the browser out from
+// under them, so such shards are skipped entirely.
+// ---------------------------------------------------------------------------
+function shardProtection(shard) {
+  for (const botId of shard.botIds) {
+    if (controlHeld.get(botId)) return "control";
+    const b = bots.get(botId);
+    if (b && b.viewing) return "view";
+  }
+  return null;
+}
+
+async function recycleShard(shard, reason) {
+  // Every bot on the shard is cooled to disk first (same state save
+  // as cooling), so each reopens lazily on its next use with profile
+  // + last URL intact: a recycle is invisible except a page reload.
+  // (A shard now serves exactly one bot, but the loop keeps the
+  // historical shape.)
+  for (const botId of [...shard.botIds]) {
+    const b = bots.get(botId);
+    if (!b) {
+      shard.botIds.delete(botId);
+      continue;
+    }
+    try {
+      await stopViewQuiet(b);
+      if (pageOpen(b)) {
+        const url = safeUrl(b.page);
+        if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
+      }
+      await saveBotState(botId);
+    } catch {}
+    const timer = saveTimers.get(botId);
+    if (timer) {
+      clearTimeout(timer);
+      saveTimers.delete(botId);
+    }
+    bots.delete(botId);
+    shard.botIds.delete(botId);
+  }
+  await destroyShard(shard);
+  recycleStats.total += 1;
+  recycleStats.last_at_ms = Date.now();
+  recycleStats.last_reason = reason;
+  console.error(
+    `browser: recycled shard (pid ${shard.pid}) — ${reason}; pool recycles=${recycleStats.total}`
+  );
+}
+
+// One watchdog pass: measure every shard's tree RSS from ONE
+// process-table read, then recycle at most one shard per the pure
+// planRecycle decision. No table (unsupported platform / read
+// failure) -> inert, and status keeps reporting rss_mb: null.
+async function runWatchdog() {
+  if (!shards.length) return;
+  const table = await readProcessTable();
+  if (!table) return;
+  const now = Date.now();
+  let poolRss = 0;
+  let measured = false;
+  const infos = shards.map((s) => {
+    if (!s.pid) {
+      // The post-launch discovery may have missed (slow process
+      // table under load); retry here so measurement can begin.
+      const pid = findProfileRootPid(table, s.userDataDir);
+      if (pid) {
+        s.pid = pid;
+        liveBrowserPids.add(pid);
+      }
+    }
+    s.rssMb = s.pid ? subtreeRssMb(table, s.pid) : null;
+    if (s.rssMb != null) {
+      poolRss += s.rssMb;
+      measured = true;
+    }
+    let hotCount = 0;
+    for (const botId of s.botIds) {
+      const b = bots.get(botId);
+      if (b && pageOpen(b)) hotCount += 1;
+    }
+    return {
+      shard: s,
+      rssMb: s.rssMb,
+      ageMs: now - s.startedAt,
+      hotCount,
+      botCount: s.botIds.size,
+      protected: Boolean(shardProtection(s)),
+    };
+  });
+  lastPoolRssMb = measured ? Math.round(poolRss * 10) / 10 : null;
+  const plan = planRecycle(infos, {
+    shardCapMb: SHARD_RSS_CAP_MB,
+    poolBudgetMb: POOL_RSS_BUDGET_MB,
+    maxAgeMs: SHARD_MAX_AGE_MS,
+  });
+  if (plan) await recycleShard(plan.info.shard, plan.reason);
+}
+
+async function teardownWedgedBot(botId) {
+  const b = bots.get(botId);
+  if (!b) return;
+  const shard = b.shard;
+  const timer = saveTimers.get(botId);
+  if (timer) {
+    clearTimeout(timer);
+    saveTimers.delete(botId);
+  }
+  // Save BEFORE teardown, through the same saveBotState path as a
+  // normal close: a wedged call must not cost the bot its latest
+  // login state. Bounded by the same 3s deadline as the context
+  // close below, and best-effort — a failed or timed-out save never
+  // blocks the teardown.
+  try {
+    await withDeadline(saveBotState(botId), 3_000, "wedged saveBotState()", "OP_TIMEOUT");
+  } catch {}
+  // Synchronously (before any await) detach the bot from live state.
+  bots.delete(botId);
+  if (shard) shard.botIds.delete(botId);
+  // The abandoned handler may still settle later; its result is
+  // dropped by the answered flag in handleLine. Once this teardown
+  // has closed the context, the handler's page handles are dead. An
+  // operation that outlives even these deadlines can still land —
+  // that residual is inherent to uncancellable promises and is
+  // bounded by Playwright's own per-action timeouts.
+  try {
+    try {
+      await withDeadline(b.context.close(), 3_000, "wedged context.close()", "OP_TIMEOUT");
+    } catch {
+      try {
+        await withDeadline(destroyShard(shard), 3_000, "destroyShard()", "OP_TIMEOUT");
+      } catch {}
+      if (shard && shard.pid && processAlive(shard.pid)) {
+        await killProcessTree(shard.pid);
+      }
+      return;
+    }
+    try {
+      await maybeCloseShard(shard);
+    } catch {}
+  } catch {}
+}
+
+async function closeAll() {
+  for (const botId of [...bots.keys()]) {
+    try {
+      await coolToCold(botId);
+    } catch {}
+  }
+  for (const s of [...shards]) {
+    try {
+      await destroyShard(s);
+    } catch {}
+  }
+  shards.length = 0;
+  if (sharedRelay) {
+    try {
+      sharedRelay.close();
+    } catch {}
+    sharedRelay = null;
+  }
+}
+
+// Periodic sweep: idle bots step down a tier. Both thresholds are
+// measured from last use, so a long-idle hot bot can go straight to
+// cold in one pass.
+async function runSweep() {
+  const now = Date.now();
+  for (const [botId, b] of [...bots]) {
+    // A bot being watched is in use, however old its last bot-side
+    // action is: never cool it out from under a viewer. (This also
+    // keeps the view fast lane safe during a sweep — see
+    // FAST_LANE_SAFE_LABELS.)
+    if (b.viewing) continue;
+    const idle = now - b.usedAt;
+    if (idle >= WARM_IDLE_MS) {
+      await coolToCold(botId);
+    } else if (idle >= HOT_IDLE_MS && pageOpen(b)) {
+      await coolToWarm(botId);
+    }
+  }
+  // Measurement + recycling run after tier transitions, so the
+  // watchdog sees (and its totals reflect) the post-cooling pool.
+  await runWatchdog();
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot: collect visible interactive elements with stable refs and
+// stash the live handles page-side on window.__boomRefs.
+// Runs inside the page (serialized by Playwright, which passes ONE
+// argument — hence the single options object).
+// ---------------------------------------------------------------------------
+// In-page snapshot collector — runs inside ONE frame's window via
+// frame.evaluate (self-contained: no closure over sidecar state).
+// Walks the frame's document AND every open shadow root recursively
+// (web-component UIs were invisible before: querySelectorAll does
+// not pierce shadow trees; CLOSED shadow roots stay unreachable —
+// el.shadowRoot is null for them — and are honestly skipped).
+// Returns public element descriptors plus the internal fields
+// takeSnapshot needs (name for the ref fingerprint, in_shadow);
+// refs are assigned from refOffset so the merged cross-frame
+// numbering stays sequential, and the frame's own nodes are stored
+// in that frame's window.__boomRefs under their global ref.
+function collectInPage({ maxText, maxElements, maxOptions, refOffset, wantText }) {
+  const result = {
+    title: "",
+    url: location.href,
+    text: "",
+    elements: [],
+    hit_cap: false,
+  };
+  if (wantText) result.title = document.title || "";
+  const selector =
+    'a, button, input, textarea, select, [role="button"], ' +
+    '[contenteditable="true"], [contenteditable=""]';
+  const refs = {};
+  let n = 0;
+  function* walk(root, inShadow) {
+    const all = root.querySelectorAll("*");
+    for (const el of all) {
+      if (el.matches(selector)) yield { el, inShadow };
+      if (el.shadowRoot) yield* walk(el.shadowRoot, true);
+    }
+  }
+  for (const { el, inShadow } of walk(document, false)) {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      cs.visibility === "hidden" ||
+      cs.display === "none"
+    ) {
+      continue;
+    }
+    n += 1;
+    if (n > maxElements) {
+      result.hit_cap = true;
+      break;
+    }
+    const ref = "e" + (refOffset + n);
+    refs[ref] = el;
+    const tag = el.tagName.toLowerCase();
+    const item = { ref, tag };
+    const type = el.getAttribute("type");
+    if (type) item.type = type;
+    const role = el.getAttribute("role");
+    if (role) item.role = role;
+    const name = el.getAttribute("name");
+    if (name) item.name = name;
+    let label = "";
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      label =
+        el.getAttribute("aria-label") ||
+        el.getAttribute("placeholder") ||
+        el.getAttribute("name") ||
+        "";
+      const v = el.value;
+      // A password field's value is a credential (it may have been
+      // filled from the vault by fill_login): it is NEVER surfaced in
+      // a snapshot. Other fields keep their value — forms need it.
+      // The password test is the canonical one — the same rule
+      // fieldClassInPage applies: the node's LIVE `type` property,
+      // lowercased. The attribute read above (`type`) is NOT a safe
+      // test: it preserves the author's casing, so a field authored
+      // type="PASSWORD" would compare !== "password" and leak its
+      // filled value here in cleartext (Phase-5 review N1).
+      const isPassword =
+        tag === "input" && String(el.type || "").toLowerCase() === "password";
+      if (typeof v === "string" && v && !isPassword) {
+        item.value = v.slice(0, 200);
+      }
+      if (tag === "select") {
+        // A select is useless to the caller without its options:
+        // surface the labels (capped) and which one is selected, so
+        // a `type` call can name the option it wants first try.
+        const opts = Array.from(el.options || []);
+        item.options = opts
+          .slice(0, maxOptions)
+          .map((o) => (o.textContent || "").trim());
+        if (opts.length > maxOptions) item.options_truncated = true;
+        const sel = el.selectedOptions && el.selectedOptions[0];
+        if (sel) item.selected_label = (sel.textContent || "").trim();
+      }
+    } else {
+      label = (el.innerText || el.textContent || "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, 120);
+      if (!label) label = el.getAttribute("aria-label") || "";
+    }
+    if (label) item.label = label;
+    const href = el.getAttribute && el.getAttribute("href");
+    if (href) item.href = href.slice(0, 300);
+    if (el.disabled) item.disabled = true;
+    // Checkbox/radio state is part of the page's visible state (a
+    // toggle changes no label or text) — the model needs it, and
+    // the change diff's strict key uses it.
+    if (tag === "input" && (type === "checkbox" || type === "radio")) {
+      item.checked = Boolean(el.checked);
+    }
+    if (inShadow) item.in_shadow = true;
+    result.elements.push(item);
+  }
+  // Snapshot economy (W2): innerText repeats every interactive
+  // element's label (nav lists are the extreme case — on a
+  // link-heavy page they consumed most of the text cap and
+  // truncated the actual prose behind them). The labels already
+  // reach the model in `elements`, so drop text LINES that are
+  // verbatim one collected label; prose lines (which never equal
+  // a label exactly) are untouched.
+  const labelSet = new Set();
+  for (const item of result.elements) {
+    if (item.label && item.label.length >= 3) labelSet.add(item.label);
+  }
+  const bodyText = (document.body && document.body.innerText) || "";
+  result.text =
+    labelSet.size === 0
+      ? bodyText.slice(0, maxText)
+      : bodyText
+          .split("\n")
+          .filter((line) => !labelSet.has(line.trim()))
+          .join("\n")
+          .slice(0, maxText);
+  window.__boomRefs = refs;
+  return result;
+}
+
+// In-page fingerprint search — the re-grounding half of W1. Runs in
+// one frame's window; re-derives the SAME identity fields the
+// collector captured (keep the two derivations in step — this is
+// the fieldClassInPage/collectInPage label rule, applied to a
+// candidate node) and returns how many live elements match the
+// fingerprint EXACTLY. The caller fetches the node itself with a
+// second evaluateHandle pass when the count is exactly one.
+function countFingerprintMatchesInPage(fp) {
+  const selector =
+    'a, button, input, textarea, select, [role="button"], ' +
+    '[contenteditable="true"], [contenteditable=""]';
+  function fingerprintOf(el) {
+    const tag = el.tagName.toLowerCase();
+    const out = { tag };
+    const type = el.getAttribute("type");
+    if (type) out.type = type;
+    const role = el.getAttribute("role");
+    if (role) out.role = role;
+    const name = el.getAttribute("name");
+    if (name) out.name = name;
+    let label = "";
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      label =
+        el.getAttribute("aria-label") ||
+        el.getAttribute("placeholder") ||
+        el.getAttribute("name") ||
+        "";
+    } else {
+      label = (el.innerText || el.textContent || "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, 120);
+      if (!label) label = el.getAttribute("aria-label") || "";
+    }
+    if (label) out.label = label;
+    const href = el.getAttribute && el.getAttribute("href");
+    if (href) out.href = href.slice(0, 300);
+    return out;
+  }
+  function same(a, b) {
+    const keys = ["tag", "type", "role", "name", "label", "href"];
+    return keys.every((k) => (a[k] || null) === (b[k] || null));
+  }
+  function* walk(root) {
+    const all = root.querySelectorAll("*");
+    for (const el of all) {
+      if (el.matches(selector)) yield el;
+      if (el.shadowRoot) yield* walk(el.shadowRoot);
+    }
+  }
+  let count = 0;
+  for (const el of walk(document)) {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      cs.visibility === "hidden" ||
+      cs.display === "none"
+    ) {
+      continue;
+    }
+    if (same(fingerprintOf(el), fp)) count += 1;
+  }
+  return count;
+}
+
+// Companion to countFingerprintMatchesInPage: returns THE matching
+// node (the caller guarantees the count was exactly one) and stores
+// it page-side under the ref it is being re-grounded for.
+function fetchFingerprintMatchInPage({ fp, ref }) {
+  const selector =
+    'a, button, input, textarea, select, [role="button"], ' +
+    '[contenteditable="true"], [contenteditable=""]';
+  function fingerprintOf(el) {
+    const tag = el.tagName.toLowerCase();
+    const out = { tag };
+    const type = el.getAttribute("type");
+    if (type) out.type = type;
+    const role = el.getAttribute("role");
+    if (role) out.role = role;
+    const name = el.getAttribute("name");
+    if (name) out.name = name;
+    let label = "";
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      label =
+        el.getAttribute("aria-label") ||
+        el.getAttribute("placeholder") ||
+        el.getAttribute("name") ||
+        "";
+    } else {
+      label = (el.innerText || el.textContent || "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, 120);
+      if (!label) label = el.getAttribute("aria-label") || "";
+    }
+    if (label) out.label = label;
+    const href = el.getAttribute && el.getAttribute("href");
+    if (href) out.href = href.slice(0, 300);
+    return out;
+  }
+  function same(a, b) {
+    const keys = ["tag", "type", "role", "name", "label", "href"];
+    return keys.every((k) => (a[k] || null) === (b[k] || null));
+  }
+  function* walk(root) {
+    const all = root.querySelectorAll("*");
+    for (const el of all) {
+      if (el.matches(selector)) yield el;
+      if (el.shadowRoot) yield* walk(el.shadowRoot);
+    }
+  }
+  for (const el of walk(document)) {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      cs.visibility === "hidden" ||
+      cs.display === "none"
+    ) {
+      continue;
+    }
+    if (same(fingerprintOf(el), fp)) {
+      if (!window.__boomRefs) window.__boomRefs = {};
+      window.__boomRefs[ref] = el;
+      return el;
+    }
+  }
+  return null;
+}
+
+const MAX_SNAPSHOT_FRAMES = 20;
+
+async function takeSnapshot(botId, page) {
+  const snapStartedAt = TIMING ? performance.now() : 0;
+  // A page blocked by a JS dialog cannot be evaluated — the honest
+  // snapshot of it IS the dialog.
+  if (pendingDialogs.has(botId)) return dialogStubSnapshot(botId, page);
+  const frames = page.frames().slice(0, MAX_SNAPSHOT_FRAMES);
+  const registry = new Map();
+  const elements = [];
+  let title = "";
+  let url = page.url();
+  let text = "";
+  let offset = 0;
+  let truncated = page.frames().length > frames.length;
+  for (const frame of frames) {
+    const isMain = frame === page.mainFrame();
+    if (offset >= MAX_ELEMENTS) {
+      truncated = true;
+      break;
+    }
+    let part;
+    try {
+      part = await withDeadline(
+        frame.evaluate(collectInPage, {
+          maxText: MAX_TEXT_CHARS,
+          maxElements: MAX_ELEMENTS - offset,
+          maxOptions: MAX_SNAPSHOT_OPTIONS,
+          refOffset: offset,
+          wantText: isMain,
+        }),
+        OP_TIMEOUT_MS,
+        "snapshot evaluate()",
+        "OP_TIMEOUT"
+      );
+    } catch (e) {
+      // The main frame failing is a real snapshot failure; a child
+      // frame that detached (or refuses evaluation) mid-walk simply
+      // contributes nothing this time.
+      if (isMain) throw e;
+      continue;
+    }
+    const frameLabel = isMain ? null : frame.name() || frame.url() || "frame";
+    if (isMain) {
+      title = part.title;
+      text = part.text;
+      if (part.url) url = part.url;
+    } else if (part.text && part.text.trim()) {
+      // A child frame's text is the only way the model can verify
+      // outcomes inside the frame (its status lines never reach the
+      // main document's innerText). Appended, labeled, tightly
+      // capped; frames with no text add nothing.
+      text += `\n[frame: ${String(frameLabel).slice(0, 120)}]\n${part.text.slice(0, 2000)}`;
+    }
+    for (const raw of part.elements) {
+      const fingerprint = { tag: raw.tag };
+      if (raw.type) fingerprint.type = raw.type;
+      if (raw.role) fingerprint.role = raw.role;
+      if (raw.name) fingerprint.name = raw.name;
+      if (raw.label) fingerprint.label = raw.label;
+      if (raw.href) fingerprint.href = raw.href;
+      registry.set(raw.ref, { frame, fingerprint });
+      const item = { ...raw };
+      delete item.name;
+      if (raw.in_shadow) {
+        item.shadow = true;
+        delete item.in_shadow;
+      }
+      if (frameLabel) item.frame = String(frameLabel).slice(0, 120);
+      elements.push(item);
+    }
+    offset += part.elements.length;
+    if (part.hit_cap) truncated = true;
+  }
+  const snap = { title, url, text, elements };
+  const tabNote = pendingTabNotes.get(botId);
+  if (tabNote) {
+    pendingTabNotes.delete(botId);
+    snap.new_tab = {
+      url: tabNote.url || url,
+      note: "the last action opened a new tab; it is now the working page and this snapshot is of it — browser_close_tab returns to the previous page",
+    };
+  }
+  const stack = pageStack.get(botId);
+  if (stack && stack.length) snap.tabs_open = stack.length + 1;
+  if (TIMING) tlog("nav.snapshot", snapStartedAt, `bot=${botId}`);
+  // D3: this snapshot's refs are issued at the bot's current
+  // perception epoch (see perceptionGen above).
+  perceptionIssuedGen.set(botId, currentPerceptionGen(botId));
+  refRegistry.set(botId, registry);
+  snap.element_count = elements.length;
+  if (truncated) snap.elements_truncated = true;
+  snap.bot_id = botId;
+  // Baseline for the next action's `change` summary (see W1 notes
+  // at refRegistry): url/title/text + loose and strict element-key
+  // multisets.
+  snapBaseline.set(botId, {
+    url,
+    title,
+    text,
+    keys: keyMultiset(elements, elementKeyOf),
+    strictKeys: keyMultiset(elements, elementStrictKeyOf),
+  });
+  if (url && /^https?:\/\//i.test(url)) noteLastUrl(botId, url);
+  return snap;
+}
+
+// Structural page signature for the DOM-quiet settle: a cheap
+// in-page read of what would change a snapshot's element list —
+// URL, readyState, total element count, body child count. Text-only
+// churn ( ticking clocks, counters) does not move it, so live pages
+// are not waited on forever.
+function structureSignatureInPage() {
+  return [
+    location.href,
+    document.readyState,
+    document.querySelectorAll("*").length,
+    document.body ? document.body.childElementCount : 0,
+  ].join("|");
+}
+
+const SETTLE_QUIET_MS = 500;
+const SETTLE_CAP_MS = 4_000;
+const SETTLE_POLL_MS = 150;
+
+// Wait until the page's STRUCTURE is quiet (no element-count /
+// navigation change for SETTLE_QUIET_MS), capped at SETTLE_CAP_MS.
+// Replaces the old fixed 250ms pause: content that renders after
+// load (SPA fetches, async results) is now IN the snapshot the
+// action returns, instead of costing the model extra poll
+// snapshots. Deliberately NOT networkidle: long-poll/analytics
+// pages never go network-quiet (Stagehand's documented caution),
+// while structural quiet is achievable by every page that has
+// actually finished rendering.
+async function waitForDomQuiet(page) {
+  const deadline = Date.now() + SETTLE_CAP_MS;
+  let last = null;
+  try {
+    last = await page.evaluate(structureSignatureInPage);
+  } catch {
+    return; // mid-navigation or closed: nothing meaningful to await
+  }
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await sleepMs(SETTLE_POLL_MS);
+    let sig = null;
+    try {
+      sig = await page.evaluate(structureSignatureInPage);
+    } catch {
+      return;
+    }
+    if (sig !== last) {
+      last = sig;
+      stableSince = Date.now();
+    } else if (Date.now() - stableSince >= SETTLE_QUIET_MS) {
+      return;
+    }
+  }
+}
+
+async function settle(botId, p) {
+  // Give navigations / client-side renders a moment to land after
+  // an action before the snapshot is taken.
+  const settleStartedAt = TIMING ? performance.now() : 0;
+  try {
+    await p.waitForLoadState("domcontentloaded", { timeout: 3000 });
+  } catch {}
+  // While a JS dialog is open the page's JS is suspended and
+  // evaluate() would hang — the dialog flow owns the page until
+  // the model resolves it.
+  if (!pendingDialogs.has(botId)) {
+    await waitForDomQuiet(p);
+  }
+  if (TIMING) tlog("nav.settle", settleStartedAt, "");
+}
+
+// Phase 5 — the field-class rules (DESIGN-SIGNAL §3), single source
+// of truth. Runs INSIDE the page against the LIVE node a ref resolved
+// to (passed by ElementHandle.evaluate, so it must stay
+// self-contained — no closure over sidecar state):
+//   class "password" <=> the node is an <input> whose LIVE `type`
+//     property, lowercased, is "password" (this covers
+//     autocomplete=current-password / new-password — both are
+//     type=password in the DOM). Everything else — text/tel/number
+//     (including autocomplete=one-time-code OTP fields), <select>,
+//     <textarea>, contenteditable — is "other". A field toggled to
+//     type="text" by a show-password control is "other" at fill
+//     time: classification follows the live DOM type.
+//   form_has_password <=> the node's owning <form> contains any
+//     input whose live type is "password" (the unknown-case
+//     tiebreaker for core's gate).
+// Payments-only extension (2026-11-07): the same read also reports
+// the facts core's payment-submit classification needs —
+//   form_has_card_fields <=> the owning <form> contains a
+//     payment-card input (autocomplete cc-* or a card-ish name/id);
+//   label <=> the node's snapshot label (the same derivation
+//     collectInPage uses: innerText for elements, aria-label /
+//     placeholder / name / value for inputs);
+//   is_submit_control <=> a <button> with no type or type=submit,
+//     or an <input type=submit|image>.
+function fieldClassInPage(node) {
+  let formHasPassword = false;
+  let formHasCardFields = false;
+  try {
+    const form = node && node.form ? node.form : null;
+    if (form) {
+      const inputs = form.querySelectorAll("input");
+      for (const inp of inputs) {
+        if (String(inp.type || "").toLowerCase() === "password") {
+          formHasPassword = true;
+        }
+        const ac = String(inp.getAttribute("autocomplete") || "").toLowerCase();
+        if (ac.startsWith("cc-")) {
+          formHasCardFields = true;
+        } else {
+          const ident = `${inp.getAttribute("name") || ""} ${inp.getAttribute("id") || ""}`.toLowerCase();
+          if (/cardnumber|creditcard|(^|[-_\s])(cc|card|credit)([-_\s]|$)/.test(ident)) {
+            formHasCardFields = true;
+          }
+        }
+        if (formHasPassword && formHasCardFields) break;
+      }
+    }
+  } catch {}
+  let cls = "other";
+  try {
+    if (
+      node &&
+      node.tagName &&
+      node.tagName.toLowerCase() === "input" &&
+      String(node.type || "").toLowerCase() === "password"
+    ) {
+      cls = "password";
+    }
+  } catch {}
+  let label = null;
+  let isSubmit = false;
+  try {
+    if (node && node.tagName) {
+      const tag = node.tagName.toLowerCase();
+      const typeAttr = String(node.getAttribute("type") || "").toLowerCase();
+      if (tag === "button") {
+        isSubmit = typeAttr === "" || typeAttr === "submit";
+      } else if (tag === "input") {
+        isSubmit = typeAttr === "submit" || typeAttr === "image";
+      }
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        label =
+          node.getAttribute("aria-label") ||
+          node.getAttribute("placeholder") ||
+          node.getAttribute("name") ||
+          (isSubmit ? node.getAttribute("value") : null) ||
+          null;
+      } else {
+        label =
+          (node.innerText || node.textContent || "")
+            .trim()
+            .replace(/\s+/g, " ")
+            .slice(0, 120) ||
+          node.getAttribute("aria-label") ||
+          null;
+      }
+      if (label !== null && label !== undefined) {
+        label = String(label).slice(0, 200);
+        if (label === "") label = null;
+      }
+    }
+  } catch {}
+  return {
+    class: cls,
+    form_has_password: formHasPassword,
+    form_has_card_fields: formHasCardFields,
+    label,
+    is_submit_control: isSubmit,
+  };
+}
+
+// Phase 5 — the `type` handler's dispatch re-check (DESIGN-SIGNAL
+// §1b): re-read the target's LIVE class after resolveRef and refuse
+// a password field that carries no valid classify record, BEFORE
+// any input is dispatched to it. This closes the probe->fill race
+// (a page script or show-password toggle flipping a field's type
+// after core's probe classified it "other").
+async function assertTypeConsent(botId, el, ref, page) {
+  const info = await el.evaluate(fieldClassInPage);
+  if (
+    info &&
+    info.class === "password" &&
+    !hasValidPasswordRecord(botId, ref, safeUrl(page))
+  ) {
+    throw new RpcError(
+      -32008,
+      "PASSWORD_CONSENT_REQUIRED",
+      `PASSWORD_CONSENT_REQUIRED: ref "${ref}" is a password field, and no ` +
+        "consent probe has authorized typing into it — the fill was refused " +
+        "and no input was dispatched to the field"
+    );
+  }
+}
+
+// Derive a node's identity fingerprint in-page (the same fields
+// the collector captures — see countFingerprintMatchesInPage for
+// the full-page version of this derivation).
+function fingerprintOfNodeInPage(node) {
+  const tag = node.tagName.toLowerCase();
+  const out = { tag };
+  const type = node.getAttribute("type");
+  if (type) out.type = type;
+  const role = node.getAttribute("role");
+  if (role) out.role = role;
+  const name = node.getAttribute("name");
+  if (name) out.name = name;
+  let label = "";
+  if (tag === "input" || tag === "textarea" || tag === "select") {
+    label =
+      node.getAttribute("aria-label") ||
+      node.getAttribute("placeholder") ||
+      node.getAttribute("name") ||
+      "";
+  } else {
+    label = (node.innerText || node.textContent || "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 120);
+    if (!label) label = node.getAttribute("aria-label") || "";
+  }
+  if (label) out.label = label;
+  const href = node.getAttribute && node.getAttribute("href");
+  if (href) out.href = href.slice(0, 300);
+  return out;
+}
+
+function sameFingerprint(a, b) {
+  const keys = ["tag", "type", "role", "name", "label", "href"];
+  return keys.every((k) => (a[k] || null) === (b[k] || null));
+}
+
+// Resolve a snapshot ref to a live element. Fast path: the node
+// the snapshot stored page-side, verified live (connected + same
+// fingerprint — a node the page kept but repurposed is NOT the
+// element the model picked). Slow path: RE-GROUNDING — the stored
+// node is gone (the page re-rendered), so search the ref's own
+// frame for a live element with the exact snapshot fingerprint.
+// Unique match -> act on it, flagged. Zero -> ELEMENT_GONE,
+// several -> ELEMENT_AMBIGUOUS: never a guess.
+async function resolveRef(botId, page, ref) {
+  if (typeof ref !== "string" || !/^e\d+$/.test(ref)) {
+    throw invalidParams(`ref must be a snapshot ref like "e3", got ${JSON.stringify(ref)}`);
+  }
+  const entry = (refRegistry.get(botId) || new Map()).get(ref);
+  if (!entry) {
+    throw new RpcError(
+      -32002,
+      "BAD_REF",
+      `ref "${ref}" is not on the current page — take a fresh browser_snapshot first ` +
+        "(refs change on every snapshot and navigation)"
+    );
+  }
+  const { frame, fingerprint } = entry;
+  if (!page.frames().includes(frame)) {
+    throw new RpcError(
+      -32010,
+      "ELEMENT_GONE",
+      `ELEMENT_GONE: ref "${ref}" (${fingerprint.label || fingerprint.tag}) lived in a frame that has closed or navigated away — take a fresh browser_snapshot`
+    );
+  }
+  try {
+    const handle = await frame.evaluateHandle(
+      (r) => (window.__boomRefs && window.__boomRefs[r]) || null,
+      ref
+    );
+    const el = handle.asElement();
+    if (el) {
+      const live = await el.evaluate((node) => ({
+        connected: node.isConnected,
+        fp: fingerprintOfNodeInPage(node),
+      }));
+      if (live.connected && sameFingerprint(live.fp, fingerprint)) {
+        return { el, regrounded: false };
+      }
+    }
+  } catch {
+    // The stored node (or its frame context) is unusable — fall
+    // through to re-grounding.
+  }
+  let count = 0;
+  try {
+    count = await frame.evaluate(countFingerprintMatchesInPage, fingerprint);
+  } catch {
+    count = 0;
+  }
+  if (count === 0) {
+    throw new RpcError(
+      -32010,
+      "ELEMENT_GONE",
+      `ELEMENT_GONE: the element for ref "${ref}" (${fingerprint.label || fingerprint.tag}) is no longer on the page — it was removed or replaced by different content. Take a fresh browser_snapshot and pick the element again`
+    );
+  }
+  if (count > 1) {
+    throw new RpcError(
+      -32011,
+      "ELEMENT_AMBIGUOUS",
+      `ELEMENT_AMBIGUOUS: ref "${ref}" (${fingerprint.label || fingerprint.tag}) changed since the snapshot and now matches ${count} identical elements — take a fresh browser_snapshot and pick the element again`
+    );
+  }
+  const handle = await frame.evaluateHandle(fetchFingerprintMatchInPage, {
+    fp: fingerprint,
+    ref,
+  });
+  const el = handle.asElement();
+  if (!el) {
+    throw new RpcError(
+      -32010,
+      "ELEMENT_GONE",
+      `ELEMENT_GONE: the element for ref "${ref}" vanished while it was being re-located — take a fresh browser_snapshot`
+    );
+  }
+  return { el, regrounded: true };
+}
+
+// Fill ONE resolved element with `text` — the shared core of single
+// and batch `type`. A <select> cannot be set with fill() at all (it
+// silently no-ops / errors), so selects go through selectOption with
+// flexible resolution of the caller's text: exact option label, then
+// case-insensitive label, then option value, then a numeric index.
+// A total mismatch is a NO_SUCH_OPTION error that LISTS the real
+// options, so the caller can retry correctly in one step. Other
+// fields use fill(), which dispatches the input events React / Vue
+// forms listen for (input, textarea, contenteditable).
+async function fillFieldValue(el, ref, text) {
+  const meta = await el.evaluate((node) => {
+    const tag = node.tagName.toLowerCase();
+    return {
+      tag,
+      editable:
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        node.isContentEditable === true,
+    };
+  });
+  if (!meta.editable) {
+    throw new RpcError(
+      -32005,
+      "BAD_TARGET",
+      `ref "${ref}" is a <${meta.tag}>, not an editable field — pick an input/textarea/select/contenteditable ref from the snapshot`
+    );
+  }
+  await el.scrollIntoViewIfNeeded({ timeout: 5000 });
+  if (meta.tag === "select") {
+    const options = await el.evaluate((node) =>
+      Array.from(node.options || []).map((o, i) => ({
+        index: i,
+        value: o.value,
+        label: (o.textContent || "").trim(),
+      }))
+    );
+    const want = text.trim();
+    const hit =
+      options.find((o) => o.label === want) ||
+      options.find((o) => o.label.toLowerCase() === want.toLowerCase()) ||
+      options.find((o) => o.value === text || o.value === want) ||
+      (/^\d+$/.test(want) && Number(want) < options.length
+        ? options[Number(want)]
+        : undefined);
+    if (!hit) {
+      const list = options
+        .map((o) => `${JSON.stringify(o.label)} (value ${JSON.stringify(o.value)})`)
+        .join(", ");
+      throw new RpcError(
+        -32007,
+        "NO_SUCH_OPTION",
+        `select ref "${ref}" has no option matching ${JSON.stringify(text)} — available options: ${list}. Retry with one of these labels or values.`
+      );
+    }
+    try {
+      await el.selectOption({ index: hit.index }, { timeout: 10_000 });
+    } catch (e) {
+      throw internal(`type failed: ${String(e).slice(0, 300)}`);
+    }
+    return;
+  }
+  try {
+    await el.fill(text, { timeout: 10_000 });
+  } catch (e) {
+    throw internal(`type failed: ${String(e).slice(0, 300)}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Method handlers
+// ---------------------------------------------------------------------------
+function botIdOf(params) {
+  const id = params && params.bot_id;
+  if (typeof id === "string" && id.trim() && id.length > MAX_BOT_ID_CHARS) {
+    throw invalidParams(`bot_id is too long (${id.length} chars, max ${MAX_BOT_ID_CHARS})`);
+  }
+  return typeof id === "string" && id.trim() ? id : "default";
+}
+
+const handlers = {
+  async open(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const url = params && params.url;
+    if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
+      throw invalidParams(
+        `open needs an http(s) url, got ${JSON.stringify(url)}`
+      );
+    }
+    const b = await ensureBotPage(botId);
+    let navNote = null;
+    try {
+      await gotoWithSsrfGuard(b, url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+    } catch (e) {
+      // SSRF_BLOCKED is checked BEFORE the usable-DOM fallback
+      // below (A3-N28): after a blocked hop the page may still show
+      // the previous page's DOM, which must never be returned as if
+      // this navigation succeeded.
+      if (e instanceof RpcError && e.dataCode === "SSRF_BLOCKED") throw e;
+      // Heavy pages (news sites with endless trackers and ads) often
+      // never reach domcontentloaded inside the timeout even though
+      // the article itself has rendered — measured live: vnexpress,
+      // NDTV and Google Search all timed out through a slow proxy
+      // while curl fetched them fine. If the page did navigate and
+      // has a usable DOM, stop the load and snapshot what is there
+      // (flagged as partial) instead of failing the whole open.
+      let usable = false;
+      try {
+        const state = await b.page.evaluate(() => ({
+          href: location.href,
+          ready: document.readyState,
+          hasBody: Boolean(document.body),
+          textLen: document.body ? document.body.innerText.length : 0,
+        }));
+        usable =
+          /^https?:\/\//i.test(state.href) &&
+          state.hasBody &&
+          (state.ready !== "loading" || state.textLen > 0);
+      } catch {}
+      if (!usable) {
+        throw new RpcError(-32003, "NAV_FAILED", `navigation to ${url} failed: ${String(e).slice(0, 300)}`);
+      }
+      try {
+        await b.page.evaluate(() => window.stop());
+      } catch {}
+      navNote =
+        `page did not finish loading within ${Math.round(NAV_TIMEOUT_MS / 1000)}s; ` +
+        "this snapshot shows the partially loaded page (loading was stopped)";
+    }
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    if (navNote) snap.navigation_note = navNote;
+    scheduleSave(botId);
+    return snap;
+  },
+
+  async snapshot(params) {
+    const botId = botIdOf(params);
+    // snapshot can navigate (rehydration), so it is a state-changing read and obeys the same one-driver barrier as open/click/type.
+    assertNotHeld(botId);
+    const b = await botPageForRead(botId);
+    const snap = await takeSnapshot(botId, b.page);
+    // Takeover D2b: re-check the barrier immediately before
+    // returning. The snapshot may have been in flight for seconds
+    // (rehydration navigation, page evaluate) while the user took
+    // control — control_set lands on the fast lane now, so the hold
+    // can arrive mid-snapshot. A snapshot that started before the
+    // take must not deliver page content after it: drop the result
+    // and answer CONTROL_HELD, exactly as if the call had arrived
+    // after the take. (Snapshot is the bot's only perception;
+    // password-field values are already omitted as a second layer.)
+    assertNotHeld(botId);
+    b.usedAt = Date.now();
+    return snap;
+  },
+
+  async click(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertFreshPerception(botId);
+    assertNoPendingDialog(botId);
+    const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    const { el, regrounded } = await resolveRef(botId, b.page, params && params.ref);
+    const pagesBefore = b.context.pages().length;
+    let retried = false;
+    const action = (async () => {
+      const r = await dispatchClick(botId, b.page, params && params.ref, el);
+      retried = r.retried;
+    })();
+    let outcome;
+    try {
+      outcome = await awaitActionOrDialog(botId, action);
+    } catch (e) {
+      throw actionError("click", e);
+    }
+    if (outcome.dialog) {
+      // The click opened a JS dialog and the page is now blocked
+      // on it; the click promise completes once the model resolves
+      // the dialog via the `dialog` RPC.
+      b.usedAt = Date.now();
+      const stub = dialogStubSnapshot(botId, b.page);
+      if (regrounded) stub.regrounded = [params && params.ref];
+      return stub;
+    }
+    await waitForPopupAdoption(botId, b.context, pagesBefore);
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    if (regrounded) snap.regrounded = [params && params.ref];
+    if (retried) snap.retried = true;
+    const change = computeChange(before, snap);
+    if (change) snap.change = change;
+    scheduleSave(botId);
+    return snap;
+  },
+
+  async type(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    // One freshness gate for both the single-field and batch forms.
+    assertFreshPerception(botId);
+    assertNoPendingDialog(botId);
+    const submit = Boolean(params && params.submit);
+    // Batch form: `fields: [{ref, text}, …]` fills several fields in
+    // order within ONE call. A field that fails is reported in the
+    // per-field results (on the returned snapshot's `fields`) and
+    // does NOT abort the rest — this is the path multi-field forms
+    // take, since each single fill otherwise costs a full agent
+    // step. `submit` still means one Enter, after the last field.
+    if (params && params.fields !== undefined) {
+      const fields = params.fields;
+      if (!Array.isArray(fields) || fields.length === 0) {
+        throw invalidParams(
+          "type `fields` must be a non-empty array of {ref, text}"
+        );
+      }
+      if (fields.length > MAX_BATCH_FIELDS) {
+        throw invalidParams(
+          `type \`fields\` is capped at ${MAX_BATCH_FIELDS} entries, got ${fields.length}`
+        );
+      }
+      const b = await botPageForRead(botId);
+      const before = snapBaseline.get(botId) || null;
+      const results = [];
+      const batchStartUrl = b.page.url();
+      for (let fi = 0; fi < fields.length; fi++) {
+        const f = fields[fi];
+        const ref = f && typeof f.ref === "string" ? f.ref : null;
+        const text = f && typeof f.text === "string" ? f.text : null;
+        if (ref === null || text === null) {
+          results.push({
+            ref,
+            ok: false,
+            error: "each field needs a string `ref` and a string `text`",
+          });
+          continue;
+        }
+        try {
+          const { el, regrounded } = await resolveRef(botId, b.page, ref);
+          // Phase 5 dispatch re-check, per field, before any input:
+          // a PASSWORD_CONSENT_REQUIRED refusal lands in this field's
+          // per-field error entry; the other fields still proceed.
+          await assertTypeConsent(botId, el, ref, b.page);
+          await fillFieldValue(el, ref, text);
+          results.push(regrounded ? { ref, ok: true, regrounded: true } : { ref, ok: true });
+        } catch (e) {
+          results.push({
+            ref,
+            ok: false,
+            error: String(actionError("type", e).message || e).slice(0, 300),
+          });
+        }
+        // A field whose change handler navigates (wizard steps,
+        // auto-advance forms) invalidates every later ref: stop
+        // the batch here and let the model re-snapshot instead of
+        // filling stale refs into the wrong page (batch actions
+        // stop when the page changes).
+        if (fi < fields.length - 1 && b.page.url() !== batchStartUrl) {
+          results.push({
+            skipped: fields.slice(fi + 1).map((x) => x && x.ref),
+            note: "batch stopped: the page navigated after this field; take a fresh snapshot before filling the remaining fields",
+          });
+          break;
+        }
+      }
+      if (submit) {
+        const outcome = await awaitActionOrDialog(botId, b.page.keyboard.press("Enter"));
+        if (outcome.dialog) {
+          b.usedAt = Date.now();
+          const stub = dialogStubSnapshot(botId, b.page);
+          stub.fields = results;
+          return stub;
+        }
+        await settle(botId, b.page);
+      }
+      b.usedAt = Date.now();
+      const snap = await takeSnapshot(botId, b.page);
+      snap.fields = results;
+      const change = computeChange(before, snap);
+      if (change) snap.change = change;
+      scheduleSave(botId);
+      return snap;
+    }
+    const text = params && params.text;
+    if (typeof text !== "string") {
+      throw invalidParams("type needs a string `text`");
+    }
+    const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    const { el, regrounded } = await resolveRef(botId, b.page, params && params.ref);
+    // Phase 5 dispatch re-check (single-field form): refuses a live
+    // password field with no valid classify record, dispatching
+    // zero input to it.
+    await assertTypeConsent(botId, el, params && params.ref, b.page);
+    try {
+      await fillFieldValue(el, params && params.ref, text);
+    } catch (e) {
+      throw actionError("type", e);
+    }
+    if (submit) {
+      const outcome = await awaitActionOrDialog(botId, b.page.keyboard.press("Enter"));
+      if (outcome.dialog) {
+        b.usedAt = Date.now();
+        return dialogStubSnapshot(botId, b.page);
+      }
+      await settle(botId, b.page);
+    }
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    if (regrounded) snap.regrounded = [params && params.ref];
+    const change = computeChange(before, snap);
+    if (change) snap.change = change;
+    scheduleSave(botId);
+    return snap;
+  },
+
+  // Phase 5 — typed-password consent probe (DESIGN-SIGNAL §1a).
+  // Internal plumbing for core's approval gate (manager().call from
+  // ApprovalGatePolicy::check) — NOT a registered bot tool. Takes
+  // the normal QUEUED path (never the fast lane) so it serializes
+  // with the bot's other page operations, and starts with
+  // assertNotHeld like every bot page action. NEVER hydrates: with
+  // no live page it answers from liveBot() state only — every ref
+  // unknown/no_live_page (a cold bot has no refs at all, so no
+  // keystroke can occur ungated). Password verdicts are recorded
+  // for the `type` handler's dispatch re-check. Params carry refs
+  // only — never text; results carry class facts + the page URL.
+  async classify_refs(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const refs = params && params.refs;
+    if (!Array.isArray(refs) || refs.some((r) => typeof r !== "string")) {
+      throw invalidParams("classify_refs needs `refs`: an array of snapshot ref strings");
+    }
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      return {
+        live_page: false,
+        url: null,
+        bot_id: botId,
+        fields: refs.map((ref) => ({
+          ref,
+          class: "unknown",
+          reason: "no_live_page",
+          form_has_password: false,
+          form_has_card_fields: false,
+          label: null,
+          is_submit_control: false,
+        })),
+      };
+    }
+    // The page URL at classify time: every PASSWORD record written
+    // below is bound to it, and the `type` dispatch re-check only
+    // honors a record whose URL still matches the live page (N2).
+    const pageUrl = safeUrl(b.page);
+    const fields = [];
+    for (const ref of refs) {
+      let el;
+      try {
+        ({ el } = await resolveRef(botId, b.page, ref));
+      } catch (e) {
+        // BAD_REF, and (W1) ELEMENT_GONE / ELEMENT_AMBIGUOUS, all
+        // mean the same to the gate: the ref does not resolve to a
+        // live element, so the action provably cannot execute and
+        // the ref is excused exactly like a bad ref. The precise
+        // code still reaches the model on the click/type call
+        // itself; the probe only needs the cannot-execute fact.
+        if (e instanceof RpcError && (e.dataCode === "BAD_REF" || e.dataCode === "INVALID_PARAMS" || e.dataCode === "ELEMENT_GONE" || e.dataCode === "ELEMENT_AMBIGUOUS")) {
+          fields.push({ ref, class: "unknown", reason: "bad_ref", form_has_password: false, form_has_card_fields: false, label: null, is_submit_control: false });
+          continue;
+        }
+        throw e;
+      }
+      let info;
+      try {
+        info = await el.evaluate(fieldClassInPage);
+      } catch {
+        // The node died between resolution and the class read: the
+        // class is genuinely undeterminable (NOT a bad ref) — core
+        // treats this reason as fail-closed Undetermined.
+        fields.push({ ref, class: "unknown", reason: "unreadable", form_has_password: false, form_has_card_fields: false, label: null, is_submit_control: false });
+        continue;
+      }
+      const cls = info && info.class === "password" ? "password" : "other";
+      if (cls === "password") recordPasswordVerdict(botId, ref, pageUrl);
+      fields.push({
+        ref,
+        class: cls,
+        form_has_password: Boolean(info && info.form_has_password),
+        form_has_card_fields: Boolean(info && info.form_has_card_fields),
+        label: info && typeof info.label === "string" ? info.label : null,
+        is_submit_control: Boolean(info && info.is_submit_control),
+      });
+    }
+    return { live_page: true, url: pageUrl, bot_id: botId, fields };
+  },
+
+  // Automatic user location — internal plumbing for core's
+  // get_current_location cascade (manager().call from
+  // tools/browser.rs probe_geolocation) — NOT a registered bot
+  // tool. Takes the normal QUEUED path and starts with
+  // assertNotHeld like every bot page action. NEVER hydrates: with
+  // no live page it answers {ok:false, code:"NO_PAGE"} from
+  // liveBot() state only. With a live page it grants the geolocation
+  // permission for the page's origin through the NORMAL browser
+  // permission flow (CDP Browser.setPermission on the cached page
+  // session; context.grantPermissions as fallback) and reads one
+  // navigator.geolocation fix in-page. Results carry coordinates
+  // only — labeling/storing happens in core.
+  async geolocation(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      return { ok: false, code: "NO_PAGE", bot_id: botId };
+    }
+    const page = b.page;
+    let origin = null;
+    try {
+      const parsed = new URL(page.url());
+      if (parsed.origin && parsed.origin !== "null") origin = parsed.origin;
+    } catch {}
+    // Grant the permission for this origin. Either path failing is
+    // not fatal by itself: the in-page read below reports the real
+    // outcome (PERMISSION_DENIED when no grant took effect).
+    let granted = false;
+    try {
+      const session = await cdpSessionFor(botId, b);
+      await session.send("Browser.setPermission", {
+        permission: { name: "geolocation" },
+        setting: "granted",
+        ...(origin ? { origin } : {}),
+      });
+      granted = true;
+    } catch {}
+    if (!granted) {
+      try {
+        await b.context.grantPermissions(
+          ["geolocation"],
+          origin ? { origin } : undefined,
+        );
+        granted = true;
+      } catch {}
+    }
+    const result = await page
+      .evaluate(
+        () =>
+          new Promise((resolve) => {
+            if (!navigator.geolocation) {
+              resolve({
+                ok: false,
+                code: "POSITION_UNAVAILABLE",
+                message: "geolocation API unavailable on this page",
+              });
+              return;
+            }
+            navigator.geolocation.getCurrentPosition(
+              (pos) =>
+                resolve({
+                  ok: true,
+                  lat: pos.coords.latitude,
+                  lon: pos.coords.longitude,
+                  accuracy_m:
+                    typeof pos.coords.accuracy === "number"
+                      ? pos.coords.accuracy
+                      : null,
+                }),
+              (err) => {
+                const codes = {
+                  1: "PERMISSION_DENIED",
+                  2: "POSITION_UNAVAILABLE",
+                  3: "TIMEOUT",
+                };
+                resolve({
+                  ok: false,
+                  code: codes[err.code] || "POSITION_UNAVAILABLE",
+                  message: String(err.message || "").slice(0, 200),
+                });
+              },
+              { timeout: 8000, maximumAge: 300000, enableHighAccuracy: false },
+            );
+          }),
+      )
+      .catch((e) => ({
+        ok: false,
+        code: "POSITION_UNAVAILABLE",
+        message: String(e).slice(0, 200),
+      }));
+    return { ...result, bot_id: botId };
+  },
+
+  async close(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    // A page blocked on a dialog cannot be torn down cleanly;
+    // dismiss it (the browser is going away anyway).
+    const pend = pendingDialogs.get(botId);
+    if (pend) {
+      pendingDialogs.delete(botId);
+      try {
+        await pend.dialog.dismiss();
+      } catch {}
+    }
+    const wasOpen = bots.has(botId);
+    if (wasOpen) await coolToCold(botId);
+    return { closed: true, was_open: wasOpen };
+  },
+
+  // Resolve a JS dialog the page is blocked on (W3). accept=true
+  // presses the dialog's affirmative button (for prompt dialogs,
+  // `text` is the answer); accept=false dismisses (confirm ->
+  // false, prompt -> null). Returns a fresh snapshot of the
+  // unblocked page, flagged with what was handled.
+  async dialog(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const pend = pendingDialogs.get(botId);
+    if (!pend) {
+      throw new RpcError(
+        -32015,
+        "NO_DIALOG",
+        "NO_DIALOG: no alert/confirm/prompt dialog is waiting on this bot's page"
+      );
+    }
+    const accept = !params || params.accept !== false;
+    const text = params && typeof params.text === "string" ? params.text : undefined;
+    pendingDialogs.delete(botId);
+    try {
+      if (accept) await pend.dialog.accept(text);
+      else await pend.dialog.dismiss();
+    } catch (e) {
+      throw internal(`dialog handling failed: ${String(e).slice(0, 300)}`);
+    }
+    const b = await botPageForRead(botId);
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.dialog_handled = {
+      type: pend.info.type,
+      message: pend.info.message,
+      action: accept ? "accepted" : "dismissed",
+    };
+    scheduleSave(botId);
+    return snap;
+  },
+
+  // Close the adopted popup tab and return to the page it was
+  // opened from (W3).
+  async tab_close(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertNoPendingDialog(botId);
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) {
+      throw new RpcError(-32004, "NO_PAGE", `bot "${botId}" has no page open — call browser_open first`);
+    }
+    const stack = pageStack.get(botId) || [];
+    if (!stack.length) {
+      throw new RpcError(
+        -32016,
+        "NO_TAB_TO_CLOSE",
+        "NO_TAB_TO_CLOSE: the bot is on its original page — browser_close_tab only closes a tab that was opened from another page"
+      );
+    }
+    const current = b.page;
+    const back = stack.pop();
+    if (!stack.length) pageStack.delete(botId);
+    else pageStack.set(botId, stack);
+    b.page = back;
+    try {
+      await current.close();
+    } catch {}
+    bumpPerceptionGen(botId);
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.tab_closed = true;
+    scheduleSave(botId);
+    return snap;
+  },
+
+  // Upload a local file into an <input type=file> (W3). The path
+  // policy (the file must live under the acting bot's own
+  // directory, secret-shield scan of its bytes) is enforced by
+  // core before this RPC is issued — the sidecar is the executor,
+  // like fill_login is for vault credentials.
+  async upload(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    assertFreshPerception(botId);
+    assertNoPendingDialog(botId);
+    const filePath = params && params.path;
+    if (typeof filePath !== "string" || !filePath) {
+      throw invalidParams("upload needs a string `path` to a local file");
+    }
+    const b = await botPageForRead(botId);
+    const before = snapBaseline.get(botId) || null;
+    const { el, regrounded } = await resolveRef(botId, b.page, params && params.ref);
+    const kind = await el.evaluate((n) => ({
+      tag: n.tagName.toLowerCase(),
+      type: String(n.getAttribute("type") || "").toLowerCase(),
+    }));
+    if (!(kind.tag === "input" && kind.type === "file")) {
+      throw new RpcError(
+        -32005,
+        "BAD_TARGET",
+        `BAD_TARGET: ref "${params && params.ref}" is a <${kind.tag}${kind.type ? ` type=${kind.type}` : ""}>, not a file input — browser_upload only works on <input type="file"> elements`
+      );
+    }
+    try {
+      await el.setInputFiles(filePath, { timeout: 10_000 });
+    } catch (e) {
+      const msg = String(e);
+      if (/does not exist|not found|ENOENT/i.test(msg)) {
+        throw new RpcError(-32017, "FILE_NOT_FOUND", `FILE_NOT_FOUND: no file at ${JSON.stringify(filePath)} — create it first (e.g. with the file tools in the bot's own workspace)`);
+      }
+      throw internal(`upload failed: ${msg.slice(0, 300)}`);
+    }
+    await settle(botId, b.page);
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    if (regrounded) snap.regrounded = [params && params.ref];
+    const change = computeChange(before, snap);
+    if (change) snap.change = change;
+    snap.uploaded = { file: filePath.split(/[\\/]/).pop() };
+    scheduleSave(botId);
+    return snap;
+  },
+
+  // Wait for a page condition instead of polling snapshots (W3):
+  // `text` appearing anywhere in the main document's text, or a
+  // `ref` resolving to a visible element. Bounded; the result is
+  // a fresh snapshot flagged with whether the condition was met.
+  async wait(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    const text = params && typeof params.text === "string" && params.text ? params.text : null;
+    const ref = params && typeof params.ref === "string" && params.ref ? params.ref : null;
+    if (!text && !ref) {
+      throw invalidParams("wait needs a `text` to look for or a `ref` to watch");
+    }
+    const timeoutMs = Math.min(30_000, Math.max(500, Number(params && params.timeout_ms) || 10_000));
+    const b = await botPageForRead(botId);
+    const started = Date.now();
+    let found = false;
+    while (Date.now() - started <= timeoutMs) {
+      if (pendingDialogs.has(botId)) break;
+      if (text) {
+        found = await b.page
+          .evaluate((t) => ((document.body && document.body.innerText) || "").includes(t), text)
+          .catch(() => false);
+      } else {
+        try {
+          const { el } = await resolveRef(botId, b.page, ref);
+          found = await el.isVisible().catch(() => false);
+        } catch {
+          found = false;
+        }
+      }
+      if (found) break;
+      await sleepMs(300);
+    }
+    b.usedAt = Date.now();
+    const snap = await takeSnapshot(botId, b.page);
+    snap.wait = {
+      condition: text ? { text } : { ref },
+      found,
+      waited_ms: Date.now() - started,
+    };
+    return snap;
+  },
+
+  // PERMANENT removal of one bot's computer (bot deletion in core):
+  // unlike `close`, nothing is saved and nothing is kept — the live
+  // context is closed without a state save, every in-memory record
+  // for the bot is dropped, and its on-disk browser profile dir
+  // (profileDir: storage-state.json + profile.json) is deleted.
+  // Downloads and any other files under bots/<id>/ are NOT touched
+  // (they belong to other subsystems). Idempotent: purging a bot
+  // that does not exist succeeds quietly.
+  async purge(params) {
+    const botId = botIdOf(params);
+    const timer = saveTimers.get(botId);
+    if (timer) {
+      clearTimeout(timer);
+      saveTimers.delete(botId);
+    }
+    const b = bots.get(botId) || null;
+    const wasLive = Boolean(b);
+    if (b) {
+      const shard = b.shard;
+      await stopViewQuiet(b);
+      bots.delete(botId);
+      if (shard) shard.botIds.delete(botId);
+      try {
+        await withDeadline(b.context.close(), OP_TIMEOUT_MS, "purge context.close()", "OP_TIMEOUT");
+      } catch {}
+      if (shard) {
+        try {
+          await maybeCloseShard(shard);
+        } catch {}
+      }
+    }
+    lastUrls.delete(botId);
+    controlHeld.delete(botId);
+    helpRequests.delete(botId);
+    lastHelpResolutions.delete(botId);
+    perceptionGen.delete(botId);
+    perceptionIssuedGen.delete(botId);
+    refRegistry.delete(botId);
+    snapBaseline.delete(botId);
+    const purgePend = pendingDialogs.get(botId);
+    if (purgePend) {
+      pendingDialogs.delete(botId);
+      try {
+        await purgePend.dialog.dismiss();
+      } catch {}
+    }
+    pageStack.delete(botId);
+    pendingTabNotes.delete(botId);
+    passwordProbeRecords.delete(botId);
+    for (let i = downloadRecords.length - 1; i >= 0; i--) {
+      if (downloadRecords[i].bot_id === botId) downloadRecords.splice(i, 1);
+    }
+    // Truthful report: a profile counts as removed only if it
+    // existed before the attempt AND is gone after it — the old
+    // code reported the pre-delete existence, so a swallowed
+    // rmSync failure still claimed success. An rmSync failure
+    // remains non-throwing (purge stays idempotent); it just
+    // reports false when the dir is in fact still there, and a
+    // bot that never had a profile still reports false.
+    let profileRemoved = false;
+    try {
+      const dir = profileDir(botId);
+      const existedBefore = fs.existsSync(dir);
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+      profileRemoved = existedBefore && !fs.existsSync(dir);
+    } catch {}
+    return { purged: true, bot_id: botId, was_live: wasLive, profile_removed: profileRemoved };
+  },
+
+  // --- live view + takeover (v2) -------------------------------------
+
+  async view_start(params) {
+    const botId = botIdOf(params);
+    // Resolve the page WITHOUT navigating first: a cold/warm bot's
+    // rehydration navigation used to run BEFORE the screencast
+    // started, so the viewer stared at a spinner for the whole
+    // re-navigation (measured: goto 0.7–5 s of the cold-view chain).
+    // Now the screencast attaches to the fresh page first — the
+    // first frame (blank / loading) lands in ~100 ms — and the
+    // restore navigation streams live underneath it. The restore
+    // itself is unchanged (SSRF-guarded goto, errors swallowed
+    // exactly like botPageForRead's rehydration).
+    let b = liveBot(botId);
+    let restoreUrl = null;
+    if (b && pageOpen(b)) {
+      // Hot: nothing to restore.
+    } else if (!botHasHistory(botId)) {
+      // Nothing to reopen: viewing a fresh blank page is still a view.
+      b = await ensureBotPage(botId);
+    } else {
+      b = await ensureBotPage(botId);
+      restoreUrl = lastUrls.get(botId) || null;
+    }
+    await attachScreencast(botId, b);
+    if (restoreUrl) {
+      try {
+        await gotoWithSsrfGuard(b, restoreUrl, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+        await settle(botId, b.page);
+      } catch (e) {
+        console.error(
+          `browser: restore navigation for bot "${botId}" to ${restoreUrl} failed (${String(e).slice(0, 200)}); continuing with the fresh page`
+        );
+      }
+    }
+    b.usedAt = Date.now();
+    return { viewing: true, bot_id: botId };
+  },
+
+  // Turn-start pre-warm (WS-A): launch the bot's persistent context
+  // (warm tier — no page, no navigation) so a later browser_open /
+  // view_start skips the Chromium launch. Fire-and-forget from
+  // core's perspective; the context is a normal pool entry, reaped
+  // by the usual idle sweep (warm -> cold after WARM_IDLE_MS) and
+  // bounded by the warm cap. Deliberately does NOT refresh usedAt
+  // for an already-live bot: a warmup must not keep a browser alive
+  // indefinitely for a bot that never actually browses.
+  async warmup(params) {
+    const botId = botIdOf(params);
+    const wasLive = Boolean(liveBot(botId));
+    const b = await ensureBot(botId);
+    return { warmed: true, bot_id: botId, tier: tierOf(b), already_live: wasLive };
+  },
+
+  async view_stop(params) {
+    const botId = botIdOf(params);
+    const b = liveBot(botId);
+    if (b && b.viewing) {
+      b.viewing = false;
+      if (b.cdp) {
+        try {
+          await b.cdp.send("Page.stopScreencast");
+        } catch {}
+      }
+    }
+    return { viewing: false, bot_id: botId };
+  },
+
+  async input(params) {
+    const botId = botIdOf(params);
+    // Takeover D1: human input is only legitimate while the human
+    // actually holds this bot's wheel. Until now only the desktop
+    // UI gated this (its heldRef); any other local caller of this
+    // RPC could inject mouse/keys into the bot's page at any time.
+    // Refuse server-side, before any payload validation, so an
+    // unheld input is INPUT_NOT_HELD whatever it carries. (The Rust
+    // view route checks its own viewer bookkeeping too, as
+    // defense-in-depth; this map is the authoritative gate.)
+    if (!controlHeld.get(botId)) {
+      throw new RpcError(
+        -32001,
+        "INPUT_NOT_HELD",
+        "INPUT_NOT_HELD: human input is refused unless the user is holding " +
+          "control of this bot's browser — take control first"
+      );
+    }
+    const kind = params && params.kind;
+    if (kind !== "mouse" && kind !== "key") {
+      throw invalidParams(
+        `input needs kind "mouse" or "key", got ${JSON.stringify(kind)}`
+      );
+    }
+    const b = await botPageForRead(botId);
+    const session = await cdpSessionFor(botId, b);
+    if (kind === "mouse") {
+      const types = {
+        down: "mousePressed",
+        up: "mouseReleased",
+        move: "mouseMoved",
+        wheel: "mouseWheel",
+      };
+      const type = types[params.action];
+      if (!type) {
+        throw invalidParams(
+          `mouse input needs action down|up|move|wheel, got ${JSON.stringify(params.action)}`
+        );
+      }
+      const x = Number(params.x);
+      const y = Number(params.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        throw invalidParams("mouse input needs finite numeric x and y");
+      }
+      const ev = { type, x, y, modifiers: 0 };
+      if (params.action === "down" || params.action === "up") {
+        ev.button =
+          typeof params.button === "string" ? params.button : "left";
+        if (params.action === "down") ev.clickCount = 1;
+      } else if (params.action === "move") {
+        ev.button = "none";
+      } else if (params.action === "wheel") {
+        ev.deltaX = Number(params.deltaX) || 0;
+        ev.deltaY = Number(params.deltaY) || 0;
+      }
+      await session.send("Input.dispatchMouseEvent", ev);
+    } else {
+      const key = params.key;
+      if (typeof key !== "string" || !key) {
+        throw invalidParams("key input needs a non-empty string `key`");
+      }
+      const down = { type: "keyDown", key, modifiers: 0 };
+      // `text` is what makes a key press actually type a character
+      // (and lets Enter inside a form submit it, Tab move focus...).
+      if (typeof params.text === "string" && params.text) {
+        down.text = params.text;
+      }
+      await session.send("Input.dispatchKeyEvent", down);
+      await session.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key,
+        modifiers: 0,
+      });
+    }
+    b.usedAt = Date.now();
+    return { ok: true, bot_id: botId };
+  },
+
+  async control_set(params) {
+    const botId = botIdOf(params);
+    const held = Boolean(params && params.held);
+    // Wave 6: an optional hand-back outcome on release. It is only
+    // meaningful on a release (held=false); when present it must be
+    // exactly "done" or "skipped" — anything else is a caller bug
+    // and is refused rather than silently recorded as a lie.
+    const helpOutcome = params ? params.help_outcome : undefined;
+    if (helpOutcome !== undefined && helpOutcome !== null) {
+      if (held || (helpOutcome !== "done" && helpOutcome !== "skipped")) {
+        throw invalidParams(
+          `control_set help_outcome must be "done" or "skipped" on a release, got ${JSON.stringify(helpOutcome)}`
+        );
+      }
+    }
+    const wasHeld = controlHeld.get(botId) === true;
+    if (held) {
+      controlHeld.set(botId, true);
+    } else {
+      controlHeld.delete(botId);
+      // Wave 6: record HOW a pending help request ended, but only
+      // when the release actually carries an outcome AND a request
+      // is pending right now. An outcome with nothing pending
+      // records nothing (there is no step to have done/skipped),
+      // and an unmarked release records nothing either.
+      const pending = helpRequests.get(botId);
+      if (pending && helpOutcome) {
+        lastHelpResolutions.set(botId, {
+          outcome: helpOutcome,
+          reason: pending.reason,
+          at_ms: Date.now(),
+        });
+      }
+      // Releasing control implies the help request (if any) is
+      // resolved: the human came, drove, and handed the wheel back.
+      helpRequests.delete(botId);
+    }
+    // Takeover D3: a hold transition in EITHER direction bumps the
+    // bot's perception epoch, invalidating every ref issued before
+    // it. (A redundant set/release that changes nothing is not a
+    // transition and does not bump: nothing changed hands.)
+    if (held !== wasHeld) bumpPerceptionGen(botId);
+    return { bot_id: botId, held };
+  },
+
+  async help_set(params) {
+    const botId = botIdOf(params);
+    const reason = params ? params.reason : undefined;
+    if (reason === null || reason === undefined) {
+      helpRequests.delete(botId);
+      return { bot_id: botId, help: null };
+    }
+    if (typeof reason !== "string" || !reason.trim()) {
+      throw invalidParams(
+        "help_set needs a non-empty string `reason`, or null to clear"
+      );
+    }
+    const entry = { reason, since_ms: Date.now() };
+    helpRequests.set(botId, entry);
+    return { bot_id: botId, help: entry };
+  },
+
+  async fill_login(params) {
+    const botId = botIdOf(params);
+    assertNotHeld(botId);
+    // fill_login carries no ref, but it acts on the page the bot
+    // last perceived (and spends vault credentials there): the
+    // same freshness rule applies — after a hold cycle the bot
+    // must re-perceive the page with a fresh snapshot first.
+    assertFreshPerception(botId);
+    const username = params && params.username;
+    const password = params && params.password;
+    if (typeof username !== "string" || typeof password !== "string") {
+      throw invalidParams("fill_login needs string `username` and `password`");
+    }
+    // SECRECY RULE: `username`/`password` are vault values in transit.
+    // They are used only as fill() arguments below — never logged,
+    // never written to disk, never included in any result, snapshot
+    // or status field. (Error paths above and below interpolate only
+    // bot ids and element tags, never these values; the snapshot
+    // builder additionally omits password-field values by design.)
+    const b = await botPageForRead(botId);
+    const found = await b.page.evaluateHandle(findLoginFieldsInPage);
+    const userProp = await found.getProperty("username");
+    const passProp = await found.getProperty("password");
+    const userEl = userProp.asElement();
+    const passEl = passProp.asElement();
+    if (!passEl) {
+      throw new RpcError(
+        -32006,
+        "NO_LOGIN_FORM",
+        `bot "${botId}"'s page has no visible password field to fill — open the login page first`
+      );
+    }
+    if (!userEl) {
+      throw new RpcError(
+        -32006,
+        "NO_LOGIN_FORM",
+        `bot "${botId}"'s page has a password field but no visible text/email field before it`
+      );
+    }
+    try {
+      // fill() dispatches the same input events as `type`, so
+      // framework-controlled forms (React/Vue) register the values.
+      await userEl.fill(username, { timeout: 10_000 });
+      await passEl.fill(password, { timeout: 10_000 });
+    } catch (e) {
+      throw internal(`fill_login failed: ${String(e).slice(0, 200)}`);
+    }
+    b.usedAt = Date.now();
+    return { filled: true, bot_id: botId, fields: ["username", "password"] };
+  },
+
+  async status() {
+    const live = [];
+    let hot = 0;
+    let warm = 0;
+    for (const [bot_id, b] of bots) {
+      const hasPage = pageOpen(b);
+      if (hasPage) hot += 1;
+      else warm += 1;
+      // Current page title (null when there is no page or the
+      // title cannot be read) — a local call on an already-open
+      // page; it never navigates.
+      let title = null;
+      if (hasPage) {
+        try {
+          title = await b.page.title();
+        } catch {
+          title = null;
+        }
+      }
+      const item = {
+        bot_id,
+        tier: tierOf(b),
+        has_page: hasPage,
+        title,
+        used_at_ms: b.usedAt,
+        control_held: controlHeld.get(bot_id) === true,
+        help: helpRequests.get(bot_id) || null,
+        last_help_resolution: lastHelpResolutions.get(bot_id) || null,
+      };
+      const url = (hasPage && safeUrl(b.page)) || lastUrls.get(bot_id);
+      if (url) item.last_url = url;
+      live.push(item);
+    }
+    const cold = coldBotIds();
+    return {
+      bots: live,
+      cold_bots: cold,
+      // Additive per-cold-bot detail (last persisted URL + saved
+      // session mtime) so consumers can render an idle bot's
+      // computer honestly; `cold_bots` above stays a plain id list.
+      cold_details: coldBotDetails(),
+      // Help/control state also exists for cold bots (it survives
+      // cooling), so it is surfaced pool-wide, not only per live bot.
+      help_requests: [...helpRequests].map(([bot_id, h]) => ({
+        bot_id,
+        reason: h.reason,
+        since_ms: h.since_ms,
+      })),
+      control_held_bots: [...controlHeld.keys()],
+      // Wave 6: hand-back resolutions pool-wide too (a cold bot has
+      // no live entry above but its resolution still happened).
+      last_help_resolutions: [...lastHelpResolutions].map(([bot_id, r]) => ({
+        bot_id,
+        outcome: r.outcome,
+        reason: r.reason,
+        at_ms: r.at_ms,
+      })),
+      downloads: downloadRecords.slice(),
+      shards: shards.length,
+      // Per-shard memory/identity detail (the top-level `shards`
+      // stays a plain count for existing consumers). rss_mb is the
+      // shard's process-tree RSS at the last measured sweep, or
+      // null where measurement is unavailable.
+      shard_details: shards.map((s) => ({
+        pid: s.pid,
+        rss_mb: s.rssMb != null ? s.rssMb : null,
+        age_ms: Date.now() - s.startedAt,
+        bots: [...s.botIds],
+      })),
+      pool_rss_mb: lastPoolRssMb,
+      pool_rss_budget_mb: POOL_RSS_BUDGET_MB,
+      recycles: {
+        total: recycleStats.total,
+        last_at_ms: recycleStats.last_at_ms,
+        last_reason: recycleStats.last_reason,
+      },
+      caps: { hot: CAPS.hot, warm: CAPS.warm },
+      counts: { hot, warm, cold: cold.length, live: live.length },
+    };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Main loop: line-delimited JSON-RPC on stdin/stdout. Everything —
+// requests, the idle sweep, debounced state saves — is serialized on
+// one promise queue: pool state is never mutated concurrently. The
+// single exception is the fast lane above (status reads, screencast
+// attach for an already-hot bot, and the map-only control_set /
+// help_set mutations), which only touches per-entry view state and
+// the hold/help maps under the guards documented in tryFastLane.
+// ---------------------------------------------------------------------------
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+let queue = Promise.resolve();
+// What the queue is executing right now (an RPC method name, or a
+// background label: "sweep" / "save" / "teardown"). The view/status
+// fast lane below consults it: a fast-lane attach is only safe
+// while the running step cannot tear a page down.
+let activeQueueLabel = null;
+// Steps that are ENQUEUED but not yet running ({label, botId}), in
+// queue order. The fast lane consults this too (Finding 2): a
+// lifecycle step already queued behind the running step — a purge
+// about to delete the bot, a close about to cool it — must veto
+// optimistic answers for that bot, or view_start/status would
+// report a live view the queued step is about to tear down (and a
+// queued-path view_start after a purge would then "revive" the bot
+// with a fresh empty profile).
+const queuedSteps = [];
+function enqueue(fn, label = "background", botId = null) {
+  const step = { label, botId };
+  queuedSteps.push(step);
+  queue = queue.then(async () => {
+    const idx = queuedSteps.indexOf(step);
+    if (idx !== -1) queuedSteps.splice(idx, 1);
+    const prev = activeQueueLabel;
+    activeQueueLabel = label;
+    try {
+      await fn();
+    } catch (e) {
+      console.error(`browser: background step failed: ${String(e).slice(0, 300)}`);
+    } finally {
+      activeQueueLabel = prev;
+    }
+  });
+  return queue;
+}
+
+// Labels whose QUEUED presence vetoes fast-lane optimism: lifecycle
+// steps that tear a bot's page/context/profile down. view_start is
+// vetoed per-bot (a queued view_stop for the same bot also vetoes:
+// it would stop the view the fast lane just claimed to start);
+// status is pool-wide, so any queued lifecycle step vetoes it.
+const QUEUED_LIFECYCLE_LABELS = new Set(["close", "purge", "teardown"]);
+function queuedLifecyclePending(botId) {
+  return queuedSteps.some(
+    (s) =>
+      QUEUED_LIFECYCLE_LABELS.has(s.label) &&
+      (botId == null || s.botId === botId || s.botId == null)
+  );
+}
+function queuedViewVeto(botId) {
+  return queuedSteps.some(
+    (s) =>
+      s.botId === botId &&
+      (QUEUED_LIFECYCLE_LABELS.has(s.label) || s.label === "view_stop")
+  );
+}
+
+// Queue labels under which a concurrent view attach is safe: page
+// operations use the page but never close it or its context (the
+// one destructive step inside them — LRU eviction of OTHER bots in
+// ensureBot/ensureBotPage — runs before the caller's own page work
+// and stops any view it kills via stopViewQuiet, and a failed
+// attach falls back to the queued path). Everything else (close,
+// purge, warmup's context creation, sweep/save/teardown) blocks
+// the fast lane: the call simply takes the normal queued path.
+const FAST_LANE_SAFE_LABELS = new Set([
+  "open", "snapshot", "click", "type", "fill_login", "input",
+  "view_start", "view_stop", "status", "control_set", "help_set",
+  // "save" only snapshots storage state (no page/context teardown);
+  // "sweep" never cools a bot that is being viewed (see runSweep),
+  // and an attach racing another bot's cooling fails cleanly into
+  // the queued fallback.
+  "save", "sweep",
+]);
+function fastLaneClear() {
+  return activeQueueLabel === null || FAST_LANE_SAFE_LABELS.has(activeQueueLabel);
+}
+
+// Fast lane for the calls on the user's wait path:
+//   * status — read-only (page titles + disk scans); safe to run
+//     concurrently with any queued step.
+//   * control_set / help_set — map-only mutations (see the D2 note
+//     in the body); a take must land the moment the user asks.
+//   * view_start for a bot that is ALREADY hot (live entry, page
+//     open): only attaches a CDP screencast — the exact work that
+//     used to wait behind in-flight bot navigations (measured
+//     queue_wait up to 71.9 s behind a 60 s-timeout open). Any
+//     doubt (bot not hot, a lifecycle step running, attach error,
+//     entry changed mid-attach) declines the lane and the caller
+//     falls back to the queued handler, which owns the full
+//     semantics (rehydration, NO_PAGE, lifecycle).
+// Returns true when the request was answered here.
+async function tryFastLane(req, sendRaw) {
+  const method = req.method;
+  const startedAt = TIMING ? performance.now() : 0;
+  // Takeover D2: control_set / help_set are fast-lane too. A take
+  // that had to wait in the serialized queue behind a long
+  // in-flight bot call (a 60 s navigation) was a take that landed
+  // far too late — the user asked for the wheel NOW. These two
+  // handlers only touch their own per-bot maps (controlHeld /
+  // helpRequests, plus the perception-generation counters), and
+  // their bodies contain no awaits, so invoking one here mutates
+  // that state atomically (JS run-to-completion) before any queued
+  // step can interleave. An action already executing still
+  // completes (physical limit); the barrier applies from the
+  // moment the flag lands, so the NEXT action sees it. Errors from
+  // these handlers are deterministic validation failures — final
+  // answers, sent here in the queued path's exact shape.
+  if (method === "control_set" || method === "help_set") {
+    try {
+      const result = await withDeadline(
+        handlers[method](req.params || {}),
+        CALL_TIMEOUT_MS,
+        `method "${method}"`,
+        "CALL_TIMEOUT"
+      );
+      sendRaw({ jsonrpc: "2.0", id: req.id, result });
+      if (TIMING) tlog("rpc.fastlane", startedAt, `method=${method}`);
+    } catch (e) {
+      const err =
+        e instanceof RpcError
+          ? { code: e.rpcCode, message: e.message, data: { code: e.dataCode } }
+          : { code: -32000, message: String(e).slice(0, 400), data: { code: "INTERNAL" } };
+      sendRaw({ jsonrpc: "2.0", id: req.id, error: err });
+      if (TIMING) tlog("rpc.fastlane_error", startedAt, `method=${method}`);
+    }
+    return true;
+  }
+  if (method !== "view_start" && method !== "status") return false;
+  try {
+    if (method === "status") {
+      // Pool-wide payload: a lifecycle step queued for ANY bot
+      // would make the optimistic answer stale on arrival (the bot
+      // it reports live is about to be closed/purged/torn down).
+      if (queuedLifecyclePending(null)) return false;
+      const result = await withDeadline(handlers.status(req.params || {}), CALL_TIMEOUT_MS, `method "status"`, "CALL_TIMEOUT");
+      sendRaw({ jsonrpc: "2.0", id: req.id, result });
+      if (TIMING) tlog("rpc.fastlane", startedAt, "method=status");
+      return true;
+    }
+    if (!fastLaneClear()) return false;
+    const botId = botIdOf(req.params || {});
+    // A lifecycle step (or view_stop) for THIS bot is already
+    // queued behind the running step: do not claim a view that step
+    // is about to tear down — take the queued path, which runs
+    // after it and answers with the post-lifecycle truth.
+    if (queuedViewVeto(botId)) return false;
+    const b = liveBot(botId);
+    if (!b || !pageOpen(b)) return false;
+    await withDeadline(attachScreencast(botId, b), OP_TIMEOUT_MS, "fast-lane screencast attach", "OP_TIMEOUT");
+    // The world may have moved during the attach (the running step
+    // finished and a queued close/purge/sweep step started): if
+    // this entry is no longer the live one, or its page is gone,
+    // the attach did not take effect — undo and let the queued
+    // handler answer truthfully instead of claiming a view that
+    // is not streaming.
+    if (liveBot(botId) !== b || !pageOpen(b) || !b.viewing) {
+      await stopViewQuiet(b).catch(() => {});
+      return false;
+    }
+    b.usedAt = Date.now();
+    sendRaw({ jsonrpc: "2.0", id: req.id, result: { viewing: true, bot_id: botId } });
+    if (TIMING) tlog("rpc.fastlane", startedAt, `method=view_start bot=${botId}`);
+    return true;
+  } catch (e) {
+    // Attach failed (e.g. the page closed mid-attach): clean up a
+    // possibly half-started view, then let the queued path answer.
+    // Guard (Finding 3): if a CONCURRENT consumer's attach is live
+    // (viewing) or still in flight (attachPromise) on the shared
+    // session, this consumer's failure must NOT detach it — the
+    // shared stream is not ours to tear down.
+    try {
+      const botId = botIdOf(req.params || {});
+      const b = liveBot(botId);
+      if (b && method === "view_start" && !b.viewing && !b.attachPromise) {
+        await stopViewQuiet(b).catch(() => {});
+      }
+    } catch {}
+    if (TIMING) tlog("rpc.fastlane_decline", startedAt, `method=${method} err=${String(e).slice(0, 120)}`);
+    return false;
+  }
+}
+
+function handleLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return; // not JSON — ignore, like the MCP client's reader does
+  }
+  const id = req.id;
+  const method = req.method;
+  const enqueuedAt = TIMING ? performance.now() : 0;
+  // Fast lane (view_start on a hot bot, status, control_set,
+  // help_set): answered outside the queue when safe — see
+  // tryFastLane. A decline falls through to the normal queued path
+  // below, unchanged.
+  if (
+    id !== undefined &&
+    (method === "view_start" ||
+      method === "status" ||
+      method === "control_set" ||
+      method === "help_set")
+  ) {
+    void tryFastLane(req, send).then((handled) => {
+      if (!handled) enqueueQueuedRequest(req, enqueuedAt);
+    });
+    return;
+  }
+  enqueueQueuedRequest(req, enqueuedAt);
+}
+
+function enqueueQueuedRequest(req, enqueuedAt) {
+  const id = req.id;
+  const method = req.method;
+  // The step's bot (for the fast lane's queued-step vetoes). Methods
+  // without a bot_id resolve to "default" exactly like the handlers
+  // do; an unresolvable id keeps null (the vetoes treat it as
+  // unknown and stay conservative for status).
+  let reqBotId = null;
+  try {
+    reqBotId = botIdOf(req.params || {});
+  } catch {}
+  enqueue(async () => {
+    const runStartedAt = TIMING ? performance.now() : 0;
+    if (TIMING) tlog("rpc.queue_wait", enqueuedAt, `method=${method}`);
+    let answered = false;
+    const sendOnce = (obj) => {
+      if (answered) return;
+      answered = true;
+      if (id !== undefined) send(obj);
+    };
+    const handler = handlers[method];
+    if (!handler) {
+      sendOnce({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: `unknown method "${method}"`, data: { code: "METHOD_NOT_FOUND" } },
+      });
+      return;
+    }
+    try {
+      const result = await withDeadline(
+        handler(req.params || {}),
+        CALL_TIMEOUT_MS,
+        `method "${method}"`,
+        "CALL_TIMEOUT"
+      );
+      sendOnce({ jsonrpc: "2.0", id, result });
+      if (TIMING) tlog("rpc.run", runStartedAt, `method=${method}`);
+    } catch (e) {
+      if (TIMING) tlog("rpc.run_error", runStartedAt, `method=${method}`);
+      const isCallTimeout = e instanceof RpcError && e.dataCode === "CALL_TIMEOUT";
+      if (id !== undefined) {
+        const err =
+          e instanceof RpcError
+            ? { code: e.rpcCode, message: e.message, data: { code: e.dataCode } }
+            : { code: -32000, message: String(e).slice(0, 400), data: { code: "INTERNAL" } };
+        sendOnce({ jsonrpc: "2.0", id, error: err });
+      } else {
+        // No id to answer, but still mark answered semantics consistent.
+        answered = true;
+      }
+      if (isCallTimeout) {
+        // Recycle the wedged bot as the NEXT queue step, not
+        // off-queue: teardown then cannot race the next call (pool
+        // state is only ever mutated from inside the queue), and it
+        // is keyed on the RESOLVED id, so a wedged "default" bot —
+        // any call that carried no bot_id — is recycled too. A call
+        // that wedged before its bot had a live entry has nothing to
+        // recycle; if its handler later completes, it registers a
+        // normal healthy entry.
+        let resolved = null;
+        try {
+          resolved = botIdOf(req.params || {});
+        } catch {}
+        if (resolved && bots.has(resolved)) {
+          enqueue(() => teardownWedgedBot(resolved), "teardown", resolved);
+        }
+      }
+    }
+  }, typeof method === "string" ? method : "background", reqBotId);
+}
+
+// Legacy pool scratch cleanup: pre-persistent-context sidecars ran
+// their shard processes out of scratch user-data-dirs under
+// $BOOM_HOME/browser-pool*/ (claimed per incarnation). Those dirs
+// hold no bot state (identity always lived in the per-bot profiles),
+// so a leftover from an older sidecar version is removed on sight.
+// The per-bot profiles themselves are never touched here.
+try {
+  const home = boomHome();
+  for (const name of fs.readdirSync(home)) {
+    if (name === "browser-pool" || name.startsWith("browser-pool-")) {
+      try {
+        fs.rmSync(path.join(home, name), { recursive: true, force: true });
+      } catch {}
+    }
+  }
+} catch {}
+
+// Abrupt-exit insurance: the graceful paths (stdin close, SIGTERM)
+// cool every bot and destroy every bot process properly. On a hard
+// exit, at least SIGKILL the discovered Chromium roots — a dying
+// browser takes its process tree down with it — rather than
+// orphaning Chromium. (Roots are discovered asynchronously after
+// each launch; a root not yet discovered when the process dies is
+// the accepted residual — Chromium also exits when its Playwright
+// pipe closes.)
+process.on("exit", () => {
+  for (const pid of liveBrowserPids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+});
+
+const sweepTimer = setInterval(() => enqueue(runSweep, "sweep"), SWEEP_MS);
+if (sweepTimer.unref) sweepTimer.unref();
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", handleLine);
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearInterval(sweepTimer);
+  // NOT via enqueue: a wedged queued call must not be able to block
+  // exit. closeAll is best-effort inside a hard deadline…
+  await Promise.race([(async () => { try { await closeAll(); } catch {} })(), sleepMs(SHUTDOWN_TIMEOUT_MS)]);
+  // …then no Chromium root survives, wedged or not. The PID
+  // registry is authoritative here: a bot whose destroyShard is
+  // still in flight has already left `shards`, but its discovered
+  // root PID is still registered until its teardown completes.
+  for (const pid of liveBrowserPids) {
+    try { process.kill(pid, "SIGKILL"); } catch {}
+  }
+  process.exit(0);
+}
+rl.on("close", () => { void shutdown(); });
+process.on("SIGTERM", () => { void shutdown(); });

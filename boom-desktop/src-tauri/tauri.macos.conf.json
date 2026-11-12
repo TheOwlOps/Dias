@@ -1,0 +1,22 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "app": {
+    "windows": [
+      {
+        "decorations": true,
+        "fullscreen": false,
+        "height": 800,
+        "hiddenTitle": true,
+        "label": "main",
+        "resizable": true,
+        "title": "Boom",
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 20
+        },
+        "width": 1280
+      }
+    ]
+  }
+}

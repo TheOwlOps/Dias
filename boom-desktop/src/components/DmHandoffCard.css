@@ -1,0 +1,283 @@
+/* ------------------------------------------------------------------
+ * DmHandoffCard — bot-to-bot DM handoff card in the group transcript.
+ *
+ * Monochrome only: every colour comes from the design tokens
+ * (--bg, --surface, --surface-2, --border, --text, --muted, --accent)
+ * or a color-mix of them. Status is never carried by hue: the TSX
+ * pairs each state with an icon/label, and this sheet separates the
+ * states by border style, border intensity and font weight instead.
+ *
+ * Selector note: rules are parent-qualified (.dm-handoff-card .x) so
+ * they beat the legacy single-class block that still lives in
+ * styles/teamchat.css even before that block is removed. The sheet
+ * must still be imported AFTER teamchat.css (see REPORT-dm-css.md).
+ * ------------------------------------------------------------------ */
+
+/* ---- Row shell (Wave 2: a quiet transcript citizen, not a card) ---- */
+.dm-handoff-card {
+  margin: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  overflow: hidden;
+}
+
+/* ---- Toggle header (the whole header is a <button>) ---- */
+.dm-handoff-card .dm-handoff-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 2px;
+  background: transparent;
+  border: none;
+  border-radius: inherit;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--text-caption-size);
+  text-align: left;
+  transition:
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.dm-handoff-card .dm-handoff-toggle:hover {
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--surface));
+  color: var(--text);
+}
+
+.dm-handoff-card .dm-handoff-toggle:focus-visible {
+  color: var(--text);
+}
+
+.dm-handoff-card .dm-handoff-toggle > svg {
+  flex-shrink: 0;
+}
+
+.dm-handoff-card .dm-handoff-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Expanded detail ---- */
+.dm-handoff-card .dm-handoff-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 6px 12px 10px 26px;
+  border-top: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.dm-handoff-card .dm-handoff-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Value cell: long task / context text must never push the card wide. */
+.dm-handoff-card .dm-handoff-row > :not(.dm-handoff-label) {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dm-handoff-card .dm-handoff-label {
+  /* auto basis: a fixed 64px column clipped the last character of
+     uppercase labels (letter-spacing + nowrap); keep 64px as the
+     floor and let the label take its full text width. */
+  flex: 0 0 auto;
+  min-width: 64px;
+  padding-top: 1px;
+  color: var(--text-3);
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.dm-handoff-card .dm-handoff-reply {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  padding-left: 9px;
+}
+
+.dm-handoff-card .dm-handoff-preview {
+  color: var(--text-2);
+  font-style: italic;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dm-handoff-card .dm-handoff-meta {
+  /* Flex with a real gap: JSX strips the newline whitespace between
+     the spans, so without this the route and depth texts render glued
+     together ("EvalA → EvalBĐộ sâu: 1"). */
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-3);
+  font-size: var(--text-caption-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+/* ---- Loading state: pulsing text plus a token-only skeleton bar.
+        No hard-coded colour anywhere — both stops are color-mix. ---- */
+.dm-handoff-card .dm-handoff-loading {
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
+  animation: dm-handoff-pulse 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.dm-handoff-card .dm-handoff-loading::after {
+  content: "";
+  display: block;
+  height: 10px;
+  margin-top: 8px;
+  border-radius: var(--radius-control, 8px);
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    color-mix(in srgb, var(--muted) 35%, var(--surface-2)) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: dm-handoff-shimmer 1.4s linear infinite;
+}
+
+@keyframes dm-handoff-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes dm-handoff-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ---- Status pill ----
+ * Covers both markups:
+ *   new:    class="dm-status-pill is-replied | is-pending | is-timeout | is-failed"
+ *   legacy: class="dm-status dm-status-replied | -pending | -timeout | -failed"
+ *           (what DmHandoffCard.tsx renders today, until the TSX patch lands)
+ * States differ by border style / intensity / weight, never by hue. */
+.dm-status-pill,
+.dm-handoff-card .dm-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill, 999px);
+  background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+  /* --muted-strong, not --muted: in light, --muted on this surface-2 mix
+     (#f2f2f2) is 4.49:1 — just under WCAG AA 4.5 for 12px text — while
+     --muted-strong (#52525b in light) reaches 6.90:1. The status rules
+     below set their own colour and are unaffected: pending keeps
+     --muted on its lighter background (4.77:1), the rest use --text. */
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  vertical-align: middle;
+  transition:
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Replied: the one state that earns the accent mix. */
+.dm-status-pill.is-replied,
+.dm-handoff-card .dm-status.dm-status-replied {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--text);
+}
+
+/* Pending: dashed border = still open / in flight. */
+.dm-status-pill.is-pending,
+.dm-handoff-card .dm-status.dm-status-pending {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--surface-2) 35%, var(--surface));
+  color: var(--text-2);
+}
+
+/* Timeout: solid, one intensity step up from the base pill. */
+.dm-status-pill.is-timeout,
+.dm-handoff-card .dm-status.dm-status-timeout {
+  border-color: color-mix(in srgb, var(--text) 35%, var(--border));
+  background: color-mix(in srgb, var(--muted) 14%, var(--surface));
+  color: var(--text);
+}
+
+/* Failed: heaviest weight and the strongest border — readable at a glance. */
+.dm-status-pill.is-failed,
+.dm-handoff-card .dm-status.dm-status-failed {
+  border-color: color-mix(in srgb, var(--text) 60%, var(--border));
+  background: color-mix(in srgb, var(--muted) 22%, var(--surface));
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ---- Narrow widths: rows stack, the label stops holding a column ---- */
+@media (max-width: 520px) {
+  .dm-handoff-card .dm-handoff-detail {
+    padding: 10px 12px 12px;
+  }
+
+  .dm-handoff-card .dm-handoff-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .dm-handoff-card .dm-handoff-label {
+    flex: none;
+    min-width: 0;
+    width: auto;
+    padding-top: 0;
+  }
+
+  .dm-handoff-card .dm-handoff-toggle {
+    padding: 9px 10px;
+  }
+}
+
+/* ---- Reduced motion: nothing moves ---- */
+@media (prefers-reduced-motion: reduce) {
+  .dm-handoff-card,
+  .dm-handoff-card .dm-handoff-toggle,
+  .dm-handoff-card .dm-handoff-loading,
+  .dm-handoff-card .dm-handoff-loading::after,
+  .dm-status-pill,
+  .dm-handoff-card .dm-status {
+    transition: none;
+    animation: none;
+  }
+}

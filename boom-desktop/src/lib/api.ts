@@ -1,0 +1,2949 @@
+/// <reference types="vite/client" />
+/**
+ * Thin HTTP client for the Boom gateway API (`crates/boom-core (Rust)`, see API_CONTRACT.md).
+ * No retries, no caching — failures surface honestly.
+ * Every response is validated at runtime (unknown + narrowing); wrong shapes throw.
+ * Failure taxonomy: transport failures (network errors, timeouts — the
+ * backend never answered) throw `BackendUnreachableError`; non-2xx HTTP
+ * responses (the backend DID answer) throw `ApiHttpError` carrying the
+ * status, the server's message and its machine-readable code when one
+ * is present. Components should detect them with
+ * `isBackendUnreachableError()` / `isApiHttpError()` and render a
+ * fallback instead of crashing.
+ */
+import type {
+  Bot, BotDraft, BotTemplate, ChannelCapabilities, ChannelSegmentSupport, ChannelState, ChannelStatus,
+  ChatReply, ChatRequest, ChatStatus, Health,
+  McpApprovalDiff, McpApprovalInfo, McpCatalog, McpCatalogEntry, McpImportPreview, McpServerConfig,
+  McpServerStatus, McpServerTool, ReactionSupport, SegmentKind, Session, SupportLevel,
+  SshDiagReport, SshHost, SshHostDraft, SshImportReport,
+} from './types';
+import { parseSessionPlanResponse } from './planState';
+
+export const API_BASE: string = import.meta.env.VITE_API_BASE ?? 'http://localhost:18080';
+
+/**
+ * The per-install API token. Since the auth-tighten change
+ * (2026-11-04) the core's gate is GLOBAL: every owner route requires
+ * a valid token regardless of Origin (a bot turn's `shell_run` can
+ * forge an Origin with a plain curl, so the old trusted-Origin
+ * bypass let it rewrite provider keys, approvals, admission config
+ * and every other owner surface). Only health/version probes,
+ * browser OAuth callbacks, platform webhooks (own platform auth)
+ * and routine webhooks (own per-job secret) are exempt. Every
+ * helper and raw call site in the desktop therefore attaches this
+ * token via `apiAuthHeaders()`; the two header-less consumers
+ * (EventSource browser view, iframe report pages) receive it as a
+ * scoped `?token=` query parameter instead.
+ *
+ * Where the token comes from, in order:
+ * 1. Desktop (Tauri): the `api_token` command reads
+ *    `$BOOM_HOME/.api_token` — the file boom-core wrote at startup for
+ *    the backend this very app spawned. Same hand-off as
+ *    `zalo_bridge_token`.
+ * 2. Vite dev rig (plain browser, no Tauri): the developer copies the
+ *    token out of `$BOOM_HOME/.api_token` once and either sets
+ *    `VITE_BOOM_API_TOKEN` in `.env.local` or stores it in
+ *    localStorage under `boom.apiToken`. Without one, tools/run
+ *    honestly answers 401 in dev too.
+ *
+ * The result is cached for the page session (the token only changes
+ * when boom-core regenerates a corrupt token file, i.e. across
+ * restarts — and the page restarts with the app).
+ */
+let apiTokenPromise: Promise<string> | null = null;
+export function getApiToken(): Promise<string> {
+  apiTokenPromise ??= (async () => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const token = await invoke<string>('api_token');
+      if (token && token.trim()) return token.trim();
+    } catch {
+      // Not running inside Tauri (vite dev rig) — fall through.
+    }
+    const envToken = import.meta.env.VITE_BOOM_API_TOKEN as string | undefined;
+    if (envToken && envToken.trim()) return envToken.trim();
+    try {
+      return window.localStorage.getItem('boom.apiToken')?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  })();
+  return apiTokenPromise;
+}
+/**
+ * Authorization header carrying the per-install token (see
+ * getApiToken). Attach it to EVERY core API call — the gate is
+ * global now. Empty object when no token is available (vite dev
+ * rig without one configured): the server then honestly answers
+ * 401.
+ */
+export async function apiAuthHeaders(): Promise<Record<string, string>> {
+  const token = await getApiToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+/** Default per-request timeout: fail fast when the backend is not reachable. */
+const DEFAULT_TIMEOUT_MS = 10_000;
+/** Chat (SSE) needs a longer budget — the model streams for a while. */
+const CHAT_TIMEOUT_MS = 120_000;
+
+/**
+ * Base message for every backend-outage failure. The desktop app spawns the
+ * backend itself, so the fix is a restart — not a shell command.
+ */
+export const BACKEND_UNREACHABLE_MESSAGE =
+  'Boom backend is not running. Please restart the app — it starts automatically.';
+
+/**
+ * Help text for backend-outage failures. The frontend always runs inside
+ * Tauri now; kept as a function so existing imports keep working.
+ */
+export function getBackendHelpText(): string {
+  return BACKEND_UNREACHABLE_MESSAGE;
+}
+
+/**
+ * Thrown when the backend never produced a response at all: network
+ * errors (connection refused, DNS) and request timeouts. An HTTP
+ * error response is NOT this — the backend is up, so it surfaces as
+ * `ApiHttpError` instead. Catch it with `isBackendUnreachableError()`.
+ */
+export class BackendUnreachableError extends Error {
+  /** Extra context (HTTP status line, timeout length) — informational only. */
+  readonly detail?: string;
+
+  constructor(detail?: string) {
+    const base = getBackendHelpText();
+    super(detail ? `${base} (${detail})` : base);
+    this.name = 'BackendUnreachableError';
+    this.detail = detail;
+  }
+}
+
+/** Type guard so components can react to backend-outage failures specifically. */
+export function isBackendUnreachableError(err: unknown): err is BackendUnreachableError {
+  return err instanceof BackendUnreachableError;
+}
+
+/**
+ * Thrown when the backend refuses a turn because that conversation
+ * already has one running (HTTP 429 "agent busy" — the server's
+ * per-conversation turn lock). This is NOT an outage: the backend is
+ * up and the bot is mid-reply. Views catch it with
+ * `isAgentBusyError()` and switch into their busy presentation
+ * instead of showing the fatal backend-unreachable card. The user's
+ * copy for it is the `chat.agentBusy` i18n string, rendered by the
+ * views; `detail` keeps the server's raw message for debugging.
+ */
+export class AgentBusyError extends Error {
+  readonly detail?: string;
+
+  constructor(detail?: string) {
+    super(detail ? `agent busy (${detail})` : 'agent busy');
+    this.name = 'AgentBusyError';
+    this.detail = detail;
+  }
+}
+
+/** Type guard so components can react to busy rejections specifically. */
+export function isAgentBusyError(err: unknown): err is AgentBusyError {
+  return err instanceof AgentBusyError;
+}
+
+/**
+ * Thrown for a non-2xx HTTP response: the backend answered, so this is
+ * never an outage. Carries the HTTP `status`, the server's `{"error"}`
+ * message (`serverMessage`, also the Error's `message` and the `detail`
+ * slot existing consumers read to surface it deliberately), and the
+ * server's machine-readable `code` when the body carries one — views
+ * map known codes to localized copy instead of showing the raw string.
+ */
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly serverMessage: string;
+  readonly code?: string;
+  readonly detail: string;
+
+  constructor(status: number, serverMessage: string, code?: string) {
+    super(serverMessage || `HTTP ${status}`);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.serverMessage = serverMessage;
+    this.code = code;
+    this.detail = serverMessage;
+  }
+}
+
+/** Type guard so components can react to HTTP error responses specifically. */
+export function isApiHttpError(err: unknown): err is ApiHttpError {
+  return err instanceof ApiHttpError;
+}
+
+/**
+ * Fetch with an AbortController timeout.
+ * Transport failures are translated into BackendUnreachableError:
+ * - network errors (backend down, connection refused, DNS failure)
+ * - AbortError raised by our own timeout
+ */
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new BackendUnreachableError(`request timed out after ${timeoutMs / 1000}s`);
+    }
+    throw new BackendUnreachableError(err instanceof Error ? err.message : String(err));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null;
+}
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((d): d is string => typeof d === 'string');
+}
+function reqString(v: unknown, field: string): string {
+  if (typeof v !== 'string') throw new Error(`malformed response: ${field} must be a string`);
+  return v;
+}
+function nullableString(v: unknown, field: string): string | null {
+  return v === null ? null : reqString(v, field);
+}
+
+/** Extract the server's `{"error"}` message for a failed response. */
+async function readErrorMessage(res: Response): Promise<string> {
+  try {
+    const body: unknown = await res.json();
+    if (isRecord(body) && typeof body.error === 'string') return body.error;
+  } catch { /* body was not JSON */ }
+  return `HTTP ${res.status} ${res.statusText}`.trim();
+}
+
+/** Extract the server's error body: the `{"error"}` message plus the
+ * machine-readable `{"code"}` when the server sends one. */
+async function readErrorBody(res: Response): Promise<{ message: string; code?: string }> {
+  try {
+    const body: unknown = await res.json();
+    if (isRecord(body) && typeof body.error === 'string') {
+      return {
+        message: body.error,
+        code: typeof body.code === 'string' ? body.code : undefined,
+      };
+    }
+  } catch { /* body was not JSON */ }
+  return { message: `HTTP ${res.status} ${res.statusText}`.trim() };
+}
+
+/**
+ * Throw the right error for a failed response: HTTP 429 is the
+ * server's per-conversation turn lock refusing a second turn —
+ * an AgentBusyError, never a backend outage. Every other non-2xx
+ * status is an ApiHttpError: the backend answered, so presenting it
+ * as "backend is not running" would be a misdiagnosis (the v0.4.0
+ * incident: a 400 session-guard rejection rendered as an outage).
+ */
+async function throwForFailedResponse(res: Response): Promise<never> {
+  const { message, code } = await readErrorBody(res);
+  if (res.status === 429) throw new AgentBusyError(message);
+  throw new ApiHttpError(res.status, message, code);
+}
+
+/** GET `path`, validate the JSON body with `parse`. Transport failures
+ * throw BackendUnreachableError; HTTP error responses throw ApiHttpError. */
+async function getJson<T>(path: string, parse: (v: unknown) => T): Promise<T> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    { headers: { ...(await apiAuthHeaders()) } },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (!res.ok) await throwForFailedResponse(res);
+  let body: unknown;
+  try {
+    body = (await res.json()) as unknown;
+  } catch {
+    throw new Error(`malformed response: ${path} did not return JSON`);
+  }
+  return parse(body);
+}
+
+function parseErrors(v: unknown, field: string): Record<string, string> {
+  if (!isRecord(v)) throw new Error(`malformed response: ${field} must be an object`);
+  const out: Record<string, string> = {};
+  for (const [k, e] of Object.entries(v)) {
+    if (typeof e !== 'string') throw new Error(`malformed response: ${field}["${k}"] must be a string`);
+    out[k] = e;
+  }
+  return out;
+}
+
+function parseHealth(v: unknown): Health {
+  if (!isRecord(v)) throw new Error('malformed response: /api/health');
+  return { status: reqString(v.status, 'status'), version: reqString(v.version, 'version'), model: reqString(v.model, 'model') };
+}
+
+function parseSessions(v: unknown): Session[] {
+  if (!isRecord(v) || !Array.isArray(v.sessions)) throw new Error('malformed response: /api/sessions');
+  return v.sessions.map((s: unknown) => {
+    if (!isRecord(s)) throw new Error('malformed response: session entry');
+    return {
+      id: reqString(s.id, 'session.id'),
+      title: nullableString(s.title, 'session.title'),
+      updated_at: nullableString(s.updated_at, 'session.updated_at'),
+      message_count: typeof s.message_count === 'number' ? s.message_count : 0,
+    };
+  });
+}
+
+/**
+ * Normalize a raw backend channel state to a ChannelState. Accepts the new
+ * contract's `status` string ("connected" | "disconnected" | "not-configured" |
+ * "unsupported", separators may be `-` or `_`, case-insensitive) and falls
+ * back to the legacy `connected` boolean. Anything unrecognized becomes
+ * 'unknown' — never throws, so one bad entry can't blank the whole list.
+ */
+function parseChannelState(v: unknown): ChannelState {
+  if (typeof v === 'string') {
+    switch (v.trim().toLowerCase().replace(/[_ ]/g, '-')) {
+      case 'connected': return 'connected';
+      case 'disconnected': return 'disconnected';
+      case 'not-configured': case 'notconfigured': case 'unconfigured': return 'not-configured';
+      case 'unsupported': return 'unsupported';
+      case 'risk-ack-required': return 'risk-ack-required';
+    }
+  }
+  if (typeof v === 'boolean') return v ? 'connected' : 'disconnected';
+  return 'unknown';
+}
+
+/**
+ * Strip placeholder/dead-text the old backend used to leak through `detail`
+ * (e.g. "gateway daemon not wired"). Those strings must never reach the UI —
+ * the UI renders its own honest state labels instead.
+ */
+const PLACEHOLDER_DETAILS = [/gateway daemon not wired/i];
+function cleanChannelDetail(detail: string | null): string | null {
+  if (detail === null) return null;
+  const trimmed = detail.trim();
+  if (trimmed === '' || PLACEHOLDER_DETAILS.some((re) => re.test(trimmed))) return null;
+  return trimmed;
+}
+
+const SUPPORT_LEVELS: readonly SupportLevel[] = ['native', 'degraded', 'unsupported'];
+const SEGMENT_KINDS: readonly SegmentKind[] = [
+  'text', 'mention', 'reply', 'image', 'voice', 'video', 'file', 'sticker',
+  'location', 'contact', 'link', 'face', 'poke', 'forward',
+];
+
+function parseSupportLevel(v: unknown): SupportLevel | undefined {
+  return typeof v === 'string' && (SUPPORT_LEVELS as readonly string[]).includes(v)
+    ? (v as SupportLevel)
+    : undefined;
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/** Nullable number field: absent/null → null; a finite number → itself; anything else → malformed. */
+function parseNullableNumber(v: unknown): number | null | undefined {
+  if (v === undefined || v === null) return null;
+  return isFiniteNumber(v) ? v : undefined;
+}
+
+/**
+ * Parse the additive `capabilities` field of a channel row (BBP P7).
+ * Tolerant by contract: a well-formed row becomes the typed object;
+ * a missing or malformed row yields `undefined` — this never throws,
+ * so one bad capabilities payload cannot blank the channel list and
+ * the rest of the channel entry keeps parsing exactly as before.
+ */
+export function parseChannelCapabilities(v: unknown): ChannelCapabilities | undefined {
+  if (!isRecord(v)) return undefined;
+  const boolFields = [
+    'direct_messages', 'groups', 'threads', 'typing', 'presence',
+    'receipt_delivered', 'receipt_read', 'multi_account',
+  ] as const;
+  for (const f of boolFields) {
+    if (typeof v[f] !== 'boolean') return undefined;
+  }
+  const maxTextLen = parseNullableNumber(v.max_text_len);
+  if (maxTextLen === undefined) return undefined;
+  const mediaMaxBytes = parseNullableNumber(v.media_max_bytes);
+  if (mediaMaxBytes === undefined) return undefined;
+
+  if (!isRecord(v.segments)) return undefined;
+  const segments = {} as Record<SegmentKind, SupportLevel>;
+  for (const kind of SEGMENT_KINDS) {
+    const level = parseSupportLevel(v.segments[kind]);
+    if (level === undefined) return undefined;
+    segments[kind] = level;
+  }
+
+  const edit = parseSupportLevel(v.edit);
+  const deleteForEveryone = parseSupportLevel(v.delete_for_everyone);
+  const historyBackfill = parseSupportLevel(v.history_backfill);
+  if (edit === undefined || deleteForEveryone === undefined || historyBackfill === undefined) {
+    return undefined;
+  }
+
+  let reactions: ReactionSupport;
+  if (v.reactions === 'none' || v.reactions === 'any') {
+    reactions = v.reactions;
+  } else if (isRecord(v.reactions) && isStringArray(v.reactions.fixed)) {
+    reactions = { fixed: [...v.reactions.fixed] };
+  } else {
+    return undefined;
+  }
+
+  let replyWindow: ChannelCapabilities['reply_window'] = null;
+  if (v.reply_window !== undefined && v.reply_window !== null) {
+    if (
+      !isRecord(v.reply_window) ||
+      !isFiniteNumber(v.reply_window.window_secs) ||
+      (v.reply_window.outside_window !== 'template_only' &&
+        v.reply_window.outside_window !== 'forbidden')
+    ) {
+      return undefined;
+    }
+    replyWindow = {
+      window_secs: v.reply_window.window_secs,
+      outside_window: v.reply_window.outside_window,
+    };
+  }
+
+  let pacing: ChannelCapabilities['pacing'] = null;
+  if (v.pacing !== undefined && v.pacing !== null) {
+    if (
+      !isRecord(v.pacing) ||
+      !isFiniteNumber(v.pacing.min_interval_ms) ||
+      !isFiniteNumber(v.pacing.jitter_ms)
+    ) {
+      return undefined;
+    }
+    const daily = parseNullableNumber(v.pacing.daily_soft_cap);
+    if (daily === undefined) return undefined;
+    pacing = {
+      min_interval_ms: v.pacing.min_interval_ms,
+      jitter_ms: v.pacing.jitter_ms,
+      ...(v.pacing.daily_soft_cap !== undefined ? { daily_soft_cap: daily } : {}),
+    };
+  }
+
+  return {
+    direct_messages: v.direct_messages as boolean,
+    groups: v.groups as boolean,
+    threads: v.threads as boolean,
+    max_text_len: maxTextLen,
+    segments: segments as ChannelSegmentSupport,
+    edit,
+    delete_for_everyone: deleteForEveryone,
+    reactions,
+    typing: v.typing as boolean,
+    presence: v.presence as boolean,
+    receipt_delivered: v.receipt_delivered as boolean,
+    receipt_read: v.receipt_read as boolean,
+    reply_window: replyWindow,
+    media_max_bytes: mediaMaxBytes,
+    history_backfill: historyBackfill,
+    multi_account: v.multi_account as boolean,
+    pacing,
+  };
+}
+
+export function parseChannelEntry(c: unknown): ChannelStatus {
+  if (!isRecord(c)) throw new Error('malformed response: channel entry');
+  const name = reqString(c.name ?? c.id, 'channel.name');
+  const id = typeof c.id === 'string' && c.id.trim() !== '' ? c.id : name;
+  const state = 'status' in c ? parseChannelState(c.status) : parseChannelState(c.connected);
+  // Capabilities (BBP P7; absent/malformed on the wire → key omitted, never throws).
+  const capabilities = parseChannelCapabilities(c.capabilities);
+  return {
+    id,
+    name,
+    state,
+    detail: cleanChannelDetail(nullableString(c.detail ?? null, 'channel.detail')),
+    // Legacy compat: mirror the old boolean so older consumers keep working.
+    connected: state === 'connected' || (typeof c.connected === 'boolean' ? c.connected : false),
+    // Auto-reply binding (absent on the legacy contract → unbound/off).
+    bot_id: typeof c.bot_id === 'string' && c.bot_id.trim() !== '' ? c.bot_id : null,
+    auto_reply: c.auto_reply === true,
+    // Risk acknowledgement (BBP P2; absent on older backends → not acked).
+    risk_acknowledged: c.risk_acknowledged === true,
+    risk_acknowledged_at: typeof c.risk_acknowledged_at === 'string' ? c.risk_acknowledged_at : null,
+    ...(capabilities ? { capabilities } : {}),
+    allowed_senders: parseAllowedSenders(c.allowed_senders),
+  };
+}
+
+/** Defensive parse of a sender allowlist (IDEA 2); malformed → []. */
+export function parseAllowedSenders(v: unknown): { channel: string; sender_id: string }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { channel: string; sender_id: string }[] = [];
+  for (const item of v) {
+    if (
+      isRecord(item) &&
+      typeof item.channel === 'string' &&
+      item.channel.trim() !== '' &&
+      typeof item.sender_id === 'string' &&
+      item.sender_id.trim() !== ''
+    ) {
+      out.push({ channel: item.channel, sender_id: item.sender_id });
+    }
+  }
+  return out;
+}
+
+/**
+ * Parse GET /api/channels (new contract) and GET /api/channels/status
+ * (legacy contract): { channels: [...] }.
+ */
+function parseChannels(v: unknown): ChannelStatus[] {
+  if (!isRecord(v) || !Array.isArray(v.channels)) throw new Error('malformed response: /api/channels');
+  return v.channels.map(parseChannelEntry);
+}
+
+/** Result of POST /api/channels/:id/test. */
+export interface ChannelTestResult {
+  ok: boolean;
+  message: string | null;
+}
+
+function parseChannelTestResult(v: unknown): ChannelTestResult {
+  if (!isRecord(v)) throw new Error('malformed response: /api/channels/:id/test');
+  const ok = typeof v.ok === 'boolean' ? v.ok : typeof v.success === 'boolean' ? v.success : true;
+  const raw = typeof v.message === 'string' ? v.message : typeof v.detail === 'string' ? v.detail : null;
+  return { ok, message: cleanChannelDetail(raw) };
+}
+
+function parseChatReply(v: unknown): ChatReply {
+  if (!isRecord(v)) throw new Error('malformed response: /api/chat');
+  return {
+    reply: reqString(v.reply, 'reply'),
+    session_id: reqString(v.session_id, 'session_id'),
+    strategy: reqString(v.strategy, 'strategy'),
+    errors: parseErrors(v.errors, 'errors'),
+  };
+}
+
+export function getHealth(): Promise<Health> { return getJson('/api/health', parseHealth); }
+export function listSessions(): Promise<Session[]> { return getJson('/api/sessions', parseSessions); }
+
+/* ------------------------------------------------------------------ */
+/* Providers — single source for model / effort switching.             */
+/* Used by ComposerMenu, HeaderModelPill and the command palette's     */
+/* nested model/effort pages so every surface issues identical calls.  */
+/* ------------------------------------------------------------------ */
+
+/** One provider row from `GET /api/providers`. */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  models: string[];
+  has_key: boolean;
+  effort?: string | null;
+  /** Model saved in the provider config, when the backend reports it. */
+  saved_model?: string | null;
+}
+
+export interface ProvidersState {
+  providers: ProviderInfo[];
+  active: string | null;
+}
+
+/** GET `{API_BASE}/api/providers` → `{ providers, active }`. */
+export async function getProvidersState(): Promise<ProvidersState> {
+  const res = await fetch(`${API_BASE}/api/providers`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
+  if (!res.ok) throw new Error(`GET /api/providers failed: HTTP ${res.status}`);
+  const body = (await res.json()) as {
+    providers?: ProviderInfo[];
+    active?: string | null;
+  };
+  return { providers: body.providers ?? [], active: body.active ?? null };
+}
+
+/**
+ * POST /api/providers/config `{ provider_id, api_key: "", model }`.
+ * The empty api_key keeps the saved key (same call ComposerMenu and
+ * Settings have always made). Resolves to the response's `ok`.
+ */
+export async function setProviderModel(
+  providerId: string,
+  model: string,
+): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/providers/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+    body: JSON.stringify({ provider_id: providerId, api_key: "", model }),
+  });
+  return res.ok;
+}
+
+/**
+ * POST /api/providers/config `{ provider_id, effort }`.
+ * Effort is stored per provider; the route keeps the saved key/model
+ * when only the effort is sent.
+ */
+export async function setProviderEffort(
+  providerId: string,
+  effort: string,
+): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/providers/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+    body: JSON.stringify({ provider_id: providerId, effort }),
+  });
+  return res.ok;
+}
+/**
+ * Fetch the channel list. Tries the new contract (GET /api/channels) first
+ * and falls back to the legacy GET /api/channels/status during the backend
+ * transition — both are parsed by the same tolerant parser.
+ */
+export async function getChannels(): Promise<ChannelStatus[]> {
+  try {
+    return await getJson('/api/channels', parseChannels);
+  } catch (firstErr) {
+    try {
+      return await getJson('/api/channels/status', parseChannels);
+    } catch {
+      throw firstErr; // surface the new-contract error when both fail
+    }
+  }
+}
+
+/**
+ * Save credentials and connect a channel.
+ * Backend contract: POST /api/channels/:id/connect, body { token? }.
+ * Non-2xx responses throw ApiHttpError carrying the server's
+ * real `{"error"}` message — callers should display it verbatim.
+ */
+export function connectChannel(id: string, token?: string): Promise<void> {
+  const payload: Record<string, string> = {};
+  if (token !== undefined && token.trim() !== '') payload.token = token.trim();
+  return sendJson('POST', `/api/channels/${encodeURIComponent(id)}/connect`, () => undefined, payload);
+}
+
+/** Disconnect a channel: POST /api/channels/:id/disconnect. */
+export function disconnectChannel(id: string): Promise<void> {
+  return sendJson('POST', `/api/channels/${encodeURIComponent(id)}/disconnect`, () => undefined);
+}
+
+/** Send a test message through a channel: POST /api/channels/:id/test. */
+export function testChannel(id: string): Promise<ChannelTestResult> {
+  return sendJson('POST', `/api/channels/${encodeURIComponent(id)}/test`, parseChannelTestResult);
+}
+
+/** Result of POST /api/channels/:id/binding — the binding as stored. */
+export interface ChannelBindingResult {
+  bot_id: string | null;
+  auto_reply: boolean;
+}
+
+function parseChannelBinding(v: unknown): ChannelBindingResult {
+  if (!isRecord(v)) throw new Error('malformed response: /api/channels/:id/binding');
+  return {
+    bot_id: typeof v.bot_id === 'string' && v.bot_id.trim() !== '' ? v.bot_id : null,
+    auto_reply: v.auto_reply === true,
+  };
+}
+
+/**
+ * Replace a channel's auto-reply binding: POST /api/channels/:id/binding,
+ * body { bot_id, auto_reply }. The backend preserves the channel's
+ * stored credential — this only edits which bot answers and whether
+ * the runner is on. Non-2xx throws with the server's real message.
+ */
+export function setChannelBinding(
+  id: string,
+  botId: string | null,
+  autoReply: boolean,
+): Promise<ChannelBindingResult> {
+  return sendJson(
+    'POST',
+    `/api/channels/${encodeURIComponent(id)}/binding`,
+    parseChannelBinding,
+    { bot_id: botId, auto_reply: autoReply },
+  );
+}
+
+/** Result of POST /api/channels/:id/risk-ack — the updated channel row. */
+export interface ChannelRiskAckResult {
+  risk_acknowledged: boolean;
+  risk_acknowledged_at: string | null;
+  status: string | null;
+}
+
+function parseChannelRiskAck(v: unknown): ChannelRiskAckResult {
+  if (!isRecord(v)) throw new Error('malformed response: /api/channels/:id/risk-ack');
+  return {
+    risk_acknowledged: v.risk_acknowledged === true,
+    risk_acknowledged_at: typeof v.risk_acknowledged_at === 'string' ? v.risk_acknowledged_at : null,
+    status: typeof v.status === 'string' ? v.status : null,
+  };
+}
+
+/**
+ * Record (or revoke) the owner's risk acknowledgement for an
+ * unofficial channel: POST /api/channels/:id/risk-ack, body
+ * { acknowledged }. The backend stores it on the channel config;
+ * for whatsapp-personal the supervisor registers the bridge only
+ * while this is acknowledged (and conveys it to the bridge).
+ * Non-2xx throws with the server's real message.
+ */
+export function setChannelRiskAck(
+  id: string,
+  acknowledged: boolean,
+): Promise<ChannelRiskAckResult> {
+  return sendJson(
+    'POST',
+    `/api/channels/${encodeURIComponent(id)}/risk-ack`,
+    parseChannelRiskAck,
+    { acknowledged },
+  );
+}
+
+/* ---------------- Messenger Facebook OAuth ------------------------------ */
+
+export interface MessengerOAuthConfigStatus {
+  configured: boolean;
+  app_id: string | null;
+}
+
+function parseMessengerOAuthConfig(v: unknown): MessengerOAuthConfigStatus {
+  if (!isRecord(v)) throw new Error('malformed response: messenger oauth config');
+  return {
+    configured: v.configured === true,
+    app_id: typeof v.app_id === 'string' ? v.app_id : null,
+  };
+}
+
+/** GET /api/channels/messenger/oauth/config — app_id is public, the secret is never returned. */
+export function getMessengerOAuthConfig(): Promise<MessengerOAuthConfigStatus> {
+  return getJson('/api/channels/messenger/oauth/config', parseMessengerOAuthConfig);
+}
+
+/** POST /api/channels/messenger/oauth/config — save the Facebook App credentials. */
+export function saveMessengerOAuthConfig(appId: string, appSecret: string): Promise<void> {
+  return sendJson('POST', '/api/channels/messenger/oauth/config', () => undefined, {
+    app_id: appId.trim(),
+    app_secret: appSecret,
+  });
+}
+
+/** GET /api/channels/messenger/oauth/start → the Facebook Login URL to open in the browser. */
+export async function getMessengerOAuthUrl(): Promise<string> {
+  const v = await getJson<unknown>('/api/channels/messenger/oauth/start', (x) => x);
+  if (!isRecord(v) || typeof v.url !== 'string' || !v.url) {
+    throw new Error('malformed response: messenger oauth start');
+  }
+  return v.url;
+}
+
+/* ---------------- Google OAuth (one-click browser flow) -------------------- */
+
+export interface GoogleOAuthConfigStatus {
+  configured: boolean;
+}
+
+function parseGoogleOAuthConfig(v: unknown): GoogleOAuthConfigStatus {
+  if (!isRecord(v)) throw new Error('malformed response: google oauth config');
+  return { configured: v.configured === true };
+}
+
+/** GET /api/connectors/{id}/oauth/config — true when Client ID/Secret are set (env or saved). */
+export function getGoogleOAuthConfig(connectorId: string): Promise<GoogleOAuthConfigStatus> {
+  return getJson(`/api/connectors/${encodeURIComponent(connectorId)}/oauth/config`, parseGoogleOAuthConfig);
+}
+
+/** POST /api/connectors/{id}/oauth/config — save the Google OAuth client credentials (0600). */
+export function saveGoogleOAuthConfig(connectorId: string, clientId: string, clientSecret: string): Promise<void> {
+  return sendJson('POST', `/api/connectors/${encodeURIComponent(connectorId)}/oauth/config`, () => undefined, {
+    client_id: clientId.trim(),
+    client_secret: clientSecret.trim(),
+  });
+}
+
+/** GET /api/connectors/{id}/oauth/url → the Google consent URL to open in the browser. */
+export async function getGoogleOAuthUrl(connectorId: string): Promise<string> {
+  const v = await getJson<unknown>(`/api/connectors/${encodeURIComponent(connectorId)}/oauth/url`, (x) => x);
+  if (!isRecord(v) || typeof v.url !== 'string' || !v.url) {
+    throw new Error('malformed response: google oauth url');
+  }
+  return v.url;
+}
+
+/* ---------------- Custom bots (Grok-style) -------------------------------- */
+
+export function parseBot(v: unknown): Bot {
+  if (!isRecord(v)) throw new Error('malformed response: bot entry');
+  return {
+    id: reqString(v.id, 'bot.id'),
+    name: reqString(v.name, 'bot.name'),
+    description: typeof v.description === 'string' ? v.description : '',
+    system_prompt: typeof v.system_prompt === 'string' ? v.system_prompt : '',
+    avatar_emoji: typeof v.avatar_emoji === 'string' ? v.avatar_emoji : '',
+    avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : null,
+    avatar_color: typeof v.avatar_color === 'string' ? v.avatar_color : null,
+    allowed_tools: isStringArray(v.allowed_tools) ? v.allowed_tools : [],
+    denied_tools: isStringArray(v.denied_tools) ? v.denied_tools : [],
+    channel_bindings: isStringArray(v.channel_bindings) ? v.channel_bindings : [],
+    ssh_host_ids: isStringArray(v.ssh_host_ids) ? v.ssh_host_ids : [],
+    skill_names: isStringArray(v.skill_names) ? v.skill_names : [],
+    // Per-bot provider/model pinning must round-trip: BotPanel seeds its
+    // editor from these and saves them back, where "" means "clear the
+    // pin" — dropping them here silently unpinned the bot on any save.
+    provider_id: typeof v.provider_id === 'string' ? v.provider_id : null,
+    model: typeof v.model === 'string' ? v.model : null,
+    sender_allowlist: parseAllowedSenders(v.sender_allowlist),
+    is_active: v.is_active === true,
+  };
+}
+
+function parseBotTemplate(v: unknown): BotTemplate {
+  if (!isRecord(v)) throw new Error('malformed response: bot template entry');
+  const systemPrompt = typeof v.system_prompt === 'string' ? v.system_prompt : '';
+  return {
+    key: reqString(v.key, 'template.key'),
+    name: reqString(v.name, 'template.name'),
+    description: typeof v.description === 'string' ? v.description : '',
+    system_prompt: systemPrompt,
+    avatar_variant: typeof v.avatar_variant === 'string' ? v.avatar_variant : 'blob',
+    avatar_color: typeof v.avatar_color === 'string' ? v.avatar_color : '#6b7280',
+    allowed_tools: isStringArray(v.allowed_tools) ? v.allowed_tools : [],
+    skill_names: isStringArray(v.skill_names) ? v.skill_names : [],
+    author: typeof v.author === 'string' ? v.author : '',
+    category: typeof v.category === 'string' ? v.category : '',
+    featured: v.featured === true,
+    instructions: typeof v.instructions === 'string' && v.instructions !== '' ? v.instructions : systemPrompt,
+    install_count: typeof v.install_count === 'number' ? v.install_count : 0,
+    source: typeof v.source === 'string' && v.source !== '' ? v.source : 'builtin',
+  };
+}
+
+function parsePublishBotTemplateBody(v: unknown): BotTemplate {
+  if (!isRecord(v) || !isRecord(v.template)) throw new Error('malformed response: POST /api/bot-templates/publish');
+  return parseBotTemplate(v.template);
+}
+
+function parseBotTemplates(v: unknown): BotTemplate[] {
+  if (!isRecord(v) || !Array.isArray(v.templates)) throw new Error('malformed response: /api/bot-templates');
+  return v.templates.map(parseBotTemplate);
+}
+
+/** Parse `GET /api/bots` -> `{bots: Bot[]}`. */
+function parseBots(v: unknown): Bot[] {
+  if (!isRecord(v) || !Array.isArray(v.bots)) throw new Error('malformed response: /api/bots');
+  return v.bots.map(parseBot);
+}
+
+/** Parse `{bot: Bot}` bodies returned by POST/PUT /api/bots[/:id]. */
+function parseBotBody(v: unknown, path: string): Bot {
+  if (!isRecord(v) || !isRecord(v.bot)) throw new Error(`malformed response: ${path}`);
+  return parseBot(v.bot);
+}
+
+/**
+ * JSON request with a body (POST/PUT/DELETE). Validates the response with
+ * `parse`. Transport failures throw BackendUnreachableError; HTTP error
+ * responses throw ApiHttpError. Mirrors getJson conventions.
+ */
+async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, parse: (v: unknown) => T, payload?: unknown, opts?: { auth?: boolean }): Promise<T> {
+  // The gate is global (auth-tighten): the token rides on EVERY
+  // call. `opts.auth` is retained only so pre-gate call sites keep
+  // compiling; it no longer changes anything.
+  void opts;
+  const authHeaders = await apiAuthHeaders();
+  const res = await fetchWithTimeout(`${API_BASE}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  }, DEFAULT_TIMEOUT_MS);
+  if (!res.ok) await throwForFailedResponse(res);
+  let body: unknown;
+  try {
+    body = (await res.json()) as unknown;
+  } catch {
+    throw new Error(`malformed response: ${path} did not return JSON`);
+  }
+  return parse(body);
+}
+
+export function listBots(): Promise<Bot[]> {
+  return getJson('/api/bots', parseBots);
+}
+
+/* ---------------- SSH host book ------------------------------------------- */
+
+export function parseSshHost(v: unknown): SshHost {
+  if (!isRecord(v)) throw new Error('malformed response: ssh host entry');
+  const auth = v.auth === 'password' || v.auth === 'agent' ? v.auth : 'key';
+  const shell =
+    v.shell === 'sh' || v.shell === 'powershell' || v.shell === 'cmd' ? v.shell : 'auto';
+  const str = (x: unknown): string | null => (typeof x === 'string' && x !== '' ? x : null);
+  return {
+    id: reqString(v.id, 'sshHost.id'),
+    label: reqString(v.label, 'sshHost.label'),
+    hostname: reqString(v.hostname, 'sshHost.hostname'),
+    port: typeof v.port === 'number' ? v.port : 22,
+    username: reqString(v.username, 'sshHost.username'),
+    auth,
+    has_secret: v.has_secret === true,
+    key_fingerprint: str(v.key_fingerprint),
+    host_key_fingerprint: str(v.host_key_fingerprint),
+    host_key_type: str(v.host_key_type),
+    jump_host_id: str(v.jump_host_id),
+    shell,
+    detected_shell: str(v.detected_shell),
+    server_version: str(v.server_version),
+    enabled: v.enabled !== false,
+    note: str(v.note),
+    created_at: typeof v.created_at === 'string' ? v.created_at : '',
+    updated_at: typeof v.updated_at === 'string' ? v.updated_at : '',
+  };
+}
+
+function parseSshHostsBody(v: unknown): SshHost[] {
+  if (!isRecord(v) || !Array.isArray(v.hosts)) throw new Error('malformed response: GET /api/ssh/hosts');
+  return v.hosts.map(parseSshHost);
+}
+
+function parseSshHostBody(v: unknown): SshHost {
+  if (!isRecord(v)) throw new Error('malformed response: ssh host');
+  return parseSshHost(v.host);
+}
+
+/** GET /api/ssh/hosts — the whole host book (never any secret material). */
+export function listSshHosts(): Promise<SshHost[]> {
+  return getJson('/api/ssh/hosts', parseSshHostsBody);
+}
+
+/** POST /api/ssh/hosts — create a host; `draft.secret` goes to the core secret store. */
+export function createSshHost(draft: SshHostDraft): Promise<SshHost> {
+  return sendJson('POST', '/api/ssh/hosts', parseSshHostBody, draft, { auth: true });
+}
+
+/** PUT /api/ssh/hosts/{id} — update; omitting `secret` keeps the stored credential. */
+export function updateSshHost(id: string, draft: SshHostDraft): Promise<SshHost> {
+  return sendJson('PUT', `/api/ssh/hosts/${encodeURIComponent(id)}`, parseSshHostBody, draft, { auth: true });
+}
+
+/** DELETE /api/ssh/hosts/{id} — removes the host and its stored credentials. */
+export function deleteSshHost(id: string): Promise<void> {
+  return sendJson('DELETE', `/api/ssh/hosts/${encodeURIComponent(id)}`, () => undefined, undefined, { auth: true });
+}
+
+/** POST /api/ssh/hosts/{id}/test — staged diagnostics (dns → tcp → handshake → auth → exec). */
+export function testSshHost(id: string): Promise<SshDiagReport> {
+  return sendJson('POST', `/api/ssh/hosts/${encodeURIComponent(id)}/test`, (v) => v as SshDiagReport, {}, { auth: true });
+}
+
+/** POST /api/ssh/hosts/{id}/trust-key — record a new host key after a mismatch (owner decision). */
+export function trustSshHostKey(id: string, fingerprint: string): Promise<SshHost> {
+  return sendJson('POST', `/api/ssh/hosts/${encodeURIComponent(id)}/trust-key`, parseSshHostBody, { fingerprint }, { auth: true });
+}
+
+/** POST /api/ssh/import-config — import `~/.ssh/config` (or the given path) into the host book. */
+export function importSshConfig(path?: string): Promise<SshImportReport> {
+  return sendJson('POST', '/api/ssh/import-config', (v) => v as SshImportReport, path ? { path } : {}, { auth: true });
+}
+
+export interface SessionMessage {
+  id: number;
+  role: string;
+  content: string;
+  created_at: number;
+}
+
+function parseSessionMessages(v: unknown): SessionMessage[] {
+  if (!isRecord(v) || !Array.isArray(v.messages)) return [];
+  return v.messages
+    .filter(isRecord)
+    .map((m) => ({
+      id: typeof m.id === "number" ? m.id : 0,
+      role: typeof m.role === "string" ? m.role : "user",
+      content: typeof m.content === "string" ? m.content : "",
+      created_at: typeof m.created_at === "number" ? m.created_at : 0,
+    }))
+    .filter((m) => m.content.length > 0);
+}
+
+/** The agent's current plan for a session (update_plan), if any. */
+/** All combo definitions (Settings → Plugins → Combos). */
+export function getCombos(): Promise<import("./types").ComboDef[]> {
+  return getJson(`/api/combos`, (v) => {
+    if (!isRecord(v) || !Array.isArray(v.combos)) return [];
+    return v.combos.filter(isRecord).map((c) => ({
+      name: typeof c.name === "string" ? c.name : "",
+      members: Array.isArray(c.members)
+        ? c.members.filter((m): m is string => typeof m === "string")
+        : [],
+      strategy: typeof c.strategy === "string" ? c.strategy : "",
+    }));
+  });
+}
+
+/** Replace the whole combo set. Rejects with the backend's message. */
+export function saveCombos(combos: import("./types").ComboDef[]): Promise<void> {
+  return sendJson("PUT", "/api/combos", () => undefined, { combos });
+}
+
+export function getSessionPlan(sessionId: string): Promise<import("./types").PlanStep[] | null> {
+  // The shared parser keeps every status in the PlanStep union —
+  // the previous inline mapper whitelisted only in_progress/done and
+  // silently rewrote "blocked" steps to "pending" on restore.
+  return getJson(`/api/plans/${encodeURIComponent(sessionId)}`, parseSessionPlanResponse);
+}
+
+/** Load persisted history for a session (e.g. `botmsg_<bot_id>`). */
+export function getSessionMessages(sessionId: string): Promise<SessionMessage[]> {
+  return getJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, parseSessionMessages);
+}
+
+/* ---------------- Per-message feedback (like / dislike) ----------------- */
+
+/** One viewer's verdict on a message. The backend has no "clear": re-posting replaces. */
+export type MessageFeedbackValue = 'like' | 'dislike';
+
+function parseMessageFeedback(v: unknown): MessageFeedbackValue | null {
+  if (!isRecord(v) || !isRecord(v.feedback)) {
+    throw new Error('malformed response: /api/messages/:id/feedback');
+  }
+  const value = v.feedback.value;
+  if (value === null || value === undefined) return null;
+  if (value === 'like' || value === 'dislike') return value;
+  throw new Error('malformed response: feedback.value must be "like", "dislike" or null');
+}
+
+/**
+ * Current feedback for one message: GET /api/messages/:id/feedback →
+ * `{ok: true, feedback: {message_id, value, updated_at}}`, where `value`
+ * is null when the message has no feedback yet. Feedback is keyed by
+ * the message id exactly as given (DM and group ids both work).
+ */
+export function getMessageFeedback(messageId: string): Promise<MessageFeedbackValue | null> {
+  return getJson(`/api/messages/${encodeURIComponent(messageId)}/feedback`, parseMessageFeedback);
+}
+
+/**
+ * Store (or replace) the feedback verdict for one message:
+ * POST /api/messages/:id/feedback with `{value}`. There is no delete —
+ * posting the other value is how a verdict changes.
+ */
+export function postMessageFeedback(messageId: string, value: MessageFeedbackValue): Promise<void> {
+  return sendJson('POST', `/api/messages/${encodeURIComponent(messageId)}/feedback`, () => undefined, { value });
+}
+
+/** Compact a session: LLM summarizes history, replaces it with the summary. */
+export function compactSession(sessionId: string): Promise<{ ok: boolean; summary?: string; reason?: string }> {
+  return sendJson('POST', `/api/sessions/${encodeURIComponent(sessionId)}/compact`, (v) => {
+    if (!isRecord(v)) throw new Error("malformed response");
+    return {
+      ok: v.ok === true,
+      summary: typeof v.summary === "string" ? v.summary : undefined,
+      reason: typeof v.reason === "string" ? v.reason : undefined,
+    };
+  });
+}
+
+export function createBot(draft: BotDraft): Promise<Bot> {
+  return sendJson('POST', '/api/bots', (v) => parseBotBody(v, 'POST /api/bots'), draft);
+}
+
+export function updateBot(id: string, draft: BotDraft): Promise<Bot> {
+  // sendJson attaches the token unconditionally (global gate).
+  return sendJson('PUT', `/api/bots/${encodeURIComponent(id)}`, (v) => parseBotBody(v, 'PUT /api/bots/:id'), draft, { auth: true });
+}
+
+export function deleteBot(id: string): Promise<void> {
+  return sendJson('DELETE', `/api/bots/${encodeURIComponent(id)}`, () => undefined);
+}
+
+export function setActiveBot(id: string): Promise<void> {
+  return sendJson('POST', '/api/bots/active', () => undefined, { bot_id: id });
+}
+
+export function listBotTemplates(): Promise<BotTemplate[]> {
+  return getJson('/api/bot-templates', parseBotTemplates);
+}
+
+/** Publish one of the user's bots as a marketplace template: POST /api/bot-templates/publish. */
+export function publishBotTemplate(botId: string, name: string, category: string): Promise<BotTemplate> {
+  return sendJson(
+    'POST',
+    '/api/bot-templates/publish',
+    parsePublishBotTemplateBody,
+    { bot_id: botId, name, category },
+  );
+}
+
+/** Add a bot from a marketplace template: POST /api/bot-templates/{key}/use → the created bot. */
+export function useBotTemplate(key: string): Promise<Bot> {
+  return sendJson(
+    'POST',
+    `/api/bot-templates/${encodeURIComponent(key)}/use`,
+    (v) => parseBotBody(v, 'POST /api/bot-templates/:key/use'),
+  );
+}
+
+/* ---------------- MCP servers ------------------------------------------- */
+
+function parseMcpServerStatus(v: unknown): McpServerStatus {
+  if (!isRecord(v)) throw new Error('malformed response: mcp server entry');
+  return {
+    name: reqString(v.name, 'mcp.name'),
+    command: typeof v.command === 'string' ? v.command : '',
+    args: isStringArray(v.args) ? v.args : [],
+    transport: typeof v.transport === 'string' ? v.transport : 'stdio',
+    ...(typeof v.era === 'string' ? { era: v.era } : {}),
+    url: typeof v.url === 'string' ? v.url : '',
+    env_keys: isStringArray(v.env_keys) ? v.env_keys : [],
+    header_keys: isStringArray(v.header_keys) ? v.header_keys : [],
+    // Pre-Phase-1 backends omit disabled_tools — default to [].
+    disabled_tools: isStringArray(v.disabled_tools) ? v.disabled_tools : [],
+    disabled: v.disabled === true,
+    running: v.running === true,
+    tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,
+    error: typeof v.error === 'string' ? v.error : null,
+    stream_connected: v.stream_connected === true,
+    tools_dirty: v.tools_dirty === true,
+    recent_log: isStringArray(v.recent_log) ? v.recent_log : [],
+    // Phase 1: pre-Phase-1 backends omit the field — those servers were
+    // implicitly approved, so default to "approved", never to a state
+    // that would nag the user over nothing.
+    approval_state: typeof v.approval_state === 'string' ? v.approval_state : 'approved',
+  };
+}
+
+function parseMcpServers(v: unknown): McpServerStatus[] {
+  if (!isRecord(v) || !Array.isArray(v.servers)) throw new Error('malformed response: /api/mcp/servers');
+  return v.servers.map(parseMcpServerStatus);
+}
+
+export async function getSidebarOrder(): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/api/sidebar/order`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
+  if (!res.ok) return [];
+  const body = (await res.json()) as { order?: string[] };
+  return Array.isArray(body.order) ? body.order : [];
+}
+
+export async function setSidebarOrder(order: string[]): Promise<void> {
+  await fetch(`${API_BASE}/api/sidebar/order`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+    body: JSON.stringify({ order }),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Automatic user location (core contract:                          */
+/* GET|PUT|DELETE /api/settings/user-location-auto)                  */
+/* ------------------------------------------------------------------ */
+
+export type AutoLocationSource = 'auto-os' | 'auto-browser' | 'auto-ip';
+
+export interface AutoLocationRecord {
+  label: string | null;
+  lat: number | null;
+  lon: number | null;
+  source: AutoLocationSource | string | null;
+  accuracy_m: number | null;
+  accuracy_label: string | null;
+  /** Unix seconds. */
+  detected_at: number | null;
+}
+
+export interface UserLocationAutoState {
+  enabled: boolean;
+  auto: AutoLocationRecord | null;
+}
+
+function optFiniteNumber(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function optNonEmptyString(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v : null;
+}
+
+function parseUserLocationAuto(v: unknown): UserLocationAutoState {
+  if (!isRecord(v)) throw new Error('malformed response: /api/settings/user-location-auto');
+  // Absent `enabled` defaults to true: no stored preference = enabled,
+  // matching the contract's "absent record = enabled" rule.
+  const enabled = typeof v.enabled === 'boolean' ? v.enabled : true;
+  let auto: AutoLocationRecord | null = null;
+  if (isRecord(v.auto)) {
+    auto = {
+      label: optNonEmptyString(v.auto.label),
+      lat: optFiniteNumber(v.auto.lat),
+      lon: optFiniteNumber(v.auto.lon),
+      source: optNonEmptyString(v.auto.source),
+      accuracy_m: optFiniteNumber(v.auto.accuracy_m),
+      accuracy_label: optNonEmptyString(v.auto.accuracy_label),
+      detected_at: optFiniteNumber(v.auto.detected_at),
+    };
+  }
+  return { enabled, auto };
+}
+
+/** GET /api/settings/user-location-auto — auto-detection toggle + last auto record. */
+export function getUserLocationAuto(): Promise<UserLocationAutoState> {
+  return getJson('/api/settings/user-location-auto', parseUserLocationAuto);
+}
+
+/** PUT /api/settings/user-location-auto — report an OS-detected fix; core reverse-geocodes + stamps it. */
+export function reportAutoLocation(report: {
+  lat: number;
+  lon: number;
+  accuracy_m?: number | null;
+}): Promise<UserLocationAutoState> {
+  return sendJson('PUT', '/api/settings/user-location-auto', parseUserLocationAuto, {
+    report: {
+      source: 'auto-os',
+      lat: report.lat,
+      lon: report.lon,
+      ...(typeof report.accuracy_m === 'number' && Number.isFinite(report.accuracy_m)
+        ? { accuracy_m: report.accuracy_m }
+        : {}),
+    },
+  });
+}
+
+export interface OsLocation {
+  lat: number;
+  lon: number;
+  accuracy_m: number | null;
+}
+
+/**
+ * Invoke the Tauri `get_os_location` command (Windows OS geolocation).
+ * Follows getApiToken's lazy-import pattern. Returns null outside
+ * Tauri, on `ok:false` (denied / unsupported / error), and on any
+ * malformed reply — callers treat null as "no OS fix this time".
+ */
+export async function getOsLocation(): Promise<OsLocation | null> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<string>('get_os_location');
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!isRecord(parsed) || parsed.ok !== true) return null;
+    const lat = optFiniteNumber(parsed.lat);
+    const lon = optFiniteNumber(parsed.lon);
+    if (lat === null || lon === null) return null;
+    return { lat, lon, accuracy_m: optFiniteNumber(parsed.accuracy_m) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One best-effort automatic-location refresh: read the core state,
+ * and when auto-detection is enabled and the OS yields a fix, report
+ * it back to core. Fail-soft by design — a 404 (core half not landed
+ * yet), a denied OS prompt, or any other error is swallowed and the
+ * promise resolves with whatever state could be read (or null).
+ * No polling: the caller invokes this on app mount (App.tsx) — this
+ * mount-time supply is how the user's location reaches core directly
+ * in code, with no manual location surface in the UI.
+ */
+export async function refreshAutoLocation(): Promise<UserLocationAutoState | null> {
+  try {
+    const state = await getUserLocationAuto();
+    if (!state.enabled) return state;
+    const fix = await getOsLocation();
+    if (!fix) return state;
+    try {
+      return await reportAutoLocation(fix);
+    } catch {
+      return state;
+    }
+  } catch {
+    return null;
+  }
+}
+
+export interface BoomMcpServerInfo {
+  available: boolean;
+  command: string | null;
+}
+
+/** Where the bundled boom-mcp sidecar lives (null in dev builds). */
+export async function getBoomMcpServer(): Promise<BoomMcpServerInfo> {
+  const res = await fetch(`${API_BASE}/api/mcp/boom-server`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
+  if (!res.ok) return { available: false, command: null };
+  return (await res.json()) as BoomMcpServerInfo;
+}
+
+export interface FacebookPersonalServerInfo {
+  /** Absolute path of the bundled bridge binary (may not exist). */
+  path: string | null;
+  /** True when the bundled bridge binary is present on disk. */
+  available: boolean;
+  /** True when a saved Facebook login session (appstate.json) exists. */
+  session_present: boolean;
+}
+
+/**
+ * Where the bundled facebook-personal bridge lives + whether a login
+ * session is saved. `available: false` means this build does not bundle
+ * the bridge — callers must say so instead of writing an MCP config
+ * that can never spawn.
+ */
+export async function getFacebookPersonalServer(): Promise<FacebookPersonalServerInfo> {
+  const res = await fetch(`${API_BASE}/api/mcp/facebook-personal-server`, {
+    headers: { ...(await apiAuthHeaders()) },
+  });
+  if (!res.ok) return { path: null, available: false, session_present: false };
+  return (await res.json()) as FacebookPersonalServerInfo;
+}
+
+/** Validate a string→string record (env / headers). Throws on bad shapes. */
+function parseStringRecord(v: unknown, field: string): Record<string, string> {
+  if (!isRecord(v)) throw new Error(`malformed response: ${field} must be an object`);
+  const out: Record<string, string> = {};
+  for (const [k, e] of Object.entries(v)) {
+    if (typeof e !== 'string') throw new Error(`malformed response: ${field}["${k}"] must be a string`);
+    out[k] = e;
+  }
+  return out;
+}
+
+function optStringRecord(v: unknown, field: string): Record<string, string> | undefined {
+  return v === undefined || v === null ? undefined : parseStringRecord(v, field);
+}
+
+/**
+ * Parse a raw MCP server config object (catalog template, import-preview
+ * result, deeplink payload) into an McpServerConfig. Phase 1: `headers`
+ * and `disabled_tools` are carried EXPLICITLY — before this they survived
+ * a round-trip only because the backend kept stored headers when the
+ * field was empty. Unknown fields are dropped; missing core fields get
+ * their transport-appropriate defaults (an http template has no command).
+ */
+export function parseMcpServerConfig(v: unknown): McpServerConfig {
+  if (!isRecord(v)) throw new Error('malformed response: mcp server config');
+  const cfg: McpServerConfig = {
+    command: typeof v.command === 'string' ? v.command : '',
+    args: isStringArray(v.args) ? [...v.args] : [],
+    env: v.env === undefined || v.env === null ? {} : parseStringRecord(v.env, 'mcp.config.env'),
+    disabled: v.disabled === true,
+  };
+  if (typeof v.transport === 'string') cfg.transport = v.transport;
+  if (typeof v.url === 'string') cfg.url = v.url;
+  const headers = optStringRecord(v.headers, 'mcp.config.headers');
+  if (headers !== undefined) cfg.headers = headers;
+  if (v.disabled_tools !== undefined && v.disabled_tools !== null) {
+    if (!isStringArray(v.disabled_tools)) {
+      throw new Error('malformed response: mcp.config.disabled_tools must be a string array');
+    }
+    cfg.disabled_tools = [...v.disabled_tools];
+  }
+  return cfg;
+}
+
+/**
+ * Serialize an McpServerConfig for a PUT/install body. The exact inverse
+ * of parseMcpServerConfig: every field the config carries — including
+ * `headers` and `disabled_tools` — is emitted, so a fetch → edit → save
+ * round-trip is byte-for-value equal instead of silently dropping the
+ * Phase 1 fields. Absent optionals stay absent (an omitted `headers`
+ * means "keep the stored headers" to the backend, never "clear them").
+ */
+export function serializeMcpServerConfig(cfg: McpServerConfig): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    command: cfg.command,
+    args: [...cfg.args],
+    env: { ...cfg.env },
+    disabled: cfg.disabled,
+  };
+  if (cfg.transport !== undefined) out.transport = cfg.transport;
+  if (cfg.url !== undefined) out.url = cfg.url;
+  if (cfg.headers !== undefined) out.headers = { ...cfg.headers };
+  if (cfg.disabled_tools !== undefined) out.disabled_tools = [...cfg.disabled_tools];
+  return out;
+}
+
+export function listMcpServers(): Promise<McpServerStatus[]> {
+  return getJson('/api/mcp/servers', parseMcpServers);
+}
+
+/**
+ * Export the whole MCP setup as the ecosystem-standard
+ * `{mcpServers: {…}}` document: GET /api/mcp/servers/export.
+ * The backend blanks every env/header value (key names only), so
+ * the document is safe to share or paste into another MCP client.
+ */
+export function exportMcpServers(): Promise<Record<string, unknown>> {
+  return getJson('/api/mcp/servers/export', (v) => {
+    if (!isRecord(v) || !isRecord(v.mcpServers)) throw new Error('malformed response: mcp export');
+    return v;
+  });
+}
+
+/**
+ * Per-server config save: PUT /api/mcp/servers/{name} with ONE config
+ * object (Phase 0 route). Carries `headers` + `disabled_tools` via the
+ * serializer — this is the save path for tool toggles and approval-era
+ * edits of EXISTING servers.
+ */
+export function saveMcpServer(name: string, config: McpServerConfig): Promise<void> {
+  return sendJson('PUT', `/api/mcp/servers/${encodeURIComponent(name)}`, () => undefined,
+    serializeMcpServerConfig(config));
+}
+
+export function saveMcpServers(servers: Record<string, McpServerConfig>): Promise<void> {
+  return sendJson('PUT', '/api/mcp/servers', () => undefined, { mcp_servers: servers });
+}
+
+export function deleteMcpServer(name: string): Promise<void> {
+  return sendJson('DELETE', `/api/mcp/servers/${encodeURIComponent(name)}`, () => undefined);
+}
+
+export function refreshMcpServer(name: string): Promise<number> {
+  return sendJson('POST', `/api/mcp/servers/${encodeURIComponent(name)}/refresh`, (v) => {
+    if (!isRecord(v) || typeof v.tool_count !== 'number') throw new Error('malformed response: mcp refresh');
+    return v.tool_count;
+  });
+}
+
+/** Streamed log lines for one MCP server (http transport; rejects on 404). */
+export function getMcpServerLog(name: string): Promise<string[]> {
+  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/log`, (v) => {
+    if (!isRecord(v) || !isStringArray(v.log)) throw new Error('malformed response: mcp server log');
+    return v.log;
+  });
+}
+
+/* ---------------- MCP Phase 1: catalog / import / approval -------------- */
+
+function parseMcpCatalogEntry(v: unknown): McpCatalogEntry {
+  if (!isRecord(v)) throw new Error('malformed response: mcp catalog entry');
+  const badge = typeof v.key_badge === 'string' ? v.key_badge : 'keyless';
+  return {
+    id: reqString(v.id, 'mcp.catalog.id'),
+    name: reqString(v.name, 'mcp.catalog.name'),
+    publisher: typeof v.publisher === 'string' ? v.publisher : '',
+    verified: v.verified === true,
+    featured: v.featured === true,
+    category: typeof v.category === 'string' ? v.category : '',
+    description: typeof v.description === 'string' ? v.description : '',
+    license: typeof v.license === 'string' ? v.license : '',
+    ...(typeof v.license_note === 'string' ? { license_note: v.license_note } : {}),
+    key_badge: (['keyless', 'free_key', 'freemium', 'paid'] as const).includes(badge as never)
+      ? (badge as McpCatalogEntry['key_badge'])
+      : 'keyless',
+    transport: v.transport === 'http' ? 'http' : v.transport === 'sse' ? 'sse' : 'stdio',
+    version: typeof v.version === 'string' ? v.version : '',
+    config_template: parseMcpServerConfig(v.config_template),
+    required_secrets: Array.isArray(v.required_secrets)
+      ? v.required_secrets.filter(isRecord).map((s) => ({
+          name: reqString(s.name, 'mcp.catalog.secret.name'),
+          description: typeof s.description === 'string' ? s.description : '',
+          in: (s.in === 'header' ? 'header' : 'env') as 'env' | 'header',
+        }))
+      : [],
+    risk_notes: isStringArray(v.risk_notes) ? v.risk_notes : [],
+    ...(typeof v.tool_count_estimate === 'number' ? { tool_count_estimate: v.tool_count_estimate } : {}),
+    ...(typeof v.source_url === 'string' ? { source_url: v.source_url } : {}),
+  };
+}
+
+function parseMcpCatalog(v: unknown): McpCatalog {
+  if (!isRecord(v) || !Array.isArray(v.entries)) throw new Error('malformed response: /api/mcp/catalog');
+  return {
+    version: typeof v.version === 'number' ? v.version : 0,
+    entries: v.entries.map(parseMcpCatalogEntry),
+  };
+}
+
+/** The curated MCP catalog: GET /api/mcp/catalog. */
+export function getMcpCatalog(): Promise<McpCatalog> {
+  return getJson('/api/mcp/catalog', parseMcpCatalog);
+}
+
+function parseMcpImportPreview(v: unknown): McpImportPreview {
+  if (!isRecord(v)) throw new Error('malformed response: /api/mcp/import/preview');
+  return {
+    dialect: typeof v.dialect === 'string' ? v.dialect : '',
+    servers: Array.isArray(v.servers)
+      ? v.servers.filter(isRecord).map((s) => ({
+          name: reqString(s.name, 'mcp.import.server.name'),
+          config: parseMcpServerConfig(s.config),
+        }))
+      : [],
+    warnings: Array.isArray(v.warnings)
+      ? v.warnings.filter(isRecord).map((w) => ({
+          ...(typeof w.server === 'string' ? { server: w.server } : {}),
+          message: typeof w.message === 'string' ? w.message : '',
+        }))
+      : [],
+    blocked: Array.isArray(v.blocked)
+      ? v.blocked.filter(isRecord).map((b) => ({
+          ...(typeof b.server === 'string' ? { server: b.server } : {}),
+          package: typeof b.package === 'string' ? b.package : '',
+          reason: typeof b.reason === 'string' ? b.reason : '',
+        }))
+      : [],
+  };
+}
+
+/**
+ * Preview a pasted MCP config (any supported dialect, or a
+ * boom://mcp/install deeplink — the backend accepts the deeplink text
+ * directly): POST /api/mcp/import/preview. Malformed input rejects with
+ * the backend's `{error}` message verbatim (via ApiHttpError),
+ * exactly like every other sendJson failure in this file.
+ */
+export function previewMcpImport(text: string): Promise<McpImportPreview> {
+  return sendJson('POST', '/api/mcp/import/preview', parseMcpImportPreview, { text });
+}
+
+/**
+ * Install one NEW MCP server: POST /api/mcp/install. This must only ever
+ * be called from the mandatory review modal (McpInstallReview) after the
+ * user has seen the full command/URL, secrets and risk notes.
+ */
+export function installMcpServer(name: string, config: McpServerConfig): Promise<string[]> {
+  return sendJson('POST', '/api/mcp/install', (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error('malformed response: /api/mcp/install');
+    return isStringArray(v.warnings) ? v.warnings : [];
+  }, { name, config: serializeMcpServerConfig(config) });
+}
+
+/** Result of POST /api/mcp/validate: a live connect + tools/list check. */
+export interface McpValidation {
+  ok: boolean;
+  transport: string;
+  /** Negotiated protocol era ("modern" | "legacy") when a connection was established. */
+  era?: string;
+  tools: string[];
+  tool_count: number;
+  warnings: string[];
+  error?: string;
+}
+
+/**
+ * Live-validate one server config BEFORE install (real connect +
+ * initialize + tools/list + schema sanity server-side; installs
+ * nothing, writes no approval baseline): POST /api/mcp/validate.
+ */
+export function validateMcpServer(name: string, config: McpServerConfig): Promise<McpValidation> {
+  return sendJson('POST', '/api/mcp/validate', (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: /api/mcp/validate');
+    return {
+      ok: v.ok === true,
+      transport: typeof v.transport === 'string' ? v.transport : '',
+      ...(typeof v.era === 'string' ? { era: v.era } : {}),
+      tools: isStringArray(v.tools) ? v.tools : [],
+      tool_count: typeof v.tool_count === 'number' ? v.tool_count : 0,
+      warnings: isStringArray(v.warnings) ? v.warnings : [],
+      ...(typeof v.error === 'string' ? { error: v.error } : {}),
+    };
+  }, { name, config: serializeMcpServerConfig(config) });
+}
+
+/* ---------------- Skill marketplace (BoomMarketplace skills.json) ------ */
+
+export interface SkillMarketEntry {
+  name: string;
+  publisher: string;
+  description: string;
+  license: string;
+  category: string;
+  source: string;
+  kind: 'skill' | 'pack';
+}
+
+/** GET /api/skills/marketplace — the catalog repo's skills section. */
+export function getSkillMarketplace(): Promise<{ skills: SkillMarketEntry[]; error?: string }> {
+  return getJson('/api/skills/marketplace', (v) => {
+    if (!isRecord(v) || !Array.isArray(v.skills)) throw new Error('malformed response: /api/skills/marketplace');
+    return {
+      skills: v.skills.filter(isRecord).map((s) => ({
+        name: reqString(s.name, 'skills.marketplace.name'),
+        publisher: typeof s.publisher === 'string' ? s.publisher : '',
+        description: typeof s.description === 'string' ? s.description : '',
+        license: typeof s.license === 'string' ? s.license : '',
+        category: typeof s.category === 'string' ? s.category : '',
+        source: reqString(s.source, 'skills.marketplace.source'),
+        kind: (s.kind === 'pack' ? 'pack' : 'skill') as 'skill' | 'pack',
+      })),
+      ...(typeof v.error === 'string' ? { error: v.error } : {}),
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Per-bot custom skills ("add a skill from anywhere")                 */
+/* ------------------------------------------------------------------ */
+
+export interface BotCustomSkill {
+  name: string;
+  description: string;
+  source: string;
+  installed_at: number;
+  enabled: boolean;
+  file_count: number;
+}
+
+export interface SkillReviewFinding {
+  severity: 'block' | 'warn';
+  label: string;
+  file: string | null;
+}
+
+export interface SkillReview {
+  name: string;
+  description: string;
+  license: string | null;
+  compatibility: string | null;
+  allowed_tools: string | null;
+  file_paths: string[];
+  notes: string[];
+  findings: SkillReviewFinding[];
+  skipped: string[];
+}
+
+export interface RejectedSkillCandidate {
+  name: string | null;
+  folder: string | null;
+  errors: string[];
+  findings: SkillReviewFinding[];
+}
+
+export interface SkillPreview {
+  preview_id: string | null;
+  source: string;
+  candidates: SkillReview[];
+  rejected: RejectedSkillCandidate[];
+}
+
+function parseSkillFinding(v: unknown): SkillReviewFinding {
+  if (!isRecord(v)) throw new Error('malformed response: skill finding');
+  return {
+    severity: v.severity === 'block' ? 'block' : 'warn',
+    label: reqString(v.label, 'skill.finding.label'),
+    file: typeof v.file === 'string' ? v.file : null,
+  };
+}
+
+function stringList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+
+function parseBotCustomSkill(v: unknown): BotCustomSkill {
+  if (!isRecord(v)) throw new Error('malformed response: custom skill');
+  return {
+    name: reqString(v.name, 'customSkill.name'),
+    description: typeof v.description === 'string' ? v.description : '',
+    source: typeof v.source === 'string' ? v.source : '',
+    installed_at: typeof v.installed_at === 'number' ? v.installed_at : 0,
+    enabled: v.enabled === true,
+    file_count: typeof v.file_count === 'number' ? v.file_count : 0,
+  };
+}
+
+function parseSkillPreview(v: unknown): SkillPreview {
+  if (!isRecord(v)) throw new Error('malformed response: skill preview');
+  const candidates = Array.isArray(v.candidates)
+    ? v.candidates.map((c) => {
+        if (!isRecord(c)) throw new Error('malformed response: skill candidate');
+        return {
+          name: reqString(c.name, 'skill.candidate.name'),
+          description: typeof c.description === 'string' ? c.description : '',
+          license: typeof c.license === 'string' ? c.license : null,
+          compatibility: typeof c.compatibility === 'string' ? c.compatibility : null,
+          allowed_tools: typeof c.allowed_tools === 'string' ? c.allowed_tools : null,
+          file_paths: Array.isArray(c.files)
+            ? c.files
+                .filter(isRecord)
+                .map((f) => reqString(f.path, 'skill.candidate.file.path'))
+            : [],
+          notes: stringList(c.notes),
+          findings: Array.isArray(c.findings) ? c.findings.map(parseSkillFinding) : [],
+          skipped: stringList(c.skipped),
+        } as SkillReview;
+      })
+    : [];
+  const rejected = Array.isArray(v.rejected)
+    ? v.rejected.map((r) => {
+        if (!isRecord(r)) throw new Error('malformed response: rejected candidate');
+        return {
+          name: typeof r.name === 'string' ? r.name : null,
+          folder: typeof r.folder === 'string' ? r.folder : null,
+          errors: stringList(r.errors),
+          findings: Array.isArray(r.findings) ? r.findings.map(parseSkillFinding) : [],
+        } as RejectedSkillCandidate;
+      })
+    : [];
+  return {
+    preview_id: typeof v.preview_id === 'string' ? v.preview_id : null,
+    source: typeof v.source === 'string' ? v.source : '',
+    candidates,
+    rejected,
+  };
+}
+
+/** One evidence claim from a subagent result contract. */
+export interface SubagentEvidence {
+  claim: string;
+  /** true = harness-verified; false = checked and did not hold;
+   * null = not mechanically checkable. */
+  verified: boolean | null;
+}
+
+/** A finished subagent's result contract (the only thing a parent
+ * ever receives from a child run). */
+export interface SubagentReportView {
+  status: string;
+  summary: string;
+  evidence: SubagentEvidence[];
+  errors: string[];
+}
+
+/** One background subagent job of a bot, from
+ * GET /api/bots/{id}/subagent-jobs. Times are unix seconds. */
+export interface BotSubagentJob {
+  subagent_id: string;
+  /** running | done | failed | interrupted */
+  status: string;
+  task: string;
+  started_at: number;
+  finished_at: number | null;
+  report: SubagentReportView | null;
+}
+
+function parseSubagentReport(v: unknown): SubagentReportView | null {
+  if (!isRecord(v)) return null;
+  const evidence = Array.isArray(v.evidence)
+    ? v.evidence.flatMap((e) => {
+        if (!isRecord(e) || typeof e.claim !== 'string') return [];
+        return [
+          {
+            claim: e.claim,
+            verified: typeof e.verified === 'boolean' ? e.verified : null,
+          },
+        ];
+      })
+    : [];
+  return {
+    status: typeof v.status === 'string' ? v.status : '',
+    summary: typeof v.summary === 'string' ? v.summary : '',
+    evidence,
+    errors: Array.isArray(v.errors)
+      ? v.errors.filter((x): x is string => typeof x === 'string')
+      : [],
+  };
+}
+
+function parseBotSubagentJob(v: unknown): BotSubagentJob {
+  if (!isRecord(v)) throw new Error('malformed response: subagent job');
+  return {
+    subagent_id: reqString(v.subagent_id, 'subagentJob.subagent_id'),
+    status: typeof v.status === 'string' ? v.status : '',
+    task: typeof v.task === 'string' ? v.task : '',
+    started_at: typeof v.started_at === 'number' ? v.started_at : 0,
+    finished_at: typeof v.finished_at === 'number' ? v.finished_at : null,
+    report: parseSubagentReport(v.report),
+  };
+}
+
+/** GET /api/bots/{id}/subagent-jobs — background jobs THIS bot spawned. */
+export function getBotSubagentJobs(botId: string): Promise<BotSubagentJob[]> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/subagent-jobs`, (v) => {
+    if (!isRecord(v) || !Array.isArray(v.jobs)) {
+      throw new Error('malformed response: /subagent-jobs');
+    }
+    return v.jobs.map(parseBotSubagentJob);
+  });
+}
+
+/** GET /api/bots/{id}/custom-skills — skills installed on THIS bot only. */
+export function getBotCustomSkills(botId: string): Promise<BotCustomSkill[]> {
+  return getJson(`/api/bots/${encodeURIComponent(botId)}/custom-skills`, (v) => {
+    if (!isRecord(v) || !Array.isArray(v.skills)) {
+      throw new Error('malformed response: /custom-skills');
+    }
+    return v.skills.map(parseBotCustomSkill);
+  });
+}
+
+export type SkillPreviewInput =
+  | { url: string }
+  | { text: string }
+  | { local_path: string }
+  | { files: Array<{ path: string; content: string }>; folder?: string };
+
+/** POST /api/bots/{id}/custom-skills/preview — fetch + validate + scan. */
+export function previewBotCustomSkill(
+  botId: string,
+  input: SkillPreviewInput,
+): Promise<SkillPreview> {
+  return sendJson(
+    'POST',
+    `/api/bots/${encodeURIComponent(botId)}/custom-skills/preview`,
+    parseSkillPreview,
+    input,
+  );
+}
+
+/** POST /api/bots/{id}/custom-skills/install — installs DISABLED. */
+export function installBotCustomSkill(
+  botId: string,
+  previewId: string,
+  name: string,
+): Promise<BotCustomSkill> {
+  return sendJson(
+    'POST',
+    `/api/bots/${encodeURIComponent(botId)}/custom-skills/install`,
+    parseBotCustomSkill,
+    { preview_id: previewId, name },
+  );
+}
+
+/** POST /api/bots/{id}/custom-skills/{name}/enabled */
+export function setBotCustomSkillEnabled(
+  botId: string,
+  name: string,
+  enabled: boolean,
+): Promise<BotCustomSkill> {
+  return sendJson(
+    'POST',
+    `/api/bots/${encodeURIComponent(botId)}/custom-skills/${encodeURIComponent(name)}/enabled`,
+    parseBotCustomSkill,
+    { enabled },
+  );
+}
+
+/** DELETE /api/bots/{id}/custom-skills/{name} */
+export function removeBotCustomSkill(botId: string, name: string): Promise<void> {
+  return sendJson(
+    'DELETE',
+    `/api/bots/${encodeURIComponent(botId)}/custom-skills/${encodeURIComponent(name)}`,
+    () => undefined,
+  );
+}
+
+/**
+ * Stage a marketplace skill through the EXISTING pipeline
+ * (POST /api/skills/install or /install-pack): clone → security
+ * scan → staging. Nothing is installed until approveStagedSkill.
+ * Returns the staged skill names.
+ */
+export function stageMarketplaceSkill(entry: SkillMarketEntry): Promise<string[]> {
+  const path = entry.kind === 'pack' ? '/api/skills/install-pack' : '/api/skills/install';
+  return sendJson('POST', path, (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error(`malformed response: ${path}`);
+    if (entry.kind === 'pack') {
+      return Array.isArray(v.staged_skills)
+        ? v.staged_skills.filter(isRecord).map((s) => reqString(s.name, 'skills.pack.staged.name'))
+        : [];
+    }
+    return [reqString(v.name, 'skills.install.name')];
+  }, { source: entry.source });
+}
+
+/** Approve one staged skill (the pipeline's human gate): POST /api/skills/staging/{name}/approve. */
+export function approveStagedSkill(name: string): Promise<void> {
+  return sendJson('POST', `/api/skills/staging/${encodeURIComponent(name)}/approve`, (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: skills staging approve');
+  }, {});
+}
+
+function parseMcpServerTools(v: unknown): McpServerTool[] {
+  if (!isRecord(v) || !Array.isArray(v.tools)) throw new Error('malformed response: mcp server tools');
+  return v.tools.filter(isRecord).map((t) => ({
+    name: reqString(t.name, 'mcp.tool.name'),
+    boom_name: typeof t.boom_name === 'string' ? t.boom_name : '',
+    description: typeof t.description === 'string' ? t.description : '',
+    disabled: t.disabled === true,
+  }));
+}
+
+/** Tools of one installed server, with per-tool disabled state. */
+export function getMcpServerTools(name: string): Promise<McpServerTool[]> {
+  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/tools`, parseMcpServerTools);
+}
+
+function parseMcpApproval(v: unknown): McpApprovalInfo {
+  if (!isRecord(v)) throw new Error('malformed response: mcp server approval');
+  let diff: McpApprovalDiff | undefined;
+  if (isRecord(v.diff)) {
+    const d = v.diff;
+    diff = {
+      config_changes: Array.isArray(d.config_changes)
+        ? d.config_changes.filter(isRecord).map((c) => ({
+            field: typeof c.field === 'string' ? c.field : '',
+            from: typeof c.from === 'string' ? c.from : '',
+            to: typeof c.to === 'string' ? c.to : '',
+          }))
+        : [],
+      tools_added: isStringArray(d.tools_added) ? d.tools_added : [],
+      tools_removed: isStringArray(d.tools_removed) ? d.tools_removed : [],
+      tools_changed: isStringArray(d.tools_changed) ? d.tools_changed : [],
+    };
+  }
+  return { state: typeof v.state === 'string' ? v.state : 'approved', ...(diff ? { diff } : {}) };
+}
+
+/** Approval state + pending diff for one installed server. */
+export function getMcpApproval(name: string): Promise<McpApprovalInfo> {
+  return getJson(`/api/mcp/servers/${encodeURIComponent(name)}/approval`, parseMcpApproval);
+}
+
+/** Approve the pending config/tool changes of one installed server. */
+export function approveMcpServer(name: string): Promise<void> {
+  return sendJson('POST', `/api/mcp/servers/${encodeURIComponent(name)}/approve`, (v) => {
+    if (!isRecord(v) || v.ok !== true) throw new Error('malformed response: mcp approve');
+  });
+}
+
+/* ---------------- Provider setup wizard ----------------------------------- */
+
+/**
+ * Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
+ *   POST /api/providers/config -> { provider_id, api_key, model, base_url? } -> { ok: true }
+ *   POST /api/providers/test   -> { provider_id } -> { ok: boolean, message: string }
+ *
+ * Keys are only ever sent to the backend; the client never persists them
+ * (localStorage included).
+ */
+export interface ProviderConfigDraft {
+  /** API key for the provider; omit when the provider needs no key (Ollama). */
+  apiKey?: string;
+  /** Model id the wizard picked for this provider. */
+  model?: string;
+  /** Custom base URL (OpenAI-compatible endpoints only). */
+  baseUrl?: string;
+}
+
+function parseOkFlag(v: unknown, path: string): void {
+  if (!isRecord(v) || v.ok !== true) throw new Error(`malformed response: ${path}`);
+}
+
+/** Save the wizard's provider choice (writes ~/.boom/providers.json 0600). */
+export function saveProviderConfig(providerId: string, draft: ProviderConfigDraft): Promise<void> {
+  return sendJson('POST', '/api/providers/config',
+    (v) => parseOkFlag(v, 'POST /api/providers/config'),
+    {
+      provider_id: providerId,
+      api_key: draft.apiKey,
+      model: draft.model,
+      base_url: draft.baseUrl,
+    });
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string | null;
+}
+
+function parseProviderTest(v: unknown): ProviderTestResult {
+  if (!isRecord(v)) throw new Error('malformed response: POST /api/providers/test');
+  if (typeof v.ok !== 'boolean') throw new Error('malformed response: POST /api/providers/test — ok must be a boolean');
+  return { ok: v.ok, message: typeof v.message === 'string' ? v.message : null };
+}
+
+/**
+ * Test the currently saved config for `providerId`.
+ * Call `saveProviderConfig()` first — the backend tests what it has stored.
+ */
+export function testProviderConnection(providerId: string): Promise<ProviderTestResult> {
+  return sendJson('POST', '/api/providers/test', parseProviderTest, { provider_id: providerId });
+}
+
+/* ---------------- Provider-not-configured detection --------------------- */
+
+/**
+ * Exact `error` string the gateway returns from POST /api/chat when the
+ * backend runs degraded because no AI provider key is configured
+ * (`self._error(503, "agent brain not configured")` in crates/boom-core (Rust) —
+ * see `build_real_api`). The error-body reader keeps it intact on
+ * `ApiHttpError.serverMessage`.
+ */
+export const PROVIDER_NOT_CONFIGURED_ERROR = 'agent brain not configured';
+
+/**
+ * True when `err` is the backend honestly reporting that chat cannot run
+ * because no AI provider is configured (HTTP 503). The chat view uses this
+ * to show a gentle "open Settings" prompt instead of the generic
+ * backend-unreachable error.
+ */
+export function isProviderNotConfiguredError(err: unknown): err is ApiHttpError {
+  return (
+    isApiHttpError(err) &&
+    err.status === 503 &&
+    err.serverMessage === PROVIDER_NOT_CONFIGURED_ERROR
+  );
+}
+
+/* ---------------- Ollama ----------------------------------------------- */
+
+/**
+ * Backend contract (crates/boom-core (Rust), extends webui API_CONTRACT.md):
+ *   GET /api/providers/ollama/status -> { running: boolean, models: string[] }
+ *
+ * Always answers 200 — `running: false` means Ollama is not installed,
+ * not running, or unreachable on localhost:11434.
+ */
+export interface OllamaStatus {
+  /** Whether the local Ollama daemon answered. */
+  running: boolean;
+  /** Installed model names (e.g. ["llama3.1", "codellama:7b"]). */
+  models: string[];
+}
+
+function parseOllamaStatus(v: unknown): OllamaStatus {
+  const path = 'GET /api/providers/ollama/status';
+  if (!isRecord(v)) throw new Error(`malformed response: ${path}`);
+  if (typeof v.running !== 'boolean') throw new Error(`malformed response: ${path} — running must be a boolean`);
+  if (!isStringArray(v.models)) throw new Error(`malformed response: ${path} — models must be string[]`);
+  return { running: v.running, models: v.models };
+}
+
+export function getOllamaStatus(): Promise<OllamaStatus> {
+  return getJson('/api/providers/ollama/status', parseOllamaStatus);
+}
+
+interface SseState { text: string | null; sessionId: string; strategy: string; errors: Record<string, string> }
+
+/** Handle one parsed SSE event. Returns true on terminal `done`; throws on `error`. */
+function handleSseEvent(name: string, data: unknown, onStatus: ((s: ChatStatus) => void) | undefined, st: SseState): boolean {
+  if (name === 'status') {
+    if (isRecord(data) && typeof data.phase === 'string') {
+      onStatus?.({
+        phase: data.phase,
+        detail: typeof data.detail === 'string' ? data.detail : undefined,
+        kind: typeof data.kind === 'string' ? data.kind : undefined,
+        object: typeof data.object === 'string' ? data.object : undefined,
+      });
+    }
+  } else if (name === 'message') {
+    if (isRecord(data) && typeof data.text === 'string') st.text = data.text;
+  } else if (name === 'done') {
+    if (isRecord(data)) {
+      if (typeof data.session_id === 'string') st.sessionId = data.session_id;
+      if (typeof data.strategy === 'string') st.strategy = data.strategy;
+      if (isRecord(data.errors)) st.errors = parseErrors(data.errors, 'errors');
+    }
+    return true;
+  } else if (name === 'error') {
+    throw new Error(isRecord(data) && typeof data.error === 'string' ? data.error : 'agent error');
+  }
+  return false;
+}
+
+/** Consume an SSE stream and resolve a ChatReply from its events. */
+async function readSseReply(res: Response, req: ChatRequest, onStatus?: (s: ChatStatus) => void): Promise<ChatReply> {
+  if (!res.body) throw new Error('server closed the stream');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const st: SseState = { text: null, sessionId: '', strategy: '', errors: {} };
+  let eventName = '';
+  let dataLines: string[] = [];
+  let buffer = '';
+  let finished = false;
+
+  const dispatch = (): void => {
+    const raw = dataLines.join('\n');
+    dataLines = [];
+    const name = eventName;
+    eventName = '';
+    if (name === '') return;
+    let data: unknown;
+    try {
+      data = raw === '' ? undefined : (JSON.parse(raw) as unknown);
+    } catch {
+      throw new Error('malformed SSE event data');
+    }
+    if (handleSseEvent(name, data, onStatus, st)) finished = true;
+  };
+
+  try {
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        if (line === '') dispatch();
+        else if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5));
+        /* `: comments` and other lines are ignored */
+      }
+    }
+    dispatch(); // trailing event without a final blank line
+  } finally {
+    try { await reader.cancel(); } catch { /* already closed */ }
+    reader.releaseLock();
+  }
+
+  if (st.text === null && !finished) throw new Error('stream ended before the reply completed');
+  return {
+    reply: st.text ?? '',
+    session_id: st.sessionId || req.session_id || '',
+    strategy: st.strategy || req.strategy || 'auto',
+    errors: st.errors,
+  };
+}
+
+/**
+ * POST /api/chat (SSE stream). Chat keeps its own 120s budget — a 10s default
+ * would kill legitimate long model responses. Network/timeout failures throw
+ * BackendUnreachableError (the timeout detail says "after 120s"); HTTP error
+ * responses throw ApiHttpError.
+ */
+export async function postChat(req: ChatRequest, onStatus?: (s: ChatStatus) => void): Promise<ChatReply> {
+  const res = await fetchWithTimeout(`${API_BASE}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(await apiAuthHeaders()) },
+    body: JSON.stringify(req),
+  }, CHAT_TIMEOUT_MS);
+  if (!res.ok) await throwForFailedResponse(res);
+  if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    return await readSseReply(res, req, onStatus);
+  }
+  let body: unknown;
+  try {
+    body = (await res.json()) as unknown;
+  } catch {
+    throw new Error('malformed response: /api/chat did not return JSON');
+  }
+  return parseChatReply(body);
+}
+
+/**
+ * Ask the running turn of a conversation to stop (the composer's
+ * Stop button). The server ends the turn at its next step boundary —
+ * immediately while it is generating. Resolves false when nothing is
+ * running under the given ids. Never throws: a failed cancel just
+ * leaves the turn running.
+ */
+export async function cancelTurn(ids: {
+  bot_id?: string;
+  group_id?: string;
+  session_id?: string;
+}): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/api/turns/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await apiAuthHeaders()) },
+      body: JSON.stringify(ids),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { cancelled?: unknown };
+    return body.cancelled === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a turn is currently running for a conversation. */
+export interface TurnStatus {
+  running: boolean;
+}
+
+export function parseTurnStatus(v: unknown): TurnStatus {
+  if (!isRecord(v)) throw new Error('malformed response: /api/turns/status');
+  return { running: v.running === true };
+}
+
+/**
+ * GET /api/turns/status — is a turn running for this conversation
+ * right now? Backed server-side by the same per-conversation turn
+ * locks the chat/group routes acquire, so it sees turns started from
+ * anywhere (another view, a channel, a cron fire). Conversation
+ * views poll it on entry and lightly while open to render their
+ * remote-busy state. Unknown ids answer `running: false`.
+ */
+export function getTurnStatus(ids: {
+  bot_id?: string;
+  group_id?: string;
+  session_id?: string;
+}): Promise<TurnStatus> {
+  const params = new URLSearchParams();
+  if (ids.session_id) params.set('session_id', ids.session_id);
+  if (ids.group_id) params.set('group_id', ids.group_id);
+  if (ids.bot_id) params.set('bot_id', ids.bot_id);
+  const qs = params.toString();
+  return getJson(`/api/turns/status${qs ? `?${qs}` : ''}`, parseTurnStatus);
+}
+
+/* ------------------------------------------------------------------ */
+/* Interactive report pages (bot-created HTML artifacts)               */
+/* ------------------------------------------------------------------ */
+
+export interface ReportPage {
+  title: string;
+  slug: string;
+  created_at: number;
+  bytes: number;
+}
+
+function parseReportPage(v: unknown): ReportPage {
+  if (!isRecord(v)) throw new Error('malformed response: page must be an object');
+  return {
+    title: reqString(v.title, 'page.title'),
+    slug: reqString(v.slug, 'page.slug'),
+    created_at: typeof v.created_at === 'number' ? v.created_at : 0,
+    bytes: typeof v.bytes === 'number' ? v.bytes : 0,
+  };
+}
+
+function parseReportPages(v: unknown): ReportPage[] {
+  if (!isRecord(v)) throw new Error('malformed response: /api/pages');
+  if (!Array.isArray(v.pages)) throw new Error('malformed response: /api/pages pages must be an array');
+  return v.pages.map(parseReportPage);
+}
+
+/** List all bot-created report pages, newest first. */
+export function listPages(): Promise<ReportPage[]> {
+  return getJson('/api/pages', parseReportPages);
+}
+
+/** Delete a report page by slug. */
+export function deletePage(slug: string): Promise<void> {
+  return sendJson('DELETE', `/api/pages/${encodeURIComponent(slug)}`, () => undefined);
+}
+
+/**
+ * Direct URL to view a page (also used by the PageViewer iframe).
+ * An iframe cannot set headers, so when `token` is given it rides
+ * as the scoped `?token=` parameter the core accepts on exactly
+ * this GET shape (auth-tighten). Callers resolve the token via
+ * getApiToken() first; without one the core honestly answers 401.
+ */
+export function pageUrl(slug: string, token?: string): string {
+  const base = `${API_BASE}/api/pages/${encodeURIComponent(slug)}`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+}
+
+/** Where the backend keeps all user data (provider keys, bots, channels). */
+export function getDataDir(): Promise<string> {
+  return getJson('/api/version', (v) => {
+    if (!isRecord(v)) throw new Error('malformed response: /api/version');
+    if (typeof v.data_dir !== 'string') throw new Error('malformed response: /api/version data_dir must be a string');
+    return v.data_dir;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Bot Browser v2: pool status, live-view input/control, saved logins  */
+/* ------------------------------------------------------------------ */
+
+/** One bot's entry in the browser pool status (sidecar shape, read defensively). */
+export interface BrowserBotStatus {
+  bot_id: string;
+  /** Pool tier: "hot" (page open), "warm" (context alive, no page), "cold"
+   *  (profile on disk only — synthesized by `parseBrowserStatus` from the
+   *  sidecar's cold report), or a future value. */
+  tier: string;
+  has_page: boolean;
+  last_url?: string;
+  /** Current page title (live entries; null when no page / unreadable). */
+  title?: string | null;
+  /** Last activity (live entries: the sidecar's `used_at_ms`). */
+  used_at_ms?: number;
+  /** Last activity for a cold entry: its saved session's mtime. */
+  last_active_ms?: number;
+  /** True while a human holds the controls for this bot. */
+  control_held?: boolean;
+  /** Pending help request (e.g. a login wall or 2FA the bot cannot pass alone). */
+  help?: { reason: string; since_ms: number } | null;
+  /** Wave 6: how the last help request ended when the user handed
+   *  control back with an explicit outcome. Absent/null when no
+   *  marked hand-back has happened (unmarked releases record
+   *  nothing, exactly as before). */
+  last_help_resolution?: {
+    outcome: "done" | "skipped";
+    reason: string;
+    at_ms: number;
+  } | null;
+}
+
+/** One cold bot's detail row from the sidecar's `cold_details`. */
+export interface BrowserColdDetail {
+  bot_id: string;
+  last_url?: string;
+  last_active_ms?: number | null;
+}
+
+/** Verbatim sidecar pool status; fields beyond `bots` are optional by contract. */
+export interface BrowserPoolStatus {
+  bots: BrowserBotStatus[];
+  cold_bots?: unknown;
+  cold_details?: BrowserColdDetail[];
+  shards?: number;
+  caps?: Record<string, unknown>;
+  counts?: Record<string, unknown>;
+  downloads?: unknown;
+  help_requests?: unknown;
+  control_held_bots?: unknown;
+  last_help_resolutions?: unknown;
+}
+
+/** Parse one `last_help_resolution` record (Wave 6), defensively:
+ *  an outcome that is not exactly "done"/"skipped" is not a
+ *  resolution — it parses to null rather than being trusted. */
+export function parseHelpResolution(
+  raw: unknown,
+): { outcome: "done" | "skipped"; reason: string; at_ms: number } | null {
+  if (!isRecord(raw)) return null;
+  if (raw.outcome !== "done" && raw.outcome !== "skipped") return null;
+  return {
+    outcome: raw.outcome,
+    reason: typeof raw.reason === "string" ? raw.reason : "",
+    at_ms: typeof raw.at_ms === "number" ? raw.at_ms : 0,
+  };
+}
+
+export function parseBrowserStatus(v: unknown): BrowserPoolStatus {
+  if (!isRecord(v)) return { bots: [] };
+  const bots: BrowserBotStatus[] = [];
+  if (Array.isArray(v.bots)) {
+    for (const raw of v.bots) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      const help =
+        isRecord(raw.help) && typeof raw.help.reason === 'string'
+          ? {
+              reason: raw.help.reason,
+              since_ms: typeof raw.help.since_ms === 'number' ? raw.help.since_ms : 0,
+            }
+          : null;
+      bots.push({
+        bot_id: raw.bot_id,
+        tier: typeof raw.tier === 'string' ? raw.tier : 'unknown',
+        has_page: raw.has_page === true,
+        ...(typeof raw.last_url === 'string' ? { last_url: raw.last_url } : {}),
+        ...(typeof raw.title === 'string' || raw.title === null ? { title: raw.title } : {}),
+        ...(typeof raw.used_at_ms === 'number' ? { used_at_ms: raw.used_at_ms } : {}),
+        ...(typeof raw.control_held === 'boolean' ? { control_held: raw.control_held } : {}),
+        help,
+        // Only present when a marked hand-back actually happened —
+        // entries without one keep their pre-Wave-6 shape exactly.
+        ...(parseHelpResolution(raw.last_help_resolution)
+          ? { last_help_resolution: parseHelpResolution(raw.last_help_resolution) }
+          : {}),
+      });
+    }
+  }
+  // Cold bots (profile on disk, nothing live): the sidecar lists them
+  // separately (`cold_bots` ids + `cold_details` rows), so synthesize
+  // per-bot entries and merge them into `bots` — otherwise every
+  // consumer's `bots.find(bot_id)` misses the most common state (an
+  // idle bot with saved logins). A LIVE entry always wins: cold rows
+  // for a bot that is also live are dropped. Malformed detail rows
+  // are ignored individually.
+  const coldDetails: BrowserColdDetail[] = [];
+  if (Array.isArray(v.cold_details)) {
+    for (const raw of v.cold_details) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      coldDetails.push({
+        bot_id: raw.bot_id,
+        ...(typeof raw.last_url === 'string' ? { last_url: raw.last_url } : {}),
+        ...(typeof raw.last_active_ms === 'number' || raw.last_active_ms === null
+          ? { last_active_ms: raw.last_active_ms }
+          : {}),
+      });
+    }
+  }
+  // Pool-wide help/control state also exists for cold bots (it
+  // survives cooling in the sidecar), but cold entries are
+  // synthesized here and would otherwise lose it: merge the
+  // top-level `help_requests` / `control_held_bots` into the cold
+  // entries below. Malformed rows are ignored individually.
+  const helpByBot = new Map<string, { reason: string; since_ms: number }>();
+  if (Array.isArray(v.help_requests)) {
+    for (const raw of v.help_requests) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      if (typeof raw.reason !== 'string') continue;
+      helpByBot.set(raw.bot_id, {
+        reason: raw.reason,
+        since_ms: typeof raw.since_ms === 'number' ? raw.since_ms : 0,
+      });
+    }
+  }
+  const heldBots = new Set<string>();
+  if (Array.isArray(v.control_held_bots)) {
+    for (const raw of v.control_held_bots) {
+      if (typeof raw === 'string') heldBots.add(raw);
+    }
+  }
+  // Wave 6: hand-back resolutions are also pool-wide state (they
+  // survive cooling in the sidecar), so merge them into the
+  // synthesized cold entries the same way.
+  const resolutionByBot = new Map<
+    string,
+    { outcome: "done" | "skipped"; reason: string; at_ms: number }
+  >();
+  if (Array.isArray(v.last_help_resolutions)) {
+    for (const raw of v.last_help_resolutions) {
+      if (!isRecord(raw) || typeof raw.bot_id !== 'string') continue;
+      const parsed = parseHelpResolution(raw);
+      if (parsed) resolutionByBot.set(raw.bot_id, parsed);
+    }
+  }
+  const coldHelpControl = (botId: string) => ({
+    help: helpByBot.get(botId) ?? null,
+    ...(resolutionByBot.has(botId)
+      ? { last_help_resolution: resolutionByBot.get(botId) }
+      : {}),
+    ...(heldBots.has(botId) ? { control_held: true } : {}),
+  });
+  const liveIds = new Set(bots.map((b) => b.bot_id));
+  const detailedIds = new Set<string>();
+  for (const detail of coldDetails) {
+    if (liveIds.has(detail.bot_id) || detailedIds.has(detail.bot_id)) continue;
+    detailedIds.add(detail.bot_id);
+    bots.push({
+      bot_id: detail.bot_id,
+      tier: 'cold',
+      has_page: false,
+      ...(detail.last_url !== undefined ? { last_url: detail.last_url } : {}),
+      ...(typeof detail.last_active_ms === 'number'
+        ? { last_active_ms: detail.last_active_ms }
+        : {}),
+      ...coldHelpControl(detail.bot_id),
+    });
+  }
+  if (Array.isArray(v.cold_bots)) {
+    for (const raw of v.cold_bots) {
+      if (typeof raw !== 'string' || liveIds.has(raw) || detailedIds.has(raw)) continue;
+      detailedIds.add(raw);
+      bots.push({
+        bot_id: raw,
+        tier: 'cold',
+        has_page: false,
+        ...coldHelpControl(raw),
+      });
+    }
+  }
+  return {
+    bots,
+    ...(v.cold_bots !== undefined ? { cold_bots: v.cold_bots } : {}),
+    ...(v.cold_details !== undefined ? { cold_details: coldDetails } : {}),
+    ...(typeof v.shards === 'number' ? { shards: v.shards } : {}),
+    ...(isRecord(v.caps) ? { caps: v.caps } : {}),
+    ...(isRecord(v.counts) ? { counts: v.counts } : {}),
+    ...(v.downloads !== undefined ? { downloads: v.downloads } : {}),
+    ...(v.help_requests !== undefined ? { help_requests: v.help_requests } : {}),
+    ...(v.control_held_bots !== undefined ? { control_held_bots: v.control_held_bots } : {}),
+    ...(v.last_help_resolutions !== undefined
+      ? { last_help_resolutions: v.last_help_resolutions }
+      : {}),
+  };
+}
+
+/** GET /api/browser/status — the sidecar pool status, verbatim. */
+export function getBrowserStatus(): Promise<BrowserPoolStatus> {
+  return getJson('/api/browser/status', parseBrowserStatus);
+}
+
+/**
+ * SSE URL for one bot's live browser frames (`event: frame`, JSON
+ * data). EventSource cannot set headers, so when `token` is given
+ * it rides as the scoped `?token=` parameter the core accepts on
+ * exactly this GET shape (auth-tighten). Callers resolve the token
+ * via getApiToken() first.
+ */
+export function browserViewUrl(botId: string, token?: string): string {
+  const base = `${API_BASE}/api/browser/view?bot_id=${encodeURIComponent(botId)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
+}
+
+/** Pointer/keyboard/takeover messages accepted by POST /api/browser/view/input. */
+export type BrowserViewInput =
+  | {
+      bot_id: string;
+      type: 'input';
+      kind: 'mouse';
+      action: 'down' | 'up' | 'move' | 'wheel';
+      x: number;
+      y: number;
+      button?: string;
+      deltaX?: number;
+      deltaY?: number;
+    }
+  | { bot_id: string; type: 'input'; kind: 'key'; key: string; text?: string }
+  | { bot_id: string; type: 'take' }
+  | {
+      bot_id: string;
+      type: 'release';
+      /** Wave 6 hand-back outcome: present only from the hand-back
+       *  window's two buttons; a plain release omits it entirely. */
+      help_outcome?: 'done' | 'skipped';
+    };
+
+/** POST /api/browser/view/input — one viewer input or control message. */
+export function postBrowserViewInput(input: BrowserViewInput): Promise<void> {
+  return sendJson('POST', '/api/browser/view/input', (v) => parseOkFlag(v, 'POST /api/browser/view/input'), input);
+}
+
+/** A saved site login as the API exposes it — passwords are never returned. */
+export interface BrowserLogin {
+  host: string;
+  username: string;
+}
+
+/** GET /api/browser/logins — saved site logins (host + username only). */
+export function listBrowserLogins(): Promise<BrowserLogin[]> {
+  return getJson('/api/browser/logins', (v) => {
+    if (!Array.isArray(v)) throw new Error('malformed response: /api/browser/logins');
+    return v.filter(isRecord).map((e) => ({
+      host: reqString(e.host, 'login.host'),
+      username: reqString(e.username, 'login.username'),
+    }));
+  });
+}
+
+/** POST /api/browser/logins — save (or replace) one site login. */
+export function saveBrowserLogin(host: string, username: string, password: string): Promise<void> {
+  return sendJson('POST', '/api/browser/logins', (v) => parseOkFlag(v, 'POST /api/browser/logins'), { host, username, password });
+}
+
+/** DELETE /api/browser/logins/{host} — forget one saved site login. */
+export function deleteBrowserLogin(host: string): Promise<void> {
+  return sendJson('DELETE', `/api/browser/logins/${encodeURIComponent(host)}`, (v) => parseOkFlag(v, 'DELETE /api/browser/logins'));
+}
+
+/* ---------------- Approvals: permission broker + consent ---------------- */
+
+/**
+ * A pending decision from `GET /api/approvals`. Broker pendings carry
+ * the rich fields (bot_id, class, kind, summary — core-authored text,
+ * never a raw args dump); legacy gate pendings carry only
+ * id/tool/args_digest, normalized here to kind "broker" with a null
+ * summary (the card then shows the tool name alone, never the legacy
+ * args digest).
+ */
+export interface ApprovalPending {
+  id: string;
+  tool: string;
+  bot_id: string | null;
+  session_id: string | null;
+  /** Brokered class ("shell", "outbound_send", …) or null for legacy pendings. */
+  class: string | null;
+  kind: "broker" | "consent";
+  /** Server-provided summary: broker = class summary; consent = bare hostname token. */
+  summary: string | null;
+  /** Structured payment facts (class "payment" only; null otherwise). */
+  payment: ApprovalPaymentDetails | null;
+  created_at: number;
+  expires_at: number;
+  review: ApprovalReview | null;
+}
+
+/**
+ * Structured payment facts the core extracted from the call args
+ * (payment-card polish, 2026-11-08). Every field is nullable: the
+ * amount is the call's own value verbatim (never rescaled — a
+ * connector's minor units stay as given), the currency an ISO-style
+ * code, the description one plain line (falling back server-side to
+ * the human action phrase, e.g. "Charge a card via Stripe").
+ */
+export interface ApprovalPaymentDetails {
+  amount: string | null;
+  currency: string | null;
+  description: string | null;
+}
+
+export function parseApprovalPayment(v: unknown): ApprovalPaymentDetails | null {
+  if (!isRecord(v)) return null;
+  const str = (x: unknown): string | null =>
+    typeof x === "string" && x.trim() !== "" ? x : null;
+  const details: ApprovalPaymentDetails = {
+    amount: str(v.amount),
+    currency: str(v.currency),
+    description: str(v.description),
+  };
+  return details.amount === null && details.currency === null && details.description === null
+    ? null
+    : details;
+}
+
+export type ApprovalReview =
+  | { status: "ok"; verdict: string; reason: string; rules: string[] }
+  | { status: "unavailable" };
+
+export function parseApprovalReview(v: unknown): ApprovalReview | null {
+  if (!isRecord(v)) return null;
+  if (v.status === "unavailable") return { status: "unavailable" };
+  if (v.status === "ok") {
+    return {
+      status: "ok",
+      verdict: typeof v.verdict === "string" ? v.verdict : "",
+      reason: typeof v.reason === "string" ? v.reason : "",
+      rules: Array.isArray(v.rules) ? v.rules.filter((r): r is string => typeof r === "string") : [],
+    };
+  }
+  return null;
+}
+
+/**
+ * One answerable field of an owner question, parsed from an
+ * elicitation `requestedSchema` property. `enum` properties carry
+ * their options (the exact JSON value to send back + a display
+ * label from `enumNames` when the server provided one).
+ */
+export interface ApprovalQuestionField {
+  /** Schema property name — the response is keyed by it. */
+  name: string;
+  /** Display label: the schema `title`, else the property name. */
+  label: string;
+  kind: "enum" | "boolean" | "number" | "text";
+  options: { value: unknown; label: string }[] | null;
+  required: boolean;
+  description: string | null;
+}
+
+/**
+ * One entry of a question's `input_requests` map (MRTR): an
+ * elicitation-style request from the MCP server, keyed by the
+ * server-chosen request key. `fields` is null when the request
+ * carries no `requestedSchema` — the owner then answers with one
+ * free-text value. `url` is set for URL-mode elicitations (the
+ * owner completes the step at that address; the answer itself is
+ * an optional note).
+ */
+export interface ApprovalQuestionRequest {
+  key: string;
+  message: string | null;
+  url: string | null;
+  fields: ApprovalQuestionField[] | null;
+}
+
+/**
+ * A parked owner question from the snapshot's additive `questions`
+ * key (MRTR, MCP dual-era Wave 3): a tool asked its owner for more
+ * input mid-call. NOT an approval — answering sends the owner's
+ * input back so the call can retry; declining fails the call.
+ * Mirrors `questions_snapshot()` in
+ * crates/boom-core/src/server/approvals.rs.
+ */
+export interface ApprovalQuestion {
+  id: string;
+  bot_id: string | null;
+  session_id: string | null;
+  tool: string;
+  /** Server-extracted prompt lines (one per request, in key order). */
+  messages: string[];
+  requests: ApprovalQuestionRequest[];
+  created_at: number;
+  expires_at: number;
+}
+
+function enumOptionLabel(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === null) return "null";
+  return JSON.stringify(value);
+}
+
+function parseQuestionField(
+  name: string,
+  raw: unknown,
+  required: boolean,
+): ApprovalQuestionField {
+  const rec = isRecord(raw) ? raw : {};
+  const label =
+    typeof rec.title === "string" && rec.title.trim() !== "" ? rec.title : name;
+  const description =
+    typeof rec.description === "string" && rec.description.trim() !== ""
+      ? rec.description
+      : null;
+  if (Array.isArray(rec.enum) && rec.enum.length > 0) {
+    const names = Array.isArray(rec.enumNames) ? rec.enumNames : [];
+    return {
+      name,
+      label,
+      kind: "enum",
+      required,
+      description,
+      options: rec.enum.map((value, i) => ({
+        value,
+        label:
+          typeof names[i] === "string" && names[i] !== ""
+            ? (names[i] as string)
+            : enumOptionLabel(value),
+      })),
+    };
+  }
+  const type = typeof rec.type === "string" ? rec.type : "";
+  const kind =
+    type === "boolean"
+      ? ("boolean" as const)
+      : type === "number" || type === "integer"
+        ? ("number" as const)
+        : ("text" as const);
+  return { name, label, kind, options: null, required, description };
+}
+
+function parseQuestionRequest(key: string, raw: unknown): ApprovalQuestionRequest {
+  const rec = isRecord(raw) ? raw : {};
+  const params = isRecord(rec.params) ? rec.params : {};
+  const message =
+    typeof params.message === "string" && params.message !== "" ? params.message : null;
+  const url = typeof params.url === "string" && params.url !== "" ? params.url : null;
+  let fields: ApprovalQuestionField[] | null = null;
+  const schema = isRecord(params.requestedSchema) ? params.requestedSchema : null;
+  if (schema && isRecord(schema.properties)) {
+    const required = new Set(
+      (Array.isArray(schema.required) ? schema.required : []).filter(
+        (r): r is string => typeof r === "string",
+      ),
+    );
+    const parsed = Object.entries(schema.properties).map(([name, prop]) =>
+      parseQuestionField(name, prop, required.has(name)),
+    );
+    fields = parsed.length > 0 ? parsed : null;
+  }
+  return { key, message, url, fields };
+}
+
+/**
+ * Parse one snapshot question entry. Returns null for a malformed
+ * entry — questions are an additive key, so a bad entry is skipped
+ * rather than failing the whole approvals snapshot.
+ */
+export function parseApprovalQuestion(v: unknown): ApprovalQuestion | null {
+  if (!isRecord(v)) return null;
+  if (typeof v.id !== "string" || v.id === "") return null;
+  return {
+    id: v.id,
+    bot_id: typeof v.bot_id === "string" && v.bot_id !== "" ? v.bot_id : null,
+    session_id: typeof v.session_id === "string" ? v.session_id : null,
+    tool: typeof v.tool === "string" ? v.tool : "",
+    messages: Array.isArray(v.messages)
+      ? v.messages.filter((m): m is string => typeof m === "string")
+      : [],
+    requests: isRecord(v.input_requests)
+      ? Object.entries(v.input_requests).map(([key, req]) =>
+          parseQuestionRequest(key, req),
+        )
+      : [],
+    created_at: typeof v.created_at === "number" ? v.created_at : 0,
+    expires_at: typeof v.expires_at === "number" ? v.expires_at : 0,
+  };
+}
+
+export interface ApprovalsSnapshot {
+  pending: ApprovalPending[];
+  questions: ApprovalQuestion[];
+  broker_timeout_secs: number | null;
+}
+
+/**
+ * Decisions the desktop can send (payments-only policy, 2026-11-07):
+ * a parked payment is allowed once or denied — remembered approvals
+ * retired, so there is no `allow_remember` anymore.
+ */
+export type ApprovalDecision = "allow_once" | "deny";
+
+export function parseApprovalsSnapshot(v: unknown): ApprovalsSnapshot {
+  if (!isRecord(v)) throw new Error("malformed response: /api/approvals");
+  const pending: ApprovalPending[] = (Array.isArray(v.pending) ? v.pending : [])
+    .filter(isRecord)
+    .map((p) => ({
+      id: reqString(p.id, "approval.id"),
+      tool: typeof p.tool === "string" ? p.tool : "",
+      bot_id: typeof p.bot_id === "string" && p.bot_id !== "" ? p.bot_id : null,
+      session_id: typeof p.session_id === "string" ? p.session_id : null,
+      class: typeof p.class === "string" ? p.class : null,
+      kind: p.kind === "consent" ? ("consent" as const) : ("broker" as const),
+      summary: typeof p.summary === "string" && p.summary !== "" ? p.summary : null,
+      payment: parseApprovalPayment(p.payment),
+      created_at: typeof p.created_at === "number" ? p.created_at : 0,
+      expires_at: typeof p.expires_at === "number" ? p.expires_at : 0,
+      review: parseApprovalReview(p.review),
+    }));
+  const questions: ApprovalQuestion[] = (Array.isArray(v.questions) ? v.questions : [])
+    .map(parseApprovalQuestion)
+    .filter((q): q is ApprovalQuestion => q !== null);
+  return {
+    pending,
+    questions,
+    broker_timeout_secs: typeof v.broker_timeout_secs === "number" ? v.broker_timeout_secs : null,
+  };
+}
+
+/** GET /api/approvals — pendings (legacy + broker) + persisted exact grants. */
+export function getApprovals(): Promise<ApprovalsSnapshot> {
+  return getJson("/api/approvals", parseApprovalsSnapshot);
+}
+
+/**
+ * A decide failure with the HTTP status kept: 404 means the request
+ * expired or was already resolved. The card surfaces a
+ * locale-authored note for these — never a dead button.
+ */
+export class ApprovalRequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApprovalRequestError";
+    this.status = status;
+  }
+}
+
+async function postApproval(path: string, payload: unknown): Promise<void> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+      body: JSON.stringify(payload),
+    },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    throw new ApprovalRequestError(res.status, await readErrorMessage(res));
+  }
+}
+
+/**
+ * POST /api/approvals/decide `{id, decision}` — resolve one parked
+ * payment (allow once / deny).
+ */
+export function decideApproval(id: string, decision: ApprovalDecision): Promise<void> {
+  return postApproval("/api/approvals/decide", { id, decision });
+}
+
+/**
+ * POST /api/approvals/answer `{id, input_responses}` — answer a
+ * parked owner question (MRTR): the responses value is handed to
+ * the waiting call verbatim and the original call retries with it.
+ * Per request key the owner answers `{answer: <value>}` — the
+ * convention the core's question store round-trips (see
+ * server/approvals.rs tests). 404 when the question expired or was
+ * already resolved.
+ */
+export function answerApprovalQuestion(id: string, inputResponses: unknown): Promise<void> {
+  return postApproval("/api/approvals/answer", { id, input_responses: inputResponses });
+}
+
+/**
+ * POST /api/approvals/answer `{id, deny: true}` — decline to answer
+ * a parked question. Declining fails the waiting call; it approves
+ * nothing (a question is not an approval).
+ */
+export function denyApprovalQuestion(id: string): Promise<void> {
+  return postApproval("/api/approvals/answer", { id, deny: true });
+}
+
+/* ---------------- Tickets: durable work + needs-human surface ---------------- */
+
+/**
+ * One durable ticket from `GET /api/tickets` (IDEA 1). Only the
+ * fields the needs-human surface renders are kept; the record
+ * itself holds no credential material by construction.
+ */
+export interface TicketSummary {
+  id: string;
+  kind: string;
+  state: string;
+  bot_id: string;
+  /** Why the ticket needs a human (`blocked_reason`), when set. */
+  reason: string | null;
+  last_error: string | null;
+  channel: string | null;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export function parseTicketsList(v: unknown): TicketSummary[] {
+  if (!isRecord(v)) throw new Error("malformed response: /api/tickets");
+  return (Array.isArray(v.tickets) ? v.tickets : [])
+    .filter(isRecord)
+    .map((tk) => ({
+      id: reqString(tk.id, "ticket.id"),
+      kind: typeof tk.kind === "string" ? tk.kind : "",
+      state: typeof tk.state === "string" ? tk.state : "",
+      bot_id: typeof tk.bot_id === "string" ? tk.bot_id : "",
+      reason: typeof tk.blocked_reason === "string" && tk.blocked_reason !== "" ? tk.blocked_reason : null,
+      last_error: typeof tk.last_error === "string" && tk.last_error !== "" ? tk.last_error : null,
+      channel: typeof tk.channel === "string" && tk.channel !== "" ? tk.channel : null,
+      attempts: typeof tk.attempts === "number" ? tk.attempts : 0,
+      created_at: typeof tk.created_at === "number" ? tk.created_at : 0,
+      updated_at: typeof tk.updated_at === "number" ? tk.updated_at : 0,
+    }));
+}
+
+/** GET /api/tickets?state=needs_human — work waiting on the owner. */
+export function getNeedsHumanTickets(): Promise<TicketSummary[]> {
+  return getJson("/api/tickets?state=needs_human&limit=50", parseTicketsList);
+}
+
+async function postTicketAction(path: string): Promise<void> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+      body: "{}",
+    },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    throw new ApprovalRequestError(res.status, await readErrorMessage(res));
+  }
+}
+
+/** POST /api/tickets/{id}/requeue — needs_human/failed → pending, attempts reset. */
+export function requeueTicket(id: string): Promise<void> {
+  return postTicketAction(`/api/tickets/${encodeURIComponent(id)}/requeue`);
+}
+
+/** POST /api/tickets/{id}/discard — give up on the ticket (→ done). */
+export function discardTicket(id: string): Promise<void> {
+  return postTicketAction(`/api/tickets/${encodeURIComponent(id)}/discard`);
+}
+
+/* ---------------- Routine drafts (Wave 3 staging, Wave 4 cards) ---------------- */
+
+/**
+ * One staged routine draft from `GET /api/bots/{id}/routine-drafts`
+ * (Wave 3): written by the bot's `routine_draft` tool, NEVER a live
+ * job — the owner reviews and saves it in the Routines editor. Only
+ * the fields the transcript draft card needs are parsed here; the
+ * editor keeps its full shape in BotPanel.
+ */
+export interface RoutineDraftSummary {
+  id: string;
+  bot_id: string;
+  name: string | null;
+  prompt: string;
+  /** Epoch seconds. */
+  created_at: number;
+}
+
+export function parseRoutineDrafts(v: unknown): RoutineDraftSummary[] {
+  if (!isRecord(v) || !Array.isArray(v.drafts)) return [];
+  return v.drafts.filter(isRecord).map((d) => ({
+    id: reqString(d.id, "draft.id"),
+    bot_id: typeof d.bot_id === "string" ? d.bot_id : "",
+    name: typeof d.name === "string" && d.name !== "" ? d.name : null,
+    prompt: typeof d.prompt === "string" ? d.prompt : "",
+    created_at: typeof d.created_at === "number" ? d.created_at : 0,
+  }));
+}
+
+/** GET /api/bots/{id}/routine-drafts — the bot's staged chat drafts. */
+export function getRoutineDrafts(botId: string): Promise<RoutineDraftSummary[]> {
+  return getJson(
+    `/api/bots/${encodeURIComponent(botId)}/routine-drafts`,
+    parseRoutineDrafts,
+  );
+}
+

@@ -1,0 +1,43 @@
+import React from "react";
+import ReactDOM from "react-dom/client";
+import App from "./App";
+
+// Apply the saved theme before first paint. SettingsPage applies it only
+// when the settings UI mounts, so a saved light theme used to stay dark
+// on cold start until the user opened Settings.
+try {
+  const savedTheme: unknown = JSON.parse(window.localStorage.getItem("boom.theme") ?? "null");
+  // Grok clone (2026-10-24): light is the default look, as in the Grok Bot
+  // app. Only an explicitly saved "dark" choice keeps the dark theme.
+  if (savedTheme !== "dark") {
+    document.documentElement.classList.add("light");
+    document.documentElement.dataset.theme = "light";
+  }
+} catch {
+  /* invalid stored value — the default light theme applies */
+  document.documentElement.classList.add("light");
+  document.documentElement.dataset.theme = "light";
+}
+// Order matters: design tokens first, then shared animation vocabulary,
+// then semantic component styles (which reference both).
+import "./tokens/theme.css";
+import "./tokens/animations.css";
+import "./tokens/components.css";
+// Micro-interactions: additive press/hover/entrance polish that
+// intentionally overrides the base transitions above.
+import "./styles/micro-interactions.css";
+// Loading skeletons: shimmer keyframes for skeleton placeholders.
+import "./styles/loading.css";
+// Fine polish: scrollbars, selection, tooltip base (theme-aware).
+import "./styles/polish.css";
+// Accessibility: focus rings, skip link, reduced-motion guard.
+import "./styles/accessibility.css";
+// Responsive polish LAST: additive media queries that override the
+// above (plus Tailwind utilities) only below their breakpoints.
+import "./styles/responsive.css";
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);

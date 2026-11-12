@@ -1,0 +1,3017 @@
+//! ReAct execution loop: think → act → observe.
+//!
+//! Ports:
+//! - `agent/src/loop/react.py` — `ReActLoop` (tool-call loop, token budget,
+//!   parallel tool execution, session transcript)
+//! - `agent/src/loop/tool_selector.py` — keyword-based tool pruning so the
+//!   model only sees a relevant subset of schemas each turn
+//! - `agent/src/loop/smart_turns.py` — [`TurnController`] smart early exit
+//!
+//! Deliberately *not* ported (environment integrations, not loop logic):
+//! streaming callbacks, `StateDB` transcript persistence, `prompt_builder`,
+//! the compressor, checkpoint snapshots and the approval Telegram bridge.
+//! Those belong to the app layer that wires the harness up.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use futures_util::FutureExt;
+use serde_json::Value;
+use tokio::task::JoinSet;
+
+use super::council;
+use super::subagent;
+use super::trajectory::{TokenLedger, Trajectory};
+use super::watchdog::{CutReason, TurnWatchdog};
+use super::types::{
+    AgentError, LlmClient, LlmResponse, Message, ParsedToolCall, ReactStep, ToolCall,
+    ToolExecutor, ToolSchema, TurnPhase, TurnResult,
+};
+use super::HarnessConfig;
+
+// ---------------------------------------------------------------------------
+// Turn progress phases (Thoughts timeline)
+// ---------------------------------------------------------------------------
+
+/// Tool names whose execution reads as `searching` in the UI rather than a
+/// generic `tool_call` — they are all web-research tools.
+const SEARCH_TOOLS: &[&str] = &["web_search", "web_fetch", "deep_research", "github_trending", "web_scrape", "web_map", "web_crawl"];
+
+mod policy;
+pub use policy::{AllowAllPolicy, ToolGroup, ToolSelector, select_or_all};
+use policy::{call_signature, is_blank};
+
+mod deck;
+use deck::ToolDeck;
+fn is_search_tool(name: &str) -> bool {
+    SEARCH_TOOLS.contains(&name)
+}
+
+/// A one-line summary of a tool call's most informative argument
+/// (the search query, the URL, the file path...), for the live
+/// activity feed. `None` when there is nothing worth showing.
+pub(crate) fn summarize_tool_args(args: &Value) -> Option<String> {
+    const KEYS: &[&str] = &[
+        "query", "url", "path", "command", "pattern", "name", "title", "prompt", "text",
+        "to_bot_name", "task",
+    ];
+    let obj = args.as_object()?;
+    let pick = |v: &Value| -> Option<String> {
+        let raw = v.as_str()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut out: String = raw.chars().take(64).collect();
+        if raw.chars().count() > 64 {
+            out.push('\u{2026}');
+        }
+        Some(out.replace('\n', " "))
+    };
+    for key in KEYS {
+        if let Some(v) = obj.get(*key) {
+            if let Some(summary) = pick(v) {
+                return Some(summary);
+            }
+        }
+    }
+    // Fall back to the first string value of any argument.
+    obj.values().find_map(pick)
+}
+
+/// Best-effort progress report for the Thoughts timeline: a closed or
+/// disconnected receiver just drops the phase — the turn itself is
+/// unaffected.
+fn emit_phase(
+    progress: &Option<tokio::sync::mpsc::UnboundedSender<TurnPhase>>,
+    phase: TurnPhase,
+) {
+    if let Some(tx) = progress {
+        let _ = tx.send(phase);
+    }
+}
+
+/// The watchdog tap's flush handle: the seal the turn sends when
+/// it is done emitting, plus the forwarder task that drains the
+/// tap on seal (see the tap setup in `run_turn`).
+type TapFlush = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+);
+
+/// Seal the tap and wait until the forwarder has delivered every
+/// queued phase to the caller's sink. Post-seal the forwarder only
+/// drains a finite queue through unbounded (never-blocking) sends,
+/// so this await is bounded by the queue length, never by another
+/// task's lifetime. A forwarder that already exited (sink gone /
+/// tap closed) makes the await a no-op.
+async fn flush_tap(tap: Option<TapFlush>) {
+    if let Some((seal, handle)) = tap {
+        let _ = seal.send(());
+        let _ = handle.await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tool policy (guardrail + approval gate seam)
+// ---------------------------------------------------------------------------
+
+/// Pre-execution verdict for a tool call. Mirrors `ReActLoop._refusal`:
+/// the Python version screens shell-bound tools through a guardrail and
+/// everything outside `SAFE_TOOLS` through an approval gate. `Ok(())`
+/// means "may proceed"; `Err(reason)` becomes an error observation.
+#[async_trait]
+pub trait ToolPolicy: Send + Sync {
+    async fn check(&self, call: &ToolCall) -> Result<(), String>;
+
+    /// The bot this policy attributes its turns to, when the policy
+    /// knows one (the approval gate does — it is built per bot
+    /// turn). Keys per-bot budgets (the subagent fan-out cap) to
+    /// the same identity the broker enforces. Default: unknown.
+    fn bot_id(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Default policy: allow everything (the app layer installs the real one).
+pub struct TurnController {
+    pub max_turns: usize,
+    patience: u32,
+    signatures: Vec<Vec<(String, String)>>,
+    observations: Vec<String>,
+    error_tool: String,
+    error_streak: u32,
+}
+
+impl TurnController {
+    pub fn new(max_turns: usize) -> Self {
+        Self {
+            max_turns,
+            patience: 2,
+            signatures: Vec::new(),
+            observations: Vec::new(),
+            error_tool: String::new(),
+            error_streak: 0,
+        }
+    }
+
+    /// How many turns have been recorded so far.
+    pub fn turns_used(&self) -> usize {
+        self.signatures.len()
+    }
+
+    /// Forget all history; reuse the controller for a fresh prompt.
+    pub fn reset(&mut self) {
+        self.signatures.clear();
+        self.observations.clear();
+        self.error_tool.clear();
+        self.error_streak = 0;
+    }
+
+    /// Store this turn's calls and observations for future comparisons.
+    pub fn record_turn(&mut self, tool_calls: &[(String, Value)], observations: &[String]) {
+        self.signatures.push(call_signature(tool_calls));
+        self.observations.extend(observations.iter().cloned());
+    }
+
+    /// Return `(continue?, reason)` with reason one of
+    /// `"repeated_tool_calls"`, `"empty_observations"`, `"repeated_errors"`
+    /// or `"ok"`.
+    ///
+    /// The caller records the turn first, so the current turn is already the
+    /// last history entry. The turn bound itself is enforced by the loop's
+    /// own `max_turns`, not here.
+    pub fn should_continue(
+        &mut self,
+        tool_calls: &[(String, Value)],
+        observations: &[String],
+    ) -> (bool, &'static str) {
+        let sig = call_signature(tool_calls);
+
+        // 1) The model issued the exact same calls (names + arguments) as the
+        //    previous turn: stuck in a loop, more turns will not help.
+        if !sig.is_empty()
+            && self.signatures.len() >= 2
+            && self.signatures[self.signatures.len() - 1]
+                == self.signatures[self.signatures.len() - 2]
+        {
+            return (false, "repeated_tool_calls");
+        }
+
+        // 2) Two observations in a row carry no information: the tools are
+        //    returning nothing, the model has nothing new to work with.
+        if self.observations.len() >= 2 {
+            let n = self.observations.len();
+            if is_blank(&self.observations[n - 1]) && is_blank(&self.observations[n - 2]) {
+                return (false, "empty_observations");
+            }
+        }
+
+        // 3) The same single tool errored `patience + 1` turns in a row.
+        //    Also catches several erroring observations for one tool inside
+        //    the current turn.
+        let single_tool = if sig.len() == 1 { Some(sig[0].0.as_str()) } else { None };
+        if let Some(tool) = single_tool {
+            if !observations.is_empty() && observations.iter().all(|o| o.contains("Error")) {
+                if tool == self.error_tool {
+                    self.error_streak += 1;
+                } else {
+                    self.error_tool = tool.to_string();
+                    self.error_streak = 1;
+                }
+            } else {
+                self.error_tool.clear();
+                self.error_streak = 0;
+            }
+        } else {
+            self.error_tool.clear();
+            self.error_streak = 0;
+        }
+        if self.error_streak > self.patience {
+            return (false, "repeated_errors");
+        }
+
+        (true, "ok")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ReActLoop
+// ---------------------------------------------------------------------------
+
+/// Parts of the loop shared across concurrently-executed tool calls
+/// (cloned `Arc`s, so `tokio::spawn` gets `'static` futures).
+#[derive(Clone)]
+struct Shared {
+    llm: Arc<dyn LlmClient>,
+    tools: Arc<dyn ToolExecutor>,
+    config: HarnessConfig,
+    selector: Option<ToolSelector>,
+    policy: Option<Arc<dyn ToolPolicy>>,
+    tool_schemas: Vec<ToolSchema>,
+    /// Subagent nesting depth of this turn: 0 = normal turn, 1 = subagent,
+    /// 2 = sub-subagent. Caps how deep `spawn_subagent` may recurse.
+    subagent_depth: u8,
+    /// Park oracle for the turn watchdog (BITE 1): `true` while this
+    /// turn is parked on a broker approval — parked time is frozen
+    /// out of the watchdog's clocks, never counted as a stall.
+    /// Installed by the wiring layer via
+    /// [`ReActLoop::with_park_check`]; `None` = the turn can never
+    /// park (bare harness use, tests without a broker policy).
+    park_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Deferred tool presentation (ToolDeck): built from this loop's
+    /// scoped schemas at construction; the deck itself decides (by
+    /// list size) whether deferred presentation is active. Subagent
+    /// children build their own deck over their inherited (filtered)
+    /// list, so search scope always matches call scope.
+    deck: Arc<ToolDeck>,
+}
+
+/// The nudge sent (once per turn) when the model's "final answer" is
+/// just the last tool result repeated back.
+const TOOL_ECHO_NUDGE: &str = "[System] That reply only repeats a tool result verbatim. Tool results are raw data for you, not an answer to show the user. Either try another approach (different search keywords, or open the source page directly with a fetch/extract tool) or write a real reply for the user from what you found, in the user's language. If the tools genuinely cannot get the data, say so honestly instead of pasting raw output.";
+
+/// File extensions that mark a deliverable when a prompt names one
+/// ("write the findings to `report.md`"). Deliberately the document /
+/// data shapes a user asks a bot to produce — not source files the
+/// bot edits as a means to an end.
+const DELIVERABLE_EXTENSIONS: &[&str] = &[
+    ".md", ".markdown", ".txt", ".json", ".csv", ".html", ".htm", ".yaml", ".yml", ".toml",
+];
+
+/// Creation cues (English + Vietnamese) that turn a named file into
+/// a deliverable the turn must actually produce.
+const DELIVERABLE_CUES: &[&str] = &[
+    "write", "create", "save", "generate", "produce", "draft", "tạo", "ghi", "lưu", "viết",
+    "soạn", "xuất",
+];
+
+/// The deliverable file a prompt explicitly asks the turn to
+/// produce: a file name with a document extension, named alongside a
+/// creation cue. `None` for questions merely MENTIONING a file, for
+/// URLs, and for prompts naming no file. Live evidence (capability
+/// exam Part B, B1): a research turn spent its whole step budget on
+/// search retries and ended with the named report file never
+/// written — the loop's deliverable guard exists so that cannot
+/// happen silently again.
+fn deliverable_file_named_in(prompt: &str) -> Option<String> {
+    let lower = prompt.to_lowercase();
+    if !DELIVERABLE_CUES.iter().any(|cue| lower.contains(cue)) {
+        return None;
+    }
+    for raw in prompt.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | ',' | '<' | '>')
+    }) {
+        let token = raw.trim_end_matches(['.', ';', ':', '!', '?']);
+        if token.contains("://") {
+            continue;
+        }
+        let token_lower = token.to_lowercase();
+        for ext in DELIVERABLE_EXTENSIONS {
+            if token_lower.ends_with(ext) && token.len() > ext.len() + 1 {
+                return Some(token.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Last path segment of `p` (both separators).
+fn path_base_name(p: &str) -> &str {
+    p.rsplit(['/', '\\']).next().unwrap_or(p)
+}
+
+/// Whether a `file_write` call targets the named deliverable
+/// (exact path as named, or the same file name at another path).
+fn write_targets_file(args: &Value, file: &str) -> bool {
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return false;
+    };
+    path == file || path_base_name(path) == path_base_name(file)
+}
+
+/// The nudge sent (once per turn) when most of the step budget is
+/// spent and the named deliverable file still has not been written:
+/// draft it NOW from whatever the turn has, then keep improving it.
+fn deliverable_draft_nudge(file: &str) -> String {
+    format!(
+        "[System] This task names a deliverable file (`{file}`) that you have not written \
+         yet, and most of this turn's step budget is already spent. Write a first draft to \
+         `{file}` NOW with what you have gathered so far — you can update it after further \
+         work. Do not let the turn end with the deliverable existing only in chat."
+    )
+}
+
+/// The bounce sent (once per turn) when the model tries to finish
+/// while the named deliverable file was never written this turn.
+fn deliverable_final_nudge(file: &str) -> String {
+    format!(
+        "[System] You are about to finish, but the deliverable file (`{file}`) named in \
+         the request has not been written in this turn. Write it now with file_write, from \
+         what you have gathered, then give your final answer. Any fact in it that you \
+         could not verify must be marked as unverified — never attach a citation you did \
+         not actually read."
+    )
+}
+
+/// The closing instruction for the forced final-synthesis call made
+/// when a turn runs out of tool turns.
+const FINAL_SYNTHESIS_NUDGE: &str = "[System] You have run out of tool turns. Write the final answer NOW from the tool results above — synthesize them into a real reply in the user's language. Never paste raw tool output (such as JSON) as your answer. If the results do not contain what was asked for, say honestly what you could and could not find.";
+
+/// The plan-completion gate: the note to bounce a premature final
+/// answer with, or `None` when the gate stays silent.
+///
+/// The plan is read through the SAME task-local the `update_plan`
+/// tool writes through ([`crate::tools::plan::PLAN_CONTEXT`]), so
+/// the gate judges exactly the plan the model has been updating —
+/// and it is re-read from the store at answer time, so steps the
+/// model finished earlier in this same turn already count. Silent
+/// when the turn runs outside a plan context (drivers that never
+/// install one), when the session has no plan, or when no steps are
+/// still open.
+///
+/// Subagent turns are EXEMPT: a subagent shares its parent's plan
+/// context (its `update_plan` calls sign with the parent's session)
+/// but owns only a bounded subtask — the parent's other open steps,
+/// including steps that depend on the subagent's own report, are
+/// the parent's to confront, and the parent's gate re-checks the
+/// shared plan state when the subagent returns. Gating the child
+/// would bounce it over work it cannot and should not do.
+fn plan_gate_note_for_turn(shared: &Shared) -> Option<String> {
+    if shared.subagent_depth > 0 {
+        return None;
+    }
+    let session_id = crate::tools::plan::PLAN_CONTEXT
+        .try_with(|c| c.session_id.clone())
+        .ok()?;
+    crate::tools::plan::plan_gate_note(&session_id)
+}
+
+/// Plain-language reason a turn stopped early, in the user's
+/// language. These strings are user-facing: no stop-reason jargon
+/// (`early_exit:…`), just what actually happened.
+fn abort_reason_plain(stop_reason: &str, vietnamese: bool) -> &'static str {
+    match (stop_reason, vietnamese) {
+        ("early_exit:repeated_tool_calls", true) => {
+            "bot lặp lại cùng một thao tác nhiều lần mà không có tiến triển mới, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:repeated_tool_calls", false) => {
+            "the turn kept repeating the same tool calls without making new progress, so it was stopped early"
+        }
+        ("early_exit:empty_observations", true) => {
+            "các công cụ liên tục trả về kết quả trống, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:empty_observations", false) => {
+            "the tools kept returning empty results, so the turn was stopped early"
+        }
+        ("early_exit:repeated_errors", true) => {
+            "cùng một công cụ liên tục báo lỗi, nên lượt đã bị dừng sớm"
+        }
+        ("early_exit:repeated_errors", false) => {
+            "the same tool kept failing, so the turn was stopped early"
+        }
+        ("budget_exhausted", true) => {
+            "lượt đã hết ngân sách token trước khi công việc hoàn thành"
+        }
+        ("budget_exhausted", false) => {
+            "the turn's token budget was exhausted before the task finished"
+        }
+        (_, true) => "lượt đã hết số bước cho phép trước khi công việc hoàn thành",
+        (_, false) => "the turn ran out of steps before the task finished",
+    }
+}
+
+/// Outcome of a watchdog-supervised await (BITE 1).
+enum StepOutcome<T> {
+    Done(T),
+    WatchdogCut(CutReason),
+}
+
+/// Await `fut` under the turn watchdog: `Done` with the future's
+/// output, or `WatchdogCut` when the watchdog fires first — the
+/// future is then dropped (for the LLM stream that closes the
+/// provider connection, exactly like a user Stop; for a tool batch
+/// it aborts the in-flight calls, which is the point: the batch is
+/// presumed wedged). Deliberately NOT raced against the user Stop
+/// signal for tool batches — Stop keeps its documented semantics
+/// (polite, lands at the next step boundary); the watchdog is the
+/// hard bound for a turn that can no longer be trusted to finish.
+async fn await_supervised<T>(
+    fut: impl std::future::Future<Output = T>,
+    watchdog: &TurnWatchdog,
+    parked: &(dyn Fn() -> bool + Send + Sync),
+) -> StepOutcome<T> {
+    tokio::pin!(fut);
+    tokio::select! {
+        biased;
+        cut = watchdog.wait(parked) => StepOutcome::WatchdogCut(cut),
+        out = &mut fut => StepOutcome::Done(out),
+    }
+}
+
+/// The visible outcome of a watchdog-cut turn (BITE 1): the cut is
+/// stated plainly, with the activity/tool the turn died in, how
+/// many tool steps it completed, the last completed step, and the
+/// plan steps still open. Composed locally — a wedged turn gets no
+/// synthesis LLM call — in the abort notices' bilingual style.
+fn watchdog_cut_reply(
+    cut: &CutReason,
+    trace: &[ReactStep],
+    prompt: &str,
+    shared: &Shared,
+) -> String {
+    let vi = prompt_looks_vietnamese(prompt);
+    let reason = cut.describe();
+    // Only genuinely completed steps count: the trace also holds
+    // the cut batch's own synthetic observations (they say the call
+    // "was cut by the turn watchdog"), which are not completions.
+    let completed: Vec<&ReactStep> = trace
+        .iter()
+        .filter(|s| {
+            !s.observation
+                .as_deref()
+                .unwrap_or("")
+                .contains("was cut by the turn watchdog")
+        })
+        .collect();
+    let steps = completed.len();
+    let last_block = match completed.last() {
+        Some(s) => {
+            let tool = s
+                .action
+                .as_ref()
+                .map(|a| a.name.as_str())
+                .unwrap_or("?");
+            let obs = s.observation.as_deref().unwrap_or("");
+            let excerpt: String = obs.chars().take(200).collect();
+            if vi {
+                format!("\nBước hoàn thành cuối: {tool} → {excerpt}")
+            } else {
+                format!("\nLast completed step: {tool} → {excerpt}")
+            }
+        }
+        None => String::new(),
+    };
+    // Open plan steps, from the same source the abort notices use.
+    let open_steps: Vec<String> = plan_gate_note_for_turn(shared)
+        .map(|note| {
+            note.lines()
+                .filter(|l| l.starts_with("- ["))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let open_block = if open_steps.is_empty() {
+        String::new()
+    } else if vi {
+        format!("\nCác bước chưa xong:\n{}", open_steps.join("\n"))
+    } else {
+        format!("\nUnfinished steps:\n{}", open_steps.join("\n"))
+    };
+    if vi {
+        format!(
+            "Lượt này đã bị cắt bởi watchdog của Boom: {reason}. Việc CHƯA hoàn thành — chưa có kết quả cuối nào được xác nhận.\nTiến độ trước khi cắt: {steps} bước công cụ đã hoàn thành.{last_block}{open_block}\nBạn nhắn mình làm tiếp hoặc thử cách khác nhé."
+        )
+    } else {
+        format!(
+            "This turn was cut by Boom's turn watchdog: {reason}. The task is NOT complete — no final result was confirmed.\nProgress before the cut: {steps} tool step(s) completed.{last_block}{open_block}\nPlease ask me to continue or try a different approach."
+        )
+    }
+}
+
+/// Does this conversation read as Vietnamese? Checks the prompt
+/// for Vietnamese-specific letters (precomposed tone vowels and
+/// ă/â/đ/ê/ô/ơ/ư). Used ONLY to pick the language of the fixed
+/// abort notice below — never for routing or content decisions.
+fn prompt_looks_vietnamese(prompt: &str) -> bool {
+    prompt.chars().any(|c| {
+        ('\u{1ea0}'..='\u{1ef9}').contains(&c)
+            || matches!(
+                c,
+                'ă' | 'â' | 'đ' | 'ê' | 'ô' | 'ơ' | 'ư' | 'Ă' | 'Â' | 'Đ' | 'Ê' | 'Ô' | 'Ơ'
+                    | 'Ư' | 'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ì'
+                    | 'í' | 'ỉ' | 'ĩ' | 'ị' | 'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ù' | 'ú'
+                    | 'ủ' | 'ũ' | 'ụ' | 'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ'
+            )
+    })
+}
+
+/// The truthful user-facing reply for a turn that was aborted
+/// (smart early-exit, token budget, or step budget without a
+/// synthesized answer): the task is INCOMPLETE, here is the
+/// plain-language reason, and — when the session's plan still has
+/// open steps — those steps are named. Before this existed, an
+/// aborted turn kept its last raw tool observation as the "answer"
+/// (a JSON snapshot dump, which the reply cleaner then replaced
+/// with a generic success placeholder) and recorded
+/// `success: true` in the turn digest — a silent failure dressed
+/// as completion (food-order rig, Phase 1A turn A2).
+fn truthful_abort_reply(stop_reason: &str, prompt: &str, shared: &Shared) -> String {
+    let vi = prompt_looks_vietnamese(prompt);
+    let reason = abort_reason_plain(stop_reason, vi);
+    // Reuse the plan gate's open-step list (same source of truth,
+    // same subagent exemption) and keep only its step lines.
+    let open_steps: Vec<String> = plan_gate_note_for_turn(shared)
+        .map(|note| {
+            note.lines()
+                .filter(|l| l.starts_with("- ["))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let steps_block = if open_steps.is_empty() {
+        String::new()
+    } else if vi {
+        format!("\nCác bước chưa xong:\n{}", open_steps.join("\n"))
+    } else {
+        format!("\nUnfinished steps:\n{}", open_steps.join("\n"))
+    };
+    if vi {
+        format!(
+            "Việc này CHƯA hoàn thành: {reason}. Chưa có kết quả cuối nào được xác nhận — bạn nhắn mình làm tiếp hoặc thử cách khác nhé.{steps_block}"
+        )
+    } else {
+        format!(
+            "This task is NOT complete: {reason}. No final result was confirmed — please ask me to continue or try a different approach.{steps_block}"
+        )
+    }
+}
+
+/// True when `candidate` merely echoes the last tool observation:
+/// verbatim/contained, or a bare JSON dump sharing its head with the
+/// observation. Short replies are exempt (a tool that returns "ok"
+/// and a model that answers "ok" is not an echo dump).
+fn is_tool_echo(candidate: &str, last_observation: &str) -> bool {
+    let cand = candidate.trim();
+    if cand.chars().count() < 24 {
+        return false;
+    }
+    let obs = last_observation.trim();
+    if obs.is_empty() {
+        return false;
+    }
+    if obs == cand || obs.contains(cand) {
+        return true;
+    }
+    // Same JSON, re-serialized (sorted keys, different spacing):
+    // compare structurally when both sides parse.
+    if cand.starts_with('{') || cand.starts_with('[') {
+        if let (Ok(a), Ok(b)) = (
+            serde_json::from_str::<serde_json::Value>(cand),
+            serde_json::from_str::<serde_json::Value>(obs),
+        ) {
+            if a == b {
+                return true;
+            }
+        }
+    }
+    if (cand.starts_with('{') || cand.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(cand).is_ok()
+    {
+        let head: String = cand.chars().take(48).collect();
+        if obs.contains(&head) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The ReAct loop: drives model → tool → observation turns until the model
+/// answers without requesting a tool, the turn budget is hit, the smart
+/// controller bails out, or `max_turns` is exhausted.
+///
+/// `run_turn` borrows `&mut self` because the live context (messages,
+/// trajectory, token ledger) is per-turn mutable state — exactly like the
+/// Python loop's `self.messages` / `self.history`.
+pub struct ReActLoop {
+    shared: Shared,
+    messages: Vec<Message>,
+    trajectory: Trajectory,
+    controller: TurnController,
+    ledger: TokenLedger,
+    budget_exceeded: bool,
+    /// Spend counted against `config.token_budget` — NOT the billed
+    /// ledger above. The budget counts the turn's fixed presentation
+    /// (system prompt + tool deck) once, with the first model
+    /// response; every later response is charged only for what it
+    /// carries beyond that fixed prefix, plus all of its output.
+    /// Rationale (capability exam Part B, defect 1): the raw sum of
+    /// per-step inputs charges the same ~10k-token presentation at
+    /// every step, so a subagent child's 60k ceiling was exhausted
+    /// by re-sent presentation alone before trivial work finished —
+    /// the ceiling was sized before ToolDeck existed. Counted this
+    /// way the ceiling still bounds real work (retained history is
+    /// charged in full at every step it rides along, output always
+    /// counts), it just stops taxing the room rent per step.
+    budget_spend: u64,
+    /// Estimated tokens of this turn's fixed presentation, measured
+    /// at turn start from the actual system prompt + presented
+    /// schemas (the codebase's chars/4 estimator).
+    budget_static_tokens: u64,
+    /// Model responses charged so far this turn (the first one is
+    /// charged its full input; see `budget_spend`).
+    budget_charges: u64,
+}
+
+impl ReActLoop {
+    pub fn new(
+        llm: Arc<dyn LlmClient>,
+        tools: Arc<dyn ToolExecutor>,
+        config: HarnessConfig,
+        tool_schemas: Vec<ToolSchema>,
+    ) -> Self {
+        let controller = TurnController::new(config.max_turns);
+        let session_id = config.session_id.clone();
+        let deck = Arc::new(ToolDeck::build(&tool_schemas));
+        Self {
+            shared: Shared { llm, tools, config, selector: None, policy: None, tool_schemas, subagent_depth: 0, park_check: None, deck },
+            messages: Vec::new(),
+            trajectory: Trajectory::new(session_id),
+            controller,
+            ledger: TokenLedger::default(),
+            budget_exceeded: false,
+            budget_spend: 0,
+            budget_static_tokens: 0,
+            budget_charges: 0,
+        }
+    }
+
+    /// Set the subagent nesting depth (crate-internal: used when a parent
+    /// turn spawns this loop as a subagent).
+    pub(crate) fn with_subagent_depth(mut self, depth: u8) -> Self {
+        self.shared.subagent_depth = depth;
+        self
+    }
+
+    pub fn with_selector(mut self, selector: ToolSelector) -> Self {
+        self.shared.selector = Some(selector);
+        self
+    }
+
+    pub fn with_policy(mut self, policy: Arc<dyn ToolPolicy>) -> Self {
+        self.shared.policy = Some(policy);
+        self
+    }
+
+    /// Install the turn watchdog's park oracle (BITE 1): a probe
+    /// reporting whether this turn is currently parked on a broker
+    /// approval. While it reports true, the watchdog freezes both
+    /// of its clocks — a parked turn is waiting on a human by
+    /// design, not stalling.
+    pub fn with_park_check(mut self, check: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.shared.park_check = Some(check);
+        self
+    }
+
+    /// Seed the tool deck with names discovered by earlier turns of
+    /// this conversation (session retention, installed by the wiring
+    /// layer). Names outside this loop's scoped list are ignored by
+    /// the deck — seeding can never widen a bot's reach.
+    pub fn seed_discovered_tools(&self, names: &[String]) {
+        self.shared.deck.seed(names);
+    }
+
+    /// Tool names this turn's deck has loaded beyond the core set:
+    /// discoveries from `search_tools` plus seeded names that belong
+    /// to this loop's list. The wiring layer persists these per
+    /// session at turn end.
+    pub fn discovered_tool_names(&self) -> Vec<String> {
+        self.shared.deck.discovered_names()
+    }
+
+    pub fn trajectory(&self) -> &Trajectory {
+        &self.trajectory
+    }
+
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    pub fn budget_exceeded(&self) -> bool {
+        self.budget_exceeded
+    }
+
+    /// Start a fresh conversation without rebuilding the loop.
+    pub fn reset(&mut self) {
+        self.messages.clear();
+        self.trajectory = Trajectory::new(self.shared.config.session_id.clone());
+        self.controller.reset();
+        self.ledger = TokenLedger::default();
+        self.budget_exceeded = false;
+        self.budget_spend = 0;
+        self.budget_static_tokens = 0;
+        self.budget_charges = 0;
+    }
+
+    /// Charge one model response against the turn's token budget
+    /// (see `budget_spend` on the struct): the first response counts
+    /// its full input — that is where the fixed presentation is paid
+    /// for, once — and every later response counts only the input it
+    /// carries beyond that fixed prefix, plus all of its output.
+    /// The billed ledger is deliberately untouched: usage records
+    /// keep the provider-reported totals exactly as before.
+    fn charge_budget(&mut self, input_tokens: u64, output_tokens: u64) {
+        let counted_input = if self.budget_charges == 0 {
+            input_tokens
+        } else {
+            input_tokens.saturating_sub(self.budget_static_tokens)
+        };
+        self.budget_charges += 1;
+        self.budget_spend = self
+            .budget_spend
+            .saturating_add(counted_input)
+            .saturating_add(output_tokens);
+    }
+
+    /// Token totals accumulated during the last [`ReActLoop::run_turn`].
+    /// The wiring layer reads this after the turn to persist usage/cost.
+    pub fn token_ledger(&self) -> &TokenLedger {
+        &self.ledger
+    }
+
+    /// Drive the model/tool loop until the model answers without requesting
+    /// a tool. Mirrors `ReActLoop._run_live_turn`.
+    pub async fn run_turn(&mut self, prompt: &str) -> Result<TurnResult, AgentError> {
+        if let Some(system) = &self.shared.config.system_prompt {
+            if !system.trim().is_empty() {
+                self.messages.push(Message::system(system.clone()));
+            }
+        }
+        // Deferred tool loading (ToolDeck): when the deck serves this
+        // turn (no legacy selector installed — the production shape),
+        // the system prompt carries the compact tool index (names +
+        // one-line descriptions), so the model knows its full reach
+        // while only core schemas are presented. The block is static
+        // for the whole turn (later discoveries do not rewrite it).
+        if self.shared.selector.is_none() {
+            if let Some(index) = self.shared.deck.index_block(&self.shared.tool_schemas) {
+                match self.messages.last_mut() {
+                    Some(last) if last.role == "system" => {
+                        last.content.push_str("\n\n");
+                        last.content.push_str(&index);
+                    }
+                    _ => self.messages.insert(0, Message::system(index)),
+                }
+            }
+        }
+        let mut opening = Message::user(prompt);
+        opening.images = self.shared.config.initial_images.clone();
+        self.messages.push(opening);
+
+        self.controller.reset();
+        self.controller.max_turns = self.shared.config.max_turns;
+        self.ledger = TokenLedger::default();
+        self.budget_exceeded = false;
+        self.budget_spend = 0;
+        self.budget_charges = 0;
+        // Fixed presentation of THIS turn, for budget counting (see
+        // `charge_budget`): the leading system messages (prompt +
+        // deck index) plus the schemas presented at the first step,
+        // estimated with the codebase's chars/4 rule. Measured from
+        // the turn's actual composition, so it tracks catalog growth
+        // instead of baking in a constant sized for a smaller deck.
+        self.budget_static_tokens = {
+            let sys_chars: usize = self
+                .messages
+                .iter()
+                .take_while(|m| m.role == "system")
+                .map(|m| m.content.chars().count())
+                .sum();
+            let presented = if self.shared.selector.is_some() {
+                select_or_all(self.shared.selector.as_ref(), prompt, &self.shared.tool_schemas)
+            } else if self.shared.deck.enabled() {
+                self.shared.deck.presented(&self.shared.tool_schemas)
+            } else {
+                self.shared.tool_schemas.clone()
+            };
+            (sys_chars / 4 + ToolSelector::estimate_tokens(&presented)) as u64
+        };
+
+        // Turn watchdog (BITE 1, `harness::watchdog`): supervises
+        // the loop's two long awaits below (the LLM stream and each
+        // tool batch). Progress = the events the harness already
+        // emits. When a progress sink exists, tap it: every phase
+        // (streamed tokens included) feeds the clock on its way to
+        // the real sink. The loop additionally notes its own step
+        // boundaries directly, so silent turns (progress = None —
+        // cron, channels) are supervised identically. The original
+        // sender is restored before every return out of this fn.
+        let watchdog = TurnWatchdog::new(self.shared.config.watchdog);
+        let park_check: Arc<dyn Fn() -> bool + Send + Sync> =
+            self.shared.park_check.clone().unwrap_or_else(|| Arc::new(|| false));
+        let saved_progress = self.shared.config.progress.take();
+        // Delivery guarantee (bug hunt 2026-11-05): the tap's
+        // forwarder is SEALED and AWAITED before every return out
+        // of this fn (see `flush_tap`), so when `run_turn` returns,
+        // every phase the turn emitted has been delivered to the
+        // caller's sink (or the sink is gone) — consumers that
+        // drain the sink synchronously at turn end (the DM SSE
+        // path's `try_recv` drain before its terminal events) rely
+        // on exactly that. The seal — not tap-channel close — is
+        // the drain trigger: a detached background subagent holds
+        // a `Shared` clone whose config still carries a tap sender
+        // clone (`spawn_subagent_background`), so waiting for all
+        // senders to drop could stall the turn for the subagent's
+        // whole budget. A phase emitted into the tap after the
+        // seal (only possible from such a detached holder) is
+        // dropped with the tap — it was never ordered against the
+        // turn's own phases.
+        let mut tap_flush: Option<TapFlush> = None;
+        if let Some(orig) = saved_progress.clone() {
+            let (tap_tx, mut tap_rx) =
+                tokio::sync::mpsc::unbounded_channel::<TurnPhase>();
+            let (seal_tx, mut seal_rx) = tokio::sync::oneshot::channel::<()>();
+            let tap_wd = watchdog.clone();
+            let handle = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut seal_rx => {
+                            // Sealed: every send the turn itself
+                            // made happened-before the seal, so the
+                            // remainder is already queued — drain it
+                            // and finish.
+                            while let Ok(p) = tap_rx.try_recv() {
+                                tap_wd.note_phase(&p);
+                                if orig.send(p).is_err() {
+                                    return;
+                                }
+                            }
+                            break;
+                        }
+                        p = tap_rx.recv() => match p {
+                            Some(p) => {
+                                tap_wd.note_phase(&p);
+                                if orig.send(p).is_err() {
+                                    break;
+                                }
+                            }
+                            None => break,
+                        },
+                    }
+                }
+            });
+            tap_flush = Some((seal_tx, handle));
+            self.shared.config.progress = Some(tap_tx);
+        }
+        let mut wd_cut: Option<CutReason> = None;
+
+        let max_turns = self.shared.config.max_turns;
+        let mut echo_nudged = false;
+        let mut plan_gate_fired = false;
+        // Deliverable guard (Part B defect B1): when the prompt names
+        // an output file, the turn tracks whether it was actually
+        // written — a draft nudge at two-thirds of the step budget,
+        // and a one-time bounce if the model tries to finish without
+        // ever writing it.
+        let deliverable = deliverable_file_named_in(prompt);
+        let mut deliverable_written = false;
+        let mut draft_nudged = false;
+        let mut deliverable_gate_fired = false;
+        let mut tool_steps: usize = 0;
+        let draft_threshold = (max_turns * 2 / 3).max(1);
+        let mut trace: Vec<ReactStep> = Vec::new();
+        let mut final_text = String::new();
+        let mut error: Option<String> = None;
+        let mut stop_reason = "ok".to_string();
+        let mut broke = false;
+
+        for _ in 0..max_turns {
+            // User stop (desktop Stop button): end the turn at the
+            // step boundary — a running tool is never killed
+            // mid-flight, but no further step starts. Whatever the
+            // trace already holds is the answer.
+            if crate::harness::cancel::is_cancelled() {
+                final_text = trace
+                    .last()
+                    .and_then(|s| s.observation.clone())
+                    .unwrap_or_default();
+                stop_reason = "cancelled".to_string();
+                broke = true;
+                break;
+            }
+
+            // Spend ceiling: stop spending, keep the last observation.
+            // Counted spend (see `charge_budget`), not the raw billed
+            // sum: the fixed presentation is counted once per turn.
+            if let Some(budget) = self.shared.config.token_budget {
+                if self.budget_spend >= budget {
+                    error = Some(format!(
+                        "Token budget of {budget} exhausted after {} counted tokens.",
+                        self.budget_spend
+                    ));
+                    self.budget_exceeded = true;
+                    final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+                    stop_reason = "budget_exhausted".to_string();
+                    broke = true;
+                    break;
+                }
+            }
+
+            // Presentation precedence: an explicitly installed
+            // selector keeps the legacy prompt-keyed pruning; with
+            // no selector (production), the ToolDeck presents
+            // core ∪ discovered when the scoped list is large, and
+            // the full list otherwise. Reachability never depends
+            // on this choice — execution validates against the full
+            // `tool_schemas` either way.
+            let schemas = if self.shared.selector.is_some() {
+                select_or_all(self.shared.selector.as_ref(), prompt, &self.shared.tool_schemas)
+            } else if self.shared.deck.enabled() {
+                self.shared.deck.presented(&self.shared.tool_schemas)
+            } else {
+                self.shared.tool_schemas.clone()
+            };
+            // Microcompaction: stale tool outputs are truncated before the
+            // model sees them again, so long turns don't drown in old logs.
+            compact_stale_tool_outputs(&mut self.messages);
+            // Real phase: the model is now reasoning / deciding the next step.
+            emit_phase(&self.shared.config.progress, TurnPhase::new("reasoning"));
+            watchdog.set_activity("reasoning");
+            let resp: LlmResponse = match await_supervised(
+                crate::harness::cancel::await_cancellable(
+                    self.shared.llm.stream_with_tools(
+                        &self.messages,
+                        &schemas,
+                        self.shared.config.progress.as_ref(),
+                    ),
+                ),
+                &watchdog,
+                &*park_check,
+            )
+            .await
+            {
+                StepOutcome::Done(Some(r)) => match r {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.shared.config.progress = saved_progress;
+                        flush_tap(tap_flush).await;
+                        // A provider error caused by cancellation
+                        // (the cancellable stream lost the race) is
+                        // still a cancelled turn: drain its spawned
+                        // background jobs before leaving.
+                        if crate::harness::cancel::is_cancelled() {
+                            drain_spawned_jobs(&self.shared).await;
+                        }
+                        return Err(AgentError::Llm(e.to_string()));
+                    }
+                },
+                StepOutcome::WatchdogCut(cut) => {
+                    // The model stream wedged (or the turn hit its
+                    // total cap) before answering: cut it. The
+                    // trace's completed steps feed the cut notice
+                    // composed at the end of the turn.
+                    emit_phase(
+                        &self.shared.config.progress,
+                        TurnPhase::with_detail("watchdog_cut", &cut.describe()),
+                    );
+                    stop_reason = cut.stop_reason().to_string();
+                    wd_cut = Some(cut);
+                    broke = true;
+                    break;
+                }
+                StepOutcome::Done(None) => {
+                    // Stopped mid-generation: the partial stream is
+                    // dropped; the trace's last observation stands
+                    // as the (possibly empty) answer.
+                    final_text = trace
+                        .last()
+                        .and_then(|s| s.observation.clone())
+                        .unwrap_or_default();
+                    stop_reason = "cancelled".to_string();
+                    broke = true;
+                    break;
+                }
+            };
+
+            // The model answered: that is progress, whatever it
+            // decided (more tools, or the final answer).
+            watchdog.note("reasoning");
+
+            if let Some(usage) = &resp.usage {
+                self.ledger.record(usage.input_tokens, usage.output_tokens);
+                self.charge_budget(usage.input_tokens, usage.output_tokens);
+            }
+
+            if resp.tool_calls.is_empty() {
+                // Echo guard: a weak reply sometimes just repeats the
+                // last tool result verbatim (e.g. pastes the raw search
+                // JSON as the "answer"). Nudge ONCE to synthesize or
+                // retry differently instead of accepting the dump.
+                if !echo_nudged
+                    && trace
+                        .iter()
+                        .filter_map(|s| s.observation.as_deref())
+                        .any(|obs| is_tool_echo(&resp.content, obs))
+                {
+                    echo_nudged = true;
+                    self.messages.push(Message::assistant(&resp.content));
+                    self.messages.push(Message::user(TOOL_ECHO_NUDGE));
+                    continue;
+                }
+                // Plan-completion gate: if this session's plan still
+                // has open steps, the model must confront them ONCE
+                // before its answer is accepted — finish them now, or
+                // disclose them by name in the final answer. Mirrors
+                // the echo guard: one bounce, then the next final
+                // answer stands whatever it says (no hostage-taking).
+                if !plan_gate_fired {
+                    if let Some(note) = plan_gate_note_for_turn(&self.shared) {
+                        plan_gate_fired = true;
+                        self.messages.push(Message::assistant(&resp.content));
+                        self.messages.push(Message::user(&note));
+                        continue;
+                    }
+                }
+                // Deliverable gate: the prompt named an output file
+                // and the model is finishing without ever writing it
+                // this turn — bounce ONCE to write it from what the
+                // turn gathered, then the next final answer stands
+                // whatever it says (no hostage-taking, same as the
+                // gates above). Live evidence: Part B task B1 ended
+                // with its named report file never written.
+                if !deliverable_gate_fired {
+                    if let Some(file) = &deliverable {
+                        if !deliverable_written {
+                            deliverable_gate_fired = true;
+                            self.messages.push(Message::assistant(&resp.content));
+                            self.messages
+                                .push(Message::user(&deliverable_final_nudge(file)));
+                            continue;
+                        }
+                    }
+                }
+                // Real phase: no more tools — the model is writing the final answer.
+                emit_phase(&self.shared.config.progress, TurnPhase::new("writing"));
+                final_text = resp.content.clone();
+                self.messages.push(Message::assistant(&final_text));
+                broke = true;
+                break;
+            }
+
+            // Record the assistant turn (with its tool calls) before executing.
+            self.messages.push(Message {
+                role: "assistant".to_string(),
+                content: resp.content.clone(),
+                tool_calls: Some(
+                    resp.tool_calls
+                        .iter()
+                        .map(|tc| ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone(), thought_signature: tc.thought_signature.clone() })
+                        .collect(),
+                ),
+                tool_call_id: None,
+                images: Vec::new(),
+            });
+
+            // If the model streamed preamble text before deciding to
+            // call tools, seal it as a narration segment: the UI moves
+            // it into the Thoughts timeline and starts a fresh bubble
+            // for whatever comes next, instead of letting it vanish
+            // when the final answer replaces the streamed text.
+            if !resp.content.trim().is_empty() {
+                emit_phase(&self.shared.config.progress, TurnPhase::new("segment_end"));
+            }
+
+            let thought = resp.thought.clone().unwrap_or_default();
+            // Real phases: one per tool the model actually requested, emitted
+            // just before execution. Web-research tools read as `searching`.
+            // The detail carries a short argument summary ("web_search ·
+            // rust 1.92 release") so the UI shows HOW the tool is being
+            // used, not just its name.
+            for tc in &resp.tool_calls {
+                let phase = if is_search_tool(&tc.name) { "searching" } else { "tool_call" };
+                let detail = match summarize_tool_args(&tc.arguments) {
+                    Some(summary) => format!("{} \u{b7} {}", tc.name, summary),
+                    None => tc.name.clone(),
+                };
+                emit_phase(
+                    &self.shared.config.progress,
+                    TurnPhase::with_detail(phase, &detail),
+                );
+            }
+            // The batch starts now: it gets a full no-progress
+            // window from here, and the watchdog activity names the
+            // tools it would die in.
+            watchdog.note(&format!(
+                "tool_call:{}",
+                resp.tool_calls
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            let outcomes = match await_supervised(
+                execute_calls(&self.shared, &resp.tool_calls),
+                &watchdog,
+                &*park_check,
+            )
+            .await
+            {
+                StepOutcome::Done(outcomes) => outcomes,
+                StepOutcome::WatchdogCut(cut) => {
+                    // A tool in this batch never returned (H1's
+                    // disease). The batch future is dropped — the
+                    // in-flight calls are aborted — and every call
+                    // in the batch is recorded with a cut
+                    // observation instead: the transcript stays
+                    // paired (one tool message per call) and the
+                    // turn resolves visibly below instead of
+                    // hanging. Results of any calls that did finish
+                    // inside the batch are discarded with it; the
+                    // observation says exactly that.
+                    let desc = cut.describe();
+                    emit_phase(
+                        &self.shared.config.progress,
+                        TurnPhase::with_detail("watchdog_cut", &desc),
+                    );
+                    stop_reason = cut.stop_reason().to_string();
+                    wd_cut = Some(cut);
+                    resp.tool_calls
+                        .iter()
+                        .map(|pc| {
+                            (
+                                ToolCall {
+                                    id: pc.id.clone(),
+                                    name: pc.name.clone(),
+                                    arguments: pc.arguments.clone(),
+                                    thought_signature: pc.thought_signature.clone(),
+                                },
+                                format!(
+                                    "Error: tool '{}' was cut by the turn watchdog ({desc}) before it completed; its result, if any, was discarded.",
+                                    pc.name
+                                ),
+                                true,
+                            )
+                        })
+                        .collect()
+                }
+            };
+            // The batch landed (or was cut): progress either way —
+            // the turn now moves on with what it has.
+            watchdog.note("reasoning");
+            // Real phase: each tool's result just landed (success or failure).
+            for (call, _observation, is_error) in &outcomes {
+                let detail = if *is_error {
+                    format!("{}:error", call.name)
+                } else {
+                    call.name.clone()
+                };
+                emit_phase(
+                    &self.shared.config.progress,
+                    TurnPhase::with_detail("tool_result", &detail),
+                );
+            }
+
+            let sig: Vec<(String, Value)> = resp
+                .tool_calls
+                .iter()
+                .map(|tc| (tc.name.clone(), tc.arguments.clone()))
+                .collect();
+            let mut turn_observations: Vec<String> = Vec::with_capacity(outcomes.len());
+
+            // Recording stays strictly sequential in the original
+            // tool_calls order, however the calls were executed.
+            for (call, observation, _is_error) in outcomes {
+                if let Some(file) = &deliverable {
+                    if !deliverable_written
+                        && call.name == "file_write"
+                        && !_is_error
+                        && write_targets_file(&call.arguments, file)
+                    {
+                        deliverable_written = true;
+                    }
+                }
+                turn_observations.push(observation.clone());
+                trace.push(ReactStep {
+                    thought: thought.clone(),
+                    action: Some(call.clone()),
+                    observation: Some(observation.clone()),
+                });
+                self.trajectory.record_step(
+                    thought.clone(),
+                    Some(call.name.clone()),
+                    Some(call.arguments.clone()),
+                    Some(observation.clone()),
+                );
+                self.messages.push(Message::tool(&call.id, &observation));
+            }
+
+            // Watchdog cut (BITE 1): the batch just recorded was
+            // the cut one — the turn ends here with the cut notice
+            // composed at the end of the turn; it does not continue
+            // to another model step and does not pass through the
+            // smart-exit guard (the cut already named the outcome).
+            if wd_cut.is_some() {
+                broke = true;
+                break;
+            }
+
+            // --- smart early exit -------------------------------------
+            if self.shared.config.smart_exit {
+                self.controller.record_turn(&sig, &turn_observations);
+                let (keep_going, reason) = self.controller.should_continue(&sig, &turn_observations);
+                if !keep_going {
+                    // Early stop: the guard killed a turn that was
+                    // making no progress. The last observation is
+                    // kept here only as a placeholder — the
+                    // end-of-turn truthful-abort pass below replaces
+                    // it with an explicit incomplete-task reply and
+                    // flags the turn unsuccessful.
+                    final_text = trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+                    stop_reason = format!("early_exit:{reason}");
+                    broke = true;
+                    break;
+                }
+            }
+            // ----------------------------------------------------------
+
+            // Deliverable draft pressure: most of the step budget is
+            // spent and the named file is still unwritten — nudge
+            // ONCE to draft it now, from whatever the turn has, rather
+            // than leaving the write to the turn's last step.
+            tool_steps += 1;
+            if let Some(file) = &deliverable {
+                if !deliverable_written
+                    && !draft_nudged
+                    && tool_steps >= draft_threshold
+                    && tool_steps < max_turns
+                {
+                    draft_nudged = true;
+                    self.messages.push(Message::user(&deliverable_draft_nudge(file)));
+                }
+            }
+        }
+
+        if !broke {
+            stop_reason = "max_turns".to_string();
+            // Forced synthesis: instead of dumping the raw last tool
+            // observation as the "answer", give the model ONE no-tools
+            // call to write a real final reply from everything it
+            // gathered. Only when that fails do we fall back to the
+            // old dump-and-flag-error behaviour.
+            let mut synthesized = false;
+            let mut synthesis_cancelled = false;
+            // Stop pressed before synthesis (e.g. during the final
+            // tool batch): do not start a brand-new provider call —
+            // return the cancelled outcome like a main-loop stop.
+            if crate::harness::cancel::is_cancelled() {
+                synthesis_cancelled = true;
+            } else if !trace.is_empty() {
+                // Plan gate, synthesis edition: the model is out of
+                // tool turns, so "keep working" is off the table —
+                // surface the open steps BEFORE the synthesis
+                // instruction so the forced final answer must take
+                // the disclosure path (name the unfinished steps and
+                // why). The synthesized answer is then accepted
+                // as-is; the gate never fires twice in one turn.
+                if !plan_gate_fired {
+                    if let Some(note) = plan_gate_note_for_turn(&self.shared) {
+                        self.messages.push(Message::user(&note));
+                    }
+                }
+                self.messages.push(Message::user(FINAL_SYNTHESIS_NUDGE));
+                watchdog.note("writing");
+                // Race the synthesis call against Stop exactly like
+                // the main-loop call, and record its usage in the
+                // ledger exactly like the main loop does — synthesis
+                // spend must not be invisible to cost recording.
+                // The watchdog supervises it too (BITE 1): a wedged
+                // synthesis stream is cut like any other step.
+                match await_supervised(
+                    crate::harness::cancel::await_cancellable(
+                        self.shared.llm.stream_with_tools(
+                            &self.messages,
+                            &[],
+                            self.shared.config.progress.as_ref(),
+                        ),
+                    ),
+                    &watchdog,
+                    &*park_check,
+                )
+                .await
+                {
+                    StepOutcome::Done(Some(Ok(resp))) => {
+                        if let Some(usage) = &resp.usage {
+                            self.ledger.record(usage.input_tokens, usage.output_tokens);
+                        }
+                        let text = resp.content.trim().to_string();
+                        if !text.is_empty() {
+                            final_text = text;
+                            synthesized = true;
+                        }
+                    }
+                    StepOutcome::Done(Some(Err(_))) => {}
+                    StepOutcome::Done(None) => {
+                        synthesis_cancelled = true;
+                    }
+                    StepOutcome::WatchdogCut(cut) => {
+                        emit_phase(
+                            &self.shared.config.progress,
+                            TurnPhase::with_detail("watchdog_cut", &cut.describe()),
+                        );
+                        stop_reason = cut.stop_reason().to_string();
+                        wd_cut = Some(cut);
+                    }
+                }
+            }
+            if wd_cut.is_some() {
+                // Watchdog cut during synthesis (BITE 1): the cut
+                // notice composed below is the answer; neither the
+                // cancelled nor the max_turns fallback may mask it.
+            } else if synthesis_cancelled {
+                // Cancelled outcome, mirroring a main-loop stop:
+                // no error, no synthesized answer — the trace's
+                // last observation stands as the answer.
+                stop_reason = "cancelled".to_string();
+                final_text =
+                    trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+            } else if !synthesized {
+                error = Some(format!("Reached max_turns={max_turns} without a final answer."));
+                final_text =
+                    trace.last().and_then(|s| s.observation.clone()).unwrap_or_default();
+            }
+        }
+
+        // Truthful abort: a turn stopped by the smart-exit guard,
+        // the token budget, or the step budget WITHOUT a synthesized
+        // final answer did not finish its task — it must not read as
+        // success in the reply or in the digest (`success` below is
+        // `error.is_none()`, and the wiring digest inherits it).
+        // The model never wrote a final answer on these paths; the
+        // "answer" would otherwise be the raw last tool observation.
+        // A `max_turns` turn whose synthesis DID produce an answer
+        // (error stays `None`) keeps that answer — it was written
+        // under the plan-gate disclosure note. `cancelled` is the
+        // user's own stop and keeps its existing semantics.
+        let aborted_without_answer = stop_reason.starts_with("early_exit:")
+            || stop_reason == "budget_exhausted"
+            || (stop_reason == "max_turns" && error.is_some());
+        if aborted_without_answer {
+            if error.is_none() {
+                error = Some(format!(
+                    "Turn stopped early ({stop_reason}) before the task completed."
+                ));
+            }
+            final_text = truthful_abort_reply(&stop_reason, prompt, &self.shared);
+        }
+
+        // Watchdog cut (BITE 1): the turn's visible outcome is the
+        // cut notice — what phase/tool it died in, the steps it
+        // completed, the plan steps still open — and the turn is
+        // unsuccessful, like the other truthful aborts. The
+        // stop_reason was set at the cut site ("watchdog:…") and is
+        // deliberately outside `aborted_without_answer` above: the
+        // cut reply is composed here, not by the abort pass.
+        if let Some(cut) = &wd_cut {
+            if error.is_none() {
+                error = Some(format!("Turn cut by watchdog: {}", cut.describe()));
+            }
+            final_text = watchdog_cut_reply(cut, &trace, prompt, &self.shared);
+        }
+
+        // The Python loop appends a per-prompt summary to self.history; the
+        // trajectory already carries every step, so nothing extra is needed.
+        // Real phase: the turn is complete (the route's `done` SSE event follows).
+        emit_phase(&self.shared.config.progress, TurnPhase::new("done"));
+        // Restore the caller's progress sender, then seal + flush
+        // the watchdog tap: `done` (and every phase before it) is
+        // delivered to the caller's sink before this return, so a
+        // consumer draining the sink at turn end sees the whole
+        // ordered stream, terminal phase included.
+        self.shared.config.progress = saved_progress;
+        flush_tap(tap_flush).await;
+        // Cancelled turn: drain the background jobs it spawned
+        // (signal + bounded wait for their records to settle), so
+        // no orphaned child is still writing in the bot's workspace
+        // when this turn's digest seals. A NORMAL turn end
+        // deliberately does not drain: a detached job outlives its
+        // turn by design and stays reachable via the job tools.
+        if stop_reason == "cancelled" || crate::harness::cancel::is_cancelled() {
+            drain_spawned_jobs(&self.shared).await;
+        }
+        Ok(TurnResult {
+            success: error.is_none(),
+            final_answer: if final_text.is_empty() && stop_reason != "cancelled" {
+                "No response.".to_string()
+            } else {
+                final_text
+            },
+            steps: trace,
+            input_tokens: self.ledger.input_tokens,
+            output_tokens: self.ledger.output_tokens,
+            stop_reason,
+            error,
+        })
+    }
+
+    /// Execute a single tool programmatically (no model involved).
+    /// Mirrors `ReActLoop.step(action=...)`.
+    pub async fn run_single_tool(&mut self, thought: &str, call: ToolCall) -> ReactStep {
+        let parsed = ParsedToolCall {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            args_error: None,
+            thought_signature: call.thought_signature.clone(),
+        };
+        let (call, observation, _is_error) = execute_one(&self.shared, &parsed).await;
+        let step = ReactStep {
+            thought: thought.to_string(),
+            action: Some(call.clone()),
+            observation: Some(observation.clone()),
+        };
+        self.trajectory.record_step(
+            thought,
+            Some(call.name.clone()),
+            Some(call.arguments.clone()),
+            Some(observation),
+        );
+        step
+    }
+}
+
+/// Render a caught panic payload as readable text: `&str` / `String`
+/// payloads keep their message, anything else gets a generic note.
+fn panic_payload_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// Execute one parsed call with panic isolation: a panicking tool —
+/// or a panic inside the intercepted `spawn_subagent` / `run_council`
+/// paths, which flow through here — becomes an error observation for
+/// THAT call, honouring the contract in `harness/types.rs` ("No
+/// panics cross a harness boundary"). This is the single choke point
+/// for the sequential path, the parallel path (each spawned task),
+/// and `run_single_tool`, so wrapping here covers all of them.
+async fn execute_one(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
+    let call = ToolCall {
+        id: parsed.id.clone(),
+        name: parsed.name.clone(),
+        arguments: parsed.arguments.clone(),
+        thought_signature: parsed.thought_signature.clone(),
+    };
+    let name = parsed.name.clone();
+    let outcome = match std::panic::AssertUnwindSafe(execute_one_inner(shared, parsed))
+        .catch_unwind()
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(payload) => (
+            call,
+            format!(
+                "Error: tool '{name}' panicked: {}",
+                panic_payload_text(payload)
+            ),
+            true,
+        ),
+    };
+    // Secret-egress GĐ1 ingress (audit I1): EVERY result that flows
+    // to the conversation passes the known-value shield here, before
+    // the caller inserts it as the tool message. This wrapper is the
+    // single choke point for the sequential path, the parallel path
+    // and `run_single_tool`, and `execute_one_inner` is the only
+    // producer — so shell output, file reads, browser snapshots,
+    // http/web results, MCP results and the intercepted
+    // subagent/council reports are all covered, and the subagent
+    // sub-loop (which reuses this same function via `execute_calls`)
+    // inherits the redaction for its own tool results. The marker
+    // (`[REDACTED:<store>]`) is itself the note to the model that a
+    // secret was withheld. Benign output passes through
+    // byte-identical (redact is a no-op without a hit).
+    let outcome = (
+        outcome.0,
+        crate::security::shield().redact(&outcome.1).0,
+        outcome.2,
+    );
+    // Outcome recording for the plan card: a top-level tool failure
+    // is noted on the plan step that was in progress when it happened
+    // (see `tools::plan::note_step_failure`), so a step whose search
+    // or fetch failed carries that fact — live, and as its settled
+    // outcome if the turn ends without the model resolving it —
+    // instead of looking indistinguishable from a success.
+    // Subagent-internal calls are exempt (only the sub-turn's own
+    // verdict, this level's spawn call, speaks for the parent's
+    // step), update_plan itself is exempt (its failure concerns the
+    // plan record, not the step's work), and a cancellation is not a
+    // failure.
+    if outcome.2
+        && shared.subagent_depth == 0
+        && parsed.name != "update_plan"
+        && !outcome.1.contains("turn was cancelled")
+    {
+        crate::tools::plan::note_step_failure(&parsed.name, &outcome.1);
+    }
+    outcome
+}
+
+/// Execute one parsed call: malformed-args and unknown-tool cases never reach
+/// a tool; the policy verdict maps to the Python `_refusal` error strings.
+async fn execute_one_inner(shared: &Shared, parsed: &ParsedToolCall) -> (ToolCall, String, bool) {
+    let call = ToolCall {
+        id: parsed.id.clone(),
+        name: parsed.name.clone(),
+        arguments: parsed.arguments.clone(),
+        thought_signature: parsed.thought_signature.clone(),
+    };
+    if let Some(args_error) = &parsed.args_error {
+        return (
+            call,
+            format!(
+                "Error: tool '{}' was called with malformed JSON arguments ({}). Retry with valid JSON.",
+                parsed.name, args_error
+            ),
+            true,
+        );
+    }
+    // `spawn_subagent` is intercepted here — not dispatched to the registry —
+    // because running a sub-turn needs the harness pieces (LLM client, tool
+    // executor, schemas) that a plain `Tool` never gets. The registry copy
+    // exists only for schema discovery and refuses direct dispatch honestly.
+    if parsed.name == subagent::TOOL_NAME {
+        // Secret-egress GĐ1 (audit E12): this intercept runs BEFORE
+        // policy.check, so the broker never sees subagent prompts —
+        // scan them here (see `spawn_prompt_block`).
+        if let Some(msg) = spawn_prompt_block(&parsed.name, &parsed.arguments) {
+            return (call, format!("Error: {msg}"), true);
+        }
+        return execute_subagent(shared, parsed).await;
+    }
+    // `run_council` is intercepted for the same reason: the engine
+    // drives subagent turns and needs the harness pieces.
+    if parsed.name == council::TOOL_NAME {
+        if let Some(msg) = spawn_prompt_block(&parsed.name, &parsed.arguments) {
+            return (call, format!("Error: {msg}"), true);
+        }
+        return execute_council(shared, parsed).await;
+    }
+    if !shared.tool_schemas.iter().any(|s| s.name == parsed.name) {
+        return (call, format!("Error: Tool '{}' not found", parsed.name), true);
+    }
+    if let Some(policy) = &shared.policy {
+        if let Err(reason) = policy.check(&call).await {
+            return (call, format!("Error: {reason}"), true);
+        }
+    }
+    // Deferred tool loading (ToolDeck): when the deck serves this
+    // turn (no legacy selector installed, list over the threshold),
+    // `search_tools` is answered by the deck over THIS loop's scoped
+    // catalog — builtins, connectors and MCP alike, restricted to
+    // what this bot actually owns — instead of the registry's
+    // builtin-only snapshot. The intercept sits AFTER the policy
+    // check, so the broker verdict on the search call itself is
+    // unchanged, and any tool the search surfaces still faces the
+    // broker when actually called. The result flows back through
+    // `execute_one`, so the secret shield redacts it like any other.
+    if parsed.name == crate::tools::discovery::TOOL_NAME
+        && shared.selector.is_none()
+        && shared.deck.enabled()
+    {
+        let (output, is_error) =
+            shared.deck.execute_search(&shared.tool_schemas, &parsed.arguments);
+        return (call, output, is_error);
+    }
+    match shared.tools.execute(&call).await {
+        Ok(result) => (call, result.output, result.is_error),
+        Err(e) => (call, format!("Error executing '{}': {e}", parsed.name), true),
+    }
+}
+
+/// Secret-egress GĐ1 (audit E12): scan a `spawn_subagent` /
+/// `run_council` call's serialized arguments (`task`/`context`, resp.
+/// `goal`/`tasks`) for a known secret. These tools are intercepted
+/// before `policy.check`, so without this scan a secret in the
+/// prompt would be forwarded into sub-turns (and, for group
+/// councils, into OTHER bots' contexts) unexamined. On a hit the
+/// spawn is refused with an error naming only the store class, and
+/// the interception is audited. Returns the refusal message.
+fn spawn_prompt_block(tool_name: &str, args: &Value) -> Option<String> {
+    let store = spawn_prompt_hit(args, &crate::security::shield())?;
+    crate::security::secret_shield::record_secret_egress(tool_name, "", "", store);
+    Some(format!(
+        "blocked: the {tool_name} prompt contains a known {} secret (secret_egress); \
+         the call was not started. Boom's stored secrets are never forwarded into sub-turns.",
+        store.label()
+    ))
+}
+
+/// Pure scan half of [`spawn_prompt_block`] (fixture-testable).
+fn spawn_prompt_hit(
+    args: &Value,
+    shield: &crate::security::SecretShield,
+) -> Option<crate::security::StoreClass> {
+    shield.first_hit(&args.to_string())
+}
+
+/// Run a `spawn_subagent` call: validate, then drive a fresh ReAct turn with
+/// isolated context.
+///
+/// The subagent sees ONLY `task` + `context` (+ the optional
+/// `deliverable`) — a brand-new message list, its own system prompt,
+/// and an isolated session id. The parent's history, tool results, and
+/// system prompt never cross over. Only the structured result
+/// contract returns; every intermediate step stays inside the
+/// subagent's context.
+///
+/// With `background: true` the validated run is detached into a job
+/// (see [`spawn_subagent_background`]) and the call returns the job
+/// handle immediately instead of the summary.
+/// Boxed future: breaks the async-recursion type cycle
+/// (`execute_one` → `execute_subagent` → `ReActLoop::run_turn` →
+/// `execute_calls` → `execute_one`). The `dyn` indirection means the
+/// compiler never has to fully expand the recursive opaque type.
+fn execute_subagent<'a>(
+    shared: &'a Shared,
+    parsed: &'a ParsedToolCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ToolCall, String, bool)> + Send + 'a>> {
+    Box::pin(async move {
+        let call = ToolCall {
+            id: parsed.id.clone(),
+            name: parsed.name.clone(),
+            arguments: parsed.arguments.clone(),
+            thought_signature: parsed.thought_signature.clone(),
+        };
+        let fail = |msg: String| (call.clone(), format!("Error: {msg}"), true);
+
+        let task = match parsed.arguments.get("task").and_then(Value::as_str) {
+            Some(t) => t.to_string(),
+            None => {
+                return fail(
+                    "spawn_subagent requires a 'task' string argument describing the subtask.".to_string(),
+                )
+            }
+        };
+        let context_raw = parsed
+            .arguments
+            .get("context")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let deliverable = parsed
+            .arguments
+            .get("deliverable")
+            .and_then(Value::as_str)
+            .and_then(subagent::normalize_deliverable);
+
+        let background = parsed
+            .arguments
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        // Validation (depth cap included) runs synchronously in both
+        // modes: a bad request fails the call itself instead of
+        // quietly becoming a failed job nobody polls.
+        let context = match subagent::validate_subagent_request(shared.subagent_depth, &task, context_raw) {
+            Ok(c) => c,
+            Err(reason) => return fail(reason),
+        };
+
+        // D-5 fan-out budget: blocking fan-out and background jobs
+        // share one per-bot semaphore, acquired HERE — the single
+        // choke point every spawn (any surface, any depth) passes
+        // through. Over the cap the spawn queues briefly, then
+        // refuses with an instruction the model can act on; a spawn
+        // is never silently dropped. No deadlock: queueing is
+        // bounded and cancellation-aware, so a child whose
+        // grandchild cannot get a slot just receives the refusal
+        // and does the remaining work itself.
+        let budget_key = child_budget_key(shared);
+        let Some(slot) =
+            subagent::acquire_child_slot(&budget_key, subagent::CHILD_SLOT_WAIT).await
+        else {
+            return fail(format!(
+                "{} subagents are already running for this bot (the per-bot cap, \
+                 blocking + background combined). Do not queue more spawns: wait \
+                 for one to finish (subagent_list shows them) or cancel one with \
+                 subagent_cancel, then retry — or do the remaining work yourself.",
+                subagent::MAX_CONCURRENT_CHILDREN_PER_BOT
+            ));
+        };
+
+        if background {
+            return spawn_subagent_background(shared, &call, &task, &context, deliverable, slot);
+        }
+
+        let outcome = run_subagent_turn(
+            shared,
+            &task,
+            &context,
+            deliverable.as_deref(),
+            BLOCKING_SUBAGENT_LIMITS,
+        )
+        .await;
+        // Parent-facing rendering: an unconfirmed contract (partial /
+        // unstructured) is banner-flagged as UNVERIFIED — the bare JSON
+        // alone let a parent present a child's non-result as a checked
+        // finding (capability exam Part B, B4). The stored contract
+        // stays pure JSON; only this observation carries the banner.
+        (call, subagent::observation_for_parent(&outcome.report_json), outcome.is_error)
+    })
+}
+
+/// Execute one council unit of work (a worker task or a peer
+/// review) as a REAL bot turn via the group DM executor (group
+/// mode): the named member bot receives the text as a DM — its own
+/// provider, model, memory and session — and its reply is mapped
+/// onto the same closing-report contract subagents use, so packets,
+/// mechanical gates and verdict parsing downstream work identically.
+/// The DM path does not surface token usage, so the outcome carries
+/// zero tokens and group-mode packets price at `null` rather than
+/// inventing numbers (usage is ledgered per bot server-side).
+async fn run_group_turn(
+    dm_ctx: Option<&crate::groups::dm::DmContext>,
+    bot_name: Option<&str>,
+    task_text: &str,
+    context: &str,
+) -> subagent::SubTurnOutcome {
+    let (Some(ctx), Some(name)) = (dm_ctx, bot_name) else {
+        let report = subagent::build_subagent_report(
+            "group council turn lost its DM context or assignee",
+            false,
+            false,
+        );
+        return subagent::SubTurnOutcome {
+            report_json: report.to_wire(),
+            is_error: true,
+            ..Default::default()
+        };
+    };
+    match ctx.executor.send_dm(ctx, name, task_text, context).await {
+        Ok(reply) => {
+            let report = subagent::build_subagent_report(&reply, true, false);
+            let is_error = report.is_error();
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error,
+                ..Default::default()
+            }
+        }
+        Err(e) => {
+            let report = subagent::build_subagent_report(&e, false, false);
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: true,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+/// Run a `run_council` call: validate the Lead's plan, resolve the
+/// standard-list price for this turn's model, then drive the DAG —
+/// parallel worker sub-turns for every ready task, the mechanical
+/// gate on every packet, one retry for a mechanically failed task —
+/// and hand the Lead back the council report rendered from the
+/// persistent board. The engine is plain code: it never synthesizes
+/// content, it schedules, gates, prices, and records.
+///
+/// Boxed future for the same async-recursion reason as
+/// [`execute_subagent`].
+fn execute_council<'a>(
+    shared: &'a Shared,
+    parsed: &'a ParsedToolCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (ToolCall, String, bool)> + Send + 'a>> {
+    Box::pin(async move {
+        let call = ToolCall {
+            id: parsed.id.clone(),
+            name: parsed.name.clone(),
+            arguments: parsed.arguments.clone(),
+            thought_signature: parsed.thought_signature.clone(),
+        };
+        let fail = |msg: String| (call.clone(), format!("Error: {msg}"), true);
+
+        // Councils are a Lead-level tool: a worker convening its own
+        // council would multiply cost with no extra oversight.
+        if shared.subagent_depth > 0 {
+            return fail(
+                "run_council cannot be called from inside a subagent — only the Lead (the top-level turn) may convene a council."
+                    .to_string(),
+            );
+        }
+        let goal = match parsed
+            .arguments
+            .get("goal")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(g) => g.to_string(),
+            None => return fail("run_council requires a non-empty 'goal' string.".to_string()),
+        };
+        let tasks = match council::parse_tasks(&parsed.arguments) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
+        if let Err(e) = council::validate_plan(&tasks) {
+            return fail(e);
+        }
+        let budget_cap = parsed
+            .arguments
+            .get("max_cost_usd")
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(council::DEFAULT_BUDGET_USD);
+        let force = parsed
+            .arguments
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        // Group mode: inside a group turn (a DM context is present),
+        // the Lead may assign every task to a real member bot. Mixed
+        // assignment is refused — a half-real council would present
+        // subagent packets as if they were bot work.
+        let dm_ctx = crate::groups::dm::DM_CONTEXT.try_with(|c| c.clone()).ok();
+        let assigned = tasks.iter().filter(|t| t.bot.is_some()).count();
+        let group_mode = if assigned == 0 {
+            false
+        } else if assigned < tasks.len() {
+            return fail(
+                "run_council: either assign EVERY task to a member bot ('bot' field — group council) or NONE (subagent council); mixed assignment is refused."
+                    .to_string(),
+            );
+        } else {
+            match &dm_ctx {
+                Some(ctx) if ctx.group_id.is_some() => {
+                    if tasks
+                        .iter()
+                        .any(|t| t.bot.as_deref() == Some(ctx.from_bot_name.as_str()))
+                    {
+                        return fail(format!(
+                            "run_council: do not assign a task to yourself ('{}') — the Lead decomposes, arbitrates disputes and synthesizes; it does not execute.",
+                            ctx.from_bot_name
+                        ));
+                    }
+                    true
+                }
+                _ => {
+                    return fail(
+                        "run_council: tasks name member bots ('bot' field) but this turn is not inside a group — group councils can only be convened from a group turn. Drop the 'bot' fields for a subagent council."
+                            .to_string(),
+                    )
+                }
+            }
+        };
+        let reviewer_map = if group_mode {
+            council::reviewer_assignment(&tasks)
+        } else {
+            std::collections::HashMap::new()
+        };
+
+        council::ensure_standard_pricing_file();
+        let model = shared.llm.model_id();
+        let (price_pair, price_source) = if group_mode {
+            // Each member bot runs its own provider/model; there is
+            // no single price for the run (see the board notes).
+            (None, None)
+        } else {
+            match &model {
+                Some(m) => match council::price_for_model(m).await {
+                    Some((input, output, source)) => (Some((input, output)), Some(source)),
+                    None => (None, None),
+                },
+                None => (None, None),
+            }
+        };
+        let est = price_pair.map(|p| council::estimate_cost_usd(&tasks, p));
+        if !group_mode {
+            if let Err(e) = council::gate_check(&tasks, est, force) {
+                return fail(e);
+            }
+        }
+
+        let mut board = council::CouncilBoard::new(
+            council::new_run_id(),
+            shared.config.session_id.clone(),
+            goal,
+            tasks,
+            budget_cap,
+            if group_mode { None } else { model.clone() },
+            price_source,
+        );
+        if group_mode {
+            board.notes.push(
+                "Group council: every task runs as a REAL turn of its named member bot (own provider, model, memory) via bot-to-bot DM; reviewers are the next distinct assignee bot in the circle."
+                    .to_string(),
+            );
+            board.notes.push(
+                "Group mode does not attribute USD per task on this board — each bot turn's usage is recorded per bot in the cost ledger (Settings -> Chi phi). The USD cap is not enforced here; runaway protection is structural (max 8 tasks, 1 mechanical retry, 1 revision, max 2 reviews per task)."
+                    .to_string(),
+            );
+        } else if price_pair.is_none() {
+            board.notes.push(
+                "No standard price is known for this run's model — per-task token usage is recorded, USD spend is null, and the budget cap cannot be enforced."
+                    .to_string(),
+            );
+        }
+        if let Some(est_usd) = est {
+            board.notes.push(format!(
+                "Pre-run planning estimate: ${est_usd:.2} at standard list prices (the ledger below uses real turn usage)."
+            ));
+        }
+        if let Err(e) = board.save() {
+            board.notes.push(format!("board save failed: {e}"));
+        }
+
+        // Mechanical-gate retry notes, keyed by task id: a task whose
+        // packet fails the gate once is re-run with the reason in its
+        // brief; a second failure is terminal.
+        let mut retry_notes: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        // Peer-review revision notes, keyed by task id: the issues a
+        // reviewer cited when failing a task that gets its one
+        // revision round.
+        let mut revision_notes: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut review_skip_noted = false;
+
+        loop {
+            // Propagate upstream failures to dependents.
+            for id in board.blocked_ids() {
+                if let Some(row) = board.row_mut(&id) {
+                    row.status = council::ROW_SKIPPED_UPSTREAM.to_string();
+                }
+                board.notes.push(format!(
+                    "Task '{id}' skipped: an upstream dependency did not deliver an accepted packet."
+                ));
+            }
+            let ready = board.ready_ids();
+            if ready.is_empty() {
+                break;
+            }
+            if board.budget_state() == council::BudgetState::Exhausted {
+                for id in &ready {
+                    if let Some(row) = board.row_mut(&id) {
+                        row.status = council::ROW_SKIPPED_BUDGET.to_string();
+                    }
+                }
+                board.notes
+                    .push("Budget cap reached — remaining tasks were not started.".to_string());
+                let _ = board.save();
+                continue;
+            }
+
+            // Build the worker specs from the board, then fan out.
+            struct WorkerSpec {
+                id: String,
+                bot: Option<String>,
+                task_text: String,
+                context: String,
+                deliverable: String,
+            }
+            let mut specs = Vec::with_capacity(ready.len());
+            for id in &ready {
+                let Some(row) = board.row(id) else { continue };
+                let task = row.task.clone();
+                let mut task_text = council::worker_task_text(&task);
+                if let Some(note) = retry_notes.get(id) {
+                    task_text.push_str(&format!(
+                        "\n\nYour previous attempt failed the mechanical gate: {note} Fix that in this attempt."
+                    ));
+                }
+                if let Some(issues) = revision_notes.get(id) {
+                    let prev_summary = row
+                        .packet
+                        .as_ref()
+                        .map(|p| p.summary.clone())
+                        .unwrap_or_default();
+                    task_text.push_str(&format!(
+                        "\n\nA peer reviewer FAILED your previous attempt. Previous summary: {prev_summary}\nCited issues you must address:\n{}",
+                        issues
+                            .iter()
+                            .map(|i| format!("- {i}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ));
+                }
+                if group_mode {
+                    task_text.push_str(council::GROUP_REPORT_DEMAND);
+                }
+                specs.push(WorkerSpec {
+                    id: id.clone(),
+                    bot: task.bot.clone(),
+                    task_text,
+                    context: council::worker_context(&board, &task),
+                    deliverable: council::deliverable_text(&task),
+                });
+            }
+            for spec in &specs {
+                if let Some(row) = board.row_mut(&spec.id) {
+                    row.status = council::ROW_RUNNING.to_string();
+                    row.attempts += 1;
+                }
+            }
+            let _ = board.save();
+
+            let caps = CapturedContexts::capture();
+            let mut set = tokio::task::JoinSet::new();
+            for spec in specs {
+                let shared_c = shared.clone();
+                let caps_c = caps.clone();
+                let dm_c = dm_ctx.clone();
+                set.spawn(async move {
+                    let outcome = caps_c
+                        .scope_around(async move {
+                            if group_mode {
+                                run_group_turn(
+                                    dm_c.as_ref(),
+                                    spec.bot.as_deref(),
+                                    &spec.task_text,
+                                    &spec.context,
+                                )
+                                .await
+                            } else {
+                                run_subagent_turn(
+                                    &shared_c,
+                                    &spec.task_text,
+                                    &spec.context,
+                                    Some(&spec.deliverable),
+                                    COUNCIL_SUBAGENT_LIMITS,
+                                )
+                                .await
+                            }
+                        })
+                        .await;
+                    (spec.id, outcome)
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((id, outcome)) => {
+                        let Some(task) = board.row(&id).map(|r| r.task.clone()) else {
+                            continue;
+                        };
+                        let packet = council::packet_from_outcome(&task, &outcome, price_pair);
+                        board.add_spend(packet.cost_usd);
+                        let packet_status = packet.status.clone();
+                        let attempts = board.row(&id).map(|r| r.attempts).unwrap_or(0);
+                        if packet_status == council::ROW_FAILED && attempts < 2 {
+                            // One mechanical retry with the reason.
+                            let reason = if packet.errors.is_empty() {
+                                "the closing report did not pass the council gates".to_string()
+                            } else {
+                                packet.errors.join("; ")
+                            };
+                            retry_notes.insert(id.clone(), reason);
+                            if let Some(row) = board.row_mut(&id) {
+                                row.status = council::ROW_PENDING.to_string();
+                                row.packet = Some(packet);
+                            }
+                        } else if let Some(row) = board.row_mut(&id) {
+                            row.status = packet_status;
+                            row.packet = Some(packet);
+                        }
+                    }
+                    Err(e) => {
+                        board.notes.push(format!("a council worker task panicked: {e}"));
+                    }
+                }
+                if board.budget_state() == council::BudgetState::Warned && !board.budget_warned {
+                    board.budget_warned = true;
+                    board.notes
+                        .push("Budget warning: spend crossed 80% of the cap.".to_string());
+                }
+                let _ = board.save();
+            }
+            // A panicked worker never reports back; its row would sit
+            // in `running` forever — close those rows out as failed.
+            let stuck: Vec<String> = board
+                .rows
+                .iter()
+                .filter(|r| r.status == council::ROW_RUNNING)
+                .map(|r| r.task.id.clone())
+                .collect();
+            for id in stuck {
+                if let Some(row) = board.row_mut(&id) {
+                    row.status = council::ROW_FAILED.to_string();
+                }
+                board.notes.push(format!(
+                    "Task '{id}' failed: its worker run ended without a report (panic)."
+                ));
+            }
+
+            // Peer-review phase: a fresh isolated reviewer turn (it
+            // never sees the worker's process, only the brief, the
+            // criteria and the packet) judges each fresh accepted
+            // packet. Pass → the packet is attested and downstream
+            // tasks may treat it as a verified premise. Fail → ONE
+            // revision round for the worker, then ONE re-review; a
+            // second fail marks the task disputed and the Lead
+            // arbitrates from the evidence. A reviewer that fails or
+            // produces no verdict never counts as a pass.
+            let reviewable: Vec<String> = board
+                .rows
+                .iter()
+                .filter(|r| {
+                    (r.status == council::ROW_COMPLETED || r.status == council::ROW_PARTIAL)
+                        && r.task.review
+                        && r.review_rounds < 2
+                        && r.packet
+                            .as_ref()
+                            .map(|p| p.review.is_none())
+                            .unwrap_or(false)
+                })
+                .map(|r| r.task.id.clone())
+                .collect();
+            if !reviewable.is_empty() {
+                if board.budget_state() == council::BudgetState::Exhausted {
+                    if !review_skip_noted {
+                        review_skip_noted = true;
+                        board.notes.push(
+                            "Budget cap reached before peer review — the affected packets are delivered UNREVIEWED."
+                                .to_string(),
+                        );
+                    }
+                    let _ = board.save();
+                } else {
+                    // Group mode with a single distinct assignee:
+                    // no peer exists to review — record those tasks
+                    // as unreviewed right away instead of spawning.
+                    if group_mode {
+                        let no_peer: Vec<String> = reviewable
+                            .iter()
+                            .filter(|id| {
+                                reviewer_map
+                                    .get(*id)
+                                    .map(|r| r.is_none())
+                                    .unwrap_or(true)
+                            })
+                            .cloned()
+                            .collect();
+                        for id in &no_peer {
+                            if let Some(row) = board.row_mut(id) {
+                                if let Some(packet) = row.packet.as_mut() {
+                                    packet.review = Some(council::ReviewRecord {
+                                        verdict: "unavailable".to_string(),
+                                        issues: Vec::new(),
+                                        reviewer: None,
+                                        input_tokens: 0,
+                                        output_tokens: 0,
+                                        cost_usd: None,
+                                    });
+                                }
+                            }
+                            board.notes.push(format!(
+                                "Task '{id}' has no peer reviewer: every task in this council is assigned to a single bot — its packet is delivered unreviewed, NOT attested."
+                            ));
+                        }
+                    }
+                    struct ReviewSpec {
+                        id: String,
+                        reviewer_bot: Option<String>,
+                        task_text: String,
+                    }
+                    let mut rspecs = Vec::with_capacity(reviewable.len());
+                    for id in &reviewable {
+                        let Some(row) = board.row(id) else { continue };
+                        let Some(packet) = &row.packet else { continue };
+                        if packet.review.is_some() {
+                            continue; // settled above (no-peer group tasks)
+                        }
+                        let reviewer_bot = if group_mode {
+                            reviewer_map.get(id).cloned().unwrap_or(None)
+                        } else {
+                            None
+                        };
+                        let mut task_text = council::reviewer_task_text(&row.task, packet);
+                        if group_mode {
+                            task_text.push_str(council::GROUP_REPORT_DEMAND);
+                        }
+                        rspecs.push(ReviewSpec {
+                            id: id.clone(),
+                            reviewer_bot,
+                            task_text,
+                        });
+                    }
+                    for spec in &rspecs {
+                        if let Some(row) = board.row_mut(&spec.id) {
+                            row.review_rounds += 1;
+                        }
+                    }
+                    let _ = board.save();
+                    let caps = CapturedContexts::capture();
+                    let mut rset = tokio::task::JoinSet::new();
+                    for spec in rspecs {
+                        let shared_c = shared.clone();
+                        let caps_c = caps.clone();
+                        let dm_c = dm_ctx.clone();
+                        rset.spawn(async move {
+                            let reviewer_bot = spec.reviewer_bot.clone();
+                            let outcome = caps_c
+                                .scope_around(async move {
+                                    if group_mode {
+                                        run_group_turn(
+                                            dm_c.as_ref(),
+                                            spec.reviewer_bot.as_deref(),
+                                            &spec.task_text,
+                                            "",
+                                        )
+                                        .await
+                                    } else {
+                                        run_subagent_turn(
+                                            &shared_c,
+                                            &spec.task_text,
+                                            "",
+                                            None,
+                                            COUNCIL_SUBAGENT_LIMITS,
+                                        )
+                                            .await
+                                    }
+                                })
+                                .await;
+                            (spec.id, outcome, reviewer_bot)
+                        });
+                    }
+                    while let Some(joined) = rset.join_next().await {
+                        let Ok((id, outcome, reviewer_bot)) = joined else {
+                            continue;
+                        };
+                        let verdict = council::parse_review_verdict(&outcome.report_json);
+                        let cost = price_pair.map(|p| {
+                            council::turn_cost(outcome.input_tokens, outcome.output_tokens, p)
+                        });
+                        board.add_spend(cost);
+                        let (verdict_str, issues): (String, Vec<String>) = match &verdict {
+                            council::ReviewVerdict::Pass => ("pass".to_string(), Vec::new()),
+                            council::ReviewVerdict::Fail(iss) => {
+                                ("fail".to_string(), iss.clone())
+                            }
+                            council::ReviewVerdict::Unavailable => {
+                                ("unavailable".to_string(), Vec::new())
+                            }
+                        };
+                        let record = council::ReviewRecord {
+                            verdict: verdict_str,
+                            issues: issues.clone(),
+                            reviewer: reviewer_bot,
+                            input_tokens: outcome.input_tokens,
+                            output_tokens: outcome.output_tokens,
+                            cost_usd: cost,
+                        };
+                        match verdict {
+                            council::ReviewVerdict::Pass => {
+                                if let Some(row) = board.row_mut(&id) {
+                                    if let Some(packet) = row.packet.as_mut() {
+                                        packet.review = Some(record);
+                                    }
+                                    row.status = council::ROW_ATTESTED.to_string();
+                                }
+                            }
+                            council::ReviewVerdict::Fail(_) => {
+                                let can_revise =
+                                    board.row(&id).map(|r| r.revisions < 1).unwrap_or(false);
+                                if let Some(row) = board.row_mut(&id) {
+                                    if let Some(packet) = row.packet.as_mut() {
+                                        packet.review = Some(record);
+                                    }
+                                    if can_revise {
+                                        row.revisions += 1;
+                                        row.status = council::ROW_PENDING.to_string();
+                                    } else {
+                                        row.status = council::ROW_DISPUTED.to_string();
+                                    }
+                                }
+                                if can_revise {
+                                    revision_notes.insert(id.clone(), issues);
+                                } else {
+                                    board.notes.push(format!(
+                                        "Task '{id}' is DISPUTED: peer review failed it again after its revision — the Lead arbitrates from the packet and the cited issues."
+                                    ));
+                                }
+                            }
+                            council::ReviewVerdict::Unavailable => {
+                                if let Some(row) = board.row_mut(&id) {
+                                    if let Some(packet) = row.packet.as_mut() {
+                                        packet.review = Some(record);
+                                    }
+                                }
+                                board.notes.push(format!(
+                                    "Task '{id}' could not be peer-reviewed (reviewer unavailable) — its packet is delivered unreviewed, NOT attested."
+                                ));
+                            }
+                        }
+                        if board.budget_state() == council::BudgetState::Warned
+                            && !board.budget_warned
+                        {
+                            board.budget_warned = true;
+                            board.notes.push(
+                                "Budget warning: spend crossed 80% of the cap.".to_string(),
+                            );
+                        }
+                        let _ = board.save();
+                    }
+                }
+            }
+        }
+
+        board.status = "completed".to_string();
+        board.updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let _ = board.save();
+        let report = council::render_report(&board);
+        (call, report.to_string(), false)
+    })
+}
+
+/// Run ONE isolated subagent turn and map its outcome to a
+/// [`subagent::SubTurnOutcome`]: the result contract built by
+/// [`subagent::build_subagent_report`],
+/// serialized — never the subagent's raw final text. This is the
+/// single routine behind both the blocking path and the
+/// background-job path: fresh session id, small turn budget, the
+/// subagent system prompt (NOT the parent's), no progress sink of its
+/// own, and the shared 120s deadline.
+/// The limits one child run lives under. Three presets exist on
+/// purpose: blocking children keep the tight interactive leash,
+/// background jobs get the longer one (D-2: detaching must mean
+/// long work is welcome), and council legs keep the historical
+/// behaviour exactly (their own packet discipline, no token
+/// ceiling) — the subagent budget must not silently change council.
+#[derive(Clone, Copy)]
+struct SubagentLimits {
+    timeout_secs: u64,
+    max_turns: usize,
+    token_budget: Option<u64>,
+}
+
+const BLOCKING_SUBAGENT_LIMITS: SubagentLimits = SubagentLimits {
+    timeout_secs: subagent::SUBAGENT_TIMEOUT_SECS,
+    max_turns: subagent::SUBAGENT_MAX_TURNS,
+    token_budget: Some(subagent::SUBAGENT_TOKEN_BUDGET),
+};
+
+const BACKGROUND_SUBAGENT_LIMITS: SubagentLimits = SubagentLimits {
+    timeout_secs: subagent::SUBAGENT_BG_TIMEOUT_SECS,
+    max_turns: subagent::SUBAGENT_BG_MAX_TURNS,
+    token_budget: Some(subagent::SUBAGENT_TOKEN_BUDGET),
+};
+
+const COUNCIL_SUBAGENT_LIMITS: SubagentLimits = SubagentLimits {
+    timeout_secs: subagent::SUBAGENT_TIMEOUT_SECS,
+    max_turns: subagent::SUBAGENT_MAX_TURNS,
+    token_budget: None,
+};
+
+/// The fan-out budget key for a turn: the bot its broker policy
+/// attributes it to. A child inherits its parent's policy, so
+/// grandchildren draw from the SAME bot budget (D-5 is per bot,
+/// not per turn).
+fn child_budget_key(shared: &Shared) -> String {
+    shared
+        .policy
+        .as_ref()
+        .and_then(|p| p.bot_id())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "main".to_string())
+}
+
+/// The join key under which a turn's background jobs register for
+/// the turn-cancel drain: the conversation's approval-ticket id
+/// when the server minted one, else the raw session id.
+fn spawn_parent_key(session_id: &str) -> String {
+    crate::server::tickets::ticket_id_for_session(session_id)
+        .unwrap_or_else(|| session_id.to_string())
+}
+
+/// Cancelled-turn cleanup: signal this turn's live background jobs
+/// and wait (bounded) for them to settle, so no orphaned child is
+/// still writing in the bot's workspace when the turn's digest
+/// seals. Called only on cancel exits — a normal turn end leaves
+/// detached jobs running by design.
+async fn drain_spawned_jobs(shared: &Shared) {
+    subagent::drain_jobs_for_session(
+        &spawn_parent_key(&shared.config.session_id),
+        std::time::Duration::from_secs(10),
+    )
+    .await;
+}
+
+async fn run_subagent_turn(
+    shared: &Shared,
+    task: &str,
+    context: &str,
+    deliverable: Option<&str>,
+    limits: SubagentLimits,
+) -> subagent::SubTurnOutcome {
+    use std::time::Duration;
+
+    // Fresh, isolated turn: new session id, small turn budget, the subagent
+    // system prompt (NOT the parent's), and no progress sink — the
+    // subagent runs silently, the parent only gets the summary.
+    let mut sub_config = shared.config.clone();
+    sub_config.session_id = subagent::subagent_session_id(&shared.config.session_id);
+    sub_config.max_turns = limits.max_turns;
+    sub_config.system_prompt = Some(subagent::subagent_system_prompt());
+    sub_config.progress = None;
+    // Never let token-budget state leak across: the parent's
+    // REMAINING budget is not the child's. Instead the child gets
+    // its own fresh ceiling from its limits (or none, for council
+    // legs, whose runs historically went unbudgeted).
+    sub_config.token_budget = limits.token_budget;
+
+    // Hide the tool from the subagent's own schemas at max depth (defense
+    // in depth — the validator above already refuses, this keeps the model
+    // from even trying).
+    let mut sub_schemas = shared.tool_schemas.clone();
+    // Council is a Lead-level tool: a worker must never start one
+    // (nested councils multiply cost with no extra oversight).
+    sub_schemas.retain(|s| s.name != council::TOOL_NAME);
+    if shared.subagent_depth + 1 >= subagent::MAX_SUBAGENT_DEPTH {
+        sub_schemas.retain(|s| s.name != subagent::TOOL_NAME);
+    }
+
+    let mut sub_loop = ReActLoop::new(
+        shared.llm.clone(),
+        shared.tools.clone(),
+        sub_config,
+        sub_schemas,
+    )
+    .with_subagent_depth(shared.subagent_depth + 1);
+    if let Some(selector) = &shared.selector {
+        sub_loop = sub_loop.with_selector(selector.clone());
+    }
+    if let Some(policy) = &shared.policy {
+        sub_loop = sub_loop.with_policy(policy.clone());
+    }
+    if let Some(park_check) = &shared.park_check {
+        sub_loop = sub_loop.with_park_check(park_check.clone());
+    }
+
+    let context_block = if context.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n\nBackground context:\n{context}")
+    };
+    let deliverable_block = match deliverable {
+        Some(d) => format!(
+            "\n\nDeliverable: {d}\nYour closing report's summary must address this deliverable."
+        ),
+        None => String::new(),
+    };
+    let prompt = format!("Task:\n{task}{context_block}{deliverable_block}");
+
+    // Real phase for the Thoughts timeline: the parent is
+    // delegating. The detail is the task DIGEST — bounded,
+    // single-line, the same text the job store keeps — never the
+    // raw brief: the whisper layer renders this detail live, so
+    // it must be as safe as anything else shown while a turn runs.
+    emit_phase(
+        &shared.config.progress,
+        TurnPhase::with_detail("subagent", &subagent::task_digest_of(task)),
+    );
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(limits.timeout_secs),
+        sub_loop.run_turn(&prompt),
+    )
+    .await;
+
+    let outcome = match outcome {
+        Err(_) => {
+            let report =
+                subagent::build_subagent_report_timed("", false, true, limits.timeout_secs);
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: report.is_error(),
+                ..Default::default()
+            }
+        }
+        Ok(Err(e)) => {
+            let report =
+                subagent::build_subagent_report(&format!("turn error: {e}"), false, false);
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: report.is_error(),
+                ..Default::default()
+            }
+        }
+        Ok(Ok(turn)) => {
+            // A child stopped by its token ceiling or by
+            // cancellation did not FAIL: the run behaved as
+            // designed and its contract must say partial + why,
+            // not "failed". (On a budget cut the loop's
+            // truthful-abort pass has already replaced the final
+            // answer, so the child never wrote a report of its
+            // own — build one from what survived, marked partial.)
+            let budget_cut = turn.stop_reason == "budget_exhausted";
+            let mut report = subagent::build_subagent_report_timed(
+                &turn.final_answer,
+                turn.success || budget_cut,
+                false,
+                limits.timeout_secs,
+            );
+            if budget_cut {
+                if report.status != subagent::ReportStatus::Failed {
+                    report.status = subagent::ReportStatus::Partial;
+                }
+                report.errors.insert(
+                    0,
+                    format!(
+                        "token budget exhausted: this subagent stopped at its {}-token \
+                         work ceiling (its fixed tool presentation is counted once, \
+                         not per step) — the work reported above is partial",
+                        subagent::SUBAGENT_TOKEN_BUDGET
+                    ),
+                );
+            } else if turn.stop_reason == "cancelled" {
+                if report.status == subagent::ReportStatus::Completed {
+                    report.status = subagent::ReportStatus::Partial;
+                }
+                report.errors.insert(
+                    0,
+                    "subagent turn was cancelled before completion — treat the \
+                     result as partial"
+                        .to_string(),
+                );
+            }
+            subagent::SubTurnOutcome {
+                report_json: report.to_wire(),
+                is_error: report.is_error() && !budget_cut,
+                input_tokens: turn.input_tokens,
+                output_tokens: turn.output_tokens,
+            }
+        }
+    };
+    // Finish phase on the PARENT's sink (the child's own sink is
+    // None): how the delegation ended, in one line. For a
+    // background job this fires from the detached task — it lands
+    // only while the parent turn's tap is still open; the durable
+    // record of a detached job is its job-store entry (BotPanel),
+    // never this phase.
+    emit_phase(
+        &shared.config.progress,
+        TurnPhase::with_detail("subagent_done", &subagent_outcome_line(&outcome)),
+    );
+    outcome
+}
+
+/// One-line outcome for the `subagent_done` phase detail: the
+/// contract's status plus the first line of its summary,
+/// hard-capped — a progress detail is a whisper, not a report.
+fn subagent_outcome_line(outcome: &subagent::SubTurnOutcome) -> String {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(&outcome.report_json).ok();
+    let status = parsed
+        .as_ref()
+        .and_then(|v| v.get("status"))
+        .and_then(|s| s.as_str())
+        .unwrap_or(if outcome.is_error { "failed" } else { "done" });
+    let summary = parsed
+        .as_ref()
+        .and_then(|v| v.get("summary"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+    let first = summary.lines().next().unwrap_or("").trim();
+    let line = if first.is_empty() {
+        status.to_string()
+    } else {
+        format!("{status}: {first}")
+    };
+    let capped: String = line.chars().take(120).collect();
+    if capped.len() < line.len() {
+        format!("{capped}…")
+    } else {
+        capped
+    }
+}
+
+/// Per-turn task-locals snapshotted before crossing a `tokio::spawn`
+/// boundary. Task-locals do NOT propagate into spawned tasks, so a
+/// detached subagent would silently lose the plan context, the
+/// deep-research LLM factory, and (in bot/group turns) the bot-factory
+/// and DM contexts — its tools would refuse to run or target the wrong
+/// session. The group routes solve the same problem by re-scoping
+/// freshly-built contexts inside the new boundary; here the parent
+/// turn's live values are cloned out via `try_with` and re-scoped
+/// around the detached run.
+#[derive(Clone)]
+struct CapturedContexts {
+    cancel: Option<Arc<crate::harness::cancel::CancelSignal>>,
+    plan: Option<crate::tools::plan::PlanContext>,
+    research: Option<Arc<crate::tools::research::ResearchLlmFactory>>,
+    bot_factory: Option<crate::groups::bot_factory::BotFactoryContext>,
+    dm: Option<crate::groups::dm::DmContext>,
+    retrieval: Option<Arc<crate::tools::retrieval::RetrievalCollector>>,
+}
+
+impl CapturedContexts {
+    /// Snapshot whichever task-locals the current turn has installed.
+    /// Absent contexts stay absent — the detached run then behaves
+    /// exactly like a turn that never had them.
+    fn capture() -> Self {
+        Self {
+            cancel: crate::harness::cancel::current(),
+            plan: crate::tools::plan::PLAN_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
+            research: crate::tools::research::RESEARCH_LLM
+                .try_with(|f| f.clone())
+                .ok(),
+            bot_factory: crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
+            dm: crate::groups::dm::DM_CONTEXT.try_with(|c| c.clone()).ok(),
+            retrieval: crate::tools::retrieval::RETRIEVAL_CONTEXT
+                .try_with(|c| c.clone())
+                .ok(),
+        }
+    }
+
+    /// The captured turn-cancel signal, if the spawning turn had
+    /// one (a background spawn forwards it into the job's own
+    /// signal, so the owner's Stop still reaches the detached job
+    /// while the spawning turn lives).
+    fn parent_cancel(&self) -> Option<Arc<crate::harness::cancel::CancelSignal>> {
+        self.cancel.clone()
+    }
+
+    /// Run `fut` with every captured context re-scoped around it,
+    /// but under a DIFFERENT cancel signal than the captured one:
+    /// background jobs run under their own per-job signal (so
+    /// `subagent_cancel` can stop one job without touching the
+    /// parent turn), while every other context — plan, bot, DM —
+    /// still comes from the spawning turn.
+    async fn scope_around_with_cancel<F>(
+        mut self,
+        cancel: Arc<crate::harness::cancel::CancelSignal>,
+        fut: F,
+    ) -> F::Output
+    where
+        F: std::future::Future + Send,
+        F::Output: Send,
+    {
+        self.cancel = Some(cancel);
+        self.scope_around(fut).await
+    }
+
+    /// Run `fut` with every captured context re-scoped around it.
+    async fn scope_around<F>(self, fut: F) -> F::Output
+    where
+        F: std::future::Future + Send,
+        F::Output: Send,
+    {
+        let mut boxed: std::pin::Pin<
+            Box<dyn std::future::Future<Output = F::Output> + Send>,
+        > = Box::pin(fut);
+        if let Some(sig) = self.cancel {
+            boxed = Box::pin(crate::harness::cancel::TURN_CANCEL.scope(sig, boxed));
+        }
+        if let Some(ctx) = self.plan {
+            boxed = Box::pin(crate::tools::plan::PLAN_CONTEXT.scope(ctx, boxed));
+        }
+        if let Some(factory) = self.research {
+            boxed = Box::pin(crate::tools::research::RESEARCH_LLM.scope(factory, boxed));
+        }
+        if let Some(ctx) = self.bot_factory {
+            boxed = Box::pin(crate::groups::bot_factory::BOT_FACTORY_CONTEXT.scope(ctx, boxed));
+        }
+        if let Some(ctx) = self.dm {
+            boxed = Box::pin(crate::groups::dm::DM_CONTEXT.scope(ctx, boxed));
+        }
+        if let Some(collector) = self.retrieval {
+            boxed = Box::pin(
+                crate::tools::retrieval::RETRIEVAL_CONTEXT.scope(collector, boxed),
+            );
+        }
+        boxed.await
+    }
+}
+
+/// Launch a validated `spawn_subagent` request as a detached
+/// background job: register it, snapshot the turn's task-locals, spawn
+/// the run, and return the job handle immediately. The job runs the
+/// same [`run_subagent_turn`] under the BACKGROUND limits (600s /
+/// 12 turns, D-2) and records its terminal result contract in the
+/// job store. `slot` is the D-5 fan-out permit acquired by
+/// [`execute_subagent`]; it moves into the detached task and is
+/// held for the job's whole life. The job also registers a per-job
+/// cancel signal in the live-job registry: `subagent_cancel` fires
+/// it directly, the spawning turn's own cancel signal is forwarded
+/// into it (owner Stop), and a cancelled parent turn drains the job
+/// through the registry before its digest seals.
+fn spawn_subagent_background(
+    shared: &Shared,
+    call: &ToolCall,
+    task: &str,
+    context: &str,
+    deliverable: Option<String>,
+    slot: tokio::sync::OwnedSemaphorePermit,
+) -> (ToolCall, String, bool) {
+    // Record the spawning parent on the job record (it persists):
+    // the parent turn's session, plus the requesting bot when this
+    // turn runs inside a bot/group context.
+    let parent_bot_id = crate::groups::bot_factory::BOT_FACTORY_CONTEXT
+        .try_with(|c| c.requester_bot_id.clone())
+        .ok();
+    // IDEA 1 trace: the parent turn's session is the join key the
+    // ticket store already exposes (`by_session`); resolve the
+    // ticket here, at the one place a background job is registered,
+    // and stamp it on the job record. Blocking spawns create no job
+    // record — their trace leg is the parent turn's digest (which
+    // counts `spawn_subagent` calls and carries the same ticket id).
+    let ticket_id =
+        crate::server::tickets::ticket_id_for_session(&shared.config.session_id);
+    let job_id = subagent::register_job_with_trace(
+        task,
+        Some(shared.config.session_id.clone()),
+        parent_bot_id,
+        ticket_id,
+    );
+    let caps = CapturedContexts::capture();
+    let shared_bg = shared.clone();
+    let task_bg = task.to_string();
+    let context_bg = context.to_string();
+    let job_id_bg = job_id.clone();
+    // Per-job cancel signal: `subagent_cancel` and the turn-cancel
+    // drain reach the job through the live-job registry under this
+    // signal; the job runs under it (not the parent's), so one job
+    // can be stopped without touching the parent turn or siblings.
+    let job_cancel = Arc::new(crate::harness::cancel::CancelSignal::new());
+    subagent::register_live_job(
+        &job_id,
+        Some(spawn_parent_key(&shared.config.session_id)),
+        job_cancel.clone(),
+    );
+    // The owner's Stop on the SPAWNING turn must still reach the
+    // job while that turn lives: forward the captured parent signal
+    // into the job's. The forwarder exits when the job settles (the
+    // done channel fires), so it never outlives the job.
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    if let Some(parent_signal) = caps.parent_cancel() {
+        let job_cancel_fwd = job_cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = parent_signal.cancelled() => job_cancel_fwd.cancel(),
+                _ = done_rx => {}
+            }
+        });
+    }
+    tokio::spawn(async move {
+        let _slot = slot; // D-5: held for the job's whole life
+        let outcome = caps
+            .scope_around_with_cancel(job_cancel, async move {
+                run_subagent_turn(
+                    &shared_bg,
+                    &task_bg,
+                    &context_bg,
+                    deliverable.as_deref(),
+                    BACKGROUND_SUBAGENT_LIMITS,
+                )
+                .await
+            })
+            .await;
+        subagent::finish_job(&job_id_bg, outcome.report_json, outcome.is_error);
+        subagent::unregister_live_job(&job_id_bg);
+        let _ = done_tx.send(());
+    });
+    let payload = serde_json::json!({
+        "subagent_id": job_id,
+        "status": "running",
+        "note": "Subagent detached and running in the background. Do NOT wait idly: \
+                 continue other work, then poll subagent_status and fetch the final \
+                 result contract with subagent_result using this subagent_id.",
+    });
+    (call.clone(), payload.to_string(), false)
+}
+
+/// Execute one assistant turn's tool calls, returning
+/// `(call, observation, is_error)` in the original call order.
+///
+/// Parallel mode fans out via `tokio::spawn` (one slow or failing tool
+/// cannot block the rest); a panicking task becomes an error observation,
+/// never a broken turn.
+
+// ---------------------------------------------------------------------------
+// Microcompaction: keep old tool outputs from flooding the context
+// ---------------------------------------------------------------------------
+
+/// Budget (chars) for tool-role messages in the live context. Past this,
+/// the oldest tool outputs are truncated to a head snippet — the model
+/// keeps the gist (what tool ran) without paying for stale megabytes.
+/// Mirrors Claude's "clear stale tool results" context editing.
+const MAX_TOOL_HISTORY_CHARS: usize = 50_000;
+/// How much of a truncated tool output survives.
+const TRUNCATED_TOOL_HEAD_CHARS: usize = 500;
+/// The newest tool messages are never touched (the model is still working
+/// with them).
+const PROTECTED_RECENT_TOOL_MSGS: usize = 2;
+
+/// Truncate stale tool outputs in `messages` when they exceed
+/// [`MAX_TOOL_HISTORY_CHARS`]. Oldest first, newest
+/// [`PROTECTED_RECENT_TOOL_MSGS`] untouched. Each truncated message keeps
+/// a head snippet plus an omission notice so the model knows data was cut.
+///
+/// This mutates only the live context the model sees; the trajectory keeps
+/// full records separately.
+fn compact_stale_tool_outputs(messages: &mut [Message]) {
+    let total: usize = messages
+        .iter()
+        .filter(|m| m.role == "tool")
+        .map(|m| m.content.chars().count())
+        .sum();
+    if total <= MAX_TOOL_HISTORY_CHARS {
+        return;
+    }
+    // Indices of tool messages, oldest first; skip the protected tail.
+    let mut tool_idx: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == "tool")
+        .map(|(i, _)| i)
+        .collect();
+    if tool_idx.len() <= PROTECTED_RECENT_TOOL_MSGS {
+        return;
+    }
+    tool_idx.truncate(tool_idx.len() - PROTECTED_RECENT_TOOL_MSGS);
+
+    let mut over = total.saturating_sub(MAX_TOOL_HISTORY_CHARS);
+    for i in tool_idx {
+        if over == 0 {
+            break;
+        }
+        let len = messages[i].content.chars().count();
+        if len <= TRUNCATED_TOOL_HEAD_CHARS {
+            continue;
+        }
+        let head: String = messages[i]
+            .content
+            .chars()
+            .take(TRUNCATED_TOOL_HEAD_CHARS)
+            .collect();
+        let omitted = len - TRUNCATED_TOOL_HEAD_CHARS;
+        messages[i].content = format!(
+            "{head}\n…[older tool output truncated: {omitted} chars omitted to save context]"
+        );
+        over = over.saturating_sub(omitted);
+    }
+}
+
+async fn execute_calls(
+    shared: &Shared,
+    parsed_calls: &[ParsedToolCall],
+) -> Vec<(ToolCall, String, bool)> {
+    if !shared.config.parallel_tools || parsed_calls.len() < 2 {
+        let mut out = Vec::with_capacity(parsed_calls.len());
+        for pc in parsed_calls {
+            // Stop pressed mid-batch: do not START any further
+            // (side-effecting) calls. The remaining calls still get
+            // a cancelled error observation each, in original order,
+            // so transcript pairing (a tool message for every call)
+            // holds.
+            if crate::harness::cancel::is_cancelled() {
+                out.push((
+                    ToolCall {
+                        id: pc.id.clone(),
+                        name: pc.name.clone(),
+                        arguments: pc.arguments.clone(),
+                        thought_signature: pc.thought_signature.clone(),
+                    },
+                    format!(
+                        "Error: tool '{}' was not executed because the turn was cancelled",
+                        pc.name
+                    ),
+                    true,
+                ));
+                continue;
+            }
+            out.push(execute_one(shared, pc).await);
+        }
+        return out;
+    }
+
+    // Parallel execution crosses a spawn boundary per call, and
+    // task-locals do not propagate into spawned tasks: without
+    // re-scoping, identity-sensitive tools in a multi-call turn
+    // silently lost the turn's contexts (browser_* fell back to the
+    // shared "default" bot, remember_fact/goal_* had no identity,
+    // deep_research lost its LLM). Snapshot the contexts once and
+    // re-scope them inside every spawned task — the same treatment
+    // background subagents already get.
+    let caps = CapturedContexts::capture();
+    let mut set: JoinSet<(usize, (ToolCall, String, bool))> = JoinSet::new();
+    // Map each spawned task's tokio Id back to its call index, so a
+    // task that fails to join (panic outside `execute_one`'s own
+    // catch, abort) still lands in ITS OWN slot — a bare `JoinError`
+    // carries no index, and guessing the first empty slot writes the
+    // error under the wrong call and leaves the real slot empty.
+    let mut task_index: std::collections::HashMap<tokio::task::Id, usize> =
+        std::collections::HashMap::new();
+    for (i, pc) in parsed_calls.iter().enumerate() {
+        let shared = shared.clone();
+        let pc = pc.clone();
+        let caps = caps.clone();
+        let handle = set.spawn(async move {
+            let outcome = caps
+                .scope_around(async move { execute_one(&shared, &pc).await })
+                .await;
+            (i, outcome)
+        });
+        task_index.insert(handle.id(), i);
+    }
+    let mut ordered: Vec<Option<(ToolCall, String, bool)>> =
+        (0..parsed_calls.len()).map(|_| None).collect();
+    while let Some(joined) = set.join_next_with_id().await {
+        match joined {
+            Ok((_id, (i, outcome))) => {
+                if i < ordered.len() {
+                    ordered[i] = Some(outcome);
+                }
+            }
+            Err(e) => {
+                // A JoinError becomes that call's error observation,
+                // in that call's own slot (resolved via the task Id).
+                if let Some(idx) = task_index.remove(&e.id()) {
+                    if idx < ordered.len() && ordered[idx].is_none() {
+                        let pc = &parsed_calls[idx];
+                        ordered[idx] = Some((
+                            ToolCall {
+                                id: pc.id.clone(),
+                                name: pc.name.clone(),
+                                arguments: pc.arguments.clone(),
+                                thought_signature: pc.thought_signature.clone(),
+                            },
+                            format!("Error: tool task failed to complete: {e}"),
+                            true,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // Every slot is filled by construction (success outcomes carry
+    // their index, `execute_one` converts panics to observations,
+    // and JoinErrors are mapped back via the task Id). The fallback
+    // is belt-and-braces only: an error observation, never a panic.
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(i, o)| {
+            o.unwrap_or_else(|| {
+                let pc = &parsed_calls[i];
+                (
+                    ToolCall {
+                        id: pc.id.clone(),
+                        name: pc.name.clone(),
+                        arguments: pc.arguments.clone(),
+                        thought_signature: pc.thought_signature.clone(),
+                    },
+                    "Error: tool task failed to complete".to_string(),
+                    true,
+                )
+            })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+
+#[cfg(test)]
+mod tests;

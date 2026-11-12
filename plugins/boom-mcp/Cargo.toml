@@ -1,0 +1,29 @@
+[package]
+name = "boom-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "MCP client, MCP server protocol and plugin discovery for Boom"
+license = "MIT"
+
+[lib]
+name = "boom_mcp"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+async-trait = "0.1"
+# Same feature set as boom-core's reqwest — TLS/proxy behaviour of the HTTP
+# MCP transport and the Node download must not change.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots", "system-proxy"] }
+dirs = "5"
+futures-util = "0.3"
+sha2 = "0.10"
+zip = "2"
+flate2 = "1"
+tar = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

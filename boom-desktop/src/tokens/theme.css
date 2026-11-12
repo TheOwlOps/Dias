@@ -1,0 +1,389 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ------------------------------------------------------------------
+ * Design tokens — mirror of `boom-desktop/src/tokens/theme.css` staged here.
+ * Source of truth: ~/workspace/boom-mods/webui/DESIGN_CONTRACT.md
+ * ------------------------------------------------------------------ */
+
+:root {
+  /* Native controls (select popups, scrollbars, form widgets)
+     follow the app theme instead of the OS default. */
+  color-scheme: dark;
+  /* Grok clone palette (2026-10-24): the dark variant is Grok's
+     near-black — pure-black canvas, #0e0e0e panels, white primary.
+     Light (below) is the default look, as in the Grok Bot app. */
+  --bg: #000000;
+  --surface: #0e0e0e;
+  --surface-2: #1a1a1a;
+  /* Surface steps (UI/UX Phase 1, P1.3): popover/menu/tooltip sit one
+     step above bubbles; modal/dialog is the top step. No step beyond 4. */
+  --surface-3: #242424;
+  --surface-4: #2e2e2e;
+  /* User-bubble tone (UI Slim S3/G9, MausBot addendum #17): a dedicated
+     bubble-only step — the palette tokens above keep their meanings;
+     the dark user bubble is Grok/MausBot's #5a5a5a gray with light ink,
+     separated by its fill alone (no border). */
+  --bubble-user: #5a5a5a;
+  --bubble-user-ink: #f5f5f5;
+  --border: rgba(255, 255, 255, 0.09);
+  /* Border scale (P1.4): soft = in-list dividers, strong = borders that
+     carry meaning (composer, floating cards, modal, secondary buttons),
+     input = idle form inputs. --border stays the decorative hairline. */
+  --border-soft: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-input: rgba(255, 255, 255, 0.2);
+  /* Fill states (P1.5): full-row hover / selected washes — never a
+     left-edge marker. */
+  --fill-hover: rgba(255, 255, 255, 0.04);
+  --fill-active: rgba(255, 255, 255, 0.08);
+  --text: #f5f5f5;
+  /* Long-form reading color (P1.6): message body copy uses #ededed to
+     cut halation on black; short UI text keeps --text #f5f5f5. This is
+     the one deliberate value change of the phase. */
+  --text-longform: #ededed;
+  /* Text/icon opacity tiers (P1.6): ONE secondary tier (--text-2) for
+     all secondary text; --text-3 only for timestamps/hints/placeholders. */
+  --text-2: rgba(255, 255, 255, 0.64);
+  --text-3: rgba(255, 255, 255, 0.46);
+  --text-disabled: rgba(255, 255, 255, 0.38);
+  --icon-inactive: rgba(255, 255, 255, 0.56);
+  --muted: #9a9a97;
+  --accent: #ffffff;
+  --accent-fg: #0f0f0f;
+  --link: #5ea2ff;
+  --mention-bg: rgba(47, 124, 246, 0.32);
+  --mention-text: #8ec2ff;
+  --accent-hover: #e4e4e7;
+  /* Semantic status hues (P1.7): Apple dark variants. Status tags use
+     the tint formula — text X on background X at alpha 0.15. */
+  --success: #30d158;
+  --warning: #ff9f0a;
+  --danger: #ff453a;
+
+  /* Strong muted: small labels that sit on --surface-2, where plain
+     --muted does not reach readable contrast (wave-2 light design §4). */
+  --muted-strong: #d4d4d8;
+
+  /* Semantic status hues (D-1/D-2, decided by Son 2026-10-23): the
+     one deliberate exception to the monochrome palette, carried by
+     dedicated tokens instead of hard-coded values. --status-working
+     marks a bot actively working (avatar ring + roster tint);
+     --status-recording marks a live microphone. Each theme's value
+     is calibrated for >= 3:1 graphics contrast on its surfaces —
+     the old hard-coded light ring measured only ~2.1:1. */
+  --status-working: #a882ff;
+  --status-recording: #f87171;
+
+  /* Elevation shadows (wave-2 light design §4): raised = cards/chips
+     sitting on a surface, float = overlays (composer, dropdowns,
+     drawers). Theme-specific doses live in each theme block so light
+     mode no longer inherits the dark hard-coded rgba(0,0,0,x) doses. */
+  --shadow-raised: 0 8px 22px rgba(0, 0, 0, 0.14);
+  --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.28);
+
+  /* Channel triplets for tailwind opacity support (bg-bg/80 etc).
+     Same values as the hex tokens above, space-separated RGB channels. */
+  --bg-rgb: 0 0 0;
+  --surface-rgb: 14 14 14;
+  --surface-2-rgb: 26 26 26;
+  --surface-3-rgb: 36 36 36;
+  --surface-4-rgb: 46 46 46;
+  --text-rgb: 245 245 245;
+  --muted-rgb: 154 154 151;
+  --accent-rgb: 255 255 255;
+  --accent-hover-rgb: 228 228 231;
+  --success-rgb: 48 209 88;
+  --warning-rgb: 255 159 10;
+  --danger-rgb: 255 69 58;
+
+  /* Typography — Inter first (Grok's UI face); Work Sans stays as the
+     offline fallback ahead of the system stack. */
+  --font-display: "Inter", "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Inter", "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  /* Shape — Grok clone radii: generous cards/modals/bubbles. */
+  --radius-card: 16px;
+  --radius-modal: 24px;
+  --radius-bubble: 18px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
+
+  /* Chat geometry (Wave S2/G7, MausBot addendum #1/#4): the
+     transcript column is a fixed 960px cap, centered — wider
+     windows only grow the gutters. Bot reply prose keeps a 704px
+     reading measure inside that column. The composer dock carries
+     the scroller's 20px horizontal padding on top of the column
+     cap, so the pill's edges meet the column's edges exactly. */
+  --chat-column-max: 960px;
+  --chat-prose-max: 704px;
+
+  /* Motion scale (P1.1): ONE scale for the whole app — combined
+     `<duration> <easing>` shorthands for transition/animation. No
+     ad-hoc durations or easings anywhere else. Default entrance curve
+     is easeOutQuint; exits use the emphasized-accelerate curve; no
+     interactive duration exceeds 300ms; animate transform/opacity
+     only. */
+  --motion-none: 0ms;
+  --motion-feedback: 100ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-press: 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-enter-sm: 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-exit-sm: 150ms cubic-bezier(0.3, 0, 0.8, 0.15);
+  --motion-reveal: 250ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-enter: 250ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-panel: 300ms cubic-bezier(0.2, 0, 0, 1);
+  /* Modal enter and exit differ (300ms in / 200ms out), and one var
+     cannot hold both directions — use --motion-modal on the way in
+     and --motion-modal-exit on the way out. */
+  --motion-modal: 300ms cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-modal-exit: 200ms cubic-bezier(0.3, 0, 0.8, 0.15);
+  --motion-move: 250ms cubic-bezier(0.77, 0, 0.175, 1);
+  /* JS spring: visualDuration 0.35s, bounce 0. This CSS value is only
+     the no-JS fallback for the same panel motion. */
+  --motion-spring-panel: 350ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* JS spring: response 0.30, dampingFraction 0.80 — ONLY after a real
+     flick/drag with velocity. This CSS value is the no-JS fallback. */
+  --motion-spring-momentum: 300ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* 1ms, not 0ms: code that awaits animationend/transitionend must
+     still fire under reduced motion. */
+  --motion-reduced: 1ms linear;
+
+  /* Typography scale (P1.8): Inter, weights 400/500/600 only.
+     Each step ships size + line-height + tracking + weight tokens. */
+  --text-display-size: 31px;
+  --text-display-lh: 36px;
+  --text-display-ls: -0.02em;
+  --text-display-weight: 600;
+  --text-heading-size: 26px;
+  --text-heading-lh: 32px;
+  --text-heading-ls: -0.02em;
+  --text-heading-weight: 600;
+  --text-title-size: 22px;
+  --text-title-lh: 28px;
+  --text-title-ls: -0.015em;
+  --text-title-weight: 600;
+  --text-subhead-size: 18px;
+  --text-subhead-lh: 24px;
+  --text-subhead-ls: -0.01em;
+  --text-subhead-weight: 600;
+  --text-body-size: 15px;
+  --text-body-lh: 24px;
+  --text-body-ls: 0em;
+  --text-body-weight: 400;
+  --text-body-compact-size: 14px;
+  --text-body-compact-lh: 20px;
+  --text-body-compact-ls: 0em;
+  --text-body-compact-weight: 400;
+  --text-caption-size: 13px;
+  --text-caption-lh: 18px;
+  --text-caption-ls: 0.005em;
+  --text-caption-weight: 400;
+  --text-micro-size: 11px;
+  --text-micro-lh: 16px;
+  --text-micro-ls: 0.01em;
+  --text-micro-weight: 500;
+  --text-eyebrow-size: 11px;
+  --text-eyebrow-lh: 16px;
+  --text-eyebrow-ls: 0.08em;
+  --text-eyebrow-weight: 600;
+  --text-code-size: 13px;
+  --text-code-lh: 20px;
+  --text-code-ls: 0em;
+  --text-code-weight: 400;
+}
+
+/* Light theme: monochrome inverted. Toggle via
+   <html data-theme="light"> or document.documentElement.dataset.theme. */
+[data-theme="light"] {
+  color-scheme: light;
+  /* Grok-style light (UI Slim S3/G9, MausBot addendum #18 — the
+     source's Daylight values): a near-white #fcfcfc canvas, pure-white
+     panels on top of it, hairline borders. Separation is carried by
+     hairlines + the one remaining tint step (the #f5f5f5 sidebar),
+     not by stacked gray tints. */
+  --bg: #fcfcfc;
+  --surface: #ffffff;
+  /* Light user bubble (addendum #19, owner-adopted): inverted
+     #1c1c1c with light ink — "your own messages, inverted". The
+     recorded fallback is the slim plan's flat #f0f0ef if vetoed. */
+  --bubble-user: #1c1c1c;
+  --bubble-user-ink: #f5f5f5;
+  --surface-2: #f0f0ef;
+  /* Light mirrors of the Phase-1 steps (same roles, dark-on-light
+     alphas): popovers/modals are solid white, depth comes from the
+     border scale + shadows. */
+  --surface-3: #ffffff;
+  --surface-4: #ffffff;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-soft: rgba(0, 0, 0, 0.05);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --border-input: rgba(0, 0, 0, 0.2);
+  --fill-hover: rgba(0, 0, 0, 0.04);
+  --fill-active: rgba(0, 0, 0, 0.08);
+  --text: #0f0f0f;
+  --text-longform: #262626;
+  --text-2: rgba(0, 0, 0, 0.64);
+  --text-3: rgba(0, 0, 0, 0.46);
+  --text-disabled: rgba(0, 0, 0, 0.38);
+  --icon-inactive: rgba(0, 0, 0, 0.56);
+  --muted: #6f6f6c;
+  --accent: #0f0f0f;
+  --accent-fg: #ffffff;
+  --link: #2f7cf6;
+  --mention-bg: rgba(47, 124, 246, 0.18);
+  --mention-text: #0f5fe8;
+  --accent-hover: #262626;
+  --success: #52525b;
+  --warning: #a1a1aa;
+  --danger: #0d0d0d;
+
+  /* --muted (#6f6f6f) on --surface-2 (#ededed) only reaches 4.29:1;
+     --muted-strong reaches 6.60:1 on it (wave-2 light design §1.4/§4). */
+  --muted-strong: #52525b;
+
+  /* Status hues, light calibration (D-1/D-2): working #7c5cd6
+     measures 4.82:1 on white; recording #dc2626 measures ~4.8:1. */
+  --status-working: #7c5cd6;
+  --status-recording: #dc2626;
+
+  /* Light elevation doses, aligned with the calibrated light shadow
+     of .gc-composer below (0.05–0.08) and the float band of the
+     wave-2 light design (§1: ~0.10/0.14). */
+  --shadow-raised:
+    0 1px 2px rgba(16, 16, 16, 0.05),
+    0 8px 22px rgba(16, 16, 16, 0.08);
+  --shadow-float:
+    0 1px 2px rgba(16, 16, 16, 0.06),
+    0 18px 42px rgba(16, 16, 16, 0.12);
+
+  --bg-rgb: 252 252 252;
+  --surface-rgb: 255 255 255;
+  --surface-2-rgb: 240 240 239;
+  --surface-3-rgb: 255 255 255;
+  --surface-4-rgb: 255 255 255;
+  --text-rgb: 15 15 15;
+  --muted-rgb: 111 111 108;
+  --accent-rgb: 15 15 15;
+  --accent-hover-rgb: 38 38 38;
+  --success-rgb: 82 82 91;
+  --warning-rgb: 161 161 170;
+  --danger-rgb: 13 13 13;
+}
+
+/* Light-only component polish (Grok look): the sidebar is the ONE
+   remaining tint step (UI Slim S3/G9, MausBot addendum #18: Daylight
+   panel #f5f5f5) against the #fcfcfc canvas, divided by the sidebar's
+   existing 1px hairline; the composer is a white floating pill with
+   a soft shadow instead of a flat gray slab. */
+[data-theme="light"] .sidebar {
+  background: #f5f5f5;
+}
+
+[data-theme="light"] .gc-composer {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  /* Wave 1 docked bar: the light float shadow is retired with the
+     dark one — the composer is anchored, its border is the edge. */
+  box-shadow: none;
+}
+
+/* Base application styles: keep thin — components style via tailwind. */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-lh);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* The ONE focus ring for the whole app (P1.4): components must not
+   invent their own rings (box-shadow halos, accent outlines). The
+   composer textarea is the single deliberate exception — its focus is
+   carried by the composer container's border via :focus-within. */
+:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 2px;
+}
+
+/* Light mirror of the same ring (white 85% is invisible on the light
+   canvas, so the light theme rings in black 85%). */
+[data-theme="light"] :focus-visible {
+  outline: 2px solid rgba(0, 0, 0, 0.85);
+  outline-offset: 2px;
+}
+
+/* Reduced motion, token layer (P1.9): every motion token collapses to
+   --motion-reduced (1ms — never 0ms, so animationend still fires),
+   except the reveal, which degrades to a short opacity cross-fade.
+   Component-level freezes (avatars, smooth scroll) live in the
+   component sheets; accessibility.css adds the universal guard. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-none: var(--motion-reduced);
+    --motion-feedback: var(--motion-reduced);
+    --motion-press: var(--motion-reduced);
+    --motion-enter-sm: var(--motion-reduced);
+    --motion-exit-sm: var(--motion-reduced);
+    --motion-reveal: 180ms linear;
+    --motion-enter: var(--motion-reduced);
+    --motion-panel: var(--motion-reduced);
+    --motion-modal: var(--motion-reduced);
+    --motion-modal-exit: var(--motion-reduced);
+    --motion-move: var(--motion-reduced);
+    --motion-spring-panel: var(--motion-reduced);
+    --motion-spring-momentum: var(--motion-reduced);
+  }
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+code,
+kbd,
+samp,
+pre {
+  font-family: var(--font-mono);
+}
+
+/* Selection (P1.11): inverted — white 85% wash, black text. polish.css
+   re-declares the same values (plus the Firefox twin + light mirror). */
+::selection {
+  background-color: rgba(255, 255, 255, 0.85);
+  color: #000;
+}
+
+/* Slim, theme-aware scrollbars for panels/chat */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border-radius: 999px;
+  opacity: 0.5;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}

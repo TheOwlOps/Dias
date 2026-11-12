@@ -1,0 +1,48 @@
+/* WindowControls — self-drawn Windows caption buttons (P3.3).
+ *
+ * Windows has no Tauri titlebar overlay, so the app draws its own
+ * minimize / maximize-restore / close cluster. It is fixed, full-bleed
+ * into the top-right corner of the unified 48px chrome row; the headers
+ * reserve 186px (138px of buttons + a 48px pure-drag column) on their
+ * right edge so this cluster never covers interactive content — see the
+ * reservation rules in teamchat.css (.tc-header) and BotPanel.css
+ * (.botpanel-topbar). The component renders only on Windows inside the
+ * Tauri runtime, so this CSS is inert on macOS/Linux and in the browser.
+ */
+
+.window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 48px;
+  display: flex;
+  align-items: stretch;
+  z-index: 120;
+  user-select: none;
+}
+
+.window-controls-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 48px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.window-controls-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Windows system close hover: red fill, white icon. */
+.window-controls-btn.window-controls-close:hover {
+  background: #e81123;
+  color: #fff;
+}

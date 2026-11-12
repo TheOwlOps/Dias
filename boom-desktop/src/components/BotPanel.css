@@ -1,0 +1,1631 @@
+/* ---- BotPanel — right-side bot info panel (Grok card layout) ---- */
+/* Type-scale sweep (Wave 0 item 3, 2026-11-04): every font-size in
+   this file is a theme.css type-scale token. Raw values mapped to
+   the nearest step: 18px -> --text-subhead-size (exact), 13px ->
+   --text-caption-size (exact), 11px -> --text-micro-size (exact),
+   12.5px -> caption (nearest), 12px -> caption (tie 11/13, readable
+   text rounds up), 11.5px -> micro (nearest; mono meta rows). */
+
+.botpanel {
+  width: 320px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 0 16px 16px;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  overflow-y: auto;
+  animation: botpanel-slide-in var(--motion-panel);
+}
+
+@keyframes botpanel-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* Staggered fade-in — pleasant cascade effect. */
+.botpanel-hero,
+.botpanel-tabs,
+.botpanel-tabbody,
+.botpanel-footer {
+  animation: botpanel-fade-up var(--motion-enter) backwards;
+}
+
+.botpanel-hero { animation-delay: 40ms; }
+.botpanel-tabs { animation-delay: 80ms; }
+.botpanel-tabbody { animation-delay: 120ms; }
+.botpanel-footer { animation-delay: 160ms; }
+
+@keyframes botpanel-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Chips: background-only hover (no lift — DO-NOT). */
+.botpanel-chip {
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Edit mode inputs — border carries focus (the global :focus-visible
+   ring also applies); no per-component shadow rings (P1.4). */
+.botpanel-input,
+.botpanel-textarea {
+  transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Grok-style top bar: just the share + close icons, top-right.
+   P3.3 unified chrome: this is the panel's header in the single 48px
+   top band (was an auto-height row with 10px top padding), with no
+   text selection in the row. */
+.botpanel-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 48px;
+  min-height: 48px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+/* MausBot panel language (2026-11-06): the header strip carries
+   quiet 34px ROUND filled buttons, not ghost icons. */
+.botpanel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--icon-inactive);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-close:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* Content layout (MausBot language, owner directive 2026-11-06,
+   superseding the 2026-10-26 flat-column rule for this panel):
+   sections are a quiet label OUTSIDE, above one subtle grouped
+   surface (see .botpanel-card) — never per-row boxes. */
+.botpanel-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 2px 0 0;
+  gap: 6px;
+}
+
+/* MausBot hero scale: the name is a quiet 17px-class medium line,
+   not a page heading (was 26px/600). Nearest type token: subhead. */
+.botpanel-name {
+  margin: 2px 0 0;
+  font-size: var(--text-subhead-size);
+  line-height: var(--text-subhead-lh);
+  letter-spacing: var(--text-subhead-ls);
+  font-weight: 500;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* The label line under the name — small and muted; in the Grok
+   sample an unlabelled bot shows a faint "Add a label" there. */
+.botpanel-label {
+  margin: 0;
+  font-size: var(--text-caption-size);
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.botpanel-label-input {
+  text-align: center;
+}
+
+/* Details | Library | Computer — the active tab gets a soft pill. */
+.botpanel-tabs {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* MausBot tab metrics: 26px-tall text pills, regular weight — the
+   active pill is a soft fill, never semibold chrome. */
+.botpanel-tab {
+  padding: 4px 8px;
+  font-size: var(--text-caption-size);
+  font-weight: 400;
+  color: var(--text-2);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-pill);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-tab:hover {
+  color: var(--text);
+}
+
+.botpanel-tab.is-active {
+  background: var(--fill-active);
+  color: var(--text);
+}
+
+.botpanel-tabbody {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.botpanel-section {
+  padding: 0;
+}
+
+/* Section label — MausBot CardLabel: 13px regular secondary, set
+   OUTSIDE and above the section's card, inset 4px like the card's
+   own text column. */
+.botpanel-section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 4px 8px;
+  font-size: var(--text-caption-size);
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+/* The grouped surface: one subtle card per section — rounded 12,
+   surface-2 fill, an inset hairline ring instead of a border.
+   Rows inside divide with --border-soft hairlines. */
+.botpanel-card {
+  background: var(--surface-2);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.botpanel-card-padded {
+  padding: 12px 14px;
+}
+
+.botpanel-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* MausBot chips: borderless fills, never outlined pills. Inside a
+   card the chip takes the surface tone so it reads on surface-2. */
+.botpanel-chip {
+  display: inline-block;
+  padding: 4px 11px;
+  font-size: var(--text-caption-size);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--radius-pill);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.botpanel-card .botpanel-chip {
+  background: var(--surface);
+}
+
+/* Connected-channel chips carry the channel's brand logo + human
+   name (same ChannelLogo set as Marketplace / ChannelMonitor) —
+   never the raw mono channel id. */
+.botpanel-chip-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-body);
+}
+
+.botpanel-note {
+  margin: 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  font-style: italic;
+}
+
+.botpanel-prompt {
+  margin: 0;
+  font-size: var(--text-caption-size);
+  line-height: 1.65;
+  color: var(--text-2);
+  max-height: 200px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* MausBot button treatment: no full-width footer slab — quiet
+   32px buttons, right-aligned (Save keeps its accent fill). */
+.botpanel-footer {
+  margin-top: auto;
+  padding: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.botpanel-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: var(--text-caption-size);
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface-2);
+  border: none;
+  border-radius: 9px;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-edit-btn:hover {
+  background: var(--surface-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botpanel,
+  .botpanel-hero,
+  .botpanel-tabs,
+  .botpanel-tabbody,
+  .botpanel-footer {
+    animation: none;
+  }
+}
+
+/* Narrow screens (Wave 3): the panel becomes a fixed right drawer
+   over the chat instead of vanishing — Details / Library /
+   Computer / Routines stay reachable. Backdrop is rendered by
+   BotPanel (`.botpanel-backdrop`, see the Wave 3 block at the end
+   of this file). Z-index 45: above the chat and the sidebar
+   overlay drawer (40), below menus (50), modal dialogs (60+),
+   the PageViewer (100) and window controls (120). */
+@media (max-width: 1023px) {
+  .botpanel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    height: 100dvh;
+    width: min(340px, 92vw);
+    z-index: 45;
+    background: var(--surface);
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* Inline edit mode. */
+.botpanel-input,
+.botpanel-textarea {
+  width: 100%;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  padding: 8px 10px;
+  margin-top: 8px;
+}
+
+.botpanel-input {
+  font-size: var(--text-subhead-size);
+  font-weight: 600;
+  text-align: center;
+}
+
+.botpanel-textarea {
+  font-size: var(--text-caption-size);
+  resize: vertical;
+  min-height: 48px;
+}
+
+.botpanel-input:focus,
+.botpanel-textarea:focus {
+  border-color: var(--text);
+}
+
+.botpanel-error {
+  color: var(--danger);
+  font-size: var(--text-caption-size);
+  padding: 0 2px;
+}
+
+.botpanel-save-btn {
+  background: var(--accent, var(--text));
+  color: var(--accent-fg, var(--bg));
+  border-color: transparent;
+}
+
+.botpanel-save-btn:hover {
+  opacity: 0.9;
+  background: var(--accent, var(--text));
+}
+
+/* Granted folders (NativeSandbox exception list) */
+.botpanel-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--text-micro-size);
+  word-break: break-all;
+}
+.botpanel-grants {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.botpanel-grant-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.botpanel-grant-path {
+  flex: 1;
+}
+.botpanel-grant-revoke {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-caption-size);
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #333);
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+}
+.botpanel-grant-revoke:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+/* Grok clone fix: the panel is narrow — stack the grant form so the
+   button never clips past the card's right edge. */
+.botpanel-grant-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.botpanel-grant-form .botpanel-save-btn {
+  width: 100%;
+}
+.botpanel-grant-form .botpanel-input {
+  flex: 1;
+  min-width: 0;
+  /* Inside the grants card the shared input keeps its form size. */
+  font-size: var(--text-caption-size);
+  font-weight: 400;
+  text-align: left;
+  margin-top: 0;
+}
+
+/* ---- Screen card ---- */
+.botpanel-screen-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  aspect-ratio: 16 / 10;
+  padding: 12px;
+  text-align: center;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: none;
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-radius: 12px;
+}
+
+/* Wave 6: the card's URL is a readable host+path, not a truncated
+   mono raw URL — it may wrap onto two lines instead of being cut
+   into illegibility; the full raw URL stays in the title tooltip. */
+.botpanel-screen-url {
+  max-width: 100%;
+  font-size: var(--text-caption-size);
+  line-height: var(--text-caption-lh);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.botpanel-screen-tier {
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+}
+
+.botpanel-screen-embed {
+  height: 340px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* BrowserViewPanel's side mode is a fixed 400px layout column; inside
+   the card it fills the card width instead. Takeover mode is
+   position:fixed and unaffected. */
+.botpanel-screen-embed > aside {
+  width: 100% !important;
+  height: 100% !important;
+  border-left: none !important;
+}
+
+/* ---- Shared pill / ghost buttons (screen + routines cards) ---- */
+.botpanel-pill-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 14px;
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  color: var(--accent-fg, #ffffff);
+  background: var(--accent, #0f0f0f);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  transition: opacity var(--motion-feedback), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-pill-btn:hover {
+  opacity: 0.88;
+}
+
+.botpanel-pill-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* MausBot seating (2026-11-06): "Add a routine" is a centered TEXT
+   link, not a button slab — the Routines section already explains
+   itself in words, so the entry point stays a quiet line of text.
+   (Was: 42px surface-2 slab after the S3 flattening.) */
+.botpanel-create-routine-btn {
+  height: auto;
+  margin-top: 2px;
+  padding: 8px 14px;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  font-weight: 500;
+}
+
+.botpanel-create-routine-btn:hover {
+  opacity: 1;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.botpanel-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-ghost-btn:hover {
+  background: var(--fill-hover);
+}
+
+.botpanel-ghost-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- Routines (Grok Bot pattern): status dot, name, schedule in
+   words, and a blue chip for the last run. ---- */
+.botpanel-routines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Inside the routines card the rows take MausBot row metrics:
+   14px row padding, hairline dividers, no per-row boxes. */
+.botpanel-routines-card .botpanel-routines {
+  gap: 0;
+}
+
+.botpanel-routines-card .botpanel-routine {
+  padding: 11px 14px;
+  border-radius: 0;
+}
+
+.botpanel-routines-card .botpanel-routine + .botpanel-routine {
+  border-top: 1px solid var(--border-soft);
+}
+
+.botpanel-routines-card .botpanel-note {
+  padding: 14px;
+  text-align: center;
+}
+
+.botpanel-routine {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.botpanel-routine-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.botpanel-routine-dot.is-on {
+  background: var(--success);
+}
+
+.botpanel-routine-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.botpanel-routine-name {
+  margin: 0;
+  font-size: var(--text-body-compact-size);
+  font-weight: 500;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.botpanel-routine-meta {
+  margin: 2px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-run-chip {
+  flex: none;
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--link, #2f7cf6);
+  background: color-mix(in srgb, var(--link, #2f7cf6) 16%, transparent);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+/* Create-routine inline form */
+.botpanel-routine-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.botpanel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.botpanel-field-label {
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.botpanel-field-hint {
+  font-size: var(--text-micro-size);
+  color: var(--text-3);
+}
+
+.botpanel-routine-input,
+.botpanel-routine-textarea {
+  width: 100%;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-caption-size);
+  padding: 8px 10px;
+}
+
+.botpanel-routine-textarea {
+  resize: vertical;
+  min-height: 56px;
+}
+
+.botpanel-routine-input:focus,
+.botpanel-routine-textarea:focus {
+  border-color: var(--text);
+}
+
+.botpanel-routine-time {
+  width: auto;
+  align-self: flex-start;
+}
+
+.botpanel-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Preset/segmented chips: borderless fills; the active one is a
+   soft ink fill, not an accent slab (MausBot segmented control). */
+.botpanel-preset-chip {
+  padding: 5px 11px;
+  font-size: var(--text-caption-size);
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--radius-pill);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-preset-chip:hover {
+  background: var(--surface-3);
+}
+
+.botpanel-preset-chip.is-active {
+  background: var(--fill-active);
+  color: var(--text);
+}
+
+.botpanel-preset-chip:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.botpanel-form-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-caption-size);
+}
+
+.botpanel-form-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.botpanel-form-actions .botpanel-pill-btn {
+  flex: 1;
+  margin-top: 0;
+}
+
+.botpanel-routine-created {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-routine-created svg {
+  color: var(--success);
+}
+
+/* Event-triggered routines: trigger badge, webhook URL, rate cap */
+.botpanel-routine-badge {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.botpanel-routine-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-routine-url-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro-size);
+}
+
+.botpanel-routine-rate {
+  margin: 2px 0 0;
+  font-size: var(--text-micro-size);
+  color: var(--text-3);
+}
+
+.botpanel-copy-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.botpanel-copy-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.botpanel-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-caption-size);
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* One-time webhook reveal after creating a webhook routine */
+.botpanel-webhook-created {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-2);
+}
+
+.botpanel-webhook-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.botpanel-webhook-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.botpanel-webhook-value {
+  flex: 1;
+  min-width: 0;
+  /* The one-time reveal must be fully readable — wrap, never truncate. */
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro-size);
+  color: var(--text);
+}
+
+/* ==================================================================
+ * P3.3 unified chrome — Windows reserve for the BotPanel header
+ * (case 1 of the reservation matrix documented in teamchat.css):
+ * when the panel is open its topbar is the top-right-most header, so
+ * IT reserves 186px (138px caption buttons + 48px pure-drag column)
+ * and the chat header does not. `data-botpanel-open` / `data-platform`
+ * are stamped by App (root div / <html>).
+ * ================================================================== */
+:root[data-platform="win"] [data-botpanel-open="true"] .botpanel-topbar {
+  padding-right: 186px;
+}
+
+/* IDEA 2 admission: allowlist editor + decisions list */
+.botpanel-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.botpanel-chip-remove:hover { opacity: 1; }
+.botpanel-chip-remove:disabled { opacity: 0.3; cursor: default; }
+.allowed-senders-editor .botpanel-form-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.botpanel-decisions { display: flex; flex-direction: column; gap: 6px; }
+.botpanel-decision {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: var(--text-caption-size);
+}
+.botpanel-decision-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: none;
+  font-size: var(--text-micro-size);
+}
+.botpanel-decision-badge.is-admitted { color: #4ade80; background: color-mix(in srgb, #4ade80 14%, transparent); }
+.botpanel-decision-badge.is-observed { color: #facc15; background: color-mix(in srgb, #facc15 14%, transparent); }
+.botpanel-decision-badge.is-ignored { color: #f87171; background: color-mix(in srgb, #f87171 14%, transparent); }
+.botpanel-decision-meta { color: var(--muted, #999); }
+
+/* ==================================================================
+ * Wave 3 — Routines UI: status states, drill-in, run history, chat
+ * drafts. ONE appended block (coordinator merges parallel appends).
+ * Tokens only; attention color follows the Wave 0 roster language
+ * (amber = waiting on the owner, red = failing/disabled).
+ * ================================================================== */
+.botpanel-routine { cursor: pointer; border-radius: 8px; }
+.botpanel-routine:hover { background: var(--fill-hover); }
+.botpanel-routine-dot.is-attention { background: var(--warning); }
+.botpanel-routine-health {
+  margin-right: 6px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  border-radius: 999px;
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  vertical-align: 1px;
+}
+.botpanel-routine-health.is-needs-you,
+.botpanel-routine-health.is-failing {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.botpanel-routine-health.is-disabled {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+/* Chat draft card — attention styling, sits atop the Routines list. */
+.botpanel-draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: var(--radius-control, 10px);
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface-2));
+}
+.botpanel-draft-title {
+  margin: 0;
+  font-size: var(--text-micro-size);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--warning);
+}
+.botpanel-draft-name {
+  margin: 0;
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.botpanel-draft-prompt {
+  margin: 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+/* ==================================================================
+ * Wave 3 — BotPanel shell + Library results store (panel worker).
+ * Appended as one block; the coordinator merges sibling appends.
+ * - .botpanel background becomes the surface token (the panel used
+ *   to sit on the canvas color) and its width comes from the
+ *   --botpanel-width custom property the component sets inline
+ *   (user-resizable, persisted). The sub-1024px drawer rule lives
+ *   in the media block above, NOT here, so it wins over this width.
+ * ================================================================== */
+/* MausBot panel language (2026-11-06): the panel melts into the
+   app canvas — NO surface step (the Wave 3 override that painted it
+   var(--surface) is gone; the base rule's var(--bg) stands). The
+   sub-1024px drawer keeps its own var(--surface) background in the
+   media block above, since a floating drawer needs the step. */
+
+/* Wide layouts only: the resizable width + the positioning context
+   for the resize handle. Scoped so these can never override the
+   sub-1024px drawer rules in the media block above. */
+@media (min-width: 1024px) {
+  .botpanel {
+    position: relative;
+    width: var(--botpanel-width, 320px);
+  }
+}
+
+/* While dragging, kill the slide-in animation/transition so the
+   width tracks the pointer 1:1 (and nothing replays). */
+.botpanel.is-resizing {
+  animation: none;
+  transition: none;
+  user-select: none;
+}
+
+/* Drag handle on the panel's left edge (wide layouts only; the
+   component does not render it in drawer mode). */
+.botpanel-resize {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.botpanel-resize:hover {
+  background: var(--fill-hover);
+}
+
+.botpanel-resize:focus-visible {
+  background: var(--fill-active);
+  outline: 2px solid var(--border-strong);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .botpanel-resize {
+    transition: none;
+  }
+}
+
+/* Drawer backdrop (rendered only below 1024px, one step under the
+   drawer's z-index 45). */
+.botpanel-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+/* ---- Library results store ---- */
+.botpanel-lib-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  padding: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.botpanel-lib-refresh:hover {
+  background: var(--fill-hover);
+  color: var(--text);
+}
+
+.botpanel-lib-group {
+  margin-top: 14px;
+}
+
+.botpanel-lib-group:first-of-type {
+  margin-top: 4px;
+}
+
+/* Group titles are section labels (MausBot CardLabel), not
+   uppercase micro eyebrows. */
+.botpanel-lib-group-title {
+  margin: 0 4px 8px;
+  font-size: var(--text-caption-size);
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.botpanel-lib-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+/* Library rows inside their group card: MausBot row padding, and
+   the card edge replaces the first row's top hairline. */
+.botpanel-card .botpanel-lib-item {
+  padding: 11px 14px;
+}
+
+.botpanel-card .botpanel-lib-item:first-child {
+  border-top: none;
+}
+
+.botpanel-lib-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.botpanel-lib-text {
+  font-size: var(--text-caption-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.botpanel-draft-time { margin: 0; font-size: var(--text-micro-size); color: var(--text-3); }
+.botpanel-draft-actions { display: flex; gap: 8px; margin-top: 6px; }
+.botpanel-draft-actions .botpanel-pill-btn { margin-top: 0; }
+.botpanel-draft-review { flex: 1; }
+.botpanel-draft-banner {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: var(--radius-control, 10px);
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface-2));
+  font-size: var(--text-caption-size);
+  color: var(--text);
+}
+.botpanel-draft-banner p { margin: 0; }
+.botpanel-draft-banner p + p { margin-top: 4px; color: var(--text-2); }
+
+/* Drill-in */
+.botpanel-drill-back { align-self: flex-start; margin-bottom: 10px; }
+.botpanel-drill-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.botpanel-drill-head .botpanel-routine-dot { margin-top: 0; }
+.botpanel-drill-name { font-weight: 600; }
+.botpanel-drill-status { margin: 0 0 10px; font-size: var(--text-caption-size); font-weight: 600; color: var(--text); }
+.botpanel-drill-url { display: flex; align-items: flex-start; gap: 6px; margin: 2px 0 0; }
+.botpanel-drill-url-text {
+  flex: 1;
+  min-width: 0;
+  /* Drill-in shows the FULL webhook URL — wrap, never truncate. */
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro-size);
+  color: var(--text);
+}
+.botpanel-drill-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.botpanel-drill-actions .botpanel-pill-btn { margin-top: 0; }
+.botpanel-drill-save { flex: 1; }
+.botpanel-drill-delete-btn { margin-top: 12px; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.botpanel-drill-delete-confirm { margin-top: 12px; }
+.botpanel-section .botpanel-field { margin-top: 12px; }
+
+/* Run history */
+/* Run history: flat hairline rows (MausBot drill-in pages), not a
+   stack of bordered boxes. */
+.botpanel-history { display: flex; flex-direction: column; gap: 0; }
+.botpanel-history-row {
+  padding: 10px 2px;
+}
+.botpanel-history-row + .botpanel-history-row {
+  border-top: 1px solid var(--border-soft);
+}
+.botpanel-history-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.botpanel-history-status { font-size: var(--text-caption-size); font-weight: 700; color: var(--text); }
+.botpanel-history-status.is-error { color: var(--danger); }
+.botpanel-history-status.is-busy,
+.botpanel-history-status.is-skipped { color: var(--text-2); }
+.botpanel-history-time { font-size: var(--text-micro-size); color: var(--text-3); }
+.botpanel-history-source {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: none;
+  background: var(--surface-2);
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.botpanel-history-needsyou {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.botpanel-history-text {
+  margin: 4px 0 0;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.botpanel-history-text.is-error { color: var(--danger); }
+.botpanel-history-delivery { margin: 4px 0 0; font-size: var(--text-micro-size); color: var(--text-3); }
+
+.botpanel-lib-text.is-expanded {
+  display: block;
+  overflow: visible;
+}
+
+.botpanel-lib-excerpt {
+  font-size: var(--text-micro-size);
+  color: var(--text-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.botpanel-lib-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.botpanel-lib-kind {
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--surface);
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+}
+
+.botpanel-lib-time {
+  font-size: var(--text-micro-size);
+  color: var(--text-2);
+}
+
+.botpanel-lib-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.botpanel-lib-delete:hover {
+  background: var(--fill-hover);
+  color: var(--danger);
+}
+
+.botpanel-lib-delete.is-confirm {
+  padding: 4px 8px;
+  font-size: var(--text-micro-size);
+  font-weight: 600;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+.botpanel-lib-delete.is-confirm:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Capabilities (skills + allowed tools, demoted below Results). */
+.botpanel-lib-caps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.botpanel-lib-cap-title {
+  margin: 0 0 8px;
+  font-size: var(--text-caption-size);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+/* ==================================================================
+ * MausBot seating (2026-11-06) — nav rows + panel dialogs.
+ * The Details tab's heavy blocks (system prompt, allowed senders,
+ * admission decisions) sit behind quiet NavRow-style rows in one
+ * card and open in a dialog, instead of rendering as full-height
+ * walls that push everything else down.
+ * ================================================================== */
+.botpanel-navrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 11px 14px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.botpanel-navrow:hover {
+  background: var(--fill-hover);
+}
+
+.botpanel-navcard .botpanel-navrow + .botpanel-navrow {
+  border-top: 1px solid var(--border-soft);
+}
+
+.botpanel-navrow-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text-2);
+}
+
+.botpanel-navrow-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-body-compact-size);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.botpanel-navrow-value {
+  flex: none;
+  font-size: var(--text-caption-size);
+  color: var(--text-2);
+}
+
+.botpanel-navrow-chevron {
+  flex: none;
+  color: var(--text-3);
+}
+
+/* Dialog — same seat as the app's other dialogs (overlay + centred
+   card, z-index 60: above the drawer panel at 45 and menus at 50,
+   below the PageViewer at 100). */
+.botpanel-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.botpanel-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 92vw);
+  max-height: 84vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-modal, 16px);
+  overflow: hidden;
+}
+
+.botpanel-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 12px 12px 16px;
+  flex-shrink: 0;
+}
+
+.botpanel-dialog-title {
+  margin: 0;
+  font-size: var(--text-body-size);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.botpanel-dialog-body {
+  padding: 0 16px 16px;
+  overflow-y: auto;
+}
+
+/* The dialog head carries the title — the seated components keep
+   their own section titles for their standalone context, so inside
+   the dialog body those titles step aside. */
+.botpanel-dialog-body .botpanel-section-title {
+  display: none;
+}
+
+/* The prompt inside its dialog is the full text, uncapped — the
+   dialog body scrolls, the text does not need its own 200px wall. */
+.botpanel-dialog-body .botpanel-prompt {
+  max-height: none;
+  overflow: visible;
+}
+
+.botpanel-dialog-edit {
+  margin-top: 14px;
+}
+
+/* Edit-mode fields inside their card: stack with a clean gap (the
+   drill-in rule that margins section fields does not apply here),
+   and inputs take the surface tone so they read against the
+   surface-2 card. */
+.botpanel-edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.botpanel-edit-fields .botpanel-field {
+  margin-top: 0;
+}
+
+.botpanel-card .botpanel-input,
+.botpanel-card .botpanel-textarea,
+.botpanel-card .botpanel-routine-input {
+  background: var(--surface);
+}
+
+/* --- Custom skills (per-bot, "add from anywhere") ------------------ */
+
+.botpanel-skill-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.botpanel-skill-row:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.botpanel-skill-row:first-child {
+  padding-top: 2px;
+}
+
+.botpanel-skill-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.botpanel-skill-name {
+  font-size: var(--text-body-size, 13px);
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.botpanel-skill-desc {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.botpanel-skill-source {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+
+.botpanel-switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  margin-top: 1px;
+  border: none;
+  border-radius: 999px;
+  background: var(--surface-2, #2a2a2a);
+  cursor: pointer;
+  transition: background 150ms ease;
+  padding: 0;
+}
+
+.botpanel-switch.is-on {
+  background: var(--accent, #4caf7d);
+}
+
+.botpanel-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.botpanel-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 150ms ease;
+}
+
+.botpanel-switch.is-on .botpanel-switch-knob {
+  left: 18px;
+}
+
+.botpanel-skill-modes {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2, #1a1a1a);
+  margin-bottom: 12px;
+}
+
+.botpanel-skill-mode {
+  flex: 1;
+  height: 26px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.botpanel-skill-mode.is-active {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.botpanel-skill-pickrow {
+  display: flex;
+  gap: 8px;
+}
+
+.botpanel-skill-review {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.botpanel-skill-review.is-rejected {
+  opacity: 0.85;
+}
+
+.botpanel-skill-details {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.botpanel-skill-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.botpanel-skill-finding {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.botpanel-skill-finding.is-warn {
+  color: var(--warning, #d9a441);
+}
+
+.botpanel-skill-finding.is-block {
+  color: var(--danger, #e5534b);
+}
+
+.botpanel-skill-finding.is-note {
+  color: var(--muted);
+}
+
+.botpanel-skill-finding.is-clear {
+  color: var(--muted);
+}
+
+/* Subagent jobs section (subagent design W3): delegated-work rows
+   in the same quiet register as the routines list. */
+.botpanel-subagent + .botpanel-subagent {
+  border-top: 1px solid var(--border);
+}
+
+.botpanel-subagent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+}
+
+.botpanel-subagent-task {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.botpanel-subagent-duration {
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
+  white-space: nowrap;
+}
+
+.botpanel-subagent-detail {
+  padding: 0 0 10px;
+}
+
+.botpanel-subagent-summary {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+}
+
+.botpanel-subagent-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.botpanel-subagent-verified {
+  color: var(--text-2);
+  font-size: var(--text-caption-size);
+}

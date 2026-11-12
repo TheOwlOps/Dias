@@ -1,0 +1,615 @@
+/* ==========================================================================
+ * Boom Web UI — Effects CSS
+ * --------------------------------------------------------------------------
+ * Pure-CSS effect library for the Boom web client. Dark-theme first,
+ * no external dependencies, no JavaScript required.
+ *
+ * Performance rules followed throughout this file:
+ *   - Animations only touch transform, opacity and filter.
+ *   - Never animate width/height/margin/padding (avoids layout thrash).
+ *   - All infinite animations are compositor-friendly (GPU layer only).
+ *   - A single `prefers-reduced-motion` block disables every animation.
+ *
+ * Sections:
+ *   1. Streaming text       (grokchat.css .gc-streaming)
+ *   2. Gradient mesh bg     (.mesh-bg)
+ *   3. Hover glow           (.glow-hover)
+ *   4. Tab transition       (.tab-fade--once)
+ *   5. Skeleton shimmer     (.skeleton-shimmer)
+ *   6. Custom scrollbar     (global)
+ *   7. Reduced motion       (@media)
+ * ========================================================================== */
+
+
+/* ==========================================================================
+ * 2. GRADIENT MESH BACKGROUND — slow-drifting radial-gradient blobs.
+ *
+ *    The container holds absolutely-positioned blob layers. Each blob uses
+ *    transform + opacity only, so the animation stays on the compositor.
+ *    Keep blob count low (3–4) and blur moderate to avoid GPU stalls.
+ *
+ *    Usage:
+ *      <div class="mesh-bg" aria-hidden="true">
+ *        <span class="mesh-blob mesh-blob--a"></span>
+ *        <span class="mesh-blob mesh-blob--b"></span>
+ *        <span class="mesh-blob mesh-blob--c"></span>
+ *      </div>
+ * ========================================================================== */
+
+.mesh-bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.mesh-blob {
+  position: absolute;
+  width: 55vmax;
+  height: 55vmax;
+  border-radius: 50%;
+  filter: blur(72px);
+  opacity: 0.34;
+  animation: mesh-drift 20s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+
+/* Tint variants tuned for a dark theme */
+.mesh-blob--a {
+  background: radial-gradient(circle at center,
+    color-mix(in srgb, var(--accent) 55%, transparent) 0%,
+    transparent 68%);
+  top: -18%;
+  left: -12%;
+  animation-delay: -6s;
+}
+
+.mesh-blob--b {
+  background: radial-gradient(circle at center,
+    color-mix(in srgb, var(--accent) 38%, transparent) 0%,
+    transparent 68%);
+  bottom: -22%;
+  right: -14%;
+  animation-delay: -13s;
+}
+
+.mesh-blob--c {
+  background: radial-gradient(circle at center,
+    color-mix(in srgb, var(--accent) 30%, transparent) 0%,
+    transparent 68%);
+  top: 28%;
+  left: 42%;
+  animation-duration: 26s;
+  animation-delay: -3s;
+}
+
+/* Drift in a wide slow arc; opacity breathes subtly. */
+@keyframes mesh-drift {
+  0% {
+    transform: translate3d(-6%, -4%, 0) scale(1);
+    opacity: 0.30;
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) scale(1.08);
+    opacity: 0.40;
+  }
+  100% {
+    transform: translate3d(-2%, 10%, 0) scale(0.96);
+    opacity: 0.28;
+  }
+}
+
+/* ==========================================================================
+ * 3. HOVER GLOW — subtle elevation + glow for buttons and cards.
+ *
+ *    Only box-shadow/transform/opacity transitions: no repaint-heavy
+ *    properties. Glow color follows a CSS variable so themes can override.
+ * ========================================================================== */
+
+/* No hover lift, no glow shadow (DO-NOT): the utility is now a plain
+   fill-hover wash on the standard button transition. The variant
+   class names are legacy and kept so callers do not break; they no
+   longer change anything visually. */
+.glow-hover {
+  transition:
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.glow-hover:hover {
+  background: var(--fill-hover);
+}
+
+/* ==========================================================================
+ * 4. TAB TRANSITION — one-shot fade + rise when a tab panel mounts.
+ *
+ *    Apply .tab-fade--once to the tab panel container; the animation
+ *    plays once when the class is added, then holds.
+ * ========================================================================== */
+.tab-fade--once {
+  opacity: 0;
+  animation: tab-fade-in var(--motion-enter) forwards;
+}
+
+@keyframes tab-fade-in {
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ==========================================================================
+ * 5. SKELETON SHIMMER — loading placeholder shimmer.
+ *
+ *    A diagonal highlight sweeps across the element via a background
+ *    gradient animated with `background-position` ... NOTE: animating
+ *    background-position triggers paint on some engines, so this file
+ *    instead moves a child ::after layer with transform (compositor only).
+ *
+ *    Usage:
+ *      <div class="skeleton-shimmer" style="height: 14px; border-radius: 6px;"></div>
+ * ========================================================================== */
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  isolation: isolate;
+}
+
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--text) 10%, transparent) 42%,
+    color-mix(in srgb, var(--text) 22%, transparent) 50%,
+    color-mix(in srgb, var(--text) 10%, transparent) 58%,
+    transparent 80%
+  );
+  transform: translateX(-60%) skewX(-8deg);
+  animation: skeleton-sweep 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes skeleton-sweep {
+  0%   { transform: translateX(-60%) skewX(-8deg); opacity: 0; }
+  15%  { opacity: 1; }
+  85%  { opacity: 1; }
+  100% { transform: translateX(60%)  skewX(-8deg); opacity: 0; }
+}
+
+/* ==========================================================================
+ * 6. CUSTOM SCROLLBAR — thin dark scrollbars for the whole app.
+ *
+ *    Uses ::-webkit-scrollbar (Chrome/Edge/Safari) and the standard
+ *    `scrollbar-width` / `scrollbar-color` (Firefox).
+ * ========================================================================== */
+
+* {
+  scrollbar-width: thin;                      /* Firefox */
+  scrollbar-color: var(--muted) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  transition: background-color var(--motion-feedback);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 80%, transparent);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ==========================================================================
+ * 7. REDUCED MOTION — respect the user's OS accessibility setting.
+ *    Everything animation/transition becomes instant.
+ * ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .mesh-blob,
+  .tab-fade--once,
+  .skeleton-shimmer::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .tab-fade--once {
+    opacity: 1;
+    transform: none;
+  }
+
+  .skeleton-shimmer::after {
+    display: none;
+  }
+
+  .glow-hover,
+  .glow-hover:hover {
+    transition: none;
+  }
+}
+
+/* ===== Chat-specific classes (from chat-polish) ===== */
+/* effects.css — chat polish visual effects for ChatView.
+ *
+ * Imported by boom-desktop/src/components/ChatView.tsx:
+ *     import "../styles/effects.css";
+ *
+ * Theme tokens come from ../tokens/theme.css (var(--bg), --surface-2, --border,
+ * --text, --muted, --accent, --accent-hover, --success, --font-mono).
+ * Dark-first; the light theme inherits the same token names.
+ */
+
+/* 1. Message actions on hover: Copy (+ Regenerate for last AI msg).   */
+/* ------------------------------------------------------------------ */
+
+.msg-row {
+  position: relative;
+  width: 100%;
+}
+
+.msg-actions {
+  position: absolute;
+  top: 2px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--motion-feedback),
+    transform var(--motion-feedback);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.msg-row:hover .msg-actions,
+.msg-row:focus-within .msg-actions {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* User rows in group chat sit on the right — their hover toolbar
+   mirrors to the left edge so it never covers the user's bubble. */
+.msg-row--you .msg-actions {
+  right: auto;
+  left: 8px;
+}
+
+.msg-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: var(--text-caption-size);
+  font-family: inherit;
+  color: var(--text-2);
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.msg-action-btn:hover {
+  color: var(--text);
+  border-color: var(--border-input);
+}
+
+.msg-action-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.msg-action-btn.is-copied {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.msg-action-btn.is-active {
+  background: var(--fill-active);
+  color: var(--text);
+}
+
+.msg-feedback-error {
+  font-size: var(--text-caption-size);
+  color: var(--danger);
+  padding: 0 4px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Markdown polish for assistant messages (react-markdown output).  */
+/*    CodeBlock already ships a copy button; here we darken code       */
+/*    blocks, style tables/blockquote/lists and tint links accent.     */
+/* ------------------------------------------------------------------ */
+
+/* Tables mirror the chat markdown spec (P1.11): header on --surface,
+   row rules only, zebra wash, tabular numbers. */
+.msg-markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 10px 0;
+  font-size: var(--text-body-compact-size);
+  font-variant-numeric: tabular-nums;
+  display: block;
+  overflow-x: auto;
+}
+
+.msg-markdown th,
+.msg-markdown td {
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  padding: 7px 12px;
+  text-align: left;
+}
+
+.msg-markdown thead th {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-strong);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.msg-markdown tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+/* Links in messages (P1.11): body-colored, quiet underline. */
+.msg-markdown a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.45);
+  text-underline-offset: 3px;
+}
+
+.msg-markdown a:hover {
+  text-decoration-color: var(--text);
+}
+
+.msg-markdown blockquote {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--border-strong);
+  border-radius: 0 8px 8px 0;
+  background: var(--fill-hover);
+  color: var(--text-2);
+}
+
+.msg-markdown ul,
+.msg-markdown ol {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+
+.msg-markdown li {
+  margin: 3px 0;
+}
+
+.msg-markdown hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
+.msg-markdown p {
+  margin: 6px 0;
+}
+
+.msg-markdown p:first-child {
+  margin-top: 0;
+}
+
+.msg-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+/* Darker code blocks with mono font (CodeBlock renders its own <pre>). */
+.msg-markdown pre {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-code-size);
+  line-height: var(--text-code-lh);
+  color: #e6edf3;
+}
+
+.msg-markdown :not(pre) > code,
+.tc-md :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  /* Inline code is a monochrome chip on the token palette (P1.11);
+     the old warm orange tint is retired with the token sweep. */
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+/* Reduced motion: no hover transitions on message actions. */
+@media (prefers-reduced-motion: reduce) {
+  .msg-actions {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+ * 10. CODE BLOCK ACTIONS (P2.9) — the copy/download cluster in a code
+ *     block's header strip rests dimmed, firms up while the block is
+ *     hovered or keyboard-focused, and stays fully visible on devices
+ *     that cannot hover. The buttons themselves are styled inline in
+ *     MessageParts.tsx; only the opacity behaviour lives here, since
+ *     inline styles cannot express :hover / :focus-within / media rules.
+ * ========================================================================== */
+
+.cb-actions {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+.cb-block:hover .cb-actions,
+.cb-block:focus-within .cb-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .cb-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb-actions {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 2 chat behavior (P2.1/P2.3/P2.8): jump-to-latest, unread      */
+/* divider, incomplete-reply stamp, burst-coalesced segment rise.      */
+/* Motion values come from the unified token table (report §4.1):      */
+/* --motion-reveal 200–250ms easeOutQuint; defined here as fallbacks   */
+/* until the Phase 1 token sheet lands the same names in theme.css.    */
+/* ------------------------------------------------------------------ */
+
+/* Positioning anchor for the jump button: wraps the scroll viewport,
+   so the button floats above the composer, over the messages. */
+.chat-scroll-anchor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-jump-btn {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 6;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-feedback, 100ms) cubic-bezier(0.23, 1, 0.32, 1),
+    opacity var(--motion-feedback, 100ms) cubic-bezier(0.23, 1, 0.32, 1);
+}
+.chat-jump-btn:hover {
+  background: var(--surface-3, #242424);
+}
+.chat-jump-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--text);
+  color: #000;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* "Unread" hairline at the first unseen message (group chat, P2.1). */
+.chat-unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.chat-unread-divider::before,
+.chat-unread-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* Stopped / interrupted reply stamp + actions (P2.3). */
+.gc-incomplete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.gc-incomplete-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+.gc-incomplete-actions button {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.gc-incomplete-actions button:hover {
+  background: var(--surface-2);
+}
+.gc-incomplete-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* Burst coalescing (P2.8): segments that landed in the same batch as
+   a newer one render statically — only the newest rises. */
+.gc-seg.gc-seg-still {
+  animation: none;
+}
+
+/* In-app reduced-motion setting (P2.8): the JS hook mirrors the
+   effective preference onto <html data-reduce-motion="true"> for the
+   motion CSS alone cannot gate (class-keyed rise). */
+[data-reduce-motion="true"] .gc-seg {
+  animation: none;
+}
+[data-reduce-motion="true"] .gc-scroll {
+  scroll-behavior: auto;
+}
+
+/* Version pager in the message meta row (P2.10). */
+.gc-version-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}

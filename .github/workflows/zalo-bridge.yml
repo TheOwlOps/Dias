@@ -1,0 +1,130 @@
+name: Zalo Bridge Binary
+
+# Builds the standalone Zalo Personal bridge executables (Node SEA —
+# Single Executable Application: the zca-js bridge bundled into one
+# file and injected into a Node binary, so no Node and no Python is
+# needed on the target machine) and publishes them to the separate
+# `zalo-node-bridge-v1` GitHub release — NOT the desktop release.
+# The Boom desktop app lazy-downloads the matching binary from that
+# release on first use ($BOOM_HOME/bin/), so the installers stay the
+# same size.
+
+on:
+  push:
+    branches: [main]
+    paths: ["channels/zalo-node/**", ".github/workflows/zalo-bridge.yml"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish binaries to the zalo-node-bridge-v1 release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write # needed to create/update the zalo-node-bridge-v1 release
+
+env:
+  RELEASE_TAG: zalo-node-bridge-v1
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            asset: zalo-node-bridge-linux-x86_64
+          - os: windows-latest
+            asset: zalo-node-bridge-windows-x86_64.exe
+          - os: macos-latest
+            asset: zalo-node-bridge-macos-arm64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: channels/zalo-node
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: channels/zalo-node/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests (offline smoke)
+        run: npm test
+
+      - name: Build standalone binary (Node SEA)
+        shell: bash
+        env:
+          ASSET_NAME: ${{ matrix.asset }}
+        run: node scripts/build-sea.mjs
+
+      - name: Smoke test (boot + /status)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="dist/${{ matrix.asset }}"
+          echo "Testing $BIN"
+          PORT=17899
+          BOOM_HOME="$RUNNER_TEMP/sea-smoke-home" \
+          BOOM_ZALO_BRIDGE_PORT=$PORT \
+          BOOM_ZALO_AUTOLOGIN=0 \
+          "$BIN" > smoke.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf --max-time 3 "http://127.0.0.1:$PORT/status" > /dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl -sf --max-time 5 "http://127.0.0.1:$PORT/status" | head -c 300
+          echo
+          kill $PID 2>/dev/null || true
+          echo "SMOKE OK"
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cp "dist/${{ matrix.asset }}" "artifacts/${{ matrix.asset }}"
+          (cd artifacts && sha256sum "${{ matrix.asset }}" | awk '{print $1}' > "${{ matrix.asset }}.sha256")
+          ls -la artifacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: channels/zalo-node/artifacts/${{ matrix.asset }}*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    # Push builds are CI-only; publishing happens on manual dispatch.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Publish to zalo-node-bridge-v1 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -la dist-artifacts/
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists — uploading (clobber)."
+          else
+            gh release create "$RELEASE_TAG" \
+              --title "Zalo Node Bridge v1 (standalone binaries)" \
+              --notes "Standalone Zalo Personal bridge executables (Node SEA build of channels/zalo-node, zca-js). No Node or Python required. The Boom desktop app lazy-downloads the matching binary from this release on first use and verifies its SHA256. Not part of the desktop installer releases."
+          fi
+          gh release upload "$RELEASE_TAG" dist-artifacts/* --clobber
+          echo "Published: https://github.com/${{ github.repository }}/releases/tag/$RELEASE_TAG"

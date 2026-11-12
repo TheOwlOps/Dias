@@ -1,0 +1,3058 @@
+/**
+ * BotPanel — right-side info panel shown when chatting with a bot.
+ *
+ * MausBot panel language (owner directive, 2026-11-06; design
+ * studied from OpenMausBot, Apache-2.0, values re-implemented in
+ * Boom's token CSS): round header buttons top-right, a centred
+ * avatar with the bot's name and label under it, then three quiet
+ * text tabs — Details (channels, routines, and the heavy blocks
+ * seated behind nav rows: system prompt, allowed senders,
+ * admission decisions — each opens in a dialog), Library (results,
+ * skills, allowed tools) and Computer (screen, machine folders).
+ * Sections are a quiet label above one subtle grouped card.
+ * Inline editing lives in Details; a bot's avatar look is NOT
+ * editable here — it is the bot's stored identity.
+ */
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { X, Settings2, Radio, Check, Share2, FolderOpen, Trash2, Clock, Monitor, Plus, Copy, ArrowLeft, RotateCw, ChevronRight, FileText, Users, Activity, KeyRound } from "lucide-react";
+import type { Bot, BotDraft } from "../lib/types";
+import { updateBot, API_BASE, apiAuthHeaders, getBrowserStatus, parseBot, listPages, deletePage, getBotSubagentJobs, type BrowserBotStatus, type BotSubagentJob } from "../lib/api";
+import {
+  clampPanelWidth,
+  groupResults,
+  loadPanelWidth,
+  mergeLibraryResults,
+  savePanelWidth,
+  PANEL_WIDTH_MAX,
+  PANEL_WIDTH_MIN,
+  type KnowledgeResultRaw,
+  type LibraryResult,
+  type MemoryResultRaw,
+} from "../lib/botLibrary";
+import { PageViewer } from "./PageViewer";
+import { AllowedSendersEditor } from "./AllowedSendersEditor";
+import { BotSshHosts } from "./BotSshHosts";
+import type { AllowedSender } from "../lib/types";
+import { useLanguage } from "../lib/language";
+import { formatSmartTime, formatFullTime } from "../lib/formatTime";
+import { formatReadableUrl, tierLocaleKey } from "../lib/browserDisplay";
+import ShareTemplateDialog from "./ShareTemplateDialog";
+import { BrowserViewPanel, type BrowserViewMode } from "./BrowserViewPanel";
+import { BotAvatar } from "./BotAvatar";
+import ChannelLogo, { CHANNEL_LABELS } from "./ChannelLogo";
+import { BotCustomSkills } from "./BotSkillInstall";
+import "./BotPanel.css";
+
+export interface BotPanelProps {
+  bot: Bot;
+  onClose(): void;
+  /** Wave 3: routine-draft auto-open signal from App (draft id). */
+  routineDraftSignal?: string | null;
+  /** Wave 4: bumped on every transcript draft-card click so the
+   *  (signal, nonce) pair re-opens the editor even for a draft whose
+   *  id the one-time auto-open already consumed. */
+  routineDraftSignalNonce?: number;
+  /** Called after the bot is updated — parent refreshes the roster. */
+  onBotUpdated(bot: Bot): void;
+}
+
+/** Editor field values backing the BotPanel edit form. */
+export interface BotEditFields {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  providerId: string;
+  model: string;
+}
+
+/**
+ * Build the PUT /api/bots/{id} draft for an edit-save. Fields the panel
+ * does not edit (avatar, tools, channel bindings) round-trip from the
+ * bot unchanged. Provider/model come from the editor state, which the
+ * panel seeds from the bot (`bot.provider_id ?? ""`), so a save that
+ * never touched them sends the bot's pinned values back verbatim —
+ * sending "" instead would clear the pin (storage treats an empty
+ * string as an explicit clear). Exported for tests.
+ */
+export function buildBotEditDraft(bot: Bot, fields: BotEditFields): BotDraft {
+  return {
+    name: fields.name.trim(),
+    description: fields.description.trim(),
+    system_prompt: fields.systemPrompt,
+    avatar_emoji: bot.avatar_emoji ?? "",
+    avatar_variant: bot.avatar_variant ?? null,
+    avatar_color: bot.avatar_color ?? null,
+    allowed_tools: bot.allowed_tools ?? [],
+    denied_tools: bot.denied_tools ?? [],
+    channel_bindings: bot.channel_bindings ?? [],
+    ssh_host_ids: bot.ssh_host_ids ?? [],
+    provider_id: fields.providerId || "",
+    model: fields.model.trim() || "",
+  };
+}
+
+function Chip({ label }: { label: string }) {
+  return <span className="botpanel-chip">{label}</span>;
+}
+
+
+/**
+ * Granted folders — the user's exception to the bot's machine jail
+ * (NativeSandbox). The bot works inside its own machine workspace;
+ * folders listed here are the only outside places its file/shell
+ * tools may touch. Backed by GET/PUT /api/bots/{id}/machine-grants.
+ */
+/** Trigger shapes (event-triggered routines contract): a job carries
+ *  EITHER a schedule OR a trigger. Triggered jobs have `schedule: null`
+ *  and `next_run_at: 0`. */
+export type RoutineTrigger =
+  | {
+      kind: "channel_message";
+      channel: string;
+      chat_id?: string;
+      sender?: string;
+      keyword?: string;
+      allow_bot_messages: boolean;
+    }
+  | { kind: "webhook"; token: string };
+
+export interface RoutineRateLimit {
+  min_interval_secs: number;
+  max_per_hour: number;
+}
+
+export interface CronJobView {
+  id: string;
+  name?: string | null;
+  prompt: string;
+  schedule:
+    | {
+        EveryMinutes?: { minutes?: number };
+        DailyAt?: { time?: string };
+        WeeklyAt?: { weekdays?: number[]; time?: string };
+      }
+    | { kind?: string; minutes?: number; time?: string; weekdays?: number[] }
+    | null;
+  /** Present only on event-triggered jobs. */
+  trigger?: RoutineTrigger | null;
+  /** Present on triggered jobs: the core's fire-rate cap. */
+  rate_limit?: RoutineRateLimit | null;
+  /** Admission accept mode (IDEA 2) on triggered jobs: auto|observe|off. */
+  accept_mode?: string | null;
+  /** Plaintext webhook secret — present ONLY in the create response. */
+  webhook_secret?: string;
+  enabled: boolean;
+  last_run_at?: number | null;
+  next_run_at?: number | null;
+  disabled_reason?: string | null;
+  /** Wave 3: user pause flag (absent = false). Distinct from the
+   *  core's auto-disable (`enabled: false` + `disabled_reason`). */
+  paused?: boolean;
+  /** Wave 3: consecutive failed runs, for the health state. */
+  consecutive_failures?: number;
+  /** Wave 3: recent run outcomes, newest LAST. */
+  history?: RoutineHistoryEntry[];
+  /** Wave 3: where run replies are delivered (null/absent = none). */
+  deliver_to?: string | null;
+}
+
+/** One run outcome from a job view's `history` (Wave 3 contract). */
+export interface RoutineHistoryEntry {
+  /** Epoch seconds (core convention) or ms — see routineEpochMs. */
+  at: number;
+  status: "ok" | "error" | "busy" | "skipped";
+  duration_ms?: number;
+  reply_excerpt?: string;
+  error?: string;
+  delivery?: string;
+  /** "schedule" | "channel_message:<channel>" | "webhook" | "test". */
+  trigger_source?: string;
+  ticket_id?: string;
+}
+
+/** One chat-created routine draft (Wave 3 contract):
+ *  GET /api/bots/{id}/routine-drafts. `schedule`/`trigger` ride in
+ *  the same JSON shapes as the create body. */
+export interface RoutineDraft {
+  id: string;
+  bot_id: string;
+  name?: string | null;
+  prompt: string;
+  schedule?: {
+    kind?: string;
+    time?: string;
+    minutes?: number;
+    weekdays?: number[];
+    DailyAt?: { time?: string };
+    WeeklyAt?: { weekdays?: number[]; time?: string };
+    EveryMinutes?: { minutes?: number };
+  } | null;
+  trigger?: RoutineTrigger | { kind: string } | null;
+  deliver_to?: string | null;
+  created_at?: number;
+}
+
+/** Display state of one routine (Wave 3), in priority order:
+ *  auto-disabled beats user-paused beats needs-you beats failing. */
+export type RoutineDisplayState =
+  | "disabled"
+  | "paused"
+  | "needs-you"
+  | "failing"
+  | "active";
+
+/**
+ * Derive a job's display state. `needsYouTicketIds` is the id set of
+ * the owner's needs_human tickets (GET /api/tickets?state=needs_human):
+ * a job needs you when any of its LAST 3 outcomes carries a ticket_id
+ * in that set. Exported for tests.
+ */
+export function routineDisplayState(
+  job: CronJobView,
+  needsYouTicketIds: ReadonlySet<string>,
+): RoutineDisplayState {
+  if (!job.enabled) return "disabled";
+  if (job.paused) return "paused";
+  const recent = (job.history ?? []).slice(-3);
+  if (recent.some((h) => h.ticket_id != null && needsYouTicketIds.has(h.ticket_id))) {
+    return "needs-you";
+  }
+  if ((job.consecutive_failures ?? 0) >= 2) return "failing";
+  return "active";
+}
+
+/** Core timestamps are epoch seconds; tolerate ms defensively. */
+export function routineEpochMs(v: number): number {
+  return v > 1e11 ? v : v * 1000;
+}
+
+/** Source badge text for one history entry, or null when the entry
+ *  carries no source. Exported for tests. */
+export function routineHistorySourceLabel(
+  entry: RoutineHistoryEntry,
+  t: TranslateFn,
+): string | null {
+  const src = entry.trigger_source;
+  if (!src) return null;
+  if (src === "schedule") return t("botPanel.routine.sourceSchedule");
+  if (src === "webhook") return t("botPanel.routine.sourceWebhook");
+  if (src === "test") return t("botPanel.routine.sourceTest");
+  if (src.startsWith("channel_message:")) {
+    return t("botPanel.routine.sourceChannel", {
+      channel: src.slice("channel_message:".length),
+    });
+  }
+  if (src === "channel_message") return t("botPanel.routine.triggerChannel");
+  return src;
+}
+
+/** Schedule shapes accepted by POST /api/bots/{id}/crons. */
+type RoutineSchedule =
+  | { kind: "daily_at"; time: string }
+  | { kind: "every_minutes"; minutes: number }
+  | { kind: "weekly_at"; weekdays: number[]; time: string };
+
+export type RoutineTriggerKind = "schedule" | "channel" | "webhook";
+
+/** Admission accept mode for triggered routines (IDEA 2). */
+export type AcceptMode = "auto" | "observe" | "off";
+
+/** Everything the create form can submit, in one place so the body
+ *  builder below is the single source of truth (form + tests). */
+export interface RoutineCreateInput {
+  name: string;
+  prompt: string;
+  triggerKind: RoutineTriggerKind;
+  preset: RoutinePreset;
+  time: string;
+  weekdays: number[];
+  minutes: number;
+  channel: string;
+  chatId: string;
+  sender: string;
+  keyword: string;
+  allowBotMessages: boolean;
+  /** Admission accept mode (IDEA 2); only sent when not the "auto" default. */
+  acceptMode?: AcceptMode;
+}
+
+/** Trigger as sent on CREATE: for webhooks the client sends only the
+ *  kind — the core mints the token + secret and returns them once. */
+export type RoutineCreateTrigger =
+  | Extract<RoutineTrigger, { kind: "channel_message" }>
+  | { kind: "webhook" };
+
+/** Build the POST /api/bots/{id}/crons body. Schedule jobs send
+ *  `schedule` and no `trigger`; triggered jobs send `trigger` and NO
+ *  schedule key at all (core treats schedule as null for them).
+ *  Optional channel filters are omitted when blank. Exported for tests. */
+export function buildRoutineCreateBody(input: RoutineCreateInput): {
+  name?: string;
+  prompt: string;
+  schedule?: RoutineSchedule;
+  trigger?: RoutineCreateTrigger;
+  accept_mode?: AcceptMode;
+} {
+  const body: {
+    name?: string;
+    prompt: string;
+    schedule?: RoutineSchedule;
+    trigger?: RoutineCreateTrigger;
+    accept_mode?: AcceptMode;
+  } = { prompt: input.prompt.trim() };
+  if (input.name.trim()) body.name = input.name.trim();
+  if (input.triggerKind === "channel") {
+    const trigger: Extract<RoutineTrigger, { kind: "channel_message" }> = {
+      kind: "channel_message",
+      channel: input.channel.trim(),
+      allow_bot_messages: input.allowBotMessages,
+    };
+    if (input.chatId.trim()) trigger.chat_id = input.chatId.trim();
+    if (input.sender.trim()) trigger.sender = input.sender.trim();
+    if (input.keyword.trim()) trigger.keyword = input.keyword.trim();
+    body.trigger = trigger;
+  } else if (input.triggerKind === "webhook") {
+    // The core mints the token (and secret) — the client sends only
+    // the kind, exactly as the core's create handler documents.
+    body.trigger = { kind: "webhook" };
+  }
+  // IDEA 2: accept mode rides along for triggered kinds only, and
+  // only when it differs from the "auto" default (the core defaults
+  // it server-side; schedule jobs reject it).
+  if (input.triggerKind !== "schedule" && input.acceptMode && input.acceptMode !== "auto") {
+    body.accept_mode = input.acceptMode;
+  }
+  if (input.triggerKind === "schedule" && input.preset === "daily") {
+    body.schedule = { kind: "daily_at", time: input.time };
+  } else if (input.triggerKind === "schedule" && input.preset === "weekdays") {
+    body.schedule = { kind: "weekly_at", weekdays: [1, 2, 3, 4, 5], time: input.time };
+  } else if (input.triggerKind === "schedule" && input.preset === "weekly") {
+    body.schedule = {
+      kind: "weekly_at",
+      weekdays: [...input.weekdays].sort((a, b) => a - b),
+      time: input.time,
+    };
+  } else if (input.triggerKind === "schedule") {
+    body.schedule = { kind: "every_minutes", minutes: input.minutes };
+  }
+  return body;
+}
+
+/** Form state a routine draft prefills (Wave 3). `unmapped` is true
+ *  when some draft field could NOT be carried onto the create form
+ *  (unknown schedule/trigger shape, a deliver_to the form has no
+ *  field for, a webhook token that saving would re-mint) — the form
+ *  banner says so instead of silently dropping it. */
+export interface RoutineDraftFormState {
+  name: string;
+  prompt: string;
+  triggerKind: RoutineTriggerKind;
+  preset: RoutinePreset;
+  time: string;
+  weekdays: number[];
+  minutes: number;
+  channel: string;
+  chatId: string;
+  sender: string;
+  keyword: string;
+  allowBotMessages: boolean;
+  acceptMode: AcceptMode;
+  unmapped: boolean;
+}
+
+/**
+ * Invert `buildRoutineCreateBody` for a chat draft: map the draft's
+ * schedule/trigger JSON back onto the form's preset model. Anything
+ * unrecognized leaves that part at the form defaults and flags
+ * `unmapped`. Exported for tests.
+ */
+export function routineDraftToForm(draft: RoutineDraft): RoutineDraftFormState {
+  const out: RoutineDraftFormState = {
+    name: draft.name ?? "",
+    prompt: draft.prompt ?? "",
+    triggerKind: "schedule",
+    preset: "daily",
+    time: "09:00",
+    weekdays: [1],
+    minutes: 30,
+    channel: "",
+    chatId: "",
+    sender: "",
+    keyword: "",
+    allowBotMessages: false,
+    acceptMode: "auto",
+    unmapped: false,
+  };
+  const sch = draft.schedule;
+  if (sch) {
+    const minutes = sch.kind === "every_minutes" ? sch.minutes : sch.EveryMinutes?.minutes;
+    const dailyTime = sch.kind === "daily_at" ? sch.time : sch.DailyAt?.time;
+    const weeklyDays = sch.kind === "weekly_at" ? sch.weekdays : sch.WeeklyAt?.weekdays;
+    const weeklyTime = sch.kind === "weekly_at" ? sch.time : sch.WeeklyAt?.time;
+    if (minutes != null) {
+      out.preset = "every";
+      out.minutes = minutes;
+    } else if (weeklyDays && weeklyDays.length > 0 && weeklyTime) {
+      out.time = weeklyTime;
+      if (weeklyDays.length === 5 && [1, 2, 3, 4, 5].every((d) => weeklyDays.includes(d))) {
+        out.preset = "weekdays";
+      } else {
+        out.preset = "weekly";
+        out.weekdays = [...weeklyDays];
+      }
+    } else if (dailyTime) {
+      out.preset = "daily";
+      out.time = dailyTime;
+    } else {
+      out.unmapped = true;
+    }
+  }
+  const trigger = draft.trigger as
+    | (RoutineTrigger & { accept_mode?: string })
+    | { kind: string }
+    | null
+    | undefined;
+  if (trigger) {
+    if (trigger.kind === "channel_message") {
+      const cm = trigger as Extract<RoutineTrigger, { kind: "channel_message" }>;
+      out.triggerKind = "channel";
+      out.channel = cm.channel ?? "";
+      out.chatId = cm.chat_id ?? "";
+      out.sender = cm.sender ?? "";
+      out.keyword = cm.keyword ?? "";
+      out.allowBotMessages = cm.allow_bot_messages === true;
+    } else if (trigger.kind === "webhook") {
+      out.triggerKind = "webhook";
+      // Saving mints a fresh token/secret — the draft's token (when
+      // it carries one) does not survive, so say so in the banner.
+      if ((trigger as { token?: string }).token) out.unmapped = true;
+    } else {
+      out.unmapped = true;
+    }
+  }
+  if (draft.deliver_to != null && draft.deliver_to !== "") out.unmapped = true;
+  return out;
+}
+
+/** One-line trigger summary for a job row, e.g.
+ *  `Channel: telegram · chat -100… · keyword "deploy"` — only the
+ *  filters actually set are included. Null for schedule jobs.
+ *  Exported for tests. */
+export function routineTriggerSummary(job: CronJobView, t: TranslateFn): string | null {
+  const trigger = job.trigger;
+  if (!trigger) return null;
+  if (trigger.kind === "webhook") return t("botPanel.routine.badgeWebhook");
+  const parts = [t("botPanel.routine.badgeChannel", { channel: trigger.channel })];
+  if (trigger.chat_id) parts.push(t("botPanel.routine.badgeChat", { id: trigger.chat_id }));
+  if (trigger.sender) parts.push(t("botPanel.routine.badgeSender", { sender: trigger.sender }));
+  if (trigger.keyword) parts.push(t("botPanel.routine.badgeKeyword", { keyword: trigger.keyword }));
+  return parts.join(" · ");
+}
+
+/** The callable webhook URL for a webhook job, or null. Exported for tests. */
+export function routineWebhookUrl(job: CronJobView): string | null {
+  if (job.trigger?.kind !== "webhook" || !job.trigger.token) return null;
+  return `${API_BASE}/api/routines/webhook/${job.trigger.token}`;
+}
+
+/** Muted rate-cap line for a triggered job, or null. Exported for tests. */
+export function routineRateLimitText(job: CronJobView, t: TranslateFn): string | null {
+  if (!job.trigger || !job.rate_limit) return null;
+  return t("botPanel.routine.rateLimit", {
+    max: job.rate_limit.max_per_hour,
+    secs: job.rate_limit.min_interval_secs,
+  });
+}
+
+/** Next-run label: clock time today, short date + time beyond that.
+ *  (formatSmartTime is past-only — it renders "" for future times.) */
+function formatNextRun(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return sameDay
+    ? time
+    : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+type TranslateFn = (k: string, p?: Record<string, string | number>) => string;
+
+/** Weekday list in words, compressing runs of 3+ into "Mon–Fri". */
+function formatDays(days: number[], t: TranslateFn): string {
+  const uniq = [...new Set(days.filter((d) => d >= 1 && d <= 7))].sort((a, b) => a - b);
+  if (uniq.length === 0) return "";
+  const label = (d: number) => t(`bot.routines.day${d}`);
+  const parts: string[] = [];
+  let i = 0;
+  while (i < uniq.length) {
+    let j = i;
+    while (j + 1 < uniq.length && uniq[j + 1] === uniq[j] + 1) j++;
+    if (j - i + 1 >= 3) parts.push(`${label(uniq[i])}–${label(uniq[j])}`);
+    else for (let k = i; k <= j; k++) parts.push(label(uniq[k]));
+    i = j + 1;
+  }
+  return parts.join(", ");
+}
+
+function scheduleText(job: CronJobView, t: TranslateFn): string {
+  // The core serializes schedules internally tagged:
+  // {kind:"every_minutes",minutes} | {kind:"daily_at",time} |
+  // {kind:"weekly_at",weekdays,time} — with PascalCase variants in
+  // some payloads; defend against both, like the original code did.
+  // Triggered jobs carry `schedule: null` — they never reach this via
+  // the row renderer, but stay null-safe regardless.
+  if (!job.schedule) return "";
+  const sch = job.schedule as {
+    kind?: string;
+    minutes?: number;
+    time?: string;
+    weekdays?: number[];
+    EveryMinutes?: { minutes?: number };
+    DailyAt?: { time?: string };
+    WeeklyAt?: { weekdays?: number[]; time?: string };
+  };
+  const minutes = sch.kind === "every_minutes" ? sch.minutes : sch.EveryMinutes?.minutes;
+  const time = sch.kind === "daily_at" ? sch.time : sch.DailyAt?.time;
+  const weekdays = sch.kind === "weekly_at" ? sch.weekdays : sch.WeeklyAt?.weekdays;
+  const weeklyTime = sch.kind === "weekly_at" ? sch.time : sch.WeeklyAt?.time;
+  if (minutes != null) return t("bot.routines.every", { n: minutes });
+  if (weekdays && weekdays.length > 0 && weeklyTime) {
+    return t("bot.routines.weekly", { days: formatDays(weekdays, t), time: weeklyTime });
+  }
+  if (time) return t("bot.routines.daily", { time });
+  return "";
+}
+
+/** The four real states a bot's computer can be in, for the screen card. */
+export type BotScreenStateKind = "live-page" | "live-nopage" | "cold" | "none";
+
+/** Render-ready view of one bot's computer state, derived purely
+ *  from its (merged) pool-status entry. Exported for tests. */
+export interface BotScreenState {
+  kind: BotScreenStateKind;
+  /** Open page's title (live-page only; null → fall back to the URL). */
+  title: string | null;
+  url: string | null;
+  /** Epoch ms of last activity (live `used_at_ms`, cold saved-session mtime). */
+  lastActiveMs: number | null;
+  /** Pending help-request reason, when the bot asked the user for help. */
+  helpReason: string | null;
+  /** True while a human holds control of this bot's browser. */
+  controlHeld: boolean;
+}
+
+/**
+ * Map a merged `BrowserBotStatus` entry (live entries from the
+ * sidecar, cold entries synthesized by `parseBrowserStatus`) onto
+ * the card's states: live with a page, live without one, cold with
+ * a saved profile, or no entry at all (never browsed — nothing
+ * saved). A missing entry is "none", NOT cold: cold requires the
+ * sidecar to report a profile on disk.
+ */
+export function botScreenState(status: BrowserBotStatus | null): BotScreenState {
+  if (status == null) {
+    return {
+      kind: "none",
+      title: null,
+      url: null,
+      lastActiveMs: null,
+      helpReason: null,
+      controlHeld: false,
+    };
+  }
+  const kind: BotScreenStateKind =
+    status.tier === "cold" ? "cold" : status.has_page ? "live-page" : "live-nopage";
+  return {
+    kind,
+    title:
+      typeof status.title === "string" && status.title.trim() !== ""
+        ? status.title
+        : null,
+    url: status.last_url ?? null,
+    lastActiveMs: status.used_at_ms ?? status.last_active_ms ?? null,
+    helpReason: status.help?.reason ?? null,
+    controlHeld: status.control_held === true,
+  };
+}
+
+/**
+ * Screen card — Grok Bot's "<Bot>'s screen" panel pattern. Collapsed
+ * it is a thumbnail-style status area fed by the existing browser pool
+ * status (current page + tier); expanding embeds the existing
+ * BrowserViewPanel (its own SSE stream and control arbitration) —
+ * no new streaming stack is built here.
+ */
+function BotScreenCard({ bot }: { bot: Bot }) {
+  const { t } = useLanguage();
+  const [status, setStatus] = useState<BrowserBotStatus | null>(null);
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<BrowserViewMode>("side");
+
+  useEffect(() => {
+    if (open) return; // the embedded panel polls status itself
+    let live = true;
+    const poll = async () => {
+      try {
+        const s = await getBrowserStatus();
+        if (live) setStatus(s.bots.find((b) => b.bot_id === bot.id) ?? null);
+      } catch {
+        // Status is advisory; keep the last known entry.
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 15_000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [bot.id, open]);
+
+  // Wave 6: the card speaks the same tier vocabulary as the
+  // panel (shared mapping — cold can never read "Ready" here).
+  const tierLabel = status == null ? "" : t(tierLocaleKey(status.tier));
+
+  const screen = botScreenState(status);
+  /** Wave 6: the card shows the same readable URL form as the
+   *  panel header (host + decoded path); the raw URL stays in the
+   *  title tooltip. */
+  const readableUrl = formatReadableUrl(screen.url);
+  const lastActive =
+    screen.lastActiveMs != null ? formatSmartTime(screen.lastActiveMs) : "";
+
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <Monitor size={14} aria-hidden="true" />
+        {t("botPanel.screenOf", { name: bot.name })}
+      </h3>
+      {open ? (
+        <div className="botpanel-screen-embed">
+          <BrowserViewPanel
+            botId={bot.id}
+            botName={bot.name}
+            mode={mode}
+            onModeChange={setMode}
+            onClose={() => {
+              setOpen(false);
+              setMode("side");
+            }}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="botpanel-screen-thumb">
+            <Monitor size={26} aria-hidden="true" />
+            {screen.kind === "live-page" ? (
+              <>
+                <span className="botpanel-screen-url" title={screen.url ?? undefined}>
+                  {screen.title ?? readableUrl ?? t("browserView.urlNone")}
+                </span>
+                {screen.title && screen.url && (
+                  <span className="botpanel-screen-url" title={screen.url}>
+                    {readableUrl}
+                  </span>
+                )}
+              </>
+            ) : screen.kind === "cold" ? (
+              <>
+                <span className="botpanel-screen-url" title={screen.url ?? undefined}>
+                  {readableUrl ?? t("browserView.urlNone")}
+                </span>
+                <span className="botpanel-note">{t("browserView.savedProfile")}</span>
+              </>
+            ) : screen.kind === "none" ? (
+              <>
+                <span className="botpanel-screen-url">{t("browserView.urlNone")}</span>
+                <span className="botpanel-note">{t("browserView.neverUsed")}</span>
+              </>
+            ) : (
+              <span className="botpanel-screen-url">{t("browserView.urlNone")}</span>
+            )}
+            {status && <span className="botpanel-screen-tier">{tierLabel}</span>}
+            {lastActive && (
+              <span className="botpanel-note">
+                {t("browserView.lastActive", { time: lastActive })}
+              </span>
+            )}
+          </div>
+          {screen.helpReason && (
+            <p className="botpanel-error">
+              {t("browserView.helpTitle")}: {screen.helpReason}
+            </p>
+          )}
+          {screen.controlHeld && (
+            <p className="botpanel-note">{t("browserView.controlHeldNote")}</p>
+          )}
+          <button
+            type="button"
+            className="botpanel-pill-btn"
+            onClick={() => setOpen(true)}
+          >
+            <Monitor size={14} aria-hidden="true" />
+            {t("botPanel.openScreen")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+type RoutinePreset = "daily" | "weekdays" | "weekly" | "every";
+
+/**
+ * Routines — the bot's scheduled jobs, Grok Bot's Routines panel
+ * pattern: a status dot (green = active, gray = paused), the routine
+ * name, the schedule in words, and a blue chip for the last run.
+ * Listed via GET /api/bots/{id}/crons; the "+ Create routine" pill at
+ * the bottom opens an inline form that POSTs to the same endpoint.
+ */
+/** Small copy-to-clipboard button used by the webhook rows/block. */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const { t } = useLanguage();
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="botpanel-copy-btn"
+      aria-label={`${label}: ${t("botPanel.routine.copy")}`}
+      title={t("botPanel.routine.copy")}
+      onClick={() => {
+        void (async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          } catch {
+            // Clipboard unavailable (permissions/webview) — no-op; the
+            // value stays visible for manual copying.
+          }
+        })();
+      }}
+    >
+      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+    </button>
+  );
+}
+
+/** Exported for tests; rendered by BotPanel's Details tab. */
+/** Accept-mode segmented control (IDEA 2): Auto | Observe | Off. */
+export function AcceptModeControl({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: AcceptMode;
+  onChange(mode: AcceptMode): void;
+  disabled?: boolean;
+}) {
+  const { t } = useLanguage();
+  return (
+    <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.admission.modeLabel")}>
+      {(
+        [
+          ["auto", "botPanel.admission.modeAuto"],
+          ["observe", "botPanel.admission.modeObserve"],
+          ["off", "botPanel.admission.modeOff"],
+        ] as Array<[AcceptMode, string]>
+      ).map(([mode, key]) => (
+        <button
+          key={mode}
+          type="button"
+          className={`botpanel-preset-chip${value === mode ? " is-active" : ""}`}
+          aria-pressed={value === mode}
+          disabled={disabled}
+          onClick={() => onChange(mode)}
+        >
+          {t(key)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Subagent jobs section (subagent design W3): the durable record
+ * of work this bot delegated to BACKGROUND subagents — the panel
+ * counterpart of the live delegation whisper. Each row is the job
+ * digest + status + duration; expanding a finished row shows the
+ * result contract (summary, evidence with its harness-verification
+ * marks, errors). Blocking children leave no job record by design;
+ * they are visible in their spawning turn's transcript instead.
+ */
+export function BotSubagents({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [jobs, setJobs] = useState<BotSubagentJob[] | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setJobs(await getBotSubagentJobs(botId));
+    } catch {
+      // An older core without the route: the empty state, never a
+      // broken panel.
+      setJobs([]);
+    }
+  }, [botId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // While any job is running, refresh on a light poll so rows
+  // settle live; the poll stops itself when nothing runs.
+  useEffect(() => {
+    if (!jobs?.some((j) => j.status === "running")) return;
+    const id = setInterval(() => void load(), 4000);
+    return () => clearInterval(id);
+  }, [jobs, load]);
+
+  const statusLabel = (status: string): string =>
+    t(
+      status === "running"
+        ? "botPanel.subagents.statusRunning"
+        : status === "done"
+          ? "botPanel.subagents.statusDone"
+          : status === "failed"
+            ? "botPanel.subagents.statusFailed"
+            : "botPanel.subagents.statusInterrupted",
+    );
+
+  const duration = (j: BotSubagentJob): string => {
+    const end = j.finished_at ?? Math.floor(Date.now() / 1000);
+    const secs = Math.max(0, end - j.started_at);
+    return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`;
+  };
+
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <Users size={14} aria-hidden="true" />
+        {t("botPanel.subagents.title")}
+      </h3>
+      <div className="botpanel-card botpanel-card-padded">
+        {jobs === null ? (
+          <p className="botpanel-note">{t("botPanel.subagents.loading")}</p>
+        ) : jobs.length === 0 ? (
+          <p className="botpanel-note">{t("botPanel.subagents.empty")}</p>
+        ) : (
+          jobs.map((j) => (
+            <div key={j.subagent_id} className="botpanel-subagent">
+              <button
+                type="button"
+                className="botpanel-subagent-head"
+                onClick={() =>
+                  setExpanded(expanded === j.subagent_id ? null : j.subagent_id)
+                }
+                aria-expanded={expanded === j.subagent_id}
+              >
+                <span className="botpanel-subagent-task">{j.task}</span>
+                <span className="botpanel-chip">{statusLabel(j.status)}</span>
+                <span className="botpanel-subagent-duration">{duration(j)}</span>
+              </button>
+              {expanded === j.subagent_id && j.report && (
+                <div className="botpanel-subagent-detail">
+                  <p className="botpanel-subagent-summary">{j.report.summary}</p>
+                  {j.report.evidence.length > 0 && (
+                    <ul className="botpanel-subagent-list">
+                      {j.report.evidence.map((e, i) => (
+                        <li key={i}>
+                          {e.verified === true
+                            ? "✓ "
+                            : e.verified === false
+                              ? "✗ "
+                              : ""}
+                          {e.claim}
+                          {e.verified === true && (
+                            <span className="botpanel-subagent-verified">
+                              {" "}
+                              {t("botPanel.subagents.evidenceVerified")}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {j.report.errors.length > 0 && (
+                    <ul className="botpanel-subagent-list">
+                      {j.report.errors.map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function BotRoutines({
+  botId,
+  channels,
+  routineDraftSignal,
+  routineDraftSignalNonce,
+}: {
+  botId: string;
+  channels: string[];
+  /** Wave 3 (App auto-open): id of a chat draft App saw while the
+   *  panel was closed; BotRoutines opens its prefilled form once. */
+  routineDraftSignal?: string | null;
+  /** Wave 4: nonce paired with the signal — a fresh nonce re-opens
+   *  the form for the same draft id (transcript card clicks). */
+  routineDraftSignalNonce?: number;
+}) {
+  const { t } = useLanguage();
+  const [jobs, setJobs] = useState<CronJobView[] | null>(null);
+  const [drafts, setDrafts] = useState<RoutineDraft[]>([]);
+  /** Ids of the owner's needs_human tickets — the cross-reference
+   *  set for the needs-you state and the history marker. Fetched
+   *  directly (not via api's TicketSummary, which drops job fields
+   *  this surface does not need — only ticket ids are used). */
+  const [needsYouIds, setNeedsYouIds] = useState<ReadonlySet<string>>(new Set());
+  const [formOpen, setFormOpen] = useState(false);
+  const [created, setCreated] = useState(false);
+  const [name, setName] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [preset, setPreset] = useState<RoutinePreset>("daily");
+  const [time, setTime] = useState("09:00");
+  const [weekdaySel, setWeekdaySel] = useState<number[]>([1]);
+  const [minutes, setMinutes] = useState("30");
+  const [triggerKind, setTriggerKind] = useState<RoutineTriggerKind>("schedule");
+  const [channel, setChannel] = useState("");
+  const [chatId, setChatId] = useState("");
+  const [sender, setSender] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [allowBotMessages, setAllowBotMessages] = useState(false);
+  const [acceptMode, setAcceptMode] = useState<AcceptMode>("auto");
+  /** One-time webhook reveal from the CREATE response (URL + plaintext
+   *  secret). Lives outside the job list on purpose: a plain re-list
+   *  never carries the secret, and this block stays until dismissed. */
+  const [webhookCreated, setWebhookCreated] = useState<{ url: string; secret: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  /* ---- Wave 3: drill-in state ---- */
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
+  const [editDeliver, setEditDeliver] = useState("");
+  const [drillBusy, setDrillBusy] = useState(false);
+  const [drillError, setDrillError] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  /* ---- Wave 3: chat drafts ---- */
+  const [loadedDraft, setLoadedDraft] = useState<RoutineDraft | null>(null);
+  const [draftUnmapped, setDraftUnmapped] = useState(false);
+  const openedSignalRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const id of timersRef.current) clearTimeout(id);
+    };
+  }, []);
+
+  const later = useCallback((ms: number, fn: () => void) => {
+    const id = setTimeout(() => {
+      if (mountedRef.current) fn();
+    }, ms);
+    timersRef.current.push(id);
+  }, []);
+
+  const load = useCallback(async () => {
+    // Jobs, drafts and the needs-human ticket set load independently:
+    // a missing drafts/tickets route (older core) must never blank
+    // the routine list.
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
+      const d = await r.json();
+      if (mountedRef.current) {
+        setJobs(Array.isArray(d.crons) ? (d.crons as CronJobView[]) : []);
+      }
+    } catch {
+      if (mountedRef.current) setJobs([]);
+    }
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/routine-drafts`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (mountedRef.current) {
+        setDrafts(
+          Array.isArray((d as { drafts?: unknown }).drafts)
+            ? ((d as { drafts: RoutineDraft[] }).drafts)
+            : [],
+        );
+      }
+    } catch {
+      // Drafts are additive; keep the last known set.
+    }
+    try {
+      const r = await fetch(`${API_BASE}/api/tickets?state=needs_human&limit=50`, {
+        headers: { ...(await apiAuthHeaders()) },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (mountedRef.current) {
+        const list = Array.isArray((d as { tickets?: unknown }).tickets)
+          ? ((d as { tickets: Array<{ id?: unknown }> }).tickets)
+          : [];
+        setNeedsYouIds(
+          new Set(list.map((tk) => String(tk.id ?? "")).filter((id) => id !== "")),
+        );
+      }
+    } catch {
+      // Tickets are a cross-reference only; absence = no needs-you.
+    }
+  }, [botId]);
+
+  useEffect(() => {
+    void load();
+    // Wave 3: drafts arrive from chat while the panel sits open —
+    // poll on the panel's established 15s cadence (BotScreenCard).
+    const timer = setInterval(() => void load(), 15_000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  // Switching bots must not leak the previous bot's one-time secret,
+  // drill-in, loaded draft, or half-typed form values (bughunt
+  // 2026-11-05: the create form's fields survived the switch, so a
+  // routine typed for bot A could be saved under bot B).
+  useEffect(() => {
+    setWebhookCreated(null);
+    setSelectedJobId(null);
+    setLoadedDraft(null);
+    setDraftUnmapped(false);
+    setFormOpen(false);
+    setCreated(false);
+    setName("");
+    setPrompt("");
+    setPreset("daily");
+    setTime("09:00");
+    setWeekdaySel([1]);
+    setMinutes("30");
+    setTriggerKind("schedule");
+    setChannel("");
+    setChatId("");
+    setSender("");
+    setKeyword("");
+    setAllowBotMessages(false);
+    setAcceptMode("auto");
+    setFormError(null);
+    setEditName("");
+    setEditPrompt("");
+    setEditDeliver("");
+    setDrillError(null);
+    setTestError(null);
+    setSavedFlash(false);
+    setConfirmDelete(false);
+  }, [botId]);
+
+  /* ---------------- Chat drafts ---------------- */
+
+  const openDraftReview = useCallback(
+    (draft: RoutineDraft) => {
+      const form = routineDraftToForm(draft);
+      setName(form.name);
+      setPrompt(form.prompt);
+      setTriggerKind(form.triggerKind);
+      setPreset(form.preset);
+      setTime(form.time);
+      setWeekdaySel(form.weekdays);
+      setMinutes(String(form.minutes));
+      setChannel(form.channel);
+      setChatId(form.chatId);
+      setSender(form.sender);
+      setKeyword(form.keyword);
+      setAllowBotMessages(form.allowBotMessages);
+      setAcceptMode(form.acceptMode);
+      setLoadedDraft(draft);
+      setDraftUnmapped(form.unmapped);
+      setSelectedJobId(null);
+      setFormError(null);
+      setCreated(false);
+      setFormOpen(true);
+    },
+    [],
+  );
+
+  // App auto-open signal: open the signalled draft's form exactly
+  // once per (draft id, nonce) pair. Wave 3's auto-open sends nonce 0
+  // once per draft id; Wave 4's transcript draft card bumps the nonce
+  // on every click, so an explicit owner click always re-opens.
+  useEffect(() => {
+    if (!routineDraftSignal) return;
+    const pair = `${routineDraftSignal}#${routineDraftSignalNonce ?? 0}`;
+    if (openedSignalRef.current === pair) return;
+    const draft = drafts.find((d) => d.id === routineDraftSignal);
+    if (draft) {
+      openedSignalRef.current = pair;
+      openDraftReview(draft);
+    }
+  }, [routineDraftSignal, routineDraftSignalNonce, drafts, openDraftReview]);
+
+  const discardDraft = async (draft: RoutineDraft) => {
+    try {
+      await fetch(
+        `${API_BASE}/api/bots/${botId}/routine-drafts/${encodeURIComponent(draft.id)}`,
+        { method: "DELETE", headers: { ...(await apiAuthHeaders()) } },
+      );
+    } catch {
+      // The refresh below shows whether it actually went away.
+    }
+    if (loadedDraft?.id === draft.id) {
+      setLoadedDraft(null);
+      setDraftUnmapped(false);
+      setFormOpen(false);
+    }
+    await load();
+  };
+
+  /* ---------------- Create form (existing contract) ---------------- */
+
+  const minutesNum = Number.parseInt(minutes, 10);
+  // Channel defaults to the bot's first bound channel when the user
+  // never touched the field (the select is seeded from the same value).
+  const channelValue = channel || channels[0] || "";
+  const canSubmit =
+    !busy &&
+    prompt.trim().length > 0 &&
+    (triggerKind === "channel"
+      ? channelValue.trim().length > 0
+      : triggerKind === "webhook"
+        ? true
+        : preset === "every"
+          ? Number.isFinite(minutesNum) && minutesNum >= 5
+          : time !== "" && (preset !== "weekly" || weekdaySel.length > 0));
+
+  const toggleDay = (d: number) =>
+    setWeekdaySel((prev) =>
+      prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d],
+    );
+
+  const submit = async () => {
+    const body = buildRoutineCreateBody({
+      name,
+      prompt,
+      triggerKind,
+      preset,
+      time,
+      weekdays: weekdaySel,
+      minutes: minutesNum,
+      channel: channelValue,
+      chatId,
+      sender,
+      keyword,
+      allowBotMessages,
+      acceptMode,
+    });
+
+    setBusy(true);
+    setFormError(null);
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/crons`, {
+        method: "POST",
+        // Token attached: a create carrying accept_mode is
+        // token-mandatory server-side (IDEA 2 review F1).
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(
+          String(
+            (d as { error?: string }).error ??
+              t("botPanel.routine.createFailed"),
+          ),
+        );
+      }
+      // The create response's job object is the ONLY place the
+      // plaintext webhook secret ever appears — capture it before the
+      // re-list below replaces the view with secret-less jobs. The
+      // core wraps it as {bot_id, cron: <view>}.
+      const createdJob = ((d as { cron?: CronJobView }).cron ??
+        (d as { job?: CronJobView }).job ??
+        (d as CronJobView)) as CronJobView;
+      if (createdJob?.trigger?.kind === "webhook" && createdJob.webhook_secret) {
+        const url = routineWebhookUrl(createdJob);
+        if (url) setWebhookCreated({ url, secret: createdJob.webhook_secret });
+      }
+      // Wave 3: saving a reviewed draft consumes it (create + DELETE).
+      if (loadedDraft) {
+        try {
+          await fetch(
+            `${API_BASE}/api/bots/${botId}/routine-drafts/${encodeURIComponent(loadedDraft.id)}`,
+            { method: "DELETE", headers: { ...(await apiAuthHeaders()) } },
+          );
+        } catch {
+          // The draft card reappears on the next poll if this failed;
+          // the routine itself is already created.
+        }
+        setLoadedDraft(null);
+        setDraftUnmapped(false);
+      }
+      setName("");
+      setPrompt("");
+      setChatId("");
+      setSender("");
+      setKeyword("");
+      setAllowBotMessages(false);
+      setAcceptMode("auto");
+      setFormOpen(false);
+      setCreated(true);
+      await load();
+    } catch (e) {
+      setFormError(
+        e instanceof Error ? e.message : t("botPanel.routine.createFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* ---------------- Drill-in (Wave 3) ---------------- */
+
+  const selectedJob =
+    selectedJobId != null ? (jobs ?? []).find((j) => j.id === selectedJobId) ?? null : null;
+
+  const openDrill = (job: CronJobView) => {
+    setSelectedJobId(job.id);
+    setEditName(job.name ?? "");
+    setEditPrompt(job.prompt);
+    setEditDeliver(job.deliver_to ?? "");
+    setDrillError(null);
+    setTestError(null);
+    setConfirmDelete(false);
+    setSavedFlash(false);
+  };
+
+  const patchJob = async (jobId: string, body: Record<string, unknown>) => {
+    const r = await fetch(
+      `${API_BASE}/api/bots/${botId}/crons/${encodeURIComponent(jobId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+        body: JSON.stringify(body),
+      },
+    );
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(
+        String((d as { error?: string }).error ?? t("botPanel.routine.actionFailed")),
+      );
+    }
+    return d;
+  };
+
+  const togglePause = async (job: CronJobView) => {
+    setDrillBusy(true);
+    setDrillError(null);
+    try {
+      await patchJob(job.id, { paused: !(job.paused === true) });
+      await load();
+    } catch (e) {
+      setDrillError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+    } finally {
+      setDrillBusy(false);
+    }
+  };
+
+  const saveDrill = async (job: CronJobView) => {
+    setDrillBusy(true);
+    setDrillError(null);
+    try {
+      await patchJob(job.id, {
+        name: editName.trim() ? editName.trim() : null,
+        prompt: editPrompt,
+        deliver_to: editDeliver.trim() ? editDeliver.trim() : null,
+      });
+      await load();
+      setSavedFlash(true);
+      later(2000, () => setSavedFlash(false));
+    } catch (e) {
+      setDrillError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+    } finally {
+      setDrillBusy(false);
+    }
+  };
+
+  const deleteDrill = async (job: CronJobView) => {
+    setDrillBusy(true);
+    setDrillError(null);
+    try {
+      const r = await fetch(
+        `${API_BASE}/api/bots/${botId}/crons/${encodeURIComponent(job.id)}`,
+        { method: "DELETE", headers: { ...(await apiAuthHeaders()) } },
+      );
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(
+          String((d as { error?: string }).error ?? t("botPanel.routine.actionFailed")),
+        );
+      }
+      setSelectedJobId(null);
+      setConfirmDelete(false);
+      await load();
+    } catch (e) {
+      setDrillError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+    } finally {
+      setDrillBusy(false);
+    }
+  };
+
+  const testDrill = async (job: CronJobView) => {
+    setTesting(true);
+    setTestError(null);
+    try {
+      const r = await fetch(
+        `${API_BASE}/api/bots/${botId}/crons/${encodeURIComponent(job.id)}/test`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+          body: "{}",
+        },
+      );
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 409) {
+        setTestError(
+          String(
+            (d as { disabled_reason?: string }).disabled_reason ??
+              (d as { error?: string }).error ??
+              t("botPanel.routine.actionFailed"),
+          ),
+        );
+        setTesting(false);
+        return;
+      }
+      if (!r.ok) {
+        throw new Error(
+          String((d as { error?: string }).error ?? t("botPanel.routine.actionFailed")),
+        );
+      }
+      // The run lands in history asynchronously — refetch shortly
+      // after, then once more when it should have settled.
+      later(1500, () => void load());
+      later(6000, () => {
+        setTesting(false);
+        void load();
+      });
+    } catch (e) {
+      setTestError(e instanceof Error ? e.message : t("botPanel.routine.actionFailed"));
+      setTesting(false);
+    }
+  };
+
+  const changeAcceptMode = async (job: CronJobView, mode: AcceptMode) => {
+    try {
+      await fetch(
+        `${API_BASE}/api/bots/${botId}/crons/${job.id}/accept-mode`,
+        {
+          method: "PUT",
+          // Token-mandatory route (IDEA 2 review F1).
+          headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+          body: JSON.stringify({ accept_mode: mode }),
+        },
+      );
+    } catch {
+      // The reload below shows the stored value.
+    }
+    await load();
+  };
+
+  if (jobs === null) return null;
+
+  /* ---------------- Drill-in render ---------------- */
+  if (selectedJob) {
+    const job = selectedJob;
+    const state = routineDisplayState(job, needsYouIds);
+    const triggerSummary = routineTriggerSummary(job, t);
+    const webhookUrl = routineWebhookUrl(job);
+    const rateText = routineRateLimitText(job, t);
+    const whenText = triggerSummary ?? scheduleText(job, t);
+    const dirty =
+      editName !== (job.name ?? "") ||
+      editPrompt !== job.prompt ||
+      editDeliver !== (job.deliver_to ?? "");
+    const statusLine =
+      state === "disabled"
+        ? `${t("botPanel.routine.statusDisabled")}${job.disabled_reason ? `: ${job.disabled_reason}` : ""}`
+        : state === "paused"
+          ? t("bot.routines.paused")
+          : state === "needs-you"
+            ? t("sidebar.waitingForYou")
+            : state === "failing"
+              ? `${t("botPanel.routine.statusFailing")} · ${t("botPanel.routine.failuresLabel", { count: job.consecutive_failures ?? 0 })}`
+              : t("botPanel.routine.statusActive");
+    const history = [...(job.history ?? [])].reverse().slice(0, 20);
+    return (
+      <div className="botpanel-section">
+        <button
+          type="button"
+          className="botpanel-ghost-btn botpanel-drill-back"
+          onClick={() => setSelectedJobId(null)}
+        >
+          <ArrowLeft size={14} aria-hidden="true" />
+          {t("botPanel.routine.back")}
+        </button>
+        <div className="botpanel-drill-head">
+          <span
+            className={`botpanel-routine-dot${state === "active" ? " is-on" : state !== "paused" ? " is-attention" : ""}`}
+            aria-hidden="true"
+          />
+          <input
+            className="botpanel-routine-input botpanel-drill-name"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+            placeholder={job.prompt}
+            disabled={drillBusy}
+            aria-label={t("botPanel.routine.nameLabel")}
+          />
+        </div>
+        <p className="botpanel-drill-status">{statusLine}</p>
+        {state === "disabled" && (
+          <p className="botpanel-note">{t("botPanel.routine.pauseDisabledNote")}</p>
+        )}
+
+        <label className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.instructionLabel")}</span>
+          <textarea
+            className="botpanel-routine-textarea"
+            value={editPrompt}
+            onChange={(e) => setEditPrompt(e.target.value)}
+            rows={4}
+            disabled={drillBusy}
+          />
+        </label>
+
+        <div className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.whenLabel")}</span>
+          {whenText && <p className="botpanel-routine-meta">{whenText}</p>}
+          {!job.trigger && job.next_run_at != null && job.next_run_at > 0 && state === "active" && (
+            <p className="botpanel-routine-meta">
+              {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}
+            </p>
+          )}
+          {webhookUrl && (
+            <>
+              <p className="botpanel-drill-url">
+                <span className="botpanel-drill-url-text">{webhookUrl}</span>
+                <CopyButton text={webhookUrl} label={t("botPanel.routine.webhookUrlLabel")} />
+              </p>
+              <p className="botpanel-note">{t("botPanel.routine.webhookSecretOnce")}</p>
+            </>
+          )}
+          {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
+        </div>
+
+        {job.trigger && (
+          <div className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.admission.modeLabel")}</span>
+            <AcceptModeControl
+              value={(job.accept_mode as AcceptMode | null) ?? "auto"}
+              onChange={(mode) => void changeAcceptMode(job, mode)}
+            />
+          </div>
+        )}
+
+        <label className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.deliverToLabel")}</span>
+          <input
+            className="botpanel-routine-input"
+            value={editDeliver}
+            onChange={(e) => setEditDeliver(e.target.value)}
+            placeholder={t("botPanel.routine.deliverToPlaceholder")}
+            disabled={drillBusy}
+          />
+        </label>
+
+        {drillError && (
+          <p className="botpanel-form-error" role="alert">{drillError}</p>
+        )}
+        {testError && (
+          <p className="botpanel-form-error" role="alert">{testError}</p>
+        )}
+
+        <div className="botpanel-drill-actions">
+          <button
+            type="button"
+            className="botpanel-ghost-btn"
+            disabled={drillBusy || state === "disabled"}
+            onClick={() => void togglePause(job)}
+          >
+            {job.paused ? t("botPanel.routine.resume") : t("botPanel.routine.pause")}
+          </button>
+          <button
+            type="button"
+            className="botpanel-ghost-btn"
+            disabled={drillBusy || testing || state === "disabled"}
+            onClick={() => void testDrill(job)}
+          >
+            {testing ? t("botPanel.routine.testRunning") : t("botPanel.routine.test")}
+          </button>
+          <button
+            type="button"
+            className="botpanel-pill-btn botpanel-drill-save"
+            disabled={drillBusy || !dirty}
+            onClick={() => void saveDrill(job)}
+          >
+            {savedFlash ? (
+              <>
+                <Check size={13} aria-hidden="true" />
+                {t("botPanel.routine.saved")}
+              </>
+            ) : (
+              t("common.save")
+            )}
+          </button>
+        </div>
+
+        {confirmDelete ? (
+          <div className="botpanel-drill-delete-confirm">
+            <p className="botpanel-routine-meta">{t("botPanel.routine.deleteConfirm")}</p>
+            <div className="botpanel-drill-actions">
+              <button
+                type="button"
+                className="botpanel-ghost-btn botpanel-drill-delete-btn"
+                disabled={drillBusy}
+                onClick={() => void deleteDrill(job)}
+              >
+                {t("common.confirm")}
+              </button>
+              <button
+                type="button"
+                className="botpanel-ghost-btn"
+                disabled={drillBusy}
+                onClick={() => setConfirmDelete(false)}
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="botpanel-ghost-btn botpanel-drill-delete-btn"
+            disabled={drillBusy}
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            {t("common.delete")}
+          </button>
+        )}
+
+        <div className="botpanel-field">
+          <span className="botpanel-field-label">{t("botPanel.routine.historyTitle")}</span>
+          {history.length === 0 ? (
+            <p className="botpanel-note">{t("botPanel.routine.historyEmpty")}</p>
+          ) : (
+            <div className="botpanel-history">
+              {history.map((entry, i) => {
+                const sourceLabel = routineHistorySourceLabel(entry, t);
+                const needsYou =
+                  entry.ticket_id != null && needsYouIds.has(entry.ticket_id);
+                const whenMs = routineEpochMs(entry.at);
+                return (
+                  <div key={`${entry.at}-${i}`} className="botpanel-history-row">
+                    <div className="botpanel-history-head">
+                      <span className={`botpanel-history-status is-${entry.status}`}>
+                        {t(`botPanel.routine.history${entry.status.charAt(0).toUpperCase()}${entry.status.slice(1)}`)}
+                      </span>
+                      <span className="botpanel-history-time" title={formatFullTime(whenMs)}>
+                        {formatSmartTime(whenMs) || formatFullTime(whenMs)}
+                      </span>
+                      {sourceLabel && (
+                        <span className="botpanel-history-source">{sourceLabel}</span>
+                      )}
+                      {needsYou && (
+                        <span className="botpanel-history-needsyou">
+                          {t("sidebar.waitingForYou")}
+                        </span>
+                      )}
+                    </div>
+                    {entry.error ? (
+                      <p className="botpanel-history-text is-error">{entry.error}</p>
+                    ) : entry.reply_excerpt ? (
+                      <p className="botpanel-history-text">{entry.reply_excerpt}</p>
+                    ) : null}
+                    {entry.delivery && (
+                      <p className="botpanel-history-delivery">
+                        {t("botPanel.routine.historyDelivery", { where: entry.delivery })}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------------- List render ---------------- */
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <Clock size={14} aria-hidden="true" />
+        {t("bot.routines.title")}
+      </h3>
+
+      {drafts.map((draft) => (
+        <div key={draft.id} className="botpanel-draft-card">
+          <p className="botpanel-draft-title">{t("botPanel.routine.draftFromChat")}</p>
+          <p className="botpanel-draft-name">
+            {draft.name?.trim() ? draft.name : draft.prompt}
+          </p>
+          {draft.name?.trim() && draft.prompt !== draft.name && (
+            <p className="botpanel-draft-prompt">{draft.prompt}</p>
+          )}
+          {draft.created_at != null && (
+            <p className="botpanel-draft-time">
+              {formatSmartTime(routineEpochMs(draft.created_at))}
+            </p>
+          )}
+          <div className="botpanel-draft-actions">
+            <button
+              type="button"
+              className="botpanel-pill-btn botpanel-draft-review"
+              onClick={() => openDraftReview(draft)}
+            >
+              {t("botPanel.routine.draftReview")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-ghost-btn"
+              onClick={() => void discardDraft(draft)}
+            >
+              {t("botPanel.routine.draftDiscard")}
+            </button>
+          </div>
+        </div>
+      ))}
+
+      <div className="botpanel-card botpanel-routines-card">
+      {jobs.length === 0 ? (
+        <p className="botpanel-note">{t("bot.routines.empty")}</p>
+      ) : (
+        <div className="botpanel-routines">
+          {jobs.map((job) => {
+            const title = job.name?.trim() ? job.name : job.prompt;
+            const state = routineDisplayState(job, needsYouIds);
+            const triggerSummary = routineTriggerSummary(job, t);
+            const webhookUrl = routineWebhookUrl(job);
+            const rateText = routineRateLimitText(job, t);
+            const healthLabel =
+              state === "needs-you"
+                ? t("sidebar.waitingForYou")
+                : state === "failing"
+                  ? t("botPanel.routine.statusFailing")
+                  : state === "disabled"
+                    ? t("botPanel.routine.statusDisabled")
+                    : null;
+            const whenBase = triggerSummary ?? scheduleText(job, t);
+            return (
+              <div
+                key={job.id}
+                className="botpanel-routine"
+                role="button"
+                tabIndex={0}
+                onClick={() => openDrill(job)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openDrill(job);
+                  }
+                }}
+              >
+                <span
+                  className={`botpanel-routine-dot${state === "active" ? " is-on" : state !== "paused" ? " is-attention" : ""}`}
+                  aria-hidden="true"
+                />
+                <div className="botpanel-routine-main">
+                  <p className="botpanel-routine-name">{title}</p>
+                  <p className="botpanel-routine-meta">
+                    {healthLabel && (
+                      <span className={`botpanel-routine-health is-${state}`}>
+                        {healthLabel}
+                      </span>
+                    )}
+                    {triggerSummary !== null ? (
+                      <span className="botpanel-routine-badge">{triggerSummary}</span>
+                    ) : (
+                      whenBase
+                    )}
+                    {state === "paused" && <> · {t("bot.routines.paused")}</>}
+                    {job.next_run_at != null && job.next_run_at > 0 && state === "active" && !job.trigger && (
+                      <> · {t("bot.routines.nextRun", { when: formatNextRun(job.next_run_at) })}</>
+                    )}
+                  </p>
+                  {webhookUrl && (
+                    <p className="botpanel-routine-url">
+                      <span className="botpanel-routine-url-text">{webhookUrl}</span>
+                      <span onClick={(e) => e.stopPropagation()}>
+                        <CopyButton text={webhookUrl} label={t("botPanel.routine.webhookUrlLabel")} />
+                      </span>
+                    </p>
+                  )}
+                  {rateText && <p className="botpanel-routine-rate">{rateText}</p>}
+                </div>
+                {job.last_run_at != null && (
+                  <span className="botpanel-run-chip">
+                    {t("bot.routines.lastRun", { when: formatSmartTime(job.last_run_at * 1000) })}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      </div>
+
+      {formOpen ? (
+        <form
+          className="botpanel-routine-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          {loadedDraft && (
+            <div className="botpanel-draft-banner" role="note">
+              <p>{t("botPanel.routine.draftBanner")}</p>
+              {draftUnmapped && <p>{t("botPanel.routine.draftUnmapped")}</p>}
+            </div>
+          )}
+          <label className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.nameLabel")}</span>
+            <input
+              className="botpanel-routine-input"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("botPanel.routine.namePlaceholder")}
+              disabled={busy}
+            />
+          </label>
+
+          <div className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.triggerLabel")}</span>
+            <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.triggerLabel")}>
+              {(
+                [
+                  ["schedule", "botPanel.routine.triggerSchedule"],
+                  ["channel", "botPanel.routine.triggerChannel"],
+                  ["webhook", "botPanel.routine.triggerWebhook"],
+                ] as Array<[RoutineTriggerKind, string]>
+              ).map(([kind, key]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`botpanel-preset-chip${triggerKind === kind ? " is-active" : ""}`}
+                  aria-pressed={triggerKind === kind}
+                  disabled={busy}
+                  onClick={() => setTriggerKind(kind)}
+                >
+                  {t(key)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {triggerKind === "channel" && (
+            <>
+              <div className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.channelLabel")}</span>
+                {channels.length > 0 ? (
+                  <select
+                    className="botpanel-routine-input"
+                    value={channelValue}
+                    onChange={(e) => setChannel(e.target.value)}
+                    disabled={busy}
+                    aria-label={t("botPanel.routine.channelLabel")}
+                  >
+                    {channels.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    className="botpanel-routine-input"
+                    value={channel}
+                    onChange={(e) => setChannel(e.target.value)}
+                    placeholder={t("botPanel.routine.channelPlaceholder")}
+                    disabled={busy}
+                    aria-label={t("botPanel.routine.channelLabel")}
+                  />
+                )}
+              </div>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.chatIdLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={chatId}
+                  onChange={(e) => setChatId(e.target.value)}
+                  placeholder={t("botPanel.routine.chatIdPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.senderLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={sender}
+                  onChange={(e) => setSender(e.target.value)}
+                  placeholder={t("botPanel.routine.senderPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-field">
+                <span className="botpanel-field-label">{t("botPanel.routine.keywordLabel")}</span>
+                <input
+                  className="botpanel-routine-input"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder={t("botPanel.routine.keywordPlaceholder")}
+                  disabled={busy}
+                />
+              </label>
+              <label className="botpanel-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={allowBotMessages}
+                  onChange={(e) => setAllowBotMessages(e.target.checked)}
+                  disabled={busy}
+                />
+                <span>{t("botPanel.routine.allowBotMessages")}</span>
+              </label>
+            </>
+          )}
+
+          {triggerKind === "webhook" && (
+            <p className="botpanel-note">{t("botPanel.routine.webhookExplainer")}</p>
+          )}
+
+          {triggerKind !== "schedule" && (
+            <div className="botpanel-field">
+              <span className="botpanel-field-label">{t("botPanel.admission.modeLabel")}</span>
+              <AcceptModeControl value={acceptMode} onChange={setAcceptMode} disabled={busy} />
+              <span className="botpanel-field-hint">{t("botPanel.admission.modeHint")}</span>
+            </div>
+          )}
+
+          {triggerKind === "schedule" && (
+          <div className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.scheduleLabel")}</span>
+            <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.scheduleLabel")}>
+              {(
+                [
+                  ["daily", "botPanel.routine.presetDaily"],
+                  ["weekdays", "botPanel.routine.presetWeekdays"],
+                  ["weekly", "botPanel.routine.presetWeekly"],
+                  ["every", "botPanel.routine.presetEvery"],
+                ] as Array<[RoutinePreset, string]>
+              ).map(([p, key]) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`botpanel-preset-chip${preset === p ? " is-active" : ""}`}
+                  aria-pressed={preset === p}
+                  disabled={busy}
+                  onClick={() => setPreset(p)}
+                >
+                  {t(key)}
+                </button>
+              ))}
+            </div>
+            {preset === "weekly" && (
+              <div className="botpanel-preset-row" role="group" aria-label={t("botPanel.routine.presetWeekly")}>
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`botpanel-preset-chip${weekdaySel.includes(d) ? " is-active" : ""}`}
+                    aria-pressed={weekdaySel.includes(d)}
+                    disabled={busy}
+                    onClick={() => toggleDay(d)}
+                  >
+                    {t(`bot.routines.day${d}`)}
+                  </button>
+                ))}
+              </div>
+            )}
+            {preset !== "every" ? (
+              <input
+                type="time"
+                className="botpanel-routine-input botpanel-routine-time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                disabled={busy}
+                aria-label={t("botPanel.routine.scheduleLabel")}
+              />
+            ) : (
+              <>
+                <input
+                  type="number"
+                  className="botpanel-routine-input botpanel-routine-time"
+                  value={minutes}
+                  min={5}
+                  step={1}
+                  onChange={(e) => setMinutes(e.target.value)}
+                  disabled={busy}
+                  aria-label={t("botPanel.routine.minutesLabel")}
+                />
+                <span className="botpanel-field-hint">{t("botPanel.routine.minutesLabel")}</span>
+              </>
+            )}
+          </div>
+          )}
+
+          <label className="botpanel-field">
+            <span className="botpanel-field-label">{t("botPanel.routine.promptLabel")}</span>
+            <textarea
+              className="botpanel-routine-textarea"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder={t("botPanel.routine.promptPlaceholder")}
+              rows={3}
+              disabled={busy}
+            />
+          </label>
+
+          {formError && (
+            <p className="botpanel-form-error" role="alert">
+              {formError}
+            </p>
+          )}
+
+          <div className="botpanel-form-actions">
+            <button
+              type="submit"
+              className="botpanel-pill-btn botpanel-form-save"
+              disabled={!canSubmit}
+            >
+              {busy ? t("common.loading") : t("common.save")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-ghost-btn"
+              disabled={busy}
+              onClick={() => {
+                setFormOpen(false);
+                setFormError(null);
+                // Cancelling a draft review leaves the draft untouched.
+                setLoadedDraft(null);
+                setDraftUnmapped(false);
+              }}
+            >
+              {t("common.cancel")}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="botpanel-pill-btn botpanel-create-routine-btn"
+            onClick={() => {
+              setFormOpen(true);
+              setCreated(false);
+              setFormError(null);
+              setLoadedDraft(null);
+              setDraftUnmapped(false);
+            }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            {t("botPanel.routine.createButton")}
+          </button>
+          {created && (
+            <p className="botpanel-routine-created">
+              <Check size={13} aria-hidden="true" />
+              {t("botPanel.routine.created")}
+            </p>
+          )}
+        </>
+      )}
+
+      {webhookCreated && (
+        <div className="botpanel-webhook-created">
+          <div className="botpanel-webhook-head">
+            <span className="botpanel-field-label">{t("botPanel.routine.badgeWebhook")}</span>
+            <button
+              type="button"
+              className="botpanel-copy-btn"
+              aria-label={t("common.close")}
+              onClick={() => setWebhookCreated(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="botpanel-webhook-row">
+            <span className="botpanel-field-label">{t("botPanel.routine.webhookUrlLabel")}</span>
+            <span className="botpanel-webhook-value">{webhookCreated.url}</span>
+            <CopyButton text={webhookCreated.url} label={t("botPanel.routine.webhookUrlLabel")} />
+          </div>
+          <div className="botpanel-webhook-row">
+            <span className="botpanel-field-label">
+              {t("botPanel.routine.webhookHeaderLabel")}: X-Boom-Webhook-Secret
+            </span>
+          </div>
+          <div className="botpanel-webhook-row">
+            <span className="botpanel-field-label">{t("botPanel.routine.webhookSecretLabel")}</span>
+            <span className="botpanel-webhook-value">{webhookCreated.secret}</span>
+            <CopyButton text={webhookCreated.secret} label={t("botPanel.routine.webhookSecretLabel")} />
+          </div>
+          <p className="botpanel-note">{t("botPanel.routine.webhookSecretOnce")}</p>
+        </div>
+      )}
+    </div>
+  );
+}function GrantedFolders({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [workspace, setWorkspace] = useState("");
+  const [grants, setGrants] = useState<string[]>([]);
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void apiAuthHeaders()
+      .then((h) => fetch(`${API_BASE}/api/bots/${botId}/machine-grants`, { headers: { ...h } }))
+      .then((r) => r.json())
+      .then((d) => {
+        if (!live) return;
+        setWorkspace(String(d.workspace ?? ""));
+        setGrants(Array.isArray(d.grants) ? d.grants.map(String) : []);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [botId]);
+
+  const save = async (next: string[]) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch(`${API_BASE}/api/bots/${botId}/machine-grants`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+        body: JSON.stringify({ paths: next }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(String((d as { error?: string }).error ?? `HTTP ${r.status}`));
+      setGrants(Array.isArray(d.grants) ? d.grants.map(String) : []);
+      setPath("");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        <FolderOpen size={14} aria-hidden="true" />
+        {t("bot.grants.title")}
+      </h3>
+      <p className="botpanel-note">{t("bot.grants.hint")}</p>
+      {workspace && (
+        <p className="botpanel-note">
+          {t("bot.grants.workspace")}: <span className="botpanel-mono">{workspace}</span>
+        </p>
+      )}
+      <div className="botpanel-card botpanel-card-padded">
+      {grants.length === 0 ? (
+        <p className="botpanel-note">{t("bot.grants.empty")}</p>
+      ) : (
+        <div className="botpanel-grants">
+          {grants.map((g) => (
+            <div key={g} className="botpanel-grant-row">
+              <span className="botpanel-mono botpanel-grant-path">{g}</span>
+              <button
+                type="button"
+                className="botpanel-grant-revoke"
+                disabled={busy}
+                onClick={() => void save(grants.filter((x) => x !== g))}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                {t("bot.grants.revoke")}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="botpanel-grant-form">
+        <input
+          className="botpanel-input"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder={t("bot.grants.placeholder")}
+          disabled={busy}
+          aria-label={t("bot.grants.title")}
+        />
+        <button
+          type="button"
+          className="botpanel-save-btn"
+          disabled={busy || !path.trim()}
+          onClick={() => void save([...grants, path.trim()])}
+        >
+          {t("bot.grants.add")}
+        </button>
+      </div>
+      </div>
+      {err && (
+        <p className="botpanel-error" role="alert">
+          {err}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Library tab — results-first (Wave 3): the bot's results archive
+ * (pages it made, knowledge documents, its memory facts — merged,
+ * newest first, grouped Today / This week / Older), with the
+ * bot's skills + tool reach demoted below under Capabilities.
+ * Every bot can use every tool (the stored `allowed_tools` list
+ * no longer gates anything), so the tools block states that and
+ * lists only the owner's deliberate exceptions (`denied_tools`).
+ * All three result kinds have a DELETE endpoint in core, so every
+ * row carries a two-step delete.
+ */
+export function BotLibrary({ bot }: { bot: Bot }) {
+  const { t } = useLanguage();
+  const skills = bot.skill_names ?? [];
+  const deniedTools = bot.denied_tools ?? [];
+  const [results, setResults] = useState<LibraryResult[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [openPage, setOpenPage] = useState<LibraryResult | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const load = useCallback(async () => {
+    const headers = await apiAuthHeaders().catch(() => ({}) as Record<string, string>);
+    const getJson = async (url: string): Promise<unknown> => {
+      const r = await fetch(`${API_BASE}${url}`, { headers: { ...headers } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    };
+    const [pagesR, knowledgeR, memoryR] = await Promise.allSettled([
+      listPages(),
+      getJson("/api/knowledge"),
+      getJson(`/api/bots/${encodeURIComponent(bot.id)}/memory`),
+    ]);
+    let failed = false;
+    let pages: Awaited<ReturnType<typeof listPages>> = [];
+    if (pagesR.status === "fulfilled") pages = pagesR.value;
+    else failed = true;
+    let docs: KnowledgeResultRaw[] = [];
+    if (knowledgeR.status === "fulfilled") {
+      const d = knowledgeR.value as { documents?: KnowledgeResultRaw[] };
+      docs = Array.isArray(d?.documents) ? d.documents : [];
+    } else failed = true;
+    let facts: MemoryResultRaw[] = [];
+    if (memoryR.status === "fulfilled") {
+      const d = memoryR.value as { facts?: MemoryResultRaw[] };
+      facts = Array.isArray(d?.facts) ? d.facts : [];
+    } else failed = true;
+    setLoadError(failed);
+    setResults(mergeLibraryResults(pages, docs, facts));
+  }, [bot.id]);
+
+  useEffect(() => {
+    setResults(null);
+    setLoadError(false);
+    setConfirmKey(null);
+    setExpandedKey(null);
+    setOpenPage(null);
+    void load();
+  }, [load]);
+
+  const remove = async (item: LibraryResult) => {
+    setDeleting(true);
+    try {
+      if (item.kind === "page") {
+        await deletePage(item.id);
+      } else {
+        const url =
+          item.kind === "knowledge"
+            ? `/api/knowledge/${encodeURIComponent(item.id)}`
+            : `/api/bots/${encodeURIComponent(bot.id)}/memory/${encodeURIComponent(item.id)}`;
+        const r = await fetch(`${API_BASE}${url}`, {
+          method: "DELETE",
+          headers: { ...(await apiAuthHeaders()) },
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      }
+      setConfirmKey(null);
+      await load();
+    } catch {
+      setLoadError(true);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const groups = results === null ? [] : groupResults(results);
+  const kindLabel = (item: LibraryResult) =>
+    t(`botPanel.library.kind${item.kind.charAt(0).toUpperCase()}${item.kind.slice(1)}`);
+
+  return (
+    <>
+      <div className="botpanel-section">
+        <h3 className="botpanel-section-title">
+          {t("botPanel.library.resultsTitle")}
+          <button
+            type="button"
+            className="botpanel-lib-refresh"
+            onClick={() => void load()}
+            aria-label={t("botPanel.library.refresh")}
+          >
+            <RotateCw size={13} aria-hidden="true" />
+          </button>
+        </h3>
+        {results === null ? (
+          <p className="botpanel-note">{t("botPanel.library.loading")}</p>
+        ) : (
+          <>
+            {loadError && (
+              <p className="botpanel-note">{t("botPanel.library.loadError")}</p>
+            )}
+            {results.length === 0 && !loadError && (
+              <p className="botpanel-note">{t("botPanel.library.empty")}</p>
+            )}
+            {groups.map((group) => (
+              <div key={group.id} className="botpanel-lib-group">
+                <h4 className="botpanel-lib-group-title">
+                  {t(`botPanel.library.group${group.id.charAt(0).toUpperCase()}${group.id.slice(1)}`)}
+                </h4>
+                <div className="botpanel-card">
+                {group.items.map((item) => {
+                  const key = `${item.kind}:${item.id}`;
+                  const expanded = expandedKey === key;
+                  return (
+                    <div
+                      key={key}
+                      className={`botpanel-lib-item is-${item.kind}`}
+                    >
+                      <button
+                        type="button"
+                        className="botpanel-lib-main"
+                        aria-expanded={item.kind === "page" ? undefined : expanded}
+                        onClick={() => {
+                          if (item.kind === "page") setOpenPage(item);
+                          else setExpandedKey(expanded ? null : key);
+                        }}
+                      >
+                        <span
+                          className={`botpanel-lib-text${expanded ? " is-expanded" : ""}`}
+                        >
+                          {item.title}
+                        </span>
+                        {item.excerpt && (
+                          <span className="botpanel-lib-excerpt">{item.excerpt}</span>
+                        )}
+                        <span className="botpanel-lib-meta">
+                          <span className="botpanel-lib-kind">{kindLabel(item)}</span>
+                          {item.timestamp > 0 && (
+                            <span className="botpanel-lib-time">
+                              {formatSmartTime(item.timestamp * 1000)}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                      {confirmKey === key ? (
+                        <button
+                          type="button"
+                          className="botpanel-lib-delete is-confirm"
+                          disabled={deleting}
+                          onClick={() => void remove(item)}
+                        >
+                          {t("botPanel.library.confirmDelete")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="botpanel-lib-delete"
+                          aria-label={`${t("botPanel.library.delete")}: ${item.title}`}
+                          onClick={() => setConfirmKey(key)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+
+      <BotCustomSkills bot={bot} />
+
+      <div className="botpanel-section">
+        <h3 className="botpanel-section-title">{t("botPanel.library.capabilities")}</h3>
+        <div className="botpanel-card botpanel-card-padded">
+        <div className="botpanel-lib-caps">
+          <div>
+            <h4 className="botpanel-lib-cap-title">{t("botPanel.skills")}</h4>
+            {skills.length === 0 ? (
+              <p className="botpanel-note">{t("botPanel.noSkills")}</p>
+            ) : (
+              <div className="botpanel-chips" role="list" aria-label={t("botPanel.skills")}>
+                {skills.map((s) => (
+                  <Chip key={s} label={s} />
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <h4 className="botpanel-lib-cap-title">{t("bot.allowedTools")}</h4>
+            <p className="botpanel-note">{t("bot.allToolsAllowed")}</p>
+            {deniedTools.length > 0 && (
+              <>
+                <h4 className="botpanel-lib-cap-title">{t("bot.deniedTools")}</h4>
+                <div className="botpanel-chips" role="list" aria-label={t("bot.deniedTools")}>
+                  {deniedTools.map((x) => (
+                    <Chip key={x} label={x} />
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+        </div>
+      </div>
+
+      {openPage && (
+        <PageViewer
+          slug={openPage.id}
+          title={openPage.title}
+          onClose={() => setOpenPage(null)}
+        />
+      )}
+    </>
+  );
+}
+
+
+/** One admission decision from GET /api/admission/decisions (IDEA 2). */
+interface AdmissionDecisionView {
+  ts: number;
+  source: string;
+  channel: string;
+  sender?: string | null;
+  sender_kind: string;
+  decision: string;
+  reason: string;
+  job_id?: string | null;
+  ticket_id: string;
+}
+
+/**
+ * Per-bot sender allowlist section (IDEA 2): who may give this bot
+ * work from external sources. Saves through PUT /api/bots/{id}
+ * (owner API only — bot tools have no route to it).
+ */
+export function BotAllowedSenders({
+  bot,
+  channels,
+  onBotUpdated,
+}: {
+  bot: Bot;
+  channels: string[];
+  onBotUpdated(bot: Bot): void;
+}) {
+  const { t } = useLanguage();
+  const entries = bot.sender_allowlist ?? [];
+  const save = async (next: AllowedSender[]) => {
+    const r = await fetch(`${API_BASE}/api/bots/${bot.id}`, {
+      method: "PUT",
+      // A patch carrying sender_allowlist is token-mandatory
+      // server-side (IDEA 2 review F1).
+      headers: { "Content-Type": "application/json", ...(await apiAuthHeaders()) },
+      body: JSON.stringify({ sender_allowlist: next }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      throw new Error(
+        String((d as { error?: string }).error ?? t("botPanel.admission.saveFailed")),
+      );
+    }
+    const updated = (d as { bot?: unknown }).bot;
+    if (updated) {
+      try {
+        onBotUpdated(parseBot(updated));
+      } catch {
+        // Keep local state; the next roster refresh resyncs.
+      }
+    }
+  };
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">{t("botPanel.admission.title")}</h3>
+      <p className="botpanel-note">{t("botPanel.admission.hint")}</p>
+      <AllowedSendersEditor
+        entries={entries}
+        channelOptions={channels}
+        onSave={save}
+      />
+    </div>
+  );
+}
+
+/**
+ * Locale key for an admission reason CODE. The server's reason is a
+ * snake_case code from the closed set in crates/boom-core
+ * admission.rs — it is mapped to a plain-language phrase and NEVER
+ * rendered raw (bughunt 2026-11-05); an unmapped code degrades to
+ * the generic phrase. The raw ticket_id is likewise never rendered:
+ * it is an internal identifier with no meaning to the owner.
+ */
+function admissionReasonKey(reason: string): string {
+  switch (reason) {
+    case "admitted":
+      return "botPanel.admission.reason.admitted";
+    case "allowlist_pass":
+      return "botPanel.admission.reason.allowlistPass";
+    case "bot_message_opt_in":
+      return "botPanel.admission.reason.botMessageOptIn";
+    case "bot_opt_in_observe":
+      return "botPanel.admission.reason.botOptInObserve";
+    case "bot_sender":
+      return "botPanel.admission.reason.botSender";
+    case "mode_observe":
+      return "botPanel.admission.reason.modeObserve";
+    case "mode_off":
+      return "botPanel.admission.reason.modeOff";
+    case "not_on_allowlist":
+      return "botPanel.admission.reason.notOnAllowlist";
+    case "sender_filter_mismatch":
+      return "botPanel.admission.reason.senderFilterMismatch";
+    default:
+      return "botPanel.admission.reason.unknown";
+  }
+}
+
+/**
+ * Recent admission decisions for this bot (IDEA 2): the management
+ * surface for observe mode — what WOULD have been accepted, what
+ * was dropped, and why. Simple list, newest first.
+ */
+export function BotAdmissionDecisions({ botId }: { botId: string }) {
+  const { t } = useLanguage();
+  const [items, setItems] = useState<AdmissionDecisionView[] | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch(
+        `${API_BASE}/api/admission/decisions?bot_id=${encodeURIComponent(botId)}&limit=20`,
+        { headers: { ...(await apiAuthHeaders()) } },
+      );
+      const d = await r.json();
+      setItems(
+        Array.isArray(d.decisions) ? (d.decisions as AdmissionDecisionView[]) : [],
+      );
+    } catch {
+      setItems([]);
+    }
+  }, [botId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (items === null) return null;
+  return (
+    <div className="botpanel-section">
+      <h3 className="botpanel-section-title">
+        {t("botPanel.admission.decisionsTitle")}
+      </h3>
+      {items.length === 0 ? (
+        <p className="botpanel-note">{t("botPanel.admission.decisionsEmpty")}</p>
+      ) : (
+        <div className="botpanel-decisions">
+          {items.map((d, i) => (
+            <div key={`${d.ts}-${i}`} className="botpanel-decision">
+              <span className={`botpanel-decision-badge is-${d.decision}`}>
+                {t(`botPanel.admission.decision.${d.decision}`)}
+              </span>
+              <span>
+                {d.sender ?? "—"} · {CHANNEL_LABELS[d.channel.toLowerCase()] ?? d.channel}
+              </span>
+              <span className="botpanel-decision-meta">
+                {t(admissionReasonKey(d.reason))} · {formatSmartTime(d.ts * 1000)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One quiet navigation row (MausBot NavRow): a 28px icon tile, a
+ * 14px medium label, an optional right-aligned value, and a
+ * tertiary chevron. Rows stack inside a .botpanel-card with
+ * hairline dividers.
+ */
+function BotPanelNavRow({
+  icon,
+  label,
+  value,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value?: string;
+  onClick(): void;
+}) {
+  return (
+    <button type="button" className="botpanel-navrow" onClick={onClick}>
+      <span className="botpanel-navrow-icon" aria-hidden="true">{icon}</span>
+      <span className="botpanel-navrow-label">{label}</span>
+      {value && <span className="botpanel-navrow-value">{value}</span>}
+      <ChevronRight size={15} className="botpanel-navrow-chevron" aria-hidden="true" />
+    </button>
+  );
+}
+
+/**
+ * Lightweight dialog for the panel's heavy blocks (MausBot seats
+ * this content behind rows/pages; Boom's panel has no page stack,
+ * so a dialog is the equivalent seat). Follows the app's dialog
+ * idiom (ShareTemplateDialog): overlay click and Escape close,
+ * an X in the head, the title carried by the head — inner section
+ * titles are suppressed by CSS inside the body.
+ */
+function BotPanelDialog({
+  label,
+  onClose,
+  children,
+}: {
+  label: string;
+  onClose(): void;
+  children: React.ReactNode;
+}) {
+  const { t } = useLanguage();
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="botpanel-dialog-overlay" onClick={onClose}>
+      <div
+        className="botpanel-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="botpanel-dialog-head">
+          <h3 className="botpanel-dialog-title">{label}</h3>
+          <button
+            type="button"
+            className="botpanel-close"
+            onClick={onClose}
+            aria-label={t("common.close")}
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="botpanel-dialog-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export default function BotPanel({ bot, onClose, onBotUpdated, routineDraftSignal, routineDraftSignalNonce }: BotPanelProps) {
+  const { t } = useLanguage();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(bot.name);
+  const [description, setDescription] = useState(bot.description ?? "");
+  const [systemPrompt, setSystemPrompt] = useState(bot.system_prompt ?? "");
+  // No avatar editing here (Son, 2026-10-26): the picker is gone —
+  // a bot's look is its stored identity, passed through untouched
+  // on save; new bots derive their look from the id hash.
+  const [providerId, setProviderId] = useState<string>(bot.provider_id ?? "");
+  const [model, setModel] = useState<string>(bot.model ?? "");
+  const [providers, setProviders] = useState<Array<{ id: string; name: string; models: string[]; saved_model?: string | null }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  // MausBot seating (2026-11-06): the panel's heavy blocks (system
+  // prompt, allowed senders, admission decisions) sit behind quiet
+  // nav rows and open in a dialog — never as full-height walls.
+  const [panelDialog, setPanelDialog] = useState<null | "prompt" | "senders" | "activity" | "ssh">(null);
+
+  // Switching bots must not leak the previous bot's edit session
+  // (bughunt 2026-11-05): the panel stays mounted while App swaps
+  // the `bot` prop, and the edit fields were seeded only once from
+  // the initial bot — a mid-edit switch showed bot A's unsaved
+  // name/prompt/provider on bot B, and Save would have written
+  // A's identity onto B. Reset the whole edit session per bot.
+  useEffect(() => {
+    setEditing(false);
+    setName(bot.name);
+    setDescription(bot.description ?? "");
+    setSystemPrompt(bot.system_prompt ?? "");
+    setProviderId(bot.provider_id ?? "");
+    setModel(bot.model ?? "");
+    setError(null);
+    setShareOpen(false);
+    setPanelDialog(null);
+    // Only the bot identity drives the reset; the field values are
+    // re-seeded FROM the new bot, not tracked as deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot.id]);
+
+  // Grok-style panel (Son, 2026-10-26): one content area under three
+  // small tabs — Details | Library | Computer.
+  const [tab, setTab] = useState<"details" | "library" | "computer">("details");
+  // Wave 3 panel shell: user-resizable width (persisted) on wide
+  // layouts; below 1024px the panel becomes a right drawer over a
+  // backdrop instead of vanishing (CSS in BotPanel.css).
+  const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
+  const [resizing, setResizing] = useState(false);
+  const [narrow, setNarrow] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 1023px)").matches,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    setNarrow(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setNarrow(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  // Drawer mode: Escape closes through the same path as the X button.
+  useEffect(() => {
+    if (!narrow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [narrow, onClose]);
+
+  const startResize = (e: ReactPointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    setResizing(true);
+    const onMove = (ev: PointerEvent) => {
+      setPanelWidth(clampPanelWidth(startW + (startX - ev.clientX)));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setResizing(false);
+      savePanelWidth(startW + (startX - ev.clientX));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const onResizeKey = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 40 : 10;
+    let next: number | null = null;
+    if (e.key === "ArrowLeft") next = panelWidth + step;
+    else if (e.key === "ArrowRight") next = panelWidth - step;
+    else if (e.key === "Home") next = PANEL_WIDTH_MIN;
+    else if (e.key === "End") next = PANEL_WIDTH_MAX;
+    if (next !== null) {
+      e.preventDefault();
+      const w = clampPanelWidth(next);
+      setPanelWidth(w);
+      savePanelWidth(w);
+    }
+  };
+
+  useEffect(() => {
+    void apiAuthHeaders()
+      .then((h) => fetch(`${API_BASE}/api/providers`, { headers: { ...h } }))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => { if (b?.providers) setProviders(b.providers); })
+      .catch(() => {});
+  }, []);
+
+  const channels = bot.channel_bindings ?? [];
+  const senderCount = (bot.sender_allowlist ?? []).length;
+
+  const startEdit = () => {
+    setTab("details");
+    setName(bot.name);
+    setDescription(bot.description ?? "");
+    setSystemPrompt(bot.system_prompt ?? "");
+    setProviderId(bot.provider_id ?? "");
+    setModel(bot.model ?? "");
+    setError(null);
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    if (!name.trim()) {
+      setError(t("bot.nameEmpty"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await updateBot(bot.id, buildBotEditDraft(bot, {
+        name,
+        description,
+        systemPrompt,
+        providerId,
+        model,
+      }));
+      setEditing(false);
+      onBotUpdated(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("bot.saveFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {narrow && (
+        <div
+          className="botpanel-backdrop"
+          aria-hidden="true"
+          onClick={onClose}
+        />
+      )}
+      <aside
+        className={`botpanel${narrow ? " is-drawer" : ""}${resizing ? " is-resizing" : ""}`}
+        style={{ "--botpanel-width": `${panelWidth}px` } as CSSProperties}
+        aria-label={`${t("bot.panelAria")} ${bot.name}`}
+      >
+        {!narrow && (
+          <div
+            className="botpanel-resize"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("botPanel.panel.resize")}
+            aria-valuemin={PANEL_WIDTH_MIN}
+            aria-valuemax={PANEL_WIDTH_MAX}
+            aria-valuenow={panelWidth}
+            tabIndex={0}
+            data-tauri-drag-region="false"
+            onPointerDown={startResize}
+            onKeyDown={onResizeKey}
+          />
+        )}
+      <div className="botpanel-topbar" data-tauri-drag-region="deep">
+        <button data-tauri-drag-region="false"
+          type="button"
+          className="botpanel-close"
+          onClick={() => setShareOpen(true)}
+          aria-label={t("marketplace.share.button")}
+        >
+          <Share2 size={16} />
+        </button>
+        <button data-tauri-drag-region="false"
+          type="button"
+          className="botpanel-close"
+          onClick={onClose}
+          aria-label={t("bot.closePanel")}
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      <div className="botpanel-hero">
+        <BotAvatar
+          botId={bot.id} avatarVariant={bot.avatar_variant}
+          name={bot.name}
+          emoji={bot.avatar_emoji}
+          size={64}
+          status="online"
+          color={bot.avatar_color ?? undefined}
+        />
+        {editing ? (
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="botpanel-input"
+            placeholder={t("bot.nameLabel")}
+            disabled={busy}
+            aria-label={t("bot.nameLabel")}
+          />
+        ) : (
+          <h2 className="botpanel-name">{bot.name}</h2>
+        )}
+        {editing ? (
+          <textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="botpanel-textarea botpanel-label-input"
+            placeholder={t("botPanel.addLabel")}
+            rows={2}
+            disabled={busy}
+            aria-label={t("bot.descriptionLabel")}
+          />
+        ) : bot.description?.trim() ? (
+          <p className="botpanel-label">{bot.description}</p>
+        ) : (
+          <p className="botpanel-label is-empty">{t("botPanel.addLabel")}</p>
+        )}
+      </div>
+
+      <nav className="botpanel-tabs" role="tablist" aria-label={t("bot.title")}>
+        {(["details", "library", "computer"] as const).map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={`botpanel-tab${tab === id ? " is-active" : ""}`}
+            onClick={() => setTab(id)}
+          >
+            {t(`botPanel.tab${id.charAt(0).toUpperCase()}${id.slice(1)}`)}
+          </button>
+        ))}
+      </nav>
+
+      <div className="botpanel-tabbody">
+        {tab === "details" && (
+          <>
+
+                {!editing && channels.length > 0 && (
+                  <div className="botpanel-section">
+                    <h3 className="botpanel-section-title">
+                      <Radio size={14} aria-hidden="true" />
+                      {t("bot.connectedChannels")}
+                    </h3>
+                    <div className="botpanel-card botpanel-card-padded">
+                      <div className="botpanel-chips" role="list" aria-label={t("bot.connectedChannels")}>
+                        {channels.map((c) => (
+                          <span key={c} className="botpanel-chip botpanel-chip-channel" role="listitem">
+                            <ChannelLogo channelId={c} size={16} />
+                            {CHANNEL_LABELS[c.toLowerCase()] ?? c}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+            {/* Wave 3: Routines sit ABOVE the System prompt section. */}
+            <BotRoutines botId={bot.id} channels={channels} routineDraftSignal={routineDraftSignal} routineDraftSignalNonce={routineDraftSignalNonce} />
+
+            {/* Subagent design W3: delegated background work, next to Routines. */}
+            <BotSubagents botId={bot.id} />
+
+            {editing && (
+              <>
+                <div className="botpanel-section">
+                  <div className="botpanel-card botpanel-card-padded botpanel-edit-fields">
+                  <div className="botpanel-field">
+                    <span className="botpanel-field-label">{t("bot.providerLabel")}</span>
+                    <select
+                      value={providerId}
+                      onChange={(e) => { setProviderId(e.target.value); setModel(""); }}
+                      className="botpanel-routine-input"
+                      disabled={busy}
+                      aria-label={t("bot.providerLabel")}
+                    >
+                      <option value="">{t("bot.useGlobalProvider")}</option>
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="botpanel-field">
+                    <span className="botpanel-field-label">{t("bot.modelLabel")}</span>
+                    <input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      className="botpanel-routine-input"
+                      placeholder={t("bot.modelPlaceholder")}
+                      disabled={busy || !providerId}
+                      aria-label={t("bot.modelLabel")}
+                      list={`bot-model-${bot.id}`}
+                    />
+                    <datalist id={`bot-model-${bot.id}`}>
+                      {(providers.find((p) => p.id === providerId)?.models ?? []).map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </div>
+                  </div>
+                </div>
+                <div className="botpanel-section">
+                  <h3 className="botpanel-section-title">{t("bot.systemPrompt")}</h3>
+                  <div className="botpanel-card botpanel-card-padded">
+                  <textarea
+                    value={systemPrompt}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
+                    className="botpanel-textarea"
+                    placeholder={t("bot.systemPromptPlaceholder")}
+                    rows={6}
+                    disabled={busy}
+                    aria-label={t("bot.systemPrompt")}
+                  />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* MausBot seating: the heavy blocks live behind quiet
+                nav rows in one card and open in a dialog — the
+                Details tab stays a short, scannable stack. */}
+            <div className="botpanel-card botpanel-navcard">
+              {!editing && (
+                <BotPanelNavRow
+                  icon={<FileText size={15} />}
+                  label={t("bot.systemPrompt")}
+                  onClick={() => setPanelDialog("prompt")}
+                />
+              )}
+              <BotPanelNavRow
+                icon={<Users size={15} />}
+                label={t("botPanel.admission.title")}
+                value={senderCount > 0 ? String(senderCount) : undefined}
+                onClick={() => setPanelDialog("senders")}
+              />
+              <BotPanelNavRow
+                icon={<Activity size={15} />}
+                label={t("botPanel.admission.decisionsTitle")}
+                onClick={() => setPanelDialog("activity")}
+              />
+              <BotPanelNavRow
+                icon={<KeyRound size={15} />}
+                label={t("botPanel.ssh.title")}
+                value={
+                  (bot.ssh_host_ids ?? []).length > 0
+                    ? String((bot.ssh_host_ids ?? []).length)
+                    : undefined
+                }
+                onClick={() => setPanelDialog("ssh")}
+              />
+            </div>
+          </>
+        )}
+
+        {tab === "library" && <BotLibrary bot={bot} />}
+
+        {tab === "computer" && (
+          <>
+            <BotScreenCard bot={bot} />
+            <GrantedFolders botId={bot.id} />
+          </>
+        )}
+      </div>
+
+      {error && (
+        <p className="botpanel-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      <div className="botpanel-footer">
+        {editing ? (
+          <>
+            <button
+              type="button"
+              className="botpanel-edit-btn botpanel-save-btn"
+              onClick={saveEdit}
+              disabled={busy}
+            >
+              <Check size={15} aria-hidden="true" />
+              {busy ? t("bot.saving") : t("providers.save")}
+            </button>
+            <button
+              type="button"
+              className="botpanel-edit-btn"
+              onClick={() => setEditing(false)}
+              disabled={busy}
+            >
+              {t("common.cancel")}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="botpanel-edit-btn"
+            onClick={startEdit}
+          >
+            <Settings2 size={15} aria-hidden="true" />
+            {t("bot.edit")}
+          </button>
+        )}
+      </div>
+
+      <ShareTemplateDialog
+        bot={bot}
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+      />
+
+      {panelDialog === "prompt" && (
+        <BotPanelDialog label={t("bot.systemPrompt")} onClose={() => setPanelDialog(null)}>
+          {bot.system_prompt?.trim() ? (
+            <p className="botpanel-prompt">{bot.system_prompt}</p>
+          ) : null}
+          <button
+            type="button"
+            className="botpanel-edit-btn botpanel-dialog-edit"
+            onClick={() => {
+              setPanelDialog(null);
+              startEdit();
+            }}
+          >
+            <Settings2 size={15} aria-hidden="true" />
+            {t("bot.edit")}
+          </button>
+        </BotPanelDialog>
+      )}
+
+      {panelDialog === "senders" && (
+        <BotPanelDialog label={t("botPanel.admission.title")} onClose={() => setPanelDialog(null)}>
+          <BotAllowedSenders bot={bot} channels={channels} onBotUpdated={onBotUpdated} />
+        </BotPanelDialog>
+      )}
+
+      {panelDialog === "activity" && (
+        <BotPanelDialog label={t("botPanel.admission.decisionsTitle")} onClose={() => setPanelDialog(null)}>
+          <BotAdmissionDecisions botId={bot.id} />
+        </BotPanelDialog>
+      )}
+
+      {panelDialog === "ssh" && (
+        <BotPanelDialog label={t("botPanel.ssh.title")} onClose={() => setPanelDialog(null)}>
+          <BotSshHosts bot={bot} onBotUpdated={onBotUpdated} />
+        </BotPanelDialog>
+      )}
+      </aside>
+    </>
+  );
+}
