@@ -325,3 +325,156 @@ fn slugify_and_page_file_names() {
     assert_eq!(page_file_name("https://ex.com/docs/guide?x=1", &mut used), "docs-guide-2.md");
     assert_eq!(page_file_name("https://ex.com/a b/c_d", &mut used), "a-b-c_d.md");
 }
+
+// ---------------------------------------------------------------------------
+// Background crawls (Scrape v2): routing, job store, boot
+// reconciliation, cancel, and one end-to-end background run
+// ---------------------------------------------------------------------------
+
+#[test]
+fn crawl_plan_routing_matrix() {
+    // The historical defaults stay synchronous and unchanged.
+    assert_eq!(
+        plan_crawl(None, 20, 2),
+        CrawlPlan { background: false, limit: 20, max_depth: 2 }
+    );
+    // An explicit synchronous request clamps to the sync bounds.
+    assert_eq!(
+        plan_crawl(Some(false), 500, 5),
+        CrawlPlan { background: false, limit: 50, max_depth: 3 }
+    );
+    // Requests past the sync bounds auto-background at full size.
+    assert_eq!(
+        plan_crawl(None, 51, 2),
+        CrawlPlan { background: true, limit: 51, max_depth: 2 }
+    );
+    assert_eq!(
+        plan_crawl(None, 20, 4),
+        CrawlPlan { background: true, limit: 20, max_depth: 4 }
+    );
+    // Explicit background clamps to the background bounds.
+    assert_eq!(
+        plan_crawl(Some(true), 20, 2),
+        CrawlPlan { background: true, limit: 20, max_depth: 2 }
+    );
+    assert_eq!(
+        plan_crawl(Some(true), 9999, 9),
+        CrawlPlan { background: true, limit: 500, max_depth: 5 }
+    );
+}
+
+#[test]
+fn crawl_job_store_lifecycle() {
+    let store = CrawlJobStore::new();
+    let (id, counter, _rx) = store.insert("https://ex.com/", "crawls/ex-1");
+    counter.fetch_add(7, std::sync::atomic::Ordering::SeqCst);
+    let job = store.get(&id).unwrap();
+    assert_eq!(job.status, CrawlJobStatus::Running);
+    assert_eq!(job.pages_fetched, 7, "live progress folds into reads");
+    store.finish(&id, CrawlJobStatus::Done, Some("{}".to_string()), None);
+    let job = store.get(&id).unwrap();
+    assert_eq!(job.status, CrawlJobStatus::Done);
+    assert_eq!(job.pages_fetched, 7, "progress survives the finish");
+    assert!(job.finished_at.is_some());
+    assert!(store.get("crawljob_nope").is_none());
+    assert!(!store.cancel(&id), "a terminal job cannot be cancelled");
+}
+
+#[tokio::test]
+async fn crawl_job_cancel_signal_fires() {
+    let store = CrawlJobStore::new();
+    let (id, _counter, rx) = store.insert("https://ex.com/", "crawls/ex-1");
+    assert!(store.cancel(&id));
+    assert!(rx.await.is_ok(), "the crawl task's cancel receiver fired");
+    assert!(!store.cancel(&id), "the cancel sender is consumed by the first cancel");
+}
+
+#[test]
+fn crawl_job_store_boot_marks_running_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crawl-jobs.json");
+    let records = serde_json::json!([{
+        "id": "crawljob_deadbeef",
+        "seed_url": "https://ex.com/",
+        "output_dir": "crawls/ex-1",
+        "status": "running",
+        "created_at": 100,
+        "updated_at": 100,
+        "finished_at": null,
+        "pages_fetched": 3,
+        "result": null,
+        "error": null
+    }]);
+    std::fs::write(&path, records.to_string()).unwrap();
+    let store = CrawlJobStore::load_from(path.clone());
+    let job = store.get("crawljob_deadbeef").unwrap();
+    assert_eq!(job.status, CrawlJobStatus::Interrupted);
+    assert!(job.error.unwrap().contains("NOT resumed"));
+    // The file itself now tells the truth, so the next boot agrees.
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(on_disk[0]["status"], "interrupted");
+}
+
+#[tokio::test]
+async fn background_crawl_job_runs_to_completion() {
+    // The seed is a loopback URL: the SSRF guard refuses every
+    // fetch, so the crawl deterministically finishes with zero
+    // pages and an honest error list — no network needed.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let out = crate::tools::fs::with_fs_jail(root.clone(), async {
+        WebCrawl
+            .execute(serde_json::json!({
+                "url": "http://127.0.0.1:9/",
+                "background": true,
+                "delay_ms": 0,
+                "timeout": 3,
+                "sitemap": false
+            }))
+            .await
+    })
+    .await
+    .expect("background spawn returns at once");
+    assert_eq!(out["background"], true);
+    assert_eq!(out["status"], "running");
+    let job_id = out["job_id"].as_str().unwrap().to_string();
+    let output_dir = out["output_dir"].as_str().unwrap().to_string();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let job = loop {
+        let job = crawl_job_snapshot(&job_id).expect("job is registered");
+        if job.status.is_terminal() {
+            break job;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background crawl did not finish in time"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert_eq!(job.status, CrawlJobStatus::Done, "error: {:?}", job.error);
+    let result: serde_json::Value =
+        serde_json::from_str(job.result.as_deref().unwrap()).unwrap();
+    assert_eq!(result["count"], 0, "loopback fetches are SSRF-refused: {result}");
+    assert!(
+        !result["errors"].as_array().unwrap().is_empty(),
+        "the refusal is recorded honestly: {result}"
+    );
+    // The manifest landed in the CALLING context's jail root, even
+    // though the crawl itself ran in a detached task.
+    let index = root.join(&output_dir).join("index.json");
+    assert!(index.exists(), "index.json at {}", index.display());
+
+    // The poll tools see the same finished job.
+    let status = WebCrawlStatus
+        .execute(serde_json::json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert_eq!(status["status"], "done");
+    let res = WebCrawlResult
+        .execute(serde_json::json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert_eq!(res["result"]["count"], 0);
+}

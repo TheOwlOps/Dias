@@ -929,6 +929,7 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Meeting watches never survive a restart: sessions the index
     // still calls active become `interrupted`, notes kept.
     crate::tools::meeting::reconcile_on_boot();
+    crate::tools::crawl::warm_crawl_job_store();
     // Portable Node.js runtime: provisioned automatically in the
     // background so npx-based MCP servers work out of the box — no
     // installer UI, no user action.
@@ -1049,6 +1050,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     crate::server::cron::start_scheduler(state.clone());
     crate::harness::subagent::warm_global_store();
     crate::tools::meeting::reconcile_on_boot();
+    crate::tools::crawl::warm_crawl_job_store();
     // Portable Node.js runtime: provisioned automatically in the
     // background so npx-based MCP servers work out of the box — no
     // installer UI, no user action.
