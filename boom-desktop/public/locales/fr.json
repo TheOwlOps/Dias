@@ -1548,8 +1548,19 @@
       "sourceCommunity": "Annonce communautaire",
       "report": "Signaler cette annonce",
       "requires": "Nécessite",
-      "packageUnavailable": "Impossible de charger le paquet de cette annonce.",
-      "installNote": "L'installation des bots communautaires arrive avec la prochaine mise à jour."
+      "packageUnavailable": "Impossible de charger le paquet de cette annonce."
+    },
+    "review": {
+      "title": "Vérifier l'installation",
+      "arrivesOff": "Arrive désactivé",
+      "nothingOff": "Ce paquet ne contient ni skill ni routine.",
+      "arrivesUnconnected": "Arrive non connecté",
+      "unconnectedNote": "Vous connectez vos propres comptes. Aucune connexion, clé ou fichier de l'auteur n'est inclus.",
+      "refusedTools": "Refuse ces outils",
+      "withdrawalNote": "Si cette annonce est un jour retirée du catalogue, ses skills se désactivent automatiquement sur cette machine. Le bot et ses instructions restent les vôtres.",
+      "confirm": "Installer",
+      "installing": "Installation…",
+      "failed": "Impossible d'installer ce bot. Veuillez réessayer."
     },
     "share": {
       "button": "Partager comme modèle",

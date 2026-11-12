@@ -654,6 +654,7 @@ pub fn add_job_named_at(
         None,
         deliver_to,
         now,
+        true,
     )
 }
 
@@ -679,9 +680,29 @@ pub fn add_triggered_job_at(
         Some(trigger),
         deliver_to,
         now,
+        true,
     )
 }
 
+/// Create a job that lands DISABLED — the Marketplace install path
+/// (DESIGN §8.3: package routines arrive switched off; the owner
+/// enables them from the Routines panel). Same guardrails as every
+/// other creation path (interval floor, bot must exist); a disabled
+/// job never fires and doesn't count against the active-job cap.
+#[allow(clippy::too_many_arguments)]
+pub fn add_job_disabled_at(
+    home: &Path,
+    bot_id: &str,
+    name: Option<&str>,
+    prompt: &str,
+    schedule: Option<CronSchedule>,
+    trigger: Option<CronTrigger>,
+    now: i64,
+) -> Result<CronJob, ToolError> {
+    add_job_inner(home, bot_id, name, prompt, schedule, trigger, None, now, false)
+}
+
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn add_job_inner(
     home: &Path,
@@ -692,6 +713,7 @@ fn add_job_inner(
     trigger: Option<CronTrigger>,
     deliver_to: Option<&str>,
     now: i64,
+    enabled: bool,
 ) -> Result<CronJob, ToolError> {
     if let Some(CronSchedule::EveryMinutes { minutes }) = &schedule {
         if *minutes < MIN_INTERVAL_MINUTES {
@@ -742,7 +764,7 @@ fn add_job_inner(
         // afterwards via `set_accept_mode_at`. Tool args can never
         // carry a mode in.
         accept_mode: AcceptMode::Auto,
-        enabled: true,
+        enabled,
         paused: false,
         created_at: now,
         last_run_at: None,

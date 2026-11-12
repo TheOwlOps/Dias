@@ -399,10 +399,10 @@ describe("Marketplace Bots tab — community listings (Đường A W2)", () => {
     does_not: "",
     avatar_variant: "gem",
     avatar_color: "#3b82f6",
-    denied_tools: [],
+    denied_tools: ["shell_run"],
     skill_names: [],
-    skills: [],
-    routines: [],
+    skills: [{ name: "price-watch", description: "Watches prices." }],
+    routines: [{ name: "Daily check", kind: "schedule" }],
     requires: ["gmail"],
     author: "Son",
     author_handle: "ryanowlops",
@@ -421,14 +421,32 @@ describe("Marketplace Bots tab — community listings (Đường A W2)", () => {
     await flushUntil(() => dialogText().includes("Scout"));
   }
 
-  it("card carries the community tag and no Add button (installs land in a later wave)", async () => {
+  it("card carries the community tag and an Add button that opens the install review (W3)", async () => {
     botTemplatesFixture = [communityTemplate];
+    botPackageFixture = communityPackage;
     await mountBotsTab();
     expect(dialogText()).toContain("marketplace.detail.sourceCommunity");
-    const addButtons = [...container.querySelectorAll("button")].filter(
+    const addButton = [...container.querySelectorAll("button")].find(
       (b) => b.textContent === "marketplace.add",
     );
-    expect(addButtons).toHaveLength(0);
+    expect(addButton).toBeTruthy();
+    await act(async () => {
+      addButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // The review lists what arrives off (skill + routine by name),
+    // what arrives unconnected, and the refused tools — before any
+    // install happens. (The review dialog renders beside the
+    // marketplace panel, so read the whole container, not
+    // .marketplace-dialog.)
+    const allText = () => container.textContent ?? "";
+    await flushUntil(() => allText().includes("marketplace.review.withdrawalNote"));
+    const text = allText();
+    expect(text).toContain("marketplace.review.title");
+    expect(text).toContain("price-watch");
+    expect(text).toContain("Daily check");
+    expect(text).toContain("marketplace.review.arrivesUnconnected");
+    expect(text).toContain("shell_run");
+    expect(text).toContain("marketplace.review.confirm");
   });
 
   it("detail fetches the package and shows instructions, version, license, handle, requires, report", async () => {
@@ -444,7 +462,7 @@ describe("Marketplace Bots tab — community listings (Đường A W2)", () => {
     });
     await flushUntil(() => dialogText().includes("You are Scout. Watch the prices."));
     const text = dialogText();
-    expect(text).toContain("marketplace.detail.installNote");
+    expect(text).not.toContain("marketplace.detail.installNote");
     expect(text).toContain("1.0.0");
     expect(text).toContain("MIT");
     expect(text).toContain("@ryanowlops");

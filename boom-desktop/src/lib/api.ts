@@ -1133,6 +1133,21 @@ export function getBotTemplatePackage(key: string): Promise<BotPackageDetail> {
   return getJson(`/api/bot-templates/package?key=${encodeURIComponent(key)}`, parseBotPackageDetail);
 }
 
+/**
+ * Install a community listing: POST /api/bot-templates/use-community
+ * {key} → the created bot. The server re-verifies the package
+ * (SHA-256 pin, format, safety scan) and lands it with safe
+ * defaults — skills/routines off, no connections.
+ */
+export function useCommunityBotTemplate(key: string): Promise<Bot> {
+  return sendJson(
+    'POST',
+    '/api/bot-templates/use-community',
+    (v) => parseBotBody(v, 'POST /api/bot-templates/use-community'),
+    { key },
+  );
+}
+
 /** Add a bot from a marketplace template: POST /api/bot-templates/{key}/use → the created bot. */
 export function useBotTemplate(key: string): Promise<Bot> {
   return sendJson(

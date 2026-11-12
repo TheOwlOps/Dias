@@ -1548,8 +1548,19 @@
       "sourceCommunity": "Community-Eintrag",
       "report": "Diesen Eintrag melden",
       "requires": "Benötigt",
-      "packageUnavailable": "Das Paket dieses Eintrags konnte nicht geladen werden.",
-      "installNote": "Die Installation von Community-Bots kommt mit dem nächsten Update."
+      "packageUnavailable": "Das Paket dieses Eintrags konnte nicht geladen werden."
+    },
+    "review": {
+      "title": "Installation prüfen",
+      "arrivesOff": "Kommt ausgeschaltet an",
+      "nothingOff": "Dieses Paket enthält keine Skills oder Routinen.",
+      "arrivesUnconnected": "Kommt unverbunden an",
+      "unconnectedNote": "Sie verbinden Ihre eigenen Konten. Verbindungen, Schlüssel oder Dateien des Autors sind nicht enthalten.",
+      "refusedTools": "Lehnt diese Werkzeuge ab",
+      "withdrawalNote": "Wird dieser Eintrag je aus dem Katalog zurückgezogen, schalten sich seine Skills auf diesem Gerät automatisch ab. Der Bot und seine Anweisungen bleiben Ihre.",
+      "confirm": "Installieren",
+      "installing": "Installieren…",
+      "failed": "Dieser Bot konnte nicht installiert werden. Bitte erneut versuchen."
     },
     "share": {
       "button": "Als Vorlage teilen",

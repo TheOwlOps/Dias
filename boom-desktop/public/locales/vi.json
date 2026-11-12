@@ -1548,8 +1548,19 @@
       "sourceCommunity": "Niêm yết cộng đồng",
       "report": "Báo cáo niêm yết này",
       "requires": "Cần có",
-      "packageUnavailable": "Không tải được gói của niêm yết này.",
-      "installNote": "Cài bot cộng đồng sẽ có ở bản cập nhật tiếp theo."
+      "packageUnavailable": "Không tải được gói của niêm yết này."
+    },
+    "review": {
+      "title": "Kiểm tra trước khi cài",
+      "arrivesOff": "Đến nơi ở trạng thái tắt",
+      "nothingOff": "Gói này không kèm skill hay routine nào.",
+      "arrivesUnconnected": "Đến nơi chưa kết nối",
+      "unconnectedNote": "Bạn tự kết nối tài khoản của mình. Gói không chứa kết nối, khoá hay tệp nào của tác giả.",
+      "refusedTools": "Từ chối các công cụ này",
+      "withdrawalNote": "Nếu niêm yết này bị rút khỏi catalog, các skill kèm theo sẽ tự tắt trên máy này. Bot và hướng dẫn của nó vẫn là của bạn.",
+      "confirm": "Cài đặt",
+      "installing": "Đang cài…",
+      "failed": "Không cài được bot này. Vui lòng thử lại."
     },
     "share": {
       "button": "Chia sẻ làm mẫu",

@@ -1548,8 +1548,19 @@
       "sourceCommunity": "커뮤니티 등록",
       "report": "이 등록 신고하기",
       "requires": "필요 항목",
-      "packageUnavailable": "이 등록의 패키지를 불러오지 못했습니다.",
-      "installNote": "커뮤니티 봇 설치는 다음 업데이트에서 제공됩니다."
+      "packageUnavailable": "이 등록의 패키지를 불러오지 못했습니다."
+    },
+    "review": {
+      "title": "설치 검토",
+      "arrivesOff": "꺼진 상태로 도착합니다",
+      "nothingOff": "이 패키지에는 스킬이나 루틴이 포함되어 있지 않습니다.",
+      "arrivesUnconnected": "연결되지 않은 상태로 도착합니다",
+      "unconnectedNote": "본인의 계정을 직접 연결합니다. 작성자의 연결, 키, 파일은 포함되지 않습니다.",
+      "refusedTools": "이 도구들을 거부합니다",
+      "withdrawalNote": "이 등록이 카탈로그에서 철회되면 포함된 스킬이 이 기기에서 자동으로 꺼집니다. 봇과 그 지침은 그대로 본인의 것입니다.",
+      "confirm": "설치",
+      "installing": "설치 중…",
+      "failed": "이 봇을 설치할 수 없습니다. 다시 시도해 주세요."
     },
     "share": {
       "button": "템플릿으로 공유",

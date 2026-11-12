@@ -282,7 +282,9 @@ fn parse_index_entry(item: &Value) -> Result<BotIndexEntry, String> {
     };
     let key = get_str("key")?;
     let (handle, slug) = split_listing_key(&key)
+        .map(|(h, s)| (h.to_string(), s.to_string()))
         .ok_or_else(|| format!("index entry '{key}': key is not gh-<handle>/<slug>"))?;
+    let (handle, slug) = (handle.as_str(), slug.as_str());
     let author_obj = obj
         .get("author")
         .and_then(Value::as_object)
@@ -733,9 +735,14 @@ pub async fn refresh_bot_catalog_with_sweep(
 ) -> RefreshReport {
     let base = boom_mcp::catalog_remote::catalog_base_url();
     let mut report = RefreshReport::default();
+    // Fetch FIRST, lock only for the cache swap: a std MutexGuard
+    // held across an await makes the future non-Send (and would
+    // stall every other catalog reader for the whole fetch).
+    let bots_fetch = http_get_text(&format!("{base}/bots.json")).await;
+    let blocklist_fetch = http_get_text(&format!("{base}/blocklist.json")).await;
     let _guard = cache_lock();
     let mut cache = load_cache();
-    match http_get_text(&format!("{base}/bots.json")).await {
+    match bots_fetch {
         Ok(text) => {
             // Only replace last-good when the payload parses as an
             // index at all (per-entry strictness happens at read).
@@ -751,7 +758,7 @@ pub async fn refresh_bot_catalog_with_sweep(
         }
         Err(e) => report.errors.push(format!("bots.json: {e}")),
     }
-    match http_get_text(&format!("{base}/blocklist.json")).await {
+    match blocklist_fetch {
         Ok(text) => {
             if serde_json::from_str::<Value>(&text).is_ok() {
                 cache.blocklist_json = text;
@@ -956,7 +963,7 @@ use axum::extract::{Query, State};
 use axum::Json as AxumJson;
 
 use crate::server::state::AppState;
-use crate::server::ApiError;
+use crate::server::{ApiError, JsonBody};
 
 /// `GET /api/bot-templates/package?key=gh-<handle>/<slug>` — the
 /// verified package behind a community listing, for the detail
@@ -981,6 +988,542 @@ pub async fn get_bot_template_package(
 
 
 // ---------------------------------------------------------------------------
+// Provenance store (§8.5): marketplace-installs.json
+// ---------------------------------------------------------------------------
+
+/// One content part of an installed package, with the hash pair
+/// the updater lives by: `r` = the hash of the part in the
+/// release the record describes, `w` = the hash of the local
+/// part as last written by an install/update. `w` vs the CURRENT
+/// local hash tells "the user edited this" — the Bot schema is
+/// never touched for marketplace bookkeeping (§8.5).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PartStamp {
+    pub r: String,
+    pub w: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WithdrawalApplied {
+    /// `WithdrawalEntry::event_hash` of the entry that was applied.
+    pub hash: String,
+    pub reason: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstallRecord {
+    pub bot_id: String,
+    pub key: String,
+    pub version: String,
+    pub installed_at: i64,
+    pub package_sha256: String,
+    pub author_handle: String,
+    /// Part name → stamps. Parts: `instructions`, `display`,
+    /// `denied_tools`, `skill:<name>`, `routine:<name>`. A part
+    /// ABSENT from a newly fetched release was removed upstream.
+    pub parts: std::collections::BTreeMap<String, PartStamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_check: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal_applied: Option<WithdrawalApplied>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstallsFile {
+    #[serde(default)]
+    pub installs: Vec<InstallRecord>,
+}
+
+static INSTALLS_LOCK: Mutex<()> = Mutex::new(());
+
+fn installs_lock() -> std::sync::MutexGuard<'static, ()> {
+    INSTALLS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn installs_path() -> PathBuf {
+    boom_home_dir().join(INSTALLS_FILE_NAME)
+}
+
+pub fn load_installs_at(path: &std::path::Path) -> InstallsFile {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return InstallsFile::default(),
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn load_installs() -> InstallsFile {
+    load_installs_at(&installs_path())
+}
+
+pub fn save_installs_at(path: &std::path::Path, file: &InstallsFile) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(file)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn save_installs(file: &InstallsFile) -> std::io::Result<()> {
+    save_installs_at(&installs_path(), file)
+}
+
+/// Insert or replace the record for a bot id.
+pub fn upsert_install_record(record: InstallRecord) {
+    let _guard = installs_lock();
+    let mut file = load_installs();
+    file.installs.retain(|r| r.bot_id != record.bot_id);
+    file.installs.push(record);
+    if let Err(e) = save_installs(&file) {
+        eprintln!("[boom-core] marketplace installs save failed: {e}");
+    }
+}
+
+pub fn install_record_for_bot(bot_id: &str) -> Option<InstallRecord> {
+    load_installs()
+        .installs
+        .into_iter()
+        .find(|r| r.bot_id == bot_id)
+}
+
+fn hash_text(text: &str) -> String {
+    sha256_hex(text.as_bytes())
+}
+
+/// Canonical hash of the "display" part (name/description/avatar)
+/// — one builder for package and bot so r == w at install.
+fn display_part_hash(name: &str, description: &str, variant: &str, color: &str) -> String {
+    hash_text(
+        &serde_json::to_string(&json!({
+            "name": name,
+            "description": description,
+            "avatar_variant": variant,
+            "avatar_color": color,
+        }))
+        .unwrap_or_default(),
+    )
+}
+
+fn denied_part_hash(denied: &[String]) -> String {
+    hash_text(&serde_json::to_string(&denied).unwrap_or_default())
+}
+
+/// Canonical form of a routine definition, shared by the package
+/// side (r) and the installed-job side (w / current): name,
+/// prompt, schedule, and — for event routines — only the trigger
+/// KIND and channel name (a package can carry nothing else).
+fn routine_canonical(
+    name: &str,
+    prompt: &str,
+    schedule: &Option<CronSchedule>,
+    trigger_channel: &Option<String>,
+) -> Value {
+    json!({
+        "name": name,
+        "prompt": prompt,
+        "schedule": schedule,
+        "trigger_channel": trigger_channel,
+    })
+}
+
+fn routine_part_hash(
+    name: &str,
+    prompt: &str,
+    schedule: &Option<CronSchedule>,
+    trigger_channel: &Option<String>,
+) -> String {
+    hash_text(
+        &serde_json::to_string(&routine_canonical(name, prompt, schedule, trigger_channel))
+            .unwrap_or_default(),
+    )
+}
+
+fn package_routine_hash(routine: &PackageRoutine) -> String {
+    routine_part_hash(
+        &routine.name,
+        &routine.prompt,
+        &routine.schedule,
+        &routine.trigger.as_ref().map(|t| t.channel.clone()),
+    )
+}
+
+fn job_routine_hash(job: &crate::tools::cron::CronJob) -> String {
+    let channel = match &job.trigger {
+        Some(crate::tools::cron::CronTrigger::ChannelMessage { channel, .. }) => {
+            Some(channel.clone())
+        }
+        _ => None,
+    };
+    routine_part_hash(
+        job.name.as_deref().unwrap_or(""),
+        &job.prompt,
+        &job.schedule,
+        &channel,
+    )
+}
+
+/// The part's CURRENT local hash for a live bot — the third value
+/// of the update rule (§9): compared against the record's `w` it
+/// tells whether the user edited the part since install/update.
+/// `None` when the part no longer exists locally (bot gone,
+/// skill removed, job deleted).
+fn current_part_hash(
+    storage: &dyn crate::server::state::Storage,
+    home: &std::path::Path,
+    bot_id: &str,
+    part: &str,
+) -> Option<String> {
+    if part == "instructions" {
+        let bot = storage.get_bot(bot_id)?;
+        return Some(hash_text(&bot.system_prompt));
+    }
+    if part == "display" {
+        let bot = storage.get_bot(bot_id)?;
+        return Some(display_part_hash(
+            &bot.name,
+            &bot.description,
+            bot.avatar_variant.as_deref().unwrap_or(""),
+            bot.avatar_color.as_deref().unwrap_or(""),
+        ));
+    }
+    if part == "denied_tools" {
+        let bot = storage.get_bot(bot_id)?;
+        return Some(denied_part_hash(&bot.denied_tools));
+    }
+    if let Some(name) = part.strip_prefix("skill:") {
+        let path = crate::tools::bot_skills::bot_skills_root(bot_id)
+            .join(name)
+            .join("SKILL.md");
+        let text = std::fs::read_to_string(path).ok()?;
+        return Some(hash_text(&text));
+    }
+    if let Some(name) = part.strip_prefix("routine:") {
+        let jobs = crate::tools::cron::list_jobs_at(home, Some(bot_id));
+        let job = jobs
+            .iter()
+            .find(|j| j.name.as_deref() == Some(name))?;
+        return Some(job_routine_hash(job));
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Install (§8.3–8.5)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct InstallOutcome {
+    pub bot: crate::server::state::Bot,
+    pub record: InstallRecord,
+}
+
+/// Scan the package's text surfaces with the RECEIVER's shield
+/// and the skill-import bundle scanner (§8.3 step 3b). Returns
+/// the findings; the caller refuses on any Block-tier finding —
+/// labels only, values never (§7's findings contract).
+fn scan_package(
+    pkg: &BotPackage,
+    raw: &str,
+) -> Vec<crate::tools::bot_skills::ReviewFinding> {
+    let mut files = vec![crate::tools::bot_skills::BundleFile {
+        path: "package.json".to_string(),
+        content: raw.as_bytes().to_vec(),
+    }];
+    for skill in &pkg.skills {
+        files.push(crate::tools::bot_skills::BundleFile {
+            path: format!("skills/{}/SKILL.md", skill.name),
+            content: skill.skill_md.as_bytes().to_vec(),
+        });
+    }
+    crate::tools::bot_skills::scan_bundle(
+        &files,
+        &crate::security::secret_shield::shield(),
+    )
+}
+
+/// Install a community package end to end (§8.3). Every step
+/// that can fail runs before the bot exists where possible; any
+/// failure after creation rolls the whole install back — no
+/// partial bot, skills, or routines (§8.3 step 6).
+pub async fn install_community_package(
+    storage: &dyn crate::server::state::Storage,
+    key: &str,
+) -> Result<InstallOutcome, String> {
+    let entry = cached_entry(key)
+        .ok_or_else(|| format!("community listing not found: '{key}'"))?;
+    let raw = get_package_raw(&entry).await?;
+    let pkg = parse_bot_package(&raw)?;
+    let (handle, slug) = split_listing_key(&entry.key)
+        .ok_or_else(|| format!("bad listing key {}", entry.key))?;
+    if pkg.key != slug || pkg.author.handle != handle || pkg.version != entry.version {
+        return Err("package identity does not match its index entry".to_string());
+    }
+
+    // §8.3 step 3a: name resolution. `skill_names` point at the
+    // shipped library and must resolve there; bundled skill names
+    // must not shadow a shipped skill.
+    for name in &pkg.skill_names {
+        if crate::tools::skills::find_skill_dir(name).is_none() {
+            return Err(format!(
+                "skill_names entry '{name}' does not resolve to a shipped skill"
+            ));
+        }
+    }
+    for skill in &pkg.skills {
+        if crate::tools::skills::find_skill_dir(&skill.name).is_some() {
+            return Err(format!(
+                "bundled skill '{}' shadows a shipped skill of the same name",
+                skill.name
+            ));
+        }
+    }
+
+    // §8.3 step 3b: rescan with the receiver's own shield.
+    let findings = scan_package(&pkg, &raw);
+    let blocks: Vec<String> = findings
+        .iter()
+        .filter(|f| f.severity == crate::tools::bot_skills::FindingSeverity::Block)
+        .map(|f| f.label.clone())
+        .collect();
+    if !blocks.is_empty() {
+        return Err(format!(
+            "install refused by the safety scan: {}",
+            blocks.join("; ")
+        ));
+    }
+
+    // §8.3 step 4: the bot itself — empty bindings, no provider
+    // or model pin, no SSH hosts (NewBot has no such fields),
+    // the package's refusals carried as the bot's own.
+    let bot = storage
+        .create_bot(crate::server::state::NewBot {
+            name: pkg.name.clone(),
+            description: pkg.description.clone(),
+            system_prompt: pkg.instructions.clone(),
+            avatar_emoji: "🤖".to_string(),
+            avatar_variant: Some(pkg.avatar_variant.clone()),
+            avatar_color: Some(pkg.avatar_color.clone()),
+            allowed_tools: Some(vec![]),
+            denied_tools: Some(pkg.denied_tools.clone()),
+            channel_bindings: Some(vec![]),
+            skill_names: pkg.skill_names.clone(),
+            provider_id: None,
+            model: None,
+            template_key: Some(key.to_string()),
+        })
+        .map_err(|e| format!("create bot: {e:?}"))?;
+
+    // From here on, failures roll back.
+    let installed = install_parts(&bot, &pkg, key);
+    match installed {
+        Ok(parts) => {
+            let record = InstallRecord {
+                bot_id: bot.id.clone(),
+                key: key.to_string(),
+                version: pkg.version.clone(),
+                installed_at: now_secs(),
+                package_sha256: entry.sha256.clone(),
+                author_handle: handle.to_string(),
+                parts,
+                last_update_check: None,
+                withdrawal_applied: None,
+            };
+            upsert_install_record(record.clone());
+            let install_count = super::bot_template_store::bump_install(key);
+            let _ = install_count;
+            Ok(InstallOutcome { bot, record })
+        }
+        Err(e) => {
+            rollback_install(storage, &bot.id);
+            Err(e)
+        }
+    }
+}
+
+/// Steps 5 (skills + routines) of the install, after the bot
+/// exists. On error the caller rolls back the whole install.
+fn install_parts(
+    bot: &crate::server::state::Bot,
+    pkg: &BotPackage,
+    key: &str,
+) -> Result<std::collections::BTreeMap<String, PartStamp>, String> {
+    let home = boom_home_dir();
+    let mut parts: std::collections::BTreeMap<String, PartStamp> = Default::default();
+    parts.insert(
+        "instructions".to_string(),
+        PartStamp {
+            r: hash_text(&pkg.instructions),
+            w: hash_text(&bot.system_prompt),
+        },
+    );
+    parts.insert(
+        "display".to_string(),
+        PartStamp {
+            r: display_part_hash(&pkg.name, &pkg.description, &pkg.avatar_variant, &pkg.avatar_color),
+            w: display_part_hash(&bot.name, &bot.description, &pkg.avatar_variant, &pkg.avatar_color),
+        },
+    );
+    parts.insert(
+        "denied_tools".to_string(),
+        PartStamp {
+            r: denied_part_hash(&pkg.denied_tools),
+            w: denied_part_hash(&bot.denied_tools),
+        },
+    );
+
+    // Skills: through the SAME staged pipeline as interactive
+    // imports, so marketplace skills are ordinary custom skills
+    // with a provenance stamp in their meta — nothing second-class
+    // (§8.3 step 5). install_staged lands them disabled.
+    let source_label = format!("marketplace:{key}@{}", pkg.version);
+    for skill in &pkg.skills {
+        let bundle = crate::tools::bot_skills::SkillBundle {
+            folder_name: Some(skill.name.clone()),
+            files: vec![crate::tools::bot_skills::BundleFile {
+                path: "SKILL.md".to_string(),
+                content: skill.skill_md.as_bytes().to_vec(),
+            }],
+            skipped: vec![],
+        };
+        let outcome = crate::tools::bot_skills::stage_preview(
+            &bot.id,
+            vec![bundle],
+            &source_label,
+            &crate::security::secret_shield::shield(),
+        );
+        if !outcome.rejected.is_empty() {
+            let labels: Vec<String> = outcome
+                .rejected
+                .iter()
+                .flat_map(|r| r.findings.iter().map(|f| f.label.clone()))
+                .collect();
+            return Err(format!(
+                "skill '{}' refused at install: {}",
+                skill.name,
+                labels.join("; ")
+            ));
+        }
+        let preview_id = outcome
+            .preview_id
+            .ok_or_else(|| format!("skill '{}' produced no staged preview", skill.name))?;
+        crate::tools::bot_skills::install_staged(&bot.id, &preview_id, &skill.name)
+            .map_err(|e| format!("install skill '{}': {e}", skill.name))?;
+        let installed_text = std::fs::read_to_string(
+            crate::tools::bot_skills::bot_skills_root(&bot.id)
+                .join(&skill.name)
+                .join("SKILL.md"),
+        )
+        .map_err(|e| format!("read back skill '{}': {e}", skill.name))?;
+        parts.insert(
+            format!("skill:{}", skill.name),
+            PartStamp {
+                r: hash_text(&skill.skill_md),
+                w: hash_text(&installed_text),
+            },
+        );
+    }
+
+    // Routines: created disabled (§5.6). Event-triggered ones
+    // additionally land in Observe, the conservative accept mode.
+    let now_ms = now_secs() * 1000;
+    for routine in &pkg.routines {
+        let trigger = routine.trigger.as_ref().map(|t| {
+            crate::tools::cron::CronTrigger::ChannelMessage {
+                channel: t.channel.clone(),
+                chat_id: None,
+                sender: None,
+                keyword: None,
+                allow_bot_messages: false,
+            }
+        });
+        let job = crate::tools::cron::add_job_disabled_at(
+            &home,
+            &bot.id,
+            Some(&routine.name),
+            &routine.prompt,
+            routine.schedule.clone(),
+            trigger,
+            now_ms,
+        )
+        .map_err(|e| format!("create routine '{}': {e}", routine.name))?;
+        if job.trigger.is_some() {
+            crate::tools::cron::set_accept_mode_at(
+                &home,
+                &job.id,
+                crate::tools::cron::AcceptMode::Observe,
+            )
+            .map_err(|e| format!("set routine '{}' observe mode: {e}", routine.name))?;
+        }
+        parts.insert(
+            format!("routine:{}", routine.name),
+            PartStamp {
+                r: package_routine_hash(routine),
+                w: job_routine_hash(&job),
+            },
+        );
+    }
+    Ok(parts)
+}
+
+/// Undo a failed (or being-replaced) install: routines first,
+/// then skills, then the bot, then the provenance record.
+fn rollback_install(storage: &dyn crate::server::state::Storage, bot_id: &str) {
+    let home = boom_home_dir();
+    for job in crate::tools::cron::list_jobs_at(&home, Some(bot_id)) {
+        let _ = crate::tools::cron::remove_job_at(&home, &job.id);
+    }
+    for skill in crate::tools::bot_skills::list_custom_skills(bot_id) {
+        let _ = crate::tools::bot_skills::remove_custom_skill(bot_id, &skill.name);
+    }
+    let _ = storage.delete_bot(bot_id);
+    let _guard = installs_lock();
+    let mut file = load_installs();
+    file.installs.retain(|r| r.bot_id != bot_id);
+    let _ = save_installs(&file);
+}
+
+/// `POST /api/bot-templates/use-community` `{key}` — the full
+/// community install (§8.3). A body route (not `/{key}/use`)
+/// because the listing key contains a slash.
+pub async fn use_community_bot_template(
+    State(state): State<AppState>,
+    JsonBody(body): JsonBody,
+) -> Result<(axum::http::StatusCode, AxumJson<Value>), ApiError> {
+    let key = body
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("key is required"))?
+        .to_string();
+    let outcome = install_community_package(state.storage.as_ref(), &key)
+        .await
+        .map_err(ApiError::bad_request)?;
+    let install_count = super::bot_template_store::load_index()
+        .install_counts
+        .get(&key)
+        .copied()
+        .unwrap_or(0);
+    Ok((
+        axum::http::StatusCode::CREATED,
+        AxumJson(json!({
+            "ok": true,
+            "bot": outcome.bot,
+            "template_key": key,
+            "install_count": install_count,
+        })),
+    ))
+}
+
+// ---------------------------------------------------------------------------
 // Withdrawal sweep (§10) — filled in by W5; W2 ships the call site
 // so every refresh path is wired from the start.
 // ---------------------------------------------------------------------------
@@ -992,6 +1535,7 @@ pub fn apply_withdrawal_sweep(_storage: Option<&dyn crate::server::state::Storag
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::state::Storage as _;
 
     fn scout_index(sha: &str) -> String {
         json!({
@@ -1314,5 +1858,215 @@ mod tests {
         );
         let err = get_package_raw(&entry).await.unwrap_err();
         assert!(err.contains("SHA-256"), "{err}");
+    }
+
+    // -- Install (W3) ------------------------------------------------
+
+    fn fullbot_package() -> BotPackage {
+        let mut pkg = scout_package();
+        pkg.key = "fullbot".to_string();
+        // The fixture catalog serves this package under handle
+        // "tester" — the package must agree with its index entry.
+        pkg.author.handle = "tester".to_string();
+        pkg.author.url = Some("https://github.com/tester".to_string());
+        pkg.name = "FullBot".to_string();
+        pkg.instructions = "You are FullBot.".to_string();
+        pkg.denied_tools = vec!["shell_run".to_string()];
+        pkg.skills = vec![BundledSkill {
+            name: "price-watch".to_string(),
+            skill_md: "---\nname: price-watch\ndescription: Watches prices and notes changes.\n---\nCheck the price page and note changes.\n".to_string(),
+        }];
+        pkg.routines = vec![
+            PackageRoutine {
+                name: "Daily check".to_string(),
+                prompt: "Check prices now.".to_string(),
+                schedule: Some(CronSchedule::DailyAt { time: "09:00".to_string() }),
+                trigger: None,
+            },
+            PackageRoutine {
+                name: "Chat watch".to_string(),
+                prompt: "Watch the chat.".to_string(),
+                schedule: None,
+                trigger: Some(PackageTrigger {
+                    trigger: "channel_message".to_string(),
+                    channel: "telegram".to_string(),
+                }),
+            },
+        ];
+        pkg
+    }
+
+    fn index_for(handle: &str, pkg: &BotPackage, sha: &str) -> String {
+        json!({
+            "version": 1,
+            "bots": [{
+                "key": format!("gh-{handle}/{}", pkg.key),
+                "name": pkg.name,
+                "author": { "handle": handle, "name": pkg.author.name },
+                "description": pkg.description,
+                "category": pkg.category,
+                "version": pkg.version,
+                "license": pkg.license,
+                "price": { "amount": 0, "currency": "USD" },
+                "package": format!("packages/{handle}/{}.json", pkg.key),
+                "sha256": sha,
+                "featured": false
+            }]
+        })
+        .to_string()
+    }
+
+    /// Spin the fixture catalog for one package and refresh the
+    /// cache from it. Returns the test home guard (keeps the env
+    /// lock + temp home alive).
+    async fn seed_catalog_home(pkg: &BotPackage, handle: &str) -> CatalogTestHome {
+        let pkg_raw = serde_json::to_string_pretty(pkg).unwrap();
+        let sha = sha256_hex(pkg_raw.as_bytes());
+        let routes = std::sync::Arc::new(std::sync::Mutex::new(HashMap::from([
+            ("/bots.json".to_string(), index_for(handle, pkg, &sha)),
+            (
+                "/blocklist.json".to_string(),
+                "{\"version\": 1, \"packages\": [], \"url_patterns\": [], \"bots\": []}".to_string(),
+            ),
+            (
+                format!("/packages/{handle}/{}.json", pkg.key),
+                pkg_raw,
+            ),
+        ])));
+        let port = fixture_server(routes);
+        let home = CatalogTestHome::set(&format!("http://127.0.0.1:{port}")).await;
+        let report = refresh_bot_catalog().await;
+        assert!(report.ok, "refresh errors: {:?}", report.errors);
+        home
+    }
+
+    fn file_storage() -> crate::storage::server_storage::SqliteStorage {
+        let db = crate::storage::Storage::open(&boom_home_dir().join("boom.db")).unwrap();
+        crate::storage::server_storage::SqliteStorage::new(db)
+    }
+
+    #[tokio::test]
+    async fn install_full_package_lands_safe_defaults() {
+        let pkg = fullbot_package();
+        let _home = seed_catalog_home(&pkg, "tester").await;
+        let storage = file_storage();
+        let outcome = install_community_package(&storage, "gh-tester/fullbot")
+            .await
+            .unwrap();
+        let bot = &outcome.bot;
+
+        // The bot itself: a copy, empty where the design says empty.
+        assert_eq!(bot.system_prompt, "You are FullBot.");
+        assert_eq!(bot.denied_tools, vec!["shell_run".to_string()]);
+        assert!(bot.channel_bindings.is_empty());
+        assert!(bot.provider_id.is_none());
+        assert!(bot.model.is_none());
+        assert_eq!(bot.template_key.as_deref(), Some("gh-tester/fullbot"));
+
+        // Skill: present, disabled, provenance-stamped.
+        let skills = crate::tools::bot_skills::list_custom_skills(&bot.id);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "price-watch");
+        assert!(!skills[0].enabled, "bundled skill must arrive disabled");
+        assert_eq!(skills[0].source, "marketplace:gh-tester/fullbot@1.0.0");
+
+        // Routines: present, disabled; the triggered one observes.
+        let home = boom_home_dir();
+        let jobs = crate::tools::cron::list_jobs_at(&home, Some(&bot.id));
+        assert_eq!(jobs.len(), 2);
+        for job in &jobs {
+            assert!(!job.enabled, "routine '{}' must arrive disabled", job.name.as_deref().unwrap_or(""));
+            assert!(!job.paused);
+        }
+        let triggered = jobs
+            .iter()
+            .find(|j| j.name.as_deref() == Some("Chat watch"))
+            .unwrap();
+        assert_eq!(triggered.accept_mode, crate::tools::cron::AcceptMode::Observe);
+        let scheduled = jobs
+            .iter()
+            .find(|j| j.name.as_deref() == Some("Daily check"))
+            .unwrap();
+        assert!(matches!(
+            scheduled.schedule,
+            Some(CronSchedule::DailyAt { .. })
+        ));
+
+        // Provenance: every part stamped, r == w == current.
+        let record = install_record_for_bot(&bot.id).unwrap();
+        assert_eq!(record.key, "gh-tester/fullbot");
+        assert_eq!(record.version, "1.0.0");
+        for part in [
+            "instructions",
+            "display",
+            "denied_tools",
+            "skill:price-watch",
+            "routine:Daily check",
+            "routine:Chat watch",
+        ] {
+            let stamp = record.parts.get(part).unwrap_or_else(|| panic!("missing part {part}"));
+            assert_eq!(stamp.r, stamp.w, "part {part}: r != w at install");
+            let current = current_part_hash(&storage, &home, &bot.id, part)
+                .unwrap_or_else(|| panic!("no current hash for part {part}"));
+            assert_eq!(current, stamp.w, "part {part}: current != w at install");
+        }
+    }
+
+    #[tokio::test]
+    async fn install_blocked_by_scan_installs_nothing() {
+        let mut pkg = fullbot_package();
+        // A credential shape in the instructions: the receiver-side
+        // scan must refuse the whole install (labels only).
+        pkg.instructions = format!(
+            "You are FullBot. Use token ghp_{} when needed.",
+            "A".repeat(36)
+        );
+        let _home = seed_catalog_home(&pkg, "tester").await;
+        let storage = file_storage();
+        let err = install_community_package(&storage, "gh-tester/fullbot")
+            .await
+            .unwrap_err();
+        assert!(err.contains("safety scan"), "{err}");
+        assert!(
+            !err.contains(&"A".repeat(36)),
+            "the refusal must carry labels only, never the secret value: {err}"
+        );
+        assert!(storage.list_bots().is_empty(), "no bot may remain");
+        assert!(load_installs().installs.is_empty(), "no provenance may remain");
+        let jobs = crate::tools::cron::list_jobs_at(&boom_home_dir(), None);
+        assert!(jobs.is_empty(), "no routine may remain");
+    }
+
+    #[tokio::test]
+    async fn install_refuses_dangling_skill_names() {
+        let mut pkg = fullbot_package();
+        pkg.skill_names = vec!["definitely-not-a-shipped-skill".to_string()];
+        let _home = seed_catalog_home(&pkg, "tester").await;
+        let storage = file_storage();
+        let err = install_community_package(&storage, "gh-tester/fullbot")
+            .await
+            .unwrap_err();
+        assert!(err.contains("does not resolve"), "{err}");
+        assert!(storage.list_bots().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rollback_removes_bot_skills_routines_and_record() {
+        let pkg = fullbot_package();
+        let _home = seed_catalog_home(&pkg, "tester").await;
+        let storage = file_storage();
+        let outcome = install_community_package(&storage, "gh-tester/fullbot")
+            .await
+            .unwrap();
+        let bot_id = outcome.bot.id.clone();
+        rollback_install(&storage, &bot_id);
+        assert!(storage.get_bot(&bot_id).is_none(), "bot must be gone");
+        assert!(
+            crate::tools::bot_skills::list_custom_skills(&bot_id).is_empty(),
+            "skills must be gone"
+        );
+        let jobs = crate::tools::cron::list_jobs_at(&boom_home_dir(), Some(&bot_id));
+        assert!(jobs.is_empty(), "routines must be gone");
+        assert!(install_record_for_bot(&bot_id).is_none(), "record must be gone");
     }
 }

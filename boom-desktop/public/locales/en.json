@@ -1548,8 +1548,19 @@
       "sourceCommunity": "Community listing",
       "report": "Report this listing",
       "requires": "Needs",
-      "packageUnavailable": "Couldn't load this listing's package.",
-      "installNote": "Installing community bots arrives in the next update."
+      "packageUnavailable": "Couldn't load this listing's package."
+    },
+    "review": {
+      "title": "Review install",
+      "arrivesOff": "Arrives switched off",
+      "nothingOff": "This package bundles no skills or routines.",
+      "arrivesUnconnected": "Arrives unconnected",
+      "unconnectedNote": "You connect your own accounts. None of the author's connections, keys or files are included.",
+      "refusedTools": "Refuses these tools",
+      "withdrawalNote": "If this listing is ever withdrawn from the catalog, its bundled skills switch off on this machine automatically. The bot and its instructions stay yours.",
+      "confirm": "Install",
+      "installing": "Installing…",
+      "failed": "Could not install this bot. Please try again."
     },
     "share": {
       "button": "Share as Template",

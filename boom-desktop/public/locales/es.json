@@ -1548,8 +1548,19 @@
       "sourceCommunity": "Publicación de la comunidad",
       "report": "Denunciar esta publicación",
       "requires": "Necesita",
-      "packageUnavailable": "No se pudo cargar el paquete de esta publicación.",
-      "installNote": "La instalación de bots de la comunidad llegará en la próxima actualización."
+      "packageUnavailable": "No se pudo cargar el paquete de esta publicación."
+    },
+    "review": {
+      "title": "Revisar la instalación",
+      "arrivesOff": "Llega desactivado",
+      "nothingOff": "Este paquete no incluye skills ni rutinas.",
+      "arrivesUnconnected": "Llega sin conectar",
+      "unconnectedNote": "Conectas tus propias cuentas. No se incluye ninguna conexión, clave ni archivo del autor.",
+      "refusedTools": "Rechaza estas herramientas",
+      "withdrawalNote": "Si esta publicación se retira del catálogo, sus skills se desactivan automáticamente en esta máquina. El bot y sus instrucciones siguen siendo tuyos.",
+      "confirm": "Instalar",
+      "installing": "Instalando…",
+      "failed": "No se pudo instalar este bot. Inténtalo de nuevo."
     },
     "share": {
       "button": "Compartir como plantilla",

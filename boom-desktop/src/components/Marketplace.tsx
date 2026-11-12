@@ -37,9 +37,10 @@
  * BoomMarketplace catalog; their detail view fetches the verified
  * package (GET /api/bot-templates/package?key=) for the instructions,
  * the declared license/version, the author's GitHub handle, and a
- * report link — installs for community bots land in the next wave,
- * so the detail shows a plain note instead of an Add button (never a
- * dead button).
+ * report link. Add on a community listing opens the install review
+ * (CommunityInstallDialog) — never a silent install: the review
+ * lists what arrives switched off / unconnected before the confirm
+ * calls POST /api/bot-templates/use-community.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Plug, Plus, Search, Store, X } from "lucide-react";
@@ -47,6 +48,7 @@ import { useLanguage } from "../lib/language";
 import { getBotTemplatePackage, listBotTemplates, useBotTemplate } from "../lib/api";
 import type { Bot, BotPackageDetail, BotTemplate } from "../lib/types";
 import { BotAvatar } from "./BotAvatar";
+import { CommunityInstallDialog } from "./CommunityInstallDialog";
 import { SkillsSection } from "./SkillsSection";
 
 /** Open a URL in the system browser (Tauri) or a new tab (web dev). */
@@ -168,6 +170,11 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
       ? (templates ?? []).find((tpl) => tpl.key === view.key) ?? null
       : null;
 
+  // Community install review (§8.4): set from a card/detail Add on
+  // a community listing; the dialog fetches the package itself and
+  // its confirm runs the install.
+  const [reviewTpl, setReviewTpl] = useState<BotTemplate | null>(null);
+
   // Community detail: the package (instructions, skills, requires,
   // license…) is not in the index — fetch the verified package for
   // the open listing. State resets whenever the detail changes.
@@ -231,6 +238,35 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
           : added
             ? t("marketplace.added")
             : t(labelKey)}
+      </button>
+    );
+  };
+
+  /** Add for a community listing: opens the install review (§8.4)
+   *  instead of installing directly. Added state matches the
+   *  regular Add button. */
+  const communityAddButton = (tpl: BotTemplate, large = false) => {
+    const added = addedKeys.has(tpl.key);
+    return (
+      <button
+        type="button"
+        disabled={added}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!added) setReviewTpl(tpl);
+        }}
+        className={`inline-flex flex-none items-center gap-1 rounded-full font-semibold transition ${
+          large ? "h-11 px-5 text-sm" : "h-[30px] px-3.5 text-[13px]"
+        } ${
+          added
+            ? "bg-[var(--surface-2)] text-[var(--muted)]"
+            : "bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-60"
+        }`}
+      >
+        {added ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+        {added
+          ? t("marketplace.added")
+          : t(large ? "marketplace.detail.addBot" : "marketplace.add")}
       </button>
     );
   };
@@ -308,7 +344,7 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
           {tpl.category}
           {tpl.source === "community" ? ` · ${t("marketplace.detail.sourceCommunity")}` : ""}
         </span>
-        {tpl.source === "community" ? null : addButton(tpl)}
+        {tpl.source === "community" ? communityAddButton(tpl) : addButton(tpl)}
       </span>
     </div>
     );
@@ -511,13 +547,9 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
                     {detail.description}
                   </p>
                 </div>
-                {detail.source === "community" ? (
-                  <p className="max-w-[220px] flex-none text-right text-[13px] leading-snug text-[var(--muted)]">
-                    {t("marketplace.detail.installNote")}
-                  </p>
-                ) : (
-                  addButton(detail, true, "marketplace.detail.addBot")
-                )}
+                {detail.source === "community"
+                  ? communityAddButton(detail, true)
+                  : addButton(detail, true, "marketplace.detail.addBot")}
               </div>
 
               {addedKeys.has(detail.key) && (
@@ -637,6 +669,17 @@ export function Marketplace({ onClose, onBotAdded, onOpenConnections }: Props) {
         </div>
       </div>
 
+      {reviewTpl && (
+        <CommunityInstallDialog
+          template={reviewTpl}
+          onClose={() => setReviewTpl(null)}
+          onInstalled={(bot) => {
+            setAddedKeys((prev) => new Set(prev).add(reviewTpl.key));
+            setReviewTpl(null);
+            onBotAdded(bot);
+          }}
+        />
+      )}
     </div>
   );
 }

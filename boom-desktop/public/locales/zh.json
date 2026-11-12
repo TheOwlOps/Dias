@@ -1548,8 +1548,19 @@
       "sourceCommunity": "社区上架",
       "report": "举报此上架",
       "requires": "需要",
-      "packageUnavailable": "无法加载此上架的软件包。",
-      "installNote": "社区机器人安装功能将在下一次更新中推出。"
+      "packageUnavailable": "无法加载此上架的软件包。"
+    },
+    "review": {
+      "title": "检查安装",
+      "arrivesOff": "以关闭状态送达",
+      "nothingOff": "此软件包不包含技能或例程。",
+      "arrivesUnconnected": "以未连接状态送达",
+      "unconnectedNote": "您连接的是自己的账号。软件包不包含作者的任何连接、密钥或文件。",
+      "refusedTools": "拒绝这些工具",
+      "withdrawalNote": "如果此上架从目录中撤回，其附带的技能将在此机器上自动关闭。机器人及其指令仍归您所有。",
+      "confirm": "安装",
+      "installing": "正在安装…",
+      "failed": "无法安装此机器人。请重试。"
     },
     "share": {
       "button": "分享为模板",
