@@ -1858,6 +1858,22 @@ fn attach_empty_page_note(result: &mut Value) {
     }
 }
 
+/// Attach a `hidden_instructions` warning when the snapshot's
+/// rendered text carries content aimed at an AI reader rather than
+/// a human one (indirect prompt injection: "ignore previous
+/// instructions…", "do not tell the user…"). Detection + warning
+/// only — the snapshot text passes through untouched, and clean
+/// pages gain no field. Text-level only: a snapshot carries no raw
+/// HTML, so concealed sources are scanned on the `web_fetch` /
+/// `web_scrape` static paths instead.
+fn attach_hidden_instructions_warning(result: &mut Value) {
+    let Some(text) = result.get("text").and_then(Value::as_str) else {
+        return;
+    };
+    let warning = super::hidden_instructions::scan_visible_text(text);
+    super::hidden_instructions::attach(result, warning);
+}
+
 pub struct BrowserOpen;
 #[async_trait]
 impl Tool for BrowserOpen {
@@ -1911,6 +1927,7 @@ impl Tool for BrowserOpen {
         check_snapshot_final_url_for_open(&url, &result).await?;
         attach_honesty_rules(&mut result);
         attach_empty_page_note(&mut result);
+        attach_hidden_instructions_warning(&mut result);
         Ok(result)
     }
 }
@@ -1936,6 +1953,7 @@ impl Tool for BrowserSnapshot {
             .call("snapshot", json!({ "bot_id": bot_id }))
             .await?;
         attach_empty_page_note(&mut result);
+        attach_hidden_instructions_warning(&mut result);
         Ok(result)
     }
 }

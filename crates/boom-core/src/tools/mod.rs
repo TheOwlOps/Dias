@@ -35,6 +35,7 @@ pub mod cron;
 pub mod geolocate;
 pub mod github;
 pub mod goals;
+pub mod hidden_instructions;
 pub mod image;
 pub mod knowledge;
 pub mod memory;
