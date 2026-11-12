@@ -753,6 +753,9 @@ pub fn router_with_token(state: AppState, token: String) -> Router {
         .route("/api/combos", get(combos::list_combos).put(combos::replace_combos))
         // durable tickets (IDEA 1): accepted channel/routine work,
         // incl. the needs-human surface actions
+        // unified read-only view over subagent jobs, MCP tasks,
+        // routines, shell jobs and meeting watches
+        .route("/api/tasks", get(routes::tasks::list_tasks))
         .route("/api/tickets", get(routes::tickets::list_tickets))
         .route("/api/tickets/{id}", get(routes::tickets::get_ticket))
         .route("/api/tickets/{id}/requeue", post(routes::tickets::requeue_ticket))
@@ -900,6 +903,9 @@ pub async fn serve_on_port(port: u16, state: AppState) {
     // Job store boot housekeeping (leftover `running` jobs become
     // `interrupted`) — same real-serve-path gating.
     crate::harness::subagent::warm_global_store();
+    // Meeting watches never survive a restart: sessions the index
+    // still calls active become `interrupted`, notes kept.
+    crate::tools::meeting::reconcile_on_boot();
     // Portable Node.js runtime: provisioned automatically in the
     // background so npx-based MCP servers work out of the box — no
     // installer UI, no user action.
@@ -1019,6 +1025,7 @@ pub async fn spawn_server(port: u16, state: AppState) -> Result<ServerHandle, St
     // `serve_on_port`.
     crate::server::cron::start_scheduler(state.clone());
     crate::harness::subagent::warm_global_store();
+    crate::tools::meeting::reconcile_on_boot();
     // Portable Node.js runtime: provisioned automatically in the
     // background so npx-based MCP servers work out of the box — no
     // installer UI, no user action.

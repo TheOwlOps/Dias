@@ -28,4 +28,5 @@ pub mod proxy;
 pub mod speech;
 pub mod tools;
 pub mod tickets;
+pub mod tasks;
 pub mod ssh;

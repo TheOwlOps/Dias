@@ -715,6 +715,39 @@ impl Tool for ProcessList {
     }
 }
 
+/// Snapshot of every background job in the registry, in the same
+/// wire shape `process_list` returns — read by the unified Tasks
+/// view (`server::routes::tasks`). Read-only: it never starts,
+/// stops, or reaps anything (a finished child is only *observed*
+/// via `try_wait`, exactly like the tool).
+pub fn list_bg_jobs() -> Vec<Value> {
+    let registry = job_registry();
+    let mut jobs = match registry.lock() {
+        Ok(g) => g,
+        Err(_) => return Vec::new(),
+    };
+    let mut list = Vec::new();
+    for (id, job) in jobs.iter_mut() {
+        let (running, exit_code) = match job.child.try_wait() {
+            Ok(None) => (true, Value::Null),
+            Ok(Some(status)) => (false, serde_json::json!(status.code())),
+            Err(_) => (false, Value::Null),
+        };
+        list.push(serde_json::json!({
+            "job_id": id,
+            "cmd": job.cmd,
+            "pid": job.pid,
+            "running": running,
+            "exit_code": exit_code,
+            "started_unix": job.started_unix,
+            "elapsed_secs": now_unix().saturating_sub(job.started_unix),
+            "log_path": job.log_path.to_string_lossy(),
+        }));
+    }
+    list.sort_by(|a, b| a["started_unix"].as_u64().cmp(&b["started_unix"].as_u64()));
+    list
+}
+
 // ---------------------------------------------------------------------------
 // process_kill
 // ---------------------------------------------------------------------------
